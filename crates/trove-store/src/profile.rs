@@ -1,0 +1,464 @@
+//! Imported and locally played profile data: characters (one per class), inventory, collections,
+//! account-level profile metadata, and pre-import snapshots.
+//!
+//! Every live profile row carries `modified_locally`. Gameplay writes go through the
+//! `upsert_*_local` functions, which set it; rows written by an import have it cleared. The
+//! admin re-import merge policy ([`crate::import`]) reads it to decide which rows local play owns.
+//!
+//! Rows hold decoded game state only. The free-form JSON fields must never carry anything from the
+//! login (ticket, signature, token, email or Glyph account id); they end up in snapshots too.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+
+use crate::Store;
+use crate::accounts;
+use crate::cornerstones::{self, Cornerstone};
+use crate::encoding::{self, json_column, json_param};
+use crate::error::{Result, StoreError};
+use crate::ids::AccountId;
+use crate::ts::{self, Ts};
+
+/// Version of the canonical profile JSON used for snapshots and profile hashes.
+const CANONICAL_FORMAT: u32 = 1;
+
+/// Progress of one class.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Character {
+    /// Class identifier as used by the protocol.
+    pub class_id: u32,
+    /// Class level.
+    pub level: u32,
+    /// Experience; never negative.
+    pub xp: i64,
+    /// Prestige / mastery tier.
+    pub prestige: u32,
+    /// Equipped gear, decoded from the profile messages (structure owned by troved).
+    pub gear: Option<Value>,
+}
+
+/// One inventory slot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryItem {
+    /// Slot index.
+    pub slot: u32,
+    /// Encoded item, or `None` for a slot emptied in play. The empty row is kept (instead of
+    /// deleting it) so that a merge re-import cannot bring the item back.
+    #[serde(with = "encoding::hex_bytes_opt")]
+    pub item_blob: Option<Vec<u8>>,
+}
+
+/// One unlocked collectible (mount, wing, style, ally, ...).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionEntry {
+    /// Collection kind, e.g. `mount`.
+    pub kind: String,
+    /// Identifier of the collectible within its kind.
+    pub key: String,
+    /// When it was unlocked, if known (stored in UTC with microsecond precision).
+    #[serde(with = "ts::serde_opt")]
+    pub unlocked_at: Option<OffsetDateTime>,
+}
+
+/// Account-level profile data that is not per class.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProfileMeta {
+    /// Class the player was last playing.
+    pub active_class_id: Option<u32>,
+    /// Further decoded account-level game fields (structure owned by troved); never login data.
+    pub extra: Option<Value>,
+}
+
+/// A live profile row together with its local-modification flag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tracked<T> {
+    /// Row content.
+    pub value: T,
+    /// Set by gameplay writes; cleared when an import writes the row.
+    pub modified_locally: bool,
+}
+
+/// All live profile rows of an account (cornerstones are versioned separately, see
+/// [`crate::cornerstones`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Profile {
+    /// Characters ordered by class id.
+    pub characters: Vec<Tracked<Character>>,
+    /// Inventory ordered by slot.
+    pub inventory: Vec<Tracked<InventoryItem>>,
+    /// Collections ordered by kind, then key.
+    pub collections: Vec<Tracked<CollectionEntry>>,
+    /// Profile metadata, if any was imported or written.
+    pub meta: Option<Tracked<ProfileMeta>>,
+}
+
+impl Profile {
+    /// True when the account has no profile rows at all.
+    pub fn is_empty(&self) -> bool {
+        self.characters.is_empty()
+            && self.inventory.is_empty()
+            && self.collections.is_empty()
+            && self.meta.is_none()
+    }
+}
+
+/// A canonical JSON copy of an account's live profile, written before every applied import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileSnapshot {
+    /// Row id.
+    pub id: i64,
+    /// Account the snapshot belongs to.
+    pub account_id: AccountId,
+    /// When it was taken.
+    pub taken_at: OffsetDateTime,
+    /// Why it was taken, e.g. `before import.apply`.
+    pub reason: String,
+    /// Canonical profile JSON (see [`Profiles::canonical_json`]); its SHA-256 is the
+    /// `before_hash` of the import's audit row.
+    pub snapshot_json: String,
+}
+
+pub(crate) fn validate_character(character: &Character) -> Result<()> {
+    if character.xp < 0 {
+        return Err(StoreError::InvalidInput(format!(
+            "class {}: xp must not be negative",
+            character.class_id
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_collection(entry: &CollectionEntry) -> Result<()> {
+    // SQLite's length() stops at the first NUL, so a NUL would also trip the CHECK constraints.
+    if entry.kind.is_empty()
+        || entry.key.is_empty()
+        || entry.kind.contains('\0')
+        || entry.key.contains('\0')
+    {
+        return Err(StoreError::InvalidInput(
+            "collection kind and key must be non-empty and free of NUL characters".into(),
+        ));
+    }
+    if let Some(unlocked_at) = entry.unlocked_at {
+        ts::format(unlocked_at).map_err(|err| {
+            StoreError::InvalidInput(format!(
+                "collection {}/{}: unlocked_at: {err}",
+                entry.kind, entry.key
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn load(conn: &Connection, account: AccountId) -> Result<Profile> {
+    let mut characters = conn.prepare_cached(
+        "SELECT class_id, level, xp, prestige, gear_json, modified_locally
+         FROM characters WHERE account_id = ?1 ORDER BY class_id",
+    )?;
+    let characters = characters
+        .query_map([account], |row| {
+            Ok(Tracked {
+                value: Character {
+                    class_id: row.get(0)?,
+                    level: row.get(1)?,
+                    xp: row.get(2)?,
+                    prestige: row.get(3)?,
+                    gear: json_column(row, 4)?,
+                },
+                modified_locally: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut inventory = conn.prepare_cached(
+        "SELECT slot, item_blob, modified_locally FROM inventory WHERE account_id = ?1 ORDER BY slot",
+    )?;
+    let inventory = inventory
+        .query_map([account], |row| {
+            Ok(Tracked {
+                value: InventoryItem {
+                    slot: row.get(0)?,
+                    item_blob: row.get(1)?,
+                },
+                modified_locally: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut collections = conn.prepare_cached(
+        "SELECT kind, key, unlocked_at, modified_locally
+         FROM collections WHERE account_id = ?1 ORDER BY kind, key",
+    )?;
+    let collections = collections
+        .query_map([account], |row| {
+            Ok(Tracked {
+                value: CollectionEntry {
+                    kind: row.get(0)?,
+                    key: row.get(1)?,
+                    unlocked_at: row.get::<_, Option<Ts>>(2)?.map(|ts| ts.0),
+                },
+                modified_locally: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let meta = conn
+        .query_row(
+            "SELECT active_class_id, extra_json, modified_locally FROM profile_meta WHERE account_id = ?1",
+            [account],
+            |row| {
+                Ok(Tracked {
+                    value: ProfileMeta {
+                        active_class_id: row.get(0)?,
+                        extra: json_column(row, 1)?,
+                    },
+                    modified_locally: row.get(2)?,
+                })
+            },
+        )
+        .optional()?;
+
+    Ok(Profile {
+        characters,
+        inventory,
+        collections,
+        meta,
+    })
+}
+
+pub(crate) fn write_character(
+    conn: &Connection,
+    account: AccountId,
+    character: &Character,
+    modified_locally: bool,
+) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO characters (account_id, class_id, level, xp, prestige, gear_json, modified_locally)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (account_id, class_id) DO UPDATE SET
+             level = excluded.level, xp = excluded.xp, prestige = excluded.prestige,
+             gear_json = excluded.gear_json, modified_locally = excluded.modified_locally",
+    )?
+    .execute(params![
+        account,
+        character.class_id,
+        character.level,
+        character.xp,
+        character.prestige,
+        json_param(character.gear.as_ref()),
+        modified_locally,
+    ])?;
+    Ok(())
+}
+
+pub(crate) fn write_inventory(
+    conn: &Connection,
+    account: AccountId,
+    item: &InventoryItem,
+    modified_locally: bool,
+) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO inventory (account_id, slot, item_blob, modified_locally) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (account_id, slot) DO UPDATE SET
+             item_blob = excluded.item_blob, modified_locally = excluded.modified_locally",
+    )?
+    .execute(params![account, item.slot, item.item_blob, modified_locally])?;
+    Ok(())
+}
+
+pub(crate) fn write_collection(
+    conn: &Connection,
+    account: AccountId,
+    entry: &CollectionEntry,
+    modified_locally: bool,
+) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO collections (account_id, kind, key, unlocked_at, modified_locally) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (account_id, kind, key) DO UPDATE SET
+             unlocked_at = excluded.unlocked_at, modified_locally = excluded.modified_locally",
+    )?
+    .execute(params![
+        account,
+        entry.kind,
+        entry.key,
+        entry.unlocked_at.map(Ts),
+        modified_locally,
+    ])?;
+    Ok(())
+}
+
+pub(crate) fn write_meta(
+    conn: &Connection,
+    account: AccountId,
+    meta: &ProfileMeta,
+    modified_locally: bool,
+) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO profile_meta (account_id, active_class_id, extra_json, modified_locally) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (account_id) DO UPDATE SET
+             active_class_id = excluded.active_class_id, extra_json = excluded.extra_json,
+             modified_locally = excluded.modified_locally",
+    )?
+    .execute(params![
+        account,
+        meta.active_class_id,
+        json_param(meta.extra.as_ref()),
+        modified_locally,
+    ])?;
+    Ok(())
+}
+
+fn tracked_value<T: Serialize>(row: &Tracked<T>) -> Result<Value> {
+    let mut value = serde_json::to_value(&row.value)
+        .map_err(|err| StoreError::Corrupt(format!("profile row does not serialise: {err}")))?;
+    if let Value::Object(map) = &mut value {
+        map.insert("modified_locally".into(), Value::Bool(row.modified_locally));
+    }
+    Ok(value)
+}
+
+/// Canonical JSON of the account's live profile rows plus a reference to its latest cornerstone
+/// revision (revision, size, SHA-256 and fixtures; voxels are versioned in `cornerstones`).
+pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<String> {
+    let profile = load(conn, account)?;
+    let cornerstone = cornerstones::latest(conn, account)?;
+    canonical_json_of(&profile, cornerstone.as_ref())
+}
+
+fn canonical_json_of(profile: &Profile, cornerstone: Option<&Cornerstone>) -> Result<String> {
+    let rows = |values: Result<Vec<Value>>| values.map(Value::Array);
+    let value = json!({
+        "format": CANONICAL_FORMAT,
+        "characters": rows(profile.characters.iter().map(tracked_value).collect())?,
+        "inventory": rows(profile.inventory.iter().map(tracked_value).collect())?,
+        "collections": rows(profile.collections.iter().map(tracked_value).collect())?,
+        "profile_meta": profile.meta.as_ref().map(tracked_value).transpose()?,
+        "cornerstone": cornerstone.map(|c| json!({
+            "revision": c.revision,
+            "voxel_len": c.voxel_blob.len(),
+            "voxel_sha256": encoding::sha256_hex(&c.voxel_blob),
+            "fixtures": c.fixtures,
+        })),
+    });
+    Ok(encoding::canonical_json(&value))
+}
+
+/// Hex SHA-256 of [`canonical_json`].
+pub(crate) fn hash(conn: &Connection, account: AccountId) -> Result<String> {
+    Ok(encoding::sha256_hex(
+        canonical_json(conn, account)?.as_bytes(),
+    ))
+}
+
+pub(crate) fn insert_snapshot(
+    conn: &Connection,
+    account: AccountId,
+    reason: &str,
+    snapshot_json: &str,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO profile_snapshots (account_id, taken_at, reason, snapshot_json) VALUES (?1, ?2, ?3, ?4)",
+        params![account, Ts(ts::now()), reason, snapshot_json],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn map_account_fk(err: rusqlite::Error, account: AccountId) -> StoreError {
+    if encoding::is_foreign_key_violation(&err) {
+        StoreError::AccountNotFound(account)
+    } else {
+        err.into()
+    }
+}
+
+/// Profile reads and gameplay writes; obtained from [`Store::profile`].
+pub struct Profiles<'s> {
+    pub(crate) store: &'s mut Store,
+}
+
+impl Profiles<'_> {
+    /// All live profile rows of an account.
+    pub fn load(&self, account: AccountId) -> Result<Profile> {
+        accounts::ensure_exists(&self.store.conn, account)?;
+        load(&self.store.conn, account)
+    }
+
+    /// Canonical JSON of the live profile (sorted keys, rows in key order, `modified_locally`
+    /// included, latest cornerstone by revision and digest). This is what snapshots store.
+    pub fn canonical_json(&self, account: AccountId) -> Result<String> {
+        accounts::ensure_exists(&self.store.conn, account)?;
+        canonical_json(&self.store.conn, account)
+    }
+
+    /// Hex SHA-256 of [`Profiles::canonical_json`]; the import audit rows record it before and
+    /// after an apply.
+    pub fn hash(&self, account: AccountId) -> Result<String> {
+        accounts::ensure_exists(&self.store.conn, account)?;
+        hash(&self.store.conn, account)
+    }
+
+    /// Pre-import snapshots of an account, oldest first.
+    pub fn snapshots(&self, account: AccountId) -> Result<Vec<ProfileSnapshot>> {
+        let mut stmt = self.store.conn.prepare(
+            "SELECT id, account_id, taken_at, reason, snapshot_json
+             FROM profile_snapshots WHERE account_id = ?1 ORDER BY id",
+        )?;
+        let snapshots = stmt
+            .query_map([account], |row| {
+                Ok(ProfileSnapshot {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    taken_at: row.get::<_, Ts>(2)?.0,
+                    reason: row.get(3)?,
+                    snapshot_json: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(snapshots)
+    }
+
+    /// Gameplay write of a character; marks it modified locally.
+    pub fn upsert_character_local(
+        &mut self,
+        account: AccountId,
+        character: &Character,
+    ) -> Result<()> {
+        validate_character(character)?;
+        write_character(&self.store.conn, account, character, true)
+            .map_err(|err| map_account_fk(err, account))
+    }
+
+    /// Gameplay write of an inventory slot (`item_blob: None` empties it); marks it modified
+    /// locally.
+    pub fn upsert_inventory_local(
+        &mut self,
+        account: AccountId,
+        item: &InventoryItem,
+    ) -> Result<()> {
+        write_inventory(&self.store.conn, account, item, true)
+            .map_err(|err| map_account_fk(err, account))
+    }
+
+    /// Gameplay unlock of a collectible; marks it modified locally.
+    pub fn upsert_collection_local(
+        &mut self,
+        account: AccountId,
+        entry: &CollectionEntry,
+    ) -> Result<()> {
+        validate_collection(entry)?;
+        write_collection(&self.store.conn, account, entry, true)
+            .map_err(|err| map_account_fk(err, account))
+    }
+
+    /// Gameplay write of the profile metadata; marks it modified locally.
+    pub fn upsert_profile_meta_local(
+        &mut self,
+        account: AccountId,
+        meta: &ProfileMeta,
+    ) -> Result<()> {
+        write_meta(&self.store.conn, account, meta, true)
+            .map_err(|err| map_account_fk(err, account))
+    }
+}

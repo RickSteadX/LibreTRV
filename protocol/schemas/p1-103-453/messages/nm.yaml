@@ -1,0 +1,42 @@
+# Inner messages carried in NET_NM (server to client).
+# One message per key, sorted by name; fields in ascending number. Example values are fake.
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+NM_RECV_LOGIN:
+  fields: []
+  notes: >-
+    P1 only checks that the body has at least one field, then treats the world server as logged in (disabled
+    code).
+  cite: "P1/src/auth/auth_handler.cpp:101-102"
+
+NM_REQUEST_NAME:
+  fields: []
+  notes: "Presence only; triggers SD_SET_USERNAME in P1's disabled code."
+  cite: "P1/src/auth/auth_handler.cpp:109-114"
+
+NM_USERNAME:
+  fields: []
+  unnumbered_fields:
+    - name: name
+      kind: string
+      notes: >-
+        P1 tests that the first parsed field is wire 6 and that there are at least 2 fields; the number is
+        unknown
+  unknown_fields_sensitive: personal
+  notes: >-
+    Means the account already has a name (disabled code in P1). Until the name's field number is known, every
+    field is treated as personal data.
+  cite: "P1/src/auth/auth_handler.cpp:105-108"
+
+NM_WORLD_INFO:
+  fields: []
+  unnumbered_fields:
+    - name: current_world_id
+      kind: int
+      int: u64
+      notes: >-
+        P1 reads the third parsed field's integer (index 2, not field number 2); its size guard only checks
+        for 2 fields
+  notes: >-
+    P1's disabled auto-join compares this with its target world and sends SD_JOIN_WORLD when they differ.
+  cite: "P1/src/auth/auth_handler.cpp:118-126"

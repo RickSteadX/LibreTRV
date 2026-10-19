@@ -1,0 +1,85 @@
+# troved.service: TrovePS private Trove server (docs/05 §4 deployment and hardening).
+#
+# Template: replace @INSTALL@ with the absolute path of the game install (its Games/Trove/Live
+# directory) and install the result, e.g.
+#   sed 's|@INSTALL@|/home/you/.local/share/Steam/steamapps/common/Trove/Games/Trove/Live|' \
+#       deploy/troved.service | sudo tee /etc/systemd/system/troved.service >/dev/null
+# Full procedure: deploy/INSTALL.md.
+
+[Unit]
+Description=TrovePS private Trove server (AS/lobby, world instances, import relay, admin socket)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=troved
+Group=troved
+ExecStart=/usr/local/bin/troved --config /etc/troved/troved.yaml
+Restart=on-failure
+RestartSec=5s
+
+# State and runtime directories, created by systemd and owned by troved:troved.
+# /var/lib/troved holds troved.db (and golden/, group troved-admin, see tmpfiles.d/troved.conf);
+# 0751 lets troved-admin members reach golden/ without being able to list or read the database.
+StateDirectory=troved
+StateDirectoryMode=0751
+RuntimeDirectory=troved
+RuntimeDirectoryMode=0750
+UMask=0027
+
+# Admin socket /run/troved/admin.sock (0660, group troved-admin; trove-admin's bind_admin_socket
+# sets both). troved must be a member of troved-admin to chown the socket to that group, and the
+# admins need search permission on the 0750 runtime directory, so it gets the admin group. The "+"
+# runs that one command as root outside the sandbox; the directory itself stays 0750.
+SupplementaryGroups=troved-admin
+ExecStartPre=+/usr/bin/chgrp troved-admin /run/troved
+
+# Filesystem. ProtectSystem=strict makes everything read-only except the State/Runtime directories.
+# The game install lives under /home: ProtectHome=yes would make /home inaccessible and no bind
+# mount could reach the install, so /home, /root and /run/user become empty read-only tmpfs mounts
+# instead and only the install is bound back in, read-only (BindReadOnlyPaths). Nothing else of
+# the user's home is visible. The bind mount is set up by systemd as root, so the install's
+# parent directories (e.g. a 0700 home) need no extra permissions; the troved user needs read
+# access to the install's own files and directories (see deploy/INSTALL.md).
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=@INSTALL@
+PrivateTmp=yes
+PrivateDevices=yes
+
+# Privileges. Ports are above 1024, so troved needs no capability at all.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Deliberately not set: ProtectProc=invisible, PrivateUsers=, PrivatePIDs=. The admin access check
+# reads the connecting trovectl's /proc/<pid>/status for its supplementary groups (trove-admin
+# AccessPolicy); hiding other users' processes or remapping ids would lock every admin out.
+
+# System calls and sockets.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+
+# Network policy (cgroup BPF, both directions): loopback and the LAN only. Add the WireGuard
+# subnet with a drop-in (deploy/INSTALL.md), and the official server addresses only while a relay
+# import is armed (deploy/relay-import.conf).
+IPAddressAllow=127.0.0.0/8 10.0.1.0/24
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

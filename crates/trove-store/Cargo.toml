@@ -1,0 +1,24 @@
+[package]
+name = "trove-store"
+description = "SQLite persistence: accounts, imported profiles, cornerstones, worlds, chunk edits, append-only audit log"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+# float_roundtrip: JSON columns (gear, extra, fixtures) must read back bit-identical, or a no-op
+# re-import would count as a change and alter the profile hash.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+time.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,16 @@
+BOX:
+  id: "0x00000102"
+  direction: s2c
+  connection: as
+  provenance: {source: synthetic}
+EMPTY:
+  id: "0x00000103"
+  direction: c2s
+  connection: any
+  provenance: {source: synthetic}
+EVERYTHING:
+  id: "0x00000101"
+  direction: both
+  connection: world
+  also_on: [mapdata]
+  provenance: {source: synthetic, exe_hits: 2}

@@ -1,0 +1,25 @@
+[package]
+name = "trovectl"
+description = "Admin CLI for troved: import arm/apply, world and protected-area management, account allow-list, audit log"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trovectl"
+path = "src/main.rs"
+# The library of the same name carries the documentation.
+doc = false
+
+[dependencies]
+trove-admin.workspace = true
+clap = { workspace = true, features = ["env"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

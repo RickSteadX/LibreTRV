@@ -1,0 +1,792 @@
+//! Connection safety and the framed connection every role speaks over.
+//!
+//! - [`Acl`]: `access.allowed_cidrs`, checked on the peer address of every accepted connection
+//!   before a byte is read; IPv4-mapped IPv6 peers (`::ffff:a.b.c.d`) are checked as IPv4.
+//! - [`ConnLimiter`]: at most `limits.connections_per_ip` live connections per source address.
+//! - [`Conn`]: one TCP connection with its frame-layer state (trove-frame, [`Role::Server`]),
+//!   split into messages (trove-codec). Client-to-server frames get the lower body and inflate
+//!   limit `limits.max_client_frame`; server frames keep the frame layer's 16 MiB cap. Until
+//!   the connection has logged in ([`Conn::logged_in`]), a frame body or payload above
+//!   `limits.max_login_frame` closes the connection before its messages are parsed: parsing
+//!   costs up to about 50 times the payload in memory (one-byte fields), and a deflated frame
+//!   of a few KiB can inflate to the whole client frame limit. Frame anomalies
+//!   (`Segment::anomalies`) and message anomalies (bytes that do not split into well-formed
+//!   messages) are counted, and the connection is closed past `limits.max_anomalies`; any frame
+//!   error is fatal (strict mode). Payloads that carried a login are wiped after use when
+//!   nothing else references them.
+//! - Parsing: messages are split and decoded within [`crate::protocol::PRE_AUTH_LIMITS`] until
+//!   the connection has logged in and [`crate::protocol::IN_GAME_LIMITS`] afterwards
+//!   (trove-codec's parse limits: fields per message, nesting depth, messages per frame, each
+//!   counted before anything is allocated). A message over the field limit and the rest of a frame
+//!   past the message limit count as anomalies. Anomalies are logged by kind and offset, never
+//!   with numbers read from the payload.
+//! - Sends: a send that cannot finish within the connection's send timeout (`timeouts.idle`)
+//!   fails, and the caller closes the connection. A client that stops reading would otherwise
+//!   hold its connection task inside the send, where neither the idle limit nor a session end
+//!   nor shutdown can reach it.
+//! - Dead peers: [`tune_socket`] sets `SO_KEEPALIVE` and `TCP_USER_TIMEOUT` on every accepted
+//!   socket from `timeouts.dead_peer`. troved writes a keepalive on every logged-in connection at
+//!   its own cadence, so a peer that vanished (power loss, a dropped link) leaves that data
+//!   unacknowledged and the kernel ends the connection after the dead-peer time; the probes cover
+//!   a connection troved has nothing to write on. A live client that says nothing (P1
+//!   never sends a keepalive; docs/research/p1-message-layer.md section 4.9) acknowledges at the
+//!   TCP level and stays connected.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::{Bytes, BytesMut};
+use futures::{SinkExt, StreamExt};
+use ipnet::IpNet;
+use socket2::{SockRef, TcpKeepalive};
+use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::Instant;
+use tokio_util::codec::{Decoder, FramedRead, FramedWrite};
+use tracing::{debug, trace};
+use trove_codec::{Anomaly, FieldsError, ParseLimits, RawMessage, split_messages_with};
+use trove_frame::{
+    Direction, FrameConfig, FrameDecoder, FrameEncoder, FrameError, FramingKeys, HEADER_LEN,
+    OutFrame, RecvDirection, Segment, SendDirection, Strictness,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+/// The address a peer is checked and counted by: IPv4-mapped IPv6 addresses become IPv4.
+#[must_use]
+pub fn canonical_ip(ip: IpAddr) -> IpAddr {
+    ip.to_canonical()
+}
+
+/// The source networks allowed to connect.
+#[derive(Debug, Clone)]
+pub(crate) struct Acl {
+    allowed: Vec<IpNet>,
+}
+
+impl Acl {
+    pub(crate) fn new(allowed: Vec<IpNet>) -> Self {
+        Self { allowed }
+    }
+
+    /// Whether `peer` (canonicalized) lies in an allowed network.
+    pub(crate) fn allows(&self, peer: IpAddr) -> bool {
+        let peer = canonical_ip(peer);
+        self.allowed.iter().any(|net| net.contains(&peer))
+    }
+}
+
+/// Counts live connections per source address.
+#[derive(Clone)]
+pub(crate) struct ConnLimiter {
+    inner: Arc<LimiterInner>,
+}
+
+struct LimiterInner {
+    max: u32,
+    counts: Mutex<HashMap<IpAddr, u32>>,
+}
+
+/// One counted connection; dropping it frees the slot.
+pub(crate) struct ConnPermit {
+    inner: Arc<LimiterInner>,
+    ip: IpAddr,
+}
+
+impl ConnLimiter {
+    pub(crate) fn new(max: u32) -> Self {
+        Self {
+            inner: Arc::new(LimiterInner {
+                max,
+                counts: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// A permit for one more connection from `ip`, or `None` when the address is at its limit.
+    pub(crate) fn try_acquire(&self, ip: IpAddr) -> Option<ConnPermit> {
+        let ip = canonical_ip(ip);
+        let mut counts = lock(&self.inner.counts);
+        let count = counts.entry(ip).or_insert(0);
+        if *count >= self.inner.max {
+            return None;
+        }
+        *count += 1;
+        Some(ConnPermit {
+            inner: Arc::clone(&self.inner),
+            ip,
+        })
+    }
+
+    /// Live connections from `ip`.
+    #[cfg(test)]
+    pub(crate) fn count(&self, ip: IpAddr) -> u32 {
+        lock(&self.inner.counts)
+            .get(&canonical_ip(ip))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+impl Drop for ConnPermit {
+    fn drop(&mut self) {
+        let mut counts = lock(&self.inner.counts);
+        if let Some(count) = counts.get_mut(&self.ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.ip);
+            }
+        }
+    }
+}
+
+impl fmt::Debug for ConnPermit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnPermit").field("ip", &self.ip).finish()
+    }
+}
+
+/// Fewest seconds between TCP keepalive probes: the kernel counts them in whole seconds.
+const MIN_PROBE_SECS: u64 = 1;
+
+/// How many unanswered probes end an idle connection, before `TCP_USER_TIMEOUT` (which overrides
+/// the count on Linux) does.
+const KEEPALIVE_PROBES: u32 = 3;
+
+/// The kernel's longest keepalive idle time and probe interval, in seconds (Linux
+/// `MAX_TCP_KEEPIDLE` and `MAX_TCP_KEEPINTVL`); it refuses a longer one with `EINVAL`.
+const MAX_PROBE_SECS: u64 = 32_767;
+
+/// The kernel settings that find a dead peer within `dead_peer` (module docs):
+///
+/// - `TCP_NODELAY`: small messages (keepalives, movement) go out at once;
+/// - `SO_KEEPALIVE`, first probe after half of `dead_peer` without traffic, then every sixth, three
+///   probes, each at least a second and at most [`MAX_PROBE_SECS`] apart (the kernel refuses a
+///   longer idle time or interval, and `timeouts.dead_peer` may be up to a day);
+/// - `TCP_USER_TIMEOUT` = `dead_peer`: data troved wrote that stays unacknowledged that long ends
+///   the connection, and so do unanswered probes.
+///
+/// Every option is set even when the kernel refuses another, so one refusal never leaves the
+/// socket without the rest.
+///
+/// # Errors
+///
+/// The first option the kernel refused.
+pub(crate) fn tune_socket(stream: &TcpStream, dead_peer: Duration) -> io::Result<()> {
+    let socket = SockRef::from(stream);
+    let (floor, ceiling) = (
+        Duration::from_secs(MIN_PROBE_SECS),
+        Duration::from_secs(MAX_PROBE_SECS),
+    );
+    let keepalive = TcpKeepalive::new()
+        .with_time((dead_peer / 2).clamp(floor, ceiling))
+        .with_interval((dead_peer / 6).clamp(floor, ceiling))
+        .with_retries(KEEPALIVE_PROBES);
+    // `set_tcp_keepalive` turns `SO_KEEPALIVE` on before it sets the probe timings.
+    [
+        socket.set_tcp_nodelay(true),
+        socket.set_tcp_user_timeout(Some(dead_peer)),
+        socket.set_tcp_keepalive(&keepalive),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// What an anomaly is, by kind and offset only: [`Anomaly`]'s own text quotes numbers read from
+/// the payload (a message's length field, its type id), which before a login are bytes of
+/// whatever the peer sent.
+pub(crate) fn anomaly_kind(anomaly: &Anomaly) -> String {
+    match anomaly {
+        Anomaly::Overrun { offset, .. } => {
+            format!("a message at offset {offset} runs past the end of the frame")
+        }
+        Anomaly::ZeroTotal { offset } => format!("a message at offset {offset} has length 0"),
+        Anomaly::Trailing { offset, len } => {
+            format!("{len} byte(s) at offset {offset} do not form a message")
+        }
+        Anomaly::TooShort { offset, .. } => {
+            format!("a message at offset {offset} is too short for a type id")
+        }
+        Anomaly::Body {
+            offset,
+            error: FieldsError::TooManyFields { limit },
+            ..
+        } => format!("a message at offset {offset} holds more than {limit} fields"),
+        Anomaly::Body {
+            offset,
+            error: FieldsError::TooDeep { limit },
+            ..
+        } => format!("a message at offset {offset} nests deeper than {limit} levels"),
+        Anomaly::Body { offset, .. } => {
+            format!("the fields of a message at offset {offset} do not parse")
+        }
+    }
+}
+
+/// Locks a mutex, recovering the data if a panicking thread poisoned it (every critical section
+/// in troved leaves its data consistent at each step).
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Settings of every connection's frame layer.
+#[derive(Clone)]
+pub(crate) struct ConnSettings {
+    pub(crate) keys: FramingKeys,
+    /// Body and inflate limit for client-to-server frames.
+    pub(crate) max_client_frame: u32,
+    /// Body and payload limit for client-to-server frames until the connection has logged in.
+    pub(crate) max_login_frame: u32,
+    pub(crate) max_anomalies: u32,
+    /// How long one send may wait for the client to take the data.
+    pub(crate) send_timeout: Duration,
+}
+
+/// Bytes a login-phase frame body may exceed `limits.max_login_frame` by: its padding (at most
+/// 16) and, for a deflated frame of incompressible data, zlib's framing (a few bytes per 64 KiB
+/// stored block plus the sync flush). The payload itself is held to the limit exactly.
+const LOGIN_BODY_SLACK: u32 = 1024;
+
+/// Why a connection stopped.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConnError {
+    /// The peer closed the connection.
+    #[error("the peer closed the connection")]
+    Closed,
+    /// The frame layer refused a frame (strict mode: fatal) or the socket failed.
+    #[error("frame layer: {0}")]
+    Frame(#[from] FrameError),
+    /// Too many malformed frames or messages.
+    #[error("{0} frame or message anomalies, over the limit")]
+    Anomalies(u32),
+    /// A message could not be encoded.
+    #[error("message could not be encoded: {0}")]
+    Encode(#[from] trove_codec::EncodeError),
+    /// Before login, a frame carried more than a login needs (`limits.max_login_frame`).
+    #[error(
+        "a frame of {len} payload bytes before login, over the {limit}-byte limit \
+         (limits.max_login_frame)"
+    )]
+    LoginFrameTooLarge {
+        /// The payload length.
+        len: usize,
+        /// The limit in force.
+        limit: usize,
+    },
+    /// The client took none of the data for the send timeout: it stopped reading.
+    #[error("the client took no data for {} s (timeouts.idle); it stopped reading", .0.as_secs_f32())]
+    SendTimeout(Duration),
+    /// troved ends the connection for a reason of its own (logged where it arose).
+    #[error("{0}")]
+    Ended(&'static str),
+}
+
+impl ConnError {
+    /// Whether this is an ordinary end of the connection rather than a fault.
+    pub(crate) fn is_close(&self) -> bool {
+        matches!(self, Self::Closed)
+            || matches!(self, Self::Frame(FrameError::Io(error)) if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ))
+            || matches!(self, Self::Frame(FrameError::Truncated { .. }))
+    }
+}
+
+/// A [`FrameDecoder`] that moves each whole frame into an allocation of its own before
+/// decrypting it.
+///
+/// trove-frame decrypts a frame in place, inside the read buffer's allocation, which the rest
+/// of the stream keeps alive; the decrypted login could then not be wiped. Copying the still
+/// encrypted frame out (and zeroing its old place) first makes every decrypted buffer uniquely
+/// owned, so [`Conn::scrub_last_segment`] can wipe it.
+pub(crate) struct OwnedFrameDecoder {
+    inner: FrameDecoder,
+    /// The body limit in force: at most the inner decoder's, lower before login.
+    max_body_len: u32,
+}
+
+impl OwnedFrameDecoder {
+    pub(crate) fn new(recv: RecvDirection) -> Self {
+        let max_body_len = recv.max_body_len();
+        Self {
+            inner: FrameDecoder::new(recv),
+            max_body_len,
+        }
+    }
+
+    /// Sets the body limit; it never exceeds the receiving direction's own.
+    pub(crate) fn set_max_body_len(&mut self, max_body_len: u32) {
+        self.max_body_len = max_body_len.min(self.inner.recv().max_body_len());
+    }
+}
+
+impl Decoder for OwnedFrameDecoder {
+    type Item = Segment;
+    type Error = FrameError;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Segment>, FrameError> {
+        let Some(header) = src.first_chunk::<HEADER_LEN>() else {
+            return Ok(None);
+        };
+        let body_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        if body_len > self.inner.recv().max_body_len() {
+            // The inner decoder reports the oversized header.
+            return self.inner.decode(src);
+        }
+        if body_len > self.max_body_len {
+            return Err(FrameError::Oversized {
+                body_len,
+                max: self.max_body_len,
+            });
+        }
+        let frame_len = HEADER_LEN + usize::try_from(body_len).unwrap_or(usize::MAX);
+        if src.len() < frame_len {
+            // No reservation for the announced length: the buffer grows only as bytes arrive.
+            return Ok(None);
+        }
+        let mut shared = src.split_to(frame_len);
+        let mut own = BytesMut::from(&shared[..]);
+        shared.zeroize();
+        self.inner.decode(&mut own)
+    }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Segment>, FrameError> {
+        match self.decode(src)? {
+            Some(segment) => Ok(Some(segment)),
+            None => self.inner.decode_eof(src),
+        }
+    }
+}
+
+/// One framed TCP connection, server side.
+pub(crate) struct Conn {
+    reader: FramedRead<OwnedReadHalf, OwnedFrameDecoder>,
+    writer: FramedWrite<OwnedWriteHalf, FrameEncoder>,
+    inbox: VecDeque<RawMessage>,
+    anomalies: u32,
+    max_anomalies: u32,
+    last_rx: Instant,
+    /// Plaintext buffers of the most recent segment, kept so a login payload can be wiped.
+    last_payloads: Vec<Bytes>,
+    /// Largest payload read: `limits.max_login_frame` until [`Conn::logged_in`].
+    payload_limit: usize,
+    /// How messages are parsed: [`crate::protocol::PRE_AUTH_LIMITS`] until [`Conn::logged_in`].
+    parse_limits: ParseLimits,
+    max_client_frame: u32,
+    send_timeout: Duration,
+}
+
+impl Conn {
+    pub(crate) fn new(stream: TcpStream, settings: &ConnSettings) -> Self {
+        let recv_config = FrameConfig {
+            strictness: Strictness::Strict,
+            max_body_len: settings.max_client_frame,
+            max_inflated_len: usize::try_from(settings.max_client_frame).unwrap_or(usize::MAX),
+            ..FrameConfig::default()
+        };
+        let send_config = FrameConfig::default();
+        let recv = RecvDirection::new(&settings.keys, Direction::ClientToServer, &recv_config);
+        let send = SendDirection::new(&settings.keys, Direction::ServerToClient, &send_config);
+        let (read_half, write_half) = stream.into_split();
+        let login_frame = settings.max_login_frame.min(settings.max_client_frame);
+        let mut decoder = OwnedFrameDecoder::new(recv);
+        decoder.set_max_body_len(login_frame.saturating_add(LOGIN_BODY_SLACK));
+        Self {
+            reader: FramedRead::new(read_half, decoder),
+            writer: FramedWrite::new(write_half, FrameEncoder::new(send)),
+            inbox: VecDeque::new(),
+            anomalies: 0,
+            max_anomalies: settings.max_anomalies,
+            last_rx: Instant::now(),
+            last_payloads: Vec::new(),
+            payload_limit: usize::try_from(login_frame).unwrap_or(usize::MAX),
+            parse_limits: crate::protocol::PRE_AUTH_LIMITS,
+            max_client_frame: settings.max_client_frame,
+            send_timeout: settings.send_timeout,
+        }
+    }
+
+    /// The connection has logged in: from now on frames up to `limits.max_client_frame` are
+    /// read, and messages parsed within [`crate::protocol::IN_GAME_LIMITS`].
+    pub(crate) fn logged_in(&mut self) {
+        self.payload_limit = usize::try_from(self.max_client_frame).unwrap_or(usize::MAX);
+        self.parse_limits = crate::protocol::IN_GAME_LIMITS;
+        self.reader
+            .decoder_mut()
+            .set_max_body_len(self.max_client_frame);
+    }
+
+    /// The parse limits in force, for decoding a received message into its typed form.
+    pub(crate) fn parse_limits(&self) -> ParseLimits {
+        self.parse_limits
+    }
+
+    /// When the last frame arrived (or the connection opened).
+    pub(crate) fn last_rx(&self) -> Instant {
+        self.last_rx
+    }
+
+    /// The next message. Frames that carry no message (empty leads, padding-only frames) are
+    /// skipped. Cancel-safe: the only await point is the frame read, which keeps partial input
+    /// buffered.
+    pub(crate) async fn recv(&mut self) -> Result<RawMessage, ConnError> {
+        loop {
+            if let Some(message) = self.inbox.pop_front() {
+                return Ok(message);
+            }
+            let segment = match self.reader.next().await {
+                None => return Err(ConnError::Closed),
+                Some(Err(error)) => return Err(error.into()),
+                Some(Ok(segment)) => segment,
+            };
+            self.last_rx = Instant::now();
+            if !segment.anomalies.is_empty() {
+                for anomaly in &segment.anomalies {
+                    debug!(%anomaly, "frame anomaly");
+                }
+                self.note_anomalies(segment.anomalies.len())?;
+            }
+            self.last_payloads.clear();
+            if segment.payload.is_empty() {
+                trace!(flag = ?segment.flag, "frame without messages");
+                continue;
+            }
+            if segment.payload.len() > self.payload_limit {
+                let len = segment.payload.len();
+                // Never parsed; it may still hold a ticket, so wipe it.
+                wipe(segment.payload);
+                wipe(segment.compressed);
+                return Err(ConnError::LoginFrameTooLarge {
+                    len,
+                    limit: self.payload_limit,
+                });
+            }
+            let limits = self.parse_limits;
+            let mut walk = split_messages_with(segment.payload.clone(), limits);
+            for split in walk.by_ref() {
+                match split.message {
+                    Ok(message) => self.inbox.push_back(message),
+                    Err(anomaly) => {
+                        debug!(anomaly = %anomaly_kind(&anomaly), "malformed message");
+                        self.note_anomalies(1)?;
+                    }
+                }
+            }
+            if walk.stopped_at_limit() {
+                debug!(
+                    limit = limits.max_messages,
+                    "more messages in one frame than the parse limits allow; the rest was dropped"
+                );
+            }
+            self.last_payloads.push(segment.payload);
+            if !segment.compressed.is_empty() {
+                self.last_payloads.push(segment.compressed);
+            }
+        }
+    }
+
+    /// Counts anomalies that are not frame-layer ones (a known message that does not decode).
+    pub(crate) fn note_anomalies(&mut self, count: usize) -> Result<(), ConnError> {
+        self.anomalies = self
+            .anomalies
+            .saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+        if self.anomalies > self.max_anomalies {
+            Err(ConnError::Anomalies(self.anomalies))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Wipes the plaintext of the most recent segment (a login): the decrypted frame body and,
+    /// for a compressed frame, the inflated messages. A buffer can only be wiped when nothing
+    /// else references it, so callers drop the decoded message first; one still shared is
+    /// reported at trace level. Out of reach: the zlib inflater's 32 KiB history, which keeps
+    /// the last inflated bytes until the connection's inflater is dropped.
+    pub(crate) fn scrub_last_segment(&mut self) {
+        for payload in self.last_payloads.drain(..) {
+            wipe(payload);
+        }
+    }
+
+    /// Sends one message in its own flag-0 frame, within the send timeout.
+    pub(crate) async fn send(&mut self, message: &RawMessage) -> Result<(), ConnError> {
+        let frame = frame(message)?;
+        match tokio::time::timeout(self.send_timeout, self.writer.send(frame)).await {
+            Ok(sent) => Ok(sent?),
+            Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
+        }
+    }
+
+    /// Sends several messages, one frame each, with a single flush, all within the send
+    /// timeout.
+    pub(crate) async fn send_all(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
+        let writer = &mut self.writer;
+        let sent = tokio::time::timeout(self.send_timeout, async move {
+            for message in messages {
+                writer.feed(frame(message)?).await?;
+            }
+            writer.flush().await?;
+            Ok::<(), ConnError>(())
+        });
+        match sent.await {
+            Ok(sent) => sent,
+            Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
+        }
+    }
+}
+
+/// Zeroes a received buffer if nothing else references it; one still shared is reported at
+/// trace level.
+fn wipe(buffer: Bytes) {
+    if buffer.is_empty() {
+        return;
+    }
+    match buffer.try_into_mut() {
+        Ok(mut buffer) => buffer.zeroize(),
+        Err(_) => trace!("segment buffer still shared; not wiped"),
+    }
+}
+
+/// One flag-0 frame holding `message`. The encoded bytes are wiped when the frame is dropped,
+/// since server messages carry session tokens.
+fn frame(message: &RawMessage) -> Result<OutFrame, ConnError> {
+    let mut encoded = Zeroizing::new(Vec::with_capacity(message.encoded_len()));
+    message.encode_into(&mut encoded)?;
+    Ok(OutFrame::plain(Bytes::from_owner(WipedBytes(encoded))))
+}
+
+/// A byte buffer that is zeroed when the last `Bytes` referencing it is dropped.
+struct WipedBytes(Zeroizing<Vec<u8>>);
+
+impl AsRef<[u8]> for WipedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Peer address formatting for logs (not secret).
+pub(crate) fn peer_ip(addr: &SocketAddr) -> IpAddr {
+    canonical_ip(addr.ip())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    #[test]
+    fn mapped_ipv6_peers_are_checked_as_ipv4() {
+        let acl = Acl::new(vec![
+            "127.0.0.0/8".parse().unwrap(),
+            "10.0.1.0/24".parse().unwrap(),
+        ]);
+        let mapped = IpAddr::V6(Ipv4Addr::new(10, 0, 1, 7).to_ipv6_mapped());
+        assert!(acl.allows(mapped));
+        assert!(acl.allows(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(!acl.allows(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 7))));
+        assert!(
+            !acl.allows(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            "::1 is not 127.0.0.0/8"
+        );
+        let outside = IpAddr::V6(Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped());
+        assert!(!acl.allows(outside));
+        assert_eq!(canonical_ip(mapped), IpAddr::V4(Ipv4Addr::new(10, 0, 1, 7)));
+
+        let v6 = Acl::new(vec!["::1/128".parse().unwrap()]);
+        assert!(v6.allows(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(!v6.allows(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn frames_get_their_own_allocation_and_can_be_wiped() {
+        use tokio_util::codec::Encoder;
+        let keys = FramingKeys::new([7; 16], [9; 16]);
+        let mut client = trove_frame::FrameCodec::new(&keys, trove_frame::Role::Client);
+        let mut wire = BytesMut::new();
+        client
+            .encode(
+                OutFrame::plain(Bytes::from_static(b"first plain payload")),
+                &mut wire,
+            )
+            .unwrap();
+        client
+            .encode(
+                OutFrame::deflated(Bytes::from(b"login ".repeat(40))),
+                &mut wire,
+            )
+            .unwrap();
+        let config = FrameConfig::default();
+        let mut decoder = OwnedFrameDecoder::new(RecvDirection::new(
+            &keys,
+            Direction::ClientToServer,
+            &config,
+        ));
+        // Byte by byte: partial frames wait for more input.
+        let mut buffer = BytesMut::new();
+        let mut segments = Vec::new();
+        for byte in wire {
+            buffer.extend_from_slice(&[byte]);
+            while let Some(segment) = decoder.decode(&mut buffer).unwrap() {
+                segments.push(segment);
+            }
+        }
+        assert!(buffer.is_empty());
+        assert_eq!(&segments[0].payload[..], b"first plain payload");
+        assert_eq!(&segments[1].payload[..], &b"login ".repeat(40)[..]);
+        for segment in segments {
+            for bytes in [segment.payload, segment.compressed] {
+                if !bytes.is_empty() {
+                    assert!(bytes.try_into_mut().is_ok(), "uniquely owned");
+                }
+            }
+        }
+
+        // An oversized header still fails at once, before the body arrives.
+        let small = FrameConfig {
+            max_body_len: 32,
+            ..FrameConfig::default()
+        };
+        let mut decoder =
+            OwnedFrameDecoder::new(RecvDirection::new(&keys, Direction::ClientToServer, &small));
+        let mut header = BytesMut::from(&[64u8, 0, 0, 0, 0][..]);
+        assert!(matches!(
+            decoder.decode(&mut header),
+            Err(FrameError::Oversized { .. })
+        ));
+        let mut truncated = BytesMut::from(&[16u8, 0, 0, 0, 0, 1, 2][..]);
+        let mut decoder = OwnedFrameDecoder::new(RecvDirection::new(
+            &keys,
+            Direction::ClientToServer,
+            &config,
+        ));
+        assert!(matches!(
+            decoder.decode_eof(&mut truncated),
+            Err(FrameError::Truncated { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn accepted_sockets_get_the_dead_peer_settings() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let (server_side, _) = accepted.unwrap();
+        for (dead_peer, time, interval) in [
+            (Duration::from_secs(60), 30, 10),
+            // Scaled down: the probe timings never go below the kernel's one second.
+            (Duration::from_millis(1500), 1, 1),
+        ] {
+            tune_socket(&server_side, dead_peer).unwrap();
+            let socket = SockRef::from(&server_side);
+            assert!(socket.keepalive().unwrap());
+            assert!(socket.tcp_nodelay().unwrap());
+            assert_eq!(socket.tcp_user_timeout().unwrap(), Some(dead_peer));
+            assert_eq!(
+                socket.tcp_keepalive_time().unwrap(),
+                Duration::from_secs(time)
+            );
+            assert_eq!(
+                socket.tcp_keepalive_interval().unwrap(),
+                Duration::from_secs(interval)
+            );
+            assert_eq!(socket.tcp_keepalive_retries().unwrap(), KEEPALIVE_PROBES);
+        }
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn the_longest_configurable_dead_peer_time_still_tunes_the_socket() {
+        // timeouts.dead_peer may be a day; half of it is more keepalive idle time than the kernel
+        // takes (32767 s), and that refusal must not cost the other settings.
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let (server_side, _) = accepted.unwrap();
+        let day = Duration::from_secs(86_400);
+        tune_socket(&server_side, day).unwrap();
+        let socket = SockRef::from(&server_side);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(socket.tcp_user_timeout().unwrap(), Some(day));
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(MAX_PROBE_SECS)
+        );
+        assert_eq!(
+            socket.tcp_keepalive_interval().unwrap(),
+            Duration::from_secs(86_400 / 6)
+        );
+        drop(client);
+    }
+
+    #[test]
+    fn anomalies_are_described_without_payload_numbers() {
+        // 0x41424344 would be four bytes of whatever the peer sent ("ABCD", say a ticket's).
+        let total = 0x4142_4344u32;
+        let described = [
+            Anomaly::Overrun {
+                offset: 3,
+                total,
+                available: 9,
+            },
+            Anomaly::TooShort { offset: 3, total },
+            Anomaly::Body {
+                offset: 3,
+                type_id: total,
+                error: FieldsError::MissingEndMarker,
+            },
+            Anomaly::Body {
+                offset: 3,
+                type_id: total,
+                error: FieldsError::TooManyFields { limit: 64 },
+            },
+        ]
+        .map(|anomaly| anomaly_kind(&anomaly));
+        for text in &described {
+            for leak in [
+                total.to_string(),
+                format!("{total:08X}"),
+                format!("{total:x}"),
+            ] {
+                assert!(!text.contains(&leak), "{text}");
+            }
+        }
+        assert!(described[3].contains("more than 64 fields"));
+    }
+
+    #[test]
+    fn limiter_counts_per_canonical_address() {
+        let limiter = ConnLimiter::new(2);
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 1, 7));
+        let mapped = IpAddr::V6(Ipv4Addr::new(10, 0, 1, 7).to_ipv6_mapped());
+        let first = limiter.try_acquire(ip).unwrap();
+        let second = limiter.try_acquire(mapped).unwrap();
+        assert!(
+            limiter.try_acquire(ip).is_none(),
+            "mapped and plain share a slot"
+        );
+        assert!(
+            limiter
+                .try_acquire(IpAddr::V4(Ipv4Addr::LOCALHOST))
+                .is_some()
+        );
+        drop(first);
+        assert_eq!(limiter.count(ip), 1);
+        let third = limiter.try_acquire(ip).unwrap();
+        drop((second, third));
+        assert_eq!(limiter.count(ip), 0);
+    }
+}

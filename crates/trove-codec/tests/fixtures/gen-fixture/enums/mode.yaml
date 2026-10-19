@@ -1,0 +1,6 @@
+mode:
+  repr: u32
+  values:
+    off: 0
+    on: 1
+    auto_select: {value: 7, notes: "a value with notes"}

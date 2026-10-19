@@ -1,0 +1,266 @@
+# Protocol description
+
+This folder describes the Trove wire protocol per client build, in YAML. `trove-schema` loads and validates it (`Catalog::load("protocol")`), `cargo xtask gen-proto` turns it into Rust types under `crates/trove-codec/src/generated/`, and `trove-codec` decodes, redacts and encodes messages with it. `trovecap` (`crates/trove-tools`) uses it to decode, redact and compare captures.
+
+Supporting a new client build should mean adding a profile and, when the messages changed, a new schema set. Code changes should be the exception.
+
+## Layout
+
+```
+protocol/
+  README.md
+  seeds/p1-messages.yaml            research input from docs/research/p1-message-layer.md (read-only)
+  profiles/<BUILD>.yaml             one per client build
+  schemas/<set>/
+    schema.yaml                     set metadata
+    types.yaml                      top-level type table: name -> id, direction, connection, provenance
+    inner_types.yaml                types carried inside envelopes (same id space)
+    messages/*.yaml                 field layouts, one message per mapping key
+    enums/*.yaml                    named integer values
+    blobs.yaml                      layouts of typed blobs inside wire-6 fields
+```
+
+Keep mapping keys sorted by name and fields in ascending field number. Write type ids as `"0x"` plus eight hex digits, quoted (`"0x0609C1E0"`). Long notes go in folded blocks (`>-`). Together these keep `git diff` between two builds readable.
+
+## Profiles
+
+A profile names a build, the files that fingerprint it, the string its handshakes carry, the frame-layer parameters and the schema set it speaks. Excerpt from `profiles/STABLE-103-455-A-339046.yaml`:
+
+```yaml
+build: STABLE-103-455-A-339046
+manifest_version: STABLE-103-455-A-339046
+status: provisional
+schema_set: p1-103-453
+executables:
+  Trove_x64.exe: 01832de75604e77e83713acf8a6489947dd6064d2f190b6bcde1c9fdf7f56027
+version_check:
+  value: STABLE-103-455
+  status: inferred
+  rule: "the first three dash-separated parts of the manifest version, upper-cased ..."
+framing:
+  cipher: aes-128-cfb128
+  padding: x923-16
+  compression: zlib-per-direction-sync-flush
+  key: {source: exe, file: Trove_x64.exe, offset: "0x010DFED0", len: 16, sha256: f61a6c5e...}
+  iv: {source: exe, file: Trove_x64.exe, offset: "0x010DFEE0", len: 16, sha256: 93a22d7b...}
+  status: inferred
+```
+
+| Key | Meaning |
+|---|---|
+| `build` | Build id. Must equal the file name. |
+| `manifest_version` | First line of the install's `manifest.txt`, without `version `. One profile per manifest version, so a lookup by install is unambiguous. |
+| `status` | `provisional` (built from prior art and static checks) or `supported` (verified end to end). |
+| `schema_set` | A directory under `schemas/`. |
+| `executables` | Files relative to the `Live` folder and their SHA-256. A digest may appear in one profile only, so a lookup by exe hash is unambiguous. |
+| `version_check` | `value` sent in field 0 of both handshakes, `status` (`inferred` or `confirmed`) and the `rule` that derives it. `trove_schema::derive_version_check` implements the current rule. |
+| `framing` | Cipher, padding and compression names, then where the AES key and IV sit in the exe: `source: exe`, `file`, `offset` (quoted hex), `len` (16 for AES-128) and the SHA-256 of the bytes. Never the bytes themselves. |
+| `exe_registry` | Optional. Ids the exe registers with its message base constructor that the schema set does not name, with their hit counts, plus the `total` of registered ids. Useful when an unknown id shows up in a capture. |
+| `notes` | Free text. |
+
+`trove_codec::load_framing_keys` reads the key and IV from the user's install at these offsets and refuses them unless both digests match. `load_framing_keys_from_secrets` reads `secrets/framing-p1.yaml` (git-ignored) instead.
+
+## Schema sets
+
+`schema.yaml` holds the set's `name` (equal to its directory), `description`, `status`, `source` and `notes`.
+
+`types.yaml` maps each top-level type name to its entry:
+
+```yaml
+AUTH_LOGIN:
+  id: "0x06BC3345"
+  direction: c2s            # c2s | s2c | both | unknown
+  connection: as            # as | world | mapdata | any | unknown
+  also_on: []               # other connections it was seen on
+  provenance:
+    source: "P1/src/utils/proto/type_names.hpp:21, label Login(auth); P1 encodes it"
+    exe_hits: 2
+    verified_on: []         # build ids whose captures confirmed the entry
+  notes: ""
+```
+
+`inner_types.yaml` has the same shape for types that travel inside an envelope. They share the id space with top-level types, and the same id can mean different things in different places: `0x087ED254` is `AUTH_USER_ACK_REQ` at top level, `SD_SET_USERNAME` inside `AUTH_SESSION_DATA` and `NM_USERNAME` inside `NET_NM`.
+
+Every type needs a message entry in `messages/*.yaml`, even an empty one (`fields: []`). A message entry that is no type is a nested struct and must be used by some `kind: message` field.
+
+### Messages
+
+```yaml
+WORLD_POST_LOGIN_ACK:
+  fields:
+    - num: 0
+      name: account_id
+      kind: int
+      int: u64
+      sensitive: account_id
+      notes: "Glyph accountId"
+    - num: 1
+      name: session_nonce
+      kind: int
+      int: i32
+      sensitive: secret
+  examples:
+    - hex: "0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f"
+      note: "fake: account 12345678, nonce -5, token 77"
+  notes: "..."
+  cite: "P1/src/world/world_messages.cpp:99-109"
+```
+
+Message keys:
+
+| Key | Meaning |
+|---|---|
+| `fields` | Numbered fields in ascending order. |
+| `unnumbered_fields` | Fields prior art describes without a number (`name`, `kind`, `notes`). Documentation only; codecs never match them. |
+| `envelope` | Marks the message as an envelope (see below). |
+| `unknown_fields_sensitive` | Sensitivity for every field the entry does not name. `AUTH_RESP2` uses `secret` because its whole content is a session token of unknown layout. |
+| `examples` | Whole top-level messages in hex, header included, with fake values. Set `clean: false` when decoding the example reports anomalies on purpose. `crates/trove-codec/tests/examples.rs` round-trips every example. |
+| `notes`, `cite` | Free text and citations. |
+
+Field keys: `num`, `name` (snake_case), `kind`, then by kind `int` (`u8` to `u64`, `i8` to `i64`), `message`, `codec` or `enum`, and optionally `force_wire`, `optional`, `repeated`, `const`, `sensitive` and `notes`.
+
+| Kind | Accepted on receipt | Written as | Generated Rust type |
+|---|---|---|---|
+| `int` | wires 0, 1, 2, 3 | the value rule, or `force_wire` | the `int` type |
+| `bool` | wires 0 and 1 (0 or 1 on wires 2 and 3) | wire 0 or 1 | `bool` |
+| `string` | wire 6, UTF-8 | wire 6 | `String`, or `Secret<String>` when secret or personal |
+| `bytes` | wire 6 | wire 6 | `Bytes`, or `Secret<Vec<u8>>` |
+| `message` | wire 6 holding a field sequence that ends in `0x0F` | wire 6 | the nested struct |
+| `blob` | wire 6 | wire 6 | `Blob { codec, bytes }` |
+| `envelope_payload` | wire 6 | wire 6 | `EnvelopePayload` |
+| `any` | any wire | as received | `RawValue` |
+
+The value rule writes 0 as wire 0, 1 as wire 1, negatives as wire 2 (zigzag) and everything else as wire 3. `force_wire: varint` or `zigzag` records a sender that ignores it: P1 always writes the AUTH_LOGIN account id with tag `0x13`, so that field has `force_wire: varint`. Decoders accept every integer wire either way.
+
+`optional: true` gives `Option<T>`, `repeated: true` gives `Vec<T>`. A `const` is what prior art always sent. Generated `Default` impls use it, and the schema-driven decoder reports a different value as an anomaly. The typed decoder accepts any value.
+
+`sensitive` is `none`, `secret` (tickets, signatures, session tokens), `account_id` or `personal` (emails, player names). Generated `Debug` prints these as `<secret N bytes>`, `<account_id>` or `<personal N bytes>`. `trove_codec::decode` does the same in its text and JSON output. `trove_codec::Redactor` replaces them in captures: run `Redactor::learn` over every message of a capture first, then `Redactor::apply` on each (or `Redactor::apply_payload` on each segment payload, which also drops bytes that do not parse), so that a value seen unmarked before its marked occurrence is caught too.
+
+### Envelopes
+
+`AUTH_SESSION_DATA` and `NET_NM` carry an inner field sequence whose layout depends on another field:
+
+```yaml
+NET_NM:
+  envelope:
+    payload_field: 1        # a field of kind envelope_payload
+    type_field: 2           # an int field of type u32 holding the inner type id
+    inner: [NM_RECV_LOGIN, NM_REQUEST_NAME, NM_USERNAME, NM_WORLD_INFO]
+```
+
+For each envelope the generator emits an `<Envelope>Inner` enum, `inner()` to decode the payload and `wrap()` to build the envelope around an inner message.
+
+### Enums and blobs
+
+`enums/*.yaml` maps an enum name to `repr`, `values` (`name: value`, or `name: {value, notes}`), `notes` and `cite`. An `int` field can refer to one with `enum:`. The generator emits the values as constants.
+
+`blobs.yaml` describes layouts carried inside wire-6 fields (`NetEventParams`, `ReflectionBody`, ...). The codec keeps blobs as bytes; the layouts are for tools and later decoders. A blob may `wraps` another after a `transform` (`ZlibReflectionBody` is zlib around `ReflectionBody`).
+
+## What loading checks
+
+`Catalog::load` reads every file before it reports, then lists each problem with its file and key path. It rejects:
+
+- duplicate type ids among top-level types, duplicate names, and inner types that share an id within one envelope;
+- references to unknown messages, blob codecs, enums or inner types, types without a message entry, messages nobody uses, and inner types no envelope carries;
+- two fields with one number, and fields out of order;
+- attributes that do not fit the kind: an `int:` on a string, a `const` outside the integer range, `force_wire` on a non-integer, a sensitivity the kind cannot carry;
+- nested messages that contain themselves;
+- profiles that name an unknown schema set, or whose build differs from the file name;
+- malformed digests or offsets, a key or IV length the cipher does not use, and paths that leave the install folder;
+- a digest or a manifest version listed by two profiles;
+- registry ids that the profile's schema set already names;
+- unknown YAML keys, which catches typos.
+
+## Provenance rules
+
+- Every type entry cites where its id comes from in `provenance.source`. `exe_hits` counts little-endian occurrences in `Trove_x64.exe` of STABLE-103-455-A-339046 (docs/research/s2-static-exe-check.md).
+- `verified_on` stays empty until a capture of a build confirms the entry. Then add that build id.
+- Mark a reading nobody states as INFERRED and a claim a review could not confirm as UNVERIFIED, as the research notes do.
+- Examples and notes use fake values only: account 12345678, channel 123, `example.invalid` addresses, placeholder tickets. Never put a ticket, signature, account id, email, capture byte or key byte here. Profiles carry key and IV offsets and digests only.
+- Files derived from prior art say so in a header comment with repository, commit and license; see THIRD_PARTY_NOTICES.md.
+- `seeds/` is research input and is not edited. The schema sets were converted from it once and are maintained by hand from now on.
+
+## Commands
+
+```sh
+cargo xtask gen-proto           # validate protocol/ and regenerate crates/trove-codec/src/generated/
+cargo xtask gen-proto --check   # exit non-zero when the committed generated code is stale
+cargo test -p trove-schema -p trove-codec -p trove-proto-gen
+```
+
+`gen-proto` also regenerates the generator's test fixture (`crates/trove-codec/tests/fixtures/gen-fixture/` to `crates/trove-codec/tests/generated/`). The generated files are formatted by prettyplease and skipped by rustfmt, so `cargo fmt` and `--check` agree.
+
+## Migrating after a client patch
+
+The install is read-only throughout. Run the commands against the `Live` folder of the patched client (the workspace copy lives at `Trove/Games/Trove/Live`).
+
+1. Fingerprint the build.
+
+   ```sh
+   LIVE=<install>/Games/Trove/Live
+   head -1 "$LIVE/manifest.txt"
+   sha256sum "$LIVE/Trove_x64.exe" "$LIVE/xldr_Trove_GL_loader_x64.exe"
+   ```
+
+2. Add a profile. Copy `profiles/STABLE-103-455-A-339046.yaml` to `profiles/<BUILD>.yaml` and update `build`, `manifest_version`, `executables` and `version_check.value`. Keep `status: provisional` and the `inferred` statuses until captures say otherwise.
+
+3. Check the key and IV. `cargo test -p trove-codec --test keys` picks the profile whose `manifest_version` matches the install's `manifest.txt` and verifies both digests at the profile's offsets. It never prints key bytes.
+
+   ```sh
+   TROVE_INSTALL="$LIVE" cargo test -p trove-codec --test keys
+   ```
+
+   A digest mismatch means the bytes moved or changed. Find them again with the method in docs/research/s2-static-exe-check.md section 1, then update `offset` (and `sha256`, if the bytes changed) in the profile.
+
+4. Capture one session on the new build and process it in the same sitting, under the rules of `docs/runbooks/S1-official-capture.md`. That is `tools/capture.sh start <purpose>`, play, `tools/capture.sh stop`, the commands below from the session directory on the tmpfs, then `tools/capture.sh purge`. Build trovecap first with `cargo build --release -p trove-tools`; `stop` prints the path it will use.
+
+   ```sh
+   trovecap extract --pcap raw.pcap --meta meta.yaml --out session.jsonl
+   trovecap redact session.jsonl --out <session>.redacted.session.jsonl
+   ```
+
+   `extract` picks the profile by the manifest version and exe digest that `meta.yaml` recorded (`--profile <BUILD>` overrides it). It reads the key and IV from the install (`--install <Live folder>`), or from `--secrets <dir>` holding `framing-p1.yaml`. Its summary includes the S2 self-check: PASS when each AS connection starts with an `AUTH_HANDSHAKE`, shown with the version string it carries. Compare that string with `version_check.value`. A FAIL (exit 4) means the key and IV moved, or the client re-keyed with its optional RSA key exchange (`docs/research/p1-frame-layer.md` section 5, `docs/10-risk-register.md`); report it before any further official session. Only the redacted file outlives the sitting.
+
+5. See what changed, from the redacted session.
+
+   ```sh
+   trovecap opcodescan <session>.redacted.session.jsonl
+   trovecap replay --offline <session>.redacted.session.jsonl
+   trovecap decode <session>.redacted.session.jsonl --type <NAME_OR_ID>
+   ```
+
+   `opcodescan` lists every type id with counts, directions, connection roles and sizes. It marks each one as named in the schema set, registered in the exe but unnamed (the profile's `exe_registry`), or unknown, and lists the schema types that never appeared. `replay --offline` re-encodes every message and re-seals every frame with test keys; it exits 5 on any difference. `decode` masks sensitive values and lists, per message, what does not fit the schema. `decode` and `opcodescan` read the session with the schema set it recorded at extract time, unless `--schema-set <name>` names another set under `schemas/`; both say which set they used. `decode` takes another set only for a redacted file, since an unredacted one is masked by its own set's sensitivity marks.
+
+6. Decide on the schema set. Type ids did not change between the two builds compared so far (H14, s2-static-exe-check.md section 2.2), so start from the current set. If captures show changes, copy it instead of editing it in place, so older builds keep their layouts:
+
+   ```sh
+   cp -r protocol/schemas/p1-103-453 protocol/schemas/<new-set>
+   ```
+
+   Set `name:` in the copy's `schema.yaml` and the new profile's `schema_set`, then edit `types.yaml` and `messages/` from the capture analysis. Review the result:
+
+   ```sh
+   trovecap schemadiff --from protocol/schemas/p1-103-453 --to protocol/schemas/<new-set>
+   trovecap schemadiff --from protocol/profiles/STABLE-103-455-A-339046.yaml --to protocol/profiles/<BUILD>.yaml
+   ```
+
+   `schemadiff` lists type ids added, removed, renamed or renumbered and field changes per message. Sensitivity changes get a list of their own, since they decide what redaction hides. Between two profiles it also compares the digests, the key and IV locations and the exe registry. troved (`protocol::SCHEMA_SET`) and trove-client (`choices::msgs`) speak only the generated types of `p1-103-453` today, so a new set also means pointing them at its generated module.
+
+   Then read the kept redacted session with the new set. Its raw data was purged in the sitting it was captured in, so this is the only way to check the set against the capture:
+
+   ```sh
+   trovecap opcodescan <session>.redacted.session.jsonl --schema-set <new-set>
+   trovecap decode <session>.redacted.session.jsonl --schema-set <new-set> --type <NAME_OR_ID>
+   ```
+
+   The session still records the set it was extracted with, and the output names both. `opcodescan` then marks every type the new set names as named, and `decode` lists what still does not fit.
+
+7. Regenerate and test.
+
+   ```sh
+   cargo xtask gen-proto
+   cargo test -p trove-schema -p trove-codec -p trove-proto-gen
+   cargo xtask gen-proto --check
+   ```
+
+8. Once captures of the build confirm entries, add the build id to their `verified_on`, set `version_check.status` and `framing.status` to `confirmed`, and move the profile to `status: supported`.

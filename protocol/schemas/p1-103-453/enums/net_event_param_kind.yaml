@@ -1,0 +1,38 @@
+# NetEventParams entry kinds (blobs.yaml).
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+net_event_param_kind:
+  repr: i32
+  values:
+    int:
+      value: 0
+      notes: "int: zigzag varint (first byte 00)"
+    uint:
+      value: 1
+      notes: "uint or bool: varint (first byte 02)"
+    int64:
+      value: 3
+      notes: "int64: 8 bytes little-endian (first byte 06)"
+    string:
+      value: 4
+      notes: "string: varint length + bytes (first byte 08)"
+    f32:
+      value: 5
+      notes: "f32: 4 bytes little-endian (first byte 0a)"
+    f64:
+      value: 6
+      notes: "f64: 8 bytes little-endian (first byte 0c)"
+    vec3f:
+      value: 7
+      notes: "vec3f: 3 x f32 little-endian; P1 never encodes it (first byte 0e)"
+    vec3:
+      value: 8
+      notes: "vec3: 3 zigzag varints; P1 never encodes it (first byte 10)"
+    vec3_array:
+      value: 11
+      notes: "vec3 array: varint count, then count x (3 zigzag varints); P1 never encodes it (first byte 16)"
+  notes: >-
+    Kinds of NetEventParams entries; each entry starts with its kind as a zigzag varint. 2, 9, 10, 12 or more,
+    and any negative kind (odd first byte) make P1's parser fail; it also rejects an empty blob, which P1's
+    own encoder writes for an event without params.
+  cite: "P1/src/utils/proto/proto.hpp:210-318, P1/src/api/api_messages.cpp:60-94"

@@ -1,0 +1,173 @@
+//! Schema migrations, tracked with `PRAGMA user_version`.
+//!
+//! Each migration is an SQL file `migrations/NNNN_name.sql` embedded at compile time. They run in
+//! order, each in its own transaction together with the `user_version` bump, so a crash leaves the
+//! database at a whole version. Existing migrations are never edited; changes get a new file.
+
+use rusqlite::Connection;
+use tracing::info;
+
+use crate::error::{Result, StoreError};
+
+struct Migration {
+    version: u32,
+    file: &'static str,
+    sql: &'static str,
+}
+
+macro_rules! migration {
+    ($version:literal, $file:literal) => {
+        Migration {
+            version: $version,
+            file: $file,
+            sql: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/", $file)),
+        }
+    };
+}
+
+const MIGRATIONS: &[Migration] = &[migration!(1, "0001_initial.sql")];
+
+/// Schema version produced by the newest embedded migration.
+pub(crate) fn latest_version() -> u32 {
+    MIGRATIONS.last().map_or(0, |migration| migration.version)
+}
+
+/// Current `user_version` of the database.
+pub(crate) fn current_version(conn: &Connection) -> Result<u32> {
+    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/// Brings the schema up to [`latest_version`] and returns it.
+pub(crate) fn run(conn: &mut Connection) -> Result<u32> {
+    let found = current_version(conn)?;
+    let supported = latest_version();
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
+    }
+    for migration in MIGRATIONS
+        .iter()
+        .filter(|migration| migration.version > found)
+    {
+        let tx = conn.transaction()?;
+        tx.execute_batch(migration.sql)?;
+        tx.pragma_update(None, "user_version", migration.version)?;
+        let violations: i64 =
+            tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        if violations > 0 {
+            return Err(StoreError::MigrationIntegrity {
+                version: migration.version,
+                violations,
+            });
+        }
+        tx.commit()?;
+        info!(
+            version = migration.version,
+            file = migration.file,
+            "applied schema migration"
+        );
+    }
+    Ok(supported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+
+    #[test]
+    fn migrations_are_contiguous_and_named_after_their_version() {
+        for (index, migration) in MIGRATIONS.iter().enumerate() {
+            let expected = u32::try_from(index + 1).unwrap();
+            assert_eq!(migration.version, expected);
+            assert!(
+                migration.file.starts_with(&format!("{expected:04}_"))
+                    && migration.file.ends_with(".sql"),
+                "{} does not match NNNN_name.sql for version {expected}",
+                migration.file
+            );
+        }
+    }
+
+    #[test]
+    fn every_sql_file_in_the_directory_is_embedded() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".sql"))
+            .collect();
+        on_disk.sort();
+        let embedded: Vec<&str> = MIGRATIONS.iter().map(|migration| migration.file).collect();
+        assert_eq!(on_disk, embedded);
+    }
+
+    #[test]
+    fn fresh_database_reaches_latest_version_with_full_schema() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.schema_version().unwrap(), latest_version());
+        let mut tables: Vec<String> = store
+            .conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        tables.sort();
+        assert_eq!(
+            tables,
+            [
+                "accounts",
+                "audit_log",
+                "characters",
+                "chunk_edits",
+                "collections",
+                "cornerstones",
+                "import_staging",
+                "inventory",
+                "profile_meta",
+                "profile_snapshots",
+                "protected_areas",
+                "worlds",
+            ]
+        );
+        let mut triggers: Vec<String> = store
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'audit_log' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        triggers.sort();
+        assert_eq!(
+            triggers,
+            [
+                "audit_log_no_delete",
+                "audit_log_no_replace",
+                "audit_log_no_update"
+            ]
+        );
+    }
+
+    #[test]
+    fn rerunning_is_a_no_op() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(run(&mut store.conn).unwrap(), latest_version());
+        assert_eq!(current_version(&store.conn).unwrap(), latest_version());
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", latest_version() + 1)
+            .unwrap();
+        let err = run(&mut conn).unwrap_err();
+        assert!(matches!(err, StoreError::SchemaTooNew { found, supported }
+            if found == latest_version() + 1 && supported == latest_version()));
+    }
+}

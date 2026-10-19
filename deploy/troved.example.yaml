@@ -1,0 +1,144 @@
+# troved.example.yaml: example configuration for troved (docs/05 §4). Every key is shown with its
+# default or an example value. Install as /etc/troved/troved.yaml, owned root:troved, mode 0640:
+#   sudo install -m 0640 -o root -g troved deploy/troved.example.yaml /etc/troved/troved.yaml
+# troved runs under ProtectHome=tmpfs: it can read nothing under /home except the game install
+# (BindReadOnlyPaths= in troved.service), so every other path here must live outside /home.
+
+# The user's own game install: the Games/Trove/Live directory. Read-only; never written.
+# Must be the same path as BindReadOnlyPaths= in /etc/systemd/system/troved.service.
+install:
+  path: /home/USER/.local/share/Steam/steamapps/common/Trove/Games/Trove/Live
+
+# Where troved accepts game connections.
+listen:
+  # AuthServer + lobby stage. Port 6560 is fixed by the client's launch argument
+  # -C "[AuthServer] Address = <name>:6560|..."; the hosts block (tools/redirect.sh) sends the 12
+  # AuthServer names to one of these addresses. 127.0.0.1 serves the client on this host; add the
+  # LAN (or WireGuard) address so the friend's client can connect.
+  as:
+    - 127.0.0.1:6560
+    - 10.0.1.12:6560
+  # Addresses the world instances bind; each instance gets one port from world.port_base upward.
+  world:
+    - 127.0.0.1
+    - 10.0.1.12
+
+world:
+  # First world port. Instances use port_base .. port_base + port_count - 1 (37001-37099 here);
+  # keep deploy/nftables/troved.nft in sync.
+  port_base: 37001
+  port_count: 99
+  # Address handed to clients in the world assignment (the NM reply). Every player must reach it,
+  # including the client on this host, so use the LAN or WireGuard address rather than 127.0.0.1
+  # once a second machine plays. Literal IP versus hostname is settled by spike S2b.
+  public_world_address: 10.0.1.12
+  # Where the block palette and the class table of the worlds come from: `install` reads them from
+  # install.path (read-only; troved refuses to start if it cannot). `placeholder` is a built-in
+  # stand-in (build 103-455's 20 class names, four made-up blocks) for test fixtures and dry runs
+  # on an install without archives; never for play, since blocks saved under it name placeholder
+  # paths that a real palette does not have.
+  content: install
+
+store:
+  # SQLite database (WAL). Lives in troved's StateDirectory.
+  db_path: /var/lib/troved/troved.db
+
+admin:
+  # JSON-lines admin socket used by trovectl (mode 0660). Members of `group` may connect; root and
+  # the troved user always may. trovectl finds it at this path or via TROVED_ADMIN_SOCK.
+  socket: /run/troved/admin.sock
+  group: troved-admin
+
+access:
+  # Source networks allowed to open AS and world connections. Checked by troved in addition to
+  # IPAddressAllow= in troved.service and the nftables rules. Accounts are allow-listed separately
+  # (trovectl account allow / allow-pending); unknown accounts are refused, never forwarded.
+  allowed_cidrs:
+    - 127.0.0.0/8
+    - 10.0.1.0/24
+    # - 10.66.0.2/32          # the friend's WireGuard address
+
+relay:
+  # Official AuthServer endpoints for the one-time import relay (docs/03 §2.6). Literal IP:port
+  # only, never hostnames: while redirection is on, the AuthServer names resolve to troved itself.
+  # Copy them from the S1 endpoint table (endpoints.md) and allow them in systemd with
+  # deploy/relay-import.conf while an import is armed. Empty disables the relay: no import can run.
+  # The current troved build has no relay yet: it ignores this list (with a warning when it is not
+  # empty) and refuses a first entrance; `trovectl import skip <account> --yes` lets a test account
+  # in with an empty profile.
+  upstream_as: []
+  # upstream_as:
+  #   - 51.77.91.76:6560
+  #   - 51.77.91.77:6560
+
+protocol:
+  # Protocol profiles and schemas: the repo's protocol/ directory, installed outside /home
+  # (deploy/INSTALL.md). A client build is matched to a profile by manifest version + exe sha256;
+  # troved refuses to start when no profile matches both.
+  profiles_dir: /usr/local/share/troveps/protocol/profiles
+  schemas_dir: /usr/local/share/troveps/protocol/schemas
+  # Fallback key material (the repo's secrets/, never committed). troved reads the framing key
+  # and IV from the install at the profile's offsets; only if that fails does it try the *.yaml
+  # files here (key_hex and iv_hex, e.g. framing-p1.yaml) and use the first whose digests match
+  # the profile. Directory root:troved 0750, files 0640.
+  secrets_dir: /etc/troved/secrets
+
+logging:
+  # tracing filter in RUST_LOG syntax, e.g. "info,troved::relay=debug". Tickets, signatures and
+  # session tokens are never logged at any level; Glyph account ids and emails appear only masked
+  # (local ids) at info and above.
+  level: info
+  # text or json; journald adds the timestamps.
+  format: text
+
+golden:
+  # Redacted golden sessions for replay tests (docs/06): metadata in the repo under
+  # captures/golden/, data here. Group troved-admin may add files (deploy/tmpfiles.d/troved.conf).
+  dir: /var/lib/troved/golden
+
+limits:
+  # Most simultaneous connections (AS, world and map data together) from one source address. A
+  # client uses three; a client trying several AuthServer hosts at once uses a few more.
+  connections_per_ip: 16
+  # Largest client-to-server frame body troved accepts, in bytes; also the most one compressed
+  # client frame may inflate to. Parsing costs roughly 45 times the body size in memory, so this
+  # bounds what one client can make troved allocate. Logins are a few KiB.
+  max_client_frame: 1048576
+  # Largest frame troved reads from a connection that has not logged in yet (handshake and
+  # login); a larger one closes the connection before anything in it is parsed. At most
+  # max_client_frame. A login is the Glyph ticket plus a few fields, and every entitlement in
+  # the ticket adds about 330 bytes: raise this only if a real login is refused with
+  # "limits.max_login_frame" in the log.
+  max_login_frame: 262144
+  # Malformed frames or messages tolerated on one connection before troved closes it.
+  max_anomalies: 8
+  # Refused logins of unknown accounts kept in memory for `trovectl account pending`; the one seen
+  # least recently is dropped when the list is full.
+  pending_logins: 32
+
+timeouts:
+  # Seconds from connect until the handshake and login are done (AS: world assignment sent; world:
+  # login finished; map data: acknowledgement received). Slower connections are closed.
+  login: 30
+  # Seconds a client may stay silent before its connection counts as lost; 0, the default, never
+  # drops a client for silence. P1 never sends a keepalive and ignores the server's
+  # (docs/research/p1-message-layer.md §4.9), yet stays connected to the official servers, and it
+  # ends its whole run when the AS connection closes: dropping a silent client would end its
+  # session. Dead peers are found by dead_peer below instead. Set this only to drop clients that
+  # say nothing (S2b item 10 shows whether the real client sends keepalives). It is also how long
+  # troved waits for a client that has stopped reading to take data before it closes the
+  # connection (60 s when this is 0).
+  idle: 0
+  # Seconds after which a peer that has vanished (power loss, a dropped link) counts as dead: data
+  # troved sent that its TCP stack has not acknowledged for this long ends the connection
+  # (TCP_USER_TIMEOUT), and TCP keepalive probes start after half of it without traffic (at most
+  # 32767 s, the kernel's limit). troved writes a keepalive on every logged-in connection, so a
+  # dead peer is found within about keepalive + dead_peer seconds, while a live but silent client
+  # stays. A client whose game was closed or killed is not a dead peer: its sockets close at once.
+  dead_peer: 60
+  # Seconds between the NET_KEEPALIVE messages troved sends on every logged-in connection; must
+  # stay below 60.
+  keepalive: 20
+  # Seconds a world assignment waits for the client's world connection; the session (and its AS
+  # connection) ends when none arrives.
+  world_login: 60

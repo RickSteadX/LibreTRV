@@ -1,0 +1,852 @@
+//! The session registry: who is logged in, with which tokens, in memory only.
+//!
+//! A session starts when the AS accepts a login and sends the world assignment, and it holds
+//! the tokens of the next two steps: the `AUTH_RESP1` token the client presents in
+//! `WORLD_LOGIN`, then the `WORLD_LOGIN_FINISHED` token and the client's nonce that the
+//! map-data connection presents in `WORLD_POST_LOGIN_ACK`. Each token works once and is
+//! compared in constant time ([`crate::token`]); tokens are wiped when consumed or when the
+//! session ends, and are never persisted or logged.
+//!
+//! # Lifetime
+//!
+//! - Phase *awaiting world*: from the world assignment until `WORLD_LOGIN` succeeds. The AS
+//!   connection owns the session in this phase: if it closes, or no world login arrives within
+//!   `timeouts.world_login`, the session ends. INFERRED: P1 keeps its AS connection open for the
+//!   whole session and ends its run when it closes (p1-message-layer.md section 4.1).
+//! - Phase *in world*: the session lives while any of its connections (AS, world, map data) is
+//!   open, so a client that drops the AS connection after entering keeps playing.
+//! - Ending a session (replacement, timeout, `account deny`, shutdown) cancels its token, which
+//!   every connection of the session watches, so they all close.
+//! - The map-data token is tied to the world connection it was issued on: once that connection
+//!   ends, a map-data login with it is refused.
+//!
+//! # Denying an account
+//!
+//! `account deny` changes the store first, then [`Registry::deny`] ends the account's sessions
+//! and revokes a login of the account whose store check is already done: that login's
+//! [`Registry::complete_login`] fails instead of starting a session for an account the store
+//! now denies.
+//!
+//! # One session per account
+//!
+//! Per Glyph account: a new AS login is refused (the connection is closed) while another login
+//! of the account is being checked or its session is still awaiting the world login. Otherwise
+//! the new login proceeds, and once it is accepted its session replaces the older one, whose
+//! connections close. docs/05 asks for "one session per accountId, extra connects closed" for a
+//! client that connects to several AS hosts at once (S1 measures whether it does).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use tokio_util::sync::CancellationToken;
+use tracing::info;
+use trove_store::{AccountId, WorldId, mask_glyph_id};
+use zeroize::Zeroizing;
+
+use crate::net::lock;
+use crate::notify::Notifier;
+use crate::token::{Nonce, RandomError, Token};
+
+/// Where a session stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// The world assignment went out; the world login has not happened yet.
+    AwaitingWorld,
+    /// The world login succeeded.
+    InWorld,
+    /// The session is over.
+    Ended,
+}
+
+/// The account a login was accepted for.
+#[derive(Debug, Clone)]
+pub(crate) struct AccountInfo {
+    pub(crate) id: AccountId,
+    pub(crate) label: Option<String>,
+}
+
+/// The world a session was assigned to.
+#[derive(Debug, Clone)]
+pub(crate) struct Assignment {
+    pub(crate) world: WorldId,
+    pub(crate) world_name: String,
+}
+
+/// One logged-in account.
+pub(crate) struct Session {
+    pub(crate) id: u64,
+    glyph: u64,
+    pub(crate) account: AccountInfo,
+    pub(crate) assignment: Assignment,
+    pub(crate) started: SystemTime,
+    /// Cancelled when the session ends; every connection of the session watches it.
+    pub(crate) cancel: CancellationToken,
+    state: Mutex<State>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("id", &self.id)
+            .field("glyph", &mask_glyph_id(&self.glyph.to_string()))
+            .field("account", &self.account.id)
+            .field("world", &self.assignment.world)
+            .field("phase", &self.phase())
+            .finish_non_exhaustive()
+    }
+}
+
+struct State {
+    phase: Phase,
+    resp1: Option<Token>,
+    world: Option<WorldState>,
+    as_open: bool,
+    world_conns: u32,
+}
+
+struct WorldState {
+    entity: u64,
+    mapdata: Option<(Token, Nonce)>,
+    game: CancellationToken,
+}
+
+impl Session {
+    pub(crate) fn phase(&self) -> Phase {
+        lock(&self.state).phase
+    }
+
+    /// The masked Glyph account id, for logs.
+    pub(crate) fn masked_glyph(&self) -> String {
+        mask_glyph_id(&self.glyph.to_string())
+    }
+}
+
+/// Why an AS login could not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("another login of this account is in progress")]
+pub(crate) struct LoginBusy;
+
+/// Why an accepted AS login did not become a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CompleteError {
+    /// The account was denied while its login was being checked ([`Registry::deny`]).
+    #[error("the account was denied while its login was checked")]
+    Revoked,
+    /// No session token could be issued.
+    #[error(transparent)]
+    Random(#[from] RandomError),
+}
+
+/// Why a world or map-data login was refused. The messages never contain token values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum WorldRefusal {
+    #[error("no session of this account")]
+    NoSession,
+    #[error("the session is assigned to another world")]
+    WrongWorld,
+    #[error("the session is not waiting for this login")]
+    WrongPhase,
+    #[error("the world connection of this login has ended")]
+    WorldConnectionEnded,
+    #[error("the token was already used")]
+    TokenUsed,
+    #[error("the token or nonce does not match")]
+    Mismatch,
+    #[error("no token could be issued: {0}")]
+    Random(#[from] RandomError),
+}
+
+/// The right to finish a login for one account; dropping it without
+/// [`Registry::complete_login`] gives the account back.
+pub(crate) struct LoginClaim {
+    registry: Registry,
+    glyph: u64,
+    conn: u64,
+    done: bool,
+}
+
+impl Drop for LoginClaim {
+    fn drop(&mut self) {
+        if !self.done {
+            self.registry.release_claim(self.glyph, self.conn);
+        }
+    }
+}
+
+/// Held by the AS connection of a session.
+pub(crate) struct AsGuard {
+    registry: Registry,
+    session: Arc<Session>,
+}
+
+impl Drop for AsGuard {
+    fn drop(&mut self) {
+        let end = {
+            let mut state = lock(&self.session.state);
+            state.as_open = false;
+            match state.phase {
+                Phase::AwaitingWorld => Some("the AS connection closed before the world login"),
+                Phase::InWorld if state.world_conns == 0 => Some("every connection closed"),
+                _ => None,
+            }
+        };
+        if let Some(reason) = end {
+            self.registry.end(&self.session, reason);
+        }
+    }
+}
+
+/// Held by each world and map-data connection of a session.
+pub(crate) struct WorldGuard {
+    registry: Registry,
+    session: Arc<Session>,
+}
+
+impl Drop for WorldGuard {
+    fn drop(&mut self) {
+        let end = {
+            let mut state = lock(&self.session.state);
+            state.world_conns = state.world_conns.saturating_sub(1);
+            state.phase == Phase::InWorld && state.world_conns == 0 && !state.as_open
+        };
+        if end {
+            self.registry.end(&self.session, "every connection closed");
+        }
+    }
+}
+
+/// What a successful world login hands the world connection.
+pub(crate) struct WorldGrant {
+    pub(crate) session: Arc<Session>,
+    /// Keeps the session's connection count until the world connection ends.
+    pub(crate) _guard: WorldGuard,
+    /// The token for `WORLD_LOGIN_FINISHED`.
+    pub(crate) login_finished: Zeroizing<i64>,
+    /// Cancelled when this world connection ends (at the latest when the grant is dropped);
+    /// the map-data connection follows it, and its token dies with it.
+    pub(crate) game: CancellationToken,
+}
+
+impl Drop for WorldGrant {
+    fn drop(&mut self) {
+        self.game.cancel();
+    }
+}
+
+/// What a successful map-data login hands the map-data connection.
+pub(crate) struct MapDataGrant {
+    pub(crate) session: Arc<Session>,
+    /// Keeps the session's connection count until the map-data connection ends.
+    pub(crate) _guard: WorldGuard,
+    pub(crate) entity: u64,
+    pub(crate) game: CancellationToken,
+}
+
+/// A session as `status` reports it.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionSummary {
+    pub(crate) account: AccountInfo,
+    pub(crate) world_name: Option<String>,
+    pub(crate) started: SystemTime,
+}
+
+#[derive(Default)]
+struct Slot {
+    authenticating: Option<u64>,
+    session: Option<Arc<Session>>,
+}
+
+struct Inner {
+    slots: Mutex<HashMap<u64, Slot>>,
+    next_id: AtomicU64,
+    notifier: Arc<dyn Notifier>,
+}
+
+/// The registry. Cheap to clone.
+#[derive(Clone)]
+pub(crate) struct Registry {
+    inner: Arc<Inner>,
+}
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registry")
+            .field("accounts", &lock(&self.inner.slots).len())
+            .finish()
+    }
+}
+
+impl Registry {
+    pub(crate) fn new(notifier: Arc<dyn Notifier>) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                slots: Mutex::new(HashMap::new()),
+                next_id: AtomicU64::new(1),
+                notifier,
+            }),
+        }
+    }
+
+    /// Claims the account for the login on connection `conn`, unless another login of the
+    /// account is being checked or still awaits its world login.
+    pub(crate) fn begin_login(&self, glyph: u64, conn: u64) -> Result<LoginClaim, LoginBusy> {
+        let mut slots = lock(&self.inner.slots);
+        let slot = slots.entry(glyph).or_default();
+        let awaiting = slot
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase() == Phase::AwaitingWorld);
+        if slot.authenticating.is_some() || awaiting {
+            return Err(LoginBusy);
+        }
+        slot.authenticating = Some(conn);
+        Ok(LoginClaim {
+            registry: self.clone(),
+            glyph,
+            conn,
+            done: false,
+        })
+    }
+
+    fn release_claim(&self, glyph: u64, conn: u64) {
+        let mut slots = lock(&self.inner.slots);
+        if let Some(slot) = slots.get_mut(&glyph) {
+            if slot.authenticating == Some(conn) {
+                slot.authenticating = None;
+            }
+            if slot.authenticating.is_none() && slot.session.is_none() {
+                slots.remove(&glyph);
+            }
+        }
+    }
+
+    /// Accepts the claimed login: a new session awaiting its world login replaces (and ends)
+    /// any older session of the account. Returns the session, the guard the AS connection
+    /// holds, and the `AUTH_RESP1` token to send. Fails with [`CompleteError::Revoked`] when
+    /// [`Registry::deny`] revoked the claim after the store check.
+    pub(crate) fn complete_login(
+        &self,
+        mut claim: LoginClaim,
+        account: AccountInfo,
+        assignment: Assignment,
+    ) -> Result<(Arc<Session>, AsGuard, Zeroizing<i64>), CompleteError> {
+        let resp1 = Token::positive_i63()?;
+        let resp1_value = Zeroizing::new(resp1.as_i64());
+        let session = Arc::new(Session {
+            id: self.inner.next_id.fetch_add(1, Ordering::Relaxed),
+            glyph: claim.glyph,
+            account,
+            assignment,
+            started: SystemTime::now(),
+            cancel: CancellationToken::new(),
+            state: Mutex::new(State {
+                phase: Phase::AwaitingWorld,
+                resp1: Some(resp1),
+                world: None,
+                as_open: true,
+                world_conns: 0,
+            }),
+        });
+        let replaced = {
+            let mut slots = lock(&self.inner.slots);
+            // Only `deny` takes a live claim away; the claim's drop then tidies the slot.
+            let Some(slot) = slots
+                .get_mut(&claim.glyph)
+                .filter(|slot| slot.authenticating == Some(claim.conn))
+            else {
+                return Err(CompleteError::Revoked);
+            };
+            slot.authenticating = None;
+            slot.session.replace(Arc::clone(&session))
+        };
+        claim.done = true;
+        if let Some(old) = replaced {
+            self.finish(&old, "replaced by a new login of the account");
+        }
+        info!(
+            session = session.id,
+            account = %session.account.id,
+            glyph = %session.masked_glyph(),
+            world = %session.assignment.world,
+            "session started; waiting for the world login"
+        );
+        self.publish_status();
+        let guard = AsGuard {
+            registry: self.clone(),
+            session: Arc::clone(&session),
+        };
+        Ok((session, guard, resp1_value))
+    }
+
+    fn current(&self, glyph: u64) -> Option<Arc<Session>> {
+        lock(&self.inner.slots)
+            .get(&glyph)
+            .and_then(|slot| slot.session.clone())
+    }
+
+    /// Whether a session of `glyph` waits for its world login in `world` (the world connection
+    /// asks [`Registry::world_login`] instead, which answers this and the token in one step).
+    #[cfg(test)]
+    pub(crate) fn awaiting_world(&self, glyph: u64, world: WorldId) -> bool {
+        self.current(glyph).is_some_and(|session| {
+            session.assignment.world == world && session.phase() == Phase::AwaitingWorld
+        })
+    }
+
+    /// Checks `WORLD_LOGIN`: the session of `glyph` must await its world login in `world` and
+    /// `presented` must be its unused `AUTH_RESP1` token. On success the token is consumed, the
+    /// session is in world, and the map-data token is issued.
+    pub(crate) fn world_login(
+        &self,
+        glyph: u64,
+        world: WorldId,
+        presented: i64,
+        nonce: i32,
+        entity: u64,
+    ) -> Result<WorldGrant, WorldRefusal> {
+        let session = self.current(glyph).ok_or(WorldRefusal::NoSession)?;
+        if session.assignment.world != world {
+            return Err(WorldRefusal::WrongWorld);
+        }
+        let login_finished = Token::positive_i63()?;
+        let value = Zeroizing::new(login_finished.as_i64());
+        let game = {
+            let mut state = lock(&session.state);
+            match state.phase {
+                Phase::AwaitingWorld => {}
+                Phase::InWorld => return Err(WorldRefusal::TokenUsed),
+                Phase::Ended => return Err(WorldRefusal::NoSession),
+            }
+            let Some(resp1) = state.resp1.as_ref() else {
+                return Err(WorldRefusal::TokenUsed);
+            };
+            if !resp1.matches(presented) {
+                return Err(WorldRefusal::Mismatch);
+            }
+            state.resp1 = None;
+            state.phase = Phase::InWorld;
+            let game = session.cancel.child_token();
+            state.world = Some(WorldState {
+                entity,
+                mapdata: Some((login_finished, Nonce::new(nonce))),
+                game: game.clone(),
+            });
+            state.world_conns += 1;
+            game
+        };
+        info!(
+            session = session.id,
+            account = %session.account.id,
+            world = %world,
+            entity,
+            "world login accepted"
+        );
+        self.publish_status();
+        Ok(WorldGrant {
+            _guard: WorldGuard {
+                registry: self.clone(),
+                session: Arc::clone(&session),
+            },
+            session,
+            login_finished: value,
+            game,
+        })
+    }
+
+    /// Checks `WORLD_POST_LOGIN_ACK`: the session of `glyph` must be in world `world` with an
+    /// unused map-data token equal to `token` and the nonce of its `WORLD_LOGIN`.
+    pub(crate) fn mapdata_login(
+        &self,
+        glyph: u64,
+        world: WorldId,
+        nonce: i32,
+        token: i64,
+    ) -> Result<MapDataGrant, WorldRefusal> {
+        let session = self.current(glyph).ok_or(WorldRefusal::NoSession)?;
+        if session.assignment.world != world {
+            return Err(WorldRefusal::WrongWorld);
+        }
+        let (entity, game) = {
+            let mut state = lock(&session.state);
+            if state.phase != Phase::InWorld {
+                return Err(WorldRefusal::WrongPhase);
+            }
+            let Some(world_state) = state.world.as_mut() else {
+                return Err(WorldRefusal::WrongPhase);
+            };
+            if world_state.game.is_cancelled() {
+                // The world connection this token was issued on has ended; so has the token.
+                world_state.mapdata = None;
+                return Err(WorldRefusal::WorldConnectionEnded);
+            }
+            let Some((expected, expected_nonce)) = world_state.mapdata.as_ref() else {
+                return Err(WorldRefusal::TokenUsed);
+            };
+            // Both comparisons run before either result is looked at.
+            let token_ok = expected.matches(token);
+            let nonce_ok = expected_nonce.matches(nonce);
+            if !(token_ok & nonce_ok) {
+                return Err(WorldRefusal::Mismatch);
+            }
+            world_state.mapdata = None;
+            let found = (world_state.entity, world_state.game.clone());
+            state.world_conns += 1;
+            found
+        };
+        Ok(MapDataGrant {
+            _guard: WorldGuard {
+                registry: self.clone(),
+                session: Arc::clone(&session),
+            },
+            session,
+            entity,
+            game,
+        })
+    }
+
+    /// Ends `session` if it is still current: removes it, wipes its tokens and closes its
+    /// connections.
+    pub(crate) fn end(&self, session: &Arc<Session>, reason: &str) {
+        {
+            let mut slots = lock(&self.inner.slots);
+            if let Some(slot) = slots.get_mut(&session.glyph)
+                && slot
+                    .session
+                    .as_ref()
+                    .is_some_and(|current| current.id == session.id)
+            {
+                slot.session = None;
+                if slot.authenticating.is_none() {
+                    slots.remove(&session.glyph);
+                }
+            }
+        }
+        self.finish(session, reason);
+        self.publish_status();
+    }
+
+    /// Marks a session over (already removed from its slot or replaced).
+    fn finish(&self, session: &Arc<Session>, reason: &str) {
+        let was_live = {
+            let mut state = lock(&session.state);
+            let was_live = state.phase != Phase::Ended;
+            state.phase = Phase::Ended;
+            state.resp1 = None;
+            if let Some(world) = state.world.as_mut() {
+                world.mapdata = None;
+            }
+            was_live
+        };
+        session.cancel.cancel();
+        if was_live {
+            info!(
+                session = session.id,
+                account = %session.account.id,
+                reason,
+                "session ended"
+            );
+        }
+    }
+
+    /// What `account deny` does to live state, after the store change: revokes a login of
+    /// Glyph account `glyph` that is past its store check (its [`Registry::complete_login`]
+    /// then fails), then ends every session of local account `account`. Returns how many
+    /// sessions ended. The order matters: a login completing between the two steps is revoked
+    /// already, and one completed before is ended.
+    pub(crate) fn deny(&self, glyph: Option<u64>, account: AccountId, reason: &str) -> usize {
+        if let Some(glyph) = glyph {
+            let mut slots = lock(&self.inner.slots);
+            if let Some(slot) = slots.get_mut(&glyph) {
+                slot.authenticating = None;
+            }
+        }
+        self.end_account(account, reason)
+    }
+
+    /// Ends every session of local account `account`; returns how many there were.
+    pub(crate) fn end_account(&self, account: AccountId, reason: &str) -> usize {
+        let sessions: Vec<Arc<Session>> = lock(&self.inner.slots)
+            .values()
+            .filter_map(|slot| slot.session.clone())
+            .filter(|session| session.account.id == account)
+            .collect();
+        for session in &sessions {
+            self.end(session, reason);
+        }
+        sessions.len()
+    }
+
+    /// Ends every session (shutdown).
+    pub(crate) fn end_all(&self, reason: &str) {
+        let sessions: Vec<Arc<Session>> = lock(&self.inner.slots)
+            .values()
+            .filter_map(|slot| slot.session.clone())
+            .collect();
+        for session in &sessions {
+            self.end(session, reason);
+        }
+    }
+
+    /// Every current session, oldest first.
+    pub(crate) fn summaries(&self) -> Vec<SessionSummary> {
+        let mut sessions: Vec<Arc<Session>> = lock(&self.inner.slots)
+            .values()
+            .filter_map(|slot| slot.session.clone())
+            .collect();
+        sessions.sort_by_key(|session| session.id);
+        sessions
+            .iter()
+            .map(|session| SessionSummary {
+                account: session.account.clone(),
+                world_name: (session.phase() == Phase::InWorld)
+                    .then(|| session.assignment.world_name.clone()),
+                started: session.started,
+            })
+            .collect()
+    }
+
+    fn publish_status(&self) {
+        let (sessions, in_world) = {
+            let slots = lock(&self.inner.slots);
+            let sessions: Vec<Arc<Session>> = slots
+                .values()
+                .filter_map(|slot| slot.session.clone())
+                .collect();
+            let in_world = sessions
+                .iter()
+                .filter(|session| session.phase() == Phase::InWorld)
+                .count();
+            (sessions.len(), in_world)
+        };
+        self.inner.notifier.status(&format!(
+            "serving: {sessions} session(s), {in_world} in a world"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notify::NoopNotifier;
+
+    const GLYPH: u64 = 918_273_645_546;
+
+    fn registry() -> Registry {
+        Registry::new(Arc::new(NoopNotifier))
+    }
+
+    fn account() -> AccountInfo {
+        AccountInfo {
+            id: AccountId(3),
+            label: Some("Tester".to_owned()),
+        }
+    }
+
+    fn hub() -> Assignment {
+        Assignment {
+            world: WorldId(1),
+            world_name: "hub".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_second_login_is_refused_while_the_first_awaits_its_world_login() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        assert_eq!(registry.begin_login(GLYPH, 2).err(), Some(LoginBusy));
+        let (session, _as_guard, _resp1) =
+            registry.complete_login(claim, account(), hub()).unwrap();
+        assert_eq!(session.phase(), Phase::AwaitingWorld);
+        assert_eq!(registry.begin_login(GLYPH, 3).err(), Some(LoginBusy));
+        // Another account is independent.
+        assert!(registry.begin_login(GLYPH + 1, 4).is_ok());
+    }
+
+    #[test]
+    fn a_dropped_claim_frees_the_account() {
+        let registry = registry();
+        drop(registry.begin_login(GLYPH, 1).unwrap());
+        assert!(registry.begin_login(GLYPH, 2).is_ok());
+    }
+
+    #[test]
+    fn world_login_consumes_the_token_once() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        assert!(registry.awaiting_world(GLYPH, WorldId(1)));
+        assert!(!registry.awaiting_world(GLYPH, WorldId(2)));
+        assert_eq!(
+            registry
+                .world_login(GLYPH, WorldId(1), *resp1 ^ 1, 7, 100)
+                .err(),
+            Some(WorldRefusal::Mismatch)
+        );
+        assert_eq!(
+            registry
+                .world_login(GLYPH, WorldId(2), *resp1, 7, 100)
+                .err(),
+            Some(WorldRefusal::WrongWorld)
+        );
+        let grant = registry
+            .world_login(GLYPH, WorldId(1), *resp1, 7, 100)
+            .unwrap();
+        assert_eq!(session.phase(), Phase::InWorld);
+        assert_eq!(
+            registry
+                .world_login(GLYPH, WorldId(1), *resp1, 7, 100)
+                .err(),
+            Some(WorldRefusal::TokenUsed)
+        );
+        let token = *grant.login_finished;
+        assert_eq!(
+            registry.mapdata_login(GLYPH, WorldId(1), 8, token).err(),
+            Some(WorldRefusal::Mismatch),
+            "wrong nonce"
+        );
+        assert_eq!(
+            registry
+                .mapdata_login(GLYPH, WorldId(1), 7, token ^ 1)
+                .err(),
+            Some(WorldRefusal::Mismatch),
+            "wrong token"
+        );
+        let mapdata = registry.mapdata_login(GLYPH, WorldId(1), 7, token).unwrap();
+        assert_eq!(mapdata.entity, 100);
+        assert_eq!(
+            registry.mapdata_login(GLYPH, WorldId(1), 7, token).err(),
+            Some(WorldRefusal::TokenUsed)
+        );
+    }
+
+    #[test]
+    fn closing_the_as_connection_before_the_world_login_ends_the_session() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        drop(as_guard);
+        assert_eq!(session.phase(), Phase::Ended);
+        assert!(session.cancel.is_cancelled());
+        assert_eq!(
+            registry.world_login(GLYPH, WorldId(1), *resp1, 1, 1).err(),
+            Some(WorldRefusal::NoSession)
+        );
+        assert!(registry.begin_login(GLYPH, 2).is_ok());
+    }
+
+    #[test]
+    fn in_world_the_session_outlives_the_as_connection_until_the_last_connection() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        let grant = registry
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .unwrap();
+        drop(as_guard);
+        assert_eq!(session.phase(), Phase::InWorld);
+        assert_eq!(registry.summaries()[0].world_name.as_deref(), Some("hub"));
+        drop(grant);
+        assert_eq!(session.phase(), Phase::Ended);
+        assert!(registry.summaries().is_empty());
+    }
+
+    #[test]
+    fn a_completed_login_replaces_an_in_world_session() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (old, _old_as, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        let grant = registry
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .unwrap();
+        let claim = registry.begin_login(GLYPH, 2).unwrap();
+        assert_eq!(
+            old.phase(),
+            Phase::InWorld,
+            "not replaced before completion"
+        );
+        let (new, _new_as, _) = registry.complete_login(claim, account(), hub()).unwrap();
+        assert_eq!(old.phase(), Phase::Ended);
+        assert!(old.cancel.is_cancelled());
+        assert!(
+            grant.game.is_cancelled(),
+            "the old world connection closes too"
+        );
+        assert_eq!(new.phase(), Phase::AwaitingWorld);
+        drop(grant);
+        assert_eq!(
+            new.phase(),
+            Phase::AwaitingWorld,
+            "the old guard does not end the new session"
+        );
+        assert_eq!(registry.summaries().len(), 1);
+    }
+
+    #[test]
+    fn a_deny_during_a_login_check_stops_that_login() {
+        let registry = registry();
+        // The AS claimed the account and the store said "allowed"...
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        // ...then an admin denies the account before the login completes.
+        assert_eq!(
+            registry.deny(Some(GLYPH), AccountId(3), "the account was denied"),
+            0
+        );
+        assert_eq!(
+            registry.complete_login(claim, account(), hub()).err(),
+            Some(CompleteError::Revoked),
+            "a login checked before the deny must not complete after it"
+        );
+        assert!(registry.summaries().is_empty());
+        assert_eq!(
+            lock(&registry.inner.slots).len(),
+            0,
+            "the revoked claim leaves nothing behind"
+        );
+        // A later login is not blocked by the revoked one (the store refuses it).
+        assert!(registry.begin_login(GLYPH, 2).is_ok());
+
+        // A session that completed before the deny is ended by it.
+        let registry = self::registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, _guard, _) = registry.complete_login(claim, account(), hub()).unwrap();
+        assert_eq!(registry.deny(Some(GLYPH), AccountId(3), "denied"), 1);
+        assert!(session.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn the_map_data_token_dies_with_its_world_connection() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        let grant = registry
+            .world_login(GLYPH, WorldId(1), *resp1, 7, 100)
+            .unwrap();
+        let token = *grant.login_finished;
+        // The world login ends (a failed send of WORLD_LOGIN_FINISHED, or the connection's end)
+        // before the map-data connection came.
+        drop(grant);
+        assert_eq!(
+            session.phase(),
+            Phase::InWorld,
+            "the AS connection is still open"
+        );
+        assert_eq!(
+            registry.mapdata_login(GLYPH, WorldId(1), 7, token).err(),
+            Some(WorldRefusal::WorldConnectionEnded)
+        );
+    }
+
+    #[test]
+    fn end_account_and_debug() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, _guard, _) = registry.complete_login(claim, account(), hub()).unwrap();
+        assert!(!format!("{session:?}").contains(&GLYPH.to_string()));
+        assert_eq!(registry.end_account(AccountId(3), "denied"), 1);
+        assert!(session.cancel.is_cancelled());
+        assert_eq!(registry.end_account(AccountId(3), "denied"), 0);
+    }
+}

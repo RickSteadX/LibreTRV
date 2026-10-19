@@ -1,0 +1,45 @@
+# Messages of the post-login (mapdata) connection to the world server.
+# One message per key, sorted by name; fields in ascending number. Example values are fake.
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+WORLD_MAP_DATA:
+  fields: []
+  notes: "Type only; not decoded. When it arrives P1 sends WORLD_READY on the world connection."
+  cite: "P1/src/world/post_login_handler.cpp:62-63, P1/src/network/log.cpp:16-17"
+
+WORLD_POST_LOGIN_ACK:
+  fields:
+    - num: 0
+      name: account_id
+      kind: int
+      int: u64
+      sensitive: account_id
+      notes: "Glyph accountId"
+    - num: 1
+      name: session_nonce
+      kind: int
+      int: i32
+      sensitive: secret
+      notes: "same value as WORLD_LOGIN field 5"
+    - num: 2
+      name: login_finished_token
+      kind: int
+      int: i64
+      sensitive: secret
+      notes: "WORLD_LOGIN_FINISHED field 1"
+  examples:
+    - hex: "0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f"
+      note: "fake: account 12345678, nonce -5, token 77"
+  notes: >-
+    First client message on the mapdata connection, with no handshake before it; one flag-0 segment. INFERRED:
+    a world listener tells mapdata from world connections by this first message.
+  cite: "P1/src/world/world_messages.cpp:99-109, P1/src/world/post_login_handler.cpp:32-39"
+
+WORLD_POST_LOGIN_ACK_ACK:
+  fields: []
+  notes: >-
+    Type only; P1 acts on the first one and then sends the channel joins on the world connection. If mapdata
+    closes or stays silent for 60 s before it arrives, P1 exits.
+  cite: >-
+    P1/src/world/post_login_handler.cpp:59-60, P1/src/world/post_login_handler.cpp:76,
+    P1/src/world/world_handler.cpp:68-71

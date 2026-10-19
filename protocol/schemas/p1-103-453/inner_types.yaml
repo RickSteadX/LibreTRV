@@ -1,0 +1,92 @@
+# Inner message types of schema set p1-103-453, carried inside envelopes (AUTH_SESSION_DATA, NET_NM).
+# Same id space as types.yaml: an inner id may equal a top-level id (0x087ED254, 0x005BE008).
+# An envelope's `inner` list (messages/*.yaml) says which envelope carries which inner type.
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+NM_RECV_LOGIN:
+  id: "0x005BE008"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:102, no label; P1 decodes it (type only)"
+    exe_hits: 10
+    verified_on: []
+  notes: "Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it."
+
+NM_REQUEST_NAME:
+  id: "0x010BD186"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:109, no label; P1 decodes it (type only)"
+    exe_hits: 10
+    verified_on: []
+  notes: "Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it."
+
+NM_USERNAME:
+  id: "0x087ED254"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:105-108, no label; P1 decodes it (type only)"
+    exe_hits: 14
+    verified_on: []
+  notes: "Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it."
+
+NM_WORLD_INFO:
+  id: "0x0AB913FB"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:120-121, no label; P1 decodes it (type only)"
+    exe_hits: 18
+    verified_on: []
+  notes: "Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it."
+
+SD_ATLAS_JOIN:
+  id: "0x0354E120"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/api/hotkeys.cpp:56-60, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: []
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it.
+
+SD_JOIN_WORLD:
+  id: "0x0630E40D"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: []
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it.
+
+SD_LOGIN_FOLLOWUP:
+  id: "0x0B2BFF4C"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_messages.cpp:63-85, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: []
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it.
+
+SD_SET_USERNAME:
+  id: "0x087ED254"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:109-114, no label; P1 encodes it"
+    exe_hits: 14
+    verified_on: []
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it.

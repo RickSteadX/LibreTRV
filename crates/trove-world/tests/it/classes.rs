@@ -1,0 +1,242 @@
+//! MVP 4: every class is available and switchable; switches replicate and persist.
+
+use std::sync::Arc;
+
+use serde_json::json;
+use trove_content::Install;
+use trove_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
+use trove_store::{ProfileMeta, Store};
+use trove_world::{
+    BlockKey, ClassId, FlatWorlds, SessionId, WorldContent, WorldError, WorldEvent, voxels,
+};
+
+use crate::common::{CLASS_STEMS, Harness, install_root, joined_entity, to};
+
+/// Switches session 1 through every class of the registry's catalog with session 2 watching.
+fn switch_through_every_class(t: &mut Harness) {
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    let alice_entity = joined_entity(&t.join(1, alice), 1);
+    t.join(2, bob);
+    let classes: Vec<ClassId> = t
+        .registry
+        .content()
+        .classes
+        .iter()
+        .map(|class| class.id)
+        .collect();
+    assert!(!classes.is_empty());
+    let first = t.hub().player(SessionId(1)).unwrap().class;
+    for &class in classes
+        .iter()
+        .filter(|&&class| class != first)
+        .chain([&first])
+    {
+        let events = t
+            .registry
+            .switch_class(&mut t.store, SessionId(1), class)
+            .unwrap();
+        assert_eq!(
+            to(&events, 2),
+            [WorldEvent::ClassChanged {
+                entity: alice_entity,
+                class
+            }],
+            "class {class}"
+        );
+        assert!(
+            to(&events, 1).is_empty(),
+            "the switcher learns from the return value"
+        );
+        assert_eq!(t.hub().player(SessionId(1)).unwrap().class, class);
+        let stored = t.store.profile().load(alice).unwrap().meta.unwrap();
+        assert_eq!(stored.value.active_class_id, Some(class.0));
+        assert!(stored.modified_locally);
+    }
+    // Switching to the current class changes nothing and tells no one.
+    assert!(
+        t.registry
+            .switch_class(&mut t.store, SessionId(1), first)
+            .unwrap()
+            .is_empty()
+    );
+    // A class outside the table is refused and nothing changes.
+    let beyond = ClassId(classes.iter().map(|class| class.0).max().unwrap() + 1);
+    assert!(matches!(
+        t.registry.switch_class(&mut t.store, SessionId(1), beyond),
+        Err(WorldError::UnknownClass(class)) if class == beyond
+    ));
+    assert_eq!(t.hub().player(SessionId(1)).unwrap().class, first);
+}
+
+#[test]
+fn every_class_of_the_fixture_table_is_switchable() {
+    let mut t = Harness::new();
+    assert_eq!(t.registry.content().classes.len(), CLASS_STEMS.len());
+    switch_through_every_class(&mut t);
+}
+
+#[test]
+fn every_class_of_the_install_is_switchable() {
+    let Some(root) = install_root() else {
+        return;
+    };
+    let install = Install::open(&root).unwrap();
+    let content = Arc::new(WorldContent::from_install(&install, "en").unwrap());
+    let version = read_manifest_version(&root.join(MANIFEST_FILE_NAME)).unwrap();
+    if version == "STABLE-103-455-A-339046" {
+        // docs/research/s6-content-census.md §4 and §5.1.
+        assert_eq!(content.classes.len(), 20);
+        assert_eq!(content.blocks.len(), 329);
+        let stems: Vec<&str> = content
+            .classes
+            .iter()
+            .map(|class| class.key.as_str())
+            .collect();
+        assert_eq!(stems, CLASS_STEMS);
+        assert_eq!(
+            content
+                .classes
+                .by_key("gunslinger")
+                .unwrap()
+                .display_name
+                .as_deref(),
+            Some("Gunslinger")
+        );
+    } else {
+        eprintln!("install is {version}, not 103-455: skipping build-pinned counts");
+    }
+    assert_eq!(
+        content
+            .classes
+            .iter()
+            .filter(|class| class.is_variant)
+            .count(),
+        content
+            .classes
+            .iter()
+            .filter(|class| class.key.ends_with("_ultimate"))
+            .count()
+    );
+
+    // Every palette entry survives the voxel format by its key.
+    let all = content
+        .blocks
+        .iter()
+        .map(|entry| (entry.id.0, trove_world::Block::Palette(entry.id)))
+        .collect();
+    let blob = voxels::encode([32, 32, 32], &all, &content.blocks).unwrap();
+    let decoded = voxels::decode(&blob, &content.blocks).unwrap();
+    assert_eq!(decoded.voxels, all);
+    assert_eq!(decoded.unresolved, 0);
+    for entry in content.blocks.iter() {
+        assert_eq!(
+            content.blocks.find(&entry.key),
+            Some(entry.id),
+            "{}",
+            entry.key.path
+        );
+    }
+    assert!(
+        content
+            .blocks
+            .find(&BlockKey::path("placeable/block/not/a/block"))
+            .is_none()
+    );
+
+    // The default worlds pick their blocks from the real palette.
+    let flat = FlatWorlds::new(&content.blocks).unwrap();
+    let ground = content.blocks.get(flat.hub.terrain.ground).unwrap();
+    assert!(
+        ground.key.path.starts_with("placeable/block/textured/"),
+        "{}",
+        ground.key.path
+    );
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(flat));
+    switch_through_every_class(&mut t);
+}
+
+#[test]
+fn the_class_is_restored_on_the_next_join() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let default = t.registry.content().classes.default_class().unwrap();
+    assert_eq!(t.hub().player(SessionId(1)).unwrap().class, default);
+    assert_eq!(default, ClassId(0), "adventurer is the first full class");
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), ClassId(19))
+        .unwrap();
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let events = t.join(3, alice);
+    assert!(matches!(
+        &to(&events, 3)[0],
+        WorldEvent::Joined {
+            class: ClassId(19),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn switching_keeps_the_other_profile_fields() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    let extra = json!({ "flux": 120, "title": "Explorer" });
+    t.store
+        .profile()
+        .upsert_profile_meta_local(
+            alice,
+            &ProfileMeta {
+                active_class_id: Some(7),
+                extra: Some(extra.clone()),
+            },
+        )
+        .unwrap();
+    t.join(1, alice);
+    assert_eq!(t.hub().player(SessionId(1)).unwrap().class, ClassId(7));
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), ClassId(10))
+        .unwrap();
+    let meta = t.store.profile().load(alice).unwrap().meta.unwrap().value;
+    assert_eq!(meta.active_class_id, Some(10));
+    assert_eq!(meta.extra, Some(extra));
+}
+
+#[test]
+fn a_stored_class_missing_from_the_table_falls_back_to_the_default() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.store
+        .profile()
+        .upsert_profile_meta_local(
+            alice,
+            &ProfileMeta {
+                active_class_id: Some(4000),
+                extra: None,
+            },
+        )
+        .unwrap();
+    let events = t.join(1, alice);
+    let default = t.registry.content().classes.default_class().unwrap();
+    assert!(matches!(
+        &to(&events, 1)[0],
+        WorldEvent::Joined { class, .. } if *class == default
+    ));
+}
+
+#[test]
+fn a_failed_store_write_leaves_the_class_unchanged() {
+    // An account the store does not know cannot be persisted: the switch is refused before the
+    // class changes. The registry is driven through a second store that lacks the account.
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let mut other = Store::open_in_memory().unwrap();
+    assert!(matches!(
+        t.registry
+            .switch_class(&mut other, SessionId(1), ClassId(2)),
+        Err(WorldError::Store(_))
+    ));
+    let current = t.hub().player(SessionId(1)).unwrap().class;
+    assert_ne!(current, ClassId(2));
+}

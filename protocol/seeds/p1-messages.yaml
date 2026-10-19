@@ -1,0 +1,632 @@
+# Seed for protocol/ schemas: the message layer and type table of prior art P1.
+# Source: NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+#         MIT License, Copyright (c) 2026 NepoOwen. Knowledge extracted by reading; no P1 code copied or run.
+# Companion spec with citations: docs/research/p1-message-layer.md
+#
+# Nothing in this file is confirmed on a 103-455 capture: verified is false everywhere.
+# exe_le32_hits comes from a local byte scan of this host's Trove_x64.exe (see local_check).
+#
+# Conventions
+#   id                 32-bit type id, little-endian on the wire, written here as a hex int.
+#   direction          c2s | s2c | both | unknown
+#   connection         as (AuthServer incl. lobby stage, same socket) | world | mapdata (post-login socket) | unknown
+#                      also_on lists other sockets where P1 also sees or sends the type.
+#   p1_support         encode: P1 builds it. decode: P1 parses it and dispatches on its id (fields_read lists the
+#                      field numbers it reads, possibly none). both. named: only in type_names.hpp / proto::type_name().
+#   wire               zero | one | zigzag | varint | bytes | end | ext23 (see wire_types), the alias int
+#                      (value-dependent, see wire_aliases), or unknown (P1 comment gives no wire).
+#   type               string|u8|u16|u32|i32|u64|i64|f32|f64|bool|bytes|<codec or message name>|unknown
+#   flag (sequences)   frame flag of the segment carrying the message body. header_segment_flag is set when P1
+#                      first sends a 16-byte lead segment. null: P1 does not know (it accepts 0 and 1 on receive).
+#   Optional keys beyond the requested shape: also_on, p1_label, exe_le32_hits, fields_read, const, cite,
+#   raw_layout, example_hex, body_decoder, trigger, codec, p1_examples, note, optional (in sequences).
+#   "INFERRED" inside a note marks a reading of P1's behaviour, not something P1 states.
+#   "UNVERIFIED" inside a note marks a claim that a review against P1's source could not confirm.
+#   Citations use P1/<path>:<line> (P4/<path>:<line> for the one cross-reference) at the pinned commits.
+#   All example values are fake placeholders; no ticket, signature, account id or email appears here.
+
+source:
+  repo: NepoOwen/trove-network-client
+  commit: aa286acc11c8436e4ac7015558404b04848be644
+  license: MIT
+  copyright: "Copyright (c) 2026 NepoOwen"
+  target_build: STABLE-103-453
+  target_build_notes: >-
+    P1 sends the literal string STABLE-103-453 in both handshakes (P1/src/auth/auth_handler.cpp:182,
+    P1/src/world/world_handler.cpp:115). It has no -A- part and no changelist. This host runs
+    STABLE-103-455-A-339046.
+
+local_check:
+  build: STABLE-103-455-A-339046
+  exe: Games/Trove/Live/Trove_x64.exe
+  exe_sha256: 01832de75604e77e83713acf8a6489947dd6064d2f190b6bcde1c9fdf7f56027
+  method: >-
+    Count of little-endian u32 occurrences of each id in the whole file (every hit is in .text), and the
+    instruction form read from the opcode bytes in front of each hit.
+  pattern: >-
+    Every id that occurs has exactly one 'mov eax, imm32; ret' site (a type-id getter) and one
+    'mov edx, imm32' site (a registration call); for ids with more than 2 hits these two are the last
+    hits in file order. Ids with 10 or more hits also have one 'mov ecx, imm32',
+    four compares (three 'cmp dword [reg+disp8], imm32', one 'cmp dword [rbx], imm32') and at least three
+    stores ('mov dword [reg], imm32' twice, plus one to [rsp+0x20] or [reg+disp8]).
+  interpretation: >-
+    INFERRED: 2 hits means the client registers the type but has no receive dispatch for it (client-sent or
+    unused); 10 or more hits means the client dispatches it on receipt (server-sent or both; the pattern
+    cannot show whether the client also sends it). Every type P1 only encodes has 2 hits; every type P1
+    decodes has 10 or more.
+  absent_ids: [AUTH_VERSION_REJECTED, WORLD_PACKET_DISPATCH]
+  version_constants: >-
+    .rdata holds "stable" (lowercase; no "STABLE" anywhere in the exe), "339046" and "{0}-{1}-{2}-{3}" at
+    file offsets 0x1144df4-0x1144e08 and "{0}-{1}-{2}-{3}-{4}" at 0x1128c48. manifest.txt says
+    STABLE-103-455-A-339046.
+  channel_strings: >-
+    "$Channel_World" at 0xfe63c8, right after "$Channel_Global" at 0xfe63b8; "$Channel_Say", "$Channel_Trade"
+    and "$Channel_PVP" occur elsewhere in .rdata. No string contains "Channel_World#".
+  loading_status_keys: >-
+    All 19 "$LoadingStatus_<key>" keys P1 logs occur in the exe. The exe also holds LS_PendingQueue,
+    QueuePosition, Queue_ServerLocked and PlatformSessionJoinFail, which P1 never logs.
+
+envelope:
+  location: >-
+    Plaintext of one frame segment. Flag 0: decrypted bytes with the [zeros][N] padding removed.
+    Flag 1: the bytes the connection's continuous inflate stream produced for that segment
+    (P1/src/utils/frame/frame.cpp:77-100).
+  header:
+    - {name: total, type: u32, endian: little, meaning: "byte count after this field: 4 (type id) + field bytes including the final 0x0F"}
+    - {name: type_id, type: u32, endian: little, meaning: "message type id (see types)"}
+  body: "field sequence that ends with the single byte 0x0F"
+  wire_size: "total + 4"
+  frame_len_note: "not to be confused with the frame header u32, which counts ciphertext bytes after the 5-byte [len][flag] header"
+  messages_per_segment: >-
+    s2c: P1 accepts one or more whole messages back to back (whether the official server packs several is
+    UNVERIFIED). P1 loops while 8 or more bytes remain, advancing total + 4, and drops the rest of a segment
+    on the first parse failure or when total + 4 overruns it; a total of 0 is taken to mean "to the end of
+    the segment" (P1/src/auth/auth_handler.cpp:191-219). No message is reassembled across segments.
+    c2s: P1 sends exactly one message per segment or segment pair.
+  field_order: "P1 always writes fields in ascending number and never repeats a number."
+  presence: >-
+    An integer 0 is written as a one-byte tag (wire zero), so an absent field and a field holding 0 differ
+    on the wire. P1 omits a zero only in NetEvent field 4 and SessionData field 2, and writes SessionData
+    field 0 only when the caller sets emit_field0, which no P1 flow does.
+  cite: "P1/src/utils/proto/proto.hpp:7-17, P1/src/utils/proto/proto.hpp:77-111"
+
+field_key:
+  encoding: "one unsigned LEB128 varint tag per field"
+  normal_form: "tag & 7 in 0..6: wire = tag & 7, field = tag >> 3"
+  extended_form: "tag & 7 == 7: wire = tag & 0x3F (one of 7, 15, 23, 31, 39, 47, 55, 63), field = tag >> 6"
+  end_marker: "tag byte 0x0F = extended form, field 0, wire 15; no payload. P1 writes only 0x0F but its parsers stop at any wire-15 tag, whatever its field bits (P1/src/utils/proto/proto.hpp:89, 123)"
+  encoder_rule: "wire <= 6: tag = field << 3 | wire; wire > 6: tag = field << 6 | wire (P1/src/api/api_messages.cpp:41-45, the sdf_raw helper, which nothing in P1 calls)"
+  examples:
+    - {field: 0, wire: varint, tag_hex: "03"}
+    - {field: 0, wire: bytes, tag_hex: "06"}
+    - {field: 1, wire: bytes, tag_hex: "0e"}
+    - {field: 2, wire: one, tag_hex: "11"}
+    - {field: 2, wire: varint, tag_hex: "13"}
+    - {field: 4, wire: one, tag_hex: "21"}
+    - {field: 17, wire: one, tag_hex: "89 01"}
+    - {field: 5, wire: ext23, tag_hex: "d7 02", note: "illustration of the extended form only; P1 never emits it"}
+    - {field: 0, wire: end, tag_hex: "0f"}
+  cite: "P1/src/utils/proto/proto.hpp:64-75"
+
+wire_aliases:
+  int:
+    members: [zero, one, zigzag, varint]
+    rule: >-
+      P1's encoder (put_int_field) picks the wire from the value: 0 -> zero, 1 -> one, negative -> zigzag,
+      otherwise varint. A decoder must accept all four for every integer field.
+    cite: "P1/src/world/world_messages.cpp:21-33, P1/src/api/api_messages.cpp:29-39"
+
+wire_types:
+  - {id: 0, name: zero, encoding: "no payload; integer value 0 (also false)"}
+  - {id: 1, name: one, encoding: "no payload; integer value 1 (also true)"}
+  - {id: 2, name: zigzag, encoding: "varint holding zigzag(v) = (v << 1) ^ (v >> 63), decoded (z >> 1) ^ -(z & 1); P1 uses it only for negative integers"}
+  - {id: 3, name: varint, encoding: "unsigned LEB128, 7 bits per byte, low group first; P1 reads at most 64 bits (10 bytes) with no overflow check and writes minimal encodings; used for integers >= 2"}
+  - {id: 4, name: unknown4, encoding: "never produced by P1; its decoder reads an unsigned varint payload (a guess)"}
+  - {id: 5, name: unknown5, encoding: "never produced by P1; its decoder reads an unsigned varint payload (a guess)"}
+  - {id: 6, name: bytes, encoding: "varint byte length, then the bytes: a string (no terminator, no charset marker; P1 passes raw bytes, ASCII in its own literals, UTF-8 for non-ASCII INFERRED), opaque bytes that may hold NULs, a typed blob, or a nested field sequence that ends with its own 0x0F inside the length"}
+  - {id: 7, name: ext7, encoding: "extended tag form, like 31, 39, 47, 55 and 63; P1 never mentions them; its decoder would read an unsigned varint payload"}
+  - {id: 15, name: end, encoding: "the byte 0x0F; ends the current field sequence (top level or nested); P1 stops at any wire-15 tag"}
+  - {id: 23, name: ext23, encoding: "extended tag form that P1's comment says real SessionData bodies use (P1/src/api/api_messages.hpp:36-38); P1's decoder reads an unsigned varint payload, and its unused sdf_raw helper would write one (UNVERIFIED beyond that comment)"}
+
+types:
+  - {name: NET_KEEPALIVE, id: 0x024ECA24, direction: s2c, connection: as, also_on: [world, mapdata], p1_support: decode, fields_read: [], verified: false, p1_label: Keepalive, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:16"}
+  - {name: NET_NM, id: 0x0ADD4D4E, direction: s2c, connection: as, also_on: [world, mapdata], p1_support: decode, fields_read: [1, 2], verified: false, p1_label: "NM(channel)", exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:17"}
+  - {name: AUTH_HANDSHAKE, id: 0x0609C1E0, direction: c2s, connection: as, p1_support: encode, verified: false, p1_label: Handshake, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:20"}
+  - {name: AUTH_LOGIN, id: 0x06BC3345, direction: c2s, connection: as, p1_support: encode, verified: false, p1_label: "Login(auth)", exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:21"}
+  - {name: AUTH_HANDSHAKE_ACK, id: 0x0B915893, direction: s2c, connection: as, p1_support: decode, fields_read: [0], verified: false, p1_label: HandshakeAck, exe_le32_hits: 12, cite: "P1/src/utils/proto/type_names.hpp:22"}
+  - {name: AUTH_RESP1, id: 0x0840F2E7, direction: s2c, connection: as, p1_support: decode, fields_read: [0], verified: false, p1_label: Resp1, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:23"}
+  - {name: AUTH_RESP2, id: 0x07C670F6, direction: s2c, connection: as, p1_support: decode, fields_read: [], verified: false, p1_label: "Resp2(token)", exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:24"}
+  - {name: AUTH_SESSION_DATA, id: 0x01FD6BCC, direction: c2s, connection: as, p1_support: encode, verified: false, p1_label: SessionData, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:25"}
+  - {name: AUTH_USER_ACK_REQ, id: 0x087ED254, direction: s2c, connection: as, p1_support: decode, fields_read: [], verified: false, p1_label: UserAckReq, exe_le32_hits: 14, cite: "P1/src/utils/proto/type_names.hpp:26"}
+  - {name: AUTH_QUEUE, id: 0x0A2F0061, direction: s2c, connection: as, p1_support: decode, fields_read: [], verified: false, p1_label: Queue, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:27"}
+  - {name: AUTH_VERSION_ERROR, id: 0x0DFA778D, direction: unknown, connection: as, p1_support: named, verified: false, p1_label: VersionError, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:28"}
+  - {name: AUTH_RECV_LOGIN, id: 0x005BE008, direction: s2c, connection: as, p1_support: named, verified: false, p1_label: RecvLogin, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:29"}
+  - {name: AUTH_VERSION_REJECTED, id: 0x0C66FA4F, direction: unknown, connection: as, p1_support: named, verified: false, p1_label: VersionRejected, exe_le32_hits: 0, cite: "P1/src/utils/proto/type_names.hpp:30"}
+  - {name: WORLD_LOGIN, id: 0x010C177B, direction: c2s, connection: world, p1_support: encode, verified: false, p1_label: WorldLogin, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:33"}
+  - {name: WORLD_HANDSHAKE, id: 0x0644CC1E, direction: c2s, connection: world, p1_support: encode, verified: false, p1_label: WorldHandshake, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:34"}
+  - {name: WORLD_HANDSHAKE_ACK, id: 0x0C66AF4F, direction: s2c, connection: world, p1_support: decode, fields_read: [0], verified: false, p1_label: WorldHandshakeAck, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:35"}
+  - {name: WORLD_HANDSHAKE_DONE, id: 0x0825831A, direction: c2s, connection: world, p1_support: encode, verified: false, p1_label: WorldHandshakeDone, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:36"}
+  - {name: WORLD_PRE_CHALLENGE, id: 0x096A7293, direction: s2c, connection: world, p1_support: decode, fields_read: [], verified: false, p1_label: PreChallenge, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:37"}
+  - {name: WORLD_XC_CHALLENGE, id: 0x02A2CA22, direction: s2c, connection: world, also_on: [mapdata], p1_support: decode, fields_read: [0, 1], verified: false, p1_label: XCChallenge, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:38"}
+  - {name: WORLD_XC_RESPONSE, id: 0x01AAF303, direction: c2s, connection: world, also_on: [mapdata], p1_support: encode, verified: false, p1_label: XCResponse, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:39"}
+  - {name: WORLD_LOGIN_FINISHED, id: 0x03596F29, direction: s2c, connection: world, p1_support: decode, fields_read: [0, 1], verified: false, p1_label: LoginFinished, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:40"}
+  - {name: WORLD_POST_LOGIN_ACK, id: 0x05DC5CBF, direction: c2s, connection: mapdata, p1_support: encode, verified: false, p1_label: PostLoginAck, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:41"}
+  - {name: WORLD_POST_LOGIN_ACK_ACK, id: 0x054AC0C3, direction: s2c, connection: mapdata, p1_support: decode, fields_read: [], verified: false, p1_label: PostLoginAckAck, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:42"}
+  - {name: WORLD_CHANNEL_JOIN, id: 0x0F99AE77, direction: c2s, connection: world, p1_support: encode, verified: false, p1_label: ChannelJoin, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:43"}
+  - {name: WORLD_CHANNEL_JOIN2, id: 0x0E7F02AC, direction: c2s, connection: world, p1_support: encode, verified: false, p1_label: ChannelJoin2, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:44"}
+  - {name: WORLD_DATA, id: 0x019F2382, direction: s2c, connection: world, p1_support: decode, fields_read: [], verified: false, p1_label: WorldData, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:45"}
+  - {name: WORLD_READY, id: 0x01FD6115, direction: c2s, connection: world, p1_support: encode, verified: false, p1_label: WorldReady, exe_le32_hits: 2, cite: "P1/src/utils/proto/type_names.hpp:46"}
+  - {name: WORLD_MAP_DATA, id: 0x0744D098, direction: s2c, connection: mapdata, p1_support: decode, fields_read: [], verified: false, p1_label: MapData, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:47"}
+  - {name: WORLD_PACKET_DISPATCH, id: 0x01AE6A33, direction: unknown, connection: world, p1_support: named, verified: false, p1_label: WorldPacketDispatch, exe_le32_hits: 0, cite: "P1/src/utils/proto/type_names.hpp:48"}
+  - {name: WORLD_NET_EVENT, id: 0x06A9613B, direction: both, connection: world, p1_support: both, fields_read: [0, 2], verified: false, p1_label: NetEvent, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:49"}
+  - {name: WORLD_LOCAL_PLAYER_LOADED, id: 0x08CB1808, direction: s2c, connection: world, p1_support: decode, fields_read: [0], verified: false, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:50"}
+  - {name: WORLD_LEADERBOARD_ENTRIES, id: 0x0BCDAC2C, direction: s2c, connection: world, p1_support: decode, fields_read: [all], verified: false, p1_label: LeaderboardEntries, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:51"}
+  - {name: WORLD_MARKET_LISTINGS, id: 0x0D001259, direction: s2c, connection: world, p1_support: decode, fields_read: [all], verified: false, p1_label: MarketListings, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:52"}
+  - {name: WORLD_SPAWN_ENTITY, id: 0x0C31A170, direction: s2c, connection: world, p1_support: decode, fields_read: [], verified: false, p1_label: SpawnEntity, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:53"}
+  - {name: WORLD_ENTITY_UPDATE, id: 0x0C814638, direction: s2c, connection: world, p1_support: named, verified: false, p1_label: EntityUpdate, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:54"}
+  - {name: WORLD_LOCALIZED_NOTICE, id: 0x0C0F1766, direction: s2c, connection: world, p1_support: named, verified: false, p1_label: LocalizedNotice, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:55"}
+  - {name: WORLD_POSITION_UPDATE, id: 0x0D5E6671, direction: both, connection: world, p1_support: named, verified: false, p1_label: PositionUpdate, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:56"}
+  - {name: WORLD_ROTATION_UPDATE, id: 0x0E0CB65E, direction: both, connection: world, p1_support: named, verified: false, p1_label: RotationUpdate, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:57"}
+  - {name: WORLD_PLAYER_FULL_DATA, id: 0x0E3E4612, direction: s2c, connection: world, p1_support: named, verified: false, p1_label: PlayerFullData, exe_le32_hits: 10, body_decoder: "P1/src/utils/proto/proto.hpp:532-627 (present, never called)", cite: "P1/src/utils/proto/type_names.hpp:58"}
+  - {name: WORLD_ENTITY_POSITION, id: 0x0460DFBC, direction: s2c, connection: world, p1_support: named, verified: false, p1_label: EntityPosition, exe_le32_hits: 10, cite: "P1/src/utils/proto/type_names.hpp:59"}
+
+type_notes:
+  NET_NM: "The id's little-endian bytes start 4E 4D ('NM'), INFERRED as the source of P1's label."
+  AUTH_SESSION_DATA: "P1 also lists it in the AS receive switch as a no-op (P1/src/auth/auth_handler.cpp:210); the exe shows no receive path."
+  AUTH_USER_ACK_REQ: "Same id is used as an inner id inside NET_NM and AUTH_SESSION_DATA (see inner_types). P1's comment 'unused by this client' is stale: auth_handler.cpp:208 handles it."
+  AUTH_QUEUE: "P1's comment 'unused by this client' is stale: auth_handler.cpp:209 handles it."
+  AUTH_VERSION_ERROR: "Name suggests s2c, but the exe has no receive path for it (2 hits)."
+  AUTH_RECV_LOGIN: "Never dispatched at top level by P1; the same value 6021128 is a NET_NM inner op in P1's disabled auto-name code. INFERRED: it is an inner message carried by NET_NM."
+  AUTH_VERSION_REJECTED: "Absent from the 103-455 exe. It is WORLD_HANDSHAKE_ACK (0x0C66AF4F) with the nibbles of bits 8-15 swapped (FA against AF); INFERRED: a P1 typo or a dead id."
+  WORLD_PACKET_DISPATCH: "Absent from the 103-455 exe."
+  WORLD_LOCAL_PLAYER_LOADED: "The only one of the 40 ids without a label in proto::type_name(). P1 sees it only after the first WORLD_DATA, when its API callback exists (P1/src/world/world_handler.cpp:73-74, 147-153)."
+  WORLD_SPAWN_ENTITY: "Dispatched to P1's API callback, which ignores it. P1/src/network/log.cpp:17 would leave it out of the receive log, but log_recv returns early for every type at this commit (P1/src/network/log.cpp:16)."
+  WORLD_ENTITY_UPDATE: "Direction s2c is INFERRED from the exe hit pattern; P1's comment gives none."
+  WORLD_POSITION_UPDATE: "direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side."
+  WORLD_ROTATION_UPDATE: "direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side."
+  WORLD_PLAYER_FULL_DATA: "Not dispatched by P1; only its body decoder exists."
+  WORLD_ENTITY_POSITION: "Direction s2c is INFERRED from the exe hit pattern; P1's comment gives none."
+
+inner_types:
+  - {name: SD_LOGIN_FOLLOWUP, id: 0x0B2BFF4C, carried_in: AUTH_SESSION_DATA, direction: c2s, connection: as, p1_support: encode, verified: false, exe_le32_hits: 2, cite: "P1/src/auth/auth_messages.cpp:63-85"}
+  - {name: SD_SET_USERNAME, id: 0x087ED254, carried_in: AUTH_SESSION_DATA, direction: c2s, connection: as, p1_support: encode, verified: false, exe_le32_hits: 14, cite: "P1/src/auth/auth_handler.cpp:109-114"}
+  - {name: SD_JOIN_WORLD, id: 0x0630E40D, carried_in: AUTH_SESSION_DATA, direction: c2s, connection: as, p1_support: encode, verified: false, exe_le32_hits: 2, cite: "P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126"}
+  - {name: SD_ATLAS_JOIN, id: 0x0354E120, carried_in: AUTH_SESSION_DATA, direction: c2s, connection: as, p1_support: encode, verified: false, exe_le32_hits: 2, cite: "P1/src/api/hotkeys.cpp:56-60"}
+  - {name: NM_RECV_LOGIN, id: 0x005BE008, carried_in: NET_NM, direction: s2c, connection: as, p1_support: decode, verified: false, exe_le32_hits: 10, cite: "P1/src/auth/auth_handler.cpp:102"}
+  - {name: NM_USERNAME, id: 0x087ED254, carried_in: NET_NM, direction: s2c, connection: as, p1_support: decode, verified: false, exe_le32_hits: 14, cite: "P1/src/auth/auth_handler.cpp:105-108"}
+  - {name: NM_REQUEST_NAME, id: 0x010BD186, carried_in: NET_NM, direction: s2c, connection: as, p1_support: decode, verified: false, exe_le32_hits: 10, cite: "P1/src/auth/auth_handler.cpp:109"}
+  - {name: NM_WORLD_INFO, id: 0x0AB913FB, carried_in: NET_NM, direction: s2c, connection: as, p1_support: decode, verified: false, exe_le32_hits: 18, cite: "P1/src/auth/auth_handler.cpp:120-121"}
+
+inner_type_notes: >-
+  P1 has no names for these ids; the names here are INFERRED from how P1 uses them. P1 writes them as decimal
+  constants (6021128, 142529108, 17551750, 179901435, 103867405, 55894304) plus 0x0B2BFF4C. All NM handling and
+  the username/join SessionData sit in code compiled out by default (AUTO_SET_NAME_ENABLED 0,
+  AUTO_JOIN_WORLD_ENABLED 0, P1/src/auth/auth_handler.cpp:14-16); SD_JOIN_WORLD and SD_ATLAS_JOIN are also on
+  Windows-only hotkeys. The exe hit pattern matches the direction for all of them.
+
+messages:
+  AUTH_HANDSHAKE:
+    fields:
+      - {num: 0, wire: bytes, name: version, type: string, repeated: false, optional: false, notes: "P1 sends the literal STABLE-103-453; the 103-455 value is unconfirmed (S2b)"}
+      - {num: 1, wire: bytes, name: unknown_1, type: string, const: "1", repeated: false, optional: false, notes: "always the one-character string 1; meaning unknown"}
+      - {num: 2, wire: one, name: unknown_2, type: u32, const: 1, repeated: false, optional: false, notes: "always 1 (tag byte 0x11); meaning unknown"}
+    notes: >-
+      First message on the AS socket, one flag-0 segment. P1 appends the tail as fixed bytes 0E 01 31 11 0F
+      and computes total assuming a one-byte length varint (version shorter than 128 bytes).
+    example_hex: "19 00 00 00 e0 c1 09 06 06 0e 53 54 41 42 4c 45 2d 31 30 33 2d 34 35 35 0e 01 31 11 0f  (version STABLE-103-455)"
+    cite: "P1/src/auth/auth_messages.cpp:30-39, P1/src/auth/auth_handler.cpp:182-184"
+  AUTH_HANDSHAKE_ACK:
+    fields:
+      - {num: 0, wire: unknown, name: accept_marker, type: unknown, repeated: false, optional: false, notes: "P1 only tests that a field numbered 0 exists (any wire); its value is unused"}
+    notes: "On receipt P1 sends AUTH_LOGIN. Without field 0 P1 logs VersionRejected and exits without trying the other AS hosts."
+    cite: "P1/src/auth/auth_handler.cpp:57-72, P1/src/auth/auth_handler.cpp:224, P1/src/auth/auth_handler.cpp:230-231"
+  AUTH_LOGIN:
+    fields:
+      - {num: 0, wire: bytes, name: ticket_xml, type: string, repeated: false, optional: false, notes: "Glyph auth ticket XML from '<?xml' (or '<authTicket') through '</authTicket>' inclusive, sent verbatim. Secret."}
+      - {num: 1, wire: bytes, name: signature, type: string, repeated: false, optional: false, notes: "the token after 'Signature:' in the Glyph response, sent as text (P1 calls it signature_b64); P1 insists on 64 characters. Secret."}
+      - {num: 2, wire: varint, name: account_id, type: u64, repeated: false, optional: false, notes: "Glyph accountId. P1 always writes tag 0x13 here; decoders should still accept the int forms."}
+      - {num: 4, wire: one, name: unknown_4, type: u32, const: 1, repeated: false, optional: false, notes: "always 1 (tag byte 0x21); meaning unknown"}
+    notes: >-
+      Field 3 is never sent. The whole message (header included) is zlib-compressed (header 78 01, one
+      non-final dynamic-Huffman block, then a sync flush: empty stored-block header, byte alignment, 00 00 FF FF)
+      and goes out as a 16-byte flag-0 lead segment followed by a flag-1 segment with the padded compressed
+      bytes. Sent once AUTH_HANDSHAKE_ACK is accepted.
+    cite: "P1/src/auth/auth_messages.cpp:41-61, P1/src/utils/frame/frame.cpp:51-62, P1/src/utils/zlib/zlib.cpp:291-324, P1/src/login/login.cpp:208-225, P1/src/login/login.cpp:343, P1/src/app/session.cpp:43"
+  AUTH_RESP1:
+    fields:
+      - {num: 0, wire: int, name: resp1_token, type: i64, repeated: false, optional: false, notes: "echoed as WORLD_LOGIN field 1; the first field 0 wins, whatever its wire (wire 6 would give 0)"}
+    notes: >-
+      P1 logs LS_RecvLogin. P1 copies the token into the world connection when it finds the world address, so
+      RESP1 must be parsed before P1 scans the segment holding the address: in an earlier segment or as the
+      first message of that segment; otherwise WORLD_LOGIN carries 0. INFERRED: issue tokens below 2^63; P1
+      stores them as i64 and would send a larger wire-3 value back as a negative zigzag.
+    cite: "P1/src/auth/auth_handler.cpp:74-77, P1/src/auth/auth_handler.cpp:141-160, P1/src/utils/proto/type_names.hpp:23, P1/src/world/world_messages.cpp:87"
+  AUTH_RESP2:
+    fields: []
+    raw_layout: >-
+      P1 copies segment payload bytes 8..17 (the first 10 bytes after the 8-byte header, assuming RESP2 is the
+      first message of its segment) as token2, if the segment payload is at least 18 bytes long.
+    notes: >-
+      INFERRED: those 10 bytes are RESP2's leading encoded fields, echoed unchanged inside SD_LOGIN_FOLLOWUP between
+      field 0 and field 4. P1 logs LS_UserAck and LS_LoginFinished.
+    cite: "P1/src/auth/auth_handler.cpp:79-86, P1/src/utils/proto/type_names.hpp:24"
+  AUTH_SESSION_DATA:
+    fields:
+      - {num: 0, wire: zero, name: unknown_0, type: u32, const: 0, repeated: false, optional: true, notes: "only written when the API caller sets emit_field0; P1's own flows never do"}
+      - {num: 1, wire: bytes, name: body, type: InnerFields, repeated: false, optional: false, notes: "inner message fields plus 0x0F; schema chosen by field 2 (see inner_messages)"}
+      - {num: 2, wire: int, name: inner_type, type: u32, repeated: false, optional: true, notes: "inner message type id; omitted when 0; real ids go out as varint"}
+    notes: >-
+      Client-to-server envelope on the AS socket, which stays open for the whole session. Two framings in P1:
+      the login followup uses a 16-byte flag-1 lead segment plus a raw flag-0 segment; later SessionData from the
+      API goes out as one flag-0 segment.
+    cite: "P1/src/api/api_messages.cpp:125-141, P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:163-167"
+  NET_NM:
+    fields:
+      - {num: 1, wire: bytes, name: body, type: InnerFields, repeated: false, optional: false, notes: "inner message fields plus 0x0F; P1 takes the last wire-6 field 1 and ignores whether the nested parse succeeded"}
+      - {num: 2, wire: varint, name: inner_type, type: u32, repeated: false, optional: false, notes: "P1 calls it op and reads it only when the wire is varint (last match wins)"}
+    notes: >-
+      Server-to-client envelope. Parsed on the AS socket (on_nm_channel), ignored on world and mapdata. P1 never
+      reads the world address or channel id from a field: it scans the whole plaintext (inflated for flag 1) of
+      every AS segment that holds a parsable message after login for '<host>.trovegame.com:<port>' or
+      '<host>.triongames.com:<port>' and for '$Channel_World#<decimal>'. A host match without a usable port
+      makes P1 exit. P1's readme says these arrive in NM messages.
+    cite: "P1/src/auth/auth_handler.cpp:21-47, P1/src/auth/auth_handler.cpp:88-161, P1/readme.md:99-102"
+  AUTH_QUEUE:
+    fields: []
+    notes: "Type only. P1 logs LS_LoginQueue."
+    cite: "P1/src/auth/auth_handler.cpp:209"
+  AUTH_USER_ACK_REQ:
+    fields: []
+    notes: "Type only at top level. P1 logs LS_UserAck."
+    cite: "P1/src/auth/auth_handler.cpp:208"
+  NET_KEEPALIVE:
+    fields: []
+    notes: "Type only; ignored on all three sockets. P1 never sends one. P1 treats 60 s without any received bytes as a lost connection (the limit applies per recv call)."
+    cite: "P1/src/auth/auth_handler.cpp:188, P1/src/auth/auth_handler.cpp:212, P1/src/world/world_handler.cpp:121, P1/src/world/world_handler.cpp:145, P1/src/world/post_login_handler.cpp:44, P1/src/world/post_login_handler.cpp:66, P1/src/utils/net/net.cpp:91-101"
+  WORLD_HANDSHAKE:
+    fields:
+      - {num: 0, wire: bytes, name: version, type: string, repeated: false, optional: false, notes: "P1: STABLE-103-453, the same literal as AUTH_HANDSHAKE"}
+      - {num: 1, wire: bytes, name: unknown_1, type: string, const: "1", repeated: false, optional: false, notes: "always the string 1"}
+      - {num: 2, wire: int, name: account_id, type: u64, repeated: false, optional: false, notes: "Glyph accountId"}
+      - {num: 3, wire: bytes, name: email, type: string, repeated: false, optional: false, notes: "account email from the ticket XML <email> element. Personal data."}
+      - {num: 4, wire: one, name: unknown_4, type: u32, const: 1, repeated: false, optional: false, notes: "always 1"}
+    notes: "First message on the world socket, one flag-0 segment."
+    cite: "P1/src/world/world_messages.cpp:49-58, P1/src/world/world_handler.cpp:115-117"
+  WORLD_HANDSHAKE_ACK:
+    fields:
+      - {num: 0, wire: unknown, name: accept_marker, type: unknown, repeated: false, optional: false, notes: "presence test only, like AUTH_HANDSHAKE_ACK"}
+    notes: "P1 answers with WORLD_HANDSHAKE_DONE. Without field 0 P1 aborts the run."
+    cite: "P1/src/world/world_handler.cpp:21-30"
+  WORLD_HANDSHAKE_DONE:
+    fields: []
+    notes: "Empty body (0x0F only), one flag-0 segment."
+    example_hex: "05 00 00 00 1a 83 25 08 0f"
+    cite: "P1/src/world/world_messages.cpp:60-64"
+  WORLD_PRE_CHALLENGE:
+    fields: []
+    notes: >-
+      Type only. P1 answers with an empty frame (one 16-byte flag-0 segment holding only padding, no message)
+      and, the first time only, then sends WORLD_LOGIN.
+    cite: "P1/src/world/world_handler.cpp:32-49, P1/src/utils/proto/type_names.hpp:37"
+  WORLD_LOGIN:
+    fields:
+      - {num: 0, wire: int, name: account_id, type: u64, repeated: false, optional: false, notes: ""}
+      - {num: 1, wire: int, name: resp1_token, type: i64, repeated: false, optional: false, notes: "echo of AUTH_RESP1 field 0"}
+      - {num: 2, wire: one, name: unknown_2, type: u32, const: 1, repeated: false, optional: false, notes: "P1 comment: flag, always 1"}
+      - {num: 5, wire: int, name: session_nonce, type: i32, repeated: false, optional: false, notes: "random signed 32-bit chosen by the client (mt19937 seeded from random_device); reused in WORLD_POST_LOGIN_ACK field 1; negative values go out as zigzag"}
+      - {num: 6, wire: bytes, name: signature, type: string, repeated: false, optional: false, notes: "same text as AUTH_LOGIN field 1. Secret."}
+      - {num: 7, wire: bytes, name: ticket_xml, type: string, repeated: false, optional: false, notes: "same XML as AUTH_LOGIN field 0. Secret."}
+    notes: "Fields 3 and 4 are never present (P1 comment). Compressed and framed like AUTH_LOGIN."
+    cite: "P1/src/world/world_messages.cpp:84-97, P1/src/world/world_messages.hpp:18-25, P1/src/world/world_handler.cpp:108-113"
+  WORLD_XC_CHALLENGE:
+    fields:
+      - {num: 0, wire: int, name: challenge_id, type: u32, repeated: false, optional: false, notes: "per-challenge counter, echoed in the response"}
+      - {num: 1, wire: bytes, name: challenge, type: string, repeated: false, optional: false, notes: "sizes only: 8 hex characters, then a Z85 blob that P1 decodes to at least 932 bytes, into a fixed 932-byte buffer (about 1,173 characters in all, INFERRED); P1 also defines an unused A2_BODY_LEN = 1166"}
+    notes: >-
+      Anti-cheat challenge; knowledge only, our server never sends it. Arrives on the world and mapdata sockets.
+      P1 ignores a challenge without a non-empty wire-6 field 1, and takes field 0 from any wire as a u32.
+    cite: "P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30, P1/src/utils/xigncode/challenge.hpp:327-330, P1/src/utils/xigncode/challenge.hpp:550-551"
+  WORLD_XC_RESPONSE:
+    fields:
+      - {num: 0, wire: int, name: challenge_id, type: u32, repeated: false, optional: false, notes: "echo of the challenge's field 0"}
+      - {num: 3, wire: bytes, name: response, type: bytes, repeated: false, optional: false, notes: "1175 bytes: a 76-character ASCII answer, NUL, then zeros; P1 says the real client sends a binary tail instead of zeros"}
+    notes: >-
+      u32 total is 1184 when challenge_id is 0 or 1 (1188 bytes with the length field); each extra varint byte
+      of challenge_id adds one. P1's comment ("76-char A3 string + NUL + a ~1107-byte binary tail", "totals
+      1184 bytes") would make field 3 itself about 1184 bytes, while the code pads it to 1175; which size the
+      server checks is UNVERIFIED. Framed as a 16-byte flag-1 lead segment plus a raw flag-0 segment.
+    cite: "P1/src/world/world_messages.cpp:66-82, P1/src/utils/xigncode/challenge.hpp:371"
+  WORLD_LOGIN_FINISHED:
+    fields:
+      - {num: 0, wire: bytes, name: status, type: bytes, repeated: false, optional: false, notes: "exactly the 2 bytes 00 00 (wire 6) means login failed (P1 aborts); other values unknown; P1 treats a missing field 0 as success"}
+      - {num: 1, wire: int, name: login_finished_token, type: i64, repeated: false, optional: false, notes: "returned in WORLD_POST_LOGIN_ACK field 2; the last field 1 wins, whatever its wire; P1 uses 0 if it is missing"}
+    notes: "On success P1 opens the mapdata connection to the world socket's numeric peer IP and the same port."
+    cite: "P1/src/world/world_handler.cpp:51-66"
+  WORLD_POST_LOGIN_ACK:
+    fields:
+      - {num: 0, wire: int, name: account_id, type: u64, repeated: false, optional: false, notes: ""}
+      - {num: 1, wire: int, name: session_nonce, type: i32, repeated: false, optional: false, notes: "same value as WORLD_LOGIN field 5"}
+      - {num: 2, wire: int, name: login_finished_token, type: i64, repeated: false, optional: false, notes: "WORLD_LOGIN_FINISHED field 1"}
+    notes: >-
+      First client message on the mapdata socket; the only other one P1 sends there is WORLD_XC_RESPONSE, in
+      answer to a challenge. No handshake precedes it; the socket starts with fresh cipher and inflate state.
+      One flag-0 segment. P1 opens the socket to the world socket's own IP and port, so INFERRED: a world
+      listener must tell mapdata from world connections by this first message.
+    example_hex: "0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f  (fake: account 12345678, nonce -5, token 77)"
+    cite: "P1/src/world/world_messages.cpp:99-109, P1/src/world/post_login_handler.cpp:32-39"
+  WORLD_POST_LOGIN_ACK_ACK:
+    fields: []
+    notes: >-
+      Type only; P1 acts on the first one. P1 then sends WORLD_CHANNEL_JOIN and WORLD_CHANNEL_JOIN2 on the
+      world socket. If the mapdata socket closes or stays silent for 60 s before it arrives, P1 exits.
+    cite: "P1/src/world/post_login_handler.cpp:59-60, P1/src/world/post_login_handler.cpp:76, P1/src/world/world_handler.cpp:68-71"
+  WORLD_MAP_DATA:
+    fields: []
+    notes: >-
+      Type only; not decoded. log.cpp:17 would leave it out of the receive log, but log_recv returns early for
+      every type at this commit. On arrival P1 sends WORLD_READY on the world socket unless already sent.
+    cite: "P1/src/world/post_login_handler.cpp:62-63, P1/src/network/log.cpp:16-17"
+  WORLD_CHANNEL_JOIN:
+    fields:
+      - {num: 0, wire: int, name: channel_id, type: u64, repeated: false, optional: false, notes: "the decimal number after '$Channel_World#' seen on the AS socket (the latest one, read when WORLD_POST_LOGIN_ACK_ACK arrives)"}
+    notes: >-
+      One flag-0 segment, sent right before WORLD_CHANNEL_JOIN2. If P1 never saw a number it sends channel 0
+      as wire zero: 06 00 00 00 77 ae 99 0f 00 0f.
+    example_hex: "07 00 00 00 77 ae 99 0f 03 7b 0f  (fake channel 123)"
+    cite: "P1/src/world/world_messages.cpp:111-117, P1/src/world/world_handler.cpp:177-187"
+  WORLD_CHANNEL_JOIN2:
+    fields:
+      - {num: 0, wire: int, name: unknown_0, type: u32, const: 210, repeated: false, optional: false, notes: "constant 210; meaning unknown"}
+    notes: "One flag-0 segment."
+    example_hex: "08 00 00 00 ac 02 7f 0e 03 d2 01 0f"
+    cite: "P1/src/world/world_messages.cpp:119-125"
+  WORLD_DATA:
+    fields: []
+    notes: >-
+      Type only. P1 logs the size and LoadWorld for every one. The first one creates P1's API handler and starts
+      a 1.5 s timer that sends WORLD_READY unless it was already sent. WORLD_LOCAL_PLAYER_LOADED, WORLD_NET_EVENT,
+      WORLD_LEADERBOARD_ENTRIES, WORLD_MARKET_LISTINGS and WORLD_SPAWN_ENTITY arriving before the first
+      WORLD_DATA are dropped, because the API handler does not exist yet.
+    cite: "P1/src/world/world_handler.cpp:73-80, P1/src/world/world_handler.cpp:140-153, P1/src/api/api_handler.cpp:21-23"
+  WORLD_READY:
+    fields: []
+    notes: "Empty body, one flag-0 segment, sent at most once per world connection."
+    example_hex: "05 00 00 00 15 61 fd 01 0f"
+    cite: "P1/src/world/world_messages.cpp:127-131, P1/src/world/world_handler.cpp:189-196"
+  WORLD_LOCAL_PLAYER_LOADED:
+    fields:
+      - {num: 0, wire: varint, name: entity_id, type: u64, repeated: false, optional: false, notes: "the local player's own entity id; P1 accepts it only with wire varint, ignores 0, and keeps the last match"}
+    notes: >-
+      Sent once on world join (P1 comment). P1 stores it as the actor id for the NetEvents it sends. P1 drops
+      it if it arrives before the first WORLD_DATA.
+    cite: "P1/src/api/api_handler.cpp:48-58, P1/src/utils/proto/type_names.hpp:50, P1/src/world/world_handler.cpp:147-153"
+  WORLD_NET_EVENT:
+    fields:
+      - {num: 0, wire: int, name: entity_id, type: u64, repeated: false, optional: false, notes: "actor entity id; P1 reads it on receipt only when the wire is varint"}
+      - {num: 1, wire: bytes, name: params, type: NetEventParams, repeated: false, optional: false, notes: "typed parameter list; not a field sequence and has no 0x0F; P1 always writes it, as 0e 00 when there are no params"}
+      - {num: 2, wire: bytes, name: event_name, type: string, repeated: false, optional: false, notes: "e.g. SetClass, SetMode, InvitePlayer, JoinPlayer, GetLeaderboardInternal, RequestSpecificWorld, SetCombatEnergyLocal, BeginInteraction"}
+      - {num: 4, wire: int, name: event_constant, type: u32, repeated: false, optional: true, notes: "per-event-name constant from captures: SetClass 10, SetMode 47, InvitePlayer/JoinPlayer/RequestSpecificWorld 376, GetLeaderboardInternal 362; omitted when 0 (BeginInteraction)"}
+    notes: >-
+      Both directions on the world socket; one flag-0 segment when P1 sends it. Field 3 never appears. On
+      receipt P1 extracts fields 0 and 2 and does nothing else at this commit.
+    p1_examples:
+      - {event_name: SetClass, params: "int <class>, uint 0", event_constant: 10, params_hex_for_class_11: "00 16 02 00"}
+      - {event_name: SetMode, params: "int 1", event_constant: 47}
+      - {event_name: InvitePlayer, params: "string <player name>, int 0", event_constant: 376}
+      - {event_name: JoinPlayer, params: "string <player name>", event_constant: 376}
+      - {event_name: GetLeaderboardInternal, params: "int64 999, int 1, int 1000, int64 3", event_constant: 362}
+      - {event_name: RequestSpecificWorld, params: "int64 <world id>", event_constant: 376}
+    cite: "P1/src/api/api_messages.cpp:106-123, P1/src/api/api_handler.cpp:60-66, P1/src/api/api_handler.hpp:27-30, P1/src/api/api_handler.hpp:37-39, P1/src/api/hotkeys.cpp:30-54"
+  WORLD_SPAWN_ENTITY:
+    fields:
+      - {num: 2, wire: unknown, name: type_name, type: string, repeated: false, optional: false, notes: "P1 comment only"}
+      - {num: 3, wire: unknown, name: x, type: unknown, repeated: false, optional: false, notes: "P1 comment only (fields 3..5 = x/y/z)"}
+      - {num: 4, wire: unknown, name: y, type: unknown, repeated: false, optional: false, notes: "P1 comment only"}
+      - {num: 5, wire: unknown, name: z, type: unknown, repeated: false, optional: false, notes: "P1 comment only"}
+    notes: "Spawn of an entity or effect. Dispatched to P1's API callback and ignored there."
+    cite: "P1/src/utils/proto/type_names.hpp:53, P1/src/world/world_handler.cpp:147-152"
+  WORLD_LEADERBOARD_ENTRIES:
+    fields: []
+    notes: >-
+      P1 prints every field with its generic decoder; a non-printable wire-6 field that parses as LeaderboardRecords
+      is shown as records. The field number is not pinned down.
+    cite: "P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:320-403"
+  WORLD_MARKET_LISTINGS:
+    fields: []
+    notes: "Same treatment as WORLD_LEADERBOARD_ENTRIES, with MarketRecords."
+    cite: "P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:405-463"
+  WORLD_ENTITY_UPDATE:
+    fields:
+      - {num: 0, wire: unknown, name: entity_or_container_id, type: unknown, repeated: false, optional: false, notes: "P1 comment only"}
+      - {num: 1, wire: unknown, name: state, type: bytes, repeated: false, optional: false, notes: "P1 comment: serialized state"}
+    notes: "Named only. INFERRED: state may use the ReflectionBody serializer."
+    cite: "P1/src/utils/proto/type_names.hpp:54"
+  WORLD_LOCALIZED_NOTICE:
+    fields: []
+    notes: "Named only. P1 comment: locale + key + resolved text (UI toast); field numbers unknown."
+    cite: "P1/src/utils/proto/type_names.hpp:55"
+  WORLD_POSITION_UPDATE:
+    fields: []
+    notes: "Named only. P1 comment: high-frequency position tick, sent and received; layout unknown."
+    cite: "P1/src/utils/proto/type_names.hpp:56"
+  WORLD_ROTATION_UPDATE:
+    fields: []
+    notes: "Named only. P1 comment: high-frequency rotation/velocity tick, sent and received; layout unknown."
+    cite: "P1/src/utils/proto/type_names.hpp:57"
+  WORLD_PLAYER_FULL_DATA:
+    fields:
+      - {num: 1, wire: bytes, name: state, type: bytes, codec: "zlib then ReflectionBody (RFC 1950 framing INFERRED; P1 only says zlib)", repeated: false, optional: false, notes: "P1 comments: the joining player's full serialized state, zlib-compressed inside the message"}
+    notes: "Not dispatched by P1; only the body decoder exists. Other fields unknown."
+    cite: "P1/src/utils/proto/type_names.hpp:58, P1/src/utils/proto/proto.hpp:532-537, P1/src/utils/proto/proto.hpp:602-627"
+  WORLD_ENTITY_POSITION:
+    fields: []
+    notes: "Named only. P1 comment: entity id + x/y/z; field numbers unknown."
+    cite: "P1/src/utils/proto/type_names.hpp:59"
+
+inner_messages:
+  SD_LOGIN_FOLLOWUP:
+    fields:
+      - {num: 0, wire: varint, name: account_id, type: u64, repeated: false, optional: false, notes: "tag byte 0x03"}
+      - {num: null, wire: unknown, name: resp2_echo, type: bytes, repeated: false, optional: false, notes: "10 raw bytes copied from AUTH_RESP2; INFERRED to be encoded fields 1..3"}
+      - {num: 4, wire: one, name: unknown_4, type: u32, const: 1, repeated: false, optional: false, notes: "tag byte 0x21"}
+    notes: >-
+      P1 hard-codes the body length as 17, so it is only well-formed when the account id varint is 4 bytes
+      (2^21 <= id < 2^28). P1 sends it right after the second server message (not segment; the counter
+      segments_since_login_ counts messages) that follows its login, if RESP2 has arrived by then; otherwise
+      never on that connection.
+    example_hex: "1d 00 00 00 cc 6b fd 01 0e 11 03 ce c2 f1 05 aa aa aa aa aa aa aa aa aa aa 21 0f 13 cc fe af 59 0f  (fake: account 12345678, echo bytes AA)"
+    cite: "P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:129-139"
+  SD_SET_USERNAME:
+    fields:
+      - {num: 0, wire: bytes, name: name, type: string, repeated: false, optional: false, notes: "P1's disabled auto-name code sends pd<account_id>"}
+    notes: "Sent when NM_REQUEST_NAME arrives and no NM_USERNAME was seen (disabled code)."
+    cite: "P1/src/auth/auth_handler.cpp:99-116"
+  SD_JOIN_WORLD:
+    fields:
+      - {num: 0, wire: int, name: unknown_0, type: u32, const: 4, repeated: false, optional: false, notes: "constant 4; meaning unknown"}
+      - {num: 2, wire: int, name: world_id, type: u64, repeated: false, optional: false, notes: "64-bit world id"}
+    notes: "P1 comment: join world id via the auth server rather than the world server."
+    cite: "P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126"
+  SD_ATLAS_JOIN:
+    fields:
+      - {num: 0, wire: int, name: unknown_0, type: u64, const: 0x00FFFFFFFFFFFFFF, repeated: false, optional: false, notes: "constant 72057594037927935"}
+      - {num: 1, wire: int, name: unknown_1, type: u32, const: 0, repeated: false, optional: false, notes: ""}
+      - {num: 3, wire: int, name: unknown_3, type: u32, const: 15, repeated: false, optional: false, notes: "P1's comment mentions difficulty 15 without naming the field; fields 3 and 4 both hold 15"}
+      - {num: 4, wire: int, name: unknown_4, type: u32, const: 15, repeated: false, optional: false, notes: "see field 3"}
+      - {num: 5, wire: bytes, name: zone_key, type: string, const: geode_vug, repeated: false, optional: false, notes: "P1 comment: join geode_vug (geode)"}
+      - {num: 10, wire: int, name: unknown_10, type: u32, const: 1, repeated: false, optional: false, notes: ""}
+      - {num: 17, wire: int, name: unknown_17, type: u32, const: 1, repeated: false, optional: false, notes: ""}
+    notes: "P1 calls it an atlas example. Field meanings beyond P1's comment are unknown."
+    cite: "P1/src/api/hotkeys.cpp:56-60"
+  NM_RECV_LOGIN:
+    fields: []
+    notes: "P1 only checks that the body has at least one field, then treats the world server as logged in (disabled code)."
+    cite: "P1/src/auth/auth_handler.cpp:101-102"
+  NM_USERNAME:
+    fields:
+      - {num: null, wire: bytes, name: name, type: string, repeated: false, optional: false, notes: "P1 tests that the first parsed field is wire 6 and that there are at least 2 fields"}
+    notes: "Means the account already has a name (disabled code)."
+    cite: "P1/src/auth/auth_handler.cpp:105-108"
+  NM_REQUEST_NAME:
+    fields: []
+    notes: "Presence only; triggers SD_SET_USERNAME in P1's disabled code."
+    cite: "P1/src/auth/auth_handler.cpp:109-114"
+  NM_WORLD_INFO:
+    fields:
+      - {num: null, wire: int, name: current_world_id, type: u64, repeated: false, optional: false, notes: "P1 reads the third parsed field's integer (index 2, not field number 2); its size guard checks only >= 2 fields"}
+    notes: "P1's disabled auto-join compares this with its target world and sends SD_JOIN_WORLD when they differ."
+    cite: "P1/src/auth/auth_handler.cpp:118-126"
+
+codecs:
+  InnerFields:
+    layout: "a field sequence with the same key and wire rules as a message body, ending in 0x0F, with no [total][type] header"
+    selector: "the envelope's inner_type (AUTH_SESSION_DATA field 2, NET_NM field 2)"
+    cite: "P1/src/api/api_messages.cpp:125-141, P1/src/utils/proto/proto.hpp:113-145"
+  NetEventParams:
+    layout: "repeated [kind: zigzag varint][value] to the end of the blob; no count, no terminator"
+    kinds:
+      - {kind: 0, raw_byte: "00", value: "int: zigzag varint", p1_encodes: true}
+      - {kind: 1, raw_byte: "02", value: "uint or bool: varint", p1_encodes: true}
+      - {kind: 3, raw_byte: "06", value: "int64: 8 bytes little-endian", p1_encodes: true}
+      - {kind: 4, raw_byte: "08", value: "string: varint length + bytes", p1_encodes: true}
+      - {kind: 5, raw_byte: "0a", value: "f32: 4 bytes little-endian", p1_encodes: true}
+      - {kind: 6, raw_byte: "0c", value: "f64: 8 bytes little-endian", p1_encodes: true}
+      - {kind: 7, raw_byte: "0e", value: "vec3f: 3 x f32 little-endian", p1_encodes: false}
+      - {kind: 8, raw_byte: "10", value: "vec3: 3 zigzag varints", p1_encodes: false}
+      - {kind: 11, raw_byte: "16", value: "vec3 array: varint count, then count x (3 zigzag varints)", p1_encodes: false}
+    unknown_kinds: "2, 9, 10, 12 or more, and any negative kind (odd first byte) make P1's parser fail; it also rejects an empty blob, which P1's own encoder writes for an event without params"
+    cite: "P1/src/utils/proto/proto.hpp:210-318, P1/src/api/api_messages.cpp:60-94"
+  LeaderboardRecords:
+    layout: >-
+      u32 LE count (1..100000), then count records: id (zigzag varint), score (f64, 8 bytes LE, no gap),
+      rank (zigzag varint), lit_rank (zigzag varint), name ([u8 len 1..64][printable ASCII]). Must consume the
+      whole blob.
+    notes: "P1's comment calls the score word-swapped, but its code assembles a plain little-endian f64."
+    cite: "P1/src/utils/proto/proto.hpp:320-403"
+  MarketRecords:
+    layout: >-
+      u32 LE count (must be 1..100000 but does not bound the loop), then records until the blob ends: qty
+      (zigzag varint), price (zigzag varint), one or more [u8 len 1..200][printable ASCII] strings. P1 gives
+      up after 100000 records.
+    notes: "Heuristic; P1 does not trust count."
+    cite: "P1/src/utils/proto/proto.hpp:405-463"
+  ReflectionBody:
+    layout: >-
+      [u8 version][zigzag varint entity_id][varint body_len][body]. body = consecutive structs; each struct is a
+      list of fields ending at the key whose zigzag value is 15 (byte 0x1E). Key = varint, zigzag-decoded,
+      field = value >> 3, type = value & 7.
+    types:
+      - {type: 0, value: "zigzag varint"}
+      - {type: 1, value: "varint"}
+      - {type: 2, value: "f32, 4 bytes LE"}
+      - {type: 3, value: "P1 code reads a varint; P1 comment says int64 8 bytes"}
+      - {type: 4, value: "varint length + bytes: printable means string, otherwise a nested struct (recursive)"}
+      - {type: 6, value: "varint length + opaque bytes"}
+      - {type: 7, value: "P1 code reads 8 bytes LE; P1 comment says nested struct"}
+    unknown_types: "5 makes P1's parser fail, and so does a key whose zigzag value is negative (an odd varint)"
+    p4_cross_reference: >-
+      INFERRED: same serializer as .binfab files. P4/utils/binfab_reader.py:6-12 (BetterTroveTools @
+      2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT) reads key = uleb128, field = key >> 4, wt = key & 0xF with
+      wt 0 unsigned varint, 2 zigzag, 4 fixed32, 6 fixed64, 8 length-prefixed, 0xE composite, and a header
+      <u8 fmt> 00 <uleb content_len>. Because zigzag(n) = 2n for n >= 0, P1's (field << 3 | type) is P4's
+      (field << 4 | 2*type): P1 types 2/4 agree with P4 wt 4/8; P1's comments (not its code) agree for types
+      3/7 with wt 6/0xE; signedness of types 0/1 is swapped against wt 0/2; P1's terminator 0x1E reads as P4
+      key field 1, wt 0xE. P4 reads every other wt (odd values, 0xA, 0xC) as a payload-less marker too
+      (P4/utils/binfab_reader.py:96-97, 162-163), so P1 type 6 (length-prefixed blob) falls on a P4 marker
+      (wt 0xC) and P1 type 5 on wt 0xA. P1's header has P4's shape when the entity id is 0 (zigzag 0 is the
+      byte 00).
+    cite: "P1/src/utils/proto/proto.hpp:532-627"
+
+sequences:
+  as:
+    - {dir: c2s, type: AUTH_HANDSHAKE, flag: 0, notes: "first message after TCP connect; fresh cipher and inflate state"}
+    - {dir: s2c, type: AUTH_HANDSHAKE_ACK, flag: null, notes: "field 0 must be present"}
+    - {dir: c2s, type: AUTH_LOGIN, flag: 1, header_segment_flag: 0, notes: "zlib-compressed message after a 16-byte flag-0 lead segment"}
+    - {dir: s2c, type: AUTH_RESP1, flag: null, notes: "no fixed slot, but P1 must parse it before the segment that carries the world address (the token is copied into the world connection then)"}
+    - {dir: s2c, type: AUTH_RESP2, flag: null, notes: "must be the 1st or 2nd message after the login (else no followup) and first in its segment; P1 takes token2 from bytes 8..17 of the segment"}
+    - {dir: s2c, type: AUTH_QUEUE, flag: null, optional: true, notes: "login queue; type only"}
+    - {dir: s2c, type: AUTH_USER_ACK_REQ, flag: null, optional: true, notes: "type only"}
+    - {dir: c2s, type: AUTH_SESSION_DATA, flag: 0, header_segment_flag: 1, trigger: "second server message after the login, if RESP2 arrived", notes: "inner SD_LOGIN_FOLLOWUP 0x0B2BFF4C"}
+    - {dir: s2c, type: NET_NM, flag: null, notes: "world assignment: some AS segment after login carries '<host>.triongames.com:<port>' (or .trovegame.com) and '$Channel_World#<n>'; P1 then opens the world socket"}
+    - {dir: s2c, type: NET_NM, flag: null, optional: true, notes: "ongoing inner messages (NM_RECV_LOGIN, NM_USERNAME, NM_REQUEST_NAME, NM_WORLD_INFO); a new address starts a new world connection"}
+    - {dir: s2c, type: NET_KEEPALIVE, flag: null, optional: true, notes: "ignored; P1 drops the socket after 60 s without any received bytes, and losing the AS socket ends P1's run"}
+    - {dir: c2s, type: AUTH_SESSION_DATA, flag: 0, optional: true, notes: "on demand from the API (SD_SET_USERNAME, SD_JOIN_WORLD, SD_ATLAS_JOIN); one flag-0 segment"}
+  world:
+    - {dir: c2s, type: WORLD_HANDSHAKE, flag: 0, notes: "connect to the host:port from the AS; version, \"1\", account id, email, 1"}
+    - {dir: s2c, type: WORLD_HANDSHAKE_ACK, flag: null, notes: "field 0 must be present"}
+    - {dir: c2s, type: WORLD_HANDSHAKE_DONE, flag: 0, notes: "empty body"}
+    - {dir: s2c, type: WORLD_PRE_CHALLENGE, flag: null, notes: "type only"}
+    - {dir: c2s, type: EMPTY_FRAME, flag: 0, notes: "not a message: one 16-byte segment that decrypts to padding only; sent for every PRE_CHALLENGE"}
+    - {dir: c2s, type: WORLD_LOGIN, flag: 1, header_segment_flag: 0, notes: "zlib-compressed; only after the first PRE_CHALLENGE"}
+    - {dir: s2c, type: WORLD_XC_CHALLENGE, flag: null, optional: true, notes: "anti-cheat; may arrive at any point; our server never sends it"}
+    - {dir: c2s, type: WORLD_XC_RESPONSE, flag: 0, header_segment_flag: 1, optional: true, notes: "only in answer to a challenge"}
+    - {dir: s2c, type: WORLD_LOGIN_FINISHED, flag: null, notes: "field 1 = login_finished_token; P1 now opens the mapdata socket"}
+    - {dir: c2s, type: WORLD_CHANNEL_JOIN, flag: 0, trigger: "WORLD_POST_LOGIN_ACK_ACK on mapdata", notes: "channel id from '$Channel_World#<n>'"}
+    - {dir: c2s, type: WORLD_CHANNEL_JOIN2, flag: 0, trigger: "same moment as WORLD_CHANNEL_JOIN", notes: "constant 210"}
+    - {dir: s2c, type: WORLD_DATA, flag: null, notes: "the first one starts P1's API handler and a 1.5 s timer for WORLD_READY; its order relative to the joins is not fixed by P1"}
+    - {dir: c2s, type: WORLD_READY, flag: 0, trigger: "WORLD_MAP_DATA on mapdata, or 1.5 s after WORLD_DATA, whichever comes first; once", notes: "empty body"}
+    - {dir: s2c, type: WORLD_LOCAL_PLAYER_LOADED, flag: null, notes: "own entity id; P1 drops it if it arrives before the first WORLD_DATA"}
+    - {dir: s2c, type: WORLD_SPAWN_ENTITY, flag: null, optional: true, notes: "ignored by P1"}
+    - {dir: s2c, type: WORLD_NET_EVENT, flag: null, optional: true, notes: "game events"}
+    - {dir: c2s, type: WORLD_NET_EVENT, flag: 0, optional: true, notes: "on demand from the API"}
+    - {dir: s2c, type: NET_KEEPALIVE, flag: null, optional: true, notes: "ignored; 60 s receive timeout"}
+  mapdata:
+    - {dir: c2s, type: WORLD_POST_LOGIN_ACK, flag: 0, notes: "new TCP connection to the world socket's peer IP and port; first message, no handshake"}
+    - {dir: s2c, type: WORLD_POST_LOGIN_ACK_ACK, flag: null, notes: "P1 then joins the channel on the world socket; if the socket ends before it arrives, P1 exits"}
+    - {dir: s2c, type: WORLD_MAP_DATA, flag: null, notes: "not decoded; P1 then sends WORLD_READY on the world socket"}
+    - {dir: s2c, type: WORLD_XC_CHALLENGE, flag: null, optional: true, notes: "P1 answers on this socket"}
+    - {dir: c2s, type: WORLD_XC_RESPONSE, flag: 0, header_segment_flag: 1, optional: true, notes: "only in answer to a challenge"}
+    - {dir: s2c, type: NET_KEEPALIVE, flag: null, optional: true, notes: "ignored, like NET_NM here; P1 reads until the socket closes or 60 s pass"}
+
+open_questions:
+  - "Exact version string in AUTH_HANDSHAKE and WORLD_HANDSHAKE field 0 on 103-455 (P1 used STABLE-103-453), and what fields 1 and 2 mean."
+  - "Which message type, field and inner op carry the world address; hostname or literal IP; port encoding; whether a token travels with it."
+  - "Where '$Channel_World#<n>' sits and whether other channel ids exist."
+  - "Full field lists of AUTH_HANDSHAKE_ACK, AUTH_RESP1, AUTH_RESP2, WORLD_HANDSHAKE_ACK, WORLD_LOGIN_FINISHED, WORLD_POST_LOGIN_ACK_ACK; what a version rejection looks like."
+  - "Does the real client send SD_LOGIN_FOLLOWUP, the empty frame after PRE_CHALLENGE, and the 16-byte lead segments; with which flags."
+  - "How the official server treats a 16-byte flag-1 lead segment (00 x15 10): P1's own receiver gets an inflate error and skips it, a receiver that unpads first sees nothing, a stock zlib inflater fed the raw bytes stays in an error state (local check), and P1 never sends another compressed message on that socket, so it cannot tell."
+  - "Which s2c messages arrive compressed (flag 1) and how often several messages share one segment."
+  - "Keepalive cadence on each socket and whether the client ever sends a keepalive."
+  - "Whether wires 4, 5 and extended wires other than 15 and 23 occur, and their payloads."
+  - "Content of WORLD_DATA, WORLD_MAP_DATA, WORLD_PLAYER_FULL_DATA, WORLD_ENTITY_UPDATE, position/rotation ticks."
+  - "Order of WORLD_DATA, the channel joins and WORLD_READY in a real session, and when the server closes the mapdata socket."

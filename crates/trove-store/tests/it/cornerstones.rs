@@ -1,0 +1,145 @@
+//! Cornerstone revisions and retention.
+
+use std::num::NonZeroU32;
+
+use serde_json::json;
+use trove_store::{ApplyMode, ImportKind, StagedRow, Store, StoreOptions};
+
+use crate::common::*;
+
+fn store_keeping(revisions: u32) -> Store {
+    let mut options = StoreOptions::default();
+    options.cornerstone_revisions_kept = NonZeroU32::new(revisions).unwrap();
+    Store::open_in_memory_with(options).unwrap()
+}
+
+#[test]
+fn saves_are_monotonic_revisions() {
+    let (mut store, account) = store_with_account();
+    assert_eq!(store.cornerstones().latest(account).unwrap(), None);
+    assert!(store.cornerstones().revisions(account).unwrap().is_empty());
+
+    for expected in 1..=3u8 {
+        let fixtures = json!({ "beds": expected });
+        let revision = store
+            .cornerstones()
+            .save(
+                account,
+                &vec![expected; usize::from(expected) * 10],
+                Some(&fixtures),
+            )
+            .unwrap();
+        assert_eq!(revision, u32::from(expected));
+    }
+    let latest = store.cornerstones().latest(account).unwrap().unwrap();
+    assert_eq!((latest.account_id, latest.revision), (account, 3));
+    assert_eq!(latest.voxel_blob, vec![3; 30]);
+    assert_eq!(latest.fixtures, Some(json!({ "beds": 3 })));
+
+    let second = store.cornerstones().get(account, 2).unwrap().unwrap();
+    assert_eq!(second.voxel_blob, vec![2; 20]);
+    assert_eq!(store.cornerstones().get(account, 9).unwrap(), None);
+
+    let revisions: Vec<(u32, u64)> = store
+        .cornerstones()
+        .revisions(account)
+        .unwrap()
+        .iter()
+        .map(|revision| (revision.revision, revision.voxel_len))
+        .collect();
+    assert_eq!(revisions, [(1, 10), (2, 20), (3, 30)]);
+    assert_eq!(
+        store.options().cornerstone_revisions_kept.get(),
+        20,
+        "default retention"
+    );
+}
+
+#[test]
+fn saves_prune_beyond_the_configured_retention_but_never_reuse_numbers() {
+    let mut store = store_keeping(3);
+    let account = store.accounts().allow(admin(), GLYPH_ID, None).unwrap().id;
+    for fill in 1..=5u8 {
+        store.cornerstones().save(account, &[fill], None).unwrap();
+    }
+    let kept = |store: &mut Store| -> Vec<u32> {
+        store
+            .cornerstones()
+            .revisions(account)
+            .unwrap()
+            .iter()
+            .map(|revision| revision.revision)
+            .collect()
+    };
+    assert_eq!(kept(&mut store), [3, 4, 5]);
+    assert_eq!(store.cornerstones().save(account, &[6], None).unwrap(), 6);
+    assert_eq!(kept(&mut store), [4, 5, 6]);
+    assert_eq!(store.cornerstones().get(account, 3).unwrap(), None);
+}
+
+#[test]
+fn an_imported_cornerstone_never_prunes_local_revisions() {
+    let mut store = store_keeping(1);
+    let account = store.accounts().allow(admin(), GLYPH_ID, None).unwrap().id;
+    store
+        .import()
+        .stage(
+            server(),
+            account,
+            ImportKind::First,
+            None,
+            &official_profile_v1(),
+        )
+        .unwrap();
+    store.import().apply_first(server(), account).unwrap();
+    assert_eq!(
+        store.cornerstones().save(account, &[2; 8], None).unwrap(),
+        2
+    );
+    let local: Vec<u32> = store
+        .cornerstones()
+        .revisions(account)
+        .unwrap()
+        .iter()
+        .map(|r| r.revision)
+        .collect();
+    assert_eq!(local, [2], "gameplay saves apply the retention");
+
+    store.import().arm(admin(), account).unwrap();
+    store
+        .import()
+        .stage(
+            server(),
+            account,
+            ImportKind::Reimport,
+            None,
+            &[StagedRow::Cornerstone(staged_cornerstone(9))],
+        )
+        .unwrap();
+    let report = store
+        .import()
+        .apply(
+            admin(),
+            account,
+            options(ApplyMode::RemoteWins, true, false),
+        )
+        .unwrap();
+    assert_eq!(report.cornerstone_revision, Some(3));
+    let after: Vec<u32> = store
+        .cornerstones()
+        .revisions(account)
+        .unwrap()
+        .iter()
+        .map(|r| r.revision)
+        .collect();
+    assert_eq!(after, [2, 3], "the superseded local revision is kept");
+    assert_eq!(
+        store
+            .cornerstones()
+            .latest(account)
+            .unwrap()
+            .unwrap()
+            .voxel_blob,
+        vec![9; 64]
+    );
+}

@@ -1,0 +1,914 @@
+//! Identifiers, validated names and small value types shared by requests and results.
+//!
+//! Parameter types validate when they are constructed and when they are deserialized, so a
+//! [`crate::Request`] that decoded successfully carries only well-formed names and references.
+//! Result types use plain strings for names, so rows written by older versions still decode.
+
+use std::fmt;
+use std::str::FromStr;
+use std::time::SystemTime;
+
+use serde::de::{self, Deserializer, Visitor};
+use serde::{Deserialize, Serialize, Serializer};
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::{OffsetDateTime, UtcOffset};
+
+/// Longest world name, display name, label or audit prefix, in characters.
+pub const MAX_NAME_CHARS: usize = 64;
+
+/// A value that failed validation. The message states the rule and never repeats the value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct InvalidValue(String);
+
+impl InvalidValue {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    /// The violated rule.
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Parses `3` or `#3`.
+fn parse_local_id(text: &str) -> Result<u64, InvalidValue> {
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(InvalidValue::new("expected a local id such as 3 or #3"));
+    }
+    digits
+        .parse()
+        .map_err(|_| InvalidValue::new("local id is out of range"))
+}
+
+/// Rules shared by display names, area labels and audit prefixes.
+pub(crate) fn check_free_text(what: &str, text: &str) -> Result<(), InvalidValue> {
+    if text.is_empty() {
+        return Err(InvalidValue::new(format!("{what} is empty")));
+    }
+    if text.chars().count() > MAX_NAME_CHARS {
+        return Err(InvalidValue::new(format!(
+            "{what} is longer than {MAX_NAME_CHARS} characters"
+        )));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(InvalidValue::new(format!(
+            "{what} contains control characters"
+        )));
+    }
+    Ok(())
+}
+
+macro_rules! local_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub u64);
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "#{}", self.0)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = InvalidValue;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                parse_local_id(text).map(Self)
+            }
+        }
+    };
+}
+
+local_id! {
+    /// Local account id assigned by troved (never the Glyph id); displayed as `#<id>`.
+    AccountId
+}
+
+local_id! {
+    /// Local world id; displayed as `#<id>`.
+    WorldId
+}
+
+local_id! {
+    /// Protected-area id, unique across worlds; displayed as `#<id>`.
+    AreaId
+}
+
+/// Visitor for wire ids: a non-negative integer or a `"#<digits>"` string.
+struct LocalIdVisitor;
+
+const LOCAL_ID_EXPECTED: &str = "a local id: a number or a \"#<number>\" string";
+
+impl Visitor<'_> for LocalIdVisitor {
+    type Value = u64;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(LOCAL_ID_EXPECTED)
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<u64, E> {
+        Ok(value)
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<u64, E> {
+        u64::try_from(value).map_err(|_| E::custom("local ids are never negative"))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<u64, E> {
+        if value.starts_with('#') {
+            parse_local_id(value).map_err(E::custom)
+        } else {
+            Err(E::custom(format!("expected {LOCAL_ID_EXPECTED}")))
+        }
+    }
+}
+
+/// An account named in a request: its local id.
+///
+/// Accepted on the wire as a number (`3`) or a `"#3"` string, and on the command line as `3` or
+/// `#3`; always serialized as a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AccountRef(pub AccountId);
+
+impl AccountRef {
+    /// The referenced local account id.
+    pub fn id(self) -> AccountId {
+        self.0
+    }
+}
+
+impl From<AccountId> for AccountRef {
+    fn from(id: AccountId) -> Self {
+        Self(id)
+    }
+}
+
+impl fmt::Display for AccountRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl FromStr for AccountRef {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+impl Serialize for AccountRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(self.0.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(LocalIdVisitor)
+            .map(|id| Self(AccountId(id)))
+    }
+}
+
+/// A world named in a request: by local id or by name.
+///
+/// On the wire a number or a `"#3"` string is an id and any other string a name; on the command
+/// line `3` and `#3` are ids. Names start with a letter, so the two never collide.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WorldRef {
+    /// By local id.
+    Id(WorldId),
+    /// By name.
+    Name(WorldName),
+}
+
+impl fmt::Display for WorldRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Id(id) => fmt::Display::fmt(id, f),
+            Self::Name(name) => f.write_str(name.as_str()),
+        }
+    }
+}
+
+impl FromStr for WorldRef {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.starts_with('#') || text.starts_with(|c: char| c.is_ascii_digit()) {
+            text.parse().map(Self::Id)
+        } else {
+            WorldName::new(text).map(Self::Name)
+        }
+    }
+}
+
+impl Serialize for WorldRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Id(id) => serializer.serialize_u64(id.0),
+            Self::Name(name) => serializer.serialize_str(name.as_str()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WorldRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct WorldRefVisitor;
+
+        impl Visitor<'_> for WorldRefVisitor {
+            type Value = WorldRef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a world id (3 or \"#3\") or a world name")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<WorldRef, E> {
+                Ok(WorldRef::Id(WorldId(value)))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<WorldRef, E> {
+                LocalIdVisitor
+                    .visit_i64(value)
+                    .map(|id| WorldRef::Id(WorldId(id)))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<WorldRef, E> {
+                if value.starts_with('#') {
+                    LocalIdVisitor
+                        .visit_str(value)
+                        .map(|id| WorldRef::Id(WorldId(id)))
+                } else {
+                    WorldName::new(value).map(WorldRef::Name).map_err(E::custom)
+                }
+            }
+        }
+
+        deserializer.deserialize_any(WorldRefVisitor)
+    }
+}
+
+/// `TryFrom<String>`, `From<T> for String` and `FromStr` for a validated string newtype with a
+/// `new` constructor.
+macro_rules! string_conversions {
+    ($name:ident) => {
+        impl TryFrom<String> for $name {
+            type Error = InvalidValue;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                Self::new(value)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = InvalidValue;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                Self::new(text)
+            }
+        }
+    };
+}
+
+/// A world name: 1–64 ASCII letters, digits, `-` or `_`, starting with a letter so that it can
+/// never be mistaken for an id.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct WorldName(String);
+
+impl WorldName {
+    /// Validates a world name.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidValue> {
+        let name = name.into();
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return Err(InvalidValue::new(
+                "world name must start with an ASCII letter",
+            ));
+        }
+        if name.len() > MAX_NAME_CHARS {
+            return Err(InvalidValue::new(format!(
+                "world name is longer than {MAX_NAME_CHARS} characters"
+            )));
+        }
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(InvalidValue::new(
+                "world name may contain only ASCII letters, digits, '-' and '_'",
+            ));
+        }
+        Ok(Self(name))
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(WorldName);
+
+impl fmt::Display for WorldName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A display name for an account: 1–64 characters after trimming, no control characters, and no
+/// `@` (an email address is never used as a name).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct DisplayName(String);
+
+impl DisplayName {
+    /// Trims and validates a display name.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidValue> {
+        let name = name.into();
+        let trimmed = name.trim();
+        check_free_text("display name", trimmed)?;
+        if trimmed.contains('@') {
+            return Err(InvalidValue::new(
+                "display name must not contain '@' (an email is never used as a name)",
+            ));
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(DisplayName);
+
+impl fmt::Display for DisplayName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A Glyph account id, as carried by the login ticket: 1–64 ASCII letters, digits, `-`, `_` or
+/// `.`; an email address is rejected.
+///
+/// Sensitive: `Debug` and `Display` print only [`GlyphAccountId::masked`]. The full value is
+/// reachable through [`GlyphAccountId::expose`] (for the allow-list lookup) and through
+/// serialization (so `account.allow` can carry it); never serialize it into a log.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct GlyphAccountId(String);
+
+impl GlyphAccountId {
+    /// Validates a Glyph account id.
+    pub fn new(id: impl Into<String>) -> Result<Self, InvalidValue> {
+        let id = id.into();
+        if id.contains('@') {
+            return Err(InvalidValue::new(
+                "this looks like an email address; use the Glyph account id instead",
+            ));
+        }
+        if id.is_empty() || id.len() > MAX_NAME_CHARS {
+            return Err(InvalidValue::new(format!(
+                "a Glyph account id has 1 to {MAX_NAME_CHARS} characters"
+            )));
+        }
+        if !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(InvalidValue::new(
+                "a Glyph account id contains only ASCII letters, digits, '-', '_' and '.'",
+            ));
+        }
+        Ok(Self(id))
+    }
+
+    /// The full id. Use it for comparisons and storage only, never for output.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// The id in the masked form used for display (see [`mask_identifier`]).
+    pub fn masked(&self) -> String {
+        mask_identifier(&self.0)
+    }
+}
+
+string_conversions!(GlyphAccountId);
+
+impl fmt::Debug for GlyphAccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("GlyphAccountId")
+            .field(&self.masked())
+            .finish()
+    }
+}
+
+impl fmt::Display for GlyphAccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.masked())
+    }
+}
+
+/// Masks an identifier for display: a fixed `***` followed by at most its last three characters
+/// (two for values of 5–7 characters, none for shorter ones).
+pub fn mask_identifier(value: &str) -> String {
+    let count = value.chars().count();
+    let keep = match count {
+        0..=4 => 0,
+        5..=7 => 2,
+        _ => 3,
+    };
+    let tail: String = value.chars().skip(count - keep).collect();
+    format!("***{tail}")
+}
+
+/// Handle that troved gives a login refused because its account is unknown (see
+/// `account.pending`): 1–64 ASCII letters, digits, `-` or `_`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PendingToken(String);
+
+impl PendingToken {
+    /// Validates a pending-login token.
+    pub fn new(token: impl Into<String>) -> Result<Self, InvalidValue> {
+        let token = token.into();
+        if token.is_empty()
+            || token.len() > MAX_NAME_CHARS
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(InvalidValue::new(format!(
+                "a pending-login token has 1 to {MAX_NAME_CHARS} ASCII letters, digits, '-' or '_'"
+            )));
+        }
+        Ok(Self(token))
+    }
+
+    /// The token as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(PendingToken);
+
+impl fmt::Display for PendingToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A point in time (UTC), serialized as an RFC 3339 string such as `"2026-10-18T19:23:00Z"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Timestamp(OffsetDateTime);
+
+impl Timestamp {
+    /// The current time.
+    pub fn now() -> Self {
+        Self(OffsetDateTime::now_utc())
+    }
+
+    /// From seconds since the Unix epoch; `None` when out of range.
+    pub fn from_unix_seconds(seconds: i64) -> Option<Self> {
+        OffsetDateTime::from_unix_timestamp(seconds).ok().map(Self)
+    }
+
+    /// From a [`SystemTime`]; `None` when out of range.
+    pub fn from_system_time(time: SystemTime) -> Option<Self> {
+        let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => i128::try_from(after.as_nanos()).ok()?,
+            Err(before) => -i128::try_from(before.duration().as_nanos()).ok()?,
+        };
+        OffsetDateTime::from_unix_timestamp_nanos(nanos)
+            .ok()
+            .map(Self)
+    }
+
+    /// Whole seconds since the Unix epoch.
+    pub fn unix_seconds(self) -> i64 {
+        self.0.unix_timestamp()
+    }
+}
+
+impl fmt::Display for Timestamp {
+    /// Whole seconds in UTC, e.g. `2026-10-18T19:23:00Z`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
+        )) {
+            Ok(text) => f.write_str(&text),
+            Err(_) => write!(f, "@{}", self.0.unix_timestamp()),
+        }
+    }
+}
+
+impl Serialize for Timestamp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = self.0.format(&Rfc3339).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&text)
+    }
+}
+
+impl<'de> Deserialize<'de> for Timestamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let parsed = OffsetDateTime::parse(&text, &Rfc3339).map_err(de::Error::custom)?;
+        parsed
+            .checked_to_offset(UtcOffset::UTC)
+            .map(Self)
+            .ok_or_else(|| de::Error::custom("timestamp out of range"))
+    }
+}
+
+/// An axis-aligned box in block coordinates; both corners are inclusive and `min <= max` on
+/// every axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "AabbFields")]
+pub struct Aabb {
+    min: [i32; 3],
+    max: [i32; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AabbFields {
+    min: [i32; 3],
+    max: [i32; 3],
+}
+
+impl TryFrom<AabbFields> for Aabb {
+    type Error = InvalidValue;
+
+    fn try_from(fields: AabbFields) -> Result<Self, Self::Error> {
+        Self::new(fields.min, fields.max)
+    }
+}
+
+impl Aabb {
+    /// A box from its two inclusive corners.
+    pub fn new(min: [i32; 3], max: [i32; 3]) -> Result<Self, InvalidValue> {
+        if min.iter().zip(&max).any(|(lo, hi)| lo > hi) {
+            return Err(InvalidValue::new("box min must not exceed max on any axis"));
+        }
+        Ok(Self { min, max })
+    }
+
+    /// The corner with the smallest coordinates.
+    pub fn min(&self) -> [i32; 3] {
+        self.min
+    }
+
+    /// The corner with the largest coordinates.
+    pub fn max(&self) -> [i32; 3] {
+        self.max
+    }
+
+    /// Whether a block position lies inside the box.
+    pub fn contains(&self, point: [i32; 3]) -> bool {
+        point
+            .iter()
+            .zip(self.min.iter().zip(&self.max))
+            .all(|(p, (lo, hi))| lo <= p && p <= hi)
+    }
+}
+
+impl fmt::Display for Aabb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [x0, y0, z0] = self.min;
+        let [x1, y1, z1] = self.max;
+        write!(f, "{x0},{y0},{z0}..{x1},{y1},{z1}")
+    }
+}
+
+/// What a world is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldKind {
+    /// The shared hub.
+    Hub,
+    /// An adventure world reached through a portal.
+    Adventure,
+}
+
+impl WorldKind {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hub => "hub",
+            Self::Adventure => "adventure",
+        }
+    }
+}
+
+impl fmt::Display for WorldKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How `import.apply` treats rows that exist both locally and in staging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMode {
+    /// Staged rows replace local rows only where the local row was not modified locally;
+    /// cornerstones, world state and local unlocks are never overwritten.
+    Merge,
+    /// Staged rows replace local rows; cornerstones only when explicitly included.
+    RemoteWins,
+}
+
+impl MergeMode {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::RemoteWins => "remote_wins",
+        }
+    }
+}
+
+impl fmt::Display for MergeMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where an account stands in the one-time profile import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportState {
+    /// Never imported: the first login is relayed and imported automatically.
+    Never,
+    /// Re-import armed by an admin: the next login is relayed into staging.
+    Armed,
+    /// Decoded profile rows wait in staging for `import.apply`.
+    Staged,
+    /// Imported: logins use the local copy.
+    Imported,
+}
+
+impl ImportState {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Armed => "armed",
+            Self::Staged => "staged",
+            Self::Imported => "imported",
+        }
+    }
+}
+
+impl fmt::Display for ImportState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn account_ref_accepts_numbers_and_hash_strings_only() {
+        let parse = |value| serde_json::from_value::<AccountRef>(value);
+        assert_eq!(parse(json!(3)).unwrap(), AccountRef(AccountId(3)));
+        assert_eq!(parse(json!("#3")).unwrap(), AccountRef(AccountId(3)));
+        assert!(parse(json!("3")).is_err());
+        assert!(parse(json!("#")).is_err());
+        assert!(parse(json!(-1)).is_err());
+        assert!(parse(json!(1.5)).is_err());
+        assert!(parse(json!("#+3")).is_err());
+        assert_eq!(
+            serde_json::to_value(AccountRef(AccountId(7))).unwrap(),
+            json!(7)
+        );
+    }
+
+    #[test]
+    fn account_ref_parses_command_line_forms() {
+        assert_eq!("3".parse::<AccountRef>().unwrap(), AccountRef(AccountId(3)));
+        assert_eq!(
+            "#3".parse::<AccountRef>().unwrap(),
+            AccountRef(AccountId(3))
+        );
+        for bad in ["", "#", "abc", "+3", " 3", "3 ", "18446744073709551616"] {
+            assert!(bad.parse::<AccountRef>().is_err(), "{bad:?} accepted");
+        }
+        assert_eq!(AccountRef(AccountId(3)).to_string(), "#3");
+    }
+
+    #[test]
+    fn world_ref_wire_forms() {
+        let parse = |value| serde_json::from_value::<WorldRef>(value);
+        assert_eq!(parse(json!(2)).unwrap(), WorldRef::Id(WorldId(2)));
+        assert_eq!(parse(json!("#2")).unwrap(), WorldRef::Id(WorldId(2)));
+        assert_eq!(
+            parse(json!("hub")).unwrap(),
+            WorldRef::Name(WorldName::new("hub").unwrap())
+        );
+        assert!(parse(json!("2")).is_err(), "a digit string is not a name");
+        assert!(parse(json!("9lives")).is_err());
+        assert!(parse(json!(-2)).is_err());
+        assert_eq!(
+            serde_json::to_value(WorldRef::Name(WorldName::new("hub").unwrap())).unwrap(),
+            json!("hub")
+        );
+        assert_eq!(
+            serde_json::to_value(WorldRef::Id(WorldId(4))).unwrap(),
+            json!(4)
+        );
+    }
+
+    #[test]
+    fn world_ref_command_line_forms() {
+        assert_eq!("2".parse::<WorldRef>().unwrap(), WorldRef::Id(WorldId(2)));
+        assert_eq!("#2".parse::<WorldRef>().unwrap(), WorldRef::Id(WorldId(2)));
+        assert_eq!(
+            "hub-2".parse::<WorldRef>().unwrap(),
+            WorldRef::Name(WorldName::new("hub-2").unwrap())
+        );
+        assert!("2x".parse::<WorldRef>().is_err());
+        assert!("".parse::<WorldRef>().is_err());
+    }
+
+    #[test]
+    fn world_name_rules() {
+        assert!(WorldName::new("hub").is_ok());
+        assert!(WorldName::new("Adventure_01-b").is_ok());
+        assert!(WorldName::new("a".repeat(MAX_NAME_CHARS)).is_ok());
+        for bad in ["", "1hub", "-hub", "hub world", "hüb", "hub!"] {
+            assert!(WorldName::new(bad).is_err(), "{bad:?} accepted");
+        }
+        assert!(WorldName::new("a".repeat(MAX_NAME_CHARS + 1)).is_err());
+        assert!(serde_json::from_value::<WorldName>(json!("no spaces")).is_err());
+    }
+
+    #[test]
+    fn display_name_rules() {
+        assert_eq!(DisplayName::new("  Rick ").unwrap().as_str(), "Rick");
+        assert!(DisplayName::new("Ríck the 2nd").is_ok());
+        for bad in ["", "   ", "rick@example.com", "a\nb", "\u{1b}[31mred"] {
+            assert!(DisplayName::new(bad).is_err(), "{bad:?} accepted");
+        }
+        assert!(DisplayName::new("é".repeat(MAX_NAME_CHARS)).is_ok());
+        assert!(DisplayName::new("é".repeat(MAX_NAME_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn glyph_id_is_masked_in_debug_and_display() {
+        let id = GlyphAccountId::new("12345678").unwrap();
+        assert_eq!(id.to_string(), "***678");
+        let debug = format!("{id:?}");
+        assert!(!debug.contains("12345678"), "{debug}");
+        assert_eq!(debug, "GlyphAccountId(\"***678\")");
+        assert_eq!(id.expose(), "12345678");
+        assert_eq!(serde_json::to_value(&id).unwrap(), json!("12345678"));
+
+        let params = crate::request::AccountAllowParams {
+            glyph_account_id: id,
+            display_name: None,
+        };
+        assert!(!format!("{params:?}").contains("12345678"));
+    }
+
+    #[test]
+    fn glyph_id_rules_never_echo_the_value() {
+        for bad in [
+            "",
+            "someone@example.com",
+            "123 456",
+            "12345678\n",
+            "x".repeat(65).as_str(),
+        ] {
+            let err = GlyphAccountId::new(bad).unwrap_err();
+            if !bad.is_empty() {
+                assert!(!err.message().contains(bad), "{err} echoes the value");
+            }
+        }
+        assert!(GlyphAccountId::new("ab-12_3.x").is_ok());
+    }
+
+    #[test]
+    fn masking_keeps_a_short_tail_only() {
+        assert_eq!(mask_identifier(""), "***");
+        assert_eq!(mask_identifier("1234"), "***");
+        assert_eq!(mask_identifier("12345"), "***45");
+        assert_eq!(mask_identifier("1234567"), "***67");
+        assert_eq!(mask_identifier("12345678"), "***678");
+        assert_eq!(mask_identifier("123456789012"), "***012");
+    }
+
+    #[test]
+    fn pending_token_rules() {
+        assert!(PendingToken::new("p-1a2b_C").is_ok());
+        for bad in ["", "p 1", "p/1", "é"] {
+            assert!(PendingToken::new(bad).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn timestamps_are_rfc3339_in_utc() {
+        let ts = Timestamp::from_unix_seconds(1_000_000_000).unwrap();
+        assert_eq!(
+            serde_json::to_value(ts).unwrap(),
+            json!("2001-09-09T01:46:40Z")
+        );
+        assert_eq!(ts.to_string(), "2001-09-09T01:46:40Z");
+        let shifted: Timestamp =
+            serde_json::from_value(json!("2001-09-09T03:46:40+02:00")).unwrap();
+        assert_eq!(shifted, ts);
+        assert_eq!(shifted.unix_seconds(), 1_000_000_000);
+        assert!(serde_json::from_value::<Timestamp>(json!(1_000_000_000)).is_err());
+        assert!(serde_json::from_value::<Timestamp>(json!("yesterday")).is_err());
+
+        let precise: Timestamp = serde_json::from_value(json!("2001-09-09T01:46:40.25Z")).unwrap();
+        assert_eq!(precise.to_string(), "2001-09-09T01:46:40Z");
+        let back: Timestamp =
+            serde_json::from_value(serde_json::to_value(precise).unwrap()).unwrap();
+        assert_eq!(back, precise);
+    }
+
+    #[test]
+    fn timestamps_from_system_time() {
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        assert_eq!(
+            Timestamp::from_system_time(at),
+            Timestamp::from_unix_seconds(1_000_000_000)
+        );
+        let before = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(60);
+        assert_eq!(
+            Timestamp::from_system_time(before).unwrap().unix_seconds(),
+            -60
+        );
+    }
+
+    #[test]
+    fn aabb_rules() {
+        let aabb = Aabb::new([-8, 0, -8], [8, 64, 8]).unwrap();
+        assert!(aabb.contains([0, 10, 0]));
+        assert!(aabb.contains([-8, 0, 8]));
+        assert!(!aabb.contains([9, 10, 0]));
+        assert!(!aabb.contains([0, -1, 0]));
+        assert_eq!(aabb.to_string(), "-8,0,-8..8,64,8");
+        assert!(Aabb::new([0, 0, 1], [0, 0, 0]).is_err());
+        assert!(Aabb::new([3, 3, 3], [3, 3, 3]).is_ok());
+
+        let wire = json!({"min": [-8, 0, -8], "max": [8, 64, 8]});
+        assert_eq!(serde_json::to_value(aabb).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Aabb>(wire).unwrap(), aabb);
+        assert!(
+            serde_json::from_value::<Aabb>(json!({"min": [1, 0, 0], "max": [0, 0, 0]})).is_err()
+        );
+        assert!(
+            serde_json::from_value::<Aabb>(json!({"min": [0, 0, 0], "max": [0, 0, 0], "x": 1}))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<Aabb>(json!({"min": [0, 0], "max": [0, 0, 0]})).is_err());
+    }
+
+    #[test]
+    fn enums_use_snake_case_wire_names() {
+        assert_eq!(
+            serde_json::to_value(MergeMode::RemoteWins).unwrap(),
+            json!("remote_wins")
+        );
+        assert_eq!(
+            serde_json::to_value(WorldKind::Adventure).unwrap(),
+            json!("adventure")
+        );
+        assert_eq!(
+            serde_json::to_value(ImportState::Staged).unwrap(),
+            json!("staged")
+        );
+        for mode in [MergeMode::Merge, MergeMode::RemoteWins] {
+            assert_eq!(serde_json::to_value(mode).unwrap(), json!(mode.as_str()));
+        }
+        for state in [
+            ImportState::Never,
+            ImportState::Armed,
+            ImportState::Staged,
+            ImportState::Imported,
+        ] {
+            assert_eq!(serde_json::to_value(state).unwrap(), json!(state.as_str()));
+        }
+    }
+}

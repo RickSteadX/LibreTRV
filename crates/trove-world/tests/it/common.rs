@@ -1,0 +1,241 @@
+//! Shared fixtures: content shaped like build 103-455, stores, accounts and event helpers.
+//!
+//! Glyph account ids here are obviously fake (`test-glyph-0001`); no real ticket, email or account
+//! id appears anywhere in these tests.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use trove_content::tables::{BlockPalette, ClassInfo, PaletteEntry};
+use trove_store::{AccountId, Actor, Store, WorldId};
+use trove_world::{
+    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EditApplied, EntityId, FlatWorlds,
+    Instance, Outgoing, PlayerSeed, Registry, RegistryOptions, SessionId, WorldContent, WorldError,
+    WorldEvent, WorldFactory,
+};
+
+/// The 20 class file stems of build 103-455 (docs/research/s6-content-census.md §4).
+pub const CLASS_STEMS: [&str; 20] = [
+    "adventurer",
+    "bard",
+    "candybarbarian",
+    "chloromancer",
+    "crimefighter",
+    "dinotamer",
+    "dinotamer_ultimate",
+    "dracolyte",
+    "dracolyte_ultimate",
+    "faetrickster",
+    "gunslinger",
+    "icemage",
+    "knight",
+    "lunarlancer",
+    "neonninja",
+    "piratelord",
+    "shadowhunter",
+    "solarion",
+    "spirittank",
+    "tombraiser",
+];
+
+/// Fixture palette paths, in palette order.
+pub const PALETTE_PATHS: [&str; 8] = [
+    "placeable/block/color/blue_01",
+    "placeable/block/color/red_01",
+    "placeable/block/glass/black_01",
+    "placeable/block/textured/stone_01",
+    "placeable/block/textured/grass_01",
+    "placeable/block/metal/iron_01",
+    "placeable/sign/player/sign_01",
+    "placeable/mechanical/door_01",
+];
+
+/// The plaza block FlatWorlds picks (first `color/` entry).
+pub const BLUE: Block = Block::Palette(BlockId(0));
+/// Another colour block.
+pub const RED: Block = Block::Palette(BlockId(1));
+/// A glass block.
+pub const GLASS: Block = Block::Palette(BlockId(2));
+/// The ground block FlatWorlds picks (first `textured/` entry).
+pub const STONE: Block = Block::Palette(BlockId(3));
+/// A block id the fixture palette does not have.
+pub const UNKNOWN: Block = Block::Palette(BlockId(8));
+
+/// Top layer of the flat ground (provisional default).
+pub const SURFACE: i32 = trove_world::provisional::FLAT_SURFACE_Y;
+
+pub fn admin() -> Actor {
+    Actor::Admin {
+        uid: 1000,
+        pid: 4242,
+    }
+}
+
+pub fn server() -> Actor {
+    Actor::Server { pid: 77 }
+}
+
+pub fn palette() -> BlockPalette {
+    BlockPalette {
+        entries: PALETTE_PATHS
+            .iter()
+            .enumerate()
+            .map(|(index, path)| PaletteEntry {
+                index: index as u32,
+                path: (*path).to_owned(),
+                block_type: None,
+                flags: None,
+                value: None,
+                raw: [Some(index as u64 * 2), Some(0), Some(index as u64)],
+            })
+            .collect(),
+    }
+}
+
+pub fn class_table() -> Vec<ClassInfo> {
+    CLASS_STEMS
+        .iter()
+        .map(|stem| ClassInfo {
+            id: (*stem).to_owned(),
+            display_key: None,
+            display_name: Some(format!("Class {stem}")),
+            is_variant: stem.ends_with("_ultimate"),
+        })
+        .collect()
+}
+
+pub fn content() -> Arc<WorldContent> {
+    Arc::new(WorldContent::new(
+        BlockCatalog::from_palette(&palette()).unwrap(),
+        ClassCatalog::from_classes(&class_table()).unwrap(),
+    ))
+}
+
+pub fn options() -> RegistryOptions {
+    RegistryOptions {
+        server: server(),
+        hub_name: "hub".into(),
+    }
+}
+
+/// A store, a registry with the hub loaded, and helpers.
+pub struct Harness {
+    pub store: Store,
+    pub registry: Registry,
+    pub hub: WorldId,
+    next_glyph: u32,
+}
+
+impl Harness {
+    /// In-memory store, default flat worlds.
+    pub fn new() -> Self {
+        Self::with_store(Store::open_in_memory().unwrap())
+    }
+
+    pub fn with_store(store: Store) -> Self {
+        let content = content();
+        let factory = FlatWorlds::new(&content.blocks).unwrap();
+        Self::with_factory(store, content, Box::new(factory))
+    }
+
+    pub fn with_factory(
+        mut store: Store,
+        content: Arc<WorldContent>,
+        factory: Box<dyn WorldFactory>,
+    ) -> Self {
+        let mut registry = Registry::new(content, factory, options());
+        let hub = registry.ensure_hub(&mut store).unwrap();
+        let next_glyph = store.accounts().list().unwrap().len() as u32 + 1;
+        Self {
+            store,
+            registry,
+            hub,
+            next_glyph,
+        }
+    }
+
+    /// Allow-lists a new account with an obviously fake Glyph id.
+    pub fn account(&mut self, name: &str) -> AccountId {
+        let glyph = format!("test-glyph-{:04}", self.next_glyph);
+        self.next_glyph += 1;
+        self.store
+            .accounts()
+            .allow(admin(), &glyph, Some(name))
+            .unwrap()
+            .id
+    }
+
+    pub fn join(&mut self, session: u64, account: AccountId) -> Vec<Outgoing> {
+        self.registry
+            .join_hub(
+                &mut self.store,
+                SessionId(session),
+                PlayerSeed::new(account),
+            )
+            .unwrap()
+    }
+
+    pub fn edit(
+        &mut self,
+        session: u64,
+        pos: BlockPos,
+        block: Block,
+    ) -> Result<EditApplied, WorldError> {
+        self.registry.edit_block(SessionId(session), pos, block)
+    }
+
+    pub fn hub(&self) -> &Instance {
+        self.registry.instance(self.hub).unwrap()
+    }
+
+    pub fn instance(&self, world: WorldId) -> &Instance {
+        self.registry.instance(world).unwrap()
+    }
+}
+
+/// The events addressed to `session`, in order.
+pub fn to(events: &[Outgoing], session: u64) -> Vec<WorldEvent> {
+    events
+        .iter()
+        .filter(|outgoing| outgoing.to == SessionId(session))
+        .map(|outgoing| outgoing.event.clone())
+        .collect()
+}
+
+/// Every session addressed.
+pub fn recipients(events: &[Outgoing]) -> BTreeSet<u64> {
+    events.iter().map(|outgoing| outgoing.to.0).collect()
+}
+
+/// The entity id in the `Joined` event addressed to `session`.
+pub fn joined_entity(events: &[Outgoing], session: u64) -> EntityId {
+    to(events, session)
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::Joined { entity, .. } => Some(entity),
+            _ => None,
+        })
+        .expect("a Joined event")
+}
+
+/// The user's install, or `None` (after a note on stderr) when it is absent. Found through
+/// `TROVE_INSTALL`, else `<workspace>/Trove/Games/Trove/Live`; only read.
+pub fn install_root() -> Option<PathBuf> {
+    let root = match std::env::var_os("TROVE_INSTALL") {
+        Some(root) => PathBuf::from(root),
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)?
+            .join("Trove/Games/Trove/Live"),
+    };
+    if root.join("manifest.txt").is_file() {
+        Some(root)
+    } else {
+        eprintln!(
+            "no Trove install at {}: skipping the install-backed part",
+            root.display()
+        );
+        None
+    }
+}

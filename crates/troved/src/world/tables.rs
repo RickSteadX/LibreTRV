@@ -1,0 +1,160 @@
+//! The game tables the worlds need, the block palette and the class table, and where troved gets
+//! them (`world.content` in `troved.yaml`).
+//!
+//! - [`ContentSource::Install`], the default: trove-content reads both from the user's install,
+//!   read-only (`prefabs/blocks/mapping/mapping.binfab`, `prefabs/class/*.binfab`, display names
+//!   from `languages/en/`), through `trove_world::WorldContent::from_install`. troved refuses to
+//!   start when that fails.
+//! - [`ContentSource::Placeholder`]: a stand-in for test fixtures and dry runs on an install
+//!   without archives. Its class table lists the 20 class file stems of build 103-455
+//!   (docs/research/s6-content-census.md section 4) without display names, so class numbers mean
+//!   the same as with that build's own table. Its palette has four made-up blocks. Never for play:
+//!   blocks saved under it name placeholder paths that a real palette does not have.
+//!
+//! [`crate::ServerBuilder`] uses the placeholder unless it is given content
+//! ([`crate::ServerBuilder::world_content`]), which suits its tests; the binary always passes what
+//! `world.content` names.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use trove_content::Install;
+use trove_content::tables::ClassInfo;
+use trove_world::{BlockCatalog, BlockKey, ClassCatalog, WorldContent, WorldError};
+
+/// The language whose display names the class table carries (only logs show them).
+pub const LOCALE: &str = "en";
+
+/// Where the block palette and the class table come from (`world.content`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentSource {
+    /// Read from the install (module docs).
+    #[default]
+    Install,
+    /// The built-in stand-in (module docs).
+    Placeholder,
+}
+
+impl std::fmt::Display for ContentSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Install => "install",
+            Self::Placeholder => "placeholder",
+        })
+    }
+}
+
+/// The 20 class file stems of build 103-455 (docs/research/s6-content-census.md section 4).
+pub const PLACEHOLDER_CLASS_STEMS: [&str; 20] = [
+    "adventurer",
+    "bard",
+    "candybarbarian",
+    "chloromancer",
+    "crimefighter",
+    "dinotamer",
+    "dinotamer_ultimate",
+    "dracolyte",
+    "dracolyte_ultimate",
+    "faetrickster",
+    "gunslinger",
+    "icemage",
+    "knight",
+    "lunarlancer",
+    "neonninja",
+    "piratelord",
+    "shadowhunter",
+    "solarion",
+    "spirittank",
+    "tombraiser",
+];
+
+/// The placeholder palette, in palette order: one block for each prefix the flat worlds look for,
+/// under names no real palette has.
+pub const PLACEHOLDER_BLOCKS: [&str; 4] = [
+    "placeable/block/color/placeholder_plaza",
+    "placeable/block/textured/placeholder_ground",
+    "placeable/block/glass/placeholder_glass",
+    "placeable/block/metal/placeholder_metal",
+];
+
+/// The placeholder content (module docs).
+///
+/// # Panics
+///
+/// Never: the tables are constants that build valid catalogs (checked by a unit test).
+#[must_use]
+pub fn placeholder() -> Arc<WorldContent> {
+    let classes: Vec<ClassInfo> = PLACEHOLDER_CLASS_STEMS
+        .iter()
+        .map(|stem| ClassInfo {
+            id: (*stem).to_owned(),
+            display_key: None,
+            display_name: None,
+            is_variant: stem.ends_with("_ultimate"),
+        })
+        .collect();
+    let blocks =
+        BlockCatalog::from_keys(PLACEHOLDER_BLOCKS.iter().map(|path| BlockKey::path(*path)));
+    let classes = ClassCatalog::from_classes(&classes);
+    match (blocks, classes) {
+        (Ok(blocks), Ok(classes)) => Arc::new(WorldContent::new(blocks, classes)),
+        // The constants are valid; an empty content would only fail later and louder.
+        _ => Arc::new(WorldContent::new(
+            BlockCatalog::default(),
+            ClassCatalog::default(),
+        )),
+    }
+}
+
+/// Reads the palette and the class table from the install at `install` (read-only).
+///
+/// # Errors
+///
+/// [`WorldError`] when the install or one of its tables cannot be read.
+pub fn from_install(install: &Path) -> Result<Arc<WorldContent>, WorldError> {
+    let install = Install::open(install)?;
+    Ok(Arc::new(WorldContent::from_install(&install, LOCALE)?))
+}
+
+/// The content `source` names.
+///
+/// # Errors
+///
+/// As [`from_install`].
+pub fn load(source: ContentSource, install: &Path) -> Result<Arc<WorldContent>, WorldError> {
+    match source {
+        ContentSource::Install => from_install(install),
+        ContentSource::Placeholder => Ok(placeholder()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_placeholder_is_a_valid_content() {
+        let content = placeholder();
+        assert_eq!(content.classes.len(), PLACEHOLDER_CLASS_STEMS.len());
+        assert_eq!(content.blocks.len(), PLACEHOLDER_BLOCKS.len());
+        // Numbered by sorted stem like a real table: adventurer 0, tombraiser 19.
+        assert_eq!(
+            content.classes.by_key("tombraiser").map(|class| class.id.0),
+            Some(19)
+        );
+        assert_eq!(
+            content.classes.default_class().map(|class| class.0),
+            Some(0)
+        );
+        assert!(trove_world::FlatWorlds::new(&content.blocks).is_ok());
+    }
+
+    #[test]
+    fn a_missing_install_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(from_install(&dir.path().join("nowhere")).is_err());
+        assert!(load(ContentSource::Placeholder, &dir.path().join("nowhere")).is_ok());
+    }
+}

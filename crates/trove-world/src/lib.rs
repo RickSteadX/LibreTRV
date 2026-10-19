@@ -1,0 +1,157 @@
+//! Game-world logic for troved: world instances (the hub and adventure worlds) and the registry
+//! that routes players between them, player presence, generated terrain, block edits with
+//! protected areas, cornerstones and class switching (PLAN.md MVP criteria 2 to 5; requirements
+//! R2 to R5).
+//!
+//! # Sans-IO and protocol-agnostic
+//!
+//! The crate knows no wire format and opens no socket. troved decodes client messages into calls
+//! on [`Registry`] and encodes the [`Outgoing`] events it gets back, each addressed to one
+//! [`SessionId`]. The messages involved are not mapped yet (S7b: chunks, spawn, movement ticks; S7c:
+//! block edits, cornerstones, class change, world change; docs/08-spikes.md), so the crate depends
+//! on neither trove-codec nor tokio and invents no message layout or type id. What it needs from
+//! the protocol it takes from the documents, each item marked with its source and INFERRED where
+//! the documents do not settle it, and every such choice lives in [`provisional`].
+//!
+//! Time is an input: [`Registry::flush_due`] takes `now`, so tests drive the clock.
+//!
+//! # What is verified
+//!
+//! - The class table (20 classes on build 103-455) and the block palette (329 entries) are read
+//!   from the user's install by trove-content, checked against the install in its tests and in
+//!   this crate's install-backed test (docs/research/s6-content-census.md §4, §5.1).
+//! - Persistence goes through trove-store: worlds, protected areas, `chunk_edits`, cornerstone
+//!   revisions (the store keeps 20), `profile_meta.active_class_id` and the audit log.
+//! - Nothing about the world-side protocol is verified. The chunk geometry, block-id and
+//!   class-id numbering, rotation encoding, cornerstone volume and replication radius are
+//!   placeholders listed in [`provisional`].
+//!
+//! # Rules the crate enforces
+//!
+//! - A block edit must name air or a palette block and pass one check (module `guard`): inside the
+//!   world's bounds, outside every protected area, and inside a cornerstone only for its owner.
+//!   The persisted edit layer and a cornerstone's blocks can only be written with a permit from that
+//!   check, and placing a cornerstone checks its whole volume against the same bounds, areas and
+//!   other cornerstones. No method bypasses it.
+//! - Admin operations ([`Registry::admin_protect`], [`Registry::admin_unprotect`],
+//!   [`Registry::admin_reset`], [`Registry::admin_create_world`]) require an [`trove_store::Actor::Admin`],
+//!   are audited by the store, and take effect on a loaded instance at once.
+//! - Gameplay writes use [`RegistryOptions::server`] where the store asks for an actor.
+//! - A session and an account are in at most one world; an account has at most one cornerstone
+//!   placed; events never cross instances.
+//!
+//! # Persistence
+//!
+//! Block edits are batched per 32-block cell and written by [`Registry::flush_due`] (troved's
+//! timer), on leave and by [`Registry::flush_all`] (shutdown). Cornerstones are saved explicitly
+//! ([`Registry::save_cornerstone`]), when their owner leaves the world and on shutdown, and the
+//! latest revision is restored when the owner places the cornerstone again. Both use the
+//! [`voxels`] format, which names blocks by palette path so saved builds survive a palette
+//! reorder. The current class is stored in `profile_meta.active_class_id`.
+//!
+//! # Sensitive data
+//!
+//! The crate never sees a ticket, token, password, email or Glyph account id: players are named by
+//! local [`trove_store::AccountId`]s, and logs carry local ids only.
+//!
+//! # Threading
+//!
+//! Every type is `Send`. troved owns one [`Registry`] and runs it off the async runtime, on the
+//! thread that owns the store (blocking SQLite), with the outboxes that carry each session's
+//! events to its connection. It chooses the players' entity ids itself ([`PlayerSeed::entity`]),
+//! so they are known before a player enters and unique across worlds.
+//!
+//! # Example
+//!
+//! ```
+//! use std::sync::Arc;
+//! use std::time::Instant;
+//!
+//! use trove_content::tables::ClassInfo;
+//! use trove_store::{Actor, Store};
+//! use trove_world::{
+//!     Block, BlockCatalog, BlockId, BlockKey, BlockPos, ClassCatalog, FlatWorlds, PlayerSeed,
+//!     Registry, RegistryOptions, SessionId, WorldContent, WorldEvent,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut store = Store::open_in_memory()?;
+//! // troved reads both tables from the install with `WorldContent::from_install`.
+//! let blocks = BlockCatalog::from_keys([BlockKey::path("placeable/block/textured/stone_01")])?;
+//! let knight = ClassInfo {
+//!     id: "knight".into(),
+//!     display_key: None,
+//!     display_name: Some("Knight".into()),
+//!     is_variant: false,
+//! };
+//! let content = Arc::new(WorldContent::new(blocks, ClassCatalog::from_classes(&[knight])?));
+//! let factory = FlatWorlds::new(&content.blocks)?;
+//! let mut registry = Registry::new(content, Box::new(factory), RegistryOptions::default());
+//! registry.ensure_hub(&mut store)?;
+//!
+//! // An allow-listed account (trovectl, with the operator's peer credentials).
+//! let operator = Actor::Admin { uid: 1000, pid: 4242 };
+//! let alice = store.accounts().allow(operator, "example-glyph-id", Some("Alice"))?.id;
+//!
+//! let events = registry.join_hub(&mut store, SessionId(1), PlayerSeed::new(alice))?;
+//! assert!(matches!(events[0].event, WorldEvent::Joined { .. }));
+//! let edit = registry.edit_block(SessionId(1), BlockPos::new(40, 32, 0), Block::Palette(BlockId(0)))?;
+//! assert!(edit.change.is_some());
+//!
+//! registry.flush_due(&mut store, Instant::now())?; // on a timer
+//! registry.leave(&mut store, SessionId(1))?.saved?; // on disconnect
+//! registry.flush_all(&mut store)?; // on shutdown
+//! # Ok(())
+//! # }
+//! ```
+
+#![warn(missing_docs)]
+
+mod block;
+mod class;
+mod content;
+mod cornerstone;
+mod edits;
+mod error;
+mod events;
+mod geom;
+mod guard;
+mod instance;
+pub mod provisional;
+mod registry;
+mod terrain;
+pub mod voxels;
+
+pub use block::{Block, BlockCatalog, BlockEntry, BlockId, BlockKey};
+pub use class::{ClassCatalog, ClassEntry, ClassId};
+pub use content::WorldContent;
+pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE};
+pub use edits::FlushPolicy;
+pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
+pub use events::{BlockChange, EntityId, Outgoing, PlayerView, SessionId, WorldEvent};
+pub use geom::{
+    BlockPos, ChunkGeometry, ChunkPos, InvalidChunkGeometry, MAX_CHUNK_EDGE, Position, Rotation,
+};
+pub use guard::{EditTarget, Protection};
+pub use instance::{EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup};
+pub use registry::{
+    CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds, FlushReport,
+    PlayerSeed, Registry, RegistryOptions, ResetOutcome, SaveSummary, TransferDecision,
+    TransferOutcome, WorldFactory, WorldSpec, WorldTarget,
+};
+pub use terrain::{FlatTerrain, TerrainGenerator};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_types_are_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Registry>();
+        assert_send::<Instance>();
+        assert_send::<WorldError>();
+        assert_send::<Departure>();
+        assert_send::<WorldContent>();
+    }
+}

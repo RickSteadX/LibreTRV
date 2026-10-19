@@ -1,0 +1,483 @@
+//! Thin CLI over trove-client for manual and scripted runs against our own server.
+//!
+//! ```text
+//! trove-hc login --as <addr:port> --account-id <n> [--install DIR] [--protocol DIR]
+//!                [--secrets DIR] [--build BUILD] [--stay SECS] [--timeout SECS] [--json]
+//! trove-hc walk  --as <addr:port> --account-id <n> [same options] [--side BLOCKS]
+//!                [--steps N] [--interval-ms MS] [--laps N]
+//! trove-hc class --as <addr:port> --account-id <n> [same options] --class N [--stay SECS]
+//! ```
+//!
+//! `class` sends `SetClass` with the class number as the game client numbers classes (P1's
+//! `int class, uint 0`; which number names which class is open until S7c, and troved maps it
+//! through its class table), then prints the other players' events.
+//!
+//! The `--as` address passes the destination guard of `trove_client::guard` before anything
+//! else happens: before the protocol catalog is read, before any key is loaded, before any
+//! socket opens. Only loopback, RFC 1918, CGNAT, `::1` and `fc00::/7` addresses pass, with no
+//! override; the world address the server sends later passes the same guard. trove-hc never
+//! talks to the official servers (docs/07-test-client.md).
+//!
+//! The identity is a test account id with a placeholder email and a locally minted ticket; there
+//! is no way to give it a real ticket. The framing keys come from the install (as troved loads
+//! them) or from a secrets directory, checked against the build profile; they are never printed.
+//!
+//! Output: the stage trace (messages sent and received per connection, with timings), then
+//! events while in game. `--json` prints one JSON object per line with a `kind` of `start`,
+//! `stage`, `in_game`, `event`, `moved`, `class`, `error` or `closed`. Exit status 0 on success,
+//! 1 on a failure (including a refused destination), 2 on a usage error.
+
+mod keys;
+mod output;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand};
+use tokio::time::Instant;
+use trove_client::{
+    CheckedTarget, ClientConfig, ClientError, Event, Movement, Session, TestIdentity, Vec3, guard,
+};
+
+use crate::keys::{KeyArgs, Loaded};
+use crate::output::Out;
+
+/// How long resolving `--as` may take.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+// No `Debug` on the argument types: they hold the test account id, which is never printed.
+
+/// Headless test client for our own Trove server (troved). Never talks to official servers.
+#[derive(Parser)]
+#[command(name = "trove-hc", version)]
+struct Cli {
+    /// Log filter for stderr (tracing env-filter syntax, e.g. `debug` or `trove_client=trace`).
+    #[arg(long, global = true, value_name = "FILTER", default_value = "warn")]
+    log: String,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Log in until in game and print the stage trace; optionally stay and print events.
+    Login(LoginArgs),
+    /// Log in, walk a small square and print other players' events.
+    Walk(WalkArgs),
+    /// Log in, switch class (SetClass) and print other players' events.
+    Class(ClassArgs),
+}
+
+#[derive(Args)]
+struct Common {
+    /// Auth server of our troved, as an address the destination guard allows.
+    #[arg(
+        long = "as",
+        value_name = "ADDR:PORT",
+        help = "Auth server of our troved: ip:port, [ipv6]:port or host:port. Must be a loopback or private address"
+    )]
+    as_addr: String,
+    /// Test account id (troved's allow-list must know it).
+    #[arg(long, value_name = "N")]
+    account_id: u64,
+    /// The game install's Live folder: fingerprint it, pick its profile, read the framing keys.
+    #[arg(long, value_name = "DIR")]
+    install: Option<PathBuf>,
+    /// The protocol/ directory with build profiles and schema sets.
+    #[arg(long, value_name = "DIR", default_value = "protocol")]
+    protocol: PathBuf,
+    /// A directory holding framing-p1.yaml; its key and IV must match the profile's digests.
+    #[arg(long, value_name = "DIR")]
+    secrets: Option<PathBuf>,
+    /// The build profile to use when the install does not decide it.
+    #[arg(long, value_name = "BUILD")]
+    build: Option<String>,
+    /// How long each login stage may wait for the server, in seconds.
+    #[arg(long, value_name = "SECS", default_value_t = 15)]
+    timeout: u64,
+    /// Print one JSON object per line.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct LoginArgs {
+    #[command(flatten)]
+    common: Common,
+    /// Stay in game this many seconds, answering keepalives and printing events.
+    #[arg(long, value_name = "SECS", default_value_t = 0)]
+    stay: u64,
+}
+
+#[derive(Args)]
+struct WalkArgs {
+    #[command(flatten)]
+    common: Common,
+    /// Side of the square, in blocks.
+    #[arg(long, value_name = "BLOCKS", default_value_t = 4.0)]
+    side: f32,
+    /// Steps per side.
+    #[arg(long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    steps: u32,
+    /// Milliseconds between steps.
+    #[arg(long, value_name = "MS", default_value_t = 250, value_parser = clap::value_parser!(u64).range(1..=60_000))]
+    interval_ms: u64,
+    /// Laps around the square.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    laps: u32,
+}
+
+#[derive(Args)]
+struct ClassArgs {
+    #[command(flatten)]
+    common: Common,
+    /// The class number, as the game client sends it in SetClass (troved maps it through its
+    /// class table; 0 to 19 on build 103-455 until S7c shows the real numbering).
+    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    class: i64,
+    /// Stay in game this many seconds afterwards, answering keepalives and printing events.
+    #[arg(long, value_name = "SECS", default_value_t = 1)]
+    stay: u64,
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging(&cli.log);
+    let (name, common) = match &cli.command {
+        Command::Login(args) => ("login", &args.common),
+        Command::Walk(args) => ("walk", &args.common),
+        Command::Class(args) => ("class", &args.common),
+    };
+    let out = Out::new(common.json);
+
+    // The guard comes first: nothing else happens for a refused destination.
+    let target = match guard::resolve(&common.as_addr, RESOLVE_TIMEOUT).await {
+        Ok(target) => target,
+        Err(error) => {
+            out.error(None, &error);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let loaded = match keys::load(&KeyArgs {
+        install: common.install.as_deref(),
+        protocol: &common.protocol,
+        secrets: common.secrets.as_deref(),
+        build: common.build.as_deref(),
+    }) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            out.error(None, &format!("{error:#}"));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let result = match &cli.command {
+        Command::Login(args) => run_login(out, name, target, loaded, args).await,
+        Command::Walk(args) => run_walk(out, name, target, loaded, args).await,
+        Command::Class(args) => run_class(out, name, target, loaded, args).await,
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(()) => ExitCode::FAILURE,
+    }
+}
+
+fn init_logging(filter: &str) {
+    let filter = tracing_subscriber::EnvFilter::try_new(filter)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
+/// Builds the session and logs in, printing the trace. `Err` after printing the failure.
+async fn logged_in(
+    out: Out,
+    name: &str,
+    target: CheckedTarget,
+    loaded: Loaded,
+    common: &Common,
+) -> Result<Session, ()> {
+    let identity = match TestIdentity::new(common.account_id) {
+        Ok(identity) => identity,
+        Err(error) => {
+            out.error(None, &error);
+            return Err(());
+        }
+    };
+    out.start(name, &target, &loaded.profile, loaded.source);
+    let mut config = ClientConfig::new(identity, loaded.profile.version_check.value.clone());
+    config.timeouts.stage = Duration::from_secs(common.timeout.max(1));
+    let mut session = match Session::new(target, loaded.keys, config) {
+        Ok(session) => session,
+        Err(error) => {
+            out.error(None, &error);
+            return Err(());
+        }
+    };
+    let result = session.login().await.map(|_| ());
+    out.trace(&session);
+    match result {
+        Ok(()) => {
+            out.in_game(&session);
+            Ok(session)
+        }
+        Err(error) => {
+            out.error(Some(session.stage()), &error);
+            Err(())
+        }
+    }
+}
+
+async fn run_login(
+    out: Out,
+    name: &str,
+    target: CheckedTarget,
+    loaded: Loaded,
+    args: &LoginArgs,
+) -> Result<(), ()> {
+    let mut session = logged_in(out, name, target, loaded, &args.common).await?;
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(args.stay))
+        .unwrap_or_else(Instant::now);
+    let result = print_events_until(out, &mut session, deadline, |_| true).await;
+    finish(out, session, result).await
+}
+
+async fn run_walk(
+    out: Out,
+    name: &str,
+    target: CheckedTarget,
+    loaded: Loaded,
+    args: &WalkArgs,
+) -> Result<(), ()> {
+    let mut session = logged_in(out, name, target, loaded, &args.common).await?;
+    let result = walk(out, &mut session, args).await;
+    finish(out, session, result).await
+}
+
+async fn run_class(
+    out: Out,
+    name: &str,
+    target: CheckedTarget,
+    loaded: Loaded,
+    args: &ClassArgs,
+) -> Result<(), ()> {
+    let mut session = logged_in(out, name, target, loaded, &args.common).await?;
+    let result = async {
+        session.switch_class(args.class).await?;
+        out.class_sent(session.elapsed_ms(), args.class);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(args.stay))
+            .unwrap_or_else(Instant::now);
+        print_events_until(out, &mut session, deadline, |_| true).await
+    }
+    .await;
+    finish(out, session, result).await
+}
+
+/// Prints events until `deadline`, keeping the own position up to date. Returns the last own
+/// position seen.
+async fn print_events_until(
+    out: Out,
+    session: &mut Session,
+    deadline: Instant,
+    mut show: impl FnMut(&Event) -> bool,
+) -> Result<Option<Vec3>, ClientError> {
+    let mut own = None;
+    while let Some(event) = session.poll_event(deadline).await? {
+        match &event {
+            Event::EntitySpawned {
+                position: Some(position),
+                is_self: true,
+                ..
+            }
+            | Event::EntityMoved {
+                position,
+                is_self: true,
+                ..
+            } => own = Some(*position),
+            _ => {}
+        }
+        if show(&event) {
+            out.event(session.elapsed_ms(), &event);
+        }
+    }
+    Ok(own)
+}
+
+/// Walks `laps` times around a square of `side` blocks, starting where the server last placed
+/// the player (or at the origin), printing other players' events between steps.
+async fn walk(
+    out: Out,
+    session: &mut Session,
+    args: &WalkArgs,
+) -> Result<Option<Vec3>, ClientError> {
+    let others =
+        |event: &Event| event.is_other_entity() || matches!(event, Event::Disconnected { .. });
+    // Events queued during the world load come first; they may hold the own spawn position.
+    let start = print_events_until(
+        out,
+        session,
+        Instant::now() + Duration::from_millis(200),
+        others,
+    )
+    .await?
+    .unwrap_or_default();
+    let interval = Duration::from_millis(args.interval_ms);
+    let path = square(start, args.side, args.steps);
+    let mut next = Instant::now();
+    let mut step = 0u32;
+    for _ in 0..args.laps {
+        for (position, direction) in &path {
+            next += interval;
+            print_events_until(out, session, next, others).await?;
+            let speed = args.side / args.steps as f32 / interval.as_secs_f32();
+            let movement = Movement {
+                position: *position,
+                rotation: Some(Vec3::new(0.0, direction.z.atan2(direction.x), 0.0)),
+                velocity: Some(Vec3::new(direction.x * speed, 0.0, direction.z * speed)),
+            };
+            session.send_movement(&movement).await?;
+            step += 1;
+            out.moved(session.elapsed_ms(), step, &movement);
+        }
+    }
+    // Let the last replies arrive.
+    print_events_until(
+        out,
+        session,
+        Instant::now() + Duration::from_millis(500),
+        others,
+    )
+    .await
+}
+
+/// The points of a square walk: `steps` per side, each with its unit direction of travel.
+fn square(start: Vec3, side: f32, steps: u32) -> Vec<(Vec3, Vec3)> {
+    let corners = [
+        (0.0, 0.0),
+        (side, 0.0),
+        (side, side),
+        (0.0, side),
+        (0.0, 0.0),
+    ];
+    let mut points = Vec::new();
+    for leg in corners.windows(2) {
+        let &[(x0, z0), (x1, z1)] = leg else {
+            continue;
+        };
+        let length = ((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0))
+            .sqrt()
+            .max(f32::EPSILON);
+        let direction = Vec3::new((x1 - x0) / length, 0.0, (z1 - z0) / length);
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let position = Vec3::new(
+                start.x + x0 + (x1 - x0) * t,
+                start.y,
+                start.z + z0 + (z1 - z0) * t,
+            );
+            points.push((position, direction));
+        }
+    }
+    points
+}
+
+/// Closes the session and reports the outcome of the in-game part.
+async fn finish<T>(out: Out, session: Session, result: Result<T, ClientError>) -> Result<(), ()> {
+    let stage = session.stage();
+    let summary = session.close().await;
+    match result {
+        Ok(_) => {
+            out.closed(&summary);
+            Ok(())
+        }
+        Err(error) => {
+            out.error(Some(stage), &error);
+            out.closed(&summary);
+            Err(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn square_walk_closes_the_loop() {
+        let path = square(Vec3::new(10.0, 64.0, -5.0), 4.0, 2);
+        assert_eq!(path.len(), 8);
+        assert_eq!(path[1].0, Vec3::new(14.0, 64.0, -5.0));
+        assert_eq!(path[3].0, Vec3::new(14.0, 64.0, -1.0));
+        assert_eq!(path[7].0, Vec3::new(10.0, 64.0, -5.0));
+        assert_eq!(path[0].1, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(path[2].1, Vec3::new(0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn as_is_required_and_parsed() {
+        let cli = Cli::try_parse_from([
+            "trove-hc",
+            "login",
+            "--as",
+            "127.0.0.1:6560",
+            "--account-id",
+            "12345678",
+            "--stay",
+            "3",
+            "--json",
+        ])
+        .expect("parses");
+        let Command::Login(args) = cli.command else {
+            panic!("login");
+        };
+        assert_eq!(args.common.as_addr, "127.0.0.1:6560");
+        assert_eq!(args.stay, 3);
+        assert!(args.common.json);
+        assert!(Cli::try_parse_from(["trove-hc", "login", "--account-id", "1"]).is_err());
+        let cli = Cli::try_parse_from([
+            "trove-hc",
+            "class",
+            "--as",
+            "127.0.0.1:6560",
+            "--account-id",
+            "1",
+            "--class",
+            "-3",
+        ])
+        .expect("parses");
+        let Command::Class(args) = cli.command else {
+            panic!("class");
+        };
+        assert_eq!((args.class, args.stay), (-3, 1));
+        assert!(
+            Cli::try_parse_from(["trove-hc", "class", "--as", "x:1", "--account-id", "1"]).is_err(),
+            "--class is required"
+        );
+        assert!(
+            Cli::try_parse_from([
+                "trove-hc",
+                "walk",
+                "--as",
+                "x:1",
+                "--account-id",
+                "1",
+                "--steps",
+                "0"
+            ])
+            .is_err()
+        );
+    }
+}

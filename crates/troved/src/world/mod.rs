@@ -1,0 +1,289 @@
+//! World instances: one per world in the store, each listening on every `listen.world` address
+//! at `world.port_base` plus its slot (slots follow world ids, from 0).
+//!
+//! A world port takes two kinds of connection, told apart by their first message
+//! (docs/research/p1-message-layer.md section 4.6, INFERRED: P1 opens its map-data connection to
+//! the world socket's own IP and port): `WORLD_HANDSHAKE` starts a game connection,
+//! `WORLD_POST_LOGIN_ACK` a map-data connection, anything else is closed.
+//!
+//! The game connection runs the world handshake, login, channel join and entry, then keeps the
+//! player in game: keepalives both ways, and everything about the world through the world host
+//! (the `host` module), which runs trove-world's registry on the store thread. The map-data connection
+//! checks the account, nonce and token of the world login, answers `WORLD_POST_LOGIN_ACK_ACK` and
+//! the map data, and then follows the game connection ([`crate::protocol::MAP_DATA_LIFETIME`]).
+//! What both send during the entry comes from [`content::WorldEntryContent`].
+//!
+//! This module owns the network side of an instance (its listeners, port and spawn block); the
+//! game side (players, protected areas, edits, cornerstones, classes) is trove-world's instance of
+//! the same world in the host's registry.
+
+pub mod classes;
+pub mod content;
+mod game;
+pub(crate) mod host;
+mod mapdata;
+pub mod net_event;
+pub mod ops;
+pub mod tables;
+
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::Instant;
+use tracing::{Instrument, debug, info, info_span};
+use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::typed::Message;
+use trove_store::{World, WorldKind};
+
+use crate::net::{Conn, ConnError, ConnPermit, lock, peer_ip};
+use crate::server::{Shared, spawn_accept};
+use crate::type_name;
+use crate::world::content::EntryContext;
+
+/// The world listen addresses and port plan.
+#[derive(Debug, Clone)]
+pub(crate) struct WorldNet {
+    pub(crate) ips: Vec<IpAddr>,
+    pub(crate) port_base: u16,
+    pub(crate) port_count: u16,
+    pub(crate) public_address: String,
+}
+
+/// A world listener could not be bound.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot listen on {addr}: {source}")]
+pub struct BindError {
+    /// The address.
+    pub addr: SocketAddr,
+    /// The error.
+    #[source]
+    pub source: io::Error,
+}
+
+/// The listeners of one instance, bound before the instance starts.
+pub(crate) struct BoundPorts {
+    listeners: Vec<TcpListener>,
+    port: u16,
+    addrs: Vec<SocketAddr>,
+}
+
+/// One running world.
+pub(crate) struct Instance {
+    pub(crate) world: World,
+    pub(crate) slot: u16,
+    pub(crate) port: u16,
+    pub(crate) addrs: Vec<SocketAddr>,
+    /// The block players appear on, from trove-world's instance (PROVISIONAL, crate::protocol).
+    pub(crate) spawn: [i32; 3],
+}
+
+impl Instance {
+    /// The channel number of world assignments to this world: its local id.
+    pub(crate) fn channel(&self) -> u64 {
+        u64::try_from(self.world.id.0).unwrap_or(0)
+    }
+
+    /// The entry context of a player with `entity` from local account `account`.
+    pub(crate) fn entry(&self, account: i64, entity: u64) -> EntryContext {
+        EntryContext {
+            world_id: self.world.id.0,
+            world_name: self.world.name.clone(),
+            world_kind: self.world.kind,
+            account_id: account,
+            entity_id: entity,
+            channel_id: self.channel(),
+            spawn_point: self.spawn,
+        }
+    }
+}
+
+/// The running instances.
+pub(crate) struct WorldManager {
+    net: WorldNet,
+    instances: Mutex<Vec<Arc<Instance>>>,
+    /// Slots of worlds that exist but are not served (they could not be loaded), kept free so
+    /// that the other worlds keep their ports across restarts.
+    reserved: Mutex<Vec<u16>>,
+    creating: tokio::sync::Mutex<()>,
+}
+
+impl WorldManager {
+    pub(crate) fn new(net: WorldNet) -> Self {
+        Self {
+            net,
+            instances: Mutex::new(Vec::new()),
+            reserved: Mutex::new(Vec::new()),
+            creating: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Keeps `slot` free: its world exists but is not served.
+    pub(crate) fn reserve(&self, slot: u16) {
+        lock(&self.reserved).push(slot);
+    }
+
+    /// The address world assignments carry.
+    pub(crate) fn public_address(&self) -> &str {
+        &self.net.public_address
+    }
+
+    /// Most instances (`world.port_count`).
+    pub(crate) fn capacity(&self) -> u16 {
+        self.net.port_count
+    }
+
+    /// Serializes `world.create` requests, so two cannot take the same slot.
+    pub(crate) fn creation_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.creating
+    }
+
+    /// The hub that world assignments name: the hub with the lowest world id.
+    pub(crate) fn hub(&self) -> Option<Arc<Instance>> {
+        lock(&self.instances)
+            .iter()
+            .filter(|instance| instance.world.kind == WorldKind::Hub)
+            .min_by_key(|instance| instance.world.id)
+            .cloned()
+    }
+
+    /// Every instance, in slot order.
+    pub(crate) fn all(&self) -> Vec<Arc<Instance>> {
+        let mut all = lock(&self.instances).clone();
+        all.sort_by_key(|instance| instance.slot);
+        all
+    }
+
+    /// The lowest free slot, if any is left.
+    pub(crate) fn next_slot(&self) -> Option<u16> {
+        let mut used: Vec<u16> = lock(&self.instances)
+            .iter()
+            .map(|instance| instance.slot)
+            .collect();
+        used.extend(lock(&self.reserved).iter().copied());
+        (0..self.net.port_count).find(|slot| !used.contains(slot))
+    }
+
+    /// Binds every world address for `slot`. With `port_base` 0 the first address gets a free
+    /// port from the OS and the others bind that same port, so the world assignment's port is
+    /// right for each of them.
+    pub(crate) async fn bind(&self, slot: u16) -> Result<BoundPorts, BindError> {
+        let mut port = if self.net.port_base == 0 {
+            0
+        } else {
+            self.net.port_base.saturating_add(slot)
+        };
+        let mut listeners = Vec::with_capacity(self.net.ips.len());
+        let mut addrs = Vec::with_capacity(self.net.ips.len());
+        for ip in &self.net.ips {
+            let addr = SocketAddr::new(*ip, port);
+            let listener = TcpListener::bind(addr)
+                .await
+                .map_err(|source| BindError { addr, source })?;
+            let bound = listener
+                .local_addr()
+                .map_err(|source| BindError { addr, source })?;
+            port = bound.port();
+            addrs.push(bound);
+            listeners.push(listener);
+        }
+        Ok(BoundPorts {
+            listeners,
+            port,
+            addrs,
+        })
+    }
+
+    /// Starts an instance of `world`, whose players appear on `spawn`, on bound ports.
+    pub(crate) fn start(
+        &self,
+        shared: &Arc<Shared>,
+        world: World,
+        spawn: [i32; 3],
+        slot: u16,
+        bound: BoundPorts,
+    ) -> Arc<Instance> {
+        let instance = Arc::new(Instance {
+            world,
+            slot,
+            port: bound.port,
+            addrs: bound.addrs,
+            spawn,
+        });
+        for listener in bound.listeners {
+            let instance = Arc::clone(&instance);
+            spawn_accept(
+                shared,
+                listener,
+                "world",
+                move |shared, stream, peer, permit| {
+                    serve_connection(shared, Arc::clone(&instance), stream, peer, permit)
+                },
+            );
+        }
+        info!(
+            world = %instance.world.id,
+            name = %instance.world.name,
+            kind = %instance.world.kind,
+            port = instance.port,
+            "world instance listening"
+        );
+        lock(&self.instances).push(Arc::clone(&instance));
+        instance
+    }
+}
+
+/// Reads the first message of a world-port connection and hands the connection to the game or
+/// map-data handler.
+async fn serve_connection(
+    shared: Arc<Shared>,
+    instance: Arc<Instance>,
+    stream: TcpStream,
+    peer: SocketAddr,
+    permit: ConnPermit,
+) {
+    let conn_id = shared.next_conn_id();
+    let span = info_span!(
+        "world",
+        world = %instance.world.name,
+        conn = conn_id,
+        peer = %peer_ip(&peer)
+    );
+    async {
+        let mut conn = Conn::new(stream, &shared.conn);
+        let deadline = Instant::now() + shared.timeouts.login;
+        let first = tokio::select! {
+            () = shared.shutdown.cancelled() => return,
+            first = tokio::time::timeout_at(deadline, conn.recv()) => first,
+        };
+        match first {
+            Err(_) => info!("no message within timeouts.login; closing"),
+            Ok(Err(error)) => log_end(&error),
+            Ok(Ok(message)) => match message.type_id {
+                wire::WorldHandshake::TYPE_ID => {
+                    game::serve(&shared, &instance, conn, message, deadline).await;
+                }
+                wire::WorldPostLoginAck::TYPE_ID => {
+                    mapdata::serve(&shared, &instance, conn, message).await;
+                }
+                other => info!(
+                    message = %type_name(other),
+                    "unexpected first message on a world port; closing"
+                ),
+            },
+        }
+    }
+    .instrument(span)
+    .await;
+    drop(permit);
+}
+
+/// Logs how a connection ended: quietly for an ordinary close, louder for faults.
+pub(crate) fn log_end(error: &ConnError) {
+    if error.is_close() {
+        debug!("the client closed the connection");
+    } else {
+        info!(%error, "closing the connection");
+    }
+}

@@ -1,0 +1,795 @@
+//! Checks against the user's own install, skipped when it is absent (CI has none).
+//!
+//! The install is found through `TROVE_INSTALL`, else `<workspace>/Trove/Games/Trove/Live`, and is
+//! only read. Figures pinned to build STABLE-103-455-A-339046 (from docs/research/s6-content-census.md
+//! and docs/research/p4-content-formats.md) are asserted only when the manifest names that build;
+//! the structural checks (every hash verifies, every blueprint decodes, ...) run on any build.
+//!
+//! The passes over all archives run on up to 8 threads. Even on one CPU in the dev profile the full
+//! hash pass (3,310 archives, 1.9 GB inflated) takes about 3.5 s and the slowest test about 6 s on
+//! the development host, so every pass covers the whole install.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use bytes::Bytes;
+use trove_content::binfab::{self, Binfab, FailureKind};
+use trove_content::blueprint::{self, BlueprintError};
+use trove_content::fingerprint::{self, BuildFingerprint};
+use trove_content::tables::{self, LanguageTable};
+use trove_content::{Entry, Error, Install, trove_hash};
+
+const PINNED_BUILD: &str = "STABLE-103-455-A-339046";
+
+fn install_root() -> PathBuf {
+    match std::env::var_os("TROVE_INSTALL") {
+        Some(root) => PathBuf::from(root),
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join("Trove/Games/Trove/Live"),
+    }
+}
+
+/// The opened install shared by all tests, or `None` (after a note on stderr) when it is absent.
+fn install() -> Option<&'static Install> {
+    static INSTALL: OnceLock<Option<Install>> = OnceLock::new();
+    INSTALL
+        .get_or_init(|| {
+            let root = install_root();
+            if !root.join(fingerprint::MANIFEST_FILE_NAME).is_file() {
+                eprintln!(
+                    "no Trove install at {}: skipping install tests",
+                    root.display()
+                );
+                return None;
+            }
+            Some(Install::open(&root).expect("open install"))
+        })
+        .as_ref()
+}
+
+/// Whether the install is the build the pinned figures were measured on.
+fn pinned(install: &Install) -> bool {
+    static PINNED: OnceLock<bool> = OnceLock::new();
+    *PINNED.get_or_init(|| {
+        let version = fingerprint::read_manifest_version(
+            &install.root().join(fingerprint::MANIFEST_FILE_NAME),
+        )
+        .expect("manifest version");
+        if version != PINNED_BUILD {
+            eprintln!("install is {version}, not {PINNED_BUILD}: skipping build-pinned figures");
+        }
+        version == PINNED_BUILD
+    })
+}
+
+macro_rules! require_install {
+    () => {
+        match install() {
+            Some(install) => install,
+            None => return,
+        }
+    };
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+}
+
+/// Runs `visit` over every selected entry, archives spread round-robin over threads, each archive
+/// inflated once. Returns one accumulator per thread.
+fn par_scan<T: Default + Send>(
+    install: &'static Install,
+    select: impl Fn(&Entry) -> bool + Sync,
+    visit: impl Fn(&mut T, &Entry, Result<Bytes, Error>) + Sync,
+) -> Vec<T> {
+    let n = threads();
+    let archives = install.archives();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..n)
+            .map(|t| {
+                let (select, visit) = (&select, &visit);
+                scope.spawn(move || {
+                    let mut acc = T::default();
+                    let entries = archives
+                        .iter()
+                        .skip(t)
+                        .step_by(n)
+                        .flat_map(|archive| install.archive_entries(archive))
+                        .filter(|entry| select(entry));
+                    for (entry, data) in install.scan(entries) {
+                        visit(&mut acc, entry, data);
+                    }
+                    acc
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().expect("worker"))
+            .collect()
+    })
+}
+
+fn is_ext(entry: &Entry, ext: &str) -> bool {
+    entry.extension() == Some(ext)
+}
+
+#[derive(Default)]
+struct Tally(BTreeMap<String, u64>);
+
+impl Tally {
+    fn add(&mut self, key: impl Into<String>, n: u64) {
+        *self.0.entry(key.into()).or_default() += n;
+    }
+
+    fn merge(parts: Vec<Self>) -> Self {
+        let mut all = Self::default();
+        for part in parts {
+            for (k, v) in part.0 {
+                all.add(k, v);
+            }
+        }
+        all
+    }
+
+    fn get(&self, key: &str) -> u64 {
+        self.0.get(key).copied().unwrap_or(0)
+    }
+}
+
+#[test]
+fn catalog_matches_the_census() {
+    let install = require_install!();
+    let stats = install.stats();
+    assert_eq!(
+        stats.archives_unreferenced,
+        0,
+        "{:?}",
+        install.unreferenced_archives()
+    );
+    assert_eq!(stats.duplicate_paths, 0, "{:?}", install.duplicate_paths());
+    // Names are flat and relative to their index's directory: an entry's path is that directory
+    // plus the stored name, and its archive sits in the same directory (doc §1.1).
+    for entry in install.iter() {
+        let archive = install.archive_of(entry).expect("archive");
+        assert_eq!(entry.dir(), archive.dir(), "{}", entry.path());
+        assert!(!entry.name().is_empty() && !entry.name().contains(['/', '\\', '\0']));
+        assert_eq!(entry.archive_number(), archive.number());
+    }
+    // Content names blueprints by bare file name, and names repeat (doc §1.1).
+    let mut copies: HashMap<String, usize> = HashMap::new();
+    for entry in install.iter().filter(|e| is_ext(e, "blueprint")) {
+        let named: Vec<&Entry> = install.entries_named(entry.name()).collect();
+        assert!(
+            named.iter().any(|&e| std::ptr::eq(e, entry)),
+            "{}",
+            entry.path()
+        );
+        assert!(named.is_sorted_by_key(|e| e.path()));
+        copies.insert(entry.name().to_ascii_lowercase(), named.len());
+    }
+    assert!(install.entry("prefabs/class/gunslinger.binfab").is_some());
+    if !pinned(install) {
+        return;
+    }
+    assert_eq!(stats.index_files, 2_942);
+    assert_eq!(stats.archive_files_on_disk, 3_310);
+    assert_eq!(stats.archives_referenced, 3_310);
+    assert_eq!(stats.archive_bytes_on_disk, 1_379_524_428);
+    assert_eq!(stats.entries, 142_210);
+    assert_eq!(stats.entry_bytes, 1_876_260_368);
+    assert_eq!(stats.zero_size_entries, 7);
+    let mut by_ext: HashMap<String, usize> = HashMap::new();
+    for entry in install.iter() {
+        *by_ext
+            .entry(entry.extension().unwrap_or("(none)").to_ascii_lowercase())
+            .or_default() += 1;
+    }
+    assert_eq!(by_ext.len(), 38);
+    assert_eq!(by_ext["blueprint"], 73_988);
+    assert_eq!(by_ext["binfab"], 44_625);
+    assert_eq!(by_ext["pkfx"], 9_428);
+    assert_eq!(copies.len(), 72_328);
+    assert_eq!(copies.values().filter(|&&n| n > 1).count(), 1_032);
+    assert_eq!(copies.values().max(), Some(&9));
+    // Each index lists one directory; 29 index directories have no index above them (doc §1.1).
+    let dirs: HashSet<&str> = install.archives().iter().map(|a| a.dir()).collect();
+    assert_eq!(dirs.len(), 2_942);
+    let roots = dirs
+        .iter()
+        .filter(|dir| {
+            let mut parent = **dir;
+            while let Some((up, _)) = parent.rsplit_once('/') {
+                if dirs.contains(up) {
+                    return false;
+                }
+                parent = up;
+            }
+            true
+        })
+        .count();
+    assert_eq!(roots, 29);
+    // Up to 76 archives in one directory, numbered contiguously from 0 (doc §1.3).
+    let mut per_dir: HashMap<&str, Vec<u32>> = HashMap::new();
+    for archive in install.archives() {
+        per_dir
+            .entry(archive.dir())
+            .or_default()
+            .push(archive.number());
+    }
+    for numbers in per_dir.values_mut() {
+        numbers.sort_unstable();
+        assert!(numbers.iter().enumerate().all(|(i, &n)| n as usize == i));
+    }
+    assert_eq!(per_dir.values().map(Vec::len).max(), Some(76));
+}
+
+#[test]
+fn every_hash_verifies() {
+    let install = require_install!();
+    let archives = install.archives();
+    let n = threads();
+    let parts: Vec<Tally> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..n)
+            .map(|t| {
+                scope.spawn(move || {
+                    let mut tally = Tally::default();
+                    for archive in archives.iter().skip(t).step_by(n) {
+                        let inflated = match install.inflate_archive(archive) {
+                            Ok(inflated) => inflated,
+                            Err(err) => panic!("{}: {err}", archive.path()),
+                        };
+                        let len = inflated.data.len() as u64;
+                        tally.add("archives", 1);
+                        tally.add("inflated_bytes", len);
+                        tally.add("finished_streams", u64::from(inflated.finished));
+                        // Every archive inflates to its last file's end rounded up to 4 (doc §0.4).
+                        if len != archive.expected_len() {
+                            tally.add("unexpected_length", 1);
+                        }
+                        let mut covered = 0u64;
+                        for entry in install.archive_entries(archive) {
+                            let start = entry.offset() as usize;
+                            let end = start + entry.size() as usize;
+                            covered += u64::from(entry.size());
+                            if trove_hash(&inflated.data[start..end]) == entry.hash() {
+                                tally.add("hash_ok", 1);
+                            } else {
+                                tally.add("hash_mismatch", 1);
+                            }
+                        }
+                        tally.add("not_indexed", len - covered);
+                    }
+                    tally
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().expect("worker"))
+            .collect()
+    });
+    let tally = Tally::merge(parts);
+    assert_eq!(tally.get("hash_mismatch"), 0);
+    assert_eq!(tally.get("unexpected_length"), 0);
+    assert_eq!(
+        tally.get("finished_streams"),
+        0,
+        "the client's archives are never finished"
+    );
+    if pinned(install) {
+        assert_eq!(tally.get("archives"), 3_310);
+        assert_eq!(tally.get("hash_ok"), 142_210);
+        assert_eq!(tally.get("inflated_bytes"), 1_876_471_560);
+        assert_eq!(tally.get("not_indexed"), 211_192);
+    }
+}
+
+#[test]
+fn reads_through_the_cache() {
+    let install = require_install!();
+    let before = install.stats().cache;
+    let gunslinger = install
+        .read("prefabs/class/gunslinger.binfab")
+        .expect("read");
+    // F8: the class prefab starts with field 0 = its display-name key.
+    let mut prefix = vec![0x08, 0x17];
+    prefix.extend_from_slice(b"$DisplayName_Gunslinger");
+    assert!(gunslinger.starts_with(&prefix));
+    let again = install
+        .read("Prefabs\\Class\\GUNSLINGER.binfab")
+        .expect("read");
+    assert_eq!(gunslinger, again);
+    let after = install.stats().cache;
+    assert!(after.hits > before.hits);
+    assert!(after.held_bytes <= after.budget_bytes);
+    let classes: Vec<&str> = install
+        .entries("prefabs/class/*.binfab")
+        .expect("glob")
+        .map(Entry::name)
+        .collect();
+    assert_eq!(classes.len(), 20);
+    assert!(classes.contains(&"dinotamer_ultimate.binfab"));
+    assert!(matches!(
+        install.read("prefabs/class/nobody.binfab"),
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[test]
+fn fingerprint_names_the_build() {
+    let install = require_install!();
+    let fp = BuildFingerprint::from_install(install.root()).expect("fingerprint");
+    assert!(fp.version_check_string().is_some());
+    if pinned(install) {
+        assert_eq!(fp.manifest_version, PINNED_BUILD);
+        assert_eq!(fp.version_check_string(), Some("STABLE-103-455"));
+        assert_eq!(
+            fp.exe_sha256.to_string(),
+            "01832de75604e77e83713acf8a6489947dd6064d2f190b6bcde1c9fdf7f56027"
+        );
+    }
+}
+
+fn blueprint_failure(err: &BlueprintError) -> &'static str {
+    match err {
+        BlueprintError::Empty => "empty file",
+        BlueprintError::BadMagic => "bad magic",
+        BlueprintError::UnsupportedVersion(_) => "unsupported version",
+        BlueprintError::Truncated { .. } => "truncated",
+        BlueprintError::Varint { .. } => "varint",
+        BlueprintError::TrailingBytes { .. } => "trailing bytes",
+        BlueprintError::UnknownV4Tail(_) => "unknown v4 tail",
+        BlueprintError::Inflate(_) => "inflate",
+        BlueprintError::BadPlaceholder => "bad placeholder",
+        BlueprintError::NegativeCount(_) => "negative count",
+        BlueprintError::BadSize(_) => "bad size",
+        BlueprintError::IndexOutOfRange { .. } => "index out of range",
+        BlueprintError::IndexNotIncreasing { .. } => "index not increasing",
+        BlueprintError::CoordinateOverflow => "coordinate overflow",
+    }
+}
+
+#[test]
+fn all_blueprints_decode() {
+    let install = require_install!();
+    let parts = par_scan(
+        install,
+        |entry| is_ext(entry, "blueprint"),
+        |tally: &mut Tally, entry, data| {
+            let data = data.unwrap_or_else(|err| panic!("{}: {err}", entry.path()));
+            tally.add("files", 1);
+            match blueprint::decode(&data) {
+                Ok(bp) => {
+                    tally.add(format!("v{}", bp.version), 1);
+                    if bp.is_empty() {
+                        tally.add(format!("empty v{}", bp.version), 1);
+                    }
+                    tally.add("voxels", bp.voxels.len() as u64);
+                    if !bp.entities.is_empty() {
+                        tally.add("files with entities", 1);
+                    }
+                    for entity in &bp.entities {
+                        tally.add("entities", 1);
+                        // Every entity sits on an occupied voxel (doc §2.7).
+                        if bp.voxels.iter().any(|v| v.pos == entity.pos) {
+                            tally.add("entities on a voxel", 1);
+                        }
+                        if entity.prefab_path().is_some() {
+                            tally.add("entities naming a prefab", 1);
+                        } else if entity.data == [0x1E] {
+                            tally.add("bare entities", 1);
+                        }
+                    }
+                }
+                Err(err) => tally.add(format!("failed: {}", blueprint_failure(&err)), 1),
+            }
+        },
+    );
+    let tally = Tally::merge(parts);
+    let failures: u64 = tally
+        .0
+        .iter()
+        .filter(|(k, _)| k.starts_with("failed: "))
+        .map(|(_, v)| v)
+        .sum();
+    // The only failures are zero-length index entries, which have no header to decode.
+    assert_eq!(failures, tally.get("failed: empty file"), "{:?}", tally.0);
+    assert_eq!(tally.get("entities on a voxel"), tally.get("entities"));
+    // Every record names a prefab unless it is bare (doc §2.7).
+    assert_eq!(
+        tally.get("entities naming a prefab") + tally.get("bare entities"),
+        tally.get("entities")
+    );
+    if pinned(install) {
+        assert_eq!(tally.get("files"), 73_988);
+        assert_eq!(tally.get("failed: empty file"), 4);
+        assert_eq!(
+            (tally.get("v3"), tally.get("v4"), tally.get("v5")),
+            (1_484, 608, 71_892)
+        );
+        assert_eq!(
+            (
+                tally.get("empty v3"),
+                tally.get("empty v4"),
+                tally.get("empty v5")
+            ),
+            (6, 1, 6_114)
+        );
+        assert_eq!(tally.get("files with entities"), 173);
+        assert_eq!(tally.get("entities"), 4_885);
+        // 4,396 in field 6, 204 in field 0 and 10 in field 2; 275 bare.
+        assert_eq!(tally.get("entities naming a prefab"), 4_610);
+        assert_eq!(tally.get("bare entities"), 275);
+        assert_eq!(tally.get("voxels"), 49_748_273);
+    }
+}
+
+fn failure_label(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::CompositeKind(5) => "kind 5",
+        FailureKind::CompositeKind(6) => "kind 6",
+        FailureKind::CompositeKind(7) => "kind 7",
+        FailureKind::IndexToken { .. } => "index token",
+        FailureKind::Terminator(0x1E) => "terminator 1e",
+        FailureKind::Terminator(_) => "terminator other",
+        _ => "other",
+    }
+}
+
+#[test]
+fn binfab_grammar_coverage() {
+    let install = require_install!();
+    let parts = par_scan(
+        install,
+        |entry| is_ext(entry, "binfab"),
+        |tally: &mut Tally, entry, data| {
+            let data = data.unwrap_or_else(|err| panic!("{}: {err}", entry.path()));
+            match binfab::parse(&data) {
+                Binfab::Sections(doc) => {
+                    tally.add("headerless", 1);
+                    match doc.failure {
+                        None => tally.add("headerless complete", 1),
+                        Some(failure) => {
+                            tally.add(format!("headerless {}", failure_label(failure.kind)), 1)
+                        }
+                    }
+                    for (group, prefix) in
+                        [("class", "prefabs/class/"), ("languages", "languages/")]
+                    {
+                        if entry.path().starts_with(prefix) {
+                            tally.add(group, 1);
+                            tally.add(format!("{group} complete"), u64::from(doc.is_complete()));
+                        }
+                    }
+                }
+                Binfab::Entity {
+                    components,
+                    framing_failure,
+                    ..
+                } => {
+                    tally.add("entity", 1);
+                    tally.add("entity framed", u64::from(framing_failure.is_none()));
+                    for component in components {
+                        tally.add("components", 1);
+                        tally.add(format!("type {:#x}", component.kind), 1);
+                        match component.parse().failure {
+                            None => tally.add("bodies complete", 1),
+                            Some(failure) => {
+                                tally.add(format!("body {}", failure_label(failure.kind)), 1)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    );
+    let tally = Tally::merge(parts);
+    // The component framing is exact wherever the header is present.
+    assert_eq!(tally.get("entity framed"), tally.get("entity"));
+    // Class and language files parse to the last byte (doc §4.5).
+    assert_eq!(tally.get("class complete"), tally.get("class"));
+    assert_eq!(tally.get("languages complete"), tally.get("languages"));
+    if pinned(install) {
+        // Coverage figures of doc §4.4-§4.5.
+        assert_eq!(
+            (tally.get("entity"), tally.get("headerless")),
+            (34_824, 9_801)
+        );
+        assert_eq!(tally.get("components"), 272_018);
+        assert_eq!(
+            tally.0.keys().filter(|k| k.starts_with("type ")).count(),
+            315
+        );
+        assert_eq!(tally.get("type 0x62"), 18_784);
+        assert_eq!(tally.get("bodies complete"), 248_862);
+        assert_eq!(tally.get("headerless complete"), 9_201);
+        assert_eq!((tally.get("class"), tally.get("languages")), (20, 2_033));
+        assert_eq!(
+            [7, 6, 5].map(|k| tally.get(&format!("body kind {k}"))),
+            [8_589, 3_835, 3_072]
+        );
+        assert_eq!(tally.get("body terminator 1e"), 6_480);
+        assert_eq!(tally.get("body terminator other"), 55);
+        assert_eq!(tally.get("body index token"), 1_088);
+        assert_eq!(
+            [
+                tally.get("headerless index token"),
+                tally.get("headerless kind 7"),
+                tally.get("headerless terminator 1e") + tally.get("headerless terminator other"),
+            ],
+            [366, 161, 73]
+        );
+    }
+}
+
+#[derive(Default)]
+struct Harvest {
+    tally: Tally,
+    files_per_string: HashMap<String, u64>,
+}
+
+#[test]
+fn binfab_string_harvest_matches_the_census() {
+    let install = require_install!();
+    let parts = par_scan(
+        install,
+        |entry| is_ext(entry, "binfab"),
+        |acc: &mut Harvest, entry, data| {
+            let data = data.unwrap_or_else(|err| panic!("{}: {err}", entry.path()));
+            let start = binfab::entity_header(&data).map_or(0, |h| h.content_start);
+            acc.tally
+                .add(format!("walk {}", binfab::flat_walk(&data, start).stop), 1);
+            let strings = binfab::harvest_strings(&data, 3);
+            acc.tally.add("strings", strings.len() as u64);
+            for s in &strings {
+                let key = match s.key {
+                    Some(key) => format!("key nibble {}", key.wire),
+                    None => "loose".to_owned(),
+                };
+                acc.tally.add(key, 1);
+            }
+            let distinct: HashSet<&str> = strings.iter().map(|s| s.text.as_ref()).collect();
+            for text in distinct {
+                *acc.files_per_string.entry(text.to_owned()).or_default() += 1;
+            }
+        },
+    );
+    let mut tally = Tally::default();
+    let mut files_per_string: HashMap<String, u64> = HashMap::new();
+    for part in parts {
+        for (k, v) in part.tally.0 {
+            tally.add(k, v);
+        }
+        for (s, n) in part.files_per_string {
+            *files_per_string.entry(s).or_default() += n;
+        }
+    }
+    if pinned(install) {
+        // docs/research/s6-content-census.md §2.
+        assert_eq!(tally.get("strings"), 1_284_949);
+        assert_eq!(files_per_string.len(), 473_162);
+        assert_eq!(
+            [
+                tally.get("key nibble 8"),
+                tally.get("key nibble 4"),
+                tally.get("key nibble 1"),
+                tally.get("loose")
+            ],
+            [1_154_989, 82_612, 4_960, 42_388]
+        );
+        assert_eq!(files_per_string.get("AP_head"), Some(&3_231));
+        assert_eq!(tally.get("walk end"), 1_250);
+        assert_eq!(
+            tally.get("walk wire type 0xb outside the documented grammar"),
+            15_370
+        );
+        assert_eq!(tally.get("walk field value runs past the end"), 2_385);
+        assert_eq!(tally.get("walk uleb128 longer than 10 bytes"), 26);
+    }
+}
+
+/// docs/research/s6-content-census.md §4: file, display key, bytes, harvested strings (min 3).
+const CLASSES: [(&str, Option<&str>, u32, usize); 20] = [
+    ("adventurer", Some("$DisplayName_Boomeranger"), 14_706, 247),
+    ("bard", Some("$DisplayName_Bard"), 14_077, 241),
+    (
+        "candybarbarian",
+        Some("$DisplayName_CandyBarbarian"),
+        14_201,
+        235,
+    ),
+    (
+        "chloromancer",
+        Some("$DisplayName_Chloromancer"),
+        14_081,
+        234,
+    ),
+    (
+        "crimefighter",
+        Some("$DisplayName_CrimeFighter"),
+        14_260,
+        239,
+    ),
+    ("dinotamer", Some("$DisplayName_DinoTamer"), 14_091, 233),
+    ("dinotamer_ultimate", None, 264, 1),
+    ("dracolyte", Some("$DisplayName_Dracolyte"), 14_158, 236),
+    (
+        "dracolyte_ultimate",
+        Some("$DisplayName_DracolyteUltimate"),
+        5_348,
+        29,
+    ),
+    (
+        "faetrickster",
+        Some("$DisplayName_FaeTrickster"),
+        14_518,
+        237,
+    ),
+    ("gunslinger", Some("$DisplayName_Gunslinger"), 14_245, 237),
+    ("icemage", Some("$DisplayName_IceSage"), 13_931, 233),
+    ("knight", Some("$DisplayName_Knight"), 13_861, 233),
+    ("lunarlancer", Some("$DisplayName_LunarLancer"), 13_892, 236),
+    ("neonninja", Some("$DisplayName_NeonNinja"), 14_110, 236),
+    ("piratelord", Some("$DisplayName_Pirate"), 14_080, 234),
+    (
+        "shadowhunter",
+        Some("$DisplayName_ShadowHunter"),
+        14_489,
+        240,
+    ),
+    ("solarion", Some("$DisplayName_Solarion"), 14_130, 235),
+    ("spirittank", Some("$DisplayName_Revenant"), 14_113, 233),
+    ("tombraiser", Some("$DisplayName_TombRaiser"), 14_178, 236),
+];
+
+fn english() -> &'static LanguageTable {
+    static ENGLISH: OnceLock<LanguageTable> = OnceLock::new();
+    ENGLISH.get_or_init(|| LanguageTable::load(install().expect("install"), "en").expect("english"))
+}
+
+#[test]
+fn english_table_resolves_display_names() {
+    let install = require_install!();
+    let english = english();
+    assert!(
+        english.incomplete().is_empty(),
+        "{:?}",
+        english.incomplete()
+    );
+    assert_eq!(english.get("$DisplayName_Gunslinger"), Some("Gunslinger"));
+    if pinned(install) {
+        assert_eq!(english.files(), 326);
+    }
+}
+
+#[test]
+fn class_table() {
+    let install = require_install!();
+    let classes = tables::load_classes(install, english()).expect("classes");
+    // Every class prefab names its display key, except one variant; every key resolves.
+    for class in &classes {
+        assert_eq!(class.is_variant, class.id.ends_with("_ultimate"));
+        if let Some(key) = &class.display_key {
+            assert!(key.starts_with("$DisplayName_"), "{key}");
+            assert!(
+                class
+                    .display_name
+                    .as_deref()
+                    .is_some_and(|name| !name.is_empty()),
+                "{key}"
+            );
+        }
+    }
+    let gunslinger = classes
+        .iter()
+        .find(|c| c.id == "gunslinger")
+        .expect("gunslinger");
+    assert_eq!(gunslinger.display_name.as_deref(), Some("Gunslinger"));
+    if !pinned(install) {
+        return;
+    }
+    let found: Vec<(&str, Option<&str>)> = classes
+        .iter()
+        .map(|c| (c.id.as_str(), c.display_key.as_deref()))
+        .collect();
+    let expected: Vec<(&str, Option<&str>)> =
+        CLASSES.iter().map(|&(id, key, _, _)| (id, key)).collect();
+    assert_eq!(found, expected);
+    assert_eq!(classes.iter().filter(|c| c.is_variant).count(), 2);
+    // The harvest reproduces the census's per-file string counts.
+    for (id, _, bytes, strings) in CLASSES {
+        let path = format!("{}/{id}.binfab", tables::CLASS_DIR);
+        let data = install.read(&path).expect("class");
+        assert_eq!(data.len(), bytes as usize, "{path}");
+        assert_eq!(binfab::harvest_strings(&data, 3).len(), strings, "{path}");
+    }
+    let generic = install
+        .read("prefabs/class/dinotamer_ultimate.binfab")
+        .expect("variant");
+    let first = binfab::harvest_strings(&generic, 3);
+    assert_eq!(
+        first.first().map(|s| s.text.as_ref()),
+        Some("Set_sw_class_generic")
+    );
+}
+
+#[test]
+fn block_palette() {
+    let install = require_install!();
+    let palette = tables::load_block_palette(install).expect("palette");
+    assert!(!palette.is_empty());
+    for (i, entry) in palette.entries.iter().enumerate() {
+        assert_eq!(entry.index as usize, i);
+        assert!(entry.path.starts_with("placeable/"), "{}", entry.path);
+        assert!(palette.indices_of(&entry.path).any(|i| i == entry.index));
+        let (Some(block_type), Some(flags), Some(value)) =
+            (entry.block_type, entry.flags, entry.value)
+        else {
+            panic!("entry {i} lacks fields 0 to 2");
+        };
+        assert_eq!(
+            palette
+                .by_material(block_type, flags, value)
+                .map(|e| e.index),
+            Some(entry.index)
+        );
+    }
+    if !pinned(install) {
+        return;
+    }
+    assert_eq!(palette.len(), 329);
+    let paths: HashSet<&str> = palette.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths.len(), 302);
+    let mut categories: HashMap<&str, usize> = HashMap::new();
+    for entry in &palette.entries {
+        let category = match entry.path.split('/').collect::<Vec<_>>()[..] {
+            ["placeable", "block", category, ..] => category,
+            ["placeable", "sign", "player", ..] => "player signs",
+            _ => "outside placeable/block",
+        };
+        *categories.entry(category).or_default() += 1;
+    }
+    assert_eq!(categories.get("outside placeable/block"), Some(&6));
+    // docs/research/s6-content-census.md §5.1; "other" is the 12 entries in smaller categories,
+    // among them the 6 `placeable/mechanical/` prefabs.
+    let named = [
+        ("color", 70),
+        ("gameplay", 68),
+        ("textured", 54),
+        ("glass", 36),
+        ("metal", 34),
+        ("glow", 25),
+        ("music", 15),
+        ("player signs", 8),
+        ("particles", 7),
+    ];
+    for (category, count) in named {
+        assert_eq!(categories.get(category), Some(&count), "{category}");
+    }
+    let other: usize = categories
+        .iter()
+        .filter(|(c, _)| !named.iter().any(|(n, _)| n == *c))
+        .map(|(_, n)| n)
+        .sum();
+    assert_eq!(other, 12);
+    // The inferred material reading (see tables::palette).
+    for entry in &palette.entries {
+        match entry
+            .path
+            .strip_prefix("placeable/block/")
+            .and_then(|p| p.split('/').next())
+        {
+            Some("color") => assert_eq!((entry.block_type, entry.flags), (Some(24), Some(0))),
+            Some("glass") => assert_eq!((entry.block_type, entry.flags), (Some(18), Some(3))),
+            Some("glow") => assert_eq!(entry.block_type, Some(55)),
+            _ => {}
+        }
+    }
+}

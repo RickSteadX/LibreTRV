@@ -1,0 +1,1361 @@
+//! Loading and validating schema sets and profiles from YAML.
+//!
+//! Loading never stops at the first problem: every file is read and checked, and all problems come back
+//! together in [`LoadError::Invalid`], each naming its file and key path.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+
+use crate::error::{Issues, LoadError};
+use crate::model::{
+    BlobDef, ConstValue, EnumDef, EnumValue, EnvelopeDef, Example, ExeRegistry, FieldDef,
+    FieldKind, ForceWire, Framing, IntType, KeyLocation, MessageDef, MessageRole, Profile,
+    Provenance, SchemaSet, Sensitivity, SetMeta, TypeDef, TypeScope, UnnumberedField, VersionCheck,
+};
+use crate::yaml::{
+    BlobDoc, EnumDoc, EnumValueDoc, FieldDoc, KeyLocationDoc, KindDoc, MessageDoc, OrderedMap,
+    ProfileDoc, SetDoc, TypeDoc, UnnumberedDoc,
+};
+
+/// Field name the generated code uses for unknown fields; schemas may not use it.
+const RESERVED_FIELD_NAMES: &[&str] = &["unknown_fields"];
+
+fn read_text(path: &Path) -> Result<String, LoadError> {
+    fs::read_to_string(path).map_err(|source| LoadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Parses `path` as `T`, recording a parse failure as an issue (and returning `None`).
+fn read_yaml<T: DeserializeOwned>(
+    path: &Path,
+    issues: &mut Issues,
+) -> Result<Option<T>, LoadError> {
+    let text = read_text(path)?;
+    let has_content = text.lines().any(|line| {
+        let line = line.trim();
+        !line.is_empty() && !line.starts_with('#') && line != "---"
+    });
+    let parsed = if has_content {
+        serde_norway::from_str::<T>(&text)
+    } else {
+        serde_norway::from_str::<T>("{}")
+    };
+    match parsed {
+        Ok(value) => Ok(Some(value)),
+        Err(err) => {
+            issues.push(path, "", err.to_string());
+            Ok(None)
+        }
+    }
+}
+
+/// `*.yaml` files directly inside `dir`, sorted by name. A missing directory gives an empty list.
+fn yaml_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(LoadError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| LoadError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "yaml") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+pub(crate) fn is_screaming_snake(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !name.ends_with('_')
+        && !name.contains("__")
+}
+
+pub(crate) fn is_snake(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !name.ends_with('_')
+        && !name.contains("__")
+}
+
+fn is_upper_camel(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Whether `text` is non-empty and only hex digits (`from_str_radix` alone also takes a leading `+`).
+fn all_hex(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Parses `0x` followed by exactly eight hex digits (the canonical spelling of a type id).
+pub(crate) fn parse_type_id(text: &str) -> Option<u32> {
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))?;
+    if digits.len() != 8 || !all_hex(digits) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// Parses `0x` followed by 1 to 16 hex digits.
+fn parse_hex_u64(text: &str) -> Option<u64> {
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))?;
+    if digits.len() > 16 || !all_hex(digits) {
+        return None;
+    }
+    u64::from_str_radix(digits, 16).ok()
+}
+
+/// Lower-cases a SHA-256 hex digest after checking its shape.
+pub(crate) fn normalize_sha256(text: &str) -> Option<String> {
+    (text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| text.to_ascii_lowercase())
+}
+
+/// A path relative to an install directory that cannot escape it.
+fn is_safe_relative(path: &str) -> bool {
+    let path = Path::new(path);
+    !path.as_os_str().is_empty()
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+        && !path.to_string_lossy().contains('\\')
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if !digits.len().is_multiple_of(2) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| {
+            digits
+                .get(i..i + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        })
+        .collect()
+}
+
+/// Kind attributes shared by numbered and unnumbered fields.
+struct KindAttrs<'a> {
+    kind: KindDoc,
+    int: Option<IntType>,
+    message: Option<&'a str>,
+    codec: Option<&'a str>,
+    enum_name: Option<&'a str>,
+}
+
+fn build_kind(
+    attrs: &KindAttrs<'_>,
+    file: &Path,
+    key: &str,
+    issues: &mut Issues,
+) -> Option<FieldKind> {
+    let mut extra = Vec::new();
+    let mut need = |present: bool, attr: &'static str, wanted: bool| {
+        if present && !wanted {
+            extra.push(attr);
+        }
+    };
+    let is = |k: KindDoc| attrs.kind == k;
+    need(attrs.int.is_some(), "int", is(KindDoc::Int));
+    need(attrs.message.is_some(), "message", is(KindDoc::Message));
+    need(attrs.codec.is_some(), "codec", is(KindDoc::Blob));
+    need(attrs.enum_name.is_some(), "enum", is(KindDoc::Int));
+    if !extra.is_empty() {
+        issues.push(
+            file,
+            key,
+            format!(
+                "attribute(s) {} do not apply to kind {:?}",
+                extra.join(", "),
+                attrs.kind
+            ),
+        );
+        return None;
+    }
+    let kind = match attrs.kind {
+        KindDoc::Int => match attrs.int {
+            Some(ty) => FieldKind::Int {
+                ty,
+                enum_name: attrs.enum_name.map(str::to_owned),
+            },
+            None => {
+                issues.push(
+                    file,
+                    key,
+                    "kind int needs `int: <u8|u16|u32|u64|i8|i16|i32|i64>`",
+                );
+                return None;
+            }
+        },
+        KindDoc::Bool => FieldKind::Bool,
+        KindDoc::String => FieldKind::String,
+        KindDoc::Bytes => FieldKind::Bytes,
+        KindDoc::Message => match attrs.message {
+            Some(name) => FieldKind::Message {
+                name: name.to_owned(),
+            },
+            None => {
+                issues.push(file, key, "kind message needs `message: <MESSAGE_NAME>`");
+                return None;
+            }
+        },
+        KindDoc::Blob => match attrs.codec {
+            Some(codec) => FieldKind::Blob {
+                codec: codec.to_owned(),
+            },
+            None => {
+                issues.push(file, key, "kind blob needs `codec: <BlobName>`");
+                return None;
+            }
+        },
+        KindDoc::EnvelopePayload => FieldKind::EnvelopePayload,
+        KindDoc::Any => FieldKind::Any,
+    };
+    Some(kind)
+}
+
+fn build_const(
+    value: &serde_norway::Value,
+    kind: &FieldKind,
+    file: &Path,
+    key: &str,
+    issues: &mut Issues,
+) -> Option<ConstValue> {
+    use serde_norway::Value;
+    match (kind, value) {
+        (FieldKind::Int { ty, .. }, Value::Number(n)) => {
+            let v = n
+                .as_i64()
+                .map(i128::from)
+                .or_else(|| n.as_u64().map(i128::from));
+            match v {
+                Some(v) if ty.contains(v) => Some(ConstValue::Int(v)),
+                _ => {
+                    issues.push(file, key, format!("const {n} does not fit {ty}"));
+                    None
+                }
+            }
+        }
+        (FieldKind::Bool, Value::Bool(b)) => Some(ConstValue::Bool(*b)),
+        (FieldKind::String, Value::String(s)) => Some(ConstValue::Str(s.clone())),
+        (FieldKind::Int { .. } | FieldKind::Bool | FieldKind::String, _) => {
+            issues.push(
+                file,
+                key,
+                format!(
+                    "const has the wrong YAML type for kind {} (quote string constants)",
+                    kind.name()
+                ),
+            );
+            None
+        }
+        _ => {
+            issues.push(
+                file,
+                key,
+                "const is only supported on int, bool and string fields",
+            );
+            None
+        }
+    }
+}
+
+fn check_sensitivity(kind: &FieldKind, sensitive: Sensitivity) -> bool {
+    match sensitive {
+        Sensitivity::None => true,
+        Sensitivity::Secret => matches!(
+            kind,
+            FieldKind::String
+                | FieldKind::Bytes
+                | FieldKind::Blob { .. }
+                | FieldKind::Int { .. }
+                | FieldKind::Any
+        ),
+        Sensitivity::AccountId => matches!(kind, FieldKind::Int { .. } | FieldKind::String),
+        Sensitivity::Personal => matches!(kind, FieldKind::String | FieldKind::Bytes),
+    }
+}
+
+fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> Option<FieldDef> {
+    let before = issues.0.len();
+    if !is_snake(&doc.name) {
+        issues.push(
+            file,
+            key,
+            format!("field name `{}` is not snake_case", doc.name),
+        );
+    }
+    if RESERVED_FIELD_NAMES.contains(&doc.name.as_str()) {
+        issues.push(
+            file,
+            key,
+            format!("field name `{}` is reserved for generated code", doc.name),
+        );
+    }
+    let attrs = KindAttrs {
+        kind: doc.kind,
+        int: doc.int,
+        message: doc.message.as_deref(),
+        codec: doc.codec.as_deref(),
+        enum_name: doc.enum_name.as_deref(),
+    };
+    let kind = build_kind(&attrs, file, key, issues)?;
+    if let Some(force) = doc.force_wire {
+        match &kind {
+            FieldKind::Int { ty, .. } => {
+                if force == ForceWire::Zigzag && *ty == IntType::U64 {
+                    issues.push(file, key, "force_wire zigzag cannot carry every u64 value");
+                }
+            }
+            _ => issues.push(file, key, "force_wire only applies to int fields"),
+        }
+    }
+    if doc.repeated && doc.optional {
+        issues.push(
+            file,
+            key,
+            "a repeated field is already optional; drop `optional`",
+        );
+    }
+    if doc.repeated && doc.const_value.is_some() {
+        issues.push(file, key, "a repeated field cannot have a const");
+    }
+    if doc.repeated && kind == FieldKind::EnvelopePayload {
+        issues.push(file, key, "an envelope payload cannot be repeated");
+    }
+    if !check_sensitivity(&kind, doc.sensitive) {
+        issues.push(
+            file,
+            key,
+            format!(
+                "sensitive: {} does not apply to kind {} (mark the nested fields instead)",
+                doc.sensitive,
+                kind.name()
+            ),
+        );
+    }
+    let const_value = match &doc.const_value {
+        Some(value) => build_const(value, &kind, file, &format!("{key}.const"), issues),
+        None => None,
+    };
+    if issues.0.len() != before {
+        return None;
+    }
+    Some(FieldDef {
+        num: doc.num,
+        name: doc.name.clone(),
+        kind,
+        force_wire: doc.force_wire,
+        optional: doc.optional,
+        repeated: doc.repeated,
+        const_value,
+        sensitive: doc.sensitive,
+        notes: doc.notes.trim().to_owned(),
+    })
+}
+
+fn build_unnumbered(
+    doc: &UnnumberedDoc,
+    file: &Path,
+    key: &str,
+    issues: &mut Issues,
+) -> Option<UnnumberedField> {
+    if !is_snake(&doc.name) {
+        issues.push(
+            file,
+            key,
+            format!("field name `{}` is not snake_case", doc.name),
+        );
+        return None;
+    }
+    let attrs = KindAttrs {
+        kind: doc.kind,
+        int: doc.int,
+        message: doc.message.as_deref(),
+        codec: doc.codec.as_deref(),
+        enum_name: None,
+    };
+    let kind = build_kind(&attrs, file, key, issues)?;
+    Some(UnnumberedField {
+        name: doc.name.clone(),
+        kind,
+        notes: doc.notes.trim().to_owned(),
+    })
+}
+
+fn build_message(
+    name: &str,
+    doc: &MessageDoc,
+    file: &Path,
+    issues: &mut Issues,
+) -> Option<MessageDef> {
+    let before = issues.0.len();
+    if !is_screaming_snake(name) {
+        issues.push(file, name, "message names are SCREAMING_SNAKE_CASE");
+    }
+    let mut fields: Vec<FieldDef> = Vec::with_capacity(doc.fields.len());
+    let mut names: BTreeMap<&str, String> = BTreeMap::new();
+    let mut last_num: Option<(u32, usize)> = None;
+    for (index, field_doc) in doc.fields.iter().enumerate() {
+        let key = format!("{name}.fields[{index}]");
+        if let Some((prev, prev_index)) = last_num {
+            if field_doc.num == prev {
+                issues.push(
+                    file,
+                    &key,
+                    format!(
+                        "field number {} is used twice (also {name}.fields[{prev_index}])",
+                        field_doc.num
+                    ),
+                );
+            } else if field_doc.num < prev {
+                issues.push(
+                    file,
+                    &key,
+                    format!(
+                        "fields must be listed by ascending number ({} comes after {prev})",
+                        field_doc.num
+                    ),
+                );
+            }
+        }
+        last_num = Some((field_doc.num, index));
+        if let Some(other) = names.insert(&field_doc.name, key.clone()) {
+            issues.push(
+                file,
+                &key,
+                format!(
+                    "field name `{}` is used twice (also {other})",
+                    field_doc.name
+                ),
+            );
+        }
+        if let Some(field) = build_field(field_doc, file, &key, issues) {
+            fields.push(field);
+        }
+    }
+    let mut unnumbered = Vec::new();
+    for (index, field_doc) in doc.unnumbered_fields.iter().enumerate() {
+        let key = format!("{name}.unnumbered_fields[{index}]");
+        if let Some(other) = names.insert(&field_doc.name, key.clone()) {
+            issues.push(
+                file,
+                &key,
+                format!(
+                    "field name `{}` is used twice (also {other})",
+                    field_doc.name
+                ),
+            );
+        }
+        if let Some(field) = build_unnumbered(field_doc, file, &key, issues) {
+            unnumbered.push(field);
+        }
+    }
+
+    let envelope = doc.envelope.as_ref().map(|env| EnvelopeDef {
+        payload_field: env.payload_field,
+        type_field: env.type_field,
+        inner: env.inner.clone(),
+    });
+    let key = format!("{name}.envelope");
+    if let Some(env) = &envelope {
+        match fields.iter().find(|f| f.num == env.payload_field) {
+            Some(f) if f.kind == FieldKind::EnvelopePayload => {}
+            Some(f) => issues.push(
+                file,
+                &key,
+                format!(
+                    "payload_field {} (`{}`) must have kind envelope_payload",
+                    env.payload_field, f.name
+                ),
+            ),
+            None => issues.push(
+                file,
+                &key,
+                format!("payload_field {} is not a field", env.payload_field),
+            ),
+        }
+        match fields.iter().find(|f| f.num == env.type_field) {
+            Some(f)
+                if matches!(
+                    f.kind,
+                    FieldKind::Int {
+                        ty: IntType::U32,
+                        ..
+                    }
+                ) && !f.repeated => {}
+            Some(f) => issues.push(
+                file,
+                &key,
+                format!(
+                    "type_field {} (`{}`) must be a non-repeated int field of type u32",
+                    env.type_field, f.name
+                ),
+            ),
+            None => issues.push(
+                file,
+                &key,
+                format!("type_field {} is not a field", env.type_field),
+            ),
+        }
+        if env.inner.is_empty() {
+            issues.push(file, &key, "inner lists no inner types");
+        }
+        let mut seen = BTreeSet::new();
+        for inner in &env.inner {
+            if !seen.insert(inner) {
+                issues.push(file, &key, format!("inner type {inner} is listed twice"));
+            }
+        }
+    }
+    for field in &fields {
+        if field.kind == FieldKind::EnvelopePayload
+            && envelope
+                .as_ref()
+                .is_none_or(|env| env.payload_field != field.num)
+        {
+            issues.push(
+                file,
+                format!("{name}.fields (num {})", field.num),
+                "envelope_payload fields need an `envelope:` whose payload_field names them",
+            );
+        }
+    }
+
+    let mut examples = Vec::new();
+    for (index, example) in doc.examples.iter().enumerate() {
+        let key = format!("{name}.examples[{index}]");
+        match decode_hex(&example.hex) {
+            Some(bytes) if bytes.len() >= 9 => {
+                let total = bytes
+                    .get(0..4)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u32::from_le_bytes)
+                    .unwrap_or_default();
+                if usize::try_from(total).ok() != bytes.len().checked_sub(4) {
+                    issues.push(
+                        file,
+                        &key,
+                        format!(
+                            "header total {total} does not match the {} example bytes",
+                            bytes.len()
+                        ),
+                    );
+                }
+                examples.push(Example {
+                    bytes,
+                    note: example.note.trim().to_owned(),
+                    clean: example.clean,
+                });
+            }
+            Some(_) => issues.push(
+                file,
+                &key,
+                "an example needs at least the 8-byte header and the end marker",
+            ),
+            None => issues.push(
+                file,
+                &key,
+                "hex must be pairs of hex digits (whitespace allowed)",
+            ),
+        }
+    }
+
+    if issues.0.len() != before {
+        return None;
+    }
+    Some(MessageDef {
+        name: name.to_owned(),
+        role: MessageRole::Struct,
+        fields,
+        unnumbered_fields: unnumbered,
+        envelope,
+        unknown_fields_sensitive: doc.unknown_fields_sensitive,
+        examples,
+        notes: doc.notes.trim().to_owned(),
+        cite: doc.cite.trim().to_owned(),
+        file: file.to_path_buf(),
+    })
+}
+
+fn build_type(
+    name: &str,
+    doc: &TypeDoc,
+    scope: TypeScope,
+    file: &Path,
+    issues: &mut Issues,
+) -> Option<TypeDef> {
+    if !is_screaming_snake(name) {
+        issues.push(file, name, "type names are SCREAMING_SNAKE_CASE");
+        return None;
+    }
+    let Some(id) = parse_type_id(&doc.id) else {
+        issues.push(
+            file,
+            format!("{name}.id"),
+            format!(
+                "`{}` is not a type id; write 0x and eight hex digits, e.g. \"0x0609C1E0\"",
+                doc.id
+            ),
+        );
+        return None;
+    };
+    Some(TypeDef {
+        name: name.to_owned(),
+        id,
+        scope,
+        direction: doc.direction,
+        connection: doc.connection,
+        also_on: doc.also_on.clone(),
+        provenance: Provenance {
+            source: doc.provenance.source.trim().to_owned(),
+            exe_hits: doc.provenance.exe_hits,
+            verified_on: doc.provenance.verified_on.clone(),
+        },
+        notes: doc.notes.trim().to_owned(),
+    })
+}
+
+fn build_enum(name: &str, doc: &EnumDoc, file: &Path, issues: &mut Issues) -> Option<EnumDef> {
+    let before = issues.0.len();
+    if !is_snake(name) {
+        issues.push(file, name, "enum names are snake_case");
+    }
+    let mut values: Vec<EnumValue> = Vec::new();
+    for (value_name, value_doc) in &doc.values.0 {
+        let key = format!("{name}.values.{value_name}");
+        if !is_snake(value_name) {
+            issues.push(file, &key, "enum value names are snake_case");
+        }
+        let (value, notes) = match value_doc {
+            EnumValueDoc::Bare(v) => (i128::from(*v), String::new()),
+            EnumValueDoc::Full(full) => (i128::from(full.value), full.notes.trim().to_owned()),
+        };
+        if !doc.repr.contains(value) {
+            issues.push(file, &key, format!("{value} does not fit {}", doc.repr));
+        }
+        if let Some(other) = values.iter().find(|v| v.value == value) {
+            issues.push(
+                file,
+                &key,
+                format!("value {value} is already named `{}`", other.name),
+            );
+        }
+        values.push(EnumValue {
+            name: value_name.clone(),
+            value,
+            notes,
+        });
+    }
+    if issues.0.len() != before {
+        return None;
+    }
+    values.sort_by_key(|v| v.value);
+    Some(EnumDef {
+        name: name.to_owned(),
+        repr: doc.repr,
+        values,
+        notes: doc.notes.trim().to_owned(),
+        cite: doc.cite.trim().to_owned(),
+    })
+}
+
+fn build_blob(name: &str, doc: &BlobDoc, file: &Path, issues: &mut Issues) -> Option<BlobDef> {
+    if !is_upper_camel(name) {
+        issues.push(file, name, "blob codec names are UpperCamelCase");
+        return None;
+    }
+    if doc.wraps.is_some() != doc.transform.is_some() {
+        issues.push(file, name, "`wraps` and `transform` go together");
+        return None;
+    }
+    Some(BlobDef {
+        name: name.to_owned(),
+        layout: doc.layout.trim().to_owned(),
+        enum_name: doc.enum_name.clone(),
+        wraps: doc.wraps.clone(),
+        transform: doc.transform,
+        notes: doc.notes.trim().to_owned(),
+        cite: doc.cite.trim().to_owned(),
+    })
+}
+
+/// Loads and validates one schema set directory.
+pub(crate) fn load_set(dir: &Path) -> Result<SchemaSet, LoadError> {
+    let mut issues = Issues::default();
+    let dir_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let schema_file = dir.join("schema.yaml");
+    let meta = match read_yaml::<SetDoc>(&schema_file, &mut issues)? {
+        Some(doc) => {
+            if doc.name != dir_name {
+                issues.push(
+                    &schema_file,
+                    "name",
+                    format!(
+                        "set name `{}` must equal its directory name `{dir_name}`",
+                        doc.name
+                    ),
+                );
+            }
+            SetMeta {
+                name: doc.name,
+                description: doc.description.trim().to_owned(),
+                status: doc.status,
+                source: doc.source.trim().to_owned(),
+                notes: doc.notes.trim().to_owned(),
+            }
+        }
+        None => SetMeta {
+            name: dir_name.clone(),
+            description: String::new(),
+            status: crate::model::Status::Provisional,
+            source: String::new(),
+            notes: String::new(),
+        },
+    };
+
+    // Type tables.
+    let mut types: BTreeMap<String, TypeDef> = BTreeMap::new();
+    let mut type_files: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for (file_name, scope) in [
+        ("types.yaml", TypeScope::TopLevel),
+        ("inner_types.yaml", TypeScope::Inner),
+    ] {
+        let file = dir.join(file_name);
+        if scope == TypeScope::Inner && !file.exists() {
+            continue;
+        }
+        let Some(docs) = read_yaml::<OrderedMap<TypeDoc>>(&file, &mut issues)? else {
+            continue;
+        };
+        for (name, doc) in &docs.0 {
+            let Some(def) = build_type(name, doc, scope, &file, &mut issues) else {
+                continue;
+            };
+            if let Some(other) = type_files.get(name) {
+                issues.push(
+                    &file,
+                    name,
+                    format!("type name is already defined in {}", other.display()),
+                );
+                continue;
+            }
+            type_files.insert(name.clone(), file.clone());
+            types.insert(name.clone(), def);
+        }
+    }
+    let mut top_by_id: BTreeMap<u32, String> = BTreeMap::new();
+    for def in types.values().filter(|t| t.scope == TypeScope::TopLevel) {
+        if let Some(other) = top_by_id.insert(def.id, def.name.clone()) {
+            let file = type_files.get(&def.name).cloned().unwrap_or_default();
+            issues.push(
+                &file,
+                format!("{}.id", def.name),
+                format!("type id 0x{:08X} is also used by {other}", def.id),
+            );
+        }
+    }
+
+    // Messages.
+    let mut messages: BTreeMap<String, MessageDef> = BTreeMap::new();
+    let message_dir = dir.join("messages");
+    for file in yaml_files(&message_dir)? {
+        let Some(docs) = read_yaml::<OrderedMap<MessageDoc>>(&file, &mut issues)? else {
+            continue;
+        };
+        for (name, doc) in &docs.0 {
+            if let Some(existing) = messages.get(name) {
+                issues.push(
+                    &file,
+                    name,
+                    format!("message is already defined in {}", existing.file.display()),
+                );
+                continue;
+            }
+            if let Some(def) = build_message(name, doc, &file, &mut issues) {
+                messages.insert(name.clone(), def);
+            }
+        }
+    }
+
+    // Enums and blobs.
+    let mut enums: BTreeMap<String, EnumDef> = BTreeMap::new();
+    for file in yaml_files(&dir.join("enums"))? {
+        let Some(docs) = read_yaml::<OrderedMap<EnumDoc>>(&file, &mut issues)? else {
+            continue;
+        };
+        for (name, doc) in &docs.0 {
+            if enums.contains_key(name) {
+                issues.push(&file, name, "enum is defined twice");
+                continue;
+            }
+            if let Some(def) = build_enum(name, doc, &file, &mut issues) {
+                enums.insert(name.clone(), def);
+            }
+        }
+    }
+    let mut blobs: BTreeMap<String, BlobDef> = BTreeMap::new();
+    let blob_file = dir.join("blobs.yaml");
+    if blob_file.exists()
+        && let Some(docs) = read_yaml::<OrderedMap<BlobDoc>>(&blob_file, &mut issues)?
+    {
+        for (name, doc) in &docs.0 {
+            if let Some(def) = build_blob(name, doc, &blob_file, &mut issues) {
+                blobs.insert(name.clone(), def);
+            }
+        }
+    }
+
+    // Cross references.
+    cross_check(
+        &types,
+        &type_files,
+        &mut messages,
+        &blobs,
+        &enums,
+        &blob_file,
+        &mut issues,
+    );
+
+    issues.into_result(SchemaSet {
+        meta,
+        dir: dir.to_path_buf(),
+        types,
+        messages,
+        blobs,
+        enums,
+        top_by_id,
+    })
+}
+
+fn cross_check(
+    types: &BTreeMap<String, TypeDef>,
+    type_files: &BTreeMap<String, PathBuf>,
+    messages: &mut BTreeMap<String, MessageDef>,
+    blobs: &BTreeMap<String, BlobDef>,
+    enums: &BTreeMap<String, EnumDef>,
+    blob_file: &Path,
+    issues: &mut Issues,
+) {
+    // Field references.
+    let mut referenced_structs: BTreeSet<String> = BTreeSet::new();
+    for msg in messages.values() {
+        let kinds = msg
+            .fields
+            .iter()
+            .map(|f| (format!("{}.fields (num {})", msg.name, f.num), &f.kind))
+            .chain(msg.unnumbered_fields.iter().map(|f| {
+                (
+                    format!("{}.unnumbered_fields ({})", msg.name, f.name),
+                    &f.kind,
+                )
+            }));
+        for (key, kind) in kinds {
+            match kind {
+                FieldKind::Message { name } => {
+                    if messages.contains_key(name) {
+                        referenced_structs.insert(name.clone());
+                    } else {
+                        issues.push(&msg.file, &key, format!("unknown message `{name}`"));
+                    }
+                }
+                FieldKind::Blob { codec } if !blobs.contains_key(codec) => {
+                    issues.push(
+                        &msg.file,
+                        &key,
+                        format!("unknown blob codec `{codec}` (see blobs.yaml)"),
+                    );
+                }
+                FieldKind::Int {
+                    enum_name: Some(name),
+                    ..
+                } if !enums.contains_key(name) => {
+                    issues.push(&msg.file, &key, format!("unknown enum `{name}`"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Roles.
+    for msg in messages.values_mut() {
+        msg.role = match types.get(&msg.name) {
+            Some(def) if def.scope == TypeScope::TopLevel => MessageRole::TopLevel(def.id),
+            Some(def) => MessageRole::Inner(def.id),
+            None if referenced_structs.contains(&msg.name) => MessageRole::Struct,
+            None => {
+                issues.push(
+                    &msg.file,
+                    &msg.name,
+                    "message is not in types.yaml or inner_types.yaml and no field references it",
+                );
+                MessageRole::Struct
+            }
+        };
+        if !msg.examples.is_empty() && !matches!(msg.role, MessageRole::TopLevel(_)) {
+            issues.push(
+                &msg.file,
+                format!("{}.examples", msg.name),
+                "examples are only kept on top-level types",
+            );
+        }
+        if let MessageRole::TopLevel(id) = msg.role {
+            for (index, example) in msg.examples.iter().enumerate() {
+                let example_id = example
+                    .bytes
+                    .get(4..8)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u32::from_le_bytes);
+                if example_id != Some(id) {
+                    issues.push(
+                        &msg.file,
+                        format!("{}.examples[{index}]", msg.name),
+                        format!("example type id does not match 0x{id:08X}"),
+                    );
+                }
+            }
+        }
+    }
+    let type_file = |name: &str| type_files.get(name).cloned().unwrap_or_default();
+    for def in types.values() {
+        if !messages.contains_key(&def.name) {
+            issues.push(
+                &type_file(&def.name),
+                &def.name,
+                format!(
+                    "type 0x{:08X} has no message definition; add `{}: {{fields: []}}` to a messages/*.yaml file",
+                    def.id, def.name
+                ),
+            );
+        }
+    }
+
+    // Envelopes.
+    let mut carried: BTreeSet<&str> = BTreeSet::new();
+    for msg in messages.values() {
+        let Some(env) = &msg.envelope else { continue };
+        let key = format!("{}.envelope.inner", msg.name);
+        let mut ids: BTreeMap<u32, &str> = BTreeMap::new();
+        for inner in &env.inner {
+            match types.get(inner) {
+                Some(def) if def.scope == TypeScope::Inner => {
+                    carried.insert(inner);
+                    if let Some(other) = ids.insert(def.id, inner) {
+                        issues.push(
+                            &msg.file,
+                            &key,
+                            format!("inner types {other} and {inner} share id 0x{:08X}", def.id),
+                        );
+                    }
+                }
+                Some(_) => issues.push(
+                    &msg.file,
+                    &key,
+                    format!("{inner} is a top-level type; list it in inner_types.yaml instead"),
+                ),
+                None => issues.push(&msg.file, &key, format!("unknown inner type `{inner}`")),
+            }
+        }
+    }
+    for def in types.values().filter(|t| t.scope == TypeScope::Inner) {
+        if !carried.contains(def.name.as_str()) {
+            issues.push(
+                &type_file(&def.name),
+                &def.name,
+                "inner type is not listed in any envelope's `inner`",
+            );
+        }
+    }
+
+    // Struct cycles (a nested message containing itself cannot be generated as a plain struct).
+    for start in messages.keys() {
+        let mut stack: Vec<(&str, Vec<&str>)> = vec![(start.as_str(), vec![start.as_str()])];
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        while let Some((name, path)) = stack.pop() {
+            let Some(msg) = messages.get(name) else {
+                continue;
+            };
+            for field in &msg.fields {
+                if let FieldKind::Message { name: next } = &field.kind {
+                    if next == start {
+                        let mut cycle = path.clone();
+                        cycle.push(next);
+                        issues.push(
+                            &msg.file,
+                            start,
+                            format!("nested messages form a cycle: {}", cycle.join(" -> ")),
+                        );
+                        stack.clear();
+                        break;
+                    }
+                    if visited.insert(next.as_str()) {
+                        let mut next_path = path.clone();
+                        next_path.push(next);
+                        stack.push((next.as_str(), next_path));
+                    }
+                }
+            }
+        }
+    }
+
+    // Blob references.
+    for blob in blobs.values() {
+        if let Some(name) = &blob.enum_name
+            && !enums.contains_key(name)
+        {
+            issues.push(
+                blob_file,
+                format!("{}.enum", blob.name),
+                format!("unknown enum `{name}`"),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        let mut current = blob;
+        while let Some(next) = &current.wraps {
+            if !seen.insert(current.name.as_str()) {
+                issues.push(
+                    blob_file,
+                    format!("{}.wraps", blob.name),
+                    "blob codecs wrap each other in a cycle",
+                );
+                break;
+            }
+            match blobs.get(next) {
+                Some(next_blob) => current = next_blob,
+                None => {
+                    issues.push(
+                        blob_file,
+                        format!("{}.wraps", current.name),
+                        format!("unknown blob codec `{next}`"),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn build_key_location(
+    doc: &KeyLocationDoc,
+    expected_len: u32,
+    file: &Path,
+    key: &str,
+    issues: &mut Issues,
+) -> Option<KeyLocation> {
+    let before = issues.0.len();
+    if !is_safe_relative(&doc.file) {
+        issues.push(
+            file,
+            format!("{key}.file"),
+            "must be a relative path inside the install directory",
+        );
+    }
+    let offset = parse_hex_u64(&doc.offset);
+    if offset.is_none() {
+        issues.push(
+            file,
+            format!("{key}.offset"),
+            "write the file offset as 0x followed by hex digits",
+        );
+    }
+    if doc.len != expected_len {
+        issues.push(
+            file,
+            format!("{key}.len"),
+            format!("the cipher needs {expected_len} bytes, not {}", doc.len),
+        );
+    }
+    let sha256 = normalize_sha256(&doc.sha256);
+    if sha256.is_none() {
+        issues.push(file, format!("{key}.sha256"), "must be 64 hex digits");
+    }
+    if issues.0.len() != before {
+        return None;
+    }
+    Some(KeyLocation {
+        source: doc.source,
+        file: doc.file.clone(),
+        offset: offset?,
+        len: doc.len,
+        sha256: sha256?,
+    })
+}
+
+/// Loads and validates one profile file (cross-checks against schema sets happen in the catalog).
+pub(crate) fn load_profile(path: &Path) -> Result<Profile, LoadError> {
+    let mut issues = Issues::default();
+    let Some(doc) = read_yaml::<ProfileDoc>(path, &mut issues)? else {
+        return Err(LoadError::Invalid { issues: issues.0 });
+    };
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if doc.build != stem {
+        issues.push(
+            path,
+            "build",
+            format!("build `{}` must equal the file name `{stem}`", doc.build),
+        );
+    }
+    if doc.manifest_version.trim().is_empty() {
+        issues.push(path, "manifest_version", "must not be empty");
+    }
+    let mut executables = BTreeMap::new();
+    for (file, digest) in &doc.executables.0 {
+        let key = format!("executables.{file}");
+        if !is_safe_relative(file) {
+            issues.push(
+                path,
+                &key,
+                "must be a relative path inside the install directory",
+            );
+        }
+        match normalize_sha256(digest) {
+            Some(d) => {
+                executables.insert(file.clone(), d);
+            }
+            None => issues.push(path, &key, "must be a SHA-256 digest (64 hex digits)"),
+        }
+    }
+    if doc.version_check.value.trim().is_empty() {
+        issues.push(path, "version_check.value", "must not be empty");
+    }
+    let framing_doc = &doc.framing;
+    let key = build_key_location(
+        &framing_doc.key,
+        framing_doc.cipher.key_len(),
+        path,
+        "framing.key",
+        &mut issues,
+    );
+    let iv = build_key_location(
+        &framing_doc.iv,
+        framing_doc.cipher.iv_len(),
+        path,
+        "framing.iv",
+        &mut issues,
+    );
+    let exe_registry = doc.exe_registry.as_ref().map(|reg| {
+        let mut unnamed = BTreeMap::new();
+        for (id_text, hits) in &reg.unnamed.0 {
+            let key = format!("exe_registry.unnamed.{id_text}");
+            match parse_type_id(id_text) {
+                Some(id) if *hits > 0 => {
+                    unnamed.insert(id, *hits);
+                }
+                Some(_) => issues.push(path, &key, "hit count must be at least 1"),
+                None => issues.push(path, &key, "write ids as 0x and eight hex digits"),
+            }
+        }
+        if usize::try_from(reg.total).is_ok_and(|total| total < unnamed.len()) {
+            issues.push(
+                path,
+                "exe_registry.total",
+                "is smaller than the number of unnamed ids",
+            );
+        }
+        ExeRegistry {
+            source: reg.source.trim().to_owned(),
+            total: reg.total,
+            unnamed,
+        }
+    });
+    let (Some(key), Some(iv)) = (key, iv) else {
+        return Err(LoadError::Invalid { issues: issues.0 });
+    };
+    let profile = Profile {
+        build: doc.build,
+        manifest_version: doc.manifest_version.trim().to_owned(),
+        status: doc.status,
+        schema_set: doc.schema_set,
+        executables,
+        version_check: VersionCheck {
+            value: doc.version_check.value.trim().to_owned(),
+            status: doc.version_check.status,
+            rule: doc.version_check.rule.trim().to_owned(),
+        },
+        framing: Framing {
+            cipher: framing_doc.cipher,
+            padding: framing_doc.padding,
+            compression: framing_doc.compression,
+            key,
+            iv,
+            status: framing_doc.status,
+            notes: framing_doc.notes.trim().to_owned(),
+        },
+        exe_registry,
+        notes: doc.notes.trim().to_owned(),
+        file: path.to_path_buf(),
+    };
+    issues.into_result(profile)
+}
+
+/// Profiles by build id and schema sets by name.
+pub(crate) type LoadedCatalog = (BTreeMap<String, Profile>, BTreeMap<String, SchemaSet>);
+
+/// Loads every schema set under `<root>/schemas` and every profile under `<root>/profiles`, then checks the
+/// references between them.
+pub(crate) fn load_catalog(root: &Path) -> Result<LoadedCatalog, LoadError> {
+    let mut issues = Issues::default();
+    let schemas_dir = root.join("schemas");
+    let mut sets = BTreeMap::new();
+    let entries = fs::read_dir(&schemas_dir).map_err(|source| LoadError::Io {
+        path: schemas_dir.clone(),
+        source,
+    })?;
+    let mut set_dirs = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| LoadError::Io {
+            path: schemas_dir.clone(),
+            source,
+        })?;
+        if entry.path().is_dir() {
+            set_dirs.push(entry.path());
+        }
+    }
+    set_dirs.sort();
+    let set_dir_names: BTreeSet<String> = set_dirs
+        .iter()
+        .filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    for dir in set_dirs {
+        match load_set(&dir) {
+            Ok(set) => {
+                sets.insert(set.name().to_owned(), set);
+            }
+            Err(LoadError::Invalid { issues: found }) => issues.extend(Issues(found)),
+            Err(err) => return Err(err),
+        }
+    }
+
+    let mut profiles: BTreeMap<String, Profile> = BTreeMap::new();
+    for path in yaml_files(&root.join("profiles"))? {
+        match load_profile(&path) {
+            Ok(profile) => {
+                profiles.insert(profile.build.clone(), profile);
+            }
+            Err(LoadError::Invalid { issues: found }) => issues.extend(Issues(found)),
+            Err(err) => return Err(err),
+        }
+    }
+
+    let mut digests: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    let mut manifests: BTreeMap<&str, &str> = BTreeMap::new();
+    for profile in profiles.values() {
+        if let Some(other) = manifests.insert(&profile.manifest_version, &profile.build) {
+            issues.push(
+                &profile.file,
+                "manifest_version",
+                format!("is also the manifest version of {other}; install lookups must be unique"),
+            );
+        }
+        for (file, digest) in &profile.executables {
+            if let Some((other_build, other_file)) = digests.insert(digest, (&profile.build, file))
+            {
+                issues.push(
+                    &profile.file,
+                    format!("executables.{file}"),
+                    format!("digest is also listed by {other_build} ({other_file}); exe lookups must be unique"),
+                );
+            }
+        }
+        let Some(set) = sets.get(&profile.schema_set) else {
+            // A set that exists but failed validation has reported its own issues already.
+            if !set_dir_names.contains(&profile.schema_set) {
+                issues.push(
+                    &profile.file,
+                    "schema_set",
+                    format!("unknown schema set `{}`", profile.schema_set),
+                );
+            }
+            continue;
+        };
+        if let Some(registry) = &profile.exe_registry {
+            let named: BTreeMap<u32, &str> = set
+                .types
+                .values()
+                .map(|t| (t.id, t.name.as_str()))
+                .collect();
+            for id in registry.unnamed.keys() {
+                if let Some(name) = named.get(id) {
+                    issues.push(
+                        &profile.file,
+                        format!("exe_registry.unnamed.0x{id:08X}"),
+                        format!(
+                            "id is named {name} in schema set {}; remove it here",
+                            set.name()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    issues.into_result((profiles, sets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert!(is_screaming_snake("WORLD_CHANNEL_JOIN2"));
+        assert!(!is_screaming_snake("World_Join"));
+        assert!(!is_screaming_snake("A__B"));
+        assert!(is_snake("unknown_0"));
+        assert!(!is_snake("Unknown"));
+        assert!(!is_snake("0abc"));
+    }
+
+    #[test]
+    fn hex_parsing() {
+        assert_eq!(parse_type_id("0x0609C1E0"), Some(0x0609_C1E0));
+        assert_eq!(parse_type_id("0x609C1E0"), None);
+        assert_eq!(parse_type_id("0609C1E0"), None);
+        assert_eq!(parse_type_id("0x+609C1E0"), None);
+        assert_eq!(parse_hex_u64("0x+10"), None);
+        assert_eq!(parse_hex_u64("0x"), None);
+        assert_eq!(parse_hex_u64("0x010DFED0"), Some(0x010D_FED0));
+        assert_eq!(decode_hex("05 00 0f"), Some(vec![5, 0, 0x0f]));
+        assert_eq!(decode_hex("5 0 1"), None);
+        assert_eq!(decode_hex("+5"), None);
+        assert!(is_safe_relative("Trove_x64.exe"));
+        assert!(!is_safe_relative("../Trove_x64.exe"));
+        assert!(!is_safe_relative("/etc/passwd"));
+    }
+}

@@ -1,0 +1,404 @@
+//! Command-line definition.
+
+use std::ffi::OsStr;
+use std::marker::PhantomData;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use clap::builder::TypedValueParser;
+use clap::error::ErrorKind;
+use clap::{Parser, Subcommand, ValueEnum};
+use trove_admin::{
+    AUDIT_TAIL_MAX, AccountRef, AreaId, DEFAULT_SOCKET_PATH, DisplayName, GlyphAccountId,
+    InvalidValue, MergeMode, PendingToken, WorldKind, WorldName, WorldRef,
+};
+
+const AFTER_HELP: &str = "\
+ACCOUNT is a local account id (3, or '#3' quoted for the shell), WORLD a world id or name.
+
+Exit codes: 0 success, 1 RPC error or import apply not confirmed, 2 usage error,
+3 cannot connect to troved.";
+
+/// Admin CLI for troved: account allow-list, profile re-import, worlds, protected areas and the
+/// audit log.
+#[derive(Debug, Parser)]
+#[command(name = "trovectl", version, after_help = AFTER_HELP)]
+pub struct Cli {
+    /// troved's admin socket.
+    #[arg(
+        long,
+        global = true,
+        env = "TROVED_ADMIN_SOCK",
+        default_value = DEFAULT_SOCKET_PATH,
+        value_name = "PATH"
+    )]
+    pub socket: PathBuf,
+
+    /// Print raw JSON results instead of tables.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// What to do.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Command groups.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Show troved's version, uptime, roles and connected players.
+    Status,
+    /// Manage the account allow-list.
+    #[command(subcommand)]
+    Account(AccountCommand),
+    /// Inspect and re-run the one-time profile import (admin only).
+    #[command(subcommand)]
+    Import(ImportCommand),
+    /// Manage worlds and their protected areas.
+    #[command(subcommand)]
+    World(WorldCommand),
+    /// Read the audit log.
+    #[command(subcommand)]
+    Audit(AuditCommand),
+}
+
+/// `account` verbs.
+#[derive(Debug, Subcommand)]
+pub enum AccountCommand {
+    /// List known accounts (Glyph ids are masked).
+    List,
+    /// Allow a Glyph account to log in; creates its local account on first use.
+    Allow {
+        /// Glyph account id from the login ticket.
+        #[arg(value_name = "GLYPH_ACCOUNT_ID", value_parser = quiet::<GlyphAccountId>())]
+        glyph_account_id: GlyphAccountId,
+        /// Display name for tables and logs (never an email).
+        #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
+        name: Option<DisplayName>,
+    },
+    /// Take an account off the allow-list (its local data is kept).
+    Deny {
+        /// Local account id.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Show recent logins refused because the account is unknown.
+    Pending,
+    /// Allow the account behind a pending login.
+    AllowPending {
+        /// Token from `account pending`.
+        #[arg(value_parser = quiet::<PendingToken>())]
+        token: PendingToken,
+        /// Display name for tables and logs (never an email).
+        #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
+        name: Option<DisplayName>,
+    },
+}
+
+/// `import` verbs.
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    /// Show an account's import state and staged rows.
+    Status {
+        /// Local account id.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Re-import on the account's next login: it is relayed to the official servers and its
+    /// profile lands in staging only.
+    Arm {
+        /// Local account id.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Disarm a re-import, or discard staged rows (getting them back takes another relayed
+    /// login on the official servers).
+    Cancel {
+        /// Local account id.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Skip an account's first-entrance import: mark it imported with an empty profile, so its
+    /// next login is local. For test accounts, or to reach the local hub before the import relay
+    /// exists; a real import can follow with `import arm` and `import apply`. Requires --yes.
+    Skip {
+        /// Local account id (import state `never`).
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Confirm the skip.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Apply staged rows to the account. Shows a dry run first and asks for confirmation.
+    Apply {
+        /// Local account id.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// How staged rows meet local ones.
+        #[arg(long, value_enum, default_value_t = ModeArg::Merge)]
+        mode: ModeArg,
+        /// Also apply parts that are protected by default.
+        #[arg(long, value_enum, value_name = "PART", value_delimiter = ',')]
+        include: Vec<IncludeArg>,
+        /// Only show what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Apply without asking (still prints the dry run first).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+}
+
+/// Merge modes of `import apply`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModeArg {
+    /// Keep rows modified locally; never touch cornerstones, world state or local unlocks.
+    Merge,
+    /// Staged rows replace local ones (cornerstones only with --include cornerstone).
+    RemoteWins,
+}
+
+impl From<ModeArg> for MergeMode {
+    fn from(mode: ModeArg) -> Self {
+        match mode {
+            ModeArg::Merge => Self::Merge,
+            ModeArg::RemoteWins => Self::RemoteWins,
+        }
+    }
+}
+
+/// Parts of `import apply` that are excluded unless named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum IncludeArg {
+    /// Staged cornerstones.
+    Cornerstone,
+}
+
+/// `world` verbs.
+#[derive(Debug, Subcommand)]
+pub enum WorldCommand {
+    /// List worlds.
+    List,
+    /// Create a world.
+    Create {
+        /// Unique world name (letters, digits, '-', '_'; starts with a letter).
+        name: WorldName,
+        /// Hub or adventure world.
+        #[arg(long, value_enum)]
+        kind: KindArg,
+        /// Generation seed (troved picks one when omitted).
+        #[arg(long)]
+        seed: Option<u64>,
+    },
+    /// Discard every block edit of a world. Requires --yes.
+    Reset {
+        /// World id or name.
+        world: WorldRef,
+        /// Confirm the reset.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Protect a box of a world from edits.
+    Protect {
+        /// World id or name.
+        world: WorldRef,
+        /// Corner with the smallest coordinates, in blocks (inclusive).
+        #[arg(long, value_name = "X,Y,Z", value_parser = parse_xyz, allow_hyphen_values = true)]
+        min: [i32; 3],
+        /// Corner with the largest coordinates, in blocks (inclusive).
+        #[arg(long, value_name = "X,Y,Z", value_parser = parse_xyz, allow_hyphen_values = true)]
+        max: [i32; 3],
+        /// Free-text label.
+        #[arg(long, value_name = "L")]
+        label: Option<String>,
+    },
+    /// Remove a protected area.
+    Unprotect {
+        /// World id or name.
+        world: WorldRef,
+        /// Area id (from `world areas`).
+        area_id: AreaId,
+    },
+    /// List a world's protected areas.
+    Areas {
+        /// World id or name.
+        world: WorldRef,
+    },
+}
+
+/// World kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KindArg {
+    /// The shared hub.
+    Hub,
+    /// An adventure world.
+    Adventure,
+}
+
+impl From<KindArg> for WorldKind {
+    fn from(kind: KindArg) -> Self {
+        match kind {
+            KindArg::Hub => Self::Hub,
+            KindArg::Adventure => Self::Adventure,
+        }
+    }
+}
+
+/// `audit` verbs.
+#[derive(Debug, Subcommand)]
+pub enum AuditCommand {
+    /// Show the latest audit rows, oldest first.
+    Tail {
+        /// Number of rows.
+        #[arg(
+            short = 'n',
+            value_name = "N",
+            default_value_t = 20,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(AUDIT_TAIL_MAX))
+        )]
+        n: u32,
+        /// Only actions starting with this prefix (e.g. `import.`).
+        #[arg(long, value_name = "PREFIX")]
+        action: Option<String>,
+    },
+}
+
+/// Parses `X,Y,Z` block coordinates.
+fn parse_xyz(text: &str) -> Result<[i32; 3], String> {
+    let parts: Vec<&str> = text.split(',').collect();
+    let [x, y, z] = parts.as_slice() else {
+        return Err("expected X,Y,Z: three integers separated by commas".to_owned());
+    };
+    let coordinate = |part: &str| {
+        part.trim()
+            .parse::<i32>()
+            .map_err(|_| format!("{part:?} is not an integer block coordinate"))
+    };
+    Ok([coordinate(x)?, coordinate(y)?, coordinate(z)?])
+}
+
+/// A value parser whose errors never repeat the rejected value, for Glyph ids and names, and for
+/// account and token arguments where a Glyph id or an email may be pasted by mistake: none of
+/// them may be echoed into terminals or logs.
+#[derive(Debug)]
+pub struct Quiet<T>(PhantomData<fn() -> T>);
+
+impl<T> Clone for Quiet<T> {
+    fn clone(&self) -> Self {
+        Self(PhantomData)
+    }
+}
+
+/// A [`Quiet`] parser for `T`.
+pub fn quiet<T>() -> Quiet<T> {
+    Quiet(PhantomData)
+}
+
+impl<T> TypedValueParser for Quiet<T>
+where
+    T: FromStr<Err = InvalidValue> + Clone + Send + Sync + 'static,
+{
+    type Value = T;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<T, clap::Error> {
+        let what = arg.map_or_else(|| "value".to_owned(), ToString::to_string);
+        let Some(text) = value.to_str() else {
+            return Err(cmd
+                .clone()
+                .error(ErrorKind::InvalidUtf8, format!("{what} is not valid UTF-8")));
+        };
+        text.parse().map_err(|invalid: InvalidValue| {
+            cmd.clone().error(
+                ErrorKind::ValueValidation,
+                format!("invalid {what}: {invalid}"),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn clap_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn coordinates_parse() {
+        assert_eq!(parse_xyz("-10,0,10").unwrap(), [-10, 0, 10]);
+        assert_eq!(parse_xyz(" 1, 2 ,3").unwrap(), [1, 2, 3]);
+        assert!(parse_xyz("1,2").is_err());
+        assert!(parse_xyz("1,2,3,4").is_err());
+        assert!(parse_xyz("1,b,3").is_err());
+    }
+
+    #[test]
+    fn rejected_glyph_ids_are_not_echoed() {
+        let error = Cli::try_parse_from(["trovectl", "account", "allow", "someone@example.com"])
+            .unwrap_err();
+        let text = error.render().to_string();
+        assert!(!text.contains("someone@example.com"), "{text}");
+        assert!(text.contains("email"), "{text}");
+
+        let error = Cli::try_parse_from([
+            "trovectl",
+            "account",
+            "allow",
+            "12345678",
+            "--name",
+            "me@example.com",
+        ])
+        .unwrap_err();
+        assert!(!error.render().to_string().contains("me@example.com"));
+    }
+
+    #[test]
+    fn misplaced_emails_are_not_echoed() {
+        for args in [
+            &["account", "deny", "someone@example.com"][..],
+            &["account", "allow-pending", "someone@example.com"],
+            &["import", "status", "someone@example.com"],
+            &["import", "arm", "someone@example.com"],
+            &["import", "cancel", "someone@example.com"],
+            &["import", "skip", "someone@example.com", "--yes"],
+            &["import", "apply", "someone@example.com", "--dry-run"],
+        ] {
+            let argv = std::iter::once("trovectl").chain(args.iter().copied());
+            let error = Cli::try_parse_from(argv).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ValueValidation, "{args:?}");
+            let text = error.render().to_string();
+            assert!(!text.contains("someone@example.com"), "{text}");
+        }
+        // The accepted forms still parse.
+        let cli = Cli::try_parse_from(["trovectl", "import", "arm", "#3"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Import(ImportCommand::Arm { account }) if account.id().0 == 3
+        ));
+    }
+
+    #[test]
+    fn negative_coordinates_and_global_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "trovectl", "world", "protect", "hub", "--min", "-8,0,-8", "--max", "8,64,8", "--json",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        match cli.command {
+            Command::World(WorldCommand::Protect { min, max, .. }) => {
+                assert_eq!(min, [-8, 0, -8]);
+                assert_eq!(max, [8, 64, 8]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

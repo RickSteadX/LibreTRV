@@ -1,0 +1,118 @@
+//! The `troved` binary: `troved [--config PATH]` runs the server, `troved check-config` checks
+//! a configuration. The work is in the `troved` library.
+//!
+//! Exit status: 0 after SIGTERM or SIGINT, 1 when startup failed or troved stopped on its own
+//! (its admin endpoint failed; systemd's `Restart=on-failure` then restarts it), 2 for a
+//! configuration or command-line problem.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::Parser;
+use tracing::{error, info, warn};
+use troved::cli::{Cli, Command};
+use troved::{Config, Notifier, ServerBuilder, SystemdNotifier, logging, startup};
+
+/// Configuration or command-line problem.
+const EXIT_CONFIG: u8 = 2;
+/// Startup or runtime failure.
+const EXIT_FAILURE: u8 = 1;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Some(Command::CheckConfig) => {
+            let mut stdout = std::io::stdout();
+            if startup::check_config(&cli.config, &mut stdout) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        None => run(&cli),
+    }
+}
+
+fn run(cli: &Cli) -> ExitCode {
+    let config = match Config::load(&cli.config) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("troved: {error}");
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
+    let exemptions = logging::Exemptions::from_config(&cli.config, &config);
+    if let Err(error) = logging::init_with(&config.logging.level, config.logging.format, exemptions)
+    {
+        eprintln!("troved: {error}");
+        return ExitCode::from(EXIT_CONFIG);
+    }
+    for warning in config.warnings() {
+        warn!(key = %warning.key, "{}", warning.message);
+    }
+    let notifier: Arc<dyn Notifier> = Arc::new(SystemdNotifier);
+    notifier.status("starting: checking the install and the protocol profile");
+    let prepared = match startup::prepare(&config) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            error!("{error}");
+            notifier.status(&format!("failed: {error}"));
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("troved")
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            error!(%error, "cannot start the async runtime");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    let version_check = prepared.profile.version_check.value.clone();
+    let build = prepared.profile.build.clone();
+    let outcome = runtime.block_on(async move {
+        let builder =
+            ServerBuilder::from_config(&config, prepared.keys, version_check, Some(build))?
+                .world_content(prepared.content)
+                .notifier(Arc::clone(&notifier));
+        let server = builder.start().await?;
+        Ok::<_, troved::StartError>(server.run_until(shutdown_signal()).await)
+    });
+    match outcome {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(stopped)) => {
+            error!("troved stopped on its own: {stopped}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+        Err(error) => {
+            error!("{error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+/// Completes at SIGTERM or SIGINT.
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                _ = terminate.recv() => info!("SIGTERM received"),
+                result = tokio::signal::ctrl_c() => match result {
+                    Ok(()) => info!("SIGINT received"),
+                    Err(error) => error!(%error, "cannot wait for SIGINT"),
+                },
+            }
+        }
+        Err(error) => {
+            error!(%error, "cannot listen for SIGTERM; only SIGINT stops troved");
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                error!(%error, "cannot wait for SIGINT either");
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+}

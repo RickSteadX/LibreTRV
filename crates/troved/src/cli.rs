@@ -1,0 +1,60 @@
+//! The `troved` command line.
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+use crate::config::DEFAULT_CONFIG_PATH;
+
+/// TrovePS server daemon: AuthServer, world instances and the admin socket.
+///
+/// Without a command, troved runs the server until SIGTERM or SIGINT.
+#[derive(Debug, Parser)]
+#[command(name = "troved", version)]
+pub struct Cli {
+    /// Configuration file.
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        default_value = DEFAULT_CONFIG_PATH
+    )]
+    pub config: PathBuf,
+
+    /// What to do instead of running the server.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Check the configuration, the install fingerprint, the protocol profile, the key digests
+    /// and the store path; print a summary without secrets; exit non-zero on any problem.
+    CheckConfig,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn command_line_forms() {
+        Cli::command().debug_assert();
+        let cli = Cli::try_parse_from(["troved"]).unwrap();
+        assert_eq!(cli.config, PathBuf::from(DEFAULT_CONFIG_PATH));
+        assert_eq!(cli.command, None);
+        let cli = Cli::try_parse_from(["troved", "--config", "/x.yaml"]).unwrap();
+        assert_eq!(cli.config, PathBuf::from("/x.yaml"));
+        for args in [
+            &["troved", "check-config", "--config", "/y.yaml"][..],
+            &["troved", "--config", "/y.yaml", "check-config"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(cli.command, Some(Command::CheckConfig));
+            assert_eq!(cli.config, PathBuf::from("/y.yaml"));
+        }
+    }
+}

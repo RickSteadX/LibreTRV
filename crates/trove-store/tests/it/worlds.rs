@@ -1,0 +1,306 @@
+//! Worlds, protected areas and chunk edits.
+
+use trove_store::{Aabb, AreaId, NewWorld, StoreError, WorldId, WorldKind};
+
+use crate::common::*;
+
+#[test]
+fn create_list_and_look_up_worlds() {
+    let mut store = store();
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Hub))
+        .unwrap();
+    let adventure = store
+        .worlds()
+        .create(
+            admin(),
+            &NewWorld {
+                seed: Some(-7_000_000_000),
+                profile_id: Some("medieval-highlands".into()),
+                ..NewWorld::new("adventure-1", WorldKind::Adventure)
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (hub.name.as_str(), hub.kind, hub.seed),
+        ("hub", WorldKind::Hub, None)
+    );
+    assert_eq!(adventure.seed, Some(-7_000_000_000));
+    assert_eq!(adventure.profile_id.as_deref(), Some("medieval-highlands"));
+
+    assert_eq!(
+        store.worlds().list().unwrap(),
+        [hub.clone(), adventure.clone()]
+    );
+    assert_eq!(store.worlds().get(hub.id).unwrap(), Some(hub.clone()));
+    assert_eq!(
+        store.worlds().get_by_name("adventure-1").unwrap(),
+        Some(adventure)
+    );
+    assert_eq!(store.worlds().get_by_name("nope").unwrap(), None);
+    assert_eq!(store.worlds().get(WorldId(999)).unwrap(), None);
+
+    let taken = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Adventure));
+    assert!(
+        matches!(taken, Err(StoreError::WorldNameTaken(ref name)) if name == "hub"),
+        "{taken:?}"
+    );
+    for bad in [
+        "",
+        " hub2",
+        "hub2 ",
+        "hub\nforged log line",
+        "\0hub",
+        "hub\u{7f}",
+    ] {
+        let result = store
+            .worlds()
+            .create(admin(), &NewWorld::new(bad, WorldKind::Hub));
+        assert!(
+            matches!(result, Err(StoreError::InvalidInput(_))),
+            "{bad:?}: {result:?}"
+        );
+    }
+    assert_eq!(store.worlds().list().unwrap().len(), 2);
+
+    let audit = audit_rows(&mut store);
+    let creates: Vec<_> = audit
+        .iter()
+        .filter(|row| row.action == "world.create")
+        .collect();
+    assert_eq!(creates.len(), 2, "failed creates are not audited");
+    assert_eq!(
+        creates[0].target.as_deref(),
+        Some(format!("world:{}", hub.id).as_str())
+    );
+    assert_eq!(creates[0].actor, admin());
+}
+
+#[test]
+fn protected_area_bounds_are_inclusive() {
+    let mut store = store();
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Hub))
+        .unwrap()
+        .id;
+    let other = store
+        .worlds()
+        .create(admin(), &NewWorld::new("other", WorldKind::Adventure))
+        .unwrap()
+        .id;
+    let bounds = Aabb::new([-16, 0, -16], [15, 63, 15]).unwrap();
+    let area = store
+        .worlds()
+        .protect(admin(), hub, bounds, Some("hub centre"))
+        .unwrap();
+
+    let inside = [
+        (-16, 0, -16),
+        (15, 63, 15),
+        (-16, 63, 15),
+        (15, 0, -16),
+        (0, 30, 0),
+    ];
+    let outside = [
+        (-17, 0, 0),
+        (16, 0, 0),
+        (0, -1, 0),
+        (0, 64, 0),
+        (0, 0, -17),
+        (0, 0, 16),
+    ];
+    for (x, y, z) in inside {
+        assert!(
+            store.worlds().is_protected(hub, x, y, z).unwrap(),
+            "({x},{y},{z}) inside"
+        );
+        assert!(bounds.contains(x, y, z));
+        assert!(
+            !store.worlds().is_protected(other, x, y, z).unwrap(),
+            "other world is unprotected"
+        );
+    }
+    for (x, y, z) in outside {
+        assert!(
+            !store.worlds().is_protected(hub, x, y, z).unwrap(),
+            "({x},{y},{z}) outside"
+        );
+        assert!(!bounds.contains(x, y, z));
+    }
+
+    let areas = store.worlds().protected_areas(hub).unwrap();
+    assert_eq!(areas.len(), 1);
+    assert_eq!(
+        (areas[0].id, areas[0].world_id, areas[0].bounds),
+        (area, hub, bounds)
+    );
+    assert_eq!(areas[0].label.as_deref(), Some("hub centre"));
+    assert!(store.worlds().protected_areas(other).unwrap().is_empty());
+
+    let removed = store.worlds().unprotect(admin(), area).unwrap();
+    assert_eq!(removed, areas[0]);
+    assert!(!store.worlds().is_protected(hub, 0, 30, 0).unwrap());
+    assert!(matches!(
+        store.worlds().unprotect(admin(), area),
+        Err(StoreError::AreaNotFound(id)) if id == area
+    ));
+
+    let actions: Vec<_> = audit_rows(&mut store)
+        .into_iter()
+        .filter(|row| row.action.starts_with("world.") && row.action.contains("protect"))
+        .map(|row| (row.action, row.target, row.note))
+        .collect();
+    let note = format!("area {area} (-16,0,-16)..=(15,63,15) \"hub centre\"");
+    assert_eq!(
+        actions,
+        [
+            (
+                "world.protect".to_owned(),
+                Some(format!("world:{hub}")),
+                Some(note.clone())
+            ),
+            (
+                "world.unprotect".to_owned(),
+                Some(format!("world:{hub}")),
+                Some(note)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn overlapping_areas_and_unknown_worlds() {
+    let mut store = store();
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Hub))
+        .unwrap()
+        .id;
+    store
+        .worlds()
+        .protect(
+            admin(),
+            hub,
+            Aabb::from_corners([10, 10, 10], [0, 0, 0]),
+            None,
+        )
+        .unwrap();
+    store
+        .worlds()
+        .protect(
+            admin(),
+            hub,
+            Aabb::new([5, 5, 5], [20, 20, 20]).unwrap(),
+            None,
+        )
+        .unwrap();
+    assert!(store.worlds().is_protected(hub, 20, 20, 20).unwrap());
+    assert!(store.worlds().is_protected(hub, 0, 0, 0).unwrap());
+    assert!(!store.worlds().is_protected(hub, 21, 0, 0).unwrap());
+
+    let ghost = WorldId(404);
+    let unit = Aabb::new([0, 0, 0], [0, 0, 0]).unwrap();
+    assert!(
+        matches!(store.worlds().protect(admin(), ghost, unit, None), Err(StoreError::WorldNotFound(id)) if id == ghost)
+    );
+    assert!(matches!(
+        store.worlds().is_protected(ghost, 0, 0, 0),
+        Err(StoreError::WorldNotFound(_))
+    ));
+    assert!(matches!(
+        store.worlds().protected_areas(ghost),
+        Err(StoreError::WorldNotFound(_))
+    ));
+    assert!(matches!(
+        store.worlds().reset(admin(), ghost),
+        Err(StoreError::WorldNotFound(_))
+    ));
+    assert!(matches!(
+        store.worlds().unprotect(admin(), AreaId(404)),
+        Err(StoreError::AreaNotFound(_))
+    ));
+}
+
+#[test]
+fn chunk_edit_revisions_bump_and_reset_clears_only_that_world() {
+    let mut store = store();
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Hub))
+        .unwrap()
+        .id;
+    let other = store
+        .worlds()
+        .create(admin(), &NewWorld::new("other", WorldKind::Adventure))
+        .unwrap()
+        .id;
+
+    assert_eq!(store.chunk_edits().upsert(hub, 0, 0, 0, b"a").unwrap(), 1);
+    assert_eq!(store.chunk_edits().upsert(hub, 0, 0, 0, b"ab").unwrap(), 2);
+    assert_eq!(store.chunk_edits().upsert(hub, 0, 0, 0, b"abc").unwrap(), 3);
+    assert_eq!(
+        store.chunk_edits().upsert(hub, -1, 2, -3, b"neg").unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .chunk_edits()
+            .upsert(other, 0, 0, 0, b"other")
+            .unwrap(),
+        1
+    );
+
+    let edits = store.chunk_edits().load_all(hub).unwrap();
+    let summary: Vec<_> = edits
+        .iter()
+        .map(|edit| {
+            (
+                (edit.cx, edit.cy, edit.cz),
+                edit.edit_blob.as_slice(),
+                edit.rev,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [((-1, 2, -3), &b"neg"[..], 1), ((0, 0, 0), &b"abc"[..], 3)]
+    );
+    assert!(edits.iter().all(|edit| edit.world_id == hub));
+    assert!(
+        edits[0].updated_at >= edits[1].updated_at,
+        "the (-1,2,-3) chunk was written last"
+    );
+
+    assert_eq!(store.worlds().reset(admin(), hub).unwrap(), 2);
+    assert!(store.chunk_edits().load_all(hub).unwrap().is_empty());
+    assert_eq!(
+        store.chunk_edits().load_all(other).unwrap().len(),
+        1,
+        "other world untouched"
+    );
+    assert_eq!(
+        store.chunk_edits().upsert(hub, 0, 0, 0, b"fresh").unwrap(),
+        1,
+        "rev restarts after reset"
+    );
+
+    let reset = audit_rows(&mut store)
+        .into_iter()
+        .find(|row| row.action == "world.reset")
+        .unwrap();
+    assert_eq!(reset.target, Some(format!("world:{hub}")));
+    assert_eq!(reset.note.as_deref(), Some("2 edited chunk(s) discarded"));
+
+    let ghost = WorldId(404);
+    assert!(
+        matches!(store.chunk_edits().upsert(ghost, 0, 0, 0, b"x"), Err(StoreError::WorldNotFound(id)) if id == ghost)
+    );
+    assert!(matches!(
+        store.chunk_edits().load_all(ghost),
+        Err(StoreError::WorldNotFound(_))
+    ));
+}

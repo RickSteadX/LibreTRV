@@ -1,0 +1,21 @@
+[package]
+name = "trove-proto-gen"
+description = "Generates Rust message codecs from the protocol/ YAML schema sets"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+trove-schema.workspace = true
+thiserror.workspace = true
+quote.workspace = true
+proc-macro2.workspace = true
+prettyplease.workspace = true
+syn.workspace = true
+heck.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

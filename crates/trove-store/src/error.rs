@@ -1,0 +1,107 @@
+//! Error type for every store operation.
+
+use std::path::PathBuf;
+
+use crate::audit::Actor;
+use crate::ids::{AccountId, AreaId, WorldId};
+use crate::import::{ImportAction, ImportState};
+
+/// Result alias used throughout the crate.
+pub type Result<T, E = StoreError> = std::result::Result<T, E>;
+
+/// Everything that can go wrong in the store.
+///
+/// Display output never contains a Glyph account id, email, ticket or token: accounts are named by
+/// their local [`AccountId`] only.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StoreError {
+    /// SQLite reported an error (I/O, constraint violation, busy timeout, ...).
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+
+    /// The database file could not be created with private permissions.
+    #[error("cannot create database file {}", path.display())]
+    CreateFile {
+        /// Path that was being created.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// `PRAGMA journal_mode=WAL` did not take effect (for example on a filesystem without shared
+    /// memory support).
+    #[error("journal_mode=WAL could not be enabled; SQLite reports {0:?}")]
+    WalUnavailable(String),
+
+    /// `PRAGMA foreign_keys=ON` did not take effect.
+    #[error("foreign key enforcement could not be enabled")]
+    ForeignKeysUnavailable,
+
+    /// The database was written by a newer build than this one.
+    #[error("database schema version {found} is newer than this build supports ({supported})")]
+    SchemaTooNew {
+        /// `PRAGMA user_version` found in the file.
+        found: u32,
+        /// Newest migration embedded in this build.
+        supported: u32,
+    },
+
+    /// A migration left rows that violate a foreign key.
+    #[error("migration {version} left {violations} foreign key violation(s)")]
+    MigrationIntegrity {
+        /// Migration version that was being applied.
+        version: u32,
+        /// Number of rows reported by `PRAGMA foreign_key_check`.
+        violations: i64,
+    },
+
+    /// No account has this local id.
+    #[error("account {0} not found")]
+    AccountNotFound(AccountId),
+
+    /// No world has this id.
+    #[error("world {0} not found")]
+    WorldNotFound(WorldId),
+
+    /// World names are unique.
+    #[error("a world named {0:?} already exists")]
+    WorldNameTaken(String),
+
+    /// No protected area has this id.
+    #[error("protected area {0} not found")]
+    AreaNotFound(AreaId),
+
+    /// The import state machine does not allow this action in the account's current state.
+    #[error("account {account}: import action {action} is not allowed in state {from}")]
+    InvalidTransition {
+        /// Account the action was attempted on.
+        account: AccountId,
+        /// State the account was in (unchanged).
+        from: ImportState,
+        /// Rejected action.
+        action: ImportAction,
+    },
+
+    /// Re-import actions (arm, apply, cancel) are admin-only.
+    #[error("import action {action} requires an admin actor, got {actor}")]
+    AdminRequired {
+        /// Rejected action.
+        action: ImportAction,
+        /// Actor that attempted it.
+        actor: Actor,
+    },
+
+    /// The rows handed to `stage` (or found in staging) are not a valid profile.
+    #[error("invalid staging set: {0}")]
+    InvalidStaging(String),
+
+    /// An argument failed validation before anything was written.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    /// A stored value could not be decoded (only possible after manual edits of the file).
+    #[error("stored data could not be decoded: {0}")]
+    Corrupt(String),
+}

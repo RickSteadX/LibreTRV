@@ -1,0 +1,10 @@
+BOX_A:
+  id: "0x00000201"
+  direction: s2c
+  connection: as
+  provenance: {source: synthetic}
+BOX_B:
+  id: "0x00000202"
+  direction: s2c
+  connection: as
+  provenance: {source: synthetic}

@@ -1,0 +1,1009 @@
+//! The server: [`ServerBuilder`] takes already-loaded components and binds everything,
+//! [`RunningServer`] reports the bound addresses and shuts down gracefully.
+//!
+//! The admin endpoint is watched: if it stops while troved runs (its listener failed), troved
+//! logs an error and shuts down, and [`RunningServer::run_until`] reports it, so that the binary
+//! exits with an error and systemd (`Restart=on-failure`) restarts it rather than leaving a server
+//! nobody can administer.
+
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ipnet::{IpNet, Ipv4Net, Ipv6Net};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::{debug, error, info, warn};
+use trove_admin::AccessPolicy;
+use trove_frame::FramingKeys;
+use trove_store::{Actor, ImportKind, ImportState, Store, StoreError, WorldKind};
+use trove_world::{WorldContent, WorldError};
+
+use crate::admin::Backend;
+use crate::config::Config;
+use crate::net::{Acl, ConnLimiter, ConnPermit, ConnSettings, lock, peer_ip, tune_socket};
+use crate::notify::{NoopNotifier, Notifier};
+use crate::pending::PendingLogins;
+use crate::sessions::Registry;
+use crate::store_actor::{StoreActor, StoreHandle};
+use crate::world::classes::ClassNumbering;
+use crate::world::content::{MinimalEntryContent, WorldEntryContent};
+use crate::world::host::WorldHost;
+use crate::world::ops::WorldOps;
+use crate::world::{BindError, WorldManager, WorldNet, tables};
+
+/// Connection-safety limits (`limits` in `troved.yaml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Most simultaneous connections from one source address.
+    pub connections_per_ip: u32,
+    /// Largest client-to-server frame body, and the most one compressed client frame may
+    /// inflate to. The trove-codec review measured parse memory at roughly 45 times the body
+    /// size, so this bounds what one client can make troved allocate.
+    pub max_client_frame: u32,
+    /// Largest frame (body and payload) read from a connection that has not logged in yet;
+    /// a larger one closes the connection before anything in it is parsed. Capped at
+    /// `max_client_frame`.
+    pub max_login_frame: u32,
+    /// Frame and message anomalies tolerated per connection.
+    pub max_anomalies: u32,
+    /// Refused logins of unknown accounts kept in memory.
+    pub pending_logins: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections_per_ip: 16,
+            max_client_frame: 1 << 20,
+            max_login_frame: crate::protocol::DEFAULT_MAX_LOGIN_FRAME,
+            max_anomalies: 8,
+            pending_logins: 32,
+        }
+    }
+}
+
+/// How long a send may wait for a client that stopped reading when `timeouts.idle` is off:
+/// P1 gives up on a connection after 60 s without data (p1-message-layer.md section 4.9).
+pub(crate) const SEND_TIMEOUT_WITHOUT_IDLE: Duration = Duration::from_secs(60);
+
+/// Timeouts and the keepalive cadence (`timeouts` in `troved.yaml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// From connect until the handshake and login are done.
+    pub login: Duration,
+    /// Client silence after which a connection counts as lost; `None`, the default, disables
+    /// the check: P1 never sends a keepalive and ignores the server's, yet stays connected to the
+    /// official servers (docs/research/p1-message-layer.md section 4.9), so a silent client is
+    /// expected. It is also the send timeout: a send the client takes none of for this long (it
+    /// stopped reading) closes the connection; with `None`, 60 s.
+    pub idle: Option<Duration>,
+    /// How dead peers are found instead (crate::net, `tune_socket`): data troved sent that the
+    /// peer's TCP stack leaves unacknowledged this long ends the connection (`TCP_USER_TIMEOUT`),
+    /// and `SO_KEEPALIVE` probes start after half of it without traffic. troved's keepalives keep
+    /// data in flight on every logged-in connection.
+    pub dead_peer: Duration,
+    /// Interval of troved's NET_KEEPALIVE messages on logged-in connections.
+    pub keepalive: Duration,
+    /// How long a world assignment waits for the world connection.
+    pub world_login: Duration,
+    /// How long shutdown waits for connections to close.
+    pub shutdown_grace: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            login: Duration::from_secs(30),
+            idle: None,
+            dead_peer: Duration::from_secs(60),
+            keepalive: Duration::from_secs(20),
+            world_login: Duration::from_secs(60),
+            shutdown_grace: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Why the server could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// No store was given to the builder.
+    #[error("no store configured")]
+    NoStore,
+    /// A builder setting is unusable.
+    #[error("invalid setting: {0}")]
+    Invalid(String),
+    /// The database could not be opened or prepared.
+    #[error("store: {0}")]
+    Store(#[from] StoreError),
+    /// The store thread could not be started or stopped working.
+    #[error("store thread: {0}")]
+    StoreThread(String),
+    /// A game listener could not be bound.
+    #[error("cannot listen on {addr}: {source}")]
+    Bind {
+        /// The address.
+        addr: SocketAddr,
+        /// The error.
+        #[source]
+        source: io::Error,
+    },
+    /// The admin socket could not be created.
+    #[error("admin socket {}: {source}", path.display())]
+    Admin {
+        /// The socket path.
+        path: PathBuf,
+        /// The error.
+        #[source]
+        source: io::Error,
+    },
+    /// The worlds could not be set up (the hub could not be created or loaded, or the class
+    /// numbering does not fit the class table).
+    #[error("worlds: {0}")]
+    World(#[from] WorldError),
+    /// More worlds exist than world ports are configured.
+    #[error(
+        "the store has {worlds} worlds but only {ports} world ports are configured (world.port_count)"
+    )]
+    TooManyWorlds {
+        /// Worlds in the store.
+        worlds: usize,
+        /// Configured ports.
+        ports: u16,
+    },
+}
+
+impl From<BindError> for StartError {
+    fn from(error: BindError) -> Self {
+        Self::Bind {
+            addr: error.addr,
+            source: error.source,
+        }
+    }
+}
+
+enum StoreSource {
+    Open(Store),
+    Path(PathBuf),
+}
+
+/// The admin socket settings.
+#[derive(Debug, Clone)]
+struct AdminSocket {
+    path: PathBuf,
+    group: Option<u32>,
+}
+
+/// Builds a server from already-loaded components.
+///
+/// Defaults suit tests: listeners on `127.0.0.1` with OS-assigned ports (world `port_base` 0),
+/// the world assignment pointing at `127.0.0.1`, loopback-only access, no admin socket,
+/// [`MinimalEntryContent`], [`NoopNotifier`], the placeholder world content
+/// ([`crate::world::tables::placeholder`]) and the INFERRED class numbering
+/// ([`ClassNumbering::table_positions`]). A store is required.
+pub struct ServerBuilder {
+    keys: FramingKeys,
+    version_check: String,
+    build_profile: Option<String>,
+    store: Option<StoreSource>,
+    as_addrs: Vec<SocketAddr>,
+    world_ips: Vec<IpAddr>,
+    world_port_base: u16,
+    world_port_count: u16,
+    public_world_address: String,
+    allowed_cidrs: Vec<IpNet>,
+    admin: Option<AdminSocket>,
+    admin_policy: Option<AccessPolicy>,
+    limits: Limits,
+    timeouts: Timeouts,
+    content: Arc<dyn WorldEntryContent>,
+    notifier: Arc<dyn Notifier>,
+    world_content: Option<Arc<WorldContent>>,
+    class_numbering: Option<ClassNumbering>,
+}
+
+impl std::fmt::Debug for ServerBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerBuilder")
+            .field("keys", &self.keys)
+            .field("version_check", &self.version_check)
+            .field("build_profile", &self.build_profile)
+            .field("as_addrs", &self.as_addrs)
+            .field("world_ips", &self.world_ips)
+            .field("world_port_base", &self.world_port_base)
+            .field("world_port_count", &self.world_port_count)
+            .field("public_world_address", &self.public_world_address)
+            .field("allowed_cidrs", &self.allowed_cidrs)
+            .field("admin", &self.admin)
+            .field("admin_policy", &self.admin_policy)
+            .field("limits", &self.limits)
+            .field("timeouts", &self.timeouts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServerBuilder {
+    /// A builder with the framing key and IV and the version-check string clients must send.
+    #[must_use]
+    pub fn new(keys: FramingKeys, version_check: impl Into<String>) -> Self {
+        Self {
+            keys,
+            version_check: version_check.into(),
+            build_profile: None,
+            store: None,
+            as_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+            world_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            world_port_base: 0,
+            world_port_count: 16,
+            public_world_address: Ipv4Addr::LOCALHOST.to_string(),
+            allowed_cidrs: vec![
+                IpNet::V4(Ipv4Net::new_assert(Ipv4Addr::LOCALHOST, 8)),
+                IpNet::V6(Ipv6Net::new_assert(Ipv6Addr::LOCALHOST, 128)),
+            ],
+            admin: None,
+            admin_policy: None,
+            limits: Limits::default(),
+            timeouts: Timeouts::default(),
+            content: Arc::new(MinimalEntryContent),
+            notifier: Arc::new(NoopNotifier),
+            world_content: None,
+            class_numbering: None,
+        }
+    }
+
+    /// A builder for `config`: listeners, world ports, access, admin socket (its group resolved
+    /// in `/etc/group`), store path, limits and timeouts.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError::Admin`] when `admin.group` names no group.
+    pub fn from_config(
+        config: &Config,
+        keys: FramingKeys,
+        version_check: impl Into<String>,
+        build_profile: Option<String>,
+    ) -> Result<Self, StartError> {
+        let group = match &config.admin.group {
+            None => None,
+            Some(name) => Some(resolve_group(name).map_err(|source| StartError::Admin {
+                path: config.admin.socket.clone(),
+                source,
+            })?),
+        };
+        let (limits, timeouts) = config.runtime_limits();
+        let mut builder = Self::new(keys, version_check)
+            .store_path(&config.store.db_path)
+            .as_listen(config.listen.as_addrs.clone())
+            .world_listen(config.listen.world.clone())
+            .world_ports(config.world.port_base, config.world.port_count)
+            .public_world_address(config.world.public_world_address.clone())
+            .allowed_cidrs(config.access.allowed_cidrs.clone())
+            .admin_socket(&config.admin.socket, group)
+            .limits(limits)
+            .timeouts(timeouts);
+        builder.build_profile = build_profile;
+        Ok(builder)
+    }
+
+    /// The protocol profile's build id, reported by `trovectl status`.
+    #[must_use]
+    pub fn build_profile(mut self, build: impl Into<String>) -> Self {
+        self.build_profile = Some(build.into());
+        self
+    }
+
+    /// Uses an open store.
+    #[must_use]
+    pub fn store(mut self, store: Store) -> Self {
+        self.store = Some(StoreSource::Open(store));
+        self
+    }
+
+    /// Opens (creating if needed) the store at `path` when starting.
+    #[must_use]
+    pub fn store_path(mut self, path: impl AsRef<Path>) -> Self {
+        self.store = Some(StoreSource::Path(path.as_ref().to_owned()));
+        self
+    }
+
+    /// AS listeners (port 0 picks a free port).
+    #[must_use]
+    pub fn as_listen(mut self, addrs: Vec<SocketAddr>) -> Self {
+        self.as_addrs = addrs;
+        self
+    }
+
+    /// Addresses every world instance binds.
+    #[must_use]
+    pub fn world_listen(mut self, ips: Vec<IpAddr>) -> Self {
+        self.world_ips = ips;
+        self
+    }
+
+    /// World ports: instance `n` binds `base + n`; with `base` 0 every instance gets a free
+    /// port from the OS (the same one on every world address). `count` caps the instances.
+    #[must_use]
+    pub fn world_ports(mut self, base: u16, count: u16) -> Self {
+        self.world_port_base = base;
+        self.world_port_count = count;
+        self
+    }
+
+    /// The address put in world assignments.
+    #[must_use]
+    pub fn public_world_address(mut self, address: impl Into<String>) -> Self {
+        self.public_world_address = address.into();
+        self
+    }
+
+    /// Source networks allowed to connect.
+    #[must_use]
+    pub fn allowed_cidrs(mut self, nets: Vec<IpNet>) -> Self {
+        self.allowed_cidrs = nets;
+        self
+    }
+
+    /// Serves the admin endpoint on `path` (mode 0660, owned by `group` when given).
+    #[must_use]
+    pub fn admin_socket(mut self, path: impl AsRef<Path>, group: Option<u32>) -> Self {
+        self.admin = Some(AdminSocket {
+            path: path.as_ref().to_owned(),
+            group,
+        });
+        self
+    }
+
+    /// Who may use the admin endpoint; by default root, this process's uid and the admin
+    /// socket's group.
+    #[must_use]
+    pub fn admin_policy(mut self, policy: AccessPolicy) -> Self {
+        self.admin_policy = Some(policy);
+        self
+    }
+
+    /// Connection-safety limits.
+    #[must_use]
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Timeouts and keepalive cadence.
+    #[must_use]
+    pub fn timeouts(mut self, timeouts: Timeouts) -> Self {
+        self.timeouts = timeouts;
+        self
+    }
+
+    /// What the server sends while a player enters a world.
+    #[must_use]
+    pub fn entry_content(mut self, content: Arc<dyn WorldEntryContent>) -> Self {
+        self.content = content;
+        self
+    }
+
+    /// Where lifecycle notifications go (`sd_notify` in the binary).
+    #[must_use]
+    pub fn notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    /// The block palette and the class table of the worlds (the binary reads them from the
+    /// install, `world.content`).
+    #[must_use]
+    pub fn world_content(mut self, content: Arc<WorldContent>) -> Self {
+        self.world_content = Some(content);
+        self
+    }
+
+    /// How the client's class numbers map to the class table (crate::world::classes); by default
+    /// the INFERRED [`ClassNumbering::table_positions`] of the world content.
+    #[must_use]
+    pub fn class_numbering(mut self, numbering: ClassNumbering) -> Self {
+        self.class_numbering = Some(numbering);
+        self
+    }
+
+    fn check(&self) -> Result<(), StartError> {
+        let invalid = |message: &str| Err(StartError::Invalid(message.to_owned()));
+        if self.as_addrs.is_empty() {
+            return invalid("no AS listen address");
+        }
+        if self.world_ips.is_empty() {
+            return invalid("no world listen address");
+        }
+        if self.world_port_count == 0 {
+            return invalid("world port count is 0");
+        }
+        if self.world_port_base != 0
+            && u32::from(self.world_port_base) + u32::from(self.world_port_count) - 1
+                > u32::from(u16::MAX)
+        {
+            return invalid("world ports run past 65535");
+        }
+        if self.public_world_address.is_empty() {
+            return invalid("no public world address");
+        }
+        if self.version_check.trim().is_empty() {
+            return invalid("empty version-check string");
+        }
+        let timeouts = &self.timeouts;
+        if timeouts.login.is_zero()
+            || timeouts.keepalive.is_zero()
+            || timeouts.world_login.is_zero()
+            || timeouts.dead_peer.is_zero()
+            || timeouts.idle.is_some_and(|idle| idle.is_zero())
+        {
+            return invalid("timeouts must be longer than zero (idle: None disables it)");
+        }
+        if self.limits.connections_per_ip == 0 {
+            return invalid("connections_per_ip is 0: no client could connect");
+        }
+        if self.limits.max_login_frame < 16 {
+            return invalid("max_login_frame is below 16 bytes: no login could be read");
+        }
+        Ok(())
+    }
+
+    /// Opens the store, sets the worlds up (trove-world creates the hub on first start, with its
+    /// protected centre), binds the admin socket, the AS listeners and every world instance, and
+    /// only then reports ready.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError`]; nothing keeps running after an error.
+    pub async fn start(self) -> Result<RunningServer, StartError> {
+        self.check()?;
+        let notifier = Arc::clone(&self.notifier);
+        notifier.status("starting: opening the store");
+        let store = match self.store {
+            None => return Err(StartError::NoStore),
+            Some(StoreSource::Open(store)) => store,
+            Some(StoreSource::Path(path)) => tokio::task::spawn_blocking(move || Store::open(path))
+                .await
+                .map_err(|error| StartError::StoreThread(error.to_string()))??,
+        };
+        let actor =
+            StoreActor::spawn(store).map_err(|error| StartError::StoreThread(error.to_string()))?;
+        let store = actor.handle();
+        store
+            .call(prepare_store)
+            .await
+            .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        notifier.status("starting: loading the worlds");
+        let content = self
+            .world_content
+            .clone()
+            .unwrap_or_else(tables::placeholder);
+        let classes = self
+            .class_numbering
+            .clone()
+            .unwrap_or_else(|| ClassNumbering::table_positions(&content.classes));
+        let worlds = store
+            .start_worlds(move |store| WorldHost::start(store, content, classes))
+            .await
+            .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        if worlds.len() > usize::from(self.world_port_count) {
+            return Err(StartError::TooManyWorlds {
+                worlds: worlds.len(),
+                ports: self.world_port_count,
+            });
+        }
+
+        notifier.status("starting: binding listeners");
+        let admin_listener = match &self.admin {
+            None => None,
+            Some(admin) => Some(
+                trove_admin::bind_admin_socket(&admin.path, admin.group).map_err(|source| {
+                    StartError::Admin {
+                        path: admin.path.clone(),
+                        source,
+                    }
+                })?,
+            ),
+        };
+        let mut as_listeners = Vec::with_capacity(self.as_addrs.len());
+        for addr in &self.as_addrs {
+            let bind_error = |source| StartError::Bind {
+                addr: *addr,
+                source,
+            };
+            let listener = TcpListener::bind(addr).await.map_err(bind_error)?;
+            let bound = listener.local_addr().map_err(bind_error)?;
+            as_listeners.push((listener, bound));
+        }
+        let world_net = WorldNet {
+            ips: self.world_ips.clone(),
+            port_base: self.world_port_base,
+            port_count: self.world_port_count,
+            public_address: self.public_world_address.clone(),
+        };
+        let manager = WorldManager::new(world_net);
+        let mut bound_worlds = Vec::with_capacity(worlds.len());
+        for (slot, hosted) in worlds.into_iter().enumerate() {
+            let slot = u16::try_from(slot).unwrap_or(u16::MAX);
+            // A world that could not be loaded keeps its slot, so the others keep their ports.
+            let Some(spawn) = hosted.spawn else {
+                manager.reserve(slot);
+                continue;
+            };
+            let bound = manager.bind(slot).await?;
+            bound_worlds.push((hosted.world, spawn, slot, bound));
+        }
+
+        let daemon_uid = trove_admin::access::current_euid().unwrap_or(u32::MAX);
+        let shared = Arc::new(Shared {
+            conn: ConnSettings {
+                keys: self.keys.clone(),
+                max_client_frame: self.limits.max_client_frame,
+                max_login_frame: self.limits.max_login_frame,
+                max_anomalies: self.limits.max_anomalies,
+                send_timeout: self.timeouts.idle.unwrap_or(SEND_TIMEOUT_WITHOUT_IDLE),
+            },
+            version_check: self.version_check.clone(),
+            build_profile: self.build_profile.clone(),
+            store,
+            registry: Registry::new(Arc::clone(&notifier)),
+            pending: PendingLogins::new(self.limits.pending_logins),
+            worlds: manager,
+            acl: Acl::new(self.allowed_cidrs.clone()),
+            limiter: ConnLimiter::new(self.limits.connections_per_ip),
+            timeouts: self.timeouts,
+            content: Arc::clone(&self.content),
+            notifier: Arc::clone(&notifier),
+            tracker: TaskTracker::new(),
+            shutdown: CancellationToken::new(),
+            fatal: CancellationToken::new(),
+            failure: Mutex::new(None),
+            started: Instant::now(),
+            daemon_uid,
+            next_conn: AtomicU64::new(1),
+            next_entity: AtomicU64::new(1),
+        });
+
+        let mut as_addrs = Vec::with_capacity(as_listeners.len());
+        for (listener, addr) in as_listeners {
+            as_addrs.push(addr);
+            spawn_accept(&shared, listener, "as", crate::auth::serve);
+        }
+        for (world, spawn, slot, bound) in bound_worlds {
+            shared.worlds.start(&shared, world, spawn, slot, bound);
+        }
+
+        let (admin_path, admin_task) = match (self.admin, admin_listener) {
+            (Some(admin), Some(listener)) => {
+                let policy = self
+                    .admin_policy
+                    .unwrap_or_else(|| AccessPolicy::new(daemon_uid, admin.group));
+                let backend = Arc::new(Backend::new(Arc::clone(&shared)));
+                let stop = shared.shutdown.clone();
+                let serve = trove_admin::serve(listener, backend, policy, async move {
+                    stop.cancelled().await;
+                });
+                let task = tokio::spawn(watch_admin(serve, Arc::clone(&shared)));
+                (Some(admin.path), Some(task))
+            }
+            _ => (None, None),
+        };
+
+        let worlds = shared.worlds.all();
+        let summary = format!(
+            "ready: AS on {}, {} world instance(s){}",
+            join(&as_addrs),
+            worlds.len(),
+            shared
+                .worlds
+                .hub()
+                .map(|hub| format!(", hub on port {}", hub.port))
+                .unwrap_or_default()
+        );
+        info!(
+            as_addrs = %join(&as_addrs),
+            worlds = worlds.len(),
+            admin = %admin_path.as_deref().map_or_else(|| "-".to_owned(), |p| p.display().to_string()),
+            "troved ready"
+        );
+        notifier.ready();
+        notifier.status(&summary);
+        Ok(RunningServer {
+            shared,
+            as_addrs,
+            admin_path,
+            admin_task,
+            store_actor: Some(actor),
+        })
+    }
+}
+
+fn join(addrs: &[SocketAddr]) -> String {
+    addrs
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Resolves a group name in `/etc/group`.
+fn resolve_group(name: &str) -> io::Result<u32> {
+    trove_admin::access::group_id_by_name(name)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("admin.group: no group named {name:?} (create it with deploy/sysusers.d)"),
+        )
+    })
+}
+
+/// Startup work in the store: apply first imports left staged by an interrupted run
+/// (trove-store: `staged(first)` is applied at the next start) for accounts that are allowed.
+/// The worlds, the hub among them, are set up next by the world host.
+///
+/// The store applies imports without looking at the allow-list, so troved checks it: a
+/// first import staged for an account denied since stays staged, and the account's first
+/// login after it is allowed again applies it (`auth::check_account`).
+fn prepare_store(store: &mut Store) -> Result<(), StoreError> {
+    for account in store.accounts().list()? {
+        if account.import_state == ImportState::Staged(ImportKind::First) {
+            if !account.allowed {
+                info!(
+                    account = %account.id,
+                    "a first import staged for a denied account stays staged until the account \
+                     is allowed again"
+                );
+                continue;
+            }
+            match store.import().apply_first(Actor::server(), account.id) {
+                Ok(report) => {
+                    info!(account = %account.id, %report, "applied a first import left staged");
+                }
+                Err(error) => {
+                    error!(account = %account.id, %error, "could not apply a staged first import");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs the admin endpoint and watches it: when it stops while troved is not shutting down,
+/// the failure is logged and troved shuts down (module docs).
+async fn watch_admin(
+    serve: impl Future<Output = io::Result<()>>,
+    shared: Arc<Shared>,
+) -> io::Result<()> {
+    let result = serve.await;
+    if !shared.shutdown.is_cancelled() {
+        let reason = match &result {
+            Ok(()) => "it returned".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        error!(
+            %reason,
+            "the admin endpoint stopped while troved runs; shutting down so that systemd restarts troved"
+        );
+        *lock(&shared.failure) = Some(format!("the admin endpoint stopped: {reason}"));
+        shared.fatal.cancel();
+    }
+    result
+}
+
+/// State every task shares.
+pub(crate) struct Shared {
+    pub(crate) conn: ConnSettings,
+    pub(crate) version_check: String,
+    pub(crate) build_profile: Option<String>,
+    pub(crate) store: StoreHandle,
+    pub(crate) registry: Registry,
+    pub(crate) pending: PendingLogins,
+    pub(crate) worlds: WorldManager,
+    pub(crate) acl: Acl,
+    pub(crate) limiter: ConnLimiter,
+    pub(crate) timeouts: Timeouts,
+    pub(crate) content: Arc<dyn WorldEntryContent>,
+    pub(crate) notifier: Arc<dyn Notifier>,
+    pub(crate) tracker: TaskTracker,
+    pub(crate) shutdown: CancellationToken,
+    /// Cancelled when troved cannot go on (the admin endpoint stopped); `run_until` then stops.
+    pub(crate) fatal: CancellationToken,
+    /// Why `fatal` was cancelled.
+    pub(crate) failure: Mutex<Option<String>>,
+    pub(crate) started: Instant,
+    /// troved's own uid, reported for audit rows the server wrote.
+    pub(crate) daemon_uid: u32,
+    next_conn: AtomicU64,
+    next_entity: AtomicU64,
+}
+
+impl Shared {
+    pub(crate) fn next_conn_id(&self) -> u64 {
+        self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// A fresh entity id, unique across instances and never 0 (P1 ignores entity 0).
+    pub(crate) fn next_entity_id(&self) -> u64 {
+        self.next_entity.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+/// Accepts connections on `listener` until shutdown. Every connection is checked against the
+/// ACL and the per-address limit before any byte is read; refused ones are dropped at once.
+pub(crate) fn spawn_accept<F, Fut>(
+    shared: &Arc<Shared>,
+    listener: TcpListener,
+    role: &'static str,
+    handler: F,
+) where
+    F: Fn(Arc<Shared>, TcpStream, SocketAddr, ConnPermit) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let task_shared = Arc::clone(shared);
+    shared.tracker.spawn(async move {
+        let shared = task_shared;
+        loop {
+            let accepted = tokio::select! {
+                () = shared.shutdown.cancelled() => break,
+                accepted = listener.accept() => accepted,
+            };
+            match accepted {
+                Ok((stream, peer)) => {
+                    let ip = peer_ip(&peer);
+                    if !shared.acl.allows(ip) {
+                        info!(role, peer = %ip, "connection refused: source not in access.allowed_cidrs");
+                        drop(stream);
+                        continue;
+                    }
+                    let Some(permit) = shared.limiter.try_acquire(ip) else {
+                        warn!(
+                            role,
+                            peer = %ip,
+                            "connection refused: too many connections from this address (limits.connections_per_ip)"
+                        );
+                        drop(stream);
+                        continue;
+                    };
+                    if let Err(error) = tune_socket(&stream, shared.timeouts.dead_peer) {
+                        // Without them a vanished client is only found by the send timeout,
+                        // and only while troved has data for it.
+                        warn!(
+                            role,
+                            %error,
+                            "a socket option for dead-peer detection was refused (timeouts.dead_peer)"
+                        );
+                    }
+                    shared
+                        .tracker
+                        .spawn(handler(Arc::clone(&shared), stream, peer, permit));
+                }
+                Err(error) => {
+                    warn!(role, %error, "accept failed; retrying");
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                }
+            }
+        }
+        debug!(role, "listener closed");
+    });
+}
+
+/// One world instance as [`RunningServer::worlds`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldEndpoint {
+    /// Local world id.
+    pub id: i64,
+    /// World name.
+    pub name: String,
+    /// What the world is for.
+    pub kind: WorldKind,
+    /// The instance's port (the same on every world address).
+    pub port: u16,
+    /// Bound addresses.
+    pub addrs: Vec<SocketAddr>,
+    /// The block players appear on (trove-world's spawn of the world).
+    pub spawn: [i32; 3],
+}
+
+/// Why a server stopped on its own, as [`RunningServer::run_until`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RunError {
+    /// Part of troved stopped while it ran (the admin endpoint); it was shut down.
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// A started server.
+pub struct RunningServer {
+    shared: Arc<Shared>,
+    as_addrs: Vec<SocketAddr>,
+    admin_path: Option<PathBuf>,
+    admin_task: Option<JoinHandle<io::Result<()>>>,
+    store_actor: Option<StoreActor>,
+}
+
+impl std::fmt::Debug for RunningServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunningServer")
+            .field("as_addrs", &self.as_addrs)
+            .field("admin_path", &self.admin_path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RunningServer {
+    /// The bound AS addresses (with the ports the OS picked).
+    #[must_use]
+    pub fn as_addrs(&self) -> &[SocketAddr] {
+        &self.as_addrs
+    }
+
+    /// Every running world instance, in slot order.
+    #[must_use]
+    pub fn worlds(&self) -> Vec<WorldEndpoint> {
+        self.shared
+            .worlds
+            .all()
+            .iter()
+            .map(|instance| WorldEndpoint {
+                id: instance.world.id.0,
+                name: instance.world.name.clone(),
+                kind: instance.world.kind,
+                port: instance.port,
+                addrs: instance.addrs.clone(),
+                spawn: instance.spawn,
+            })
+            .collect()
+    }
+
+    /// The hub's port, the one world assignments name.
+    #[must_use]
+    pub fn hub_port(&self) -> Option<u16> {
+        self.shared.worlds.hub().map(|hub| hub.port)
+    }
+
+    /// The admin socket, when one is served.
+    #[must_use]
+    pub fn admin_socket(&self) -> Option<&Path> {
+        self.admin_path.as_deref()
+    }
+
+    /// Operations on the live worlds that have no wire message yet (block edits, cornerstones,
+    /// world changes) and reads of the world state, for tests and tools (crate::world::ops).
+    #[must_use]
+    pub fn world_ops(&self) -> WorldOps {
+        WorldOps::new(self.shared.store.clone())
+    }
+
+    /// Runs until `signal` completes, or until part of troved stops on its own, then shuts down
+    /// gracefully.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Failed`] when troved stopped on its own (the admin endpoint failed): the
+    /// binary then exits with an error so that systemd restarts it.
+    pub async fn run_until(self, signal: impl Future<Output = ()>) -> Result<(), RunError> {
+        let fatal = self.shared.fatal.clone();
+        let failed = tokio::select! {
+            () = signal => false,
+            () = fatal.cancelled() => true,
+        };
+        let failure = failed.then(|| {
+            lock(&self.shared.failure)
+                .clone()
+                .unwrap_or_else(|| "a part of troved stopped".to_owned())
+        });
+        self.shutdown().await;
+        match failure {
+            None => Ok(()),
+            Some(reason) => Err(RunError::Failed(reason)),
+        }
+    }
+
+    /// Graceful shutdown: report `STOPPING=1`, stop accepting, end every session (closing
+    /// its connections), wait for the connection tasks and the admin endpoint (up to the
+    /// shutdown grace period), then finish every queued store write and close the database.
+    pub async fn shutdown(mut self) {
+        let shared = Arc::clone(&self.shared);
+        info!("shutting down");
+        shared.notifier.stopping();
+        shared.tracker.close();
+        shared.shutdown.cancel();
+        shared.registry.end_all("troved is shutting down");
+        shared
+            .notifier
+            .status("stopping: closing connections and the store");
+        let grace = shared.timeouts.shutdown_grace;
+        if let Some(task) = self.admin_task.take() {
+            match tokio::time::timeout(grace, task).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(error))) => warn!(%error, "the admin endpoint failed"),
+                Ok(Err(error)) => warn!(%error, "the admin endpoint task failed"),
+                Err(_) => warn!("the admin endpoint did not stop within the grace period"),
+            }
+        }
+        if let Some(path) = self.admin_path.as_deref()
+            && let Err(error) = std::fs::remove_file(path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            debug!(%error, path = %path.display(), "admin socket not removed");
+        }
+        if tokio::time::timeout(grace, shared.tracker.wait())
+            .await
+            .is_err()
+        {
+            warn!(
+                tasks = shared.tracker.len(),
+                "connections still open after the grace period; dropping them"
+            );
+        }
+        if let Some(actor) = self.store_actor.take() {
+            actor.shutdown().await;
+        }
+        info!("troved stopped");
+    }
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        // Dropped without shutdown(): at least stop every task; the store actor closes the
+        // database once its queue is done.
+        self.shared.shutdown.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn running() -> RunningServer {
+        ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .start()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_admin_endpoint_that_stops_on_its_own_stops_troved() {
+        let server = running().await;
+        let shared = Arc::clone(&server.shared);
+        // The endpoint's listener fails while troved runs.
+        let ended = watch_admin(
+            async { Err(io::Error::other("the listener failed")) },
+            Arc::clone(&shared),
+        )
+        .await;
+        assert!(ended.is_err());
+        assert!(shared.fatal.is_cancelled());
+        // run_until returns without its signal, with the reason, after a graceful shutdown.
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(10),
+            server.run_until(std::future::pending()),
+        )
+        .await
+        .expect("run_until returns on its own");
+        match stopped {
+            Err(RunError::Failed(reason)) => {
+                assert!(reason.contains("the listener failed"), "{reason}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(shared.shutdown.is_cancelled(), "troved shut down");
+    }
+
+    #[tokio::test]
+    async fn an_admin_endpoint_stopped_by_the_shutdown_is_no_failure() {
+        let server = running().await;
+        let shared = Arc::clone(&server.shared);
+        shared.shutdown.cancel();
+        let ended = watch_admin(async { Ok(()) }, Arc::clone(&shared)).await;
+        assert!(ended.is_ok());
+        assert!(!shared.fatal.is_cancelled());
+        assert_eq!(server.run_until(std::future::ready(())).await, Ok(()));
+    }
+}

@@ -1,0 +1,9 @@
+//! Integration tests for trove-store, built as one test binary.
+
+mod accounts;
+mod common;
+mod cornerstones;
+mod import_state;
+mod merge_policy;
+mod persistence;
+mod worlds;

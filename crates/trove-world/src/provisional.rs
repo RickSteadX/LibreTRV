@@ -1,0 +1,122 @@
+//! Every choice this crate makes that the documents do not settle, in one place.
+//!
+//! Nothing below is confirmed on the wire: protocol knowledge so far comes from one prior-art client
+//! (P1) and static analysis of the exe, and the world-side messages are not mapped at all yet. Each
+//! item names its source and the spike that settles it (docs/08-spikes.md): **S7b** decodes
+//! `WORLD_MAP_DATA`, chunks, spawn and movement ticks; **S7c** block edits, cornerstones, class change
+//! and world change. When a capture contradicts an item, change it here; the rest of the crate takes
+//! its values from this module.
+//!
+//! Choices that are ours by design (the protected centre, world bounds, flush timing) are here too,
+//! because they are the knobs an operator or the next capture is most likely to turn.
+//!
+//! # Conventions the code relies on (not constants)
+//!
+//! - **Y is up**, and arrays of blocks (chunks, cornerstone volumes, persisted edit cells) are
+//!   linearised with **X fastest, then Z, then Y**: `index = x + z * size_x + y * size_x * size_z`.
+//!   INFERRED from the kiwib v5 blueprint layout (docs/research/p4-content-formats.md §2.6) under
+//!   hypothesis H12, that chunk payloads share the blueprint encoding
+//!   (docs/03-investigation-answers.md §2.8). S7b.
+//! - **One position unit is one block edge**: the block at `(x, y, z)` fills the unit cube from
+//!   `(x, y, z)` to `(x + 1, y + 1, z + 1)`. INFERRED; S7b.
+//! - **Block ids are palette indices**: a [`crate::BlockId`] is the position of an entry in
+//!   `prefabs/blocks/mapping/mapping.binfab` (docs/research/s6-content-census.md §5.1, read by
+//!   `trove_content::tables::BlockPalette`). Whether chunk and edit messages carry these indices is
+//!   INFERRED; S7b and S7c. Persisted voxels do not depend on it: they store the palette path (see
+//!   [`crate::voxels`]).
+//! - **Air is not a palette entry**: [`crate::Block::Air`] is our own value. S7b shows how the wire
+//!   encodes empty space.
+//! - **Rotation is yaw and pitch** in radians ([`crate::Rotation`]). P1 names
+//!   `WORLD_ROTATION_UPDATE` but not its fields (docs/research/p1-message-layer.md, type table).
+//!   INFERRED; S7b.
+//! - **Class ids are table positions**: [`crate::ClassId`] numbers the class table sorted by file
+//!   stem from 0 (see [`crate::ClassCatalog`]). The protocol carries an integer class (P1's
+//!   `SetClass` NetEvent takes "int class", example value 11; docs/research/p1-message-layer.md,
+//!   WORLD_NET_EVENT), but its numbering is unknown. INFERRED; S7c. The same number is stored in
+//!   trove-store's `profile_meta.active_class_id`.
+//! - **A cornerstone holds the edits made inside its volume**, relative to the volume's minimum
+//!   corner; positions it never edited show the host world. When its owner leaves the world it is
+//!   picked up (saved if changed, then removed). INFERRED: the documents only say that cornerstone
+//!   voxels may arrive as map data when a cornerstone is placed or visited (H9,
+//!   docs/03-investigation-answers.md §2.7); the rest is our choice, modelled on the game as
+//!   played. S7c.
+//! - **Players spawn instance-wide, move within a radius**: spawns and despawns reach every player
+//!   of the instance, movement only those within [`DEFAULT_INTEREST_RADIUS`]. Ours; S7b measures
+//!   what the official server replicates.
+
+use std::time::Duration;
+
+/// Edge length, in blocks, of the chunks an instance hands to troved for streaming.
+///
+/// INFERRED placeholder. The client keeps "a radius of chunk columns" and queues chunk updates
+/// (docs/research/s6-content-census.md §6, rows 1 to 10), but nothing local gives the size; S7b
+/// decodes it from `WORLD_MAP_DATA` (docs/03-investigation-answers.md §2.8, H10 and H12). The
+/// chunk geometry is a per-instance parameter ([`crate::InstanceConfig::chunk`]) and persisted
+/// edits do not depend on it, so changing it needs no data migration.
+pub const DEFAULT_CHUNK_EDGE: u32 = 16;
+
+/// First entity id an instance hands out. P1 ignores a zero entity id in
+/// `WORLD_LOCAL_PLAYER_LOADED` (docs/research/p1-message-layer.md, that message), so ids start at 1.
+pub const FIRST_ENTITY_ID: u64 = 1;
+
+/// Radius, in blocks, within which a player's movement reaches other players of the same
+/// instance. Ours; S7b measures how far the official server replicates movement.
+pub const DEFAULT_INTEREST_RADIUS: f32 = 128.0;
+
+/// How far, in blocks, a player position may lie outside the world's bounds (falling below the
+/// ground layer, jumping above the build height) before a move is refused. Ours.
+pub const MOVEMENT_MARGIN: f32 = 64.0;
+
+/// Size of a cornerstone volume in blocks (x, y, z). INFERRED placeholder; S7c.
+pub const CORNERSTONE_SIZE: [u32; 3] = [40, 40, 40];
+
+/// Position of the anchor block (where the player places the cornerstone) inside the volume,
+/// counted from its minimum corner: centred on X and Z, with 8 layers below the anchor. INFERRED
+/// placeholder; S7c.
+pub const CORNERSTONE_ANCHOR: [u32; 3] = [20, 8, 20];
+
+/// Whether hub instances accept cornerstones. In the game as played, cornerstones go on plots in
+/// adventure worlds (INFERRED, not in the documents; S7c); the hub accepts them here so MVP 3 can
+/// be met with the hub alone.
+pub const HUB_ALLOWS_CORNERSTONES: bool = true;
+
+/// Name of the hub world in the store (`trovectl world list`). Ours.
+pub const HUB_WORLD_NAME: &str = "hub";
+
+/// Label of the hub's default protected area in the store. Ours.
+pub const HUB_CENTRE_LABEL: &str = "hub centre";
+
+/// Hub bounds, inclusive (minimum and maximum block). Ours.
+pub const HUB_BOUNDS: ([i32; 3], [i32; 3]) = ([-256, 0, -256], [255, 255, 255]);
+
+/// Adventure world bounds, inclusive. Ours; the real worlds are larger and streamed (S7b).
+pub const ADVENTURE_BOUNDS: ([i32; 3], [i32; 3]) = ([-1024, 0, -1024], [1023, 255, 1023]);
+
+/// Top layer of the flat ground (inclusive). Ours: PLAN.md MVP 2 accepts flat terrain
+/// (docs/03-investigation-answers.md §2.8; H13 says no terrain rules ship client-side, so the
+/// generator is ours: docs/research/s6-content-census.md §7).
+pub const FLAT_SURFACE_Y: i32 = 31;
+
+/// Thickness of the flat ground layer, so it fills `y = 0..=31`. Ours.
+pub const FLAT_DEPTH: u32 = 32;
+
+/// Half-width of the hub's square plaza around spawn: the plaza is 33 x 33 blocks. Ours.
+pub const HUB_PLAZA_RADIUS: u32 = 16;
+
+/// The hub's protected centre: the plaza's footprint, over the whole height of the hub. Admins
+/// change it with `trovectl world protect|unprotect`. Ours (PLAN.md MVP 2).
+pub const HUB_PROTECTED_CENTRE: ([i32; 3], [i32; 3]) = ([-16, 0, -16], [16, 255, 16]);
+
+/// Palette path prefixes tried, in order, for the flat ground layer. Ours: any palette entry works;
+/// a textured block looks most like ground.
+pub const GROUND_BLOCK_PREFIXES: &[&str] = &["placeable/block/textured/", "placeable/block/"];
+
+/// Palette path prefixes tried, in order, for the hub plaza. Ours.
+pub const PLAZA_BLOCK_PREFIXES: &[&str] = &["placeable/block/color/", "placeable/block/"];
+
+/// Persisted block edits are written at most this long after the first unsaved edit (troved calls
+/// [`crate::Registry::flush_due`] on a timer). Ours.
+pub const FLUSH_DELAY: Duration = Duration::from_secs(5);
+
+/// ... or as soon as this many edit cells are unsaved. Ours.
+pub const FLUSH_MAX_DIRTY_CELLS: usize = 64;

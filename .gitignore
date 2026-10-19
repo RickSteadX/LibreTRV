@@ -1,0 +1,29 @@
+# Copy of the Steam/Glyph install: game assets and account files (GlyphClient.cfg, Logs/). Never commit.
+/Trove/
+
+# Key material, captures and anything holding account identifiers or tickets
+/secrets/
+/captures/raw/
+/captures/sessions/
+*.pcap
+*.pcapng
+# trovecap session files: the unredacted ones hold the Glyph ticket; redacted ones are reviewed before any commit
+*.session.jsonl
+ss.log
+GlyphClient.cfg
+Trove.cfg
+GlyphClient.*.log
+
+# Local runtime state
+*.db
+*.db-wal
+*.db-shm
+/var/
+
+# Rust
+/target/
+
+# Python
+__pycache__/
+*.pyc
+.venv/

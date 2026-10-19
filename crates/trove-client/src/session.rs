@@ -1,0 +1,691 @@
+//! The async driver: owns the connections, feeds the state machine, performs its actions.
+//!
+//! A session only does I/O while one of its methods runs. During login the step methods drive
+//! it; in game, [`Session::poll_event`] and [`Session::next_event`] read every connection, answer
+//! keepalives and hand out events, and [`Session::send_movement`] sends. Poll regularly while in
+//! game, or the server's keepalives wait.
+//!
+//! Cancel safety: `poll_event`, `next_event` and `send_movement` can be dropped at any await
+//! point (inside `tokio::select!`, under a timeout) without losing a received message, an event
+//! or part of a frame. The login methods (`advance_to`, `step`, `login`) can be cancelled too, but
+//! a connect they were in the middle of is lost, so drop the session after cancelling one.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use tokio::time::Instant;
+use trove_codec::{Anomaly, FieldsError, split_messages_with};
+use trove_frame::{FrameConfig, FrameError, FramingKeys, Segment, Strictness};
+
+use crate::choices::{self, Movement, NetEvent, WorldAddress};
+use crate::config::{ClientConfig, Limits, Timeouts};
+use crate::conn::Connection;
+use crate::error::ClientError;
+use crate::event::Event;
+use crate::guard::{self, CheckedTarget};
+use crate::machine::{Connect, Machine};
+use crate::trace::{Conn, Stage, StageRecord, Trace};
+
+/// What [`Session::close`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct CloseSummary {
+    /// Milliseconds since the session started.
+    pub elapsed_ms: u64,
+    /// The stage the session was in.
+    pub stage: Stage,
+    /// Events dropped because the queue was full and never handed out.
+    pub events_dropped: u64,
+    /// Whether every connection finished its shutdown within the close timeout.
+    pub clean: bool,
+}
+
+/// One input the driver waits for.
+enum Input {
+    Segment(Conn, Option<Result<Segment, FrameError>>),
+    Timer,
+    Deadline,
+}
+
+/// A test-client session against our own server.
+///
+/// ```no_run
+/// # async fn demo(keys: trove_frame::FramingKeys) -> Result<(), trove_client::ClientError> {
+/// use std::time::Duration;
+/// use trove_client::{ClientConfig, Event, Session, TestIdentity};
+///
+/// let config = ClientConfig::new(TestIdentity::new(12_345_678)?, "STABLE-103-455");
+/// let mut session = Session::connect("127.0.0.1:6560", keys, config).await?;
+/// session.login().await?;
+/// for record in &session.trace().stages {
+///     println!("{} took {:?} ms", record.stage, record.duration_ms());
+/// }
+/// while let Some(event) = session.poll_event_for(Duration::from_secs(5)).await? {
+///     if event.is_other_entity() {
+///         println!("{event:?}");
+///     }
+/// }
+/// session.close().await;
+/// # Ok(()) }
+/// ```
+pub struct Session {
+    keys: FramingKeys,
+    frame_config: FrameConfig,
+    timeouts: Timeouts,
+    limits: Limits,
+    as_target: CheckedTarget,
+    machine: Machine,
+    as_conn: Option<Connection>,
+    world: Option<Connection>,
+    mapdata: Option<Connection>,
+    failed: bool,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("as_target", &self.as_target.display())
+            .field("stage", &self.machine.current())
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// A session that will connect to `as_target` (already checked by the guard). No I/O yet;
+    /// [`Session::login`] or [`Session::advance_to`] starts it.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Config`] for invalid settings.
+    pub fn new(
+        as_target: CheckedTarget,
+        keys: FramingKeys,
+        config: ClientConfig,
+    ) -> Result<Self, ClientError> {
+        config.validate()?;
+        let frame_config = FrameConfig {
+            strictness: Strictness::Strict,
+            max_body_len: config.limits.max_body_len,
+            max_inflated_len: config.limits.max_inflated_len,
+            deflate_level: choices::DEFLATE_LEVEL,
+        };
+        Ok(Self {
+            keys,
+            frame_config,
+            timeouts: config.timeouts,
+            limits: config.limits,
+            as_target,
+            machine: Machine::new(&config, Instant::now()),
+            as_conn: None,
+            world: None,
+            mapdata: None,
+            failed: false,
+        })
+    }
+
+    /// Checks `as_addr` (`ip:port`, `[ipv6]:port` or `host:port`) with the guard, resolving a
+    /// host name once, and connects to the auth server.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Guard`] when the address is refused (the rule is named), otherwise any
+    /// error of [`Session::advance_to`].
+    pub async fn connect(
+        as_addr: &str,
+        keys: FramingKeys,
+        config: ClientConfig,
+    ) -> Result<Self, ClientError> {
+        let target = guard::resolve(as_addr, config.timeouts.connect).await?;
+        let mut session = Self::new(target, keys, config)?;
+        session.advance_to(Stage::AsConnect).await?;
+        Ok(session)
+    }
+
+    // ----- state -------------------------------------------------------------------------------
+
+    /// The first stage not yet reached ([`Stage::InGame`] once logged in).
+    #[must_use]
+    pub fn stage(&self) -> Stage {
+        self.machine.current()
+    }
+
+    /// Whether the login is complete and the session still runs: false again once an error or
+    /// the server ended it ([`Event::Disconnected`] with `session_ended`).
+    #[must_use]
+    pub fn is_in_game(&self) -> bool {
+        self.machine.in_game() && !self.failed && !self.machine.ended()
+    }
+
+    /// The stage-by-stage record of the login so far.
+    #[must_use]
+    pub fn trace(&self) -> &Trace {
+        self.machine.trace()
+    }
+
+    /// The record of one stage.
+    #[must_use]
+    pub fn stage_record(&self, stage: Stage) -> Option<&StageRecord> {
+        self.machine.trace().stage(stage)
+    }
+
+    /// The player's own entity id, from `WORLD_LOCAL_PLAYER_LOADED`.
+    #[must_use]
+    pub fn own_entity_id(&self) -> Option<u64> {
+        self.machine.own_entity()
+    }
+
+    /// The world address the auth server assigned.
+    #[must_use]
+    pub fn world_address(&self) -> Option<&WorldAddress> {
+        self.machine.world_address()
+    }
+
+    /// The channel id from `$Channel_World#<n>`, if one arrived.
+    #[must_use]
+    pub fn channel_id(&self) -> Option<u64> {
+        self.machine.channel_id()
+    }
+
+    /// The checked auth-server destination.
+    #[must_use]
+    pub fn as_target(&self) -> &CheckedTarget {
+        &self.as_target
+    }
+
+    /// The peer address of a connection, while it is open.
+    #[must_use]
+    pub fn peer(&self, conn: Conn) -> Option<SocketAddr> {
+        self.conn_ref(conn).map(|c| c.peer)
+    }
+
+    /// Milliseconds since the session was created.
+    #[must_use]
+    pub fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.machine.started().elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    // ----- login -------------------------------------------------------------------------------
+
+    /// Runs the login until `target` is reached: every stage before it, in order, each within
+    /// the stage timeout. Nothing of a later stage is sent. Returns at once when `target` is
+    /// already reached.
+    ///
+    /// # Errors
+    ///
+    /// The first [`ClientError`] of the login; it is also recorded in the stage's trace record,
+    /// and the session cannot continue afterwards ([`ClientError::Ended`]).
+    pub async fn advance_to(&mut self, target: Stage) -> Result<(), ClientError> {
+        if self.failed {
+            return Err(ClientError::Ended);
+        }
+        // Always widen the range first: that also moves the stage marker past stages whose facts
+        // came in while an earlier stage ran (a player loaded before WORLD_READY went out), so
+        // `stage` and `step` keep up with the facts. `drive` returns at once when `target` is
+        // already reached.
+        self.machine.allow(target, Instant::now());
+        let result = self.drive(target).await;
+        if let Err(error) = &result {
+            tracing::debug!(stage = %self.machine.current(), %error, "login stage failed");
+            self.machine.fail(error, Instant::now());
+            self.failed = true;
+        }
+        result
+    }
+
+    /// Runs the next login stage and returns the stage reached.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::advance_to`]; [`ClientError::WrongStage`] when already in game.
+    pub async fn step(&mut self) -> Result<Stage, ClientError> {
+        let stage = self.machine.current();
+        if stage == Stage::InGame {
+            return Err(ClientError::WrongStage {
+                stage,
+                what: "the login is complete",
+            });
+        }
+        self.advance_to(stage).await?;
+        Ok(stage)
+    }
+
+    /// Runs the whole login to [`Stage::InGame`] and returns the trace.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::advance_to`].
+    pub async fn login(&mut self) -> Result<&Trace, ClientError> {
+        self.advance_to(Stage::InGame).await?;
+        Ok(self.machine.trace())
+    }
+
+    async fn drive(&mut self, target: Stage) -> Result<(), ClientError> {
+        loop {
+            self.run_actions().await?;
+            self.seal_outgoing()?;
+            self.flush_all().await?;
+            if self.machine.reached(target) {
+                return Ok(());
+            }
+            let stage = self.machine.current();
+            let deadline = deadline_after(self.machine.stage_started(), self.timeouts.stage);
+            match self.next_input(deadline).await {
+                Input::Deadline => {
+                    return Err(ClientError::Timeout {
+                        stage,
+                        waiting_for: self.machine.waiting_for(),
+                        after: self.timeouts.stage,
+                    });
+                }
+                input => self.handle(input)?,
+            }
+        }
+    }
+
+    async fn run_actions(&mut self) -> Result<(), ClientError> {
+        while let Some(action) = self.machine.take_action() {
+            let (conn, target) = match action {
+                Connect::As => (Conn::As, self.as_target.clone()),
+                Connect::World(address) => {
+                    // A world address comes from the server: it passes the guard before any
+                    // connection attempt, and a host name is resolved exactly once.
+                    let target =
+                        guard::resolve_host(&address.host, address.port, self.timeouts.connect)
+                            .await?;
+                    (Conn::World, target)
+                }
+                Connect::MapData => {
+                    let peer = self
+                        .world
+                        .as_ref()
+                        .map(|c| c.peer)
+                        .ok_or(ClientError::Closed {
+                            conn: Conn::World,
+                            stage: self.machine.current(),
+                        })?;
+                    let checked = guard::check_socket_addr(choices::mapdata_target(peer))?;
+                    (Conn::MapData, CheckedTarget::from(checked))
+                }
+            };
+            let (stream, checked) = guard::connect(&target, self.timeouts.connect)
+                .await
+                .map_err(|source| ClientError::Connect {
+                    conn,
+                    target: target.display().to_owned(),
+                    source,
+                })?;
+            tracing::debug!(%conn, peer = %checked, rule = checked.rule(), "connected");
+            let connection =
+                Connection::new(conn, stream, checked.addr(), &self.keys, &self.frame_config);
+            *self.slot(conn) = Some(connection);
+            self.machine.connected(conn, Instant::now());
+        }
+        Ok(())
+    }
+
+    // ----- in game -----------------------------------------------------------------------------
+
+    /// The next event, or `None` when `deadline` passes first. Answers keepalives on the way.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::WrongStage`] before the login is complete, [`ClientError::Ended`] after
+    /// the session ended (the [`Event::Disconnected`] that ended it is handed out first), and
+    /// fatal protocol errors (an XC challenge, a malformed message, a broken limit).
+    pub async fn poll_event(&mut self, deadline: Instant) -> Result<Option<Event>, ClientError> {
+        if let Some(event) = self.machine.pop_event() {
+            return Ok(Some(event));
+        }
+        if self.failed || self.machine.ended() {
+            return Err(ClientError::Ended);
+        }
+        if !self.machine.in_game() {
+            return Err(ClientError::WrongStage {
+                stage: self.machine.current(),
+                what: "events are handed out in game; call login first",
+            });
+        }
+        let result = self.poll_event_inner(deadline).await;
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    async fn poll_event_inner(&mut self, deadline: Instant) -> Result<Option<Event>, ClientError> {
+        loop {
+            self.seal_outgoing()?;
+            self.flush_all().await?;
+            if let Some(event) = self.machine.pop_event() {
+                return Ok(Some(event));
+            }
+            if self.machine.ended() {
+                return Err(ClientError::Ended);
+            }
+            match self.next_input(deadline).await {
+                Input::Deadline => return Ok(None),
+                input => self.handle(input)?,
+            }
+        }
+    }
+
+    /// [`Session::poll_event`] with a timeout instead of a deadline.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::poll_event`].
+    pub async fn poll_event_for(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<Event>, ClientError> {
+        self.poll_event(deadline_after(Instant::now(), timeout))
+            .await
+    }
+
+    /// The next event within `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Timeout`] when none arrives in time, otherwise as [`Session::poll_event`].
+    pub async fn next_event(&mut self, timeout: Duration) -> Result<Event, ClientError> {
+        self.poll_event_for(timeout)
+            .await?
+            .ok_or(ClientError::Timeout {
+                stage: Stage::InGame,
+                waiting_for: "an event",
+                after: timeout,
+            })
+    }
+
+    /// Waits up to `timeout` for an event matching `wanted`, answering keepalives and skipping
+    /// other events on the way.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Timeout`] when no matching event arrives in time, otherwise as
+    /// [`Session::poll_event`].
+    pub async fn wait_for_event(
+        &mut self,
+        timeout: Duration,
+        mut wanted: impl FnMut(&Event) -> bool,
+    ) -> Result<Event, ClientError> {
+        let deadline = deadline_after(Instant::now(), timeout);
+        loop {
+            match self.poll_event(deadline).await? {
+                Some(event) if wanted(&event) => return Ok(event),
+                Some(_) => {}
+                None => {
+                    return Err(ClientError::Timeout {
+                        stage: Stage::InGame,
+                        waiting_for: "a matching event",
+                        after: timeout,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Sends one movement step: `WORLD_POSITION_UPDATE`, and `WORLD_ROTATION_UPDATE` when a
+    /// rotation is given (layouts in [`crate::choices`], INFERRED).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::WrongStage`] before the login is complete, [`ClientError::Ended`] after,
+    /// or a send error.
+    pub async fn send_movement(&mut self, step: &Movement) -> Result<(), ClientError> {
+        if self.failed {
+            return Err(ClientError::Ended);
+        }
+        self.machine.queue_movement(step, Instant::now())?;
+        let result = async {
+            self.seal_outgoing()?;
+            self.flush_all().await
+        }
+        .await;
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    /// Sends a net event (`WORLD_NET_EVENT`, msg §3.2) with the player's own entity as the actor.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::WrongStage`] before the login is complete, [`ClientError::Ended`] after,
+    /// or a send error.
+    pub async fn send_net_event(&mut self, event: &NetEvent) -> Result<(), ClientError> {
+        if self.failed {
+            return Err(ClientError::Ended);
+        }
+        self.machine.queue_net_event(event, Instant::now())?;
+        let result = async {
+            self.seal_outgoing()?;
+            self.flush_all().await
+        }
+        .await;
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    /// Switches the player's class: `SetClass` with `(int class, uint 0)` ([`NetEvent::set_class`]).
+    /// The server answers nothing to the sender (troved tells the other players).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn switch_class(&mut self, class: i64) -> Result<(), ClientError> {
+        self.send_net_event(&NetEvent::set_class(class)).await
+    }
+
+    /// Closes every connection: queued frames are written, then each socket is shut down (FIN)
+    /// and drained until the server closes its side, all within one close timeout. The protocol
+    /// has no goodbye message (frame §7); a server that does not close its side after the FIN
+    /// makes the summary say `clean: false`.
+    pub async fn close(mut self) -> CloseSummary {
+        let stage = self.machine.current();
+        let _ = self.seal_outgoing();
+        let budget = self.timeouts.close;
+        let _ = tokio::time::timeout(budget, self.flush_all()).await;
+        let connections: Vec<Connection> = [Conn::MapData, Conn::World, Conn::As]
+            .into_iter()
+            .filter_map(|conn| self.slot(conn).take())
+            .collect();
+        let shutdowns =
+            futures::future::join_all(connections.into_iter().map(Connection::shutdown));
+        let clean = tokio::time::timeout(budget, shutdowns).await.is_ok();
+        let summary = CloseSummary {
+            elapsed_ms: self.elapsed_ms(),
+            stage,
+            events_dropped: self.machine.dropped_events(),
+            clean,
+        };
+        tracing::debug!(?summary, "session closed");
+        summary
+    }
+
+    // ----- plumbing ----------------------------------------------------------------------------
+
+    fn slot(&mut self, conn: Conn) -> &mut Option<Connection> {
+        match conn {
+            Conn::As => &mut self.as_conn,
+            Conn::World => &mut self.world,
+            Conn::MapData => &mut self.mapdata,
+        }
+    }
+
+    fn conn_ref(&self, conn: Conn) -> Option<&Connection> {
+        match conn {
+            Conn::As => self.as_conn.as_ref(),
+            Conn::World => self.world.as_ref(),
+            Conn::MapData => self.mapdata.as_ref(),
+        }
+    }
+
+    /// Seals every queued message into its connection's output buffer.
+    fn seal_outgoing(&mut self) -> Result<(), ClientError> {
+        while let Some(out) = self.machine.take_send() {
+            match self.slot(out.conn).as_mut() {
+                Some(connection) => {
+                    connection
+                        .seal(out.framing, &out.payload)
+                        .map_err(|source| ClientError::Frame {
+                            conn: out.conn,
+                            source,
+                        })?
+                }
+                None => self.machine.note(format!(
+                    "a frame for the closed {} connection was dropped",
+                    out.conn
+                )),
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes every connection's sealed frames, each within the send timeout.
+    async fn flush_all(&mut self) -> Result<(), ClientError> {
+        let timeout = self.timeouts.send;
+        for conn in [Conn::As, Conn::World, Conn::MapData] {
+            let Some(connection) = self.slot(conn).as_mut() else {
+                continue;
+            };
+            if !connection.has_pending() {
+                continue;
+            }
+            match tokio::time::timeout(timeout, connection.flush()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(source)) => return Err(ClientError::Io { conn, source }),
+                Err(_) => {
+                    return Err(ClientError::SendTimeout {
+                        conn,
+                        after: timeout,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn next_input(&mut self, deadline: Instant) -> Input {
+        let timer = self.machine.timer_deadline();
+        tokio::select! {
+            segment = next_segment(&mut self.as_conn) => Input::Segment(Conn::As, segment),
+            segment = next_segment(&mut self.world) => Input::Segment(Conn::World, segment),
+            segment = next_segment(&mut self.mapdata) => Input::Segment(Conn::MapData, segment),
+            () = sleep_until(timer) => Input::Timer,
+            () = tokio::time::sleep_until(deadline) => Input::Deadline,
+        }
+    }
+
+    fn handle(&mut self, input: Input) -> Result<(), ClientError> {
+        let now = Instant::now();
+        match input {
+            Input::Segment(conn, Some(Ok(segment))) => self.on_segment(conn, segment, now),
+            Input::Segment(conn, Some(Err(error))) => {
+                if let Some(connection) = self.slot(conn).as_mut() {
+                    connection.stop_reading();
+                }
+                // In game the end of any connection is an event. During the login only the
+                // map-data connection may end, once WORLD_POST_LOGIN_ACK_ACK arrived: P1 then just
+                // stops reading it (msg §3.3, frame §7), however it ended (close, reset or a bad
+                // frame), so it is handled like a close here too.
+                let survivable = self.machine.in_game()
+                    || (conn == Conn::MapData && self.machine.mapdata_acked());
+                if !survivable {
+                    return Err(match error {
+                        FrameError::Io(source) => ClientError::Io { conn, source },
+                        source => ClientError::Frame { conn, source },
+                    });
+                }
+                let reason = match error {
+                    FrameError::Io(source) => format!("i/o error: {source}"),
+                    source => format!("malformed frame: {source}"),
+                };
+                self.drop_connection(conn);
+                self.machine.closed(conn, &reason, now)
+            }
+            Input::Segment(conn, None) => {
+                self.drop_connection(conn);
+                self.machine.closed(conn, "closed by the server", now)
+            }
+            Input::Timer => {
+                self.machine.timer(now);
+                Ok(())
+            }
+            Input::Deadline => Ok(()),
+        }
+    }
+
+    fn drop_connection(&mut self, conn: Conn) {
+        if let Some(connection) = self.slot(conn).take() {
+            tracing::debug!(%conn, peer = %connection.peer, reading = connection.is_reading(), "connection ended");
+        }
+    }
+
+    fn on_segment(
+        &mut self,
+        conn: Conn,
+        segment: Segment,
+        now: Instant,
+    ) -> Result<(), ClientError> {
+        for anomaly in &segment.anomalies {
+            self.machine
+                .note(format!("frame anomaly on the {conn} connection: {anomaly}"));
+        }
+        let flag = segment.flag;
+        let mut count = 0usize;
+        // The split counts each message's fields before it allocates them and stops after the
+        // frame's message limit, so a hostile payload costs at most the configured limits.
+        for split in split_messages_with(segment.payload, self.limits.parse_limits()) {
+            count += 1;
+            if count > self.limits.max_messages_per_frame {
+                return Err(ClientError::Limit {
+                    conn,
+                    what: "messages in one frame",
+                    limit: self.limits.max_messages_per_frame as u64,
+                });
+            }
+            match split.message {
+                Ok(raw) => self.machine.message(conn, flag, &raw, &split.bytes, now)?,
+                Err(Anomaly::Body {
+                    error: FieldsError::TooManyFields { limit },
+                    ..
+                }) => {
+                    return Err(ClientError::Limit {
+                        conn,
+                        what: "fields in one message",
+                        limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                    });
+                }
+                Err(anomaly) => return Err(ClientError::Malformed { conn, anomaly }),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `start + timeout`, saturating instead of panicking for absurdly long timeouts.
+pub(crate) fn deadline_after(start: Instant, timeout: Duration) -> Instant {
+    const FAR: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
+    start
+        .checked_add(timeout)
+        .or_else(|| start.checked_add(FAR))
+        .unwrap_or(start)
+}
+
+async fn next_segment(connection: &mut Option<Connection>) -> Option<Result<Segment, FrameError>> {
+    match connection {
+        Some(connection) => connection.next_segment().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}

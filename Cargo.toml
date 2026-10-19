@@ -1,0 +1,86 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# internal
+trove-admin = { path = "crates/trove-admin" }
+trove-client = { path = "crates/trove-client" }
+trove-codec = { path = "crates/trove-codec" }
+trove-content = { path = "crates/trove-content" }
+trove-frame = { path = "crates/trove-frame" }
+trove-proto-gen = { path = "crates/trove-proto-gen" }
+trove-schema = { path = "crates/trove-schema" }
+trove-store = { path = "crates/trove-store" }
+trove-world = { path = "crates/trove-world" }
+
+# runtime
+tokio = { version = "1.53", features = ["full"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+bytes = "1"
+futures = "0.3"
+
+# frame layer
+aes = "0.9"
+cfb-mode = "0.9"
+cipher = "0.5"
+flate2 = "1"
+
+# errors, data, config
+thiserror = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+zeroize = "1"
+roxmltree = "0.21"
+sha2 = "0.11"
+hex = "0.4"
+
+# networking and session tokens
+ipnet = { version = "2.12", features = ["serde"] }
+getrandom = "0.4"
+
+# storage
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+# cli, logging, service
+clap = { version = "4.6", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+sd-notify = "0.5"
+
+# content and captures
+binrw = "0.15"
+globset = "0.4"
+regex = "1"
+pcap-file = "2"
+etherparse = "0.21"
+
+# codegen
+quote = "1"
+proc-macro2 = "1"
+prettyplease = "0.3"
+syn = { version = "3", features = ["full"] }
+heck = "0.5"
+
+# tests
+tempfile = "3"
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+# Dependencies (aes, flate2, bundled SQLite) are hot paths in tests and replays; optimise them in dev builds.
+[profile.dev.package."*"]
+opt-level = 2
