@@ -30,7 +30,7 @@ use tracing::{error, info};
 use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount,
     ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus, SessionInfo,
-    TableChanges, WorldPvpReport, WorldResetReport, WorldSummary,
+    TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{AdminBackend, AdminError, Request, Timestamp, WorldRef, to_result};
@@ -406,6 +406,7 @@ fn world_summary(world: &World, areas: usize, players: usize) -> Option<WorldSum
         areas: u32::try_from(areas).unwrap_or(u32::MAX),
         players: u32::try_from(players).unwrap_or(u32::MAX),
         pvp: world.pvp,
+        protection: world.protection,
     })
 }
 
@@ -628,6 +629,23 @@ impl Backend {
                 let world = summary
                     .ok_or_else(|| AdminError::internal("cornerstone worlds are not listed"))?;
                 to_result(&WorldPvpReport { world, changed })
+            }
+            Request::WorldProtection(params) => {
+                let (summary, changed) = self
+                    .world(move |store, host| {
+                        let world = resolve_world(store, &params.world)?;
+                        let changed =
+                            host.set_protection(store, actor, world.id, params.enabled, None)?;
+                        let world = store
+                            .worlds()
+                            .get(world.id)?
+                            .ok_or(StoreError::WorldNotFound(world.id))?;
+                        Ok((summary_on_host(store, host, &world)?, changed))
+                    })
+                    .await?;
+                let world = summary
+                    .ok_or_else(|| AdminError::internal("cornerstone worlds are not listed"))?;
+                to_result(&WorldProtectionReport { world, changed })
             }
             Request::WorldProtect(params) => {
                 let bounds = trove_store::Aabb::new(params.aabb.min(), params.aabb.max())

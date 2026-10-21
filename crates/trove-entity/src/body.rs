@@ -47,6 +47,22 @@ pub enum Val {
     Null,
     /// `custom` fields: an embedded entity.
     Entity(EmbeddedEntity),
+    /// `custom` fields: an entity the client builds from its own prefab, with this id; the
+    /// payload `00 [uleb len][path][zigzag id]` ([`Val::prefab`]).
+    Prefab(Vec<u8>),
+}
+
+impl Val {
+    /// A `custom` value the client fills by building the prefab at `path` (the short form, as
+    /// class files write it: `abilities/knight/basic_melee`) and giving it `id` (FACT, the pointer
+    /// reader `FUN_140762660`; docs/research/protocol-map/player-build.md section 2.2).
+    pub fn prefab(path: &str, id: i64) -> Self {
+        let mut payload = vec![0x00];
+        trove_content::varint::write_uleb(path.len() as u64, &mut payload);
+        payload.extend_from_slice(path.as_bytes());
+        trove_content::varint::write_uleb(zigzag(id), &mut payload);
+        Self::Prefab(payload)
+    }
 }
 
 /// An entity embedded in a `custom` field: an item in a slot, an ability in an ability slot.
@@ -276,7 +292,7 @@ fn check(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
         | (T::Double, Val::F64(_))
         | (T::Int64 | T::Uint64, Val::I64(_))
         | (T::String | T::Formatstring, Val::Str(_))
-        | (T::Custom, Val::Null | Val::Entity(_)) => Ok(()),
+        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab(_)) => Ok(()),
         (T::Vector2, Val::Floats(v)) if v.len() == 2 => Ok(()),
         (T::Vector3, Val::Floats(v)) if v.len() == 3 => Ok(()),
         (T::Vector4 | T::Quaternion, Val::Floats(v)) if v.len() == 4 => Ok(()),
@@ -378,7 +394,7 @@ fn kind_name(value: &Val) -> &'static str {
         Val::List(_) => "a list",
         Val::Map(_) => "a map",
         Val::StrMap(_) => "a string map",
-        Val::Null | Val::Entity(_) => "a pointer",
+        Val::Null | Val::Entity(_) | Val::Prefab(_) => "a pointer",
     }
 }
 
@@ -441,6 +457,7 @@ fn tree<'a>(value: &'a Val, element: Option<&ElementDef>) -> Value<'a> {
             header_extra: [0, 0],
         },
         Val::Null => Value::Pointer(Pointer::Null),
+        Val::Prefab(payload) => Value::Pointer(Pointer::Other(payload)),
         Val::Entity(entity) => Value::Pointer(Pointer::Entity(binfab::Entity {
             kind: entity.kind,
             id: entity.id,
@@ -652,5 +669,13 @@ mod tests {
         };
         assert_eq!((read.kind, read.id), (0x4e, 77));
         assert_eq!(read.component(0x62), Some(&[0x1e][..]));
+        // The prefab form: 00, the path's length and bytes, the zigzag id.
+        let prefab = Val::prefab("abilities/jump/multi", 300);
+        let mut out = Vec::new();
+        binfab::encode_value(&tree(&prefab, None), &mut out);
+        let mut expected = vec![24, 0x00, 20];
+        expected.extend_from_slice(b"abilities/jump/multi");
+        expected.extend_from_slice(&[0xd8, 0x04]);
+        assert_eq!(out, expected);
     }
 }

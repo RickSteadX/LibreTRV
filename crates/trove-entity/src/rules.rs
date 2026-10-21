@@ -14,6 +14,7 @@
 //! | `level` | shows the active class's level from 0x14 f0 and marks it owned when f4 is 1 | `FUN_140645690`, `FUN_1406462e0` |
 //! | `body` | loads the skeleton 0x50 f0 and hangs the parts of f1 on it; without them nothing is drawn | `FUN_14027bd30` |
 //! | `animation` | loads the animation set 0x52 f0 | `FUN_1405fb140` |
+//! | `bindings` | on a key press reads equipment 0x84 f0 at the key's slot type (53 entries, no bounds check) and uses the item in that global inventory slot; the jump needs slot type 40 bound, the left mouse button slot type 17; 400 + i is ability bar 0x194 slot i | `FUN_1401ff8c0`, `FUN_1407c1c80`, `FUN_1408d5060`, player-build.md section 2 |
 
 use trove_content::binfab::{self, Object, Value};
 
@@ -31,6 +32,12 @@ const ACCOUNT_WIDE: [i64; 14] = [17, 21, 23, 25, 28, 29, 30, 32, 33, 34, 35, 36,
 const CLAMP: f32 = 1e9;
 /// The per-class vectors of 0x14 have one entry per class.
 const CLASS_COUNT: usize = 18;
+/// Equipment slot types (the table at `0x141351520`).
+const SLOT_TYPES: usize = 53;
+/// The slot types a player needs bound: 17 the basic ability (left mouse), 40 the jump.
+const NEEDED_BINDINGS: [(usize, &str); 2] = [(17, "basic ability"), (40, "jump")];
+/// The ability bar's range of global inventory slots.
+const BAR_GLOBAL: std::ops::Range<i64> = 400..700;
 
 /// A rule the entity breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +290,42 @@ pub fn check_own_player(entity: &[u8]) -> Vec<Violation> {
         }
         None => fail("body", "0x50 is missing or does not parse".into()),
     }
+    // The key bindings.
+    let bindings: Option<Vec<i64>> = doc(0x84).as_ref().and_then(|d| {
+        d.root()?
+            .items(0)?
+            .iter()
+            .map(Value::as_zigzag)
+            .collect::<Option<Vec<_>>>()
+    });
+    let bar_doc = doc(0x194);
+    let bar = bar_doc
+        .as_ref()
+        .and_then(binfab::Document::root)
+        .and_then(|r| r.items(0));
+    match bindings {
+        Some(bindings) if bindings.len() == SLOT_TYPES => {
+            for (slot_type, what) in NEEDED_BINDINGS {
+                let global = bindings[slot_type];
+                let filled = BAR_GLOBAL.contains(&global)
+                    && usize::try_from(global - BAR_GLOBAL.start)
+                        .ok()
+                        .and_then(|i| bar?.get(i))
+                        .is_some_and(slot_is_filled);
+                if !filled {
+                    fail(
+                        "bindings",
+                        format!("slot type {slot_type} ({what}) is not bound to a filled bar slot"),
+                    );
+                }
+            }
+        }
+        Some(bindings) => fail(
+            "bindings",
+            format!("0x84 f0 has {} entries, not {SLOT_TYPES}", bindings.len()),
+        ),
+        None => fail("bindings", "0x84 f0 is missing or does not parse".into()),
+    }
     let animation = doc(0x52);
     if animation
         .as_ref()
@@ -293,6 +336,24 @@ pub fn check_own_player(entity: &[u8]) -> Vec<Violation> {
         fail("animation", "0x52 has no animation set".into());
     }
     out
+}
+
+/// Whether an inventory slot object holds an item: its field 0 a pointer that is not null.
+fn slot_is_filled(slot: &Value<'_>) -> bool {
+    let object = match slot {
+        Value::Object(object) => object,
+        Value::Sections(sections) => match sections.first() {
+            Some(object) => object,
+            None => return false,
+        },
+        _ => return false,
+    };
+    matches!(
+        object.get(0),
+        Some(Value::Pointer(
+            binfab::Pointer::Entity(_) | binfab::Pointer::Other(_)
+        ))
+    )
 }
 
 fn sign(value: f32) -> &'static str {
@@ -391,13 +452,36 @@ mod tests {
         .unwrap();
         let mut anim = Body::new(0x52).unwrap();
         anim.set(0, Val::Str("zq.gsf".into())).unwrap();
+        let mut bar = Body::new(0x194).unwrap();
+        let ability = |path: &str, id| {
+            Val::Obj(
+                Obj::new()
+                    .with(0, Val::prefab(path, id))
+                    .with(1, Val::Int(1)),
+            )
+        };
+        bar.set(
+            0,
+            Val::List(vec![
+                ability("abilities/zq/basic", 5),
+                ability("abilities/jump/multi", 6),
+            ]),
+        )
+        .unwrap();
+        let mut bindings = vec![Val::Int(-1); SLOT_TYPES];
+        bindings[17] = Val::Int(400);
+        bindings[40] = Val::Int(401);
+        let mut equipment = Body::new(0x84).unwrap();
+        equipment.set(0, Val::List(bindings)).unwrap();
         let mut entity = EntityBuilder::new(0, 1);
         entity
             .push(&hp)
             .push(stats_body)
             .push(&class)
             .push(&rig)
-            .push(&anim);
+            .push(&anim)
+            .push(&bar)
+            .push(&equipment);
         entity.assemble()
     }
 
@@ -426,6 +510,23 @@ mod tests {
         for bad in [0.0, 2000.0, f64::NAN] {
             assert_eq!(rules(&player(Some(bad), &ok)), ["alive"], "{bad}");
         }
+        // The generic profile's binding table: the jump pointing past the bar's filled slots.
+        let entity = player(Some(1000.0), &ok);
+        let parsed = binfab::parse_entity(&entity).unwrap();
+        let mut bindings = vec![Val::Int(-1); SLOT_TYPES];
+        bindings[17] = Val::Int(400);
+        bindings[40] = Val::Int(417);
+        let mut equipment = Body::new(0x84).unwrap();
+        equipment.set(0, Val::List(bindings)).unwrap();
+        let mut rebuilt = EntityBuilder::new(0, 1);
+        for (wire, body) in &parsed.components {
+            if *wire == 0x84 {
+                rebuilt.push(&equipment);
+            } else {
+                rebuilt.push_raw(*wire, body.to_vec());
+            }
+        }
+        assert_eq!(rules(&rebuilt.assemble()), ["bindings"]);
         // A Maximum of 0.5 on MaxHealth.
         let capped = stats(1000.0, vec![(0, modifier(2, 6, 0.5))]);
         assert!(rules(&player(None, &capped)).contains(&"alive"));

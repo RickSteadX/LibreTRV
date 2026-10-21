@@ -119,7 +119,9 @@ pub enum Event {
         column: ColumnBlob,
         /// Whether field 3, the 16 chunks' overrides, came with it.
         overrides: bool,
-        /// Field 4: set on the columns of a connection's first batch (OBSERVED).
+        /// Whether field 4, the column's owner (an entity id, applied with field 5; FACT,
+        /// docs/research/protocol-map/mining.md section 2.3), came and is not 0: the official hub
+        /// entry's columns carry 1 (OBSERVED).
         entry: bool,
     },
     /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z}`: the server let go of the column at `x`, `z` (INFERRED

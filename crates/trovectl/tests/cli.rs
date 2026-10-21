@@ -172,6 +172,7 @@ impl AdminBackend for Fake {
                     areas: 1,
                     players: 0,
                     pvp: false,
+                    protection: true,
                 },
                 chunk_edits_removed: 42,
                 objects_removed: 0,

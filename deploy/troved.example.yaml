@@ -102,6 +102,13 @@ world:
   # Unload columns more than radius + 128 blocks away (MAPDATA_COLUMN_NOTICE). The official rule
   # is not known yet, so off by default.
   # map_unload: false
+  # The official hub's columns past the entry's: every column a capture's walk around the hub
+  # received, cut by `trovecap map-columns` from the redacted session. Streaming sends a captured
+  # column where the file has one and the flat ground only where it has none; the hub's terrain
+  # takes their cells. Needs entry_content and map_stream: true. The file comes from a private
+  # capture: keep it 0600 as trovecap writes it. `troved check-config` loads it and prints its
+  # counts and bounds.
+  # map_columns: /var/lib/troved/hub.map-columns.jsonl
 
 store:
   # SQLite database (WAL). Lives in troved's StateDirectory.
@@ -114,7 +121,8 @@ admin:
   group: troved-admin
   # Local account ids (the ID column of `trovectl account list`, never a Glyph id) whose in-game
   # chat lines starting with "!" are admin commands: !help, !where, !spawn <name> [count] (which
-  # needs world.spawn_templates), !despawn, !pvp [on|off], !probe <kind> <hi> <light>,
+  # needs world.spawn_templates), !despawn, !pvp [on|off], !protection [on|off] (off, every block
+  # of the captured hub can be mined), !probe <kind> <hi> <light>,
   # !stamp <blueprint> [0|90|180|270] (one of the install's blueprints as blocks and placed
   # objects in front of the admin, stored and audited; needs world.content: install), !unstamp
   # (takes the last stamp back), !blueprints <prefix> and !pickup (takes the nearest placed object

@@ -27,7 +27,7 @@ pub const PUPPET_ATTACK_MAX_SECONDS: f32 = 60.0;
 pub const PUPPET_SPAWN_MAX: u32 = 5;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 25] = [
+pub const METHODS: [&str; 26] = [
     "status",
     "account.list",
     "account.allow",
@@ -47,6 +47,7 @@ pub const METHODS: [&str; 25] = [
     "world.unprotect",
     "world.areas",
     "world.pvp",
+    "world.protection",
     "puppet.add",
     "puppet.list",
     "puppet.status",
@@ -149,6 +150,11 @@ pub enum Request {
     /// other; returns [`WorldPvpReport`](crate::results::WorldPvpReport).
     #[serde(rename = "world.pvp")]
     WorldPvp(WorldPvpParams),
+    /// `world.protection`: turn a world's official protection on or off; off, troved sends the
+    /// world's map data opened, so that every block can be mined, and every player there gets its
+    /// columns again; returns [`WorldProtectionReport`](crate::results::WorldProtectionReport).
+    #[serde(rename = "world.protection")]
+    WorldProtection(WorldProtectionParams),
     /// `world.areas`: a world's protected areas; returns a list of
     /// [`ProtectedArea`](crate::results::ProtectedArea).
     #[serde(rename = "world.areas")]
@@ -274,6 +280,16 @@ pub struct WorldPvpParams {
     /// The world.
     pub world: WorldRef,
     /// PvP on (`true`) or off.
+    pub enabled: bool,
+}
+
+/// Parameters of `world.protection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldProtectionParams {
+    /// The world.
+    pub world: WorldRef,
+    /// Protection on (`true`, the official state) or off.
     pub enabled: bool,
 }
 
@@ -539,6 +555,7 @@ impl Request {
             Self::WorldUnprotect(_) => "world.unprotect",
             Self::WorldAreas(_) => "world.areas",
             Self::WorldPvp(_) => "world.pvp",
+            Self::WorldProtection(_) => "world.protection",
             Self::PuppetAdd(_) => "puppet.add",
             Self::PuppetList => "puppet.list",
             Self::PuppetStatus(_) => "puppet.status",
@@ -575,6 +592,7 @@ impl Request {
             | Self::WorldProtect(_)
             | Self::WorldUnprotect(_)
             | Self::WorldPvp(_)
+            | Self::WorldProtection(_)
             | Self::PuppetAdd(_)
             | Self::PuppetAct(_)
             | Self::PuppetRemove(_) => true,
@@ -859,6 +877,13 @@ mod tests {
                 json!({"method": "world.pvp", "params": {"world": 1, "enabled": true}}),
             ),
             (
+                Request::WorldProtection(WorldProtectionParams {
+                    world: WorldRef::Name(world_name("hub")),
+                    enabled: false,
+                }),
+                json!({"method": "world.protection", "params": {"world": "hub", "enabled": false}}),
+            ),
+            (
                 Request::WorldProtect(WorldProtectParams {
                     world: WorldRef::Name(world_name("hub")),
                     aabb: Aabb::new([-8, 0, -8], [8, 64, 8]).unwrap(),
@@ -987,6 +1012,7 @@ mod tests {
             "world.protect",
             "world.unprotect",
             "world.pvp",
+            "world.protection",
             "puppet.add",
             "puppet.act",
             "puppet.remove",

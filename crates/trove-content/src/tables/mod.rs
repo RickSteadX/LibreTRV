@@ -19,4 +19,7 @@ pub use items::{
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use look::{ClassLook, SKIN_DIR, Skin, SkinPart, class_look, skin};
-pub use palette::{BLOCK_MAPPING_PATH, BlockPalette, PaletteEntry, load_block_palette};
+pub use palette::{
+    BLOCK_MAPPING_PATH, BlockPalette, GENERIC_COLOUR_DIRS, GENERIC_MATERIAL_DIR,
+    GENERIC_MATERIAL_PREFIXES, PaletteEntry, generic_blocks, load_block_palette,
+};

@@ -746,7 +746,10 @@ pub fn parse_block_change(message: &RawMessage) -> Option<([i32; 3], Vec<CellOve
 
 /// `WORLD_MAP_DATA`: the 256-tall column at (`x`, `z`), its zlib `kiwid` base `column`, and, when
 /// given, the 16 chunks' overrides bottom first with field 5 set, as every column that carried
-/// them did; field 4 marks the columns of a connection's first batch (OBSERVED, docs/showcase.md).
+/// them did. `entry` writes field 4 = 1, the owner the official hub entry's columns carry: field 4
+/// is the column's owner, an entity id, which the client applies when field 5 is set, and field 5
+/// alone sets the owner to 0 (FACT, docs/research/protocol-map/mining.md section 2.3). troved's
+/// own columns never carry it; tests use it to build entry columns like the captured ones.
 #[must_use]
 pub fn map_column(
     x: i32,
@@ -1743,6 +1746,13 @@ const CONVEYANCE_SLOT_FIELD: u8 = 0x10;
 const CONVEYANCE_KIND_FIELD: u8 = 0x20;
 const HIDE_MASK_VECTOR: [u8; 5] = [0xbe, 0x02, 0xd0, 0x06, 0x04];
 const VECTOR_END: u8 = 0x08;
+
+/// A component framed for `WORLD_ENTITY_UPDATE` ([`entity_update`]): `[uleb type][uleb body
+/// length][body]`.
+#[must_use]
+pub fn component_bytes(kind: u64, body: &[u8]) -> Vec<u8> {
+    component(kind, body)
+}
 
 /// `[uleb type][uleb body length][body]`.
 fn component(kind: u64, body: &[u8]) -> Vec<u8> {

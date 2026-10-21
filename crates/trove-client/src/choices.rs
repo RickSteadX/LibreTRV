@@ -995,13 +995,17 @@ pub struct SpawnInfo {
 pub fn map_event(msg: &RawMessage) -> Option<Event> {
     let id = msg.type_id;
     if id == msgs::WorldMapData::TYPE_ID {
-        let column = msgs::WorldMapData::from_raw(msg).ok()?;
+        // Field 4 is an owner's entity id, wider than the schema's u32: read it raw.
+        let owner = msg.field(4).and_then(|field| field.value.as_int());
+        let mut typed = msg.clone();
+        typed.fields.retain(|field| field.num != 4);
+        let column = msgs::WorldMapData::from_raw(&typed).ok()?;
         Some(Event::MapColumn {
             x: column.x.unwrap_or(0),
             z: column.z.unwrap_or(0),
             column: ColumnBlob::new(column.column),
             overrides: column.overrides.is_some(),
-            entry: column.entry_column.is_some_and(|value| value != 0),
+            entry: owner.is_some_and(|value| value != 0),
         })
     } else if id == msgs::MapdataColumnNotice::TYPE_ID {
         let notice = msgs::MapdataColumnNotice::from_raw(msg).ok()?;

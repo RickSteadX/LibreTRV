@@ -16,6 +16,8 @@
 //! The triple of fields 0 to 2 is unique across the 329 entries, consistent with a material to
 //! placeable mapping.
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::binfab::{self, Value};
@@ -126,9 +128,107 @@ pub fn load_block_palette(install: &Install) -> Result<BlockPalette, Error> {
     BlockPalette::parse(&install.read(BLOCK_MAPPING_PATH)?)
 }
 
+/// The palette folder of the generic building materials.
+pub const GENERIC_MATERIAL_DIR: &str = "placeable/block/textured/";
+/// The generic building materials' name prefixes.
+pub const GENERIC_MATERIAL_PREFIXES: [&str; 4] = ["stone_", "brick_", "log_", "leaf_"];
+/// The palette folders whose colour families [`generic_blocks`] takes in rounds, in this order.
+pub const GENERIC_COLOUR_DIRS: [&str; 2] = ["placeable/block/color/", "placeable/block/glass/"];
+
+/// The generic blocks of `palette`, in fill order: the building blocks troved gives every new
+/// player (the owner's decision of 2026-10-21, docs/showcase.md), each path once:
+///
+/// 1. the building materials: entries directly under [`GENERIC_MATERIAL_DIR`] whose name starts
+///    with one of [`GENERIC_MATERIAL_PREFIXES`], in palette order;
+/// 2. then the colours, in rounds: round k takes the k-th shade of every colour family of each of
+///    [`GENERIC_COLOUR_DIRS`] in turn. A family is a name without its trailing `_<digits>`;
+///    families and shades keep palette order.
+#[must_use]
+pub fn generic_blocks(palette: &BlockPalette) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let paths: Vec<&str> = palette
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| seen.insert(path.to_ascii_lowercase()))
+        .collect();
+    let name_in = |path: &str, dir: &str| -> Option<String> {
+        let lower = path.to_ascii_lowercase();
+        let name = lower.strip_prefix(dir)?;
+        (!name.is_empty() && !name.contains('/')).then(|| name.to_owned())
+    };
+    let mut out: Vec<String> = paths
+        .iter()
+        .filter(|path| {
+            name_in(path, GENERIC_MATERIAL_DIR).is_some_and(|name| {
+                GENERIC_MATERIAL_PREFIXES
+                    .iter()
+                    .any(|p| name.starts_with(p))
+            })
+        })
+        .map(|path| (*path).to_owned())
+        .collect();
+    // Families per folder, in palette order, each with its shades in palette order.
+    let families: Vec<Vec<(String, Vec<&str>)>> = GENERIC_COLOUR_DIRS
+        .iter()
+        .map(|dir| {
+            let mut families: Vec<(String, Vec<&str>)> = Vec::new();
+            for path in &paths {
+                let Some(name) = name_in(path, dir) else {
+                    continue;
+                };
+                let family = colour_family(&name).to_owned();
+                match families.iter_mut().find(|(f, _)| *f == family) {
+                    Some((_, shades)) => shades.push(path),
+                    None => families.push((family, vec![path])),
+                }
+            }
+            families
+        })
+        .collect();
+    let rounds = families
+        .iter()
+        .flatten()
+        .map(|(_, shades)| shades.len())
+        .max()
+        .unwrap_or(0);
+    for round in 0..rounds {
+        for folder in &families {
+            for (_, shades) in folder {
+                if let Some(path) = shades.get(round) {
+                    out.push((*path).to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A colour family: the name without a trailing `_<digits>`.
+fn colour_family(name: &str) -> &str {
+    match name.rsplit_once('_') {
+        Some((stem, digits))
+            if !stem.is_empty()
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            stem
+        }
+        _ => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_family_is_its_name_without_a_shade_number() {
+        assert_eq!(colour_family("blue_01"), "blue");
+        assert_eq!(colour_family("green_grass"), "green_grass");
+        assert_eq!(colour_family("orange"), "orange");
+        assert_eq!(colour_family("_01"), "_01");
+    }
     use crate::varint::write_uleb;
 
     /// A palette binfab in the 103-455 layout: entries of (f0, f1, f2, path).

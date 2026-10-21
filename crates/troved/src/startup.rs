@@ -25,10 +25,14 @@
 //! 7. Read the product books `world.product_books` names ([`ProductBooks`]) and the class
 //!    templates `world.class_templates` names ([`ClassTemplates`]), if any; without them the store
 //!    answers product lists with an empty book and a class switch gets its reply alone.
+//! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
+//!    streaming sends them past the entry's columns instead of the flat one, where they have one.
 //!
 //! With `world.map_stream`, the server reads the entry's map columns when it starts
 //! ([`crate::world::columns`]) and refuses to start when they cannot be streamed from;
-//! `check-config` reads them the same way and reports what it found.
+//! `check-config` reads them the same way, with the captured columns, and reports what it found,
+//! the official protection the hub's columns carry among it (what `trovectl world protection`
+//! opens, by counts).
 //!
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
 //! (it holds a player's profile), the profile template and the spawn templates are described by
@@ -50,7 +54,7 @@ use trove_world::WorldContent;
 use crate::config::{Config, ContentSource, PlayerSource};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
-use crate::world::columns::HubColumns;
+use crate::world::columns::{CapturedColumns, CapturedColumnsError, HubColumns};
 use crate::world::content::{
     AssembledEntryContent, AssembledError, BaseStats, BuiltEntryContent, CapturedEntryContent,
     CapturedError, ClassTemplates, ClassTemplatesError, ComponentStubs, ComponentStubsError,
@@ -102,6 +106,8 @@ pub struct Prepared {
     pub product_books: Option<Arc<ProductBooks>>,
     /// The class templates, when `world.class_templates` names a file.
     pub class_templates: Option<Arc<ClassTemplates>>,
+    /// The captured map columns past the entry's, when `world.map_columns` names a file.
+    pub map_columns: Option<Arc<CapturedColumns>>,
 }
 
 impl Prepared {
@@ -136,6 +142,7 @@ impl std::fmt::Debug for Prepared {
             .field("spawn_templates", &self.spawn_templates)
             .field("product_books", &self.product_books)
             .field("class_templates", &self.class_templates)
+            .field("map_columns", &self.map_columns)
             .finish()
     }
 }
@@ -241,6 +248,9 @@ pub enum StartupError {
          key"
     )]
     ClassTemplates(#[source] ClassTemplatesError),
+    /// The captured map-column file could not be used.
+    #[error("world.map_columns: {0}; write it again with trovecap map-columns, or remove the key")]
+    MapColumns(#[source] CapturedColumnsError),
     /// Neither the install nor the secrets directory gave key material matching the profile.
     #[error(
         "no framing key and IV match profile {build}: from the install: {install}; from \
@@ -717,6 +727,30 @@ pub fn load_class_templates(config: &Config) -> Result<Option<Arc<ClassTemplates
         .transpose()
 }
 
+/// Step 8: the captured map columns `world.map_columns` names, if any.
+///
+/// # Errors
+///
+/// [`StartupError::MapColumns`].
+pub fn load_map_columns(config: &Config) -> Result<Option<Arc<CapturedColumns>>, StartupError> {
+    config
+        .world
+        .map_columns
+        .as_deref()
+        .map(|path| {
+            CapturedColumns::load(path)
+                .map(Arc::new)
+                .map_err(StartupError::MapColumns)
+        })
+        .transpose()
+}
+
+/// What startup and `check-config` note about the modes of the captured map-column file and its
+/// directory.
+fn map_columns_mode_warnings(path: &Path) -> Vec<String> {
+    content_mode_warnings("world.map_columns", path, "it comes from a private capture")
+}
+
 /// The `!spawn` names whose template `templates` holds, and those whose it does not.
 fn mobs_with_templates(templates: &SpawnTemplates) -> (Vec<&'static str>, Vec<&'static str>) {
     let (with, without): (Vec<&protocol::Mob>, Vec<&protocol::Mob>) = protocol::mobs()
@@ -813,7 +847,24 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         blocks = content.blocks.len(),
         "world content loaded"
     );
-    let entry_content = load_entry_content(config)?;
+    let map_columns = load_map_columns(config)?;
+    let mut entry_content = load_entry_content(config)?;
+    if let Some(captured) = entry_content.as_mut().and_then(Arc::get_mut) {
+        match captured.fill_manifest(map_columns.as_deref()) {
+            (0, 0) => {}
+            (added, 0) => info!(
+                columns = added,
+                "the entry's column manifest lists columns the entry lacks: taken from \
+                 world.map_columns"
+            ),
+            (added, missing) => warn!(
+                added,
+                missing,
+                "the entry's column manifest lists columns neither the entry nor world.map_columns \
+                 has: the client waits for them at \"Entering World\""
+            ),
+        }
+    }
     match (&entry_content, &config.world.entry_content) {
         (Some(captured), Some(path)) => {
             info!(
@@ -920,6 +971,16 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             warn!("{warning}");
         }
     }
+    if let (Some(columns), Some(path)) = (&map_columns, &config.world.map_columns) {
+        info!(
+            file = %path.display(),
+            summary = %columns.summary(),
+            "captured map columns loaded: streaming sends them past the entry's columns"
+        );
+        for warning in map_columns_mode_warnings(path) {
+            warn!("{warning}");
+        }
+    }
     Ok(Prepared {
         fingerprint,
         profile,
@@ -934,6 +995,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         spawn_templates,
         product_books,
         class_templates,
+        map_columns,
     })
 }
 
@@ -1075,6 +1137,24 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         Err(error) => problem(&mut report, error.to_string()),
     }
 
+    let mut loaded_columns = None;
+    if let Some(path) = config.world.map_columns.as_deref() {
+        match CapturedColumns::load(path) {
+            Ok(columns) => {
+                let _ = writeln!(
+                    report,
+                    "captured map columns {}: {}",
+                    path.display(),
+                    columns.summary()
+                );
+                for warning in map_columns_mode_warnings(path) {
+                    let _ = writeln!(report, "warning: {warning}");
+                }
+                loaded_columns = Some(columns);
+            }
+            Err(error) => problem(&mut report, StartupError::MapColumns(error).to_string()),
+        }
+    }
     let mut loaded_entry = None;
     match config.world.entry_content.as_deref() {
         None => {
@@ -1084,7 +1164,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
             );
         }
         Some(path) => match CapturedEntryContent::load(path) {
-            Ok(captured) => {
+            Ok(mut captured) => {
+                let filled = captured.fill_manifest(loaded_columns.as_ref());
                 let captured = Arc::new(captured);
                 loaded_entry = Some(Arc::clone(&captured));
                 let _ = writeln!(
@@ -1093,21 +1174,61 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                     path.display(),
                     captured.summary()
                 );
+                match filled {
+                    (0, 0) => {}
+                    (added, 0) => {
+                        let _ = writeln!(
+                            report,
+                            "the entry's column manifest lists {added} columns the entry lacks: \
+                             taken from world.map_columns"
+                        );
+                    }
+                    (added, missing) => problem(
+                        &mut report,
+                        format!(
+                            "the entry's column manifest lists {missing} columns neither the entry \
+                             nor world.map_columns has ({added} taken from world.map_columns): the \
+                             client waits for them at \"Entering World\""
+                        ),
+                    ),
+                }
                 for warning in entry_content_mode_warnings(path) {
                     let _ = writeln!(report, "warning: {warning}");
                 }
-                if config.world.map_stream {
-                    match HubColumns::from_entry(&captured.map_columns()) {
-                        Ok(columns) => {
+                let messages = captured.map_columns();
+                if config.world.map_stream || !messages.is_empty() {
+                    match HubColumns::from_entry(&messages) {
+                        Ok(mut columns) => {
+                            if config.world.map_stream {
+                                if let Some(extra) = &loaded_columns {
+                                    columns.add_captured(extra);
+                                }
+                                let _ = writeln!(
+                                    report,
+                                    "map streaming: on, radius {} blocks, unloading {}; {}",
+                                    config.world.map_stream_radius,
+                                    if config.world.map_unload { "on" } else { "off" },
+                                    columns.summary()
+                                );
+                            }
                             let _ = writeln!(
                                 report,
-                                "map streaming: on, radius {} blocks, unloading {}; {}",
-                                config.world.map_stream_radius,
-                                if config.world.map_unload { "on" } else { "off" },
-                                columns.summary()
+                                "the hub's official protection: {}; with `trovectl world \
+                                 protection <hub> off` or `!protection off` the columns go out \
+                                 opened",
+                                columns.protection()
                             );
                         }
-                        Err(error) => problem(&mut report, format!("world.map_stream: {error}")),
+                        Err(error) if config.world.map_stream => {
+                            problem(&mut report, format!("world.map_stream: {error}"));
+                        }
+                        Err(error) => {
+                            let _ = writeln!(
+                                report,
+                                "the entry's map columns are not used ({error}): the hub's \
+                                 terrain stays flat"
+                            );
+                        }
                     }
                 }
             }

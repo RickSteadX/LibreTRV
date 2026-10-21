@@ -495,6 +495,79 @@ impl CapturedEntryContent {
         Ok(())
     }
 
+    /// Adds to the map-data phase every column the entry's column manifest
+    /// (`MAPDATA_COLUMN_MANIFEST`) lists but the phase does not carry, from `columns` (the captured
+    /// map columns), as the file holds it, its owner (fields 4 and 5,
+    /// docs/research/protocol-map/mining.md section 2.3) included. A column of a file written
+    /// before `trovecap map-columns` kept owners has no field 4 and gets the one the phase's own
+    /// columns carry, as the entry sent it. Returns how many were added and how many listed
+    /// columns are still missing. The client waits for every
+    /// listed column before it leaves "Entering World" (OBSERVED: with two of 64 missing it stayed
+    /// at 96 %, 2026-10-22); `trovecap world-entry` leaves out a column whose bytes match another
+    /// player's name or entity id, as it did with two plaza columns of the hub capture
+    /// `20261021T213338Z_hub`.
+    pub(crate) fn fill_manifest(
+        &mut self,
+        columns: Option<&crate::world::columns::CapturedColumns>,
+    ) -> (usize, usize) {
+        let origin = |m: &RawMessage| {
+            let int = |n| {
+                m.field(n)
+                    .and_then(|f| f.value.as_int())
+                    .and_then(|v| i32::try_from(v).ok())
+                    .unwrap_or(0)
+            };
+            (int(0), int(1))
+        };
+        let phase = &self.phases[MAP_DATA];
+        let mut carried: std::collections::HashSet<(i32, i32)> = phase
+            .iter()
+            .map(|c| &c.message)
+            .filter(|m| m.type_id == wire::WorldMapData::TYPE_ID)
+            .map(origin)
+            .collect();
+        let entry_owner = phase
+            .iter()
+            .map(|c| &c.message)
+            .filter(|m| m.type_id == wire::WorldMapData::TYPE_ID)
+            .find_map(|m| m.field(4).cloned());
+        let listed: Vec<(i32, i32)> = phase
+            .iter()
+            .filter_map(|c| wire::MapdataColumnManifest::from_raw(&c.message).ok())
+            .flat_map(|manifest| {
+                manifest
+                    .columns
+                    .iter()
+                    .map(|c| (c.x.unwrap_or(0), c.z.unwrap_or(0)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let (mut added, mut missing) = (0, 0);
+        for wanted in listed {
+            if carried.contains(&wanted) {
+                continue;
+            }
+            match columns.and_then(|c| c.message_at(wanted)) {
+                Some(message) => {
+                    let mut message = message.clone();
+                    if let Some(field) = entry_owner.as_ref().filter(|_| message.field(4).is_none())
+                    {
+                        message.fields.push(field.clone());
+                        message.fields.sort_by_key(|f| f.num);
+                    }
+                    self.phases[MAP_DATA].push(Captured {
+                        message,
+                        subst: Vec::new(),
+                    });
+                    carried.insert(wanted);
+                    added += 1;
+                }
+                None => missing += 1,
+            }
+        }
+        (added, missing)
+    }
+
     /// Whether the file is a shared entry without the own entity (`troveps-world-entry/2`), which a
     /// profile template completes ([`super::AssembledEntryContent`]).
     #[must_use]
@@ -777,12 +850,12 @@ fn with_fixed64(bytes: &Bytes, at: usize, value: u64) -> RawValue {
     RawValue::Bytes(Bytes::from(out))
 }
 
-pub(super) fn parse_line<'a, T: Deserialize<'a>>(line: &'a str, what: &str) -> Result<T, String> {
+pub(crate) fn parse_line<'a, T: Deserialize<'a>>(line: &'a str, what: &str) -> Result<T, String> {
     serde_json::from_str(line).map_err(|e| format!("not a {what} record ({})", json_problem(&e)))
 }
 
 /// A JSON error by category and column only (serde's messages can quote the input).
-pub(super) fn json_problem(error: &serde_json::Error) -> String {
+pub(crate) fn json_problem(error: &serde_json::Error) -> String {
     let what = match error.classify() {
         serde_json::error::Category::Io => "read error",
         serde_json::error::Category::Syntax => "invalid JSON",
@@ -793,7 +866,7 @@ pub(super) fn json_problem(error: &serde_json::Error) -> String {
 }
 
 /// Standard base64 with padding, as trovecap writes it.
-pub(super) fn decode_base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
     fn sextet(c: u8) -> Option<u32> {
         Some(u32::from(match c {
             b'A'..=b'Z' => c - b'A',
@@ -955,6 +1028,83 @@ mod tests {
     fn load(lines: &[String]) -> Result<CapturedEntryContent, CapturedError> {
         let (_dir, path) = write(lines);
         CapturedEntryContent::load(&path)
+    }
+
+    #[test]
+    fn columns_the_manifest_lists_but_the_entry_lacks_come_from_the_captured_columns() {
+        use crate::world::columns::CapturedColumns;
+        use trove_content::kiwi;
+        // The entry: a manifest of (16, 0), (32, 0) and (48, 0), and the column at (16, 0) only,
+        // owned by 1 (field 4).
+        let reference = |x| wire::MapdataColumnRef {
+            x: Some(x),
+            unknown_1: None,
+            z: None,
+            unknown_fields: Vec::new(),
+        };
+        let manifest = wire::MapdataColumnManifest {
+            columns: vec![reference(16), reference(32), reference(48)],
+            unknown_fields: Vec::new(),
+        }
+        .to_raw();
+        let column = RawMessage {
+            type_id: wire::WorldMapData::TYPE_ID,
+            fields: vec![
+                RawField::uint(0, 16),
+                RawField::bytes(2, vec![0x78, 0x01, 0x03, 0x00]),
+                RawField::uint(4, 1),
+            ],
+        };
+        let mut lines = sample();
+        lines[1] = line("map_data", &column, "");
+        lines.insert(1, line("map_data", &manifest, ""));
+        *lines.last_mut().unwrap() = r#"{"type":"end","messages":6,"bytes":0}"#.to_owned();
+        // Without captured columns the listed (32, 0) and (48, 0) stay missing.
+        let mut content = load(&lines).unwrap();
+        assert_eq!(content.fill_manifest(None), (0, 2));
+        // The captured columns have them: they join the entry's map data, (32, 0) of an older
+        // file without an owner taking the entry's, (48, 0) keeping its own owner, 9 with field 5.
+        let synthetic = crate::world::columns::tests::synthetic_column(40, 0);
+        let blob = bytes::Bytes::from(kiwi::deflate_column(&synthetic.encode().unwrap()).unwrap());
+        let captured_column = crate::protocol::map_column(32, 0, blob.clone(), None, false);
+        let mut owned = crate::protocol::map_column(48, 0, blob, None, false);
+        owned.fields.push(RawField::uint(4, 9));
+        owned.fields.push(RawField::uint(5, 1));
+        let (_dir, path) = write(&[
+            r#"{"type":"meta","format":"troveps-map-columns/1"}"#.to_owned(),
+            format!(
+                r#"{{"type":"column","x":32,"z":0,"bytes":"{}"}}"#,
+                b64(&captured_column.encode().unwrap())
+            ),
+            format!(
+                r#"{{"type":"column","x":48,"z":0,"bytes":"{}"}}"#,
+                b64(&owned.encode().unwrap())
+            ),
+            r#"{"type":"end","columns":2,"bytes":0}"#.to_owned(),
+        ]);
+        let columns = CapturedColumns::load(&path).unwrap();
+        assert_eq!(content.fill_manifest(Some(&columns)), (2, 0));
+        let map = content.map_columns();
+        let origins: Vec<(Option<i128>, Option<i128>)> = map
+            .iter()
+            .map(|m| {
+                (
+                    m.field(0).and_then(|f| f.value.as_int()),
+                    m.field(4).and_then(|f| f.value.as_int()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                (Some(16), Some(1)),
+                (Some(32), Some(1)),
+                (Some(48), Some(9))
+            ]
+        );
+        assert_eq!(map[2], owned, "as the file holds it");
+        // A second fill adds nothing.
+        assert_eq!(content.fill_manifest(Some(&columns)), (0, 0));
     }
 
     #[test]

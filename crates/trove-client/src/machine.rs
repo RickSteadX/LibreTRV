@@ -1927,6 +1927,27 @@ mod tests {
             }) => assert_eq!(column.as_bytes(), [0x78, 0x9c, 0x03, 0x00]),
             other => panic!("{other:?}"),
         }
+        // A column owned by an entity id wider than 32 bits (field 4, applied with field 5).
+        feed(
+            &mut m,
+            Conn::MapData,
+            msgs::WorldMapData::TYPE_ID,
+            vec![
+                RawField::uint(0, 16),
+                RawField::bytes(2, vec![0x78, 0x9c, 0x03, 0x00]),
+                RawField::uint(4, 1 << 40),
+                RawField::uint(5, 1),
+            ],
+        )
+        .expect("owned column");
+        assert!(matches!(
+            m.pop_event(),
+            Some(Event::MapColumn {
+                x: 16,
+                entry: true,
+                ..
+            })
+        ));
         feed(
             &mut m,
             Conn::MapData,

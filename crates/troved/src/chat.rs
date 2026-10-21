@@ -11,6 +11,7 @@
 //! | `!spawn <name> [count]` | brings 1 to [`MAX_SPAWN_COUNT`] mobs `name` of the mob table ([`protocol::mobs`]) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
 //! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
 //! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
+//! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::protection_command`]) |
 //! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, the data word `hi`, light `light` (each 0 to 65535), to see a cell the override lists carry ([`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
 //! | `!stamp <name> [0\|90\|180\|270]` | stamps the game's blueprint `name` (its file stem) into the admin's world as blocks and its entities as placed objects of the server, in front of the admin, turned by the given degrees or else with the admin's facing; every block and object goes through the world's guard, the stamp is stored like any edit and audited as the server, naming the account ([`crate::world::host::WorldHost::stamp`], [`crate::world::stamp`]) |
 //! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since, and its objects still there; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
@@ -43,7 +44,7 @@ use crate::protocol::{self, Mob};
 use crate::server::Shared;
 use crate::sessions::Session;
 use crate::world::host::{
-    OBJECT_OFFSETS, ObjectIds, ObjectRefusal, PickupRefusal, PvpRefusal, StampRefusal, Stamped,
+    OBJECT_OFFSETS, ObjectIds, ObjectRefusal, PickupRefusal, StampRefusal, Stamped, SwitchRefusal,
     Whereabouts,
 };
 use crate::world::stamp::{BlueprintError, MAX_STAMP_VOXELS, QuarterTurn};
@@ -64,6 +65,8 @@ pub(crate) const MAX_LISTED: usize = 10;
 const SPAWN_USAGE: &str = "Usage: !spawn <name> [count 1-5]; !help lists the names.";
 
 const PVP_USAGE: &str = "Usage: !pvp, !pvp on or !pvp off";
+
+const PROTECTION_USAGE: &str = "Usage: !protection, !protection on or !protection off";
 
 const PROBE_USAGE: &str = "Usage: !probe <kind> <hi> <light>, each 0 to 65535";
 
@@ -118,6 +121,8 @@ pub(crate) enum Command {
     Despawn,
     /// `!pvp`: report the switch (`None`) or set it.
     Pvp(Option<bool>),
+    /// `!protection`: report the switch (`None`) or set it.
+    Protection(Option<bool>),
     /// `!probe`: one cell's override lists.
     Probe {
         kind: u16,
@@ -149,6 +154,7 @@ impl Command {
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
             Self::Pvp(_) => "pvp",
+            Self::Protection(_) => "protection",
             Self::Probe { .. } => "probe",
             Self::Stamp { .. } => "stamp",
             Self::Unstamp => "unstamp",
@@ -220,7 +226,9 @@ fn parse(text: &str) -> Option<Result<Command, CommandError>> {
     } else if is("despawn") {
         bare(Command::Despawn, "Usage: !despawn")
     } else if is("pvp") {
-        parse_pvp(&args)
+        parse_switch(&args, Command::Pvp, "pvp", PVP_USAGE)
+    } else if is("protection") {
+        parse_switch(&args, Command::Protection, "protection", PROTECTION_USAGE)
     } else if is("probe") {
         parse_probe(&args)
     } else if is("stamp") {
@@ -285,15 +293,20 @@ fn parse_blueprints(args: &[&str]) -> Result<Command, CommandError> {
     }
 }
 
-/// `!pvp [on|off]`.
-fn parse_pvp(args: &[&str]) -> Result<Command, CommandError> {
+/// `!pvp [on|off]`, `!protection [on|off]`: a switch, reported or set.
+fn parse_switch(
+    args: &[&str],
+    command: fn(Option<bool>) -> Command,
+    name: &'static str,
+    usage: &'static str,
+) -> Result<Command, CommandError> {
     match args {
-        [] => Ok(Command::Pvp(None)),
-        [word] if word.eq_ignore_ascii_case("on") => Ok(Command::Pvp(Some(true))),
-        [word] if word.eq_ignore_ascii_case("off") => Ok(Command::Pvp(Some(false))),
+        [] => Ok(command(None)),
+        [word] if word.eq_ignore_ascii_case("on") => Ok(command(Some(true))),
+        [word] if word.eq_ignore_ascii_case("off") => Ok(command(Some(false))),
         _ => Err(CommandError::Usage {
-            command: "pvp",
-            usage: PVP_USAGE,
+            command: name,
+            usage,
         }),
     }
 }
@@ -369,8 +382,8 @@ fn names_line() -> String {
 fn help_text() -> String {
     format!(
         "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn, \
-         !pvp [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
-         !unstamp, !blueprints <prefix>, !pickup. {}",
+         !pvp [on|off], !protection [on|off], !probe <kind> <hi> <light>, \
+         !stamp <blueprint> [0|90|180|270], !unstamp, !blueprints <prefix>, !pickup. {}",
         names_line()
     )
 }
@@ -397,6 +410,7 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
         }
         Command::Spawn { mob, count } => spawn(shared, account, mob, count).await,
         Command::Pvp(on) => pvp(shared, account, on).await,
+        Command::Protection(on) => protection(shared, account, on).await,
         Command::Probe { kind, hi, light } => probe(shared, account, kind, hi, light).await,
         Command::Stamp { name, rotation } => stamp(shared, account, name, rotation).await,
         Command::Unstamp => unstamp(shared, account).await,
@@ -443,9 +457,36 @@ async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
             let outcome = if on.is_some() { "switched" } else { "reported" };
             Reply::new(outcome, format!("PvP is {state} in {name}."))
         }
-        Ok(Err(PvpRefusal::NotInWorld)) => Reply::new("not in a world", NOT_IN_WORLD),
-        Ok(Err(PvpRefusal::Store(error))) => {
+        Ok(Err(SwitchRefusal::NotInWorld)) => Reply::new("not in a world", NOT_IN_WORLD),
+        Ok(Err(SwitchRefusal::Store(error))) => {
             warn!(%error, "the PvP switch could not be stored");
+            Reply::new(
+                "not stored",
+                "The switch could not be stored; see troved's log.",
+            )
+        }
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
+/// `!protection`: the switch of the admin's world, set when `on` is given (module docs).
+async fn protection(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
+    let answered = shared
+        .store
+        .call_world(move |store, world| world.protection_command(store, account, on))
+        .await;
+    match answered {
+        Ok(Ok((name, true))) => Reply::new(
+            if on.is_some() { "switched" } else { "reported" },
+            format!("Protection is on in {name}: the official protection holds."),
+        ),
+        Ok(Ok((name, false))) => Reply::new(
+            if on.is_some() { "switched" } else { "reported" },
+            format!("Protection is off in {name}: every block can be mined."),
+        ),
+        Ok(Err(SwitchRefusal::NotInWorld)) => Reply::new("not in a world", NOT_IN_WORLD),
+        Ok(Err(SwitchRefusal::Store(error))) => {
+            warn!(%error, "the protection switch could not be stored");
             Reply::new(
                 "not stored",
                 "The switch could not be stored; see troved's log.",
@@ -850,6 +891,33 @@ mod tests {
     }
 
     #[test]
+    fn switches_are_reported_or_set() {
+        assert_eq!(parse("!pvp"), Some(Ok(Command::Pvp(None))));
+        assert_eq!(parse("!PvP On"), Some(Ok(Command::Pvp(Some(true)))));
+        assert_eq!(parse("!protection"), Some(Ok(Command::Protection(None))));
+        assert_eq!(
+            parse("!Protection OFF"),
+            Some(Ok(Command::Protection(Some(false))))
+        );
+        assert_eq!(
+            parse("!protection on"),
+            Some(Ok(Command::Protection(Some(true))))
+        );
+        for line in ["!protection maybe", "!protection on off"] {
+            assert_eq!(
+                parse(line),
+                Some(Err(CommandError::Usage {
+                    command: "protection",
+                    usage: PROTECTION_USAGE,
+                })),
+                "{line:?}"
+            );
+        }
+        assert_eq!(parse("!protect on"), Some(Err(CommandError::Unknown)));
+        assert_eq!(Command::Protection(None).name(), "protection");
+    }
+
+    #[test]
     fn other_lines_are_no_commands() {
         for line in ["hello", "", " !help", "help!", "¡help"] {
             assert_eq!(parse(line), None, "{line:?}");
@@ -1085,6 +1153,7 @@ mod tests {
             "!spawn <name> [count 1-5]",
             "!despawn",
             "!pvp [on|off]",
+            "!protection [on|off]",
             "!probe <kind> <hi> <light>",
             "!stamp <blueprint> [0|90|180|270]",
             "!unstamp",

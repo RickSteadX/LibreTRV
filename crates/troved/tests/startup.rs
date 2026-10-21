@@ -689,6 +689,89 @@ fn product_books_and_class_templates_are_loaded_and_reported_by_counts() {
 }
 
 #[test]
+fn captured_map_columns_are_loaded_and_reported_by_counts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    // Where trovecap puts them: 0600 files in a 0700 directory.
+    let content = fixture.dir.path().join("content");
+    std::fs::create_dir(&content).unwrap();
+    std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let entry = content.join("entry.world-entry.jsonl");
+    support::columns::write_entry(&entry, &[(48, 48), (64, 48), (48, 64), (64, 64)], 40);
+    let columns = content.join("hub.map-columns.jsonl");
+    support::columns::write_captured(&columns, &[(-16, 0, 30), (64, 64, 70), (80, 48, 50)]);
+    let with = |columns: &Path| {
+        fixture.config_text().replace(
+            "  content: placeholder\n",
+            &format!(
+                "  content: placeholder\n  entry_content: {}\n  map_stream: true\n  \
+                 map_columns: {}\n",
+                entry.display(),
+                columns.display()
+            ),
+        )
+    };
+    let config = Config::parse(&with(&columns), "fixture.yaml").unwrap();
+    let prepared = startup::prepare(&config).unwrap();
+    let loaded = prepared.map_columns.as_ref().expect("captured map columns");
+    assert_eq!(loaded.summary().columns, 3);
+    assert_eq!(loaded.summary().bounds, Some([-16, 80, 0, 64]));
+
+    let path = fixture.dir.path().join("columns.yaml");
+    std::fs::write(&path, with(&columns)).unwrap();
+    let (code, stdout) = check_config(&path);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "captured map columns {}: 3 columns, ",
+            columns.display()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("origins x -16 to 80, z 0 to 64"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("map streaming: on, radius 192 blocks, unloading off; 4 entry columns"),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .contains("; 2 captured columns past the entry's (1 at the entry's origins left out)"),
+        "{stdout}"
+    );
+    // The synthetic entry's columns carry owner 1 without field 5, which the client does not
+    // apply, and no protected cells.
+    assert!(
+        stdout.contains(
+            "the hub's official protection: 0 owned columns (4 more with an owner not applied), \
+             0 cells with bit 30, 0 cells of kind 23, 0 override cells; with `trovectl world \
+             protection <hub> off` or `!protection off` the columns go out opened"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("warning: world.map_columns"), "{stdout}");
+
+    // A file trovecap did not finish is refused, at startup and by check-config.
+    let broken = content.join("broken.map-columns.jsonl");
+    let mut lines = support::columns::captured_lines(&[(80, 48, 50)]);
+    lines.pop();
+    support::profile::write_lines(&broken, &lines);
+    let config = Config::parse(&with(&broken), "fixture.yaml").unwrap();
+    let error = startup::prepare(&config).unwrap_err();
+    assert!(matches!(error, StartupError::MapColumns(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.starts_with("world.map_columns: "), "{message}");
+    assert!(message.contains("no end record"), "{message}");
+    std::fs::write(&path, with(&broken)).unwrap();
+    let (code, stdout) = check_config(&path);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stdout.contains("error: world.map_columns: "), "{stdout}");
+}
+
+#[test]
 fn running_with_an_invalid_config_exits_with_a_usage_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("troved.yaml");

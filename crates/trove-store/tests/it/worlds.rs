@@ -349,3 +349,57 @@ fn the_pvp_switch_is_stored_and_audited_once_per_change() {
         Err(StoreError::WorldNotFound(_))
     ));
 }
+
+#[test]
+fn the_protection_switch_is_stored_and_audited_once_per_change() {
+    let mut store = store();
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Hub))
+        .unwrap();
+    assert!(hub.protection, "worlds start protected, the official state");
+    assert!(
+        store
+            .worlds()
+            .set_protection(server(), hub.id, false, Some("asked by account:3"))
+            .unwrap()
+    );
+    assert!(!store.worlds().get(hub.id).unwrap().unwrap().protection);
+    // The same switch again changes nothing and writes nothing; PvP stays as it was.
+    assert!(
+        !store
+            .worlds()
+            .set_protection(admin(), hub.id, false, None)
+            .unwrap()
+    );
+    assert!(!store.worlds().get(hub.id).unwrap().unwrap().pvp);
+    assert!(
+        store
+            .worlds()
+            .set_protection(admin(), hub.id, true, None)
+            .unwrap()
+    );
+    assert!(store.worlds().get(hub.id).unwrap().unwrap().protection);
+    let rows: Vec<_> = audit_rows(&mut store)
+        .into_iter()
+        .filter(|entry| entry.action == "world.protection")
+        .map(|entry| (entry.target, entry.note))
+        .collect();
+    let target = Some(format!("world:{}", hub.id.0));
+    assert_eq!(
+        rows,
+        [
+            (
+                target.clone(),
+                Some("protection off; asked by account:3".to_owned())
+            ),
+            (target, Some("protection on".to_owned()))
+        ]
+    );
+    assert!(matches!(
+        store
+            .worlds()
+            .set_protection(admin(), WorldId(99), false, None),
+        Err(StoreError::WorldNotFound(_))
+    ));
+}

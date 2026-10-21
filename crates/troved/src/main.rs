@@ -91,6 +91,9 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(templates) = prepared.class_templates {
             builder = builder.class_templates(templates);
         }
+        if let Some(columns) = prepared.map_columns {
+            builder = builder.map_columns(columns);
+        }
         let server = builder.start().await?;
         Ok::<_, troved::StartError>(server.run_until(shutdown_signal()).await)
     });

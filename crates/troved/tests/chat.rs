@@ -81,9 +81,9 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     assert_eq!(
         help,
         "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, !pvp [on|off], \
-         !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], !unstamp, \
-         !blueprints <prefix>, !pickup. !spawn takes fae, spider, tortoise, tortoise_small, hoppet, \
-         howlug, trex."
+         !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
+         !unstamp, !blueprints <prefix>, !pickup. !spawn takes fae, spider, tortoise, \
+         tortoise_small, hoppet, howlug, trex."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -165,6 +165,10 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         ),
         ("!where now", "Usage: !where"),
         ("!pvp maybe", "Usage: !pvp, !pvp on or !pvp off"),
+        (
+            "!protection half",
+            "Usage: !protection, !protection on or !protection off",
+        ),
     ] {
         assert_eq!(command(&mut admin.as_conn, line).await, answer, "{line}");
     }
@@ -396,4 +400,90 @@ async fn an_admin_switches_pvp_for_its_world() {
             Some("pvp off; asked in chat by account:1")
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_switches_the_protection_of_its_world() {
+    use trove_codec::generated::p1_103_455 as wire;
+
+    // A captured hub entry of four synthetic ground columns, each owned by 1 (field 4).
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("entry.jsonl");
+    let origins = [(48, 48), (64, 48), (48, 64), (64, 64)];
+    support::columns::write_entry(&entry, &origins, 40);
+    let content = troved::world::content::CapturedEntryContent::load(&entry).unwrap();
+    let harness = Harness::start_with(Options {
+        chat_accounts: vec![ADMIN_ACCOUNT],
+        content: Some(std::sync::Arc::new(content)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    // The entry's other three columns, as captured (`enter` read the first).
+    let owner = |message: &trove_codec::RawMessage| {
+        (
+            message.field(4).and_then(|f| f.value.as_int()),
+            message.field(5).and_then(|f| f.value.as_int()),
+        )
+    };
+    for _ in 0..3 {
+        let column = admin.mapdata.expect(wire::WorldMapData::TYPE_ID).await;
+        assert_eq!(owner(&column), (Some(1), None));
+    }
+    assert_eq!(
+        command(&mut admin.as_conn, "!protection").await,
+        "Protection is on in hub: the official protection holds."
+    );
+    assert_eq!(
+        command(&mut admin.as_conn, "!protection off").await,
+        "Protection is off in hub: every block can be mined."
+    );
+    // The admin's client gets the entry's columns again, opened: no owner, and field 5 set,
+    // which releases a column the client holds.
+    let mut again = Vec::new();
+    for _ in 0..origins.len() {
+        let column = admin.mapdata.expect(wire::WorldMapData::TYPE_ID).await;
+        assert_eq!(owner(&column), (None, Some(1)));
+        let data = wire::WorldMapData::from_raw(&column).unwrap();
+        again.push((data.x.unwrap_or(0), data.z.unwrap_or(0)));
+    }
+    again.sort_unstable();
+    assert_eq!(again, [(48, 48), (48, 64), (64, 48), (64, 64)]);
+    assert_eq!(
+        command(&mut admin.as_conn, "!PROTECTION").await,
+        "Protection is off in hub: every block can be mined."
+    );
+    assert_eq!(
+        command(&mut admin.as_conn, "!protection On").await,
+        "Protection is on in hub: the official protection holds."
+    );
+    for _ in 0..origins.len() {
+        let column = admin.mapdata.expect(wire::WorldMapData::TYPE_ID).await;
+        assert_eq!(owner(&column), (Some(1), None), "as captured again");
+    }
+    // Each switch is stored and audited as the server, naming the admin's account.
+    let mut client = harness.admin().await;
+    let rows: Vec<trove_admin::results::AuditEntry> = client
+        .call_as(&trove_admin::Request::AuditTail(
+            trove_admin::AuditTailParams {
+                n: 10,
+                action_prefix: Some("world.protection".to_owned()),
+            },
+        ))
+        .await
+        .unwrap();
+    let notes: Vec<_> = rows.iter().map(|row| row.note.as_deref()).collect();
+    assert_eq!(
+        notes,
+        [
+            Some("protection off; asked in chat by account:1"),
+            Some("protection on; asked in chat by account:1")
+        ]
+    );
+    let worlds: Vec<trove_admin::results::WorldSummary> = client
+        .call_as(&trove_admin::Request::WorldList)
+        .await
+        .unwrap();
+    assert!(worlds.iter().all(|world| world.protection));
 }

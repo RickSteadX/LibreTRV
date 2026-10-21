@@ -35,7 +35,9 @@ use crate::sessions::Registry;
 use crate::store_actor::{StoreActor, StoreHandle};
 use crate::token::Token;
 use crate::world::classes::ClassNumbering;
-use crate::world::columns::{ColumnsError, HubColumns, MapStreamSettings, STREAM_RADIUS_RANGE};
+use crate::world::columns::{
+    CapturedColumns, ColumnsError, HubColumns, HubMap, MapStreamSettings, STREAM_RADIUS_RANGE,
+};
 use crate::world::content::{
     ClassTemplates, MinimalEntryContent, ProductBooks, SpawnTemplates, WorldEntryContent,
 };
@@ -231,6 +233,7 @@ pub struct ServerBuilder {
     chat_accounts: Vec<AccountId>,
     spawn_templates: Option<Arc<SpawnTemplates>>,
     map_stream: Option<MapStreamSettings>,
+    map_columns: Option<Arc<CapturedColumns>>,
     product_books: Option<Arc<ProductBooks>>,
     class_templates: Option<Arc<ClassTemplates>>,
     blueprints: Option<Arc<Blueprints>>,
@@ -255,6 +258,7 @@ impl std::fmt::Debug for ServerBuilder {
             .field("chat_accounts", &self.chat_accounts)
             .field("spawn_templates", &self.spawn_templates)
             .field("map_stream", &self.map_stream)
+            .field("map_columns", &self.map_columns)
             .field("product_books", &self.product_books)
             .field("class_templates", &self.class_templates)
             .field("blueprints", &self.blueprints)
@@ -291,6 +295,7 @@ impl ServerBuilder {
             chat_accounts: Vec::new(),
             spawn_templates: None,
             map_stream: None,
+            map_columns: None,
             product_books: None,
             class_templates: None,
             blueprints: None,
@@ -479,6 +484,15 @@ impl ServerBuilder {
         self
     }
 
+    /// The captured map columns past the entry's (`world.map_columns`): streaming sends them
+    /// instead of the flat column where they have one, and the hub's terrain takes their cells
+    /// ([`crate::world::columns`]). Needs [`ServerBuilder::map_stream`].
+    #[must_use]
+    pub fn map_columns(mut self, columns: Arc<CapturedColumns>) -> Self {
+        self.map_columns = Some(columns);
+        self
+    }
+
     /// Connection-safety limits.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> Self {
@@ -563,6 +577,9 @@ impl ServerBuilder {
         }
         if self.limits.max_login_frame < 16 {
             return invalid("max_login_frame is below 16 bytes: no login could be read");
+        }
+        if self.map_columns.is_some() && self.map_stream.is_none() {
+            return invalid("captured map columns need map streaming (world.map_stream)");
         }
         if let Some(stream) = &self.map_stream
             && !STREAM_RADIUS_RANGE.contains(&stream.radius)
@@ -653,16 +670,24 @@ impl ServerBuilder {
         let map = if messages.is_empty() && self.map_stream.is_none() {
             None
         } else {
-            let columns = tokio::task::spawn_blocking(move || HubColumns::from_entry(&messages))
-                .await
-                .map_err(|error| StartError::StoreThread(error.to_string()))?;
+            let captured = self.map_columns.clone();
+            let columns = tokio::task::spawn_blocking(move || {
+                let mut columns = HubColumns::from_entry(&messages)?;
+                if let Some(captured) = &captured {
+                    columns.add_captured(captured);
+                }
+                Ok::<_, ColumnsError>(columns)
+            })
+            .await
+            .map_err(|error| StartError::StoreThread(error.to_string()))?;
             match (columns, self.map_stream) {
                 (Ok(columns), Some(settings)) => {
                     info!(
                         summary = %columns.summary(),
                         radius = settings.radius,
                         unload = settings.unload,
-                        "map streaming on: the hub's columns past the entry's are flat ground"
+                        "map streaming on: past the entry's columns, the captured columns where \
+                         world.map_columns has them, flat ground elsewhere"
                     );
                     Some(MapStream {
                         columns: Arc::new(columns),
@@ -704,7 +729,7 @@ impl ServerBuilder {
             ),
             None => info!("other players are shown with troved's minimal entity"),
         }
-        let worlds = store
+        let (worlds, hub_map) = store
             .start_worlds(move |store| {
                 // Players at any distance, as the official server replicates them.
                 WorldHost::start(store, content, classes, None, map, starter_class).map(
@@ -713,12 +738,20 @@ impl ServerBuilder {
                         host.set_others_view(others);
                         host.set_entity_ids(host_ids);
                         host.set_admins(admins);
-                        (host, worlds)
+                        let hub_map = host.hub_map();
+                        (host, (worlds, hub_map))
                     },
                 )
             })
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        if let Some(hub_map) = &hub_map {
+            info!(
+                protection = %hub_map.columns().protection(),
+                on = !hub_map.is_open(),
+                "the hub's official protection (trovectl world protection switches it)"
+            );
+        }
         if worlds.len() > usize::from(self.world_port_count) {
             return Err(StartError::TooManyWorlds {
                 worlds: worlds.len(),
@@ -812,6 +845,7 @@ impl ServerBuilder {
             started: Instant::now(),
             daemon_uid,
             world_content,
+            hub_map,
             next_conn: AtomicU64::new(1),
             entity_ids,
         });
@@ -1009,6 +1043,9 @@ pub(crate) struct Shared {
     pub(crate) daemon_uid: u32,
     /// The block palette, object items and class table the worlds run with.
     pub(crate) world_content: Arc<WorldContent>,
+    /// The hub's map columns and its protection switch, when the entry's columns decode: the
+    /// map-data connections send the entry's columns in the variant in force.
+    pub(crate) hub_map: Option<Arc<HubMap>>,
     next_conn: AtomicU64,
     entity_ids: EntityIds,
 }

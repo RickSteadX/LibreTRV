@@ -29,6 +29,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(1, "0001_initial.sql"),
     migration!(2, "0002_world_pvp.sql"),
     migration!(3, "0003_placed_objects.sql"),
+    migration!(4, "0004_world_protection.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -156,6 +157,35 @@ mod tests {
                 "audit_log_no_replace",
                 "audit_log_no_update"
             ]
+        );
+    }
+
+    #[test]
+    fn a_world_of_an_older_store_keeps_its_protection_on() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 3) {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('hub', 'hub', '2026-10-21T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(run(&mut conn).unwrap(), 4);
+        let protection: i64 = conn
+            .query_row(
+                "SELECT protection FROM worlds WHERE name = 'hub'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(protection, 1, "the official state");
+        assert!(
+            conn.execute("UPDATE worlds SET protection = 2", [])
+                .is_err(),
+            "a switch is 0 or 1"
         );
     }
 

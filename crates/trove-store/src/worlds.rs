@@ -46,6 +46,10 @@ pub struct World {
     pub created_at: OffsetDateTime,
     /// Whether every player can damage every other here ([`Worlds::set_pvp`]); off by default.
     pub pvp: bool,
+    /// Whether the world's official protection holds ([`Worlds::set_protection`]): its map data
+    /// goes to the clients as captured, column owners and protected cells included. On by
+    /// default; off, troved sends the map data opened, so that every block can be mined.
+    pub protection: bool,
 }
 
 /// Parameters for [`Worlds::create`].
@@ -162,7 +166,7 @@ pub struct ProtectedArea {
     pub created_at: OffsetDateTime,
 }
 
-const WORLD_COLUMNS: &str = "id, name, kind, seed, profile_id, created_at, pvp";
+const WORLD_COLUMNS: &str = "id, name, kind, seed, profile_id, created_at, pvp, protection";
 const AREA_COLUMNS: &str =
     "id, world_id, min_x, min_y, min_z, max_x, max_y, max_z, label, created_at";
 
@@ -175,6 +179,7 @@ fn world_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<World> {
         profile_id: row.get(4)?,
         created_at: row.get::<_, Ts>(5)?.0,
         pvp: row.get(6)?,
+        protection: row.get(7)?,
     })
 }
 
@@ -359,6 +364,45 @@ impl Worlds<'_> {
         )?;
         tx.commit()?;
         info!(world = %world, on, %actor, "world PvP switched");
+        Ok(true)
+    }
+
+    /// Turns the official protection of `world` on or off ([`World::protection`]), with `note` in
+    /// the audit row (who asked, for a chat command the server carries out). Returns whether it
+    /// changed; an unchanged switch writes no audit row. Audited as `world.protection`.
+    pub fn set_protection(
+        &mut self,
+        actor: Actor,
+        world: WorldId,
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<bool> {
+        let tx = self.store.conn.transaction()?;
+        if load_world(&tx, world)?.protection == on {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE worlds SET protection = ?1 WHERE id = ?2",
+            params![on, world],
+        )?;
+        let state = if on {
+            "protection on"
+        } else {
+            "protection off"
+        };
+        let note = note.map_or_else(|| state.to_owned(), |note| format!("{state}; {note}"));
+        audit::append(
+            &tx,
+            actor,
+            &AuditRecord {
+                action: "world.protection",
+                target: Some(&world.audit_target()),
+                note: Some(&note),
+                ..AuditRecord::default()
+            },
+        )?;
+        tx.commit()?;
+        info!(world = %world, on, %actor, "world protection switched");
         Ok(true)
     }
 

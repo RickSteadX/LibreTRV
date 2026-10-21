@@ -533,6 +533,9 @@ pub const SET_CLIENT_MOUNTED: &str = "SetClientMounted";
 pub const CONVEYANCE_COMPONENT_ID: u32 = 81;
 /// Hiding or showing the held equipment, `(int 0, uint 2 or 0, int reason)` (OBSERVED).
 pub const HIDE_EQUIPMENT_SLOT: &str = "HideEquipmentSlot";
+/// `EquipItem (int global slot)`: the player chose the item in that inventory slot; the authority
+/// binds it in the equipment component 0x84 (FACT, `FUN_1407c13f0`).
+pub const EQUIP_ITEM: &str = "EquipItem";
 /// Field 4 of `HideEquipmentSlot`: the equipment component 0x84.
 pub const EQUIPMENT_COMPONENT_ID: u32 = 66;
 /// A cooldown ended, `(string path, "", "")` (OBSERVED, s7-net-events section 8).

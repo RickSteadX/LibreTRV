@@ -7,6 +7,7 @@
 
 #![allow(dead_code)] // every test binary uses a different part
 
+pub mod columns;
 pub mod e2e;
 pub mod profile;
 pub mod store;
@@ -100,6 +101,9 @@ pub struct Options {
     pub spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     /// Map streaming (`world.map_stream`); off by default. Needs `content` with map columns.
     pub map_stream: Option<troved::MapStreamSettings>,
+    /// The captured map columns past the entry's (`world.map_columns`); none by default. Needs
+    /// `map_stream`.
+    pub map_columns: Option<Arc<troved::CapturedColumns>>,
     /// The store's product books (`world.product_books`); none by default.
     pub product_books: Option<Arc<troved::world::content::ProductBooks>>,
     /// The class templates (`world.class_templates`); none by default.
@@ -120,6 +124,7 @@ impl Default for Options {
             chat_accounts: Vec::new(),
             spawn_templates: None,
             map_stream: None,
+            map_columns: None,
             product_books: None,
             class_templates: None,
             blueprints: None,
@@ -137,6 +142,7 @@ struct Settings {
     chat_accounts: Vec<i64>,
     spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     map_stream: Option<troved::MapStreamSettings>,
+    map_columns: Option<Arc<troved::CapturedColumns>>,
     product_books: Option<Arc<troved::world::content::ProductBooks>>,
     class_templates: Option<Arc<troved::world::content::ClassTemplates>>,
     blueprints: Option<Arc<troved::Blueprints>>,
@@ -179,6 +185,7 @@ impl Harness {
                 chat_accounts: options.chat_accounts,
                 spawn_templates: options.spawn_templates,
                 map_stream: options.map_stream,
+                map_columns: options.map_columns,
                 product_books: options.product_books,
                 class_templates: options.class_templates,
                 blueprints: options.blueprints,
@@ -219,6 +226,9 @@ impl Harness {
         }
         if let Some(stream) = settings.map_stream {
             builder = builder.map_stream(stream);
+        }
+        if let Some(columns) = &settings.map_columns {
+            builder = builder.map_columns(Arc::clone(columns));
         }
         if let Some(books) = &settings.product_books {
             builder = builder.product_books(Arc::clone(books));

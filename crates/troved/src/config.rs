@@ -169,6 +169,13 @@ pub struct WorldConfig {
     /// radius plus 128 blocks. Off by default: the official rule is not known yet.
     #[serde(default)]
     pub map_unload: bool,
+    /// A map-column file written by `trovecap map-columns`: the official columns a capture's walk
+    /// around the hub received ([`crate::world::columns::CapturedColumns`]). Streaming sends them
+    /// where the file has a column, the flat column only where it has none, and the hub's terrain
+    /// takes their cells. Needs `entry_content` and `map_stream: true`. Absent (the default),
+    /// every column past the entry's is the flat one.
+    #[serde(default)]
+    pub map_columns: Option<PathBuf>,
 }
 
 /// `store`.
@@ -903,6 +910,31 @@ impl Config {
                 "needs world.entry_content: streaming starts from the captured entry's map columns",
             );
         }
+        if world
+            .map_columns
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.map_columns",
+                "must name a file written by trovecap map-columns, or be left out",
+            );
+        } else if world.map_columns.is_some() {
+            if !world.map_stream {
+                issues.push(
+                    "world.map_columns",
+                    "needs world.map_stream: true: the captured columns are streamed past the \
+                     entry's",
+                );
+            }
+            if world.entry_content.is_none() {
+                issues.push(
+                    "world.map_columns",
+                    "needs world.entry_content: the entry's own columns and its ground level come \
+                     from it",
+                );
+            }
+        }
         let range = crate::world::columns::STREAM_RADIUS_RANGE;
         if !range.contains(&world.map_stream_radius) {
             issues.push(
@@ -1158,6 +1190,7 @@ world:
         assert!(!config.world.map_stream, "map streaming off");
         assert_eq!(config.world.map_stream_radius, 192);
         assert!(!config.world.map_unload);
+        assert_eq!(config.world.map_columns, None);
     }
 
     #[test]
@@ -1188,6 +1221,7 @@ world:
         assert!(!config.world.map_stream, "no map streaming");
         assert_eq!(config.world.map_stream_radius, 192);
         assert!(!config.world.map_unload, "no unloading");
+        assert_eq!(config.world.map_columns, None, "no captured columns");
     }
 
     #[test]
@@ -1597,5 +1631,37 @@ admin:
             .map(|w| w.key)
             .collect();
         assert_eq!(keys, ["world.map_unload"]);
+    }
+
+    #[test]
+    fn captured_map_columns_need_the_entry_and_streaming() {
+        let entry = "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n";
+        let columns = "  map_columns: /srv/troveps/content/s2-conn5.map-columns.jsonl\n";
+        let on = MINIMAL.replace("world:\n", &format!("{entry}  map_stream: true\n{columns}"));
+        let config = parse(&on).unwrap();
+        assert_eq!(
+            config.world.map_columns.as_deref(),
+            Some(Path::new("/srv/troveps/content/s2-conn5.map-columns.jsonl"))
+        );
+        assert!(config.warnings().is_empty());
+
+        // Without streaming, without the entry, or with an empty path: refused.
+        let no_stream = MINIMAL.replace("world:\n", &format!("{entry}{columns}"));
+        assert_eq!(issue_keys(&no_stream), ["world.map_columns"]);
+        let alone = MINIMAL.replace("world:\n", &format!("world:\n{columns}"));
+        assert_eq!(
+            issue_keys(&alone),
+            ["world.map_columns", "world.map_columns"]
+        );
+        let streaming_alone = MINIMAL.replace(
+            "world:\n",
+            &format!("world:\n  map_stream: true\n{columns}"),
+        );
+        assert_eq!(
+            issue_keys(&streaming_alone),
+            ["world.map_stream", "world.map_columns"]
+        );
+        let empty = on.replace(columns, "  map_columns: ''\n");
+        assert_eq!(issue_keys(&empty), ["world.map_columns"]);
     }
 }

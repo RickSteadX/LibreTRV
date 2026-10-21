@@ -1,0 +1,212 @@
+//! Synthetic map columns: flat ground columns built with trove-content's kiwi codec, a hub entry
+//! file (`troveps-world-entry/1`) that sends some of them, and a captured map-column file
+//! (`troveps-map-columns/1`) in the form `trovecap map-columns` writes. Every value is made up;
+//! nothing comes from a capture.
+
+use std::path::Path;
+
+use bytes::Bytes;
+use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::wire::{put_varint, zigzag_encode};
+use trove_codec::{Message, RawField, RawMessage};
+use trove_content::kiwi::{self, Cell, ChunkCells, KiwiChunk, KiwiColumn};
+
+use super::base64;
+use super::profile::write_lines;
+
+/// The own entity and the world of the synthetic entry.
+pub const OWN: u64 = 424_242;
+pub const WORLD: i64 = -81_000;
+
+/// A made-up fixed part: sixteen floats, the colour varint, the word 11 and the cell count.
+pub fn fixed(k: usize, solid: usize) -> [u8; kiwi::CHUNK_FIXED_LEN] {
+    let mut out = kiwi::BLANK_FIXED;
+    for i in 0..16 {
+        let value = 0.2 + ((k + i * 3) % 13) as f32 * 0.05;
+        out[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    out[64..69].copy_from_slice(&[0x81, 0x80, 0xB4, 0xF7, 0x05]);
+    out[70..74].copy_from_slice(&11u32.to_le_bytes());
+    out[74..78].copy_from_slice(&(solid as u32).to_le_bytes());
+    out
+}
+
+/// A column of stone up to `ground - 1` and grass at `ground`, sky light above.
+pub fn ground_column(ground: usize) -> KiwiColumn {
+    let chunks = (0..kiwi::COLUMN_CHUNKS)
+        .map(|k| {
+            let low = k * kiwi::CHUNK_EDGE;
+            if low > ground {
+                return KiwiChunk::empty(fixed(k, 0));
+            }
+            let mut cells = ChunkCells::filled(Cell {
+                kind: 0,
+                data: 0,
+                light: 15,
+            });
+            for y in 0..kiwi::CHUNK_EDGE {
+                let kind = match low + y {
+                    h if h < ground => 3,
+                    h if h == ground => 2,
+                    _ => continue,
+                };
+                for z in 0..kiwi::CHUNK_EDGE {
+                    for x in 0..kiwi::CHUNK_EDGE {
+                        let cell = Cell {
+                            kind,
+                            data: 0x0001_0000,
+                            light: 0,
+                        };
+                        cells.set(ChunkCells::index(x, y, z).unwrap(), cell);
+                    }
+                }
+            }
+            let solid = cells.solid_count();
+            KiwiChunk {
+                version: kiwi::KIWI_VERSION,
+                fixed: fixed(k, solid),
+                cells: Some(cells),
+                tail: kiwi::NO_RECORDS.to_vec(),
+            }
+        })
+        .collect();
+    KiwiColumn {
+        version: kiwi::KIWI_VERSION,
+        stamp: 1,
+        reserved: 0,
+        anchors: Vec::new(),
+        anchor_pad: [0; 4],
+        chunks,
+    }
+}
+
+/// The zlib blob of [`ground_column`].
+pub fn ground_blob(ground: usize) -> Bytes {
+    Bytes::from(kiwi::deflate_column(&ground_column(ground).encode().unwrap()).unwrap())
+}
+
+/// The plaza cell of [`plaza_blob`]: kind 23 (hardness 500) with wire bit 30 in its data word,
+/// as the official plaza's cells hold 0x60xxxxxx words.
+pub const PLAZA_CELL: Cell = Cell {
+    kind: 23,
+    data: 0x6012_3456,
+    light: 0,
+};
+
+/// The zlib blob of [`ground_column`] with its ground layer made of [`PLAZA_CELL`].
+pub fn plaza_blob(ground: usize) -> Bytes {
+    let mut column = ground_column(ground);
+    let cells = column.chunks[ground / kiwi::CHUNK_EDGE]
+        .cells
+        .as_mut()
+        .unwrap();
+    for z in 0..kiwi::CHUNK_EDGE {
+        for x in 0..kiwi::CHUNK_EDGE {
+            let index = ChunkCells::index(x, ground % kiwi::CHUNK_EDGE, z).unwrap();
+            cells.set(index, PLAZA_CELL);
+        }
+    }
+    Bytes::from(kiwi::deflate_column(&column.encode().unwrap()).unwrap())
+}
+
+fn message_line(phase: &str, message: &RawMessage, subst: &str) -> String {
+    format!(
+        r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}","subst":[{subst}]}}"#,
+        message.type_id,
+        base64(&message.encode().unwrap())
+    )
+}
+
+/// An entity blob: kind byte, zigzag id, then `rest`.
+fn blob(kind: u8, id: u64, rest: &[u8]) -> Vec<u8> {
+    let mut out = vec![kind];
+    put_varint(&mut out, zigzag_encode(id as i64));
+    out.extend_from_slice(rest);
+    out
+}
+
+/// A hub entry file: ground columns at `ground` on `origins` (with owner 1 in field 4, without
+/// field 5), the world object, the own entity.
+pub fn write_entry(path: &Path, origins: &[(i32, i32)], ground: usize) {
+    let column = ground_blob(ground);
+    let columns: Vec<RawMessage> = origins
+        .iter()
+        .map(|&(x, z)| troved::protocol::map_column(x, z, column.clone(), None, true))
+        .collect();
+    write_entry_columns(path, &columns);
+}
+
+/// A hub entry file: the map columns `columns`, the world object, the own entity.
+pub fn write_entry_columns(path: &Path, columns: &[RawMessage]) {
+    let mut lines = vec![format!(
+        r#"{{"type":"meta","format":"troveps-world-entry/1","own_entity":{OWN},"complete":true,"missing":[]}}"#
+    )];
+    for message in columns {
+        lines.push(message_line("map_data", message, ""));
+    }
+    let mut object = vec![0x04];
+    object.extend(WORLD.to_le_bytes());
+    object.extend(b"\x04$Hub");
+    let data = RawMessage {
+        type_id: wire::WorldData::TYPE_ID,
+        fields: vec![RawField::int(0, WORLD), RawField::bytes(1, object)],
+    };
+    lines.push(message_line(
+        "world_data",
+        &data,
+        r#"{"field":0,"kind":"world"},{"field":1,"kind":"world_fixed64","at":1}"#,
+    ));
+    let mut own = blob(0x00, OWN, b"\x09");
+    let at = own.len();
+    own.extend(OWN.to_le_bytes());
+    own.push(0x1e);
+    let loaded = RawMessage {
+        type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
+        fields: vec![RawField::uint(0, OWN), RawField::bytes(2, own)],
+    };
+    lines.push(message_line(
+        "player_loaded",
+        &loaded,
+        &format!(
+            r#"{{"field":0,"kind":"entity"}},{{"field":2,"kind":"entity_header"}},{{"field":2,"kind":"entity_fixed64","at":{at}}}"#
+        ),
+    ));
+    lines.push(format!(
+        r#"{{"type":"end","messages":{},"bytes":0}}"#,
+        lines.len() - 1
+    ));
+    write_lines(path, &lines);
+}
+
+/// The `column` line of a captured ground column at `ground` on `(x, z)`, as `trovecap
+/// map-columns` writes it (no field 4).
+pub fn captured_line(x: i32, z: i32, ground: usize) -> String {
+    let message = troved::protocol::map_column(x, z, ground_blob(ground), None, false);
+    format!(
+        r#"{{"type":"column","x":{x},"z":{z},"bytes":"{}"}}"#,
+        base64(&message.encode().unwrap())
+    )
+}
+
+/// The lines of a captured map-column file of ground columns: `(x, z, ground)` each.
+pub fn captured_lines(columns: &[(i32, i32, usize)]) -> Vec<String> {
+    let mut lines = vec![
+        r#"{"type":"meta","format":"troveps-map-columns/1","created_utc":"2026-10-22T00:00:00.000000Z","tool":"test","source":{"session":"synthetic","file":"synthetic.redacted.session.jsonl","conn":2,"mapdata_conn":3},"counts":{"columns":0,"undecodable":1,"block_changes":2,"messages":0,"dropped":0}}"#
+            .to_owned(),
+    ];
+    lines.extend(
+        columns
+            .iter()
+            .map(|&(x, z, ground)| captured_line(x, z, ground)),
+    );
+    lines.push(format!(
+        r#"{{"type":"end","columns":{},"bytes":0}}"#,
+        columns.len()
+    ));
+    lines
+}
+
+/// Writes [`captured_lines`] to `path`, mode 0600.
+pub fn write_captured(path: &Path, columns: &[(i32, i32, usize)]) {
+    write_lines(path, &captured_lines(columns));
+}

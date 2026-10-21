@@ -223,6 +223,15 @@ pub enum WorldCommand {
         #[arg(value_enum)]
         state: OnOff,
     },
+    /// Turn a world's official protection on or off. Off, every block of the captured hub can be
+    /// mined, the plaza included; the players there get their map columns again.
+    Protection {
+        /// World id or name.
+        world: WorldRef,
+        /// On (the official state) or off.
+        #[arg(value_enum)]
+        state: OnOff,
+    },
     /// Protect a box of a world from edits.
     Protect {
         /// World id or name.
@@ -720,6 +729,22 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["trovectl", "world", "pvp", "hub"]).is_err());
         assert!(Cli::try_parse_from(["trovectl", "world", "pvp", "hub", "maybe"]).is_err());
+    }
+
+    #[test]
+    fn world_protection_takes_a_world_and_on_or_off() {
+        for (word, state) in [("on", OnOff::On), ("off", OnOff::Off)] {
+            let cli = Cli::try_parse_from(["trovectl", "world", "protection", "1", word]).unwrap();
+            match cli.command {
+                Command::World(WorldCommand::Protection { world, state: got }) => {
+                    assert_eq!(world.to_string(), "#1");
+                    assert_eq!(got, state);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(Cli::try_parse_from(["trovectl", "world", "protection", "hub"]).is_err());
+        assert!(Cli::try_parse_from(["trovectl", "world", "protection", "hub", "half"]).is_err());
     }
 
     #[test]

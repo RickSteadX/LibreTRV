@@ -73,9 +73,14 @@ use trove_world::{Block, BlockCatalog, BlockId, BlockPos};
 use super::net_event::{self, Param};
 use crate::protocol::{self, CellOverride};
 
-/// How far from the player's feet a build request may reach, in blocks (straight-line distance to
-/// the block's centre); ours.
+/// How far from the player's feet a placement may reach, in blocks (straight-line distance to the
+/// block's centre); ours.
 pub(crate) const BUILD_REACH: f32 = 12.0;
+
+/// How far a hit or a destruction may reach: generous, since ranged attacks break blocks from afar
+/// and a refusal puts a block the client already took away back (the owner's check of
+/// 2026-10-22: mined blocks must stay gone); ours.
+pub(crate) const BREAK_REACH: f32 = 64.0;
 
 /// Most blocks one `DamageBlocks` names that are taken; ours (S1's carried one each).
 pub(crate) const MAX_DAMAGE_CELLS: usize = 16;
@@ -301,6 +306,15 @@ pub(crate) fn frames(messages: Vec<RawMessage>) -> Vec<Vec<RawMessage>> {
 
 /// Whether the centre of the block at `pos` lies within [`BUILD_REACH`] of `at`.
 pub(crate) fn within_reach(at: [f32; 3], pos: [i32; 3]) -> bool {
+    within(at, pos, BUILD_REACH)
+}
+
+/// Whether the centre of the block at `pos` lies within [`BREAK_REACH`] of `at`.
+pub(crate) fn within_break_reach(at: [f32; 3], pos: [i32; 3]) -> bool {
+    within(at, pos, BREAK_REACH)
+}
+
+fn within(at: [f32; 3], pos: [i32; 3], reach: f32) -> bool {
     let distance_squared: f64 = (0..3)
         .map(|i| {
             let centre = f64::from(pos[i]) + 0.5;
@@ -308,7 +322,7 @@ pub(crate) fn within_reach(at: [f32; 3], pos: [i32; 3]) -> bool {
             d * d
         })
         .sum();
-    let reach = f64::from(BUILD_REACH);
+    let reach = f64::from(reach);
     distance_squared.is_finite() && distance_squared <= reach * reach
 }
 
@@ -555,6 +569,9 @@ mod tests {
         assert!(within_reach(at, [21, 80, 10]));
         assert!(!within_reach(at, [22, 80, 10]));
         assert!(!within_reach([f32::NAN, 0.0, 0.0], [0, 0, 0]));
+        assert!(within_break_reach(at, [22, 80, 10]));
+        assert!(within_break_reach(at, [73, 80, 10]));
+        assert!(!within_break_reach(at, [74, 80, 10]));
     }
 
     #[test]

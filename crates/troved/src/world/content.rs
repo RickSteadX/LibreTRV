@@ -58,6 +58,7 @@ pub use self::built::{
     PlayerBuilderError, START_LEVEL, STAT_COUNT,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
+pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
 pub use self::class_templates::{
     ClassTemplate, ClassTemplates, ClassTemplatesError, ClassTemplatesSummary,
 };
@@ -234,6 +235,32 @@ pub trait WorldEntryContent: Send + Sync + 'static {
     /// minimal entity, transform and class only ([`crate::protocol::player_entity`]).
     fn others_view(&self) -> Option<Arc<OtherView>> {
         None
+    }
+
+    /// The equipment component's body (0x84) of a player of class `class` whose chosen block is
+    /// at global inventory slot `placeable`, for content whose players troved builds
+    /// ([`BuiltEntryContent`]); `None` (the default) otherwise.
+    fn equipment(&self, _class: i64, _placeable: Option<i64>) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Whether global inventory slot `slot` holds a block a built player can choose; `false` (the
+    /// default) for content that does not build players.
+    fn holds_block(&self, _slot: i64) -> bool {
+        false
+    }
+
+    /// The own-entity components a class switch rewrites for a player troved builds, now in
+    /// `profile.active_class`, with fresh ids for its abilities from `ids`; `None` (the default)
+    /// for content that does not build players.
+    fn class_switch(&self, _profile: &PlayerProfile, _ids: &OwnIds) -> Option<Vec<(u64, Vec<u8>)>> {
+        None
+    }
+
+    /// Whether troved builds this content's players ([`BuiltEntryContent`]); `false` (the
+    /// default) otherwise.
+    fn builds_players(&self) -> bool {
+        false
     }
 }
 

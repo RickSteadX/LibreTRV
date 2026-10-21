@@ -94,7 +94,10 @@ pub use server::{
 /// The world logic troved hosts; its types appear in [`WorldOps`].
 pub use trove_world;
 pub use world::classes::{ClassNumbering, ClassNumberingError};
-pub use world::columns::{ColumnsError, ColumnsSummary, MapStreamSettings};
+pub use world::columns::{
+    CapturedColumns, CapturedColumnsError, CapturedColumnsSummary, ColumnsError, ColumnsSummary,
+    MapStreamSettings, ProtectionSummary,
+};
 pub use world::content::{
     EntryContext, MinimalEntryContent, SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary,
     WorldEntryContent,

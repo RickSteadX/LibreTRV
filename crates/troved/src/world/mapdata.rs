@@ -5,7 +5,8 @@
 //! parsed within the strict pre-authentication limits ([`crate::protocol::PRE_AUTH_LIMITS`]).
 //! troved checks the three values against the session (the token and nonce of the world login,
 //! single use, compared in constant time) and answers `WORLD_POST_LOGIN_ACK_ACK {0: 1}` at once.
-//! The map data of [`super::content::WorldEntryContent::map_data`] follows
+//! The map data of [`super::content::WorldEntryContent::map_data`] (for the hub, its columns in
+//! the variant its protection switch puts in force, [`super::columns::HubMap`]) follows
 //! [`crate::protocol::MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent
 //! `WORLD_DATA` ([`crate::sessions::WorldGrant::world_data_sent`]). That is the official order:
 //! in all three S1 world logins the ack-ack came in the same millisecond as the client's
@@ -89,7 +90,24 @@ pub(super) async fn serve(
         () = shared.shutdown.cancelled() => return,
     }
     let entry = instance.entry(&grant.session, grant.entity);
-    if let Err(error) = conn.send_all(&shared.content.map_data(&entry)).await {
+    let mut map_data = shared.content.map_data(&entry);
+    // The hub's columns go out in the variant its protection switch puts in force; the world
+    // host learns which at the join, through the map-data outbox.
+    if let Some(hub_map) = shared
+        .hub_map
+        .as_ref()
+        .filter(|hub_map| hub_map.hub() == instance.world.id)
+    {
+        let (messages, open) = hub_map.entry_map_data(map_data);
+        map_data = messages;
+        if let Some(inbox) = &grant.map_inbox {
+            inbox.entry_sent(open);
+        }
+        if open {
+            debug!("the hub's protection is off: its entry columns go out opened");
+        }
+    }
+    if let Err(error) = conn.send_all(&map_data).await {
         log_end(&error);
         return;
     }

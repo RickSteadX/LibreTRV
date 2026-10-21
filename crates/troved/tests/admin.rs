@@ -5,13 +5,13 @@ mod support;
 
 use trove_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ImportStatus, PendingLogin, ProtectedArea,
-    ServerStatus, WorldPvpReport, WorldResetReport, WorldSummary,
+    ServerStatus, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::{
     Aabb, AccountAllowParams, AccountId, AccountParams, AccountRef, AdminClient, AdminError,
     AuditTailParams, DisplayName, GlyphAccountId, ImportApplyParams, ImportSkipParams, ImportState,
     MergeMode, Request, WorldCreateParams, WorldKind, WorldName, WorldParams, WorldProtectParams,
-    WorldPvpParams, WorldRef, WorldResetParams, WorldUnprotectParams,
+    WorldProtectionParams, WorldPvpParams, WorldRef, WorldResetParams, WorldUnprotectParams,
 };
 use trove_store::{Actor, Character, ImportKind, ProfileMeta, StagedRow, Store};
 
@@ -394,6 +394,44 @@ async fn every_method_end_to_end_with_audit_rows() {
     assert_eq!(
         last_audit(&mut admin).await.action,
         "world.pvp",
+        "no new row"
+    );
+    // Protection off: stored, shown by world.list, audited; the same switch again changes
+    // nothing; PvP stays as it was.
+    assert!(worlds.iter().all(|world| world.protection), "on by default");
+    let protection: WorldProtectionReport = admin
+        .call_as(&Request::WorldProtection(WorldProtectionParams {
+            world: hub.clone(),
+            enabled: false,
+        }))
+        .await
+        .unwrap();
+    assert!(protection.changed && !protection.world.protection && protection.world.pvp);
+    let row = last_audit(&mut admin).await;
+    assert_eq!(
+        (row.action.as_str(), row.note.as_deref()),
+        ("world.protection", Some("protection off"))
+    );
+    let worlds: Vec<WorldSummary> = admin.call_as(&Request::WorldList).await.unwrap();
+    assert!(
+        worlds
+            .iter()
+            .any(|world| world.name == "hub" && !world.protection)
+    );
+    let again: WorldProtectionReport = admin
+        .call_as(&Request::WorldProtection(WorldProtectionParams {
+            world: hub.clone(),
+            enabled: false,
+        }))
+        .await
+        .unwrap();
+    assert!(!again.changed);
+    assert_eq!(
+        (
+            last_audit(&mut admin).await.note.as_deref(),
+            again.world.protection
+        ),
+        (Some("protection off"), false),
         "no new row"
     );
     let no_such_world = admin

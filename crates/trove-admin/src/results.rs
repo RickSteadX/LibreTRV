@@ -182,6 +182,15 @@ pub struct WorldSummary {
     /// Whether every player there can damage every other (`world.pvp`).
     #[serde(default)]
     pub pvp: bool,
+    /// Whether the world's official protection holds (`world.protection`); on when a server
+    /// that predates the switch leaves it out.
+    #[serde(default = "protection_default")]
+    pub protection: bool,
+}
+
+/// [`WorldSummary::protection`] when absent: on, the official state.
+fn protection_default() -> bool {
+    true
 }
 
 /// Result of `world.pvp`.
@@ -190,6 +199,16 @@ pub struct WorldPvpReport {
     /// The world after the switch.
     pub world: WorldSummary,
     /// Whether the switch changed anything (an unchanged one writes no audit row).
+    pub changed: bool,
+}
+
+/// Result of `world.protection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldProtectionReport {
+    /// The world after the switch.
+    pub world: WorldSummary,
+    /// Whether the switch changed anything (an unchanged one writes no audit row and sends no
+    /// columns).
     pub changed: bool,
 }
 

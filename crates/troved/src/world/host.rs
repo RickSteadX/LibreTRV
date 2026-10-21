@@ -153,7 +153,22 @@
 //! free, so streaming never fills it. With unloading on, a column past the radius plus
 //! [`columns::UNLOAD_MARGIN`] gets `MAPDATA_COLUMN_NOTICE` ([`protocol::column_unload`]) and is
 //! forgotten, so it is sent again when the player comes back (the entry's own columns as
-//! captured).
+//! captured, their owner included).
+//!
+//! # The protection switch
+//!
+//! Each world has a protection switch (the store's `worlds.protection`, on by default;
+//! [`WorldHost::set_protection`], `trovectl world protection`, `!protection`). For the hub with
+//! columns of its own it picks the variant of every captured column troved sends
+//! ([`columns::HubMap`]): protected, as captured with its owner, or open, which the client lets
+//! every player mine. The map-data connection sends the entry's columns in the variant in force
+//! and records which on the map-data outbox; streaming and the cells a refused edit puts back
+//! follow it too. When the switch changes, every player of the hub gets every column it holds
+//! again ([`WorldHost::resend_columns`]): at most [`columns::COLUMNS_PER_FRAME`] per movement
+//! tick, nearest first, under the same low-water marks as streaming, each followed by the stored
+//! edits and placed objects in it. A player whose entry went out in the other variant (the switch
+//! came while it entered) gets its columns again at its join. In other worlds the switch is only
+//! stored.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -182,7 +197,7 @@ use trove_content::kiwi::Cell;
 use crate::protocol;
 use crate::world::build::{self, BlockWear, BuildRequest};
 use crate::world::classes::ClassNumbering;
-use crate::world::columns::{self, HubColumns, MapStreamSettings};
+use crate::world::columns::{self, HubColumns, HubMap, MapStreamSettings};
 use crate::world::content::spawns::SpawnTemplate;
 use crate::world::content::{OtherView, OwnIds, PlayerProfile};
 use crate::world::mobs::{self, Act, Brain};
@@ -318,6 +333,7 @@ pub(crate) struct Outbox {
     queued_bytes: Arc<AtomicUsize>,
     max_bytes: usize,
     behind: CancellationToken,
+    entry: EntryVariant,
 }
 
 /// The receiving side (held by the player's game connection).
@@ -325,7 +341,15 @@ pub(crate) struct OutboxReader {
     rx: mpsc::Receiver<Vec<RawMessage>>,
     queued_bytes: Arc<AtomicUsize>,
     behind: CancellationToken,
+    entry: EntryVariant,
 }
+
+/// For a map-data outbox: which variant of the hub's columns the entry's map data went out in,
+/// once it went out (`crate::world::mapdata`, [`columns::HubMap`]): 0 not yet (or not the hub),
+/// 1 protected, 2 open. The host reads it at the join, so that a switch during the player's
+/// entry still reaches it.
+#[derive(Clone, Default)]
+struct EntryVariant(Arc<std::sync::atomic::AtomicU8>);
 
 /// A new outbox of [`OUTBOX_MESSAGES`] messages and [`OUTBOX_BYTES`] bytes, for a player's world
 /// connection.
@@ -344,17 +368,20 @@ fn outbox_with(frames: usize, max_bytes: usize) -> (Outbox, OutboxReader) {
     let (tx, rx) = mpsc::channel(frames);
     let queued_bytes = Arc::new(AtomicUsize::new(0));
     let behind = CancellationToken::new();
+    let entry = EntryVariant::default();
     (
         Outbox {
             tx,
             queued_bytes: Arc::clone(&queued_bytes),
             max_bytes,
             behind: behind.clone(),
+            entry: entry.clone(),
         },
         OutboxReader {
             rx,
             queued_bytes,
             behind,
+            entry,
         },
     )
 }
@@ -400,6 +427,16 @@ impl Outbox {
     pub(crate) fn below(&self, frames: usize, bytes: usize) -> bool {
         self.tx.capacity() >= frames && self.queued_bytes.load(Ordering::Acquire) < bytes
     }
+
+    /// For a map-data outbox: whether the entry's map data went out in the hub's open variant
+    /// (`Some(true)`), the protected one, or not yet or not for the hub (`None`).
+    pub(crate) fn entry_variant(&self) -> Option<bool> {
+        match self.entry.0.load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
 }
 
 /// The bytes a frame's messages take encoded.
@@ -420,6 +457,12 @@ impl OutboxReader {
     /// Cancelled when a message the client must not miss did not fit: the connection closes.
     pub(crate) fn fell_behind(&self) -> &CancellationToken {
         &self.behind
+    }
+
+    /// For a map-data outbox: the entry's map data for the hub goes out in the open variant
+    /// (`true`) or the protected one ([`Outbox::entry_variant`]).
+    pub(crate) fn entry_sent(&self, open: bool) {
+        self.entry.0.store(1 + u8::from(open), Ordering::Release);
     }
 
     /// Bytes queued right now.
@@ -560,9 +603,9 @@ pub(crate) enum ObjectRefusal {
     Full { held: usize },
 }
 
-/// Why `!pvp` did not answer or switch.
+/// Why `!pvp` or `!protection` did not answer or switch.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PvpRefusal {
+pub(crate) enum SwitchRefusal {
     #[error("the player is not in a world")]
     NotInWorld,
     #[error("the switch could not be stored: {0}")]
@@ -809,6 +852,9 @@ struct Member {
     embedded: Vec<u64>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
     shown_name: Option<String>,
+    /// The map columns it holds that go to it again in the variant in force, after a protection
+    /// switch ([`WorldHost::set_protection`]): the farthest first, so the nearest pops first.
+    resend: Vec<(i32, i32)>,
 }
 
 /// The map columns one client was sent (module docs), by origin.
@@ -852,11 +898,13 @@ pub(crate) struct WorldHost {
     rng: u64,
     /// The worlds where every player can damage every other ([`WorldHost::set_pvp`]).
     pvp: HashSet<WorldId>,
+    /// The worlds whose official protection is off ([`WorldHost::set_protection`]).
+    unprotected: HashSet<WorldId>,
     /// Map streaming, when on (module docs).
     stream: Option<Streaming>,
-    /// The hub and its map columns, when the entry sends columns that decode: the cells block
-    /// edits put back ([`build`]).
-    hub_columns: Option<(WorldId, Arc<HubColumns>)>,
+    /// The hub, its map columns and its protection switch, when the entry sends columns that
+    /// decode: the cells block edits put back ([`build`]), the variant columns go out in.
+    hub_map: Option<Arc<HubMap>>,
     /// The damaged blocks per world ([`build::BlockWear`]).
     wear: HashMap<WorldId, BlockWear>,
     /// How the players see each other, when the entry content has a generic profile
@@ -1093,6 +1141,11 @@ impl WorldHost {
                 .filter(|hosted| hosted.world.pvp)
                 .map(|hosted| hosted.world.id)
                 .collect(),
+            unprotected: worlds
+                .iter()
+                .filter(|hosted| !hosted.world.protection)
+                .map(|hosted| hosted.world.id)
+                .collect(),
             stream: map.as_ref().and_then(|map| {
                 let settings = map.settings?;
                 Some(Streaming {
@@ -1104,7 +1157,13 @@ impl WorldHost {
                         .then(|| u64::from(settings.radius) + u64::from(columns::UNLOAD_MARGIN)),
                 })
             }),
-            hub_columns: map.map(|map| (hub, map.columns)),
+            hub_map: map.map(|map| {
+                let protection = worlds
+                    .iter()
+                    .find(|hosted| hosted.world.id == hub)
+                    .is_none_or(|hosted| hosted.world.protection);
+                Arc::new(HubMap::new(hub, map.columns, protection))
+            }),
             wear: HashMap::new(),
             others: None,
             stamps: HashMap::new(),
@@ -1146,20 +1205,195 @@ impl WorldHost {
         store: &mut Store,
         account: AccountId,
         on: Option<bool>,
-    ) -> Result<(String, bool), PvpRefusal> {
-        let (world, _) = self.locate(account).ok_or(PvpRefusal::NotInWorld)?;
+    ) -> Result<(String, bool), SwitchRefusal> {
+        let (world, _) = self.locate(account).ok_or(SwitchRefusal::NotInWorld)?;
         let name = self
             .registry
             .instance(world)
             .map(|instance| instance.world().name.clone())
-            .ok_or(PvpRefusal::NotInWorld)?;
+            .ok_or(SwitchRefusal::NotInWorld)?;
         if let Some(on) = on {
             // The store's form for an account in the audit log.
             let note = format!("asked in chat by account:{}", account.0);
             self.set_pvp(store, Actor::server(), world, on, Some(&note))
-                .map_err(PvpRefusal::Store)?;
+                .map_err(SwitchRefusal::Store)?;
         }
         Ok((name, self.pvp(world)))
+    }
+
+    /// Whether the official protection of `world` holds.
+    pub(crate) fn protection(&self, world: WorldId) -> bool {
+        !self.unprotected.contains(&world)
+    }
+
+    /// The hub's columns and its protection switch, for the map-data connections; `None` when
+    /// the hub has no columns of its own.
+    pub(crate) fn hub_map(&self) -> Option<Arc<HubMap>> {
+        self.hub_map.clone()
+    }
+
+    /// Turns the official protection of `world` on or off: stored first (audited as
+    /// `world.protection` with `note`), then in force. For the hub, its columns go out in the
+    /// variant the switch names from now on (module docs): the entry's map data of a player who
+    /// enters later, the columns streamed, the cells a refused edit puts back. Every player of
+    /// the hub gets every column it holds again, a few each movement tick
+    /// ([`WorldHost::resend_columns`]), each followed by the stored edits and placed objects in
+    /// it. Elsewhere only the stored switch changes: troved's generated terrain carries no
+    /// protection. Returns whether it changed.
+    pub(crate) fn set_protection(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let changed = store.worlds().set_protection(actor, world, on, note)?;
+        let was_on = self.protection(world);
+        if on {
+            self.unprotected.remove(&world);
+        } else {
+            self.unprotected.insert(world);
+        }
+        let Some(hub_map) = self.hub_map.clone().filter(|map| map.hub() == world) else {
+            return Ok(changed);
+        };
+        hub_map.set_open(!on);
+        if was_on != on {
+            let sessions = self.sessions_in(world);
+            let mut players = 0;
+            for &session in &sessions {
+                if self.queue_resend(session) {
+                    players += 1;
+                    self.resend_columns(session);
+                }
+            }
+            info!(
+                world = %world,
+                on,
+                players,
+                "the hub's protection switched; its players get their map columns again"
+            );
+        }
+        Ok(changed)
+    }
+
+    /// `!protection`: the protection switch of `account`'s player's world, set to `on` when
+    /// given, audited as the server with a note naming the account. Returns the world's name and
+    /// its switch.
+    pub(crate) fn protection_command(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        on: Option<bool>,
+    ) -> Result<(String, bool), SwitchRefusal> {
+        let (world, _) = self.locate(account).ok_or(SwitchRefusal::NotInWorld)?;
+        let name = self
+            .registry
+            .instance(world)
+            .map(|instance| instance.world().name.clone())
+            .ok_or(SwitchRefusal::NotInWorld)?;
+        if let Some(on) = on {
+            let note = format!("asked in chat by account:{}", account.0);
+            self.set_protection(store, Actor::server(), world, on, Some(&note))
+                .map_err(SwitchRefusal::Store)?;
+        }
+        Ok((name, self.protection(world)))
+    }
+
+    /// Queues every map column the player of `session` holds to go to it again in the hub's
+    /// variant in force, the nearest first: the columns streamed to it, the entry's among them,
+    /// or without streaming the entry's. Returns whether anything was queued: not for a player
+    /// outside the hub or without a map-data connection.
+    fn queue_resend(&mut self, session: SessionId) -> bool {
+        let Some(hub_map) = &self.hub_map else {
+            return false;
+        };
+        let hub = hub_map.hub();
+        if self.registry.world_of(session) != Some(hub) {
+            return false;
+        }
+        let here = self
+            .registry
+            .instance(hub)
+            .and_then(|instance| instance.player(session))
+            .and_then(|view| view.position.block())
+            .map_or((0, 0), |block| {
+                let [x, z] = column_origin(block.x, block.z);
+                (x, z)
+            });
+        let Some(member) = self.members.get_mut(&session) else {
+            return false;
+        };
+        if member.map.is_none() {
+            return false;
+        }
+        let mut held: Vec<(i32, i32)> = match &member.columns {
+            Some(view) => view.sent.iter().copied().collect(),
+            None => hub_map.columns().entry_origins().collect(),
+        };
+        held.sort_unstable_by_key(|&origin| {
+            std::cmp::Reverse((columns::column_distance(origin, here), origin))
+        });
+        member.resend = held;
+        true
+    }
+
+    /// Sends the player of `session` the next columns its protection switch queued
+    /// ([`WorldHost::queue_resend`]) in the variant in force: at most
+    /// [`columns::COLUMNS_PER_FRAME`], none while its map-data outbox is above the streaming
+    /// low-water marks, each in a frame of its own and followed by the stored edits and the
+    /// placed objects in it, as a streamed column is. A column unloaded since is left to
+    /// streaming.
+    fn resend_columns(&mut self, session: SessionId) {
+        let Some(hub_map) = self.hub_map.clone() else {
+            return;
+        };
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        if member.resend.is_empty() {
+            return;
+        }
+        let Some(map) = &member.map else {
+            member.resend.clear();
+            return;
+        };
+        if !map.below(MAP_STREAM_LOW_WATER_FRAMES, MAP_STREAM_LOW_WATER_BYTES) {
+            return;
+        }
+        let open = hub_map.is_open();
+        let mut frames = Vec::new();
+        let mut origins = HashSet::new();
+        while frames.len() < columns::COLUMNS_PER_FRAME {
+            let Some(origin) = member.resend.pop() else {
+                break;
+            };
+            if member
+                .columns
+                .as_ref()
+                .is_some_and(|view| !view.sent.contains(&origin))
+            {
+                continue;
+            }
+            frames.push(hub_map.columns().column(origin, open));
+            origins.insert(origin);
+        }
+        if frames.is_empty() {
+            return;
+        }
+        trace!(
+            session = %session,
+            columns = frames.len(),
+            left = member.resend.len(),
+            open,
+            "map columns sent again after a protection switch"
+        );
+        for message in frames {
+            self.send_map(session, vec![message], Delivery::Reliable);
+        }
+        self.send_stored_edits(session, hub_map.hub(), Some(&origins));
+        self.send_objects(session, hub_map.hub(), &origins);
     }
 
     /// Gives players `max` health from their entry on (module docs); `None` takes it away. A value
@@ -1243,6 +1477,14 @@ impl WorldHost {
             }),
             _ => None,
         };
+        // It went out in the variant then in force: a protection switch since (while the player
+        // was entering) sends its columns again.
+        let stale_entry = self
+            .hub_map
+            .as_ref()
+            .filter(|hub_map| hub_map.hub() == join.world)
+            .zip(join.map.as_ref().and_then(Outbox::entry_variant))
+            .is_some_and(|(hub_map, sent_open)| sent_open != hub_map.is_open());
         self.members.insert(
             join.session,
             Member {
@@ -1261,8 +1503,16 @@ impl WorldHost {
                 columns,
                 embedded: join.embedded,
                 shown_name: join.shown_name,
+                resend: Vec::new(),
             },
         );
+        if stale_entry && self.queue_resend(join.session) {
+            debug!(
+                session = %join.session,
+                "the hub's protection switched while the player entered; its columns go again"
+            );
+            self.resend_columns(join.session);
+        }
         let mut direct = self.route(events, Some(join.session));
         // The captured map data holds none of the world's edits: they follow it.
         if self
@@ -1408,6 +1658,7 @@ impl WorldHost {
             };
             self.deliver(to, update, Delivery::Lossy);
         }
+        self.resend_columns(session);
         self.stream_columns(session);
     }
 
@@ -1421,6 +1672,10 @@ impl WorldHost {
         if self.registry.world_of(session) != Some(stream.hub) {
             return;
         }
+        let open = self
+            .hub_map
+            .as_ref()
+            .is_some_and(|hub_map| hub_map.is_open());
         let Some(instance) = self.registry.instance(stream.hub) else {
             return;
         };
@@ -1486,7 +1741,7 @@ impl WorldHost {
                 }
                 view.sent.insert(origin);
                 streamed.insert(origin);
-                frames.push(stream.columns.column(origin));
+                frames.push(stream.columns.column(origin, open));
             }
         }
         let hub = stream.hub;
@@ -2445,7 +2700,7 @@ impl WorldHost {
                 orientation,
             } => self.place_object(store, world, session, at, pos, &item, orientation),
             BuildRequest::Destroy { pos } => {
-                if !build::within_reach(at, pos) {
+                if !build::within_break_reach(at, pos) {
                     debug!(session = %session, "block removal out of reach; the editor gets it back");
                     self.show_cells(&[session], world, &[pos]);
                 } else if self.object_at(world, pos).is_some() {
@@ -2612,7 +2867,7 @@ impl WorldHost {
             let takes = self
                 .object_at(world, pos)
                 .is_some_and(|object| self.may_take(account, object));
-            if !takes || !build::within_reach(at, pos) {
+            if !takes || !build::within_break_reach(at, pos) {
                 continue;
             }
             let wear = self.wear.entry(world).or_default();
@@ -2728,7 +2983,8 @@ impl WorldHost {
             .iter()
             .copied()
             .filter(|&pos| {
-                build::within_reach(at, pos) && !instance.block_at(build::block_pos(pos)).is_air()
+                build::within_break_reach(at, pos)
+                    && !instance.block_at(build::block_pos(pos)).is_air()
             })
             .collect();
         let wear = self.wear.entry(world).or_default();
@@ -2782,21 +3038,24 @@ impl WorldHost {
     }
 
     /// The cells the players of `world` should see at `positions`, as the world holds them: the
-    /// map columns' own cell where the terrain was never edited (the hub with its columns), else
-    /// the block's cell ([`build::block_cell`]). A block without a material is left out.
+    /// map columns' own cell, in the variant in force, where the terrain was never edited (the
+    /// hub with its columns), else the block's cell ([`build::block_cell`]). A block without a
+    /// material is left out.
     fn cells_at(&self, world: WorldId, positions: &[[i32; 3]]) -> Vec<([i32; 3], Cell)> {
         let Some(instance) = self.registry.instance(world) else {
             return Vec::new();
         };
         let blocks = &self.registry.content().blocks;
-        let native = match &self.hub_columns {
-            Some((hub, columns)) if *hub == world => {
+        let native = match &self.hub_map {
+            Some(hub_map) if hub_map.hub() == world => {
                 let generated: Vec<[i32; 3]> = positions
                     .iter()
                     .copied()
                     .filter(|&pos| instance.is_generated(build::block_pos(pos)))
                     .collect();
-                columns.native_cells(&generated)
+                hub_map
+                    .columns()
+                    .native_cells(&generated, hub_map.is_open())
             }
             _ => HashMap::new(),
         };
@@ -3417,10 +3676,15 @@ mod tests {
         /// A host streaming the hub's columns: the synthetic 2 x 2 entry of
         /// [`columns::tests::sample_entry`] around the spawn, ground at 40.
         fn streaming(settings: MapStreamSettings) -> Self {
-            let columns = HubColumns::from_entry(&columns::tests::sample_entry()).unwrap();
+            Self::with_entry(&columns::tests::sample_entry(), Some(settings))
+        }
+
+        /// A host whose hub has the entry columns `entry`, streamed past them with `settings`.
+        fn with_entry(entry: &[RawMessage], settings: Option<MapStreamSettings>) -> Self {
+            let columns = HubColumns::from_entry(entry).unwrap();
             Self::start(Some(MapStream {
                 columns: Arc::new(columns),
-                settings: Some(settings),
+                settings,
             }))
         }
 
@@ -3672,11 +3936,12 @@ mod tests {
                 continue;
             }
             let column = wire::WorldMapData::from_raw(message).unwrap();
-            assert_eq!(
-                column.entry_column, None,
-                "streamed columns carry no field 4"
+            let origin = (column.x.unwrap_or(0), column.z.unwrap_or(0));
+            assert!(
+                column.entry_column.is_none() || ENTRY.contains(&origin),
+                "only the entry's columns carry an owner"
             );
-            columns.push((column.x.unwrap_or(0), column.z.unwrap_or(0)));
+            columns.push(origin);
         }
         columns
     }
@@ -3809,7 +4074,7 @@ mod tests {
         let gone: HashSet<(i32, i32)> = unloaded.iter().copied().collect();
         assert_eq!(gone, before, "every column sent, the entry's included");
         assert_eq!(gone.len(), unloaded.len(), "each once");
-        // Back at the spawn the entry's columns come again, as captured but for field 4.
+        // Back at the spawn the entry's columns come again, as captured, their owner included.
         unloaded.clear();
         let mut back = Vec::new();
         for _ in 0..4 {
@@ -3829,8 +4094,7 @@ mod tests {
         assert_eq!(back.len(), ENTRY.len());
         let captured = columns::tests::sample_entry();
         for message in &back {
-            assert!(message.field(4).is_none());
-            assert!(captured.iter().any(|c| c.field(2) == message.field(2)));
+            assert!(captured.contains(message));
         }
         assert!(!unloaded.is_empty(), "the far columns went in turn");
     }
@@ -5435,6 +5699,259 @@ mod tests {
                 "world.unstamp",
                 "world.remove_objects"
             ]
+        );
+    }
+
+    /// The synthetic entry with the plaza column of [`columns::tests::plaza_message`] at the
+    /// spawn's (48, 64): owned by 1, kind 23 and bit 30 on its ground layer.
+    fn plaza_entry() -> Vec<RawMessage> {
+        let mut entry = columns::tests::sample_entry();
+        entry[2] = columns::tests::plaza_message(48, 64);
+        entry
+    }
+
+    /// Movement ticks of `session`'s player at `at` (from the spawn) until streaming settles;
+    /// the columns it was sent.
+    fn stream_at(f: &mut Fixture, session: u64, at: [f32; 3]) -> Vec<(i32, i32)> {
+        let mut got = Vec::new();
+        let mut unloaded = Vec::new();
+        for _ in 0..8 {
+            f.step(session, at);
+            let frames = drain_frames(f.maps.get_mut(&session).unwrap());
+            got.extend(streamed(frames, &mut unloaded));
+        }
+        got
+    }
+
+    /// Map columns by origin, in the order they came.
+    type SentColumns = Vec<((i32, i32), RawMessage)>;
+
+    /// The map columns in `frames`, in order, and the blocks of the block changes, each with how
+    /// many columns came before it.
+    fn columns_and_edits(frames: Vec<Vec<RawMessage>>) -> (SentColumns, Vec<(usize, [i32; 3])>) {
+        let (mut columns, mut edits) = (Vec::new(), Vec::new());
+        for message in frames.into_iter().flatten() {
+            if let Ok(column) = wire::WorldMapData::from_raw(&without_owner(&message)) {
+                columns.push(((column.x.unwrap_or(0), column.z.unwrap_or(0)), message));
+            } else if let Some((corner, cells)) = protocol::parse_block_change(&message) {
+                for cell in cells {
+                    let i = i32::from(cell.cell);
+                    let pos = [
+                        corner[0] + i % 16,
+                        corner[1] + i / 256,
+                        corner[2] + i / 16 % 16,
+                    ];
+                    edits.push((columns.len(), pos));
+                }
+            }
+        }
+        (columns, edits)
+    }
+
+    /// A `WORLD_MAP_DATA` without its owner, for the typed view.
+    fn without_owner(message: &RawMessage) -> RawMessage {
+        let mut message = message.clone();
+        message.fields.retain(|field| field.num != 4);
+        message
+    }
+
+    #[test]
+    fn a_protection_switch_sends_every_held_column_again_with_its_edits() {
+        let entry = plaza_entry();
+        let settings = MapStreamSettings {
+            radius: 32,
+            unload: false,
+        };
+        let mut f = Fixture::with_entry(&entry, Some(settings));
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        f.join(1, alice, 41);
+        f.join_seat(2, bob, 42, Seat::Puppet { visible: true });
+        // Alice walks east, places a block there and comes back: she holds every column within
+        // 32 blocks of both places.
+        let mut held: HashSet<(i32, i32)> = ENTRY.into_iter().collect();
+        held.extend(stream_at(&mut f, 1, [40.0, 0.0, 0.0]));
+        let placed = [105, 41, 64];
+        f.host
+            .build(&mut f.store, SessionId(1), place(placed), Instant::now());
+        assert_eq!(changed(&mut f, 1).len(), 1);
+        held.extend(stream_at(&mut f, 1, [0.0, 0.0, 0.0]));
+        assert!(held.contains(&(96, 64)) && held.contains(&(48, 64)));
+        assert_eq!(
+            held.len(),
+            25 + 15,
+            "two squares of 5 x 5 columns, two apart"
+        );
+
+        // Protection off: stored, and the nearest columns go out at once.
+        let hub = f.hub;
+        assert!(
+            f.host
+                .set_protection(&mut f.store, Actor::server(), hub, false, None)
+                .unwrap()
+        );
+        assert!(!f.host.protection(hub));
+        let map = f.maps.get_mut(&1).unwrap();
+        let (first, mut edits) = columns_and_edits(drain_frames(map));
+        assert_eq!(first.len(), columns::COLUMNS_PER_FRAME);
+        assert_eq!(first[0].0, (48, 64), "her own column first");
+        // The rest with the next movement ticks, a batch each, until every one came once.
+        let mut again = first;
+        for _ in 0..6 {
+            f.step(1, [0.0, 0.0, 0.0]);
+            let (columns, more) = columns_and_edits(drain_frames(f.maps.get_mut(&1).unwrap()));
+            edits.extend(more.into_iter().map(|(at, pos)| (at + again.len(), pos)));
+            again.extend(columns);
+        }
+        let origins: Vec<(i32, i32)> = again.iter().map(|(origin, _)| *origin).collect();
+        let distinct: HashSet<(i32, i32)> = origins.iter().copied().collect();
+        assert_eq!(origins.len(), distinct.len(), "each once");
+        assert_eq!(distinct, held);
+        // In the open variant: no owner anywhere, the plaza opened.
+        let hub_map = f.host.hub_map().unwrap();
+        for (origin, message) in &again {
+            assert_eq!(
+                message,
+                &hub_map.columns().column(*origin, true),
+                "{origin:?}"
+            );
+            assert!(message.field(4).is_none());
+        }
+        assert_ne!(again[0].1, entry[2]);
+        // The stored edit came again after its column (96, 64).
+        let column = origins.iter().position(|&o| o == (96, 64)).unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].1, placed);
+        assert!(edits[0].0 > column, "{edits:?} after {column}");
+
+        // Protection on again: the protected variant, the plaza column as captured.
+        assert!(
+            f.host
+                .set_protection(&mut f.store, Actor::server(), hub, true, None)
+                .unwrap()
+        );
+        let (back, _) = columns_and_edits(drain_frames(f.maps.get_mut(&1).unwrap()));
+        assert_eq!(back[0], ((48, 64), entry[2].clone()));
+        for _ in 0..6 {
+            f.step(1, [0.0, 0.0, 0.0]);
+        }
+        drain_frames(f.maps.get_mut(&1).unwrap());
+        // The same switch again changes nothing and sends nothing.
+        assert!(
+            !f.host
+                .set_protection(&mut f.store, Actor::server(), hub, true, None)
+                .unwrap()
+        );
+        f.step(1, [0.0, 0.0, 0.0]);
+        assert!(drain_frames(f.maps.get_mut(&1).unwrap()).is_empty());
+        let actions: Vec<String> = world_audit(&mut f.store)
+            .into_iter()
+            .map(|(action, note)| format!("{action}: {note}"))
+            .filter(|row| row.starts_with("world.protection"))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                "world.protection: protection off",
+                "world.protection: protection on"
+            ]
+        );
+    }
+
+    #[test]
+    fn without_streaming_the_entrys_columns_come_again_and_refusals_follow_the_switch() {
+        let entry = plaza_entry();
+        let mut f = Fixture::with_entry(&entry, None);
+        let alice = f.account("Alice");
+        f.join(1, alice, 41);
+        // A refused edit on the plaza (the protected centre) puts its captured cell back.
+        let plaza = [55, 40, 66];
+        let destroy = BuildRequest::Destroy { pos: plaza };
+        f.host
+            .build(&mut f.store, SessionId(1), destroy.clone(), Instant::now());
+        assert_eq!(cell_of(&changed(&mut f, 1)[0].1), (23, 0x6012_3456, 0));
+
+        // Protection off: the entry's four columns come again at once, opened.
+        let hub = f.hub;
+        f.host
+            .set_protection(&mut f.store, Actor::server(), hub, false, None)
+            .unwrap();
+        let (again, edits) = columns_and_edits(drain_frames(f.maps.get_mut(&1).unwrap()));
+        let origins: HashSet<(i32, i32)> = again.iter().map(|(origin, _)| *origin).collect();
+        assert_eq!(origins, ENTRY.into_iter().collect());
+        assert!(edits.is_empty(), "no stored edits");
+        assert!(again.iter().all(|(_, message)| message.field(4).is_none()));
+        // The same refusal now puts the plaza back opened.
+        f.host
+            .build(&mut f.store, SessionId(1), destroy, Instant::now());
+        assert_eq!(cell_of(&changed(&mut f, 1)[0].1), (24, 0x2012_3456, 0));
+    }
+
+    #[test]
+    fn a_switch_while_a_player_entered_reaches_it_at_its_join() {
+        let mut f = Fixture::with_entry(&plaza_entry(), None);
+        let hub = f.hub;
+        f.host
+            .set_protection(&mut f.store, Actor::server(), hub, false, None)
+            .unwrap();
+        // Alice's entry went out protected, before the switch; Bob's after it, opened.
+        let joined = |f: &mut Fixture, session: u64, name: &str, sent_open: bool| {
+            let account = f.account(name);
+            let (outbox, _reader) = outbox();
+            let (map, mut map_reader) = map_outbox();
+            map_reader.entry_sent(sent_open);
+            f.host
+                .join(
+                    &mut f.store,
+                    Join {
+                        world: hub,
+                        session: SessionId(session),
+                        account,
+                        entity: EntityId(40 + session),
+                        outbox,
+                        map: Some(map),
+                        seat: Seat::Client,
+                        embedded: Vec::new(),
+                        shown_name: None,
+                    },
+                )
+                .unwrap();
+            columns_and_edits(drain_frames(&mut map_reader)).0
+        };
+        let again = joined(&mut f, 1, "Alice", false);
+        assert_eq!(again.len(), ENTRY.len());
+        assert!(again.iter().all(|(_, message)| message.field(4).is_none()));
+        assert!(joined(&mut f, 2, "Bob", true).is_empty());
+    }
+
+    #[test]
+    fn the_protection_command_reports_and_switches_the_players_world() {
+        let mut f = Fixture::new();
+        let alice = f.account("Alice");
+        assert!(matches!(
+            f.host.protection_command(&mut f.store, alice, None),
+            Err(SwitchRefusal::NotInWorld)
+        ));
+        f.join(1, alice, 41);
+        let name = |on: bool| (String::from("hub"), on);
+        assert_eq!(
+            f.host
+                .protection_command(&mut f.store, alice, None)
+                .unwrap(),
+            name(true)
+        );
+        assert_eq!(
+            f.host
+                .protection_command(&mut f.store, alice, Some(false))
+                .unwrap(),
+            name(false)
+        );
+        // Without columns of its own the hub has nothing to send again; the switch is stored.
+        assert!(!f.host.protection(f.hub));
+        assert!(!f.store.worlds().get(f.hub).unwrap().unwrap().protection);
+        let note = format!("protection off; asked in chat by account:{}", alice.0);
+        assert!(
+            world_audit(&mut f.store).contains(&("world.protection".to_owned(), note)),
+            "audited as the server, naming the account"
         );
     }
 }

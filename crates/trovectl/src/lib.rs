@@ -24,7 +24,8 @@ use trove_admin::{
     Aabb, AccountAllowParams, AccountParams, AccountResetProfileParams, AdminClient,
     AllowPendingParams, AuditTailParams, ClientError, ImportApplyParams, ImportSkipParams,
     PuppetActParams, PuppetAddParams, PuppetParams, Request, WorldCreateParams, WorldParams,
-    WorldProtectParams, WorldPvpParams, WorldResetParams, WorldUnprotectParams,
+    WorldProtectParams, WorldProtectionParams, WorldPvpParams, WorldResetParams,
+    WorldUnprotectParams,
 };
 
 pub use cli::Cli;
@@ -309,6 +310,12 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             world,
             enabled: state == OnOff::On,
         }),
+        Command::World(WorldCommand::Protection { world, state }) => {
+            Request::WorldProtection(WorldProtectionParams {
+                world,
+                enabled: state == OnOff::On,
+            })
+        }
         Command::World(WorldCommand::Protect {
             world,
             min,
@@ -478,6 +485,7 @@ fn print_result(
         Request::WorldCreate(_) => show(out, err, value, render::world_created),
         Request::WorldReset(_) => show(out, err, value, render::world_reset),
         Request::WorldPvp(_) => show(out, err, value, render::world_pvp),
+        Request::WorldProtection(_) => show(out, err, value, render::world_protection),
         Request::WorldProtect(_) => show(out, err, value, render::area_added),
         Request::WorldUnprotect(_) => show(out, err, value, render::area_removed),
         Request::WorldAreas(_) => show(out, err, value, |out, list: &Vec<ProtectedArea>| {
@@ -524,7 +532,9 @@ where
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use trove_admin::results::{ImportStatus, ServerStatus, WorldResetReport};
+    use trove_admin::results::{
+        ImportStatus, ServerStatus, WorldProtectionReport, WorldResetReport,
+    };
 
     use super::*;
 
@@ -577,6 +587,7 @@ mod tests {
                 areas: 1,
                 players: 0,
                 pvp: false,
+                protection: true,
             },
             chunk_edits_removed: 12,
             objects_removed: 3,
@@ -591,6 +602,47 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "reset world #2 hub: 12 block edits and 3 placed objects discarded\n"
+        );
+
+        let mut switched = WorldProtectionReport {
+            world: WorldSummary {
+                protection: false,
+                ..report.world.clone()
+            },
+            changed: true,
+        };
+        let request = Request::WorldProtection(WorldProtectionParams {
+            world: "hub".parse().unwrap(),
+            enabled: false,
+        });
+        let mut out = Vec::new();
+        let value = serde_json::to_value(&switched).unwrap();
+        print_result(&mut out, &mut err, false, &request, &value).unwrap();
+        switched.changed = false;
+        let value = serde_json::to_value(&switched).unwrap();
+        print_result(&mut out, &mut err, false, &request, &value).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "protection off in world #2 hub: every block can be mined\n\
+             protection off in world #2 hub: every block can be mined (unchanged)\n"
+        );
+        let mut out = Vec::new();
+        let list = serde_json::to_value(vec![report.world.clone(), switched.world]).unwrap();
+        print_result(&mut out, &mut err, false, &Request::WorldList, &list).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.lines().next().unwrap().ends_with("PVP  PROTECTION"),
+            "{text}"
+        );
+        assert!(text.lines().nth(1).unwrap().ends_with("off  on"), "{text}");
+        assert!(text.lines().nth(2).unwrap().ends_with("off  off"), "{text}");
+        // A server that predates the switch leaves it out: on.
+        let mut old = serde_json::to_value(&report.world).unwrap();
+        old.as_object_mut().unwrap().remove("protection");
+        assert!(
+            serde_json::from_value::<WorldSummary>(old)
+                .unwrap()
+                .protection
         );
     }
 

@@ -9,8 +9,8 @@ use std::io::{self, Write};
 
 use trove_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount, PendingLogin,
-    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldPvpReport,
-    WorldResetReport, WorldSummary,
+    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldProtectionReport,
+    WorldPvpReport, WorldResetReport, WorldSummary,
 };
 
 /// Message names `puppet status` lists, most received first.
@@ -328,8 +328,17 @@ pub(crate) fn worlds(out: &mut dyn Write, worlds: &[WorldSummary]) -> io::Result
     if worlds.is_empty() {
         return writeln!(out, "no worlds");
     }
-    let mut table = Table::new(["ID", "NAME", "KIND", "SEED", "AREAS", "PLAYERS", "PVP"])
-        .right_aligned(&[3, 4, 5]);
+    let mut table = Table::new([
+        "ID",
+        "NAME",
+        "KIND",
+        "SEED",
+        "AREAS",
+        "PLAYERS",
+        "PVP",
+        "PROTECTION",
+    ])
+    .right_aligned(&[3, 4, 5]);
     for world in worlds {
         table.row([
             world.id.to_string(),
@@ -339,6 +348,7 @@ pub(crate) fn worlds(out: &mut dyn Write, worlds: &[WorldSummary]) -> io::Result
             world.areas.to_string(),
             world.players.to_string(),
             if world.pvp { "on" } else { "off" }.to_owned(),
+            if world.protection { "on" } else { "off" }.to_owned(),
         ]);
     }
     table.write(out)
@@ -376,6 +386,26 @@ pub(crate) fn world_pvp(out: &mut dyn Write, report: &WorldPvpReport) -> io::Res
         if report.world.pvp { "on" } else { "off" },
         report.world.id,
         clean(&report.world.name),
+        if report.changed { "" } else { " (unchanged)" }
+    )
+}
+
+/// `world protection`.
+pub(crate) fn world_protection(
+    out: &mut dyn Write,
+    report: &WorldProtectionReport,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "protection {} in world {} {}: {}{}",
+        if report.world.protection { "on" } else { "off" },
+        report.world.id,
+        clean(&report.world.name),
+        if report.world.protection {
+            "the official protection holds"
+        } else {
+            "every block can be mined"
+        },
         if report.changed { "" } else { " (unchanged)" }
     )
 }

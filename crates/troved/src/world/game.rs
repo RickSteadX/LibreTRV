@@ -243,6 +243,10 @@ struct Entry {
     events_seen: HashSet<String>,
     /// The game actions' state ([`super::actions`]).
     actions: Actions,
+    /// The player's active class, as its entry gave it and its switches changed it.
+    class: Option<i64>,
+    /// The global inventory slot of the block the player chose with `EquipItem`.
+    placeable: Option<i64>,
 }
 
 /// What the game connection needs while in game.
@@ -437,6 +441,7 @@ async fn enter(
         .actions
         .entered(Instant::now(), shared.timeouts.world_time_sync);
     let mut context = player.context.clone();
+    entry.class = profile.as_ref().map(|p| p.active_class);
     context.profile = profile;
     context.embedded_ids = embedded;
     conn.send_all(&shared.content.player_loaded(&context))
@@ -478,6 +483,7 @@ async fn net_event(
     match event.event_name.as_str() {
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
+        net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
         store if shop::STORE_EVENTS.contains(&store) => {
             store_event(player, conn, entry, &event, &name).await
         }
@@ -534,6 +540,23 @@ async fn game_action(
     for frame in &answer.own {
         conn.send_frame(frame).await?;
     }
+    // Leaving build mode puts the chosen block away for a player troved builds: no Placeable is
+    // bound outside build mode, as on the official entry (OBSERVED: slot type 9 at -1).
+    if event.event_name == net_event::SET_MODE
+        && params.first().and_then(net_event::Param::as_i64) == Some(0)
+        && entry.placeable.take().is_some()
+        && let Some(class) = entry.class
+        && let Some(body) = player.shared.content.equipment(class, None)
+    {
+        let update = protocol::entity_update(
+            player.entity.0,
+            &[protocol::component_bytes(
+                protocol::EQUIPMENT_COMPONENT,
+                &body,
+            )],
+        );
+        conn.send_all(&[update]).await?;
+    }
     Ok(())
 }
 
@@ -589,6 +612,58 @@ async fn movement(
     }
     conn.send(&protocol::confirm_event(player.entity.0, update.time))
         .await
+}
+
+/// `EquipItem (int global slot)`: the player chose the item in that inventory slot. For a player
+/// troved builds, a block of its block inventory becomes its Placeable binding and the player gets
+/// its equipment component with it (FACT: the client only asks, the authority writes 0x84;
+/// `FUN_1407c13f0`, docs/research/protocol-map/player-build.md section 2.5). Anything else is
+/// noted and ignored.
+async fn equip_item(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    let slot = match net_event::parse_params(&event.params.bytes) {
+        Ok(params) => params.first().and_then(net_event::Param::as_i64),
+        Err(error) => {
+            debug!(%error, "EquipItem parameters do not read");
+            None
+        }
+    };
+    let content = &player.shared.content;
+    let (Some(slot), Some(class)) = (slot, entry.class) else {
+        note_event(
+            entry,
+            name,
+            "EquipItem without a slot, or before entry; ignored",
+        );
+        return Ok(());
+    };
+    if !content.holds_block(slot) {
+        note_event(
+            entry,
+            name,
+            "EquipItem of an item troved does not equip; ignored",
+        );
+        return Ok(());
+    }
+    let Some(body) = content.equipment(class, Some(slot)) else {
+        return Ok(());
+    };
+    entry.placeable = Some(slot);
+    debug!(slot, "block chosen");
+    let update = protocol::entity_update(
+        player.entity.0,
+        &[protocol::component_bytes(
+            protocol::EQUIPMENT_COMPONENT,
+            &body,
+        )],
+    );
+    conn.send_all(&[update]).await?;
+    Ok(())
 }
 
 /// A `SetClass`: the class is switched through the world host, and the switcher gets the
@@ -649,6 +724,10 @@ async fn set_class(
                     Some(bar),
                 ));
             }
+            if let Some(update) = built_class_update(player).await {
+                reply.push(update);
+            }
+            entry.class = Some(number);
             conn.send_all(&reply).await?;
         }
         Ok(Err(ClassRefusal::UnknownNumber(number))) => info!(
@@ -660,6 +739,37 @@ async fn set_class(
         Err(gone) => debug!(%gone, "class switch not done"),
     }
     Ok(())
+}
+
+/// For a player troved builds, the own-entity update a class switch makes: the class's
+/// progression, body, animation set, head scale, ability bar, weapon and bindings, with fresh ids
+/// for the abilities ([`crate::world::content::BuiltEntryContent`]); `None` for other content or
+/// when the player is not in its world.
+async fn built_class_update(player: &Player<'_>) -> Option<RawMessage> {
+    let content = &player.shared.content;
+    if !content.builds_players() {
+        return None;
+    }
+    let session = player.session;
+    let profile = player
+        .shared
+        .store
+        .call_world(move |store, world| world.player_profile(store, session))
+        .await
+        .ok()
+        .flatten()?;
+    let ids = crate::world::content::OwnIds {
+        entity: player.entity.0,
+        embedded: (0..content.embedded_entities())
+            .map(|_| player.shared.next_entity_id())
+            .collect(),
+    };
+    let components = content.class_switch(&profile, &ids)?;
+    let framed: Vec<Vec<u8>> = components
+        .iter()
+        .map(|(wire, body)| protocol::component_bytes(*wire, body))
+        .collect();
+    Some(protocol::entity_update(player.entity.0, &framed))
 }
 
 /// The ability bar of class `class` for this player, with fresh ability ids

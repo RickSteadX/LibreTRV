@@ -31,9 +31,20 @@ pub struct ClassLook {
     pub starter_items: Vec<String>,
     /// Field 7: per level, the skin it changes to (levels that name one only).
     pub skins: BTreeMap<u64, String>,
+    /// Field 7: per level, the abilities it unlocks (each entry's field 1; OBSERVED in all 18
+    /// classes, docs/research/protocol-map/player-build.md section 2.6).
+    pub abilities: BTreeMap<u64, Vec<String>>,
 }
 
 impl ClassLook {
+    /// The abilities a character of this class has at `level`: those of every level up to it, in
+    /// level order.
+    pub fn abilities_at(&self, level: u64) -> impl Iterator<Item = &str> {
+        self.abilities
+            .range(..=level)
+            .flat_map(|(_, paths)| paths.iter().map(String::as_str))
+    }
+
     /// The skin a character of this class wears at `level`: the one the highest level up to it
     /// names, else the lowest level's.
     pub fn skin_at(&self, level: u64) -> Option<&str> {
@@ -60,12 +71,28 @@ pub fn class_look(data: &[u8]) -> Option<ClassLook> {
         .map(str::to_owned)
         .collect();
     let mut skins = BTreeMap::new();
+    let mut abilities = BTreeMap::new();
     if let Some(Value::Map { entries, .. }) = root.get(7) {
         for (level, entry) in entries {
-            if let Some(skin) = first_section(entry).and_then(|o| o.str(4))
+            let Some(entry) = first_section(entry) else {
+                continue;
+            };
+            if let Some(skin) = entry.str(4)
                 && !skin.is_empty()
             {
                 skins.insert(*level, skin.to_owned());
+            }
+            let unlocked: Vec<String> = entry
+                .items(1)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|v| v.as_bytes())
+                .filter_map(|b| std::str::from_utf8(b).ok())
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if !unlocked.is_empty() {
+                abilities.insert(*level, unlocked);
             }
         }
     }
@@ -74,6 +101,7 @@ pub fn class_look(data: &[u8]) -> Option<ClassLook> {
         animation_set,
         starter_items,
         skins,
+        abilities,
     })
 }
 
@@ -84,6 +112,10 @@ pub struct Skin {
     pub skeleton: String,
     /// The parts, in file order.
     pub parts: Vec<SkinPart>,
+    /// Field 2 of the skin's object: the head's scale against the class's (0.5 to 0.59 in the
+    /// level skins seen). INFERRED to be what the official server puts in component 0x178 field 2,
+    /// which scales the head (FACT, `FUN_14026fb00`, `FUN_14073ea00`).
+    pub head_scale: Option<f32>,
 }
 
 /// One part of a skin: a `PartAttachment`.
@@ -138,7 +170,15 @@ pub fn skin(data: &[u8]) -> Option<Skin> {
             })
         })
         .collect();
-    Some(Skin { skeleton, parts })
+    let head_scale = match body.get(2) {
+        Some(Value::Fixed32(bits)) => Some(f32::from_bits(*bits)),
+        _ => None,
+    };
+    Some(Skin {
+        skeleton,
+        parts,
+        head_scale,
+    })
 }
 
 /// An object element: an object, or the first of its sections.
@@ -176,6 +216,12 @@ mod tests {
         let level = |skin: &'static str| {
             Value::Object(object(vec![field(4, Value::Bytes(skin.as_bytes()))]))
         };
+        let unlocks = |paths: &[&'static str]| {
+            Value::Object(object(vec![
+                field(1, strings(paths)),
+                field(4, Value::Bytes(b"")),
+            ]))
+        };
         let class = encode_sections(&[object(vec![
             field(0, Value::Bytes(b"$DisplayName_Zq")),
             field(2, strings(&["equipment/starterweapon_zq.prefab"])),
@@ -187,6 +233,7 @@ mod tests {
                     entries: vec![
                         (1, level("zq_lvl1")),
                         (2, level("")),
+                        (3, unlocks(&["abilities/zq/two", "abilities/zq/three"])),
                         (10, level("zq_lvl2")),
                     ],
                     element: Element::Composite(2),
@@ -203,6 +250,11 @@ mod tests {
         assert_eq!(look.skin_at(9), Some("zq_lvl1"));
         assert_eq!(look.skin_at(30), Some("zq_lvl2"));
         assert_eq!(look.skin_at(0), Some("zq_lvl1"));
+        assert_eq!(look.abilities_at(2).count(), 0);
+        assert_eq!(
+            look.abilities_at(30).collect::<Vec<_>>(),
+            ["abilities/zq/two", "abilities/zq/three"]
+        );
         // Without a skeleton there is no look.
         assert_eq!(class_look(&encode_sections(&[object(Vec::new())])), None);
     }
@@ -239,6 +291,7 @@ mod tests {
                     header_extra: 0,
                 },
             ),
+            field(2, Value::Fixed32(0.5f32.to_bits())),
         ]));
         let file = encode_sections(&[object(vec![
             field(0, Value::Varint(0)),
@@ -254,6 +307,7 @@ mod tests {
         ])]);
         let skin = skin(&file).expect("a skin");
         assert_eq!(skin.skeleton, "zq_medium.skeleton.gr2");
+        assert_eq!(skin.head_scale, Some(0.5));
         assert_eq!(skin.parts.len(), 2);
         let torso = &skin.parts[0];
         assert_eq!(
