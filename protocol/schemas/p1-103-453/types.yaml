@@ -380,7 +380,7 @@ WORLD_XC_CHALLENGE:
     source: "P1/src/utils/proto/type_names.hpp:38, label XCChallenge; P1 decodes it (reads fields 0, 1)"
     exe_hits: 10
     verified_on: []
-  notes: "Anti-cheat challenge; our server never sends it."
+  notes: "The official server's challenge; our server never sends it."
 
 WORLD_XC_RESPONSE:
   id: "0x01AAF303"

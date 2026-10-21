@@ -57,10 +57,10 @@ pub enum ClientError {
         /// How the refusal showed.
         detail: &'static str,
     },
-    /// The server sent an anti-cheat challenge, which our troved never does.
+    /// The server sent `WORLD_XC_CHALLENGE`, which our troved never does.
     #[error(
         "the server sent WORLD_XC_CHALLENGE on the {conn} connection; troved never challenges, so \
-         this is not our server, and the test client does not answer anti-cheat challenges"
+         this is not our server, and the test client does not answer challenges"
     )]
     XcChallenge {
         /// The connection.

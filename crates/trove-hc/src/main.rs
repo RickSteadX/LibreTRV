@@ -15,9 +15,9 @@
 //!
 //! `walk` starts where the server put the player (`WORLD_LOCAL_PLAYER_LOADED`) and sends one
 //! `MovementUpdate` per step, at the real client's 5 Hz by default. `class` sends `SetClass` with
-//! the class as the game client numbers classes on the wire (a number, or one of the names S1
-//! showed: knight 0, icemage 6, shadowhunter 7, adventurer 9, lunarlancer 11), then prints the
-//! server's replies and the other players' events.
+//! the class as the game client numbers classes on the wire (a number, or a class file stem such
+//! as `knight` 0 or `solarion` 17, from the exe's class enum in `trove_client::choices`), then
+//! prints the server's replies and the other players' events.
 //!
 //! The `--as` address passes the destination guard of `trove_client::guard` before anything
 //! else happens: before the protocol catalog is read, before any key is loaded, before any
@@ -161,8 +161,8 @@ struct WalkArgs {
 struct ClassArgs {
     #[command(flatten)]
     common: Common,
-    /// The class: its number as the game client sends it in SetClass, or one of the names whose
-    /// number S1 showed (knight, icemage, shadowhunter, adventurer, lunarlancer).
+    /// The class: its number as the game client sends it in SetClass, or its class file stem
+    /// (knight, gunslinger, ..., solarion; the 18 classes of the game's class enum).
     #[arg(long, value_name = "N|NAME", allow_negative_numbers = true, value_parser = parse_class)]
     class: i64,
     /// Stay in game this many seconds afterwards, answering keepalives and printing events.
@@ -170,7 +170,7 @@ struct ClassArgs {
     stay: u64,
 }
 
-/// A class number, or a class name S1 showed.
+/// A class number, or the file stem of a class in the game's class enum.
 fn parse_class(text: &str) -> Result<i64, String> {
     if let Ok(number) = text.parse::<i64>() {
         return Ok(number);
@@ -516,10 +516,10 @@ mod tests {
                 "--account-id",
                 "1",
                 "--class",
-                "dracolyte"
+                "dracolyte_ultimate"
             ])
             .is_err(),
-            "a class whose number S1 did not show"
+            "a class file outside the class enum"
         );
         assert!(
             Cli::try_parse_from(["trove-hc", "class", "--as", "x:1", "--account-id", "1"]).is_err(),

@@ -17,16 +17,20 @@ use clap::Parser;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trove_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, PendingLogin, ProtectedArea, WorldSummary,
+    AccountSummary, ApplyReport, AuditEntry, PendingLogin, ProtectedArea, PuppetStatus,
+    WorldSummary,
 };
 use trove_admin::{
     Aabb, AccountAllowParams, AccountParams, AdminClient, AllowPendingParams, AuditTailParams,
-    ClientError, ImportApplyParams, ImportSkipParams, Request, WorldCreateParams, WorldParams,
-    WorldProtectParams, WorldResetParams, WorldUnprotectParams,
+    ClientError, ImportApplyParams, ImportSkipParams, PuppetActParams, PuppetAddParams,
+    PuppetParams, Request, WorldCreateParams, WorldParams, WorldProtectParams, WorldResetParams,
+    WorldUnprotectParams,
 };
 
 pub use cli::Cli;
-use cli::{AccountCommand, AuditCommand, Command, ImportCommand, IncludeArg, WorldCommand};
+use cli::{
+    AccountCommand, AuditCommand, Command, ImportCommand, IncludeArg, PuppetCommand, WorldCommand,
+};
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -301,6 +305,30 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             Request::WorldUnprotect(WorldUnprotectParams { world, area_id })
         }
         Command::World(WorldCommand::Areas { world }) => Request::WorldAreas(WorldParams { world }),
+        Command::Puppet(PuppetCommand::Add {
+            account,
+            world,
+            name,
+            visible,
+        }) => Request::PuppetAdd(PuppetAddParams {
+            account,
+            world,
+            name,
+            visible,
+        }),
+        Command::Puppet(PuppetCommand::List) => Request::PuppetList,
+        Command::Puppet(PuppetCommand::Status { puppet }) => {
+            Request::PuppetStatus(PuppetParams { puppet })
+        }
+        Command::Puppet(PuppetCommand::Act { puppet, action }) => {
+            Request::PuppetAct(PuppetActParams {
+                puppet,
+                action: action.into(),
+            })
+        }
+        Command::Puppet(PuppetCommand::Remove { puppet }) => {
+            Request::PuppetRemove(PuppetParams { puppet })
+        }
         Command::Audit(AuditCommand::Tail { n, action }) => Request::AuditTail(AuditTailParams {
             n,
             action_prefix: action,
@@ -435,6 +463,13 @@ fn print_result(
         Request::WorldAreas(_) => show(out, err, value, |out, list: &Vec<ProtectedArea>| {
             render::areas(out, list)
         }),
+        Request::PuppetAdd(_) | Request::PuppetStatus(_) | Request::PuppetAct(_) => {
+            show(out, err, value, render::puppet)
+        }
+        Request::PuppetRemove(_) => show(out, err, value, render::puppet_removed),
+        Request::PuppetList => show(out, err, value, |out, list: &Vec<PuppetStatus>| {
+            render::puppets(out, list)
+        }),
         Request::AuditTail(_) => show(out, err, value, |out, list: &Vec<AuditEntry>| {
             render::audit(out, list)
         }),
@@ -535,6 +570,79 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "reset world #2 hub: 12 block edits discarded\n"
         );
+    }
+
+    fn plan_of(args: &[&str]) -> Result<Plan, Failure> {
+        let argv = std::iter::once("trovectl").chain(args.iter().copied());
+        plan(Cli::try_parse_from(argv).unwrap().command)
+    }
+
+    #[test]
+    fn puppet_commands_plan_one_request_each() {
+        let Ok(Plan::Call(request)) = plan_of(&["puppet", "act", "2", "goto", "-1.5", "64", "3"])
+        else {
+            panic!("puppet act did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::PuppetAct(PuppetActParams {
+                puppet: 2,
+                action: trove_admin::PuppetAction::Goto {
+                    x: -1.5,
+                    y: 64.0,
+                    z: 3.0
+                },
+            })
+        );
+        let Ok(Plan::Call(request)) = plan_of(&["puppet", "add", "--account", "3"]) else {
+            panic!("puppet add did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::PuppetAdd(PuppetAddParams {
+                account: "3".parse().unwrap(),
+                world: None,
+                name: None,
+                visible: false,
+            })
+        );
+        for (args, method) in [
+            (&["puppet", "list"][..], "puppet.list"),
+            (&["puppet", "status", "2"], "puppet.status"),
+            (&["puppet", "remove", "2"], "puppet.remove"),
+            (&["puppet", "act", "2", "spawn", "trex", "5"], "puppet.act"),
+        ] {
+            let Ok(Plan::Call(request)) = plan_of(args) else {
+                panic!("{args:?} did not plan one call");
+            };
+            assert_eq!(request.method(), method);
+        }
+    }
+
+    #[test]
+    fn puppet_values_out_of_range_are_usage_errors() {
+        for (args, rule) in [
+            (
+                &["puppet", "act", "2", "goto", "2e6", "0", "0"][..],
+                "x must be",
+            ),
+            (
+                &["puppet", "act", "2", "teleport", "0", "inf", "0"],
+                "y must be",
+            ),
+            (
+                &["puppet", "act", "2", "teleport", "0", "0", "-1000001"],
+                "z must be",
+            ),
+            (&["puppet", "act", "2", "face", "nan"], "finite angle"),
+            (&["puppet", "act", "2", "attack", "0"], "seconds"),
+            (&["puppet", "act", "2", "attack", "60.5"], "seconds"),
+        ] {
+            let Err(Failure::Usage(message)) = plan_of(args) else {
+                panic!("{args:?} was not refused");
+            };
+            assert!(message.contains(rule), "{args:?}: {message}");
+        }
     }
 
     #[test]

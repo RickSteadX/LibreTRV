@@ -362,6 +362,50 @@ impl fmt::Display for DisplayName {
     }
 }
 
+/// Longest mob name `puppet.act` takes, in characters (as an admin's `!spawn`).
+pub const MAX_MOB_NAME_CHARS: usize = 32;
+
+/// A mob for a puppet to spawn (`puppet.act` `spawn`), as an admin's `!spawn` names it: 1–32
+/// lower-case ASCII letters, digits or `_`, such as `tortoise_small`. troved knows which names
+/// exist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct MobName(String);
+
+impl MobName {
+    /// Validates a mob name.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidValue> {
+        let name = name.into();
+        if name.is_empty() || name.len() > MAX_MOB_NAME_CHARS {
+            return Err(InvalidValue::new(format!(
+                "a mob name has 1 to {MAX_MOB_NAME_CHARS} characters"
+            )));
+        }
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(InvalidValue::new(
+                "a mob name contains only lower-case ASCII letters, digits and '_'",
+            ));
+        }
+        Ok(Self(name))
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(MobName);
+
+impl fmt::Display for MobName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A Glyph account id, as carried by the login ticket: 1–64 ASCII letters, digits, `-`, `_` or
 /// `.`; an email address is rejected.
 ///
@@ -815,6 +859,29 @@ mod tests {
         assert_eq!(mask_identifier("1234567"), "***67");
         assert_eq!(mask_identifier("12345678"), "***678");
         assert_eq!(mask_identifier("123456789012"), "***012");
+    }
+
+    #[test]
+    fn mob_name_rules() {
+        assert_eq!(
+            MobName::new("tortoise_small").unwrap().as_str(),
+            "tortoise_small"
+        );
+        assert!(MobName::new("trex2").is_ok());
+        assert!(MobName::new("a".repeat(MAX_MOB_NAME_CHARS)).is_ok());
+        for bad in ["", "Trex", "t-rex", "t rex", "trëx", "trex\n"] {
+            assert!(MobName::new(bad).is_err(), "{bad:?} accepted");
+        }
+        assert!(MobName::new("a".repeat(MAX_MOB_NAME_CHARS + 1)).is_err());
+        assert_eq!(
+            serde_json::from_value::<MobName>(json!("spider")).unwrap(),
+            MobName::new("spider").unwrap()
+        );
+        assert!(serde_json::from_value::<MobName>(json!("Spider")).is_err());
+        assert_eq!(
+            serde_json::to_value(MobName::new("fae").unwrap()).unwrap(),
+            json!("fae")
+        );
     }
 
     #[test]

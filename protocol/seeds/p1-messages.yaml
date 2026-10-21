@@ -323,8 +323,9 @@ messages:
       - {num: 0, wire: int, name: challenge_id, type: u32, repeated: false, optional: false, notes: "per-challenge counter, echoed in the response"}
       - {num: 1, wire: bytes, name: challenge, type: string, repeated: false, optional: false, notes: "sizes only: 8 hex characters, then a Z85 blob that P1 decodes to at least 932 bytes, into a fixed 932-byte buffer (about 1,173 characters in all, INFERRED); P1 also defines an unused A2_BODY_LEN = 1166"}
     notes: >-
-      Anti-cheat challenge; knowledge only, our server never sends it. Arrives on the world and mapdata sockets.
-      P1 ignores a challenge without a non-empty wire-6 field 1, and takes field 0 from any wire as a u32.
+      The official server's challenge; knowledge only, our server never sends it. Arrives on the world and
+      mapdata sockets. P1 ignores a challenge without a non-empty wire-6 field 1, and takes field 0 from any
+      wire as a u32.
     cite: "P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30, P1/src/utils/xigncode/challenge.hpp:327-330, P1/src/utils/xigncode/challenge.hpp:550-551"
   WORLD_XC_RESPONSE:
     fields:
@@ -598,7 +599,7 @@ sequences:
     - {dir: s2c, type: WORLD_PRE_CHALLENGE, flag: null, notes: "type only"}
     - {dir: c2s, type: EMPTY_FRAME, flag: 0, notes: "not a message: one 16-byte segment that decrypts to padding only; sent for every PRE_CHALLENGE"}
     - {dir: c2s, type: WORLD_LOGIN, flag: 1, header_segment_flag: 0, notes: "zlib-compressed; only after the first PRE_CHALLENGE"}
-    - {dir: s2c, type: WORLD_XC_CHALLENGE, flag: null, optional: true, notes: "anti-cheat; may arrive at any point; our server never sends it"}
+    - {dir: s2c, type: WORLD_XC_CHALLENGE, flag: null, optional: true, notes: "may arrive at any point; our server never sends it"}
     - {dir: c2s, type: WORLD_XC_RESPONSE, flag: 0, header_segment_flag: 1, optional: true, notes: "only in answer to a challenge"}
     - {dir: s2c, type: WORLD_LOGIN_FINISHED, flag: null, notes: "field 1 = login_finished_token; P1 now opens the mapdata socket"}
     - {dir: c2s, type: WORLD_CHANNEL_JOIN, flag: 0, trigger: "WORLD_POST_LOGIN_ACK_ACK on mapdata", notes: "channel id from '$Channel_World#<n>'"}

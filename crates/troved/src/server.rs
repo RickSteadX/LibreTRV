@@ -200,7 +200,7 @@ struct AdminSocket {
 /// Defaults suit tests: listeners on `127.0.0.1` with OS-assigned ports (world `port_base` 0),
 /// the world assignment pointing at `127.0.0.1`, loopback-only access, no admin socket,
 /// [`MinimalEntryContent`], [`NoopNotifier`], the placeholder world content
-/// ([`crate::world::tables::placeholder`]), the class numbers S1 showed
+/// ([`crate::world::tables::placeholder`]), the class numbers of the client's exe
 /// ([`ClassNumbering::observed`]), no chat commands and no spawn templates. A store is required.
 pub struct ServerBuilder {
     keys: FramingKeys,
@@ -452,7 +452,7 @@ impl ServerBuilder {
     }
 
     /// How the client's class numbers map to the class table (crate::world::classes); by default
-    /// the numbers S1 showed, [`ClassNumbering::observed`], for the world content's classes.
+    /// the exe's class enum, [`ClassNumbering::observed`], for the world content's classes.
     #[must_use]
     pub fn class_numbering(mut self, numbering: ClassNumbering) -> Self {
         self.class_numbering = Some(numbering);
@@ -536,8 +536,19 @@ impl ServerBuilder {
             .class_numbering
             .clone()
             .unwrap_or_else(|| ClassNumbering::observed(&content.classes));
+        let player_health = self.content.player_health();
+        if player_health.is_some() {
+            info!("mobs' hits take players' health: the entry content gives its maximum");
+        } else {
+            info!("the entry content gives no player health: mobs' hits take none");
+        }
         let worlds = store
-            .start_worlds(move |store| WorldHost::start(store, content, classes))
+            .start_worlds(move |store| {
+                WorldHost::start(store, content, classes).map(|(mut host, worlds)| {
+                    host.set_player_health(player_health);
+                    (host, worlds)
+                })
+            })
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;
         if worlds.len() > usize::from(self.world_port_count) {
@@ -620,6 +631,7 @@ impl ServerBuilder {
             timeouts: self.timeouts,
             chat_accounts,
             spawn_templates: self.spawn_templates.clone(),
+            puppets: crate::world::puppets::Puppets::default(),
             content: Arc::clone(&self.content),
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
@@ -804,6 +816,8 @@ pub(crate) struct Shared {
     pub(crate) chat_accounts: ChatAccounts,
     /// The mob births `!spawn` copies.
     pub(crate) spawn_templates: Option<Arc<SpawnTemplates>>,
+    /// Players troved runs itself, for tests (`crate::world::puppets`).
+    pub(crate) puppets: crate::world::puppets::Puppets,
     pub(crate) content: Arc<dyn WorldEntryContent>,
     pub(crate) notifier: Arc<dyn Notifier>,
     pub(crate) tracker: TaskTracker,

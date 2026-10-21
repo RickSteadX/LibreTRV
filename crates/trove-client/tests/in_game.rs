@@ -322,7 +322,7 @@ async fn liveness_can_be_ignored_as_p1_does() {
 async fn the_class_switch_ends_with_the_servers_replies() {
     let (mut session, mut li, _server) = in_game(config()).await;
 
-    // SetClass with the wire number of icemage (game §4.2), the own entity as the actor.
+    // SetClass with the wire number of icemage (choices::CLASS_NUMBERS), the own entity as actor.
     session.switch_class(6).await.expect("SetClass");
     let sent = li.world.expect(msgs::WorldNetEvent::TYPE_ID).await;
     let event = msgs::WorldNetEvent::from_raw(&sent.raw).expect("typed");

@@ -28,8 +28,10 @@ pub mod content;
 mod game;
 pub(crate) mod host;
 mod mapdata;
+pub(crate) mod mobs;
 pub mod net_event;
 pub mod ops;
+pub(crate) mod puppets;
 pub mod tables;
 
 use std::io;

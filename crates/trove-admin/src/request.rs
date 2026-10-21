@@ -1,19 +1,33 @@
 //! Admin requests: one [`Request`] variant per method, with typed parameters.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::types::{
-    Aabb, AccountRef, AreaId, DisplayName, GlyphAccountId, MergeMode, PendingToken, WorldKind,
-    WorldName, WorldRef, check_free_text,
+    Aabb, AccountRef, AreaId, DisplayName, GlyphAccountId, InvalidValue, MergeMode, MobName,
+    PendingToken, WorldKind, WorldName, WorldRef, check_free_text,
 };
 use crate::wire::AdminError;
 
 /// Largest `n` accepted by `audit.tail`.
 pub const AUDIT_TAIL_MAX: u32 = 10_000;
 
+/// Largest distance from 0, in blocks, of a point in `puppet.act` (`goto`, `teleport`).
+pub const PUPPET_COORDINATE_MAX: f32 = 1.0e6;
+
+/// Shortest basic-attack hold of `puppet.act` `attack`, in seconds.
+pub const PUPPET_ATTACK_MIN_SECONDS: f32 = 0.1;
+
+/// Longest basic-attack hold of `puppet.act` `attack`, in seconds.
+pub const PUPPET_ATTACK_MAX_SECONDS: f32 = 60.0;
+
+/// Most mobs one `puppet.act` `spawn` places, as an admin's `!spawn`.
+pub const PUPPET_SPAWN_MAX: u32 = 5;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 18] = [
+pub const METHODS: [&str; 23] = [
     "status",
     "account.list",
     "account.allow",
@@ -31,18 +45,29 @@ pub const METHODS: [&str; 18] = [
     "world.protect",
     "world.unprotect",
     "world.areas",
+    "puppet.add",
+    "puppet.list",
+    "puppet.status",
+    "puppet.act",
+    "puppet.remove",
     "audit.tail",
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 4] = ["status", "account.list", "account.pending", "world.list"];
+const PARAMLESS: [&str; 5] = [
+    "status",
+    "account.list",
+    "account.pending",
+    "world.list",
+    "puppet.list",
+];
 
 /// One admin request.
 ///
 /// Serialized adjacently tagged, e.g. `{"method": "account.deny", "params": {"account": 3}}`;
 /// methods without parameters omit `params`. Each variant names the result type the backend
-/// returns (see [`crate::results`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// returns (see [`crate::results`]). Not `Eq`: `puppet.act` carries coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Request {
     /// `status`: version, uptime, roles and connected players; returns
@@ -115,6 +140,27 @@ pub enum Request {
     /// [`ProtectedArea`](crate::results::ProtectedArea).
     #[serde(rename = "world.areas")]
     WorldAreas(WorldParams),
+    /// `puppet.add`: put a puppet, a player troved runs itself for tests, into a world (the hub
+    /// by default), playing an allowed local account that is not in a world; returns
+    /// [`PuppetStatus`](crate::results::PuppetStatus). Puppets live in troved's memory only.
+    #[serde(rename = "puppet.add")]
+    PuppetAdd(PuppetAddParams),
+    /// `puppet.list`: every puppet, by id; returns a list of
+    /// [`PuppetStatus`](crate::results::PuppetStatus).
+    #[serde(rename = "puppet.list")]
+    PuppetList,
+    /// `puppet.status`: a puppet's state and what it received; returns
+    /// [`PuppetStatus`](crate::results::PuppetStatus).
+    #[serde(rename = "puppet.status")]
+    PuppetStatus(PuppetParams),
+    /// `puppet.act`: have a puppet do something ([`PuppetAction`]); returns its
+    /// [`PuppetStatus`](crate::results::PuppetStatus).
+    #[serde(rename = "puppet.act")]
+    PuppetAct(PuppetActParams),
+    /// `puppet.remove`: take a puppet out of its world; returns its
+    /// [`PuppetStatus`](crate::results::PuppetStatus) as it was last.
+    #[serde(rename = "puppet.remove")]
+    PuppetRemove(PuppetParams),
     /// `audit.tail`: the last `n` audit rows, oldest first; returns a list of
     /// [`AuditEntry`](crate::results::AuditEntry).
     #[serde(rename = "audit.tail")]
@@ -229,6 +275,203 @@ pub struct WorldParams {
     pub world: WorldRef,
 }
 
+/// Parameters of `puppet.add`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PuppetAddParams {
+    /// The local account the puppet plays: allowed, and not in a world.
+    pub account: AccountRef,
+    /// The world it enters; the hub when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<WorldRef>,
+    /// The name shown to the others when it is visible; the account's display name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<DisplayName>,
+    /// Whether the real players of its world see it; `false` when absent, and a hidden puppet is
+    /// never shown to them.
+    #[serde(default)]
+    pub visible: bool,
+}
+
+/// Parameters naming one puppet: `puppet.status`, `puppet.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PuppetParams {
+    /// Puppet id, from `puppet.add` or `puppet.list`.
+    pub puppet: u32,
+}
+
+/// Parameters of `puppet.act`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PuppetActParams {
+    /// Puppet id.
+    pub puppet: u32,
+    /// What it does.
+    pub action: PuppetAction,
+}
+
+/// What a puppet is told to do (`puppet.act`), tagged by `kind`: `{"kind": "goto", "x": 10.5,
+/// "y": 0, "z": -3}`, `{"kind": "stop"}`.
+///
+/// Points are in blocks, each coordinate within [`PUPPET_COORDINATE_MAX`] of 0. Angles are in
+/// degrees, yaw 0 facing +z and 90 facing +x, as the client's `SetInput` yaw. `Display` gives the
+/// bare name ([`PuppetAction::name`]), which is all that troved logs of an action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", from = "ActionWire")]
+pub enum PuppetAction {
+    /// Walk to a point.
+    Goto {
+        /// East-west coordinate.
+        x: f32,
+        /// Height.
+        y: f32,
+        /// North-south coordinate.
+        z: f32,
+    },
+    /// Stand at a point at once.
+    Teleport {
+        /// East-west coordinate.
+        x: f32,
+        /// Height.
+        y: f32,
+        /// North-south coordinate.
+        z: f32,
+    },
+    /// Turn to a yaw.
+    Face {
+        /// The yaw, any finite angle.
+        yaw_degrees: f32,
+    },
+    /// Stop walking, attacking and fighting.
+    Stop,
+    /// Hold the basic attack for a while, swinging where it faces.
+    Attack {
+        /// How long, [`PUPPET_ATTACK_MIN_SECONDS`] to [`PUPPET_ATTACK_MAX_SECONDS`].
+        seconds: f32,
+    },
+    /// Use a class ability once.
+    Ability,
+    /// Shoot once where it faces.
+    Shoot,
+    /// Seek the nearest living mob it was shown and fight it, then the next, until told to stop.
+    Fight,
+    /// Walk after an entity (a player or a mob).
+    Follow {
+        /// The entity's id in the puppet's world.
+        entity: u64,
+    },
+    /// Spawn mobs beside it, as an admin's `!spawn <mob> <count>`.
+    Spawn {
+        /// The mob, by its `!spawn` name.
+        mob: MobName,
+        /// How many, 1 to [`PUPPET_SPAWN_MAX`].
+        count: u32,
+    },
+    /// Remove the spawned mobs of its world, as `!despawn`.
+    Despawn,
+}
+
+/// The wire form [`PuppetAction`] decodes from. Its actions without arguments are empty structs
+/// rather than units because serde ignores the extra members of an internally tagged unit
+/// variant: `{"kind": "stop", "x": 1}` is refused like an unknown field elsewhere.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ActionWire {
+    Goto { x: f32, y: f32, z: f32 },
+    Teleport { x: f32, y: f32, z: f32 },
+    Face { yaw_degrees: f32 },
+    Stop {},
+    Attack { seconds: f32 },
+    Ability {},
+    Shoot {},
+    Fight {},
+    Follow { entity: u64 },
+    Spawn { mob: MobName, count: u32 },
+    Despawn {},
+}
+
+impl From<ActionWire> for PuppetAction {
+    fn from(wire: ActionWire) -> Self {
+        match wire {
+            ActionWire::Goto { x, y, z } => Self::Goto { x, y, z },
+            ActionWire::Teleport { x, y, z } => Self::Teleport { x, y, z },
+            ActionWire::Face { yaw_degrees } => Self::Face { yaw_degrees },
+            ActionWire::Stop {} => Self::Stop,
+            ActionWire::Attack { seconds } => Self::Attack { seconds },
+            ActionWire::Ability {} => Self::Ability,
+            ActionWire::Shoot {} => Self::Shoot,
+            ActionWire::Fight {} => Self::Fight,
+            ActionWire::Follow { entity } => Self::Follow { entity },
+            ActionWire::Spawn { mob, count } => Self::Spawn { mob, count },
+            ActionWire::Despawn {} => Self::Despawn,
+        }
+    }
+}
+
+impl PuppetAction {
+    /// The action's wire name (`goto`, `stop`, ...).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Goto { .. } => "goto",
+            Self::Teleport { .. } => "teleport",
+            Self::Face { .. } => "face",
+            Self::Stop => "stop",
+            Self::Attack { .. } => "attack",
+            Self::Ability => "ability",
+            Self::Shoot => "shoot",
+            Self::Fight => "fight",
+            Self::Follow { .. } => "follow",
+            Self::Spawn { .. } => "spawn",
+            Self::Despawn => "despawn",
+        }
+    }
+
+    /// Checks the ranges the types cannot express: finite coordinates within
+    /// [`PUPPET_COORDINATE_MAX`] of 0, a finite yaw, an attack of [`PUPPET_ATTACK_MIN_SECONDS`]
+    /// to [`PUPPET_ATTACK_MAX_SECONDS`], a spawn of 1 to [`PUPPET_SPAWN_MAX`] mobs.
+    ///
+    /// # Errors
+    ///
+    /// The violated rule, without the value.
+    pub fn check(&self) -> Result<(), InvalidValue> {
+        match self {
+            Self::Goto { x, y, z } | Self::Teleport { x, y, z } => {
+                for (axis, value) in [("x", x), ("y", y), ("z", z)] {
+                    if !(value.is_finite() && value.abs() <= PUPPET_COORDINATE_MAX) {
+                        return Err(InvalidValue::new(format!(
+                            "{axis} must be a finite coordinate between -{PUPPET_COORDINATE_MAX} \
+                             and {PUPPET_COORDINATE_MAX}"
+                        )));
+                    }
+                }
+                Ok(())
+            }
+            Self::Face { yaw_degrees } if !yaw_degrees.is_finite() => {
+                Err(InvalidValue::new("yaw_degrees must be a finite angle"))
+            }
+            Self::Attack { seconds }
+                if !(PUPPET_ATTACK_MIN_SECONDS..=PUPPET_ATTACK_MAX_SECONDS).contains(seconds) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "seconds must be between {PUPPET_ATTACK_MIN_SECONDS} and \
+                     {PUPPET_ATTACK_MAX_SECONDS}"
+                )))
+            }
+            Self::Spawn { count, .. } if !(1..=PUPPET_SPAWN_MAX).contains(count) => Err(
+                InvalidValue::new(format!("count must be between 1 and {PUPPET_SPAWN_MAX}")),
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for PuppetAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// Parameters of `audit.tail`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -261,12 +504,18 @@ impl Request {
             Self::WorldProtect(_) => "world.protect",
             Self::WorldUnprotect(_) => "world.unprotect",
             Self::WorldAreas(_) => "world.areas",
+            Self::PuppetAdd(_) => "puppet.add",
+            Self::PuppetList => "puppet.list",
+            Self::PuppetStatus(_) => "puppet.status",
+            Self::PuppetAct(_) => "puppet.act",
+            Self::PuppetRemove(_) => "puppet.remove",
             Self::AuditTail(_) => "audit.tail",
         }
     }
 
     /// Whether the request changes state and must therefore be audited. A dry-run
-    /// `import.apply` does not.
+    /// `import.apply` does not; the puppet methods other than `puppet.list` and `puppet.status`
+    /// do, although puppets live in memory only, since they change what a live world holds.
     pub fn is_mutating(&self) -> bool {
         match self {
             Self::Status
@@ -275,6 +524,8 @@ impl Request {
             | Self::ImportStatus(_)
             | Self::WorldList
             | Self::WorldAreas(_)
+            | Self::PuppetList
+            | Self::PuppetStatus(_)
             | Self::AuditTail(_) => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
@@ -286,13 +537,17 @@ impl Request {
             | Self::WorldCreate(_)
             | Self::WorldReset(_)
             | Self::WorldProtect(_)
-            | Self::WorldUnprotect(_) => true,
+            | Self::WorldUnprotect(_)
+            | Self::PuppetAdd(_)
+            | Self::PuppetAct(_)
+            | Self::PuppetRemove(_) => true,
         }
     }
 
     /// Checks the rules that the parameter types cannot express: `world.reset` and
     /// `import.skip` need `confirm: true`, labels and prefixes are short printable text,
-    /// `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows.
+    /// `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows, and a `puppet.act` action keeps to its
+    /// ranges ([`PuppetAction::check`]).
     ///
     /// # Errors
     ///
@@ -312,6 +567,7 @@ impl Request {
             Self::WorldProtect(WorldProtectParams {
                 label: Some(label), ..
             }) => check_free_text("label", label),
+            Self::PuppetAct(params) => params.action.check(),
             Self::AuditTail(params) => {
                 if !(1..=AUDIT_TAIL_MAX).contains(&params.n) {
                     return Err(AdminError::invalid_params(format!(
@@ -570,6 +826,39 @@ mod tests {
                 json!({"method": "world.areas", "params": {"world": 1}}),
             ),
             (
+                Request::PuppetAdd(PuppetAddParams {
+                    account: AccountRef(AccountId(3)),
+                    world: Some(WorldRef::Name(world_name("hub"))),
+                    name: Some(DisplayName::new("Dummy").unwrap()),
+                    visible: true,
+                }),
+                json!({"method": "puppet.add",
+                       "params": {"account": 3, "world": "hub", "name": "Dummy",
+                                  "visible": true}}),
+            ),
+            (Request::PuppetList, json!({"method": "puppet.list"})),
+            (
+                Request::PuppetStatus(PuppetParams { puppet: 1 }),
+                json!({"method": "puppet.status", "params": {"puppet": 1}}),
+            ),
+            (
+                Request::PuppetAct(PuppetActParams {
+                    puppet: 1,
+                    action: PuppetAction::Goto {
+                        x: 10.5,
+                        y: 0.0,
+                        z: -3.25,
+                    },
+                }),
+                json!({"method": "puppet.act",
+                       "params": {"puppet": 1,
+                                  "action": {"kind": "goto", "x": 10.5, "y": 0.0, "z": -3.25}}}),
+            ),
+            (
+                Request::PuppetRemove(PuppetParams { puppet: 2 }),
+                json!({"method": "puppet.remove", "params": {"puppet": 2}}),
+            ),
+            (
                 Request::AuditTail(AuditTailParams {
                     n: 20,
                     action_prefix: Some("import.".to_owned()),
@@ -639,6 +928,9 @@ mod tests {
             "world.reset",
             "world.protect",
             "world.unprotect",
+            "puppet.add",
+            "puppet.act",
+            "puppet.remove",
         ]
         .into_iter()
         .collect();
@@ -753,6 +1045,245 @@ mod tests {
         assert!(protect("centre").validate().is_ok());
         assert!(protect("bad\u{1b}[0m").validate().is_err());
         assert!(protect(&"l".repeat(65)).validate().is_err());
+    }
+
+    fn act(action: PuppetAction) -> Request {
+        Request::PuppetAct(PuppetActParams { puppet: 1, action })
+    }
+
+    /// Every action with the exact JSON it must produce.
+    fn actions() -> Vec<(PuppetAction, Value)> {
+        vec![
+            (
+                PuppetAction::Goto {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+                json!({"kind": "goto", "x": 1.0, "y": 2.0, "z": 3.0}),
+            ),
+            (
+                PuppetAction::Teleport {
+                    x: -1.5,
+                    y: 64.0,
+                    z: 0.0,
+                },
+                json!({"kind": "teleport", "x": -1.5, "y": 64.0, "z": 0.0}),
+            ),
+            (
+                PuppetAction::Face { yaw_degrees: 90.0 },
+                json!({"kind": "face", "yaw_degrees": 90.0}),
+            ),
+            (PuppetAction::Stop, json!({"kind": "stop"})),
+            (
+                PuppetAction::Attack { seconds: 3.0 },
+                json!({"kind": "attack", "seconds": 3.0}),
+            ),
+            (PuppetAction::Ability, json!({"kind": "ability"})),
+            (PuppetAction::Shoot, json!({"kind": "shoot"})),
+            (PuppetAction::Fight, json!({"kind": "fight"})),
+            (
+                PuppetAction::Follow { entity: 70_001 },
+                json!({"kind": "follow", "entity": 70_001}),
+            ),
+            (
+                PuppetAction::Spawn {
+                    mob: MobName::new("tortoise_small").unwrap(),
+                    count: 2,
+                },
+                json!({"kind": "spawn", "mob": "tortoise_small", "count": 2}),
+            ),
+            (PuppetAction::Despawn, json!({"kind": "despawn"})),
+        ]
+    }
+
+    #[test]
+    fn every_puppet_action_round_trips_and_displays_its_bare_name() {
+        let actions = actions();
+        let mut names = BTreeSet::new();
+        for (action, expected) in &actions {
+            let kind = expected["kind"].as_str().unwrap();
+            assert_eq!(action.name(), kind);
+            assert_eq!(action.to_string(), kind);
+            assert_eq!(&serde_json::to_value(action).unwrap(), expected, "{kind}");
+            assert_eq!(
+                &serde_json::from_value::<PuppetAction>(expected.clone()).unwrap(),
+                action,
+                "{kind}"
+            );
+            let request = act(action.clone());
+            assert!(request.validate().is_ok(), "{kind}");
+            let line = encode_request(7, &request).unwrap();
+            assert_eq!(decode_request(&line).unwrap(), (7, request));
+            assert!(names.insert(kind), "{kind} sampled twice");
+        }
+        assert_eq!(names.len(), 11, "every action is sampled");
+
+        // Whole numbers are coordinates too.
+        assert_eq!(
+            serde_json::from_value::<PuppetAction>(
+                json!({"kind": "goto", "x": 1, "y": 2, "z": -3})
+            )
+            .unwrap(),
+            PuppetAction::Goto {
+                x: 1.0,
+                y: 2.0,
+                z: -3.0
+            }
+        );
+    }
+
+    #[test]
+    fn puppet_params_reject_unknown_or_missing_members() {
+        for (method, params) in [
+            ("puppet.add", json!({})),
+            ("puppet.add", json!({"account": 3, "visble": true})),
+            (
+                "puppet.add",
+                json!({"account": 3, "name": "me@example.com"}),
+            ),
+            ("puppet.add", json!({"account": 3, "world": "9lives"})),
+            ("puppet.status", json!({})),
+            ("puppet.status", json!({"puppet": -1})),
+            ("puppet.status", json!({"puppet": 1, "verbose": true})),
+            ("puppet.remove", json!({"puppet": "1"})),
+            ("puppet.act", json!({"puppet": 1})),
+            ("puppet.act", json!({"puppet": 1, "action": "stop"})),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "dance"}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"x": 1, "y": 2, "z": 3}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "goto", "x": 1, "y": 2}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "goto", "x": 1, "y": 2, "z": 3, "w": 4}}),
+            ),
+            // Unknown members of an action without arguments are refused as well.
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "stop", "seconds": 3}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "despawn", "all": true}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "spawn", "mob": "Trex", "count": 1}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "spawn", "mob": "trex", "count": 1.5}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "follow", "entity": -2}}),
+            ),
+            ("puppet.list", json!({"all": true})),
+        ] {
+            let error = Request::from_method_params(method, Some(params.clone())).unwrap_err();
+            assert_eq!(error.code, AdminError::INVALID_PARAMS, "{method} {params}");
+        }
+
+        // visible defaults to false; world and name may be left out.
+        assert_eq!(
+            Request::from_method_params("puppet.add", Some(json!({"account": "#3"}))).unwrap(),
+            Request::PuppetAdd(PuppetAddParams {
+                account: AccountRef(AccountId(3)),
+                world: None,
+                name: None,
+                visible: false,
+            })
+        );
+        assert_eq!(
+            Request::from_method_params("puppet.list", Some(json!({}))).unwrap(),
+            Request::PuppetList
+        );
+    }
+
+    #[test]
+    fn puppet_actions_keep_to_their_ranges() {
+        let goto = |x, y, z| act(PuppetAction::Goto { x, y, z });
+        let teleport = |x, y, z| act(PuppetAction::Teleport { x, y, z });
+        for ok in [
+            goto(0.0, 0.0, 0.0),
+            goto(PUPPET_COORDINATE_MAX, -PUPPET_COORDINATE_MAX, 12.5),
+            teleport(-PUPPET_COORDINATE_MAX, 64.0, PUPPET_COORDINATE_MAX),
+            act(PuppetAction::Face {
+                yaw_degrees: -720.0,
+            }),
+            act(PuppetAction::Attack {
+                seconds: PUPPET_ATTACK_MIN_SECONDS,
+            }),
+            act(PuppetAction::Attack {
+                seconds: PUPPET_ATTACK_MAX_SECONDS,
+            }),
+            act(PuppetAction::Spawn {
+                mob: MobName::new("trex").unwrap(),
+                count: 1,
+            }),
+            act(PuppetAction::Spawn {
+                mob: MobName::new("trex").unwrap(),
+                count: PUPPET_SPAWN_MAX,
+            }),
+        ] {
+            assert!(ok.validate().is_ok(), "{ok:?}");
+        }
+
+        for (bad, rule) in [
+            (goto(f32::NAN, 0.0, 0.0), "x must be"),
+            (goto(0.0, f32::INFINITY, 0.0), "y must be"),
+            (goto(0.0, 0.0, 1.0e6 + 1.0), "z must be"),
+            (teleport(-2.0e6, 0.0, 0.0), "x must be"),
+            (teleport(0.0, 0.0, f32::NEG_INFINITY), "z must be"),
+            (
+                act(PuppetAction::Face {
+                    yaw_degrees: f32::NAN,
+                }),
+                "finite angle",
+            ),
+            (act(PuppetAction::Attack { seconds: 0.05 }), "seconds"),
+            (act(PuppetAction::Attack { seconds: 60.5 }), "seconds"),
+            (act(PuppetAction::Attack { seconds: f32::NAN }), "seconds"),
+            (
+                act(PuppetAction::Spawn {
+                    mob: MobName::new("trex").unwrap(),
+                    count: 0,
+                }),
+                "count",
+            ),
+            (
+                act(PuppetAction::Spawn {
+                    mob: MobName::new("trex").unwrap(),
+                    count: PUPPET_SPAWN_MAX + 1,
+                }),
+                "count",
+            ),
+        ] {
+            let error = bad.validate().unwrap_err();
+            assert_eq!(error.code, AdminError::INVALID_PARAMS, "{bad:?}");
+            assert!(error.message.contains(rule), "{bad:?}: {error}");
+        }
+
+        // On the wire too: a value too large for f32 arrives as infinity and is refused.
+        let line = br#"{"id": 1, "method": "puppet.act", "params": {"puppet": 1,
+            "action": {"kind": "teleport", "x": 1e300, "y": 0, "z": 0}}}"#;
+        let rejected = decode_request(line).unwrap_err();
+        assert_eq!(rejected.id, Some(1));
+        assert_eq!(rejected.error.code, AdminError::INVALID_PARAMS);
+        let line = br#"{"id": 2, "method": "puppet.act", "params": {"puppet": 1,
+            "action": {"kind": "spawn", "mob": "trex", "count": 6}}}"#;
+        assert_eq!(
+            decode_request(line).unwrap_err().error.code,
+            AdminError::INVALID_PARAMS
+        );
     }
 
     #[test]

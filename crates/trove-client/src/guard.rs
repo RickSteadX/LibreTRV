@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn official_addresses_are_refused() {
-        // An official game server and the anti-cheat endpoint (docs/03 section 2.5).
+        // An official game server and the official report address.
         for official in ["51.77.91.76", "13.115.152.46"] {
             let verdict = judge(ip(official));
             assert!(!verdict.allowed, "{official}");

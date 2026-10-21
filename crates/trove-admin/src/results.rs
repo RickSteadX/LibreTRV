@@ -193,6 +193,73 @@ pub struct ProtectedArea {
     pub created_at: Timestamp,
 }
 
+/// A puppet, a player troved runs itself for tests: the result of `puppet.add`, `puppet.status`,
+/// `puppet.act` and `puppet.remove` (as it was last), and one row of `puppet.list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PuppetStatus {
+    /// Puppet id, unique while troved runs.
+    pub id: u32,
+    /// The local account it plays.
+    pub account: AccountId,
+    /// Its entity id in its world.
+    pub entity: u64,
+    /// The world it is in.
+    pub world: WorldId,
+    /// Whether the real players of its world see it.
+    pub visible: bool,
+    /// Where it stands, in blocks (`[x, y, z]`).
+    pub position: [f32; 3],
+    /// Where it faces, in degrees: 0 facing +z, 90 facing +x.
+    pub yaw_degrees: f32,
+    /// What it is doing: `idle`, `walking`, `following`, `attacking` or `fighting`.
+    pub mode: String,
+    /// Its health as a share of its maximum, in percent, when players have health.
+    pub health_percent: Option<f32>,
+    /// Hits it dealt (combat texts it got).
+    pub hits_dealt: u64,
+    /// The damage of those hits in all.
+    pub damage_dealt: i64,
+    /// Mobs that died after it hit them.
+    pub kills: u64,
+    /// Hits it took from mobs.
+    pub hits_taken: u64,
+    /// The mobs it was shown that are still there, nearest first.
+    #[serde(default)]
+    pub mobs: Vec<SeenMob>,
+    /// Messages it received, by name (net events by event name, others by message type), most
+    /// first.
+    #[serde(default)]
+    pub received: Vec<MessageCount>,
+    /// What the last action did, when it says more than the state shows.
+    pub note: Option<String>,
+}
+
+/// A mob as a puppet saw it, in a [`PuppetStatus`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeenMob {
+    /// Its entity id.
+    pub entity: u64,
+    /// Its asset path, from the message that spawned it.
+    pub asset_path: Option<String>,
+    /// Where the messages put it now, in blocks.
+    pub position: [f32; 3],
+    /// Its distance from the puppet on the ground plane, in blocks.
+    pub distance: f32,
+    /// Its health from the last health message, if any came.
+    pub health: Option<i64>,
+    /// Whether it died and waits for its removal.
+    pub dying: bool,
+}
+
+/// How many messages of one name a puppet received, in a [`PuppetStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageCount {
+    /// Net event name or message type.
+    pub name: String,
+    /// Messages received.
+    pub count: u64,
+}
+
 /// One audit-log row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
@@ -268,5 +335,58 @@ mod tests {
             serde_json::from_value::<ApplyReport>(value).unwrap(),
             report
         );
+    }
+
+    #[test]
+    fn puppet_status_round_trips_and_tolerates_missing_optionals() {
+        let status = PuppetStatus {
+            id: 1,
+            account: AccountId(3),
+            entity: 70_001,
+            world: WorldId(1),
+            visible: false,
+            position: [10.5, 64.0, -3.25],
+            yaw_degrees: 90.0,
+            mode: "fighting".to_owned(),
+            health_percent: Some(87.5),
+            hits_dealt: 12,
+            damage_dealt: 340,
+            kills: 2,
+            hits_taken: 5,
+            mobs: vec![SeenMob {
+                entity: 4_242,
+                asset_path: Some("mobs/trex".to_owned()),
+                position: [12.0, 64.0, -3.0],
+                distance: 1.5,
+                health: None,
+                dying: true,
+            }],
+            received: vec![MessageCount {
+                name: "SetHealthLocal".to_owned(),
+                count: 42,
+            }],
+            note: None,
+        };
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(value["account"], json!(3));
+        assert_eq!(value["position"], json!([10.5, 64.0, -3.25]));
+        assert_eq!(value["mobs"][0]["asset_path"], json!("mobs/trex"));
+        assert_eq!(
+            value["received"][0],
+            json!({"name": "SetHealthLocal", "count": 42})
+        );
+        assert_eq!(
+            serde_json::from_value::<PuppetStatus>(value).unwrap(),
+            status
+        );
+
+        let bare: PuppetStatus = serde_json::from_value(json!({
+            "id": 2, "account": 4, "entity": 9, "world": 1, "visible": true,
+            "position": [0, 0, 0], "yaw_degrees": 0, "mode": "idle",
+            "hits_dealt": 0, "damage_dealt": 0, "kills": 0, "hits_taken": 0
+        }))
+        .unwrap();
+        assert!(bare.mobs.is_empty() && bare.received.is_empty());
+        assert_eq!((bare.health_percent, bare.note), (None, None));
     }
 }

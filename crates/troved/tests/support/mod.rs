@@ -89,7 +89,7 @@ pub struct Options {
     pub allowed_cidrs: Option<Vec<IpNet>>,
     pub prepare: Option<Prepare>,
     pub content: Option<Arc<dyn troved::WorldEntryContent>>,
-    /// The class numbering; troved's INFERRED default when `None`.
+    /// The class numbering; troved's default (the exe's class enum) when `None`.
     pub class_numbering: Option<troved::ClassNumbering>,
     /// Local account ids whose `!` chat lines are commands (`admin.chat_accounts`); none by
     /// default. A fresh store gives the first account it allows id 1.
@@ -510,6 +510,9 @@ pub enum Read {
 pub struct Client {
     framed: Box<Framed<TcpStream, FrameCodec>>,
     inbox: VecDeque<RawMessage>,
+    /// Mobs this client was shown ([`expect_mobs`]): what they do while alive (their net events
+    /// and entity updates, activations aside) is passed over, as their AI runs on its own clock.
+    pub mobs: std::collections::HashSet<u64>,
 }
 
 impl Client {
@@ -522,6 +525,7 @@ impl Client {
         Self {
             framed: Box::new(Framed::new(stream, FrameCodec::new(&keys(), Role::Client))),
             inbox: VecDeque::new(),
+            mobs: std::collections::HashSet::new(),
         }
     }
 
@@ -651,10 +655,29 @@ impl Client {
         loop {
             match self.read(TIMEOUT).await {
                 Some(Read::Message(message)) if message.type_id == wire::NetKeepalive::TYPE_ID => {}
+                Some(Read::Message(message)) if self.mob_chatter(&message) => {}
                 Some(Read::Message(message)) => return message,
                 Some(Read::Closed) => panic!("the server closed the connection"),
                 None => panic!("no message within {TIMEOUT:?}"),
             }
+        }
+    }
+
+    /// Whether `message` is something a shown mob does on its own (see [`Client::mobs`]).
+    fn mob_chatter(&self, message: &RawMessage) -> bool {
+        let about_mob = || {
+            message
+                .field(0)
+                .and_then(|field| field.value.as_int())
+                .and_then(|entity| u64::try_from(entity).ok())
+                .is_some_and(|entity| self.mobs.contains(&entity))
+        };
+        match message.type_id {
+            wire::WorldNetEvent::TYPE_ID => about_mob(),
+            wire::WorldEntityUpdate::TYPE_ID => {
+                about_mob() && protocol::parse_object_activation(message).is_none()
+            }
+            _ => false,
         }
     }
 
@@ -697,6 +720,7 @@ impl Client {
             match self.read(left).await {
                 None => return,
                 Some(Read::Message(message)) if message.type_id == wire::NetKeepalive::TYPE_ID => {}
+                Some(Read::Message(message)) if self.mob_chatter(&message) => {}
                 Some(Read::Message(message)) => {
                     panic!("unexpected message 0x{:08X}", message.type_id)
                 }
@@ -866,6 +890,7 @@ pub async fn expect_mobs(conn: &mut Client, count: usize) -> Vec<(u64, String, [
     for _ in 0..count {
         let message = conn.expect(wire::WorldSpawnEntity::TYPE_ID).await;
         let mob = protocol::parse_object_spawn(&message).expect("a mob");
+        conn.mobs.insert(mob.entity);
         mobs.push((
             mob.entity,
             mob.asset_path.expect("an asset path"),
@@ -894,7 +919,9 @@ pub async fn expect_despawns(conn: &mut Client, count: usize) -> Vec<u64> {
     let mut entities = Vec::new();
     for _ in 0..count {
         let message = conn.expect(wire::WorldEntityPosition::TYPE_ID).await;
-        entities.push(protocol::parse_object_despawn(&message).expect("an entity"));
+        let entity = protocol::parse_object_despawn(&message).expect("an entity");
+        conn.mobs.remove(&entity);
+        entities.push(entity);
     }
     entities
 }

@@ -97,6 +97,13 @@ pub trait WorldEntryContent: Send + Sync + 'static {
     fn highest_entity_id(&self) -> u64 {
         0
     }
+
+    /// The health the entry gives the player, when its own entity holds one: the player's maximum
+    /// (OBSERVED: the official regeneration stops at the entry's value,
+    /// docs/research/s8-mob-attacks.md section 5). `None` when the content gives none.
+    fn player_health(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// The least the schema allows: empty `WORLD_MAP_DATA` and `WORLD_DATA` (both `fields: []` in

@@ -14,6 +14,11 @@
 //! store alone: a protected area is then enforced, and a removed one lifted, on the live world at
 //! once, and a reset also drops the edits a live world holds in memory, which the next flush would
 //! otherwise write back.
+//!
+//! The puppet methods (`puppet.add`, `puppet.list`, `puppet.status`, `puppet.act`,
+//! `puppet.remove`) go to [`crate::world::puppets::Puppets`]. Puppets live in memory, so the audit
+//! row of a change to one is written after the change, not in its transaction; they are logged by
+//! puppet id and action name only.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,20 +27,22 @@ use std::time::SystemTime;
 use serde_json::Value;
 use tracing::{error, info};
 use trove_admin::results::{
-    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, ProtectedArea,
-    ServerStatus, SessionInfo, TableChanges, WorldResetReport, WorldSummary,
+    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount,
+    ProtectedArea, PuppetStatus, SeenMob, ServerStatus, SessionInfo, TableChanges,
+    WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{AdminBackend, AdminError, Request, Timestamp, WorldRef, to_result};
 use trove_store::{
-    Account, AccountId, Actor, ApplyMode, ApplyOptions, ImportState, ProfileTable, Store,
-    StoreError, World, WorldId, WorldKind,
+    Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ImportState, ProfileTable,
+    Store, StoreError, World, WorldId, WorldKind,
 };
 use trove_world::WorldError;
 
 use crate::server::Shared;
 use crate::token::fill_random;
 use crate::world::host::WorldHost;
+use crate::world::puppets::{PuppetAction, PuppetError, PuppetReport, PuppetSpec};
 
 /// troved's [`AdminBackend`].
 pub(crate) struct Backend {
@@ -307,6 +314,86 @@ fn area(area: &trove_store::ProtectedArea) -> Result<ProtectedArea, AdminError> 
     })
 }
 
+/// Maps a puppet error to an admin error: an unknown puppet is not found, a refusal (an account
+/// that is not allowed or already in a world, say) is the state's, and a troved shutting down is
+/// internal, as for a store that is gone.
+fn puppet_error(error: PuppetError) -> AdminError {
+    match error {
+        PuppetError::NotFound(_) => AdminError::not_found(error.to_string()),
+        PuppetError::Refused(message) => AdminError::invalid_state(message),
+        PuppetError::Gone => AdminError::internal(error.to_string()),
+    }
+}
+
+fn puppet_action(action: trove_admin::PuppetAction) -> PuppetAction {
+    use trove_admin::PuppetAction as Admin;
+    match action {
+        Admin::Goto { x, y, z } => PuppetAction::Goto { to: [x, y, z] },
+        Admin::Teleport { x, y, z } => PuppetAction::Teleport { to: [x, y, z] },
+        Admin::Face { yaw_degrees } => PuppetAction::Face { yaw_degrees },
+        Admin::Stop => PuppetAction::Stop,
+        Admin::Attack { seconds } => PuppetAction::Attack { seconds },
+        Admin::Ability => PuppetAction::Ability,
+        Admin::Shoot => PuppetAction::Shoot,
+        Admin::Fight => PuppetAction::Fight,
+        Admin::Follow { entity } => PuppetAction::Follow { entity },
+        Admin::Spawn { mob, count } => PuppetAction::Spawn {
+            mob: String::from(mob),
+            count: usize::try_from(count).unwrap_or(usize::MAX),
+        },
+        Admin::Despawn => PuppetAction::Despawn,
+    }
+}
+
+fn puppet_status(report: &PuppetReport) -> PuppetStatus {
+    PuppetStatus {
+        id: report.id,
+        account: admin_account(report.account),
+        entity: report.entity,
+        world: trove_admin::WorldId(u64::try_from(report.world.0).unwrap_or(0)),
+        visible: report.visible,
+        position: report.position,
+        yaw_degrees: report.yaw_degrees,
+        mode: report.mode.to_owned(),
+        health_percent: report.health_percent,
+        hits_dealt: report.hits_dealt,
+        damage_dealt: report.damage_dealt,
+        kills: report.kills,
+        hits_taken: report.hits_taken,
+        mobs: report
+            .mobs
+            .iter()
+            .map(|mob| SeenMob {
+                entity: mob.entity,
+                asset_path: mob.asset_path.clone(),
+                position: mob.position,
+                distance: mob.distance,
+                health: mob.health,
+                dying: mob.dying,
+            })
+            .collect(),
+        received: report
+            .received
+            .iter()
+            .map(|(name, count)| MessageCount {
+                name: name.clone(),
+                count: *count,
+            })
+            .collect(),
+        note: report.note.clone(),
+    }
+}
+
+/// Where a puppet plays, for its audit rows: local ids only, never its name.
+fn puppet_audit_note(report: &PuppetReport) -> String {
+    format!(
+        "account:{} world:{}{}",
+        report.account.0,
+        report.world.0,
+        if report.visible { " visible" } else { "" }
+    )
+}
+
 /// A world as `world.list` shows it; `None` for a kind trove-admin has no name for.
 fn world_summary(world: &World, areas: usize, players: usize) -> Option<WorldSummary> {
     let kind = admin_kind(world.kind)?;
@@ -566,6 +653,54 @@ impl Backend {
                 let areas = areas.iter().map(area).collect::<Result<Vec<_>, _>>()?;
                 to_result(&areas)
             }
+            Request::PuppetAdd(params) => self.add_puppet(actor, params).await,
+            Request::PuppetList => {
+                let reports = self.shared.puppets.list().await;
+                to_result(&reports.iter().map(puppet_status).collect::<Vec<_>>())
+            }
+            Request::PuppetStatus(params) => {
+                let report = self
+                    .shared
+                    .puppets
+                    .report(params.puppet)
+                    .await
+                    .map_err(puppet_error)?;
+                to_result(&puppet_status(&report))
+            }
+            Request::PuppetAct(params) => {
+                let name = params.action.name();
+                let report = self
+                    .shared
+                    .puppets
+                    .act(params.puppet, puppet_action(params.action))
+                    .await
+                    .map_err(puppet_error)?;
+                info!(
+                    puppet = report.id,
+                    action = name,
+                    "puppet told to act by an admin"
+                );
+                self.audit_puppet(actor, "puppet.act", report.id, name.to_owned())
+                    .await;
+                to_result(&puppet_status(&report))
+            }
+            Request::PuppetRemove(params) => {
+                let report = self
+                    .shared
+                    .puppets
+                    .remove(params.puppet)
+                    .await
+                    .map_err(puppet_error)?;
+                info!(puppet = report.id, "puppet removed by an admin");
+                self.audit_puppet(
+                    actor,
+                    "puppet.remove",
+                    report.id,
+                    puppet_audit_note(&report),
+                )
+                .await;
+                to_result(&puppet_status(&report))
+            }
             Request::AuditTail(params) => {
                 let n = usize::try_from(params.n).unwrap_or(usize::MAX);
                 let prefix = params.action_prefix;
@@ -595,6 +730,65 @@ impl Backend {
                     .collect();
                 to_result(&entries)
             }
+        }
+    }
+
+    async fn add_puppet(
+        &self,
+        actor: Actor,
+        params: trove_admin::PuppetAddParams,
+    ) -> Result<Value, AdminError> {
+        let world = match params.world {
+            Some(world) => Some(
+                self.store(move |store| Ok(resolve_world(store, &world)?.id))
+                    .await?,
+            ),
+            None => None,
+        };
+        let spec = PuppetSpec {
+            account: local_account(params.account.id()),
+            world,
+            name: params.name.map(String::from),
+            visible: params.visible,
+        };
+        let report = self
+            .shared
+            .puppets
+            .add(&self.shared, spec)
+            .await
+            .map_err(puppet_error)?;
+        info!(puppet = report.id, "puppet added by an admin");
+        self.audit_puppet(actor, "puppet.add", report.id, puppet_audit_note(&report))
+            .await;
+        to_result(&puppet_status(&report))
+    }
+
+    /// Writes the audit row of a change to puppet `puppet`, after the change: a puppet lives in
+    /// memory, so the two cannot share a transaction. A failure is logged and leaves the change in
+    /// place, so the admin is still told what troved now runs.
+    async fn audit_puppet(&self, actor: Actor, action: &'static str, puppet: u32, note: String) {
+        let written = self
+            .store(move |store| {
+                let target = format!("puppet:{puppet}");
+                store.audit().record(
+                    actor,
+                    &AuditRecord {
+                        action,
+                        target: Some(&target),
+                        note: Some(&note),
+                        ..AuditRecord::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .await;
+        if let Err(error) = written {
+            error!(
+                puppet,
+                action,
+                code = error.code,
+                "the audit row of a puppet change could not be written"
+            );
         }
     }
 
@@ -663,5 +857,160 @@ impl AdminBackend for Backend {
         request: Request,
     ) -> Result<Value, AdminError> {
         self.handle_request(actor, request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trove_admin::MobName;
+    use trove_admin::PuppetAction as Admin;
+
+    use super::*;
+    use crate::world::puppets::SeenMob as Seen;
+
+    #[test]
+    fn puppet_errors_map_to_admin_codes() {
+        let missing = puppet_error(PuppetError::NotFound(7));
+        assert_eq!(missing.code, AdminError::NOT_FOUND);
+        assert_eq!(missing.message, "no puppet 7");
+        let refused = puppet_error(PuppetError::Refused("account #3 is in a world".to_owned()));
+        assert_eq!(refused.code, AdminError::INVALID_STATE);
+        assert_eq!(refused.message, "account #3 is in a world");
+        let gone = puppet_error(PuppetError::Gone);
+        assert_eq!(gone.code, AdminError::INTERNAL);
+        assert_eq!(gone.message, "troved is shutting down");
+    }
+
+    #[test]
+    fn puppet_actions_carry_over_with_the_same_names() {
+        for (admin, ours) in [
+            (
+                Admin::Goto {
+                    x: 1.0,
+                    y: 2.0,
+                    z: -3.0,
+                },
+                PuppetAction::Goto {
+                    to: [1.0, 2.0, -3.0],
+                },
+            ),
+            (
+                Admin::Teleport {
+                    x: -1.5,
+                    y: 64.0,
+                    z: 0.0,
+                },
+                PuppetAction::Teleport {
+                    to: [-1.5, 64.0, 0.0],
+                },
+            ),
+            (
+                Admin::Face { yaw_degrees: 90.0 },
+                PuppetAction::Face { yaw_degrees: 90.0 },
+            ),
+            (Admin::Stop, PuppetAction::Stop),
+            (
+                Admin::Attack { seconds: 3.0 },
+                PuppetAction::Attack { seconds: 3.0 },
+            ),
+            (Admin::Ability, PuppetAction::Ability),
+            (Admin::Shoot, PuppetAction::Shoot),
+            (Admin::Fight, PuppetAction::Fight),
+            (
+                Admin::Follow { entity: 70_001 },
+                PuppetAction::Follow { entity: 70_001 },
+            ),
+            (
+                Admin::Spawn {
+                    mob: MobName::new("tortoise_small").unwrap(),
+                    count: 5,
+                },
+                PuppetAction::Spawn {
+                    mob: "tortoise_small".to_owned(),
+                    count: 5,
+                },
+            ),
+            (Admin::Despawn, PuppetAction::Despawn),
+        ] {
+            let name = admin.name();
+            assert_eq!(ours.to_string(), name);
+            assert_eq!(puppet_action(admin), ours, "{name}");
+        }
+    }
+
+    #[test]
+    fn puppet_reports_become_statuses() {
+        let report = PuppetReport {
+            id: 2,
+            account: AccountId(3),
+            entity: 70_001,
+            world: WorldId(1),
+            visible: false,
+            position: [10.5, 64.0, -3.25],
+            yaw_degrees: 90.0,
+            mode: "fighting",
+            health_percent: Some(87.5),
+            hits_dealt: 12,
+            damage_dealt: 340,
+            kills: 2,
+            hits_taken: 5,
+            mobs: vec![Seen {
+                entity: 4_242,
+                asset_path: None,
+                position: [12.0, 64.0, -3.0],
+                distance: 1.5,
+                health: Some(120),
+                dying: true,
+            }],
+            received: vec![
+                ("EntityUpdate".to_owned(), 420),
+                ("SetHealthLocal".to_owned(), 7),
+            ],
+            note: Some("hit #4242".to_owned()),
+        };
+        let status = puppet_status(&report);
+        assert_eq!(
+            (status.id, status.account, status.world, status.entity),
+            (
+                2,
+                trove_admin::AccountId(3),
+                trove_admin::WorldId(1),
+                70_001
+            )
+        );
+        assert_eq!(status.mode, "fighting");
+        assert_eq!(status.position, [10.5, 64.0, -3.25]);
+        assert_eq!(
+            (
+                status.hits_dealt,
+                status.damage_dealt,
+                status.kills,
+                status.hits_taken
+            ),
+            (12, 340, 2, 5)
+        );
+        assert_eq!(status.mobs.len(), 1);
+        assert_eq!(status.mobs[0].health, Some(120));
+        assert!(status.mobs[0].dying);
+        assert_eq!(
+            status.received,
+            [
+                MessageCount {
+                    name: "EntityUpdate".to_owned(),
+                    count: 420
+                },
+                MessageCount {
+                    name: "SetHealthLocal".to_owned(),
+                    count: 7
+                },
+            ]
+        );
+        assert_eq!(status.note.as_deref(), Some("hit #4242"));
+        assert_eq!(puppet_audit_note(&report), "account:3 world:1");
+        let visible = PuppetReport {
+            visible: true,
+            ..report
+        };
+        assert_eq!(puppet_audit_note(&visible), "account:3 world:1 visible");
     }
 }

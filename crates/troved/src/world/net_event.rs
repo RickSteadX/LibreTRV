@@ -468,6 +468,31 @@ pub const SET_INPUT_COMPONENT: u32 = 18;
 pub const SET_ROTATION_LOCAL: &str = "SetRotationLocal";
 /// Field 4 of `SetRotationLocal` and `SetVelocity`: the transform component 0x2E.
 pub const TRANSFORM_COMPONENT_ID: u32 = 23;
+/// How the others see an entity's velocity, `(vec3f)`, on the transform component; the server
+/// moves mobs with it (OBSERVED, docs/research/s7-spawn-and-chat.md section 4.2).
+pub const SET_VELOCITY: &str = "SetVelocity";
+/// A mob uses the item in one of its ability slots, `(uint slot)`, no field 4: how a mob's attack
+/// shows (OBSERVED, s7-spawn-and-chat section 4.2, s7-net-events section 14).
+pub const USE_ITEM_IN_SLOT: &str = "UseItemInSlot";
+/// An entity's health after a hit, `(i64)`, on the health component (OBSERVED,
+/// docs/research/s8-combat.md section 4.1).
+pub const SET_HEALTH_LOCAL: &str = "SetHealthLocal";
+/// An entity was hit, `(int, i64 attacker, i64 source, int)`, on the health component (OBSERVED).
+pub const DAMAGE_RECEIVED: &str = "DamageReceived";
+/// A mob dies, `(uint 2, vec3f facing, f32 1.0, f32 4.0)` (OBSERVED, s8-combat section 5).
+pub const PLAY_DYING_EFFECTS: &str = "PlayDyingEffects";
+/// The number over a target, to the attacker, `(i64, i64, i64 amount, int kind)` (OBSERVED).
+pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
+/// The damage a dealer did, to the dealer's player, `(i64 target, i64 amount)` (OBSERVED).
+pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
+/// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
+pub const CANCEL_FISHING: &str = "CancelFishing";
+/// An item RPC from the client, `(i64 item, string rpc, int component, i64 counter, string
+/// payload)`, field 4 the container of the item (OBSERVED, s7-net-events section 9.1).
+pub const RECEIVE_ITEM_RPC_FROM_CLIENT: &str = "ReceiveItemRPCFromClient";
+/// The item RPC of a shot: `(vec3f origin, vec3f direction[, int])` in its payload (OBSERVED,
+/// s8-combat section 3.4).
+pub const SET_PROJECTILE_ORIGIN: &str = "SetProjectileOrigin";
 
 /// A jump, `(i64 jump counter)`, no field 4, sent with a `DisableWingsMovement` and relayed to
 /// the others under the same names (OBSERVED, s7-net-events section 6).
@@ -513,7 +538,7 @@ pub const TELEPORT_TO: &str = "TeleportTo";
 pub const FINISH_TELEPORT: &str = "FinishTeleport";
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
-pub const ACTION_EVENTS: [&str; 12] = [
+pub const ACTION_EVENTS: [&str; 13] = [
     PING,
     FINISH_PING,
     SET_INPUT,
@@ -526,6 +551,7 @@ pub const ACTION_EVENTS: [&str; 12] = [
     BEGIN_OR_QUEUE_INTERACTION,
     END_OR_QUEUE_INTERACTION,
     FINISH_TELEPORT,
+    RECEIVE_ITEM_RPC_FROM_CLIENT,
 ];
 
 #[cfg(test)]

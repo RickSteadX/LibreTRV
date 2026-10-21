@@ -369,7 +369,7 @@ async fn handle(
         }
         wire::WorldNetEvent::TYPE_ID => net_event(player, conn, entry, message).await?,
         wire::WorldXcResponse::TYPE_ID => {
-            debug!("anti-cheat response although troved never challenges; ignored");
+            debug!("WORLD_XC_RESPONSE although troved never challenges; ignored");
         }
         wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
         other => debug!(message = %type_name(other), "message not handled yet"),
@@ -391,6 +391,7 @@ async fn enter(
         account: player.account,
         entity: player.entity,
         outbox,
+        seat: host::Seat::Client,
     };
     let joined = player
         .shared
@@ -497,19 +498,28 @@ async fn game_action(
     entry
         .actions
         .post(player.shared, player.session, answer.others);
+    entry
+        .actions
+        .post_strikes(player.shared, player.session, answer.strikes);
     for frame in &answer.own {
         conn.send_frame(frame).await?;
     }
     Ok(())
 }
 
-/// The game actions' answers that fell due: cooldowns, a teleport, the world clock.
+/// The game actions' answers that fell due: cooldowns, a teleport, the world clock; and the
+/// strikes of attacks, which go to the world host.
 async fn actions_due(
     player: &Player<'_>,
     conn: &mut Conn,
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
-    let context = actions::Context::new(player.instance, player.entity.0, Instant::now());
+    let now = Instant::now();
+    let strikes = entry.actions.strikes(now);
+    entry
+        .actions
+        .post_strikes(player.shared, player.session, strikes);
+    let context = actions::Context::new(player.instance, player.entity.0, now);
     for frame in entry.actions.due(&context) {
         conn.send_frame(&frame).await?;
     }
@@ -601,7 +611,7 @@ async fn set_class(
         Ok(Err(ClassRefusal::UnknownNumber(number))) => info!(
             class = number,
             "SetClass names a class number troved has no class for; ignored (the number belongs \
-             in crate::world::classes::OBSERVED_CLASS_NUMBERS once its class is known)"
+             in crate::world::classes::CLASS_NUMBERS once its class is known)"
         ),
         Ok(Err(error)) => info!(%error, "class switch refused"),
         Err(gone) => debug!(%gone, "class switch not done"),

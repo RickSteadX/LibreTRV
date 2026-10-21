@@ -205,7 +205,7 @@ impl Out {
         } else {
             outln!(
                 "[{at_ms:>7} ms] SetClass {class} ({}) sent",
-                name.unwrap_or("a number S1 did not show")
+                name.unwrap_or("not in the class enum")
             );
         }
     }

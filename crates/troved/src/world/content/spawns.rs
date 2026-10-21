@@ -34,12 +34,14 @@ const MAX_PATH: usize = 128;
 const TRANSFORM: u64 = 0x2E;
 const ABILITY_SLOTS: u64 = 0x16;
 const HOME: u64 = 0x56;
+const HEALTH: u64 = 0x02;
 
 /// 0x2E's position, field 0: an array of three f32 (`0c 34`). 0x56's home block, field 15: an
 /// array of three zigzag integers (`fc 01 30`); its yaw, field 26: an f32 (`a4 03`).
 const POSITION_TAG: [u8; 2] = [0x0c, 0x34];
 const HOME_TAG: [u8; 3] = [0xfc, 0x01, 0x30];
 const YAW_TAG: [u8; 2] = [0xa4, 0x03];
+const HEALTH_TAG: [u8; 2] = [0xe6, 0x02];
 
 /// Why a template file cannot be used. Descriptions hold the path, line numbers and component
 /// types only, never bytes.
@@ -142,6 +144,16 @@ impl SpawnTemplate {
     /// The activation update's field 1, when the birth had one.
     pub(crate) fn activation(&self) -> Option<&[u8]> {
         self.activation.as_deref()
+    }
+
+    /// The mob's health at birth: f22 of its health component 0x02 (`e6 02 <f64>`, OBSERVED in every
+    /// mob birth, docs/research/s7-spawn-and-chat.md section 3.2), when the list has one that is
+    /// finite and positive.
+    pub(crate) fn health(&self) -> Option<f64> {
+        let (_, body) = self.components.iter().find(|(kind, _)| *kind == HEALTH)?;
+        let bytes = body.strip_prefix(&HEALTH_TAG)?.get(..8)?;
+        let health = f64::from_le_bytes(bytes.try_into().ok()?);
+        (health.is_finite() && health > 0.0).then_some(health)
     }
 
     /// The override list of a new mob: the template's, with `position` in the transform, `home`

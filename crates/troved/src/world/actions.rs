@@ -19,9 +19,20 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
-//! | `EndOrQueueInteraction (counter, path)` | stops the teleport the counter waits for | `EndInteraction ()` |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; other `ability_` items (dodge, block removal): nothing; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
+//! | `EndOrQueueInteraction (counter, path)` | stops the teleport, or the swings, the counter names | `EndInteraction ()` |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); other RPCs: nothing, the name logged once | nothing |
 //! | `FinishPing`, `FinishTeleport` | nothing | nothing |
+//!
+//! # Attacks
+//!
+//! The official server works out every hit itself: no client message names the mob
+//! (docs/research/s8-combat.md section 3). A class basic attack held down swings
+//! [`FIRST_SWING`] after its begin and then every [`SWING_PERIOD`] until its end (OBSERVED
+//! cadence), and the official server did not cancel it. Each swing, class ability and shot goes to
+//! the world host as a [`Strike`] ([`super::host::WorldHost::strike`]), which finds the mobs it
+//! hits from the player's position and the facing of its last `SetInput`. The host answers the
+//! player and the others itself, through their outboxes.
 //!
 //! The forms, who gets them and the delays are OBSERVED in S1 and s1b (s7-net-events). INFERRED
 //! here: answering at once where the official server took about 100 ms, the echoed ping time, the
@@ -59,7 +70,7 @@ use trove_store::WorldKind;
 use trove_world::SessionId;
 
 use super::Instance;
-use super::host::Delivery;
+use super::host::{Delivery, Strike};
 use super::net_event::{self, Param};
 use crate::net::lock;
 use crate::protocol;
@@ -99,6 +110,28 @@ pub(crate) const MAX_HIDE_REASON: i64 = 1 << 30;
 /// worlds' clocks were minutes to an hour (s7-net-events section 5.2).
 pub(crate) const MAX_WORLD_CLOCK: f64 = 1e9;
 
+/// A held class basic attack swings this long after its begin, then every [`SWING_PERIOD`]
+/// (OBSERVED: the first hit 0.19 to 0.36 s after the begin, then a median of 0.407 s;
+/// docs/research/s8-combat.md section 3.2). A class ability strikes once, [`FIRST_SWING`] after
+/// its begin (ours).
+pub(crate) const FIRST_SWING: Duration = Duration::from_millis(300);
+pub(crate) const SWING_PERIOD: Duration = Duration::from_millis(400);
+
+/// A swing due this soon after the attack's end still runs (s8-combat section 8.1).
+pub(crate) const SWING_GRACE: Duration = Duration::from_millis(150);
+
+/// Longest troved swings for a held basic attack whose end never comes; ours.
+pub(crate) const MAX_HOLD: Duration = Duration::from_secs(30);
+
+/// Most item RPC names one connection logs (each once); ours.
+const MAX_RPC_NAMES: usize = 64;
+
+/// A shot counts only within this long of the begin of a class ability's interaction (OBSERVED:
+/// projectile spawns 0.09 to 0.16 s after `SetProjectileOrigin`; s8-combat section 8.2 takes a
+/// shot only within an open interaction), and at most [`SHOTS_PER_SECOND`] of them; ours.
+pub(crate) const SHOT_WINDOW: Duration = Duration::from_secs(15);
+pub(crate) const SHOTS_PER_SECOND: u32 = 12;
+
 /// Path prefixes of the conveyance items, whose use `SetClientMounted` serves (OBSERVED: mounts,
 /// magriders and wings, s7-net-events sections 7.1 and 8).
 const CONVEYANCE_PATHS: [&[u8]; 3] = [
@@ -110,6 +143,12 @@ const CONVEYANCE_PATHS: [&[u8]; 3] = [
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
 /// section 7.1; its form, section 7.3).
 const HOMEWORLD_PATH: &[u8] = b"ability_homeworld";
+
+/// The class abilities (`abilities/<class>/...`) and the player's own ability items
+/// (`ability_dodge`, `ability_delete_block`, `ability_homeworld`), whose interactions are never
+/// cancelled (OBSERVED, s7-net-events section 7.1, s8-combat section 8).
+const CLASS_ABILITY_PREFIX: &[u8] = b"abilities/";
+const ABILITY_ITEM_PREFIX: &[u8] = b"ability_";
 
 // ----- the world clock ---------------------------------------------------------------------------
 
@@ -237,26 +276,29 @@ pub(super) struct Answer {
     pub(super) own: Vec<Vec<RawMessage>>,
     /// Frames for the other players in range, in order.
     pub(super) others: Vec<Relay>,
+    /// Attacks for the world host to resolve.
+    pub(super) strikes: Vec<Strike>,
 }
 
 impl Answer {
     fn for_player(message: RawMessage) -> Self {
         Self {
             own: vec![vec![message]],
-            others: Vec::new(),
+            ..Self::default()
         }
     }
 
     fn for_others(frame: Vec<RawMessage>, delivery: Delivery) -> Self {
         Self {
-            own: Vec::new(),
             others: vec![(frame, delivery)],
+            ..Self::default()
         }
     }
 
     fn extend(&mut self, other: Self) {
         self.own.extend(other.own);
         self.others.extend(other.others);
+        self.strikes.extend(other.strikes);
     }
 }
 
@@ -290,9 +332,33 @@ impl<'a> Context<'a> {
     }
 }
 
+/// A held basic attack's swings (module docs).
+#[derive(Debug, Clone, Copy)]
+struct Swings {
+    /// The interaction's counter, which its end names.
+    counter: i64,
+    /// When the next swing is due.
+    next: Instant,
+    /// The last moment a swing may run: [`MAX_HOLD`] after the begin, or [`SWING_GRACE`] after
+    /// the end.
+    until: Instant,
+}
+
 /// The game actions of one world connection (module docs).
 #[derive(Debug, Default)]
 pub(super) struct Actions {
+    /// The player's facing from its last `SetInput`.
+    yaw: Option<f32>,
+    /// The swings of the basic attack held down.
+    swings: Option<Swings>,
+    /// Class abilities' strikes, due later, with their interactions' counters.
+    ability_strikes: Vec<(Instant, i64)>,
+    /// The last class ability's interaction: its counter and when it began, until it ends.
+    open_ability: Option<(i64, Instant)>,
+    /// Shots taken in the current second, and when that second began.
+    shots: (u32, Option<Instant>),
+    /// Item RPC names logged.
+    rpc_names: std::collections::HashSet<String>,
     /// The conveyance the player rides, as last told.
     ride: Ride,
     /// What it rode before it started gliding, while it glides.
@@ -357,7 +423,8 @@ impl Actions {
             net_event::SET_CLIENT_MOUNTED => self.set_client_mounted(entity, params),
             net_event::HIDE_EQUIPMENT_SLOT => self.hide_equipment_slot(entity, params),
             net_event::BEGIN_OR_QUEUE_INTERACTION => self.begin_interaction(context, params),
-            net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(entity, params),
+            net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(context, params),
+            net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => Some(self.item_rpc(context, params)),
             // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
             _ => Some(Answer::default()),
         }
@@ -374,6 +441,7 @@ impl Actions {
         if !yaw.is_finite() {
             return None;
         }
+        self.yaw = Some(yaw);
         let relay = match self.facing {
             Some((last, _)) if last.to_bits() == yaw.to_bits() => false,
             Some((_, at)) => context.now.saturating_duration_since(at) >= FACING_INTERVAL,
@@ -471,6 +539,7 @@ impl Actions {
                 )],
                 Delivery::Reliable,
             )],
+            strikes: Vec::new(),
         }
     }
 
@@ -489,6 +558,7 @@ impl Actions {
         Some(Answer {
             own: vec![vec![update.clone()]],
             others: vec![(vec![update], Delivery::Reliable)],
+            strikes: Vec::new(),
         })
     }
 
@@ -527,8 +597,22 @@ impl Actions {
                 context.now + HOMEWORLD_CHANNEL,
                 Due::Teleport { counter, to },
             )
+        } else if path.starts_with(CLASS_ABILITY_PREFIX) && path.len() <= MAX_PATH {
+            self.open_ability = Some((counter, context.now));
+            if is_basic_attack(path) {
+                self.swings = Some(Swings {
+                    counter,
+                    next: context.now + FIRST_SWING,
+                    until: context.now + MAX_HOLD,
+                });
+            } else if self.ability_strikes.len() < MAX_TIMERS {
+                self.ability_strikes
+                    .push((context.now + FIRST_SWING, counter));
+            }
+            true
         } else {
-            false
+            // The recall outside a hub, or with no room for its teleport, is refused.
+            path.starts_with(ABILITY_ITEM_PREFIX) && path[..] != *HOMEWORLD_PATH
         };
         if !served {
             let cancel = protocol::cancel_interaction(entity, counter);
@@ -539,16 +623,113 @@ impl Actions {
     }
 
     /// `EndOrQueueInteraction (i64 counter, string path)`: a teleport waiting for the end of the
-    /// channel `counter` names is called off, and the others see the interaction end.
-    fn end_interaction(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
+    /// channel `counter` names is called off, the swings of the basic attack it names stop after
+    /// [`SWING_GRACE`], and the others see the interaction end.
+    fn end_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let counter = params.first()?.as_i64()?;
         self.timers.retain(
             |timer| !matches!(timer.due, Due::Teleport { counter: waiting, .. } if waiting == counter),
         );
+        if let Some(swings) = self.swings.as_mut()
+            && swings.counter == counter
+        {
+            swings.until = swings.until.min(context.now + SWING_GRACE);
+        }
+        if self.open_ability.is_some_and(|(open, _)| open == counter) {
+            self.open_ability = None;
+        }
         Some(Answer::for_others(
-            vec![protocol::end_interaction(entity)],
+            vec![protocol::end_interaction(context.entity)],
             Delivery::Lossy,
         ))
+    }
+
+    /// `ReceiveItemRPCFromClient (i64 item, string rpc, int component, i64 counter, string
+    /// payload)`: a `SetProjectileOrigin` whose payload reads `(vec3f origin, vec3f direction, ...)`
+    /// is a shot (module docs) when a class ability's interaction is open, at most
+    /// [`SHOTS_PER_SECOND`]; the swings or strike of its interaction are dropped, since the shot
+    /// is how that ability hits. Every other RPC gets nothing, its name logged once.
+    fn item_rpc(&mut self, context: &Context<'_>, params: &[Param]) -> Answer {
+        let [_, Param::Text(rpc), _, counter, Param::Text(payload), ..] = params else {
+            return Answer::default();
+        };
+        if rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes() {
+            // The payload is parameters of its own, then one 0x00 (s7-net-events section 3.1).
+            let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
+            if let Ok(inner) = net_event::parse_params(inner)
+                && let [Param::Vec3f(origin), Param::Vec3f(direction), ..] = inner[..]
+                && self.take_shot(context.now)
+            {
+                if let Some(counter) = counter.as_i64() {
+                    if self.swings.is_some_and(|swings| swings.counter == counter) {
+                        self.swings = None;
+                    }
+                    self.ability_strikes
+                        .retain(|(_, waiting)| *waiting != counter);
+                }
+                return Answer {
+                    strikes: vec![Strike::Shot { origin, direction }],
+                    ..Answer::default()
+                };
+            }
+            return Answer::default();
+        }
+        let name = String::from_utf8_lossy(rpc);
+        if self.rpc_names.len() < MAX_RPC_NAMES
+            && name.len() <= MAX_PATH
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && self.rpc_names.insert(name.clone().into_owned())
+        {
+            debug!(rpc = %name, "item RPC not served");
+        }
+        Answer::default()
+    }
+
+    /// Whether a shot at `now` counts: a class ability's interaction is open, and fewer than
+    /// [`SHOTS_PER_SECOND`] came in the current second.
+    fn take_shot(&mut self, now: Instant) -> bool {
+        let open = self
+            .open_ability
+            .is_some_and(|(_, began)| now.saturating_duration_since(began) <= SHOT_WINDOW);
+        if !open {
+            return false;
+        }
+        let (taken, since) = &mut self.shots;
+        if since.is_none_or(|since| now.saturating_duration_since(since) >= Duration::from_secs(1))
+        {
+            *taken = 0;
+            *since = Some(now);
+        }
+        if *taken >= SHOTS_PER_SECOND {
+            return false;
+        }
+        *taken += 1;
+        true
+    }
+
+    /// The strikes that fell due by `now`: swings of the basic attack held down and class
+    /// abilities, each with the facing of the last `SetInput`.
+    pub(super) fn strikes(&mut self, now: Instant) -> Vec<Strike> {
+        let mut strikes = Vec::new();
+        if let Some(swings) = self.swings.as_mut() {
+            while swings.next <= now && swings.next <= swings.until {
+                strikes.push(Strike::Swing { yaw: self.yaw });
+                swings.next += SWING_PERIOD;
+            }
+            if swings.next > swings.until {
+                self.swings = None;
+            }
+        }
+        let due = self
+            .ability_strikes
+            .iter()
+            .filter(|(at, _)| *at <= now)
+            .count();
+        self.ability_strikes.retain(|(at, _)| *at > now);
+        strikes.extend(std::iter::repeat_n(Strike::Ability, due));
+        strikes
     }
 
     /// Keeps `due` for `at`; `false` when [`MAX_TIMERS`] are waiting.
@@ -561,10 +742,17 @@ impl Actions {
         true
     }
 
-    /// When the next answer is due, if any.
+    /// When the next answer or strike is due, if any.
     pub(super) fn next_due(&self) -> Option<Instant> {
         let sync = self.sync.map(|(at, _)| at);
-        self.timers.iter().map(|timer| timer.at).chain(sync).min()
+        let swing = self.swings.map(|swings| swings.next);
+        self.timers
+            .iter()
+            .map(|timer| timer.at)
+            .chain(sync)
+            .chain(swing)
+            .chain(self.ability_strikes.iter().map(|(at, _)| *at))
+            .min()
     }
 
     /// The player's frames due by `context.now`, in the order they fell due.
@@ -613,10 +801,44 @@ impl Actions {
         }
     }
 
+    /// Hands `strikes` to the world host for `session`'s player (module docs), under the same
+    /// bound as the relays.
+    pub(super) fn post_strikes(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        strikes: Vec<Strike>,
+    ) {
+        if strikes.is_empty() {
+            return;
+        }
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.dropped_relays += 1;
+            return;
+        };
+        let posted = shared.store.post_world(move |_, world| {
+            let _slot = slot;
+            let now = std::time::Instant::now();
+            for strike in strikes {
+                world.strike(session, strike, now);
+            }
+        });
+        if !posted {
+            trace!("the world host is gone; strike dropped");
+        }
+    }
+
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
     pub(super) fn dropped_relays(&self) -> u64 {
         self.dropped_relays
     }
+}
+
+/// Whether the class ability `path` is a basic attack (`.../basic_attack...`,
+/// `basic_melee_delegate`, ...; s8-combat section 8.1).
+fn is_basic_attack(path: &[u8]) -> bool {
+    path.windows(b"basic_".len())
+        .any(|window| window == b"basic_")
 }
 
 /// Whether `path` names a conveyance item (mount, magrider, wings).
@@ -1207,10 +1429,10 @@ mod tests {
         };
         let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
 
-        // A world entity (empty path) or an ability: cancelled at once, to the player and the
-        // others.
+        // A world entity (empty path) or an item troved does not serve: cancelled at once, to the
+        // player and the others.
         let mut f = Fixture::new();
-        for (counter, path) in [(1, ""), (2, "abilities/knight/basic_attack")] {
+        for (counter, path) in [(1, ""), (2, "item/consumable/x")] {
             let answer = f.on(begin, &interaction(500, counter, path)).unwrap();
             let cancel = protocol::cancel_interaction(ENTITY, counter);
             assert_eq!(answer.own, own(cancel.clone()));
@@ -1334,6 +1556,143 @@ mod tests {
         assert!(clock.observe_at(240.0, at(21.0)));
         assert!((clock.at(at(22.0)) - 241.0).abs() < 1e-9);
         assert!(clock.now() > 0.0);
+    }
+
+    #[test]
+    fn held_basic_attacks_swing_until_their_end_and_abilities_strike_once() {
+        let interaction = |counter: i64, path: &'static str| {
+            vec![Param::Int64(900), Param::Int64(counter), text(path)]
+        };
+        let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
+        let mut f = Fixture::new();
+        let start = f.now;
+        // The facing comes from SetInput.
+        let input = [
+            Param::F32(0.0),
+            Param::F32(1.25),
+            Param::Int(0),
+            Param::F32(1.0),
+            Param::F32(0.0),
+        ];
+        f.on(net_event::SET_INPUT, &input).unwrap();
+        // A basic attack is not cancelled, and nothing is due before its first swing.
+        let answer = f
+            .on(
+                begin,
+                &interaction(7, "abilities/knight/basic_attack_melee"),
+            )
+            .unwrap();
+        assert!(answer.own.is_empty() && answer.strikes.is_empty());
+        assert_eq!(f.actions.next_due(), Some(start + FIRST_SWING));
+        assert!(f.actions.strikes(start + FIRST_SWING / 2).is_empty());
+        // Held for a second: swings at 0.3, 0.7 and 1.1 s; the end at 1.0 s lets the one due
+        // within the grace run, and no more.
+        let swing = Strike::Swing { yaw: Some(1.25) };
+        assert_eq!(f.actions.strikes(start + FIRST_SWING), [swing]);
+        assert_eq!(
+            f.actions.strikes(start + FIRST_SWING + SWING_PERIOD),
+            [swing]
+        );
+        f.now = start + Duration::from_millis(1000);
+        f.on(
+            net_event::END_OR_QUEUE_INTERACTION,
+            &[Param::Int64(7), text("")],
+        )
+        .unwrap();
+        assert_eq!(f.actions.strikes(start + Duration::from_secs(5)), [swing]);
+        assert_eq!(f.actions.next_due(), None);
+
+        // Another class ability strikes once, near everything; dodges are left alone.
+        let answer = f
+            .on(begin, &interaction(8, "abilities/knight/shieldbash"))
+            .unwrap();
+        assert!(answer.own.is_empty());
+        let answer = f.on(begin, &interaction(9, "ability_dodge")).unwrap();
+        assert!(answer.own.is_empty());
+        assert_eq!(f.actions.next_due(), Some(f.now + FIRST_SWING));
+        assert_eq!(f.actions.strikes(f.now + FIRST_SWING), [Strike::Ability]);
+        assert_eq!(f.actions.next_due(), None);
+
+        // A basic attack whose end never comes stops after MAX_HOLD.
+        f.on(begin, &interaction(10, "abilities/knight/basic_attack"))
+            .unwrap();
+        let swings = f
+            .actions
+            .strikes(f.now + MAX_HOLD + Duration::from_secs(10));
+        assert_eq!(
+            swings.len(),
+            ((MAX_HOLD - FIRST_SWING).as_millis() / SWING_PERIOD.as_millis() + 1) as usize
+        );
+        assert_eq!(f.actions.next_due(), None);
+    }
+
+    #[test]
+    fn a_projectile_origin_is_a_shot_and_other_item_rpcs_get_nothing() {
+        let rpc = |name: &'static str, payload: Vec<u8>| {
+            vec![
+                Param::Int64(4242),
+                text(name),
+                Param::Int(93),
+                Param::Int64(17),
+                Param::Text(Bytes::from(payload)),
+            ]
+        };
+        let mut payload = net_event::encode_params(&[
+            Param::Vec3f([1.0, 86.5, 2.0]),
+            Param::Vec3f([0.0, 0.0, 1.0]),
+        ]);
+        payload.push(0x00);
+        let mut f = Fixture::new();
+        let name = net_event::RECEIVE_ITEM_RPC_FROM_CLIENT;
+        // Without a class ability begun, a shot is nothing.
+        let answer = f
+            .on(name, &rpc("SetProjectileOrigin", payload.clone()))
+            .unwrap();
+        assert!(answer.strikes.is_empty());
+        // Within one (counter 17), it is the ability's hit, and the ability's swings are dropped.
+        let begin = [
+            Param::Int64(4242),
+            Param::Int64(17),
+            text("abilities/shadowhunter/basic_attack"),
+        ];
+        f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &begin).unwrap();
+        assert_eq!(f.actions.next_due(), Some(f.now + FIRST_SWING));
+        let answer = f
+            .on(name, &rpc("SetProjectileOrigin", payload.clone()))
+            .unwrap();
+        assert_eq!(
+            answer.strikes,
+            [Strike::Shot {
+                origin: [1.0, 86.5, 2.0],
+                direction: [0.0, 0.0, 1.0]
+            }]
+        );
+        assert!(answer.own.is_empty() && answer.others.is_empty());
+        assert_eq!(
+            f.actions.next_due(),
+            None,
+            "no swings for a shooting attack"
+        );
+        // At most SHOTS_PER_SECOND in a second.
+        let shots = (0..SHOTS_PER_SECOND * 2)
+            .filter(|_| {
+                !f.on(name, &rpc("SetProjectileOrigin", payload.clone()))
+                    .unwrap()
+                    .strikes
+                    .is_empty()
+            })
+            .count();
+        assert_eq!(shots, SHOTS_PER_SECOND as usize - 1);
+        for (rpc_name, payload) in [
+            ("VerifySlot", vec![0x00, 0x00, 0x00]),
+            ("SetProjectileOrigin", vec![0x07]),
+        ] {
+            let answer = f.on(name, &rpc(rpc_name, payload)).unwrap();
+            assert!(answer.strikes.is_empty() && answer.own.is_empty());
+        }
+        // Parameters in another layout get nothing either.
+        let answer = f.on(name, &[Param::Int(1)]).unwrap();
+        assert!(answer.strikes.is_empty());
     }
 
     #[test]

@@ -546,8 +546,8 @@ WORLD_XC_CHALLENGE:
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
   notes: >-
-    Anti-cheat challenge; our server never sends it. P1 also handles it on map data, but S1 saw it on world
-    connections only.
+    The official server's challenge; our server never sends it. P1 also handles it on map data, but S1 saw it
+    on world connections only.
 
 WORLD_XC_RESPONSE:
   id: "0x01AAF303"

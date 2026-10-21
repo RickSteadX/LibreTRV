@@ -11,6 +11,8 @@
 //!   [`AccessPolicy`] decides who may use it. [`bind_admin_socket`] creates the socket with mode
 //!   0660 and the admin group.
 //! - [`AdminClient`] is the client side, used by trovectl.
+//! - The `puppet.*` methods drive puppets, players troved runs itself for tests
+//!   ([`PuppetAction`]).
 //!
 //! Glyph account ids travel only inside `account.allow` requests ([`GlyphAccountId`] masks
 //! itself in `Debug` and `Display`); results carry masked forms. Nothing in this crate logs
@@ -30,7 +32,9 @@ pub use access::{Access, AccessPolicy};
 pub use client::{AdminClient, ClientError};
 pub use request::{
     AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AllowPendingParams, AuditTailParams,
-    ImportApplyParams, ImportSkipParams, METHODS, Request, WorldCreateParams, WorldParams,
+    ImportApplyParams, ImportSkipParams, METHODS, PUPPET_ATTACK_MAX_SECONDS,
+    PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX, PuppetActParams,
+    PuppetAction, PuppetAddParams, PuppetParams, Request, WorldCreateParams, WorldParams,
     WorldProtectParams, WorldResetParams, WorldUnprotectParams,
 };
 pub use server::{
@@ -38,6 +42,7 @@ pub use server::{
 };
 pub use types::{
     Aabb, AccountId, AccountRef, AreaId, DisplayName, GlyphAccountId, ImportState, InvalidValue,
-    MergeMode, PendingToken, Timestamp, WorldId, WorldKind, WorldName, WorldRef,
+    MAX_MOB_NAME_CHARS, MergeMode, MobName, PendingToken, Timestamp, WorldId, WorldKind, WorldName,
+    WorldRef,
 };
 pub use wire::{AdminError, MAX_LINE_BYTES, Response};

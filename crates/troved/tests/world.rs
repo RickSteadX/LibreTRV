@@ -771,11 +771,10 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
         event("SetClass", vec![0x00, 0xff, 0xff]),
         event("SetClass", vec![0x16, 0xff, 0xff, 0xff, 0xff, 0x0f]),
         event("SetClass", vec![0x08, 0x02, b'h', b'i']),
-        // Numbers troved has no class for: out of the table, and a table position S1 did not
-        // show.
+        // Numbers troved has no class for: past the end of the class enum, and negative.
         set_class(a.entity, 20),
         set_class(a.entity, -7),
-        set_class(a.entity, 3),
+        set_class(a.entity, 18),
         // Not in P1's form at all: no params field, no name, a very long name.
         RawMessage {
             type_id: wire::WorldNetEvent::TYPE_ID,
@@ -791,8 +790,8 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
         a.world.send(message).await;
     }
     // None of them changed anything or was answered: the first answer A gets is to the valid
-    // switch, to icemage (6 in S1). B learns of it through an update of A's entity, never a
-    // SetClass, and of nothing before it.
+    // switch, to icemage (6 in the exe's class enum). B learns of it through an update of A's
+    // entity, never a SetClass, and of nothing before it.
     a.world.send(&set_class(a.entity, 6)).await;
     assert_eq!(expect_class_reply(&mut a.world, a.entity).await, 6);
     assert_eq!(expect_class_update(&mut b.world).await, (a.entity, 6));

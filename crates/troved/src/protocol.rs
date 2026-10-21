@@ -47,7 +47,7 @@
 //! | `MovementUpdate` ([`crate::world::net_event::movement_update`]) goes through trove-world, which applies its interest radius; the mover gets [`confirm_event`], the others [`transform_update`] | `world::game`, `world::host` | OBSERVED forms (s1-gameplay-messages section 3) |
 //! | A player's outbox holds 512 messages and 64 KiB; full, it drops movement, and on a message the client must not miss the client's world connection closes | `world::host` | ours |
 //! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
-//! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED numbers for 5 classes |
+//! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
 //! | Players arrive as [`player_full_data`] and leave as [`player_removed`]; the others learn of a class switch through [`class_update`], never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
 //! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is not relayed | `auth`, `chat` | the system line's form OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
 //! | `!spawn` brings a mob into being for every player of the admin's world as a form-A [`object_spawn`] built from a captured birth ([`crate::SpawnTemplates`], the mob table [`mobs`]), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`] | `chat`, `world::host` | OBSERVED forms and timing (s7-spawn-and-chat sections 4 and 5); the borrowed override lists of the mobs S1 did not show are INFERRED |
@@ -562,7 +562,7 @@ pub const PRE_CHALLENGE_FIELD_0: [u8; 20] = [
 ];
 
 /// `WORLD_PRE_CHALLENGE {0: the 20 constant bytes}`, after which the client sends `WORLD_LOGIN`
-/// (OBSERVED). This is not an anti-cheat challenge; troved never sends `WORLD_XC_CHALLENGE`.
+/// (OBSERVED). It is not `WORLD_XC_CHALLENGE`, which troved never sends.
 #[must_use]
 pub fn world_pre_challenge() -> RawMessage {
     wire::WorldPreChallenge {
@@ -1658,6 +1658,375 @@ pub fn teleport_to(own: u64, position: [f32; 3]) -> RawMessage {
         &[Param::Vec3f(position), Param::F32(0.0)],
         0,
     )
+}
+
+// ===== Mobs and combat ===========================================================================
+//
+// What troved sends while a spawned mob moves and fights, and when players and mobs hit each other
+// (`crate::world::mobs` decides when, `crate::world::host` to whom). The forms are those the
+// official server used: docs/research/s8-mob-motion.md for motion and AI state,
+// docs/research/s8-combat.md for hits on mobs and their deaths, and
+// docs/research/s8-mob-attacks.md for hits on players and their health. In every official frame
+// the net events come before the entity updates (OBSERVED, 46,732 of 46,732 frames), and the
+// frames these builders make keep that order.
+
+/// The mob component whose field 0 flips at each start and stop: 4 while the mob moves, 16 while
+/// it stands (OBSERVED, s8-mob-motion section 3.3; INFERRED: it picks the walk or idle animation).
+pub const MOB_MOTION_COMPONENT: u64 = 0x58;
+const MOB_MOVING: u8 = 4;
+const MOB_STANDING: u8 = 16;
+/// The mob component that names its aggro target (f8, a fixed64) and whether it has one (f18).
+const MOB_TARGET_COMPONENT: u64 = 0x56;
+/// The stats component, whose modifier 0 is the `npcmovement` slow (×0.3) of a mob that is not
+/// chasing.
+const STATS_COMPONENT: u64 = 0x0E;
+/// The AI component: section 0 f0 is the current state's key in the state map.
+const AI_COMPONENT: u64 = 0x76;
+/// The health component: f22 is the health as an `f64`.
+pub const HEALTH_COMPONENT: u64 = 0x02;
+/// Field 4 of the health component's events (`SetHealthLocal`, `DamageReceived`,
+/// `OnDamageDealt`).
+pub const HEALTH_COMPONENT_ID: u32 = 1;
+/// Field 4 of `QueueCombatText`.
+pub const COMBAT_TEXT_COMPONENT_ID: u32 = 308;
+/// Field 4 of `PlayDyingEffects`.
+pub const DYING_EFFECTS_COMPONENT_ID: u32 = 32;
+/// Field 4 of `CancelFishing`.
+pub const FISHING_COMPONENT_ID: u32 = 257;
+
+/// The transform token of a rotation (f6), followed by four `f32`.
+const TRANSFORM_ROTATION: [u8; 2] = [0x6c, 0x44];
+
+/// A delta of [`MOB_MOTION_COMPONENT`]: `58 04 00 <4 or 16> 1e 1e`, field 0 and an empty second
+/// section (OBSERVED, 2,531 starts and 2,642 stops; s8-mob-motion section 3.3).
+#[must_use]
+pub fn mob_motion_component(moving: bool) -> Vec<u8> {
+    let value = if moving { MOB_MOVING } else { MOB_STANDING };
+    component(MOB_MOTION_COMPONENT, &[0x00, value, OBJECT_END, OBJECT_END])
+}
+
+/// A mob's transform with position, velocity and rotation, the 49-byte form of every official
+/// update of a moving mob: `2e 2f 0c 34 <p> 1c 34 <v> 6c 44 <q> 1e` (OBSERVED, 5,299 times;
+/// s8-mob-motion section 3.2).
+#[must_use]
+pub fn mob_transform_component(position: [f32; 3], velocity: [f32; 3], yaw: f32) -> Vec<u8> {
+    let mut body = Vec::with_capacity(47);
+    push_vec3(&mut body, TRANSFORM_POSITION, position);
+    push_vec3(&mut body, TRANSFORM_VELOCITY, velocity);
+    body.extend_from_slice(&TRANSFORM_ROTATION);
+    for value in yaw_quaternion(yaw) {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    body.push(OBJECT_END);
+    component(TRANSFORM_COMPONENT, &body)
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <mob_transform_component>}`: where a moving mob is, about once
+/// a second and once after it stops (OBSERVED cadence 1.05 s, s8-mob-motion section 4.1).
+#[must_use]
+pub fn mob_position(entity: u64, position: [f32; 3], velocity: [f32; 3], yaw: f32) -> RawMessage {
+    entity_update(entity, &[mob_transform_component(position, velocity, yaw)])
+}
+
+/// Reads a [`mob_position`] (for puppets and test clients): the entity, its position and its
+/// velocity; `None` for any other update.
+#[must_use]
+pub fn parse_mob_position(message: &RawMessage) -> Option<(u64, [f32; 3], [f32; 3])> {
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return None;
+    }
+    let entity = message
+        .field(0)
+        .and_then(|field| field.value.as_int())
+        .and_then(|value| u64::try_from(value).ok())?;
+    let blob = message.field(1)?.value.as_bytes()?;
+    let (kind, component) = components(blob).next()?;
+    if kind != TRANSFORM_COMPONENT {
+        return None;
+    }
+    let mut reader = trove_codec::wire::Reader::new(component);
+    reader.read_varint().ok()?;
+    let body = component.get(reader.read_length_delimited().ok()?)?;
+    let vec3 = |at: &[u8]| -> Option<[f32; 3]> {
+        let float = |i: usize| Some(f32::from_le_bytes(at.get(i..i + 4)?.try_into().ok()?));
+        Some([float(0)?, float(4)?, float(8)?])
+    };
+    let position = body.strip_prefix(&TRANSFORM_POSITION)?;
+    let velocity = position.get(12..)?.strip_prefix(&TRANSFORM_VELOCITY)?;
+    velocity
+        .get(12..)?
+        .starts_with(&TRANSFORM_ROTATION)
+        .then(|| Some((entity, vec3(position)?, vec3(velocity)?)))?
+}
+
+/// `SetVelocity {0: entity, 1: (vec3f velocity), 4: 23}`: the entity moves at `velocity` from
+/// where it is, until told otherwise; the client carries it along (OBSERVED form and dead
+/// reckoning, s8-mob-motion sections 3.1 and 8).
+#[must_use]
+pub fn set_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
+    action_event(
+        entity,
+        net_event::SET_VELOCITY,
+        &[Param::Vec3f(velocity)],
+        net_event::TRANSFORM_COMPONENT_ID,
+    )
+}
+
+/// A mob sets off from `position` facing `yaw` at `velocity`, or stops there (a zero velocity), in
+/// one frame: `SetRotationLocal`, `SetVelocity`, then an update of 0x58 and one of its transform.
+/// The official server sent the facing a tick before the velocity and the first transform about a
+/// second later (OBSERVED, s8-mob-motion section 4.1); troved sends all at once, with the position,
+/// so that every client starts the mob from the same place (ours).
+#[must_use]
+pub fn mob_motion(
+    entity: u64,
+    position: [f32; 3],
+    yaw: f32,
+    velocity: [f32; 3],
+) -> Vec<RawMessage> {
+    let moving = velocity != [0.0; 3];
+    vec![
+        rotation_local(entity, yaw),
+        set_velocity(entity, velocity),
+        entity_update(entity, &[mob_motion_component(moving)]),
+        mob_position(entity, position, velocity, yaw),
+    ]
+}
+
+/// `UseItemInSlot {0: mob, 1: (uint slot)}`, no field 4: the mob uses the ability of its slot
+/// `slot` (0, the basic attack), which shows its swing (OBSERVED, 16 in S1; s8-mob-attacks section
+/// 2.1).
+#[must_use]
+pub fn mob_attack(mob: u64, slot: u64) -> RawMessage {
+    action_event(mob, net_event::USE_ITEM_IN_SLOT, &[Param::Uint(slot)], 0)
+}
+
+/// A mob's AI state as its 0x56, 0x0E and 0x76 deltas show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobState {
+    /// Idle or wandering, back home.
+    Idle,
+    /// Chasing the player entity `target`.
+    Chase {
+        /// The target.
+        target: u64,
+    },
+    /// It gave up and walks home.
+    GiveUp,
+    /// It died.
+    Dead,
+}
+
+/// The `npcmovement` slow (×0.3 on stat 8, `MovementSpeed`) as modifier 0 of the stats map, which
+/// the activation adds and a give-up adds again (OBSERVED, s8-mob-motion section 3.3).
+const SLOW_ON: [u8; 41] = [
+    0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38, 0x0b,
+    b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0x50, 0x66, 0x1e, 0x08, 0x1e,
+];
+/// Modifier 0 removed: the mob runs at its full speed (OBSERVED at aggro).
+const SLOW_OFF: [u8; 6] = [0xce, 0x01, 0x2e, 0x06, 0x08, 0x1e];
+/// 0x76 bodies: the state key (zigzag) in section 0, and the patch of the attack state's entry
+/// (OBSERVED, s8-mob-motion section 3.3).
+const AI_IDLE: [u8; 4] = [0x00, 0x02, 0x1e, 0x1e];
+const AI_CHASE: [u8; 13] = [
+    0x00, 0x04, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
+];
+const AI_RETURN: [u8; 18] = [
+    0x00, 0x0c, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x64, 0xae, 0x01, 0x1e, 0x1e,
+    0x08, 0x1e,
+];
+const AI_DEAD: [u8; 13] = [
+    0x00, 0x08, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
+];
+
+/// The 0x56 body that names (or clears) the target: f8 `86 01 <i64>`, then f18 `a0 02 <0 or 1>`;
+/// at death f18 is left out.
+fn target_body(target: u64, flag: Option<u8>) -> Vec<u8> {
+    let mut body = vec![0x86, 0x01];
+    body.extend_from_slice(&target.to_le_bytes());
+    if let Some(flag) = flag {
+        body.extend_from_slice(&[0xa0, 0x02, flag]);
+    }
+    body.push(OBJECT_END);
+    body
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: ...}` that shows a change of the mob's AI state, in the
+/// entity's component order (OBSERVED forms, s8-mob-motion section 3.3, s8-combat section 8.3):
+///
+/// | State | Components |
+/// |---|---|
+/// | chase | 0x56 target and flag 1, 0x0E slow off, 0x76 state 2 |
+/// | give-up | 0x56 cleared, 0x0E slow on, 0x76 state 6 |
+/// | idle (home again) | 0x76 state 1 |
+/// | dead | 0x56 cleared, 0x76 state 4 |
+#[must_use]
+pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
+    let components = match state {
+        MobState::Idle => vec![component(AI_COMPONENT, &AI_IDLE)],
+        MobState::Chase { target } => vec![
+            component(MOB_TARGET_COMPONENT, &target_body(target, Some(2))),
+            component(STATS_COMPONENT, &SLOW_OFF),
+            component(AI_COMPONENT, &AI_CHASE),
+        ],
+        MobState::GiveUp => vec![
+            component(MOB_TARGET_COMPONENT, &target_body(0, Some(0))),
+            component(STATS_COMPONENT, &SLOW_ON),
+            component(AI_COMPONENT, &AI_RETURN),
+        ],
+        MobState::Dead => vec![
+            component(MOB_TARGET_COMPONENT, &target_body(0, None)),
+            component(AI_COMPONENT, &AI_DEAD),
+        ],
+    };
+    entity_update(entity, &components)
+}
+
+/// The health component's delta: `02 0b e6 02 <f64> 1e` (OBSERVED for players' regeneration,
+/// s8-mob-attacks section 5).
+#[must_use]
+pub fn health_component(health: f64) -> Vec<u8> {
+    let mut body = vec![0xe6, 0x02];
+    body.extend_from_slice(&health.to_le_bytes());
+    body.push(OBJECT_END);
+    component(HEALTH_COMPONENT, &body)
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: <health_component>}`: the health bar's value, to the entity's
+/// player and its viewers about every 1.05 s while it regenerates (OBSERVED, s8-mob-attacks
+/// section 5).
+#[must_use]
+pub fn health_update(entity: u64, health: f64) -> RawMessage {
+    entity_update(entity, &[health_component(health)])
+}
+
+/// Reads the health of a [`health_update`] (for test clients): the entity and the `f64`.
+#[must_use]
+pub fn parse_health_update(message: &RawMessage) -> Option<(u64, f64)> {
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return None;
+    }
+    let entity = message
+        .field(0)
+        .and_then(|field| field.value.as_int())
+        .and_then(|value| u64::try_from(value).ok())?;
+    let blob = message.field(1)?.value.as_bytes()?;
+    let (kind, component) = components(blob).next()?;
+    let mut reader = trove_codec::wire::Reader::new(component);
+    reader.read_varint().ok()?;
+    let body = component.get(reader.read_length_delimited().ok()?)?;
+    let value = body.strip_prefix(&[0xe6, 0x02])?.get(..8)?;
+    (kind == HEALTH_COMPONENT).then(|| {
+        (
+            entity,
+            f64::from_le_bytes(value.try_into().unwrap_or_default()),
+        )
+    })
+}
+
+/// `SetHealthLocal {0: entity, 1: (i64 health), 4: 1}`: the health after a hit, whole (OBSERVED on
+/// mobs and players, s8-combat section 4.1, s8-mob-attacks section 4.1).
+#[must_use]
+pub fn set_health_local(entity: u64, health: i64) -> RawMessage {
+    action_event(
+        entity,
+        net_event::SET_HEALTH_LOCAL,
+        &[Param::Int64(health)],
+        HEALTH_COMPONENT_ID,
+    )
+}
+
+/// How a hit came, as `DamageReceived`'s two ints show it (OBSERVED: a melee hit on a mob
+/// `(1, 0)`, a projectile's or a mob's hit `(0, 0)`; meanings UNKNOWN, s8-combat section 4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitKind {
+    /// A player's melee swing.
+    Melee,
+    /// A projectile, or a mob's attack on a player.
+    Other,
+}
+
+/// `DamageReceived {0: entity, 1: (int a, i64 attacker, i64 source, int b), 4: 1}`, with the
+/// attacker as source (OBSERVED, s8-combat section 8.3, s8-mob-attacks section 4.1).
+#[must_use]
+pub fn damage_received(entity: u64, attacker: u64, kind: HitKind) -> RawMessage {
+    let a = match kind {
+        HitKind::Melee => 1,
+        HitKind::Other => 0,
+    };
+    let attacker = i64::try_from(attacker).unwrap_or(0);
+    action_event(
+        entity,
+        net_event::DAMAGE_RECEIVED,
+        &[
+            Param::Int(a),
+            Param::Int64(attacker),
+            Param::Int64(attacker),
+            Param::Int(0),
+        ],
+        HEALTH_COMPONENT_ID,
+    )
+}
+
+/// `PlayDyingEffects {0: mob, 1: (uint 2, vec3f facing, f32 1.0, f32 4.0), 4: 32}`, after the
+/// killing blow's `DamageReceived`; the facing is the dying mob's forward vector (OBSERVED form,
+/// 44 deaths; the meaning of 2, 1.0 and 4.0 UNKNOWN; s8-combat section 5).
+#[must_use]
+pub fn play_dying_effects(mob: u64, yaw: f32) -> RawMessage {
+    action_event(
+        mob,
+        net_event::PLAY_DYING_EFFECTS,
+        &[
+            Param::Uint(2),
+            Param::Vec3f([yaw.sin(), 0.0, yaw.cos()]),
+            Param::F32(1.0),
+            Param::F32(4.0),
+        ],
+        DYING_EFFECTS_COMPONENT_ID,
+    )
+}
+
+/// `QueueCombatText {0: attacker, 1: (i64 attacker, i64 target, i64 amount, int kind), 4: 308}`,
+/// to the attacker only: the number over the target. Kind 3 on about a fifth of the hits
+/// (INFERRED: a critical hit), 1 otherwise (OBSERVED, s8-combat sections 4.1 and 4.2).
+#[must_use]
+pub fn queue_combat_text(attacker: u64, target: u64, amount: i64, critical: bool) -> RawMessage {
+    let signed = |id: u64| i64::try_from(id).unwrap_or(0);
+    action_event(
+        attacker,
+        net_event::QUEUE_COMBAT_TEXT,
+        &[
+            Param::Int64(signed(attacker)),
+            Param::Int64(signed(target)),
+            Param::Int64(amount),
+            Param::Int(if critical { 3 } else { 1 }),
+        ],
+        COMBAT_TEXT_COMPONENT_ID,
+    )
+}
+
+/// `OnDamageDealt {0: dealer, 1: (i64 target, i64 amount), 4: 1}`, to the dealer's player only: a
+/// player that hit a mob, or a mob's hit to the player it hit (OBSERVED, s8-combat section 4.1,
+/// s8-mob-attacks section 4.1).
+#[must_use]
+pub fn on_damage_dealt(dealer: u64, target: u64, amount: i64) -> RawMessage {
+    action_event(
+        dealer,
+        net_event::ON_DAMAGE_DEALT,
+        &[
+            Param::Int64(i64::try_from(target).unwrap_or(0)),
+            Param::Int64(amount),
+        ],
+        HEALTH_COMPONENT_ID,
+    )
+}
+
+/// `CancelFishing {0: player, 1: (), 4: 257}`, with every hit on a player, fishing or not
+/// (OBSERVED, 46 of 46; s8-mob-attacks section 4.1).
+#[must_use]
+pub fn cancel_fishing(player: u64) -> RawMessage {
+    action_event(player, net_event::CANCEL_FISHING, &[], FISHING_COMPONENT_ID)
 }
 
 #[cfg(test)]

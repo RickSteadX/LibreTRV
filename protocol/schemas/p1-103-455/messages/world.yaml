@@ -684,9 +684,9 @@ WORLD_XC_CHALLENGE:
         8 hex characters, then a Z85 blob P1 decodes to at least 932 bytes (about 1,173 characters in all,
         INFERRED)
   notes: >-
-    Anti-cheat challenge on the world and mapdata connections; knowledge only, our server never sends it. P1
-    ignores a challenge without a non-empty wire-6 field 1. S1: 21, on world connections only, the first
-    before WORLD_LOGIN_FINISHED, then every 120 s (OBSERVED).
+    The official server's challenge on the world and mapdata connections; knowledge only, our server never
+    sends it. P1 ignores a challenge without a non-empty wire-6 field 1. S1: 21, on world connections only,
+    the first before WORLD_LOGIN_FINISHED, then every 120 s (OBSERVED).
   cite: >-
     P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30,
     P1/src/utils/xigncode/challenge.hpp:327-330, P1/src/utils/xigncode/challenge.hpp:550-551; S1:

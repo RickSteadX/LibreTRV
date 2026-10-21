@@ -253,6 +253,18 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
     }
 }
 
+/// Runs the command line `line` for `account`'s player and returns the reply's text, without the
+/// `admin.chat_accounts` check: for the admin endpoint's puppets (`crate::world::puppets`), whose
+/// caller is the admin already.
+pub(crate) async fn run_line(shared: &Shared, account: AccountId, line: &str) -> String {
+    let reply = match parse(line) {
+        None => Reply::new("no command", "Not a command; commands start with !."),
+        Some(Err(error)) => error.reply(),
+        Some(Ok(command)) => run(shared, account, command).await,
+    };
+    reply.text
+}
+
 /// `!spawn`: the mob's template, fresh ids, the births, then the activations
 /// [`protocol::ACTIVATION_DELAY`] later to the same players (module docs).
 async fn spawn(shared: &Shared, account: AccountId, mob: &'static Mob, count: usize) -> Reply {

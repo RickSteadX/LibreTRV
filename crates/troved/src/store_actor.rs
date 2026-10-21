@@ -16,7 +16,8 @@
 //! Every queued item is either awaited by its sender (one per connection or admin request) or one
 //! of a session's bounded ticks, so the queue stays small whatever the clients do. Between items,
 //! and at least every [`FLUSH_TICK`], the thread writes the world edits that are due
-//! (`Registry::flush_due`). [`StoreActor::shutdown`] runs everything already queued, writes every
+//! (`Registry::flush_due`), and every [`crate::world::mobs::TICK`] the spawned mobs think
+//! (`WorldHost::think`). [`StoreActor::shutdown`] runs everything already queued, writes every
 //! unsaved world change (`Registry::flush_all`), then closes the database (SQLite checkpoints the
 //! WAL on close).
 
@@ -31,6 +32,7 @@ use tracing::{debug, error};
 use trove_store::Store;
 
 use crate::world::host::{Tick, WorldHost};
+use crate::world::mobs::TICK as THINK_PERIOD;
 
 /// How often the store thread writes the world edits that are due, at the latest.
 pub(crate) const FLUSH_TICK: Duration = Duration::from_secs(1);
@@ -188,8 +190,11 @@ impl Drop for StoreActor {
 
 fn run(mut core: Core, rx: &mpsc::Receiver<Msg>) {
     let mut next_flush = Instant::now() + FLUSH_TICK;
+    let mut next_think = Instant::now() + THINK_PERIOD;
     loop {
-        let wait = next_flush.saturating_duration_since(Instant::now());
+        let wait = next_flush
+            .min(next_think)
+            .saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(Msg::Job(job)) => {
                 if catch_unwind(AssertUnwindSafe(|| job(&mut core))).is_err() {
@@ -215,6 +220,14 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>) {
                 }
             }
             next_flush = now + FLUSH_TICK;
+        }
+        if now >= next_think {
+            if let Some(world) = core.world.as_mut()
+                && catch_unwind(AssertUnwindSafe(|| world.think(now))).is_err()
+            {
+                error!("the mobs' thinking panicked; they think again next time");
+            }
+            next_think = now + THINK_PERIOD;
         }
     }
     if let Some(world) = core.world.as_mut() {

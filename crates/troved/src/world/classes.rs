@@ -2,18 +2,19 @@
 //! replaceable in one place.
 //!
 //! `SetClass` carries an integer class (P1's hotkeys send `int class, uint 0`;
-//! docs/research/p1-message-layer.md section 3.2). The numbers are not positions in the class
-//! table: S1 showed 0 knight, 6 icemage, 7 shadowhunter, 9 adventurer and 11 lunarlancer, out of
-//! INFERRED 18 wire classes (docs/research/s1-gameplay-messages.md section 4.2). trove-world numbers
-//! its catalog by position in the class table sorted by file stem (`trove_world::ClassCatalog`),
-//! so this table translates.
+//! docs/research/p1-message-layer.md section 3.2). The number is the class's value in the
+//! client's class enum, which the exe holds as a reflected table: 18 classes, `Knight` 0 to
+//! `Solarion` 17, whose names lowercased are the class file stems (OBSERVED,
+//! docs/research/s7-action-content.md section 2.5). The two `_ultimate` class files are not in
+//! it. The table agrees with every class number the S1 capture showed
+//! (docs/research/s1-gameplay-messages.md section 4.2). trove-world numbers its catalog by
+//! position in the class table sorted by file stem (`trove_world::ClassCatalog`), which does not
+//! match, so this table translates.
 //!
-//! The default is [`ClassNumbering::observed`], the five pairs S1 showed. A number it does not
-//! name is refused: troved leaves the class as it is and logs the number, so a session with the
-//! real client fills in the other 13. Add them to [`OBSERVED_CLASS_NUMBERS`], or build a table
-//! with [`ClassNumbering::from_stems`] and hand it to [`crate::ServerBuilder::class_numbering`].
-//! [`ClassNumbering::table_positions`], wire number `n` for the class at position `n`, is the
-//! refuted earlier guess, kept for tests that need every class to have a number.
+//! The default is [`ClassNumbering::observed`], the pairs of [`CLASS_NUMBERS`] whose class the
+//! content has. A number it does not name is refused: troved leaves the class as it is and logs
+//! the number. For a build whose enum differs, update [`CLASS_NUMBERS`], or build a table with
+//! [`ClassNumbering::from_stems`] and hand it to [`crate::ServerBuilder::class_numbering`].
 
 use std::collections::BTreeMap;
 
@@ -36,14 +37,29 @@ pub enum ClassNumberingError {
     NotInCatalog(ClassId),
 }
 
-/// The `(wire number, class file stem)` pairs S1 showed (OBSERVED, s1-gameplay-messages section
-/// 4.2: the ability folders of the client's own entity after each switch; 0 from one source only).
-pub const OBSERVED_CLASS_NUMBERS: [(i64, &str); 5] = [
+/// The `(wire number, class file stem)` pairs of the client's class enum (OBSERVED in the exes of
+/// builds 103-455 and 103-457, s7-action-content section 2.5: the reflected table of 24-byte
+/// records `{name pointer, value, 0}` at file offset 0x13275F0 in 103-457, ending with `Invalid`
+/// = 0xFFFFFFFF; the names lowercased).
+pub const CLASS_NUMBERS: [(i64, &str); 18] = [
     (0, "knight"),
+    (1, "gunslinger"),
+    (2, "faetrickster"),
+    (3, "dracolyte"),
+    (4, "neonninja"),
+    (5, "candybarbarian"),
     (6, "icemage"),
     (7, "shadowhunter"),
+    (8, "piratelord"),
     (9, "adventurer"),
+    (10, "tombraiser"),
     (11, "lunarlancer"),
+    (12, "spirittank"),
+    (13, "chloromancer"),
+    (14, "dinotamer"),
+    (15, "crimefighter"),
+    (16, "bard"),
+    (17, "solarion"),
 ];
 
 /// Wire class numbers and trove-world classes, both ways.
@@ -54,15 +70,15 @@ pub struct ClassNumbering {
 }
 
 impl ClassNumbering {
-    /// The numbers S1 showed ([`OBSERVED_CLASS_NUMBERS`]) for the classes `catalog` has; the
-    /// others have no wire number.
+    /// The numbers of the exe's class enum ([`CLASS_NUMBERS`]) for the classes `catalog` has; the
+    /// others, such as the `_ultimate` variants, have no wire number.
     #[must_use]
     pub fn observed(catalog: &ClassCatalog) -> Self {
         let mut numbering = Self {
             to_class: BTreeMap::new(),
             to_wire: BTreeMap::new(),
         };
-        for (wire, stem) in OBSERVED_CLASS_NUMBERS {
+        for (wire, stem) in CLASS_NUMBERS {
             if let Some(entry) = catalog.by_key(stem) {
                 numbering.to_class.insert(wire, entry.id);
                 numbering.to_wire.insert(entry.id, wire);
@@ -71,21 +87,8 @@ impl ClassNumbering {
         numbering
     }
 
-    /// The refuted numbering (module docs): every class of `catalog` under its own id.
-    #[must_use]
-    pub fn table_positions(catalog: &ClassCatalog) -> Self {
-        let pairs: Vec<(i64, ClassId)> = catalog
-            .iter()
-            .map(|entry| (i64::from(entry.id.0), entry.id))
-            .collect();
-        Self {
-            to_class: pairs.iter().copied().collect(),
-            to_wire: pairs.iter().map(|&(wire, class)| (class, wire)).collect(),
-        }
-    }
-
-    /// A numbering from `(wire number, class file stem)` pairs, for a numbering read from a
-    /// capture. Classes the pairs leave out have no wire number.
+    /// A numbering from `(wire number, class file stem)` pairs, for a build whose class enum
+    /// differs from [`CLASS_NUMBERS`]. Classes the pairs leave out have no wire number.
     ///
     /// # Errors
     ///
@@ -160,6 +163,7 @@ mod tests {
     use trove_content::tables::ClassInfo;
 
     use super::*;
+    use crate::world::tables;
 
     fn catalog() -> ClassCatalog {
         let classes: Vec<ClassInfo> = ["knight", "bard", "gunslinger"]
@@ -175,62 +179,72 @@ mod tests {
     }
 
     #[test]
-    fn table_positions_name_each_class_by_its_id() {
-        let catalog = catalog();
-        let numbering = ClassNumbering::table_positions(&catalog);
-        assert_eq!(numbering.len(), 3);
-        // Sorted by stem: bard 0, gunslinger 1, knight 2.
-        assert_eq!(numbering.class(2), catalog.by_key("knight").map(|c| c.id));
-        assert_eq!(numbering.wire(ClassId(0)), Some(0));
-        for out_of_range in [-1, 3, i64::MAX, i64::MIN] {
-            assert_eq!(numbering.class(out_of_range), None, "{out_of_range}");
+    fn the_table_is_the_exe_enum_in_order() {
+        for (position, (wire, stem)) in CLASS_NUMBERS.into_iter().enumerate() {
+            assert_eq!(usize::try_from(wire).ok(), Some(position), "{stem}");
+            assert_eq!(stem, stem.to_ascii_lowercase(), "a lowercased enum name");
+            assert!(tables::PLACEHOLDER_CLASS_STEMS.contains(&stem), "{stem}");
+            assert!(!stem.ends_with("_ultimate"), "{stem}");
         }
-        assert!(numbering.check(&catalog).is_ok());
+        assert_eq!(CLASS_NUMBERS[0], (0, "knight"));
+        assert_eq!(CLASS_NUMBERS[1], (1, "gunslinger"));
+        assert_eq!(CLASS_NUMBERS[17], (17, "solarion"));
     }
 
     #[test]
-    fn the_observed_numbers_name_the_classes_s1_showed() {
-        let catalog = catalog();
-        let numbering = ClassNumbering::observed(&catalog);
-        // Of S1's five classes the test catalog has the knight only.
-        let knight = catalog.by_key("knight").unwrap().id;
-        assert_eq!(numbering.len(), 1);
-        assert_eq!(numbering.class(0), Some(knight));
-        assert_eq!(numbering.wire(knight), Some(0));
-        assert_eq!(numbering.class(2), None, "not a table position");
-        assert!(numbering.check(&catalog).is_ok());
-        // The full table of build 103-455.
-        let stems = [
-            "adventurer",
-            "icemage",
-            "knight",
-            "lunarlancer",
-            "shadowhunter",
-            "bard",
-        ];
-        let classes: Vec<ClassInfo> = stems
-            .into_iter()
-            .map(|stem| ClassInfo {
-                id: stem.to_owned(),
-                display_key: None,
-                display_name: None,
-                is_variant: false,
-            })
-            .collect();
-        let catalog = ClassCatalog::from_classes(&classes).unwrap();
-        let numbering = ClassNumbering::observed(&catalog);
-        for (wire, stem) in OBSERVED_CLASS_NUMBERS {
+    fn the_default_numbers_every_full_class_of_build_103_455() {
+        let content = tables::placeholder();
+        let catalog = &content.classes;
+        let numbering = ClassNumbering::observed(catalog);
+        assert_eq!(numbering.len(), 18);
+        assert!(numbering.check(catalog).is_ok());
+        for stem in tables::PLACEHOLDER_CLASS_STEMS {
+            let class = catalog.by_key(stem).unwrap().id;
+            assert_eq!(
+                numbering.wire(class).is_some(),
+                !stem.ends_with("_ultimate"),
+                "{stem}"
+            );
+        }
+        for (wire, stem) in CLASS_NUMBERS {
             assert_eq!(
                 numbering.class(wire),
                 catalog.by_key(stem).map(|entry| entry.id),
                 "{stem}"
             );
         }
-        assert_eq!(numbering.wire(catalog.by_key("bard").unwrap().id), None);
+        // Not the alphabetical table positions trove-world numbers its catalog by.
+        let knight = catalog.by_key("knight").unwrap().id;
+        assert_eq!(numbering.wire(knight), Some(0));
+        assert_ne!(knight, ClassId(0));
+        for out_of_range in [-1, 18, i64::MAX, i64::MIN] {
+            assert_eq!(numbering.class(out_of_range), None, "{out_of_range}");
+        }
     }
 
     #[test]
-    fn a_captured_numbering_replaces_the_table() {
+    fn the_default_leaves_out_the_classes_a_catalog_lacks() {
+        let catalog = catalog();
+        let numbering = ClassNumbering::observed(&catalog);
+        let knight = catalog.by_key("knight").unwrap().id;
+        assert_eq!(numbering.len(), 3);
+        assert_eq!(numbering.class(0), Some(knight));
+        assert_eq!(numbering.wire(knight), Some(0));
+        assert_eq!(
+            numbering.class(1),
+            catalog.by_key("gunslinger").map(|c| c.id)
+        );
+        assert_eq!(numbering.class(16), catalog.by_key("bard").map(|c| c.id));
+        assert_eq!(
+            numbering.class(2),
+            None,
+            "faetrickster is not in this catalog"
+        );
+        assert!(numbering.check(&catalog).is_ok());
+    }
+
+    #[test]
+    fn another_numbering_replaces_the_table() {
         let catalog = catalog();
         let numbering =
             ClassNumbering::from_stems(&catalog, [(11, "knight"), (4, "bard")]).unwrap();
@@ -238,9 +252,9 @@ mod tests {
         assert_eq!(numbering.class(11), Some(knight));
         assert_eq!(numbering.wire(knight), Some(11));
         assert_eq!(
-            numbering.class(2),
+            numbering.class(0),
             None,
-            "the table positions no longer apply"
+            "the enum's numbers no longer apply"
         );
         assert_eq!(
             numbering.wire(catalog.by_key("gunslinger").unwrap().id),

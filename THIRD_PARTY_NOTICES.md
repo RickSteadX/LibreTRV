@@ -70,5 +70,3 @@ SOFTWARE.
 
 - NepoOwen/rose-launcher (P2, MIT), commit `569c98d6db08f8aa3d247ae2759e885766f68796`: launcher hand-off.
 - Zheneq/EvoS (P5, AGPL-3.0), commit `72ba65d972efc59ecf6ba3aa651b1d62f5ffe518`: Glyph ticket XML structure.
-- NepoOwen/trove-xigncode-heartbeat (P3): read during planning for the anti-cheat channel model only. It contains
-  an anti-cheat bypass; it is not cloned, not run, and nothing from it is used.

@@ -457,6 +457,41 @@ impl WorldEntryContent for CapturedEntryContent {
     fn highest_entity_id(&self) -> u64 {
         self.max_entity_id()
     }
+
+    fn player_health(&self) -> Option<f64> {
+        let loaded = self.phases[PLAYER_LOADED].iter().find(|c| {
+            c.message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID
+                && protocol::parse_local_player_loaded(&c.message) == Some(self.own_entity)
+        })?;
+        entity_health(loaded.message.field(2)?.value.as_bytes()?)
+    }
+}
+
+/// f22 of the health component 0x02 of an entity blob `[kind][zigzag id][uleb length][components]`,
+/// each component `[uleb type][uleb length][body]` (s1-gameplay-messages section 12.2), when it is
+/// finite and positive.
+fn entity_health(blob: &[u8]) -> Option<f64> {
+    const HEALTH_COMPONENT: u64 = 0x02;
+    const HEALTH_FIELD: u64 = 22;
+    let (_, _, rest) = header_parts(blob)?;
+    let mut reader = Reader::new(rest);
+    let length = usize::try_from(reader.read_varint().ok()?).ok()?;
+    let mut components = reader.rest().get(..length)?;
+    while !components.is_empty() {
+        let mut reader = Reader::new(components);
+        let kind = reader.read_varint().ok()?;
+        let range = reader.read_length_delimited().ok()?;
+        if kind == HEALTH_COMPONENT {
+            let document = trove_content::binfab::parse_sections(components.get(range)?);
+            let health = document
+                .sections
+                .iter()
+                .find_map(|section| section.get(HEALTH_FIELD)?.as_f64())?;
+            return (health.is_finite() && health > 0.0).then_some(health);
+        }
+        components = components.get(range.end..)?;
+    }
+    None
 }
 
 /// The values of one entry.

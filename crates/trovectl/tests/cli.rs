@@ -11,13 +11,14 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use trove_admin::results::{
-    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, PendingLogin,
-    ProtectedArea, ServerStatus, TableChanges, WorldResetReport, WorldSummary,
+    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount,
+    PendingLogin, ProtectedArea, PuppetStatus, SeenMob, ServerStatus, TableChanges,
+    WorldResetReport, WorldSummary,
 };
 use trove_admin::{
     AccessPolicy, AccountId, Actor, AdminBackend, AdminError, AreaId, ImportApplyParams,
-    ImportState, MergeMode, Request, Timestamp, WorldId, WorldKind, WorldRef, bind_admin_socket,
-    serve, to_result,
+    ImportState, MergeMode, MobName, PuppetAction, Request, Timestamp, WorldId, WorldKind,
+    WorldRef, bind_admin_socket, serve, to_result,
 };
 use trovectl::{EXIT_CONNECT, EXIT_ERROR, EXIT_OK, EXIT_USAGE, Io, run};
 
@@ -45,6 +46,38 @@ enum ApplyFault {
 
 fn at(seconds: i64) -> Timestamp {
     Timestamp::from_unix_seconds(seconds).unwrap()
+}
+
+/// Puppet 1, which exists; any other id does not.
+fn puppet_one() -> PuppetStatus {
+    PuppetStatus {
+        id: 1,
+        account: AccountId(3),
+        entity: 70_001,
+        world: WorldId(1),
+        visible: false,
+        position: [-10.5, 64.0, 3.0],
+        yaw_degrees: 0.0,
+        mode: "walking".to_owned(),
+        health_percent: Some(100.0),
+        hits_dealt: 0,
+        damage_dealt: 0,
+        kills: 0,
+        hits_taken: 0,
+        mobs: vec![SeenMob {
+            entity: 4_242,
+            asset_path: Some("\u{202e}mobs/trex".to_owned()),
+            position: [0.0, 64.0, 0.0],
+            distance: 10.9,
+            health: Some(120),
+            dying: false,
+        }],
+        received: vec![MessageCount {
+            name: "EntityUpdate".to_owned(),
+            count: 3,
+        }],
+        note: None,
+    }
 }
 
 impl AdminBackend for Fake {
@@ -158,6 +191,16 @@ impl AdminBackend for Fake {
                 label: params.label,
                 created_at: at(1_000_000_000),
             }),
+            Request::PuppetAct(params) if params.puppet == 1 => to_result(&puppet_one()),
+            Request::PuppetStatus(params) | Request::PuppetRemove(params) if params.puppet == 1 => {
+                to_result(&puppet_one())
+            }
+            Request::PuppetAct(trove_admin::PuppetActParams { puppet, .. })
+            | Request::PuppetStatus(trove_admin::PuppetParams { puppet })
+            | Request::PuppetRemove(trove_admin::PuppetParams { puppet }) => {
+                Err(AdminError::not_found(format!("no puppet {puppet}")))
+            }
+            Request::PuppetList => to_result(&[puppet_one()]),
             Request::AuditTail(_) => to_result(&[AuditEntry {
                 id: 17,
                 ts: at(1_000_000_000),
@@ -682,6 +725,92 @@ async fn pending_logins_are_escaped_and_allow_pending_sends_the_token() {
     };
     assert_eq!(params.token.as_str(), "p-7f3a");
     assert_eq!(params.display_name.as_ref().unwrap().as_str(), "Friend");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn puppet_act_sends_the_action_and_shows_the_puppet() {
+    let h = Harness::start().await;
+    let acted = h
+        .run(&["puppet", "act", "1", "goto", "-10.5", "64", "3"])
+        .await;
+    assert_eq!(acted.code, EXIT_OK, "{}", acted.err);
+    assert!(
+        acted.out.starts_with(
+            "puppet 1: account #3, entity 70001, world #1, hidden\n\
+             mode walking, position -10.5, 64.0, 3.0, yaw 0.0, health 100.0%\n"
+        ),
+        "{}",
+        acted.out
+    );
+    assert!(acted.out.contains("\\u{202e}mobs/trex"), "{}", acted.out);
+    assert!(!acted.out.contains('\u{202e}'), "{}", acted.out);
+    assert!(acted.out.contains("EntityUpdate"), "{}", acted.out);
+
+    let spawned = h.run(&["puppet", "act", "1", "spawn", "trex"]).await;
+    assert_eq!(spawned.code, EXIT_OK, "{}", spawned.err);
+    let seen = h.seen();
+    let [Request::PuppetAct(goto), Request::PuppetAct(spawn)] = seen.as_slice() else {
+        panic!("unexpected requests {seen:?}");
+    };
+    assert_eq!(goto.puppet, 1);
+    assert_eq!(
+        goto.action,
+        PuppetAction::Goto {
+            x: -10.5,
+            y: 64.0,
+            z: 3.0
+        }
+    );
+    assert_eq!(
+        spawn.action,
+        PuppetAction::Spawn {
+            mob: MobName::new("trex").unwrap(),
+            count: 1
+        }
+    );
+
+    // Values out of range never leave trovectl.
+    for usage in [
+        &["puppet", "act", "1", "teleport", "0", "2e6", "0"][..],
+        &["puppet", "act", "1", "attack", "90"],
+        &["puppet", "act", "1", "face", "nan"],
+        &["puppet", "act", "1", "spawn", "trex", "9"],
+        &["puppet", "act", "1", "spawn", "Trex"],
+    ] {
+        let result = h.run(usage).await;
+        assert_eq!(result.code, EXIT_USAGE, "{usage:?}: {}", result.err);
+    }
+    assert_eq!(h.seen().len(), 2, "usage errors send nothing");
+
+    let missing = h.run(&["puppet", "status", "9"]).await;
+    assert_eq!(missing.code, EXIT_ERROR);
+    assert!(
+        missing
+            .err
+            .contains("puppet.status: not found: no puppet 9"),
+        "{}",
+        missing.err
+    );
+
+    let removed = h.run(&["puppet", "remove", "1"]).await;
+    assert_eq!(removed.code, EXIT_OK, "{}", removed.err);
+    assert!(
+        removed
+            .out
+            .starts_with("removed puppet 1, as it was last:\npuppet 1: "),
+        "{}",
+        removed.out
+    );
+
+    let listed = h.run(&["puppet", "list"]).await;
+    assert_eq!(listed.code, EXIT_OK, "{}", listed.err);
+    assert_eq!(listed.out.lines().count(), 2, "{}", listed.out);
+    let json = h.run(&["puppet", "list", "--json"]).await;
+    assert_eq!(json.code, EXIT_OK, "{}", json.err);
+    let value: Value = serde_json::from_str(&json.out).unwrap();
+    assert_eq!(value[0]["mode"], json!("walking"));
+    assert_eq!(value[0]["position"], json!([-10.5, 64.0, 3.0]));
     h.stop().await;
 }
 

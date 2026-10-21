@@ -3260,7 +3260,7 @@ impl ::core::fmt::Debug for WorldSpawnEntity {
 }
 /// `WORLD_XC_CHALLENGE` (type 0x02A2CA22), server to client on the world connection.
 ///
-/// Anti-cheat challenge on the world and mapdata connections; knowledge only, our server never sends it. P1 ignores a challenge without a non-empty wire-6 field 1.
+/// The official server's challenge on the world and mapdata connections; knowledge only, our server never sends it. P1 ignores a challenge without a non-empty wire-6 field 1.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct WorldXcChallenge {
     /// Field 0: u32.

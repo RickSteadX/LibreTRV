@@ -58,8 +58,27 @@
 //! (docs/research/s7-spawn-and-chat.md sections 4 and 5). The host keeps both per world, in memory
 //! only, so that a player who enters later gets them right after the players present. `!despawn`
 //! ([`WorldHost::despawn_objects`]) forgets them and tells the players with
-//! [`protocol::object_despawn`]. trove-world knows nothing of the mobs: troved sends nothing that
-//! moves them, so they stand where they were born, and they do not survive a restart.
+//! [`protocol::object_despawn`]. trove-world knows nothing of the mobs, and they do not survive a
+//! restart.
+//!
+//! # Mobs alive, and combat
+//!
+//! Every [`crate::world::mobs::TICK`] the store thread runs [`WorldHost::think`]: each mob's
+//! [`Brain`] decides what it does (wander, chase, swing, give up, walk home), and the players of
+//! its world are told ([`protocol::mob_motion`], [`protocol::mob_state`],
+//! [`protocol::mob_attack`]). A mob's swing that lands on a player costs [`MOB_HIT_SHARE`] of the
+//! player's health, never below 1 (no player death was captured, docs/research/s8-mob-attacks.md
+//! section 7); the player's health comes back by [`REGEN_SHARE`] every [`REGEN_PERIOD`]. Players
+//! have health only when the entry content gives their maximum
+//! ([`WorldHost::set_player_health`]); without it mobs swing and miss.
+//!
+//! A player's attacks reach the host as [`Strike`]s from its game connection (the swings of a held
+//! basic attack, class abilities, shots; `crate::world::actions`). The server decides every hit
+//! itself, as the official one did: no client message names the mob (docs/research/s8-combat.md
+//! section 3). Each mob hit loses [`PLAYER_DAMAGE`] health (a critical hit, one in
+//! [`CRITICAL_ONE_IN`], half as much again), chases the attacker, and dies at 0: its
+//! `PlayDyingEffects` goes out with the killing blow and its removal [`REMOVE_AFTER_DEATH`] later
+//! (s8-combat sections 4, 5 and 8).
 //!
 //! # Game actions
 //!
@@ -72,7 +91,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -92,6 +111,7 @@ use trove_world::{
 use crate::protocol;
 use crate::world::classes::ClassNumbering;
 use crate::world::content::spawns::SpawnTemplate;
+use crate::world::mobs::{self, Act, Brain};
 use crate::world::net_event::MovementUpdate;
 
 /// Most frames one player's outbox holds: messages, each in its own frame, except the few that
@@ -123,6 +143,56 @@ pub(crate) const OBJECT_OFFSETS: [[f32; 3]; 5] = [
 
 /// Most spawned mobs one world keeps (each goes to every player who enters it); ours.
 pub(crate) const MAX_OBJECTS_PER_WORLD: usize = 64;
+
+/// A mob's health when its template names none: the level-6 mobs' 1,100 (OBSERVED,
+/// docs/research/s8-combat.md section 8.4).
+pub(crate) const DEFAULT_MOB_HEALTH: f64 = 1100.0;
+
+/// What one hit of a player costs a mob. Ours: the official amounts killed every mob at once
+/// (s8-combat section 6); this takes five hits from a 1,100-health mob.
+pub(crate) const PLAYER_DAMAGE: f64 = 230.0;
+
+/// One hit in this many is critical: half as much again, combat text kind 3 (OBSERVED rate 21 %,
+/// multiplier ours; s8-combat section 8.4).
+pub(crate) const CRITICAL_ONE_IN: u64 = 5;
+
+/// A class ability hits this many times as hard as a swing; ours.
+pub(crate) const ABILITY_FACTOR: f64 = 2.0;
+
+/// A dead mob goes away this long after its killing blow (OBSERVED median 77 ms, s8-combat
+/// section 5).
+pub(crate) const REMOVE_AFTER_DEATH: Duration = Duration::from_millis(80);
+
+/// A player's swing hits mobs this near on the ground plane, this far above or below, and within
+/// this angle of its facing or this near at any angle (INFERRED from the hits of S1, s8-combat
+/// section 8.4).
+pub(crate) const SWING_REACH: f32 = 3.0;
+pub(crate) const SWING_HEIGHT: f32 = 2.0;
+pub(crate) const SWING_ARC: f32 = std::f32::consts::FRAC_PI_3;
+pub(crate) const SWING_CLOSE: f32 = 1.0;
+
+/// A class ability hits every mob this near, at any angle; ours.
+pub(crate) const ABILITY_REACH: f32 = 5.0;
+
+/// A shot flies this far, and hits a mob whose axis passes this near its line, in blocks; ours
+/// (ice shards flew 170 blocks/s for 0.17 s, s8-combat section 3.4; a mob's hitbox is 0.5 wide).
+pub(crate) const SHOT_RANGE: f32 = 30.0;
+pub(crate) const SHOT_RADIUS: f32 = 0.9;
+/// A mob's body, from its feet up, in blocks; ours (its hitbox half-height is 1.5,
+/// s7-spawn-and-chat section 3.4).
+pub(crate) const MOB_HEIGHT: f32 = 2.5;
+/// A shot whose origin lies farther than this from where trove-world has its shooter is refused,
+/// in blocks; ours (the client sends the origin, a hand's height above its feet).
+pub(crate) const SHOT_ORIGIN_SLACK: f32 = 4.0;
+
+/// What a mob's hit costs a player, as a share of its maximum health. Ours: the official level-6
+/// mobs took under 0.02 %, which would not show (s8-mob-attacks section 6).
+pub(crate) const MOB_HIT_SHARE: f64 = 0.03;
+
+/// A hurt player's health comes back by this share of its maximum every [`REGEN_PERIOD`]
+/// (OBSERVED 0.5 to 1 % every 1.054 s, s8-mob-attacks section 5).
+pub(crate) const REGEN_SHARE: f64 = 0.01;
+pub(crate) const REGEN_PERIOD: Duration = Duration::from_millis(1054);
 
 /// How a message is delivered to an outbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,7 +360,17 @@ fn plausible_velocity(velocity: [f32; 3]) -> Option<[f32; 3]> {
     (speed.is_finite() && speed <= MAX_SPEED).then_some(velocity)
 }
 
-/// A player entering a world at its `WORLD_READY`.
+/// Who plays a member of a world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seat {
+    /// A game client.
+    Client,
+    /// A puppet troved runs itself (`crate::world::puppets`); a hidden one is shown to puppets
+    /// only.
+    Puppet { visible: bool },
+}
+
+/// A player entering a world at its `WORLD_READY`, or a puppet.
 pub(crate) struct Join {
     pub(crate) world: WorldId,
     pub(crate) session: SessionId,
@@ -298,6 +378,7 @@ pub(crate) struct Join {
     /// The entity id handed out at the world login (unique across worlds).
     pub(crate) entity: EntityId,
     pub(crate) outbox: Outbox,
+    pub(crate) seat: Seat,
 }
 
 /// A world as the host reports it: its store row and the block players appear on, `None` when
@@ -368,13 +449,69 @@ pub(crate) struct ObjectsSpawned {
     pub(crate) told: Vec<SessionId>,
 }
 
-/// A mob an admin's `!spawn` placed, kept for the players who enter its world later.
+/// A mob an admin's `!spawn` placed, kept for the players who enter its world later, with its
+/// mind.
 #[derive(Debug, Clone)]
 struct SpawnedObject {
     entity: u64,
-    position: [f32; 3],
+    /// Where it was born (its spawn message says so).
+    born: [f32; 3],
+    /// Its health at birth.
+    max_health: f64,
     spawn: RawMessage,
     activation: Option<RawMessage>,
+    brain: Brain,
+    /// When a dead mob goes away.
+    remove_at: Option<Instant>,
+}
+
+impl SpawnedObject {
+    /// What a player who comes after the birth needs besides the spawn and the activation: where
+    /// the mob is and how it moves, when that is no longer where and how it was born, its AI state
+    /// when it is not idle, and its health when it is hurt.
+    fn catch_up(&self, now: Instant) -> Vec<RawMessage> {
+        let position = self.brain.position(now);
+        let mut messages = Vec::new();
+        if self.brain.moving() || position != self.born {
+            messages.extend(protocol::mob_motion(
+                self.entity,
+                position,
+                self.brain.yaw(),
+                self.brain.velocity(),
+            ));
+        }
+        if let Some(state) = self.brain.shown_state() {
+            messages.push(protocol::mob_state(self.entity, state));
+        }
+        if self.brain.health() < self.max_health {
+            messages.push(protocol::health_update(self.entity, self.brain.health()));
+        }
+        messages
+    }
+}
+
+/// A player's attack, as its game connection reports it (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Strike {
+    /// A swing of a held basic attack, facing `yaw` (the last `SetInput`'s; `None` before one
+    /// came).
+    Swing { yaw: Option<f32> },
+    /// A class ability: every mob near.
+    Ability,
+    /// A shot from `origin` along `direction`.
+    Shot {
+        origin: [f32; 3],
+        direction: [f32; 3],
+    },
+}
+
+/// A player's health, kept by the host while the player is in a world.
+#[derive(Debug, Clone, Copy)]
+struct Health {
+    now: f64,
+    max: f64,
+    /// When it next comes back by [`REGEN_SHARE`].
+    regen_at: Instant,
 }
 
 /// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the
@@ -403,6 +540,9 @@ struct Member {
     outbox: Outbox,
     /// Movement messages and action relays dropped because this player's outbox was full.
     dropped: u64,
+    /// Its health, when the entry content gives the maximum (module docs).
+    health: Option<Health>,
+    seat: Seat,
 }
 
 /// trove-world's registry and troved's delivery around it (module docs).
@@ -412,12 +552,112 @@ pub(crate) struct WorldHost {
     members: HashMap<SessionId, Member>,
     /// Spawned mobs per world, in spawn order (module docs).
     objects: HashMap<WorldId, Vec<SpawnedObject>>,
+    /// The players' maximum health, from the entry content (module docs).
+    player_health: Option<f64>,
+    /// xorshift64 state for critical hits.
+    rng: u64,
+}
+
+/// The frame that tells the players what the mob `entity` does, and how it is delivered. A swing's
+/// hit ([`Act::Hit`]) is the host's to apply ([`WorldHost::think`]).
+fn act_frame(entity: u64, act: Act) -> (Vec<RawMessage>, Delivery) {
+    match act {
+        Act::Move {
+            position,
+            yaw,
+            velocity,
+        } => (
+            protocol::mob_motion(entity, position, yaw, velocity),
+            Delivery::Reliable,
+        ),
+        Act::Turn { yaw } => (vec![protocol::rotation_local(entity, yaw)], Delivery::Lossy),
+        Act::Position {
+            position,
+            velocity,
+            yaw,
+        } => (
+            vec![protocol::mob_position(entity, position, velocity, yaw)],
+            Delivery::Lossy,
+        ),
+        Act::State(state) => (vec![protocol::mob_state(entity, state)], Delivery::Reliable),
+        Act::Swing { .. } => (vec![protocol::mob_attack(entity, 0)], Delivery::Reliable),
+        Act::Healed { health } => (
+            vec![protocol::health_update(entity, health)],
+            Delivery::Reliable,
+        ),
+        Act::Hit { .. } => (Vec::new(), Delivery::Lossy),
+    }
+}
+
+/// Whether a swing from `at` facing `yaw` hits a mob at `mob` (module docs). Without a facing, it
+/// hits what is within [`SWING_CLOSE`] and twice that at any angle.
+fn swing_hits(at: [f32; 3], yaw: Option<f32>, mob: [f32; 3]) -> bool {
+    let away = mobs::distance(at, mob);
+    if away > SWING_REACH || (mob[1] - at[1]).abs() > SWING_HEIGHT {
+        return false;
+    }
+    match yaw {
+        Some(yaw) => {
+            away <= SWING_CLOSE || mobs::angle_between(mobs::yaw_to(at, mob), yaw) <= SWING_ARC
+        }
+        None => away <= 2.0 * SWING_CLOSE,
+    }
+}
+
+/// The first mob a shot from `origin` along `direction` hits within [`SHOT_RANGE`], if any: the
+/// line passes within [`SHOT_RADIUS`] of the mob's axis between its feet and [`MOB_HEIGHT`].
+fn shot_hits<'a>(
+    origin: [f32; 3],
+    direction: [f32; 3],
+    objects: impl Iterator<Item = &'a SpawnedObject>,
+    now: Instant,
+) -> Option<u64> {
+    let [dx, dy, dz] = direction;
+    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !length.is_finite() || length < f32::EPSILON || origin.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let unit = [dx / length, dy / length, dz / length];
+    let mut best: Option<(f32, u64)> = None;
+    for object in objects {
+        let mob = object.brain.position(now);
+        // Along the line, the point nearest the mob's axis on the ground plane.
+        let along = (mob[0] - origin[0]) * unit[0] + (mob[2] - origin[2]) * unit[2];
+        let flat = unit[0].hypot(unit[2]);
+        let t = if flat > f32::EPSILON {
+            (along / (flat * flat)).clamp(0.0, SHOT_RANGE)
+        } else {
+            0.0
+        };
+        let point = [
+            origin[0] + unit[0] * t,
+            origin[1] + unit[1] * t,
+            origin[2] + unit[2] * t,
+        ];
+        let near = mobs::distance(point, mob) <= SHOT_RADIUS;
+        let level = point[1] >= mob[1] - SHOT_RADIUS && point[1] <= mob[1] + MOB_HEIGHT;
+        if near && level && best.is_none_or(|(nearest, _)| t < nearest) {
+            best = Some((t, object.entity));
+        }
+    }
+    best.map(|(_, entity)| entity)
 }
 
 /// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
 /// range, which trove-world never lets a player reach).
 fn block_of(position: Position) -> [i32; 3] {
     position.block().map_or([0, 0, 0], BlockPos::to_array)
+}
+
+/// The player entity an event is about, if it is about one.
+fn event_subject(event: &WorldEvent) -> Option<u64> {
+    match event {
+        WorldEvent::PlayerSpawned(view) => Some(view.entity.0),
+        WorldEvent::PlayerDespawned { entity }
+        | WorldEvent::PlayerMoved { entity, .. }
+        | WorldEvent::ClassChanged { entity, .. } => Some(entity.0),
+        _ => None,
+    }
 }
 
 /// trove-world's event names, for logs (events can hold display names; only kinds are logged).
@@ -501,8 +741,16 @@ impl WorldHost {
             classes,
             members: HashMap::new(),
             objects: HashMap::new(),
+            player_health: None,
+            rng: 0x2545_F491_4F6C_DD1D,
         };
         Ok((host, worlds))
+    }
+
+    /// Gives players `max` health from their entry on (module docs); `None` takes it away. A value
+    /// that is not finite and positive counts as `None`.
+    pub(crate) fn set_player_health(&mut self, max: Option<f64>) {
+        self.player_health = max.filter(|max| max.is_finite() && *max > 0.0);
     }
 
     /// The registry, for reads.
@@ -553,6 +801,7 @@ impl WorldHost {
         }
         let seed = PlayerSeed::new(join.account).with_entity(join.entity);
         let events = self.registry.join(store, join.world, join.session, seed)?;
+        let now = Instant::now();
         self.members.insert(
             join.session,
             Member {
@@ -560,12 +809,26 @@ impl WorldHost {
                 entity: join.entity,
                 outbox: join.outbox,
                 dropped: 0,
+                health: self.player_health.map(|max| Health {
+                    now: max,
+                    max,
+                    regen_at: now,
+                }),
+                seat: join.seat,
             },
         );
         let mut direct = self.route(events, Some(join.session));
-        for object in self.objects.get(&join.world).into_iter().flatten() {
+        let alive = |object: &&SpawnedObject| object.remove_at.is_none();
+        for object in self
+            .objects
+            .get(&join.world)
+            .into_iter()
+            .flatten()
+            .filter(alive)
+        {
             direct.push(object.spawn.clone());
             direct.extend(object.activation.clone());
+            direct.extend(object.catch_up(now));
         }
         Ok(direct)
     }
@@ -576,6 +839,7 @@ impl WorldHost {
         let Some(member) = self.members.remove(&session) else {
             return;
         };
+        let was_hidden = member.seat == (Seat::Puppet { visible: false });
         match self.registry.leave(store, session) {
             Ok(departure) => {
                 if let Err(error) = &departure.saved {
@@ -585,7 +849,12 @@ impl WorldHost {
                         "saving on leave failed; the next flush retries"
                     );
                 }
-                self.route(departure.events, None);
+                let events = departure
+                    .events
+                    .into_iter()
+                    .filter(|outgoing| !was_hidden || self.is_puppet(outgoing.to))
+                    .collect();
+                self.route(events, None);
             }
             Err(error) => debug!(session = %session, %error, "leave of a player not in a world"),
         }
@@ -626,6 +895,9 @@ impl WorldHost {
             else {
                 continue;
             };
+            if !self.shown_to(entity.0, to) {
+                continue;
+            }
             let at = [position.x, position.y, position.z];
             let update = if entity == mover {
                 protocol::transform_update(mover.0, at, velocity)
@@ -709,6 +981,8 @@ impl WorldHost {
         if held + count > MAX_OBJECTS_PER_WORLD {
             return Err(ObjectRefusal::Full { held });
         }
+        let now = Instant::now();
+        let max_health = template.health().unwrap_or(DEFAULT_MOB_HEALTH);
         let placed: Vec<SpawnedObject> = ids
             .iter()
             .zip(OBJECT_OFFSETS)
@@ -717,11 +991,14 @@ impl WorldHost {
                 let overrides = template.render(&ids.abilities, position, home, yaw);
                 SpawnedObject {
                     entity: ids.entity,
-                    position,
+                    born: position,
+                    max_health,
                     spawn: protocol::object_spawn(ids.entity, mob.asset_path, overrides, position),
                     activation: template
                         .activation()
                         .map(|blob| protocol::object_activation(ids.entity, blob.to_vec())),
+                    brain: Brain::new(ids.entity, position, yaw, max_health, now),
+                    remove_at: None,
                 }
             })
             .collect();
@@ -730,7 +1007,7 @@ impl WorldHost {
         self.tell(&told, &messages);
         let entities = placed
             .iter()
-            .map(|object| (object.entity, object.position))
+            .map(|object| (object.entity, object.born))
             .collect();
         self.objects.entry(world).or_default().extend(placed);
         Ok(ObjectsSpawned {
@@ -771,13 +1048,279 @@ impl WorldHost {
     pub(crate) fn despawn_objects(&mut self, account: AccountId) -> Result<usize, ObjectRefusal> {
         let (world, _) = self.locate(account).ok_or(ObjectRefusal::NotInWorld)?;
         let objects = self.objects.remove(&world).unwrap_or_default();
+        let now = Instant::now();
+        // Dead mobs not yet removed are removed here as well (their removal was still due).
         let messages: Vec<RawMessage> = objects
             .iter()
-            .map(|object| protocol::object_despawn(object.entity, object.position))
+            .map(|object| protocol::object_despawn(object.entity, object.brain.position(now)))
             .collect();
         let present = self.sessions_in(world);
         self.tell(&present, &messages);
         Ok(objects.len())
+    }
+
+    /// The store thread's mob timer ([`crate::world::mobs::TICK`]): every spawned mob thinks and
+    /// the players of its world are told what it does, mobs' swings land, dead mobs go away, and
+    /// hurt players heal (module docs). A mob's moves, states and swings must not be missed (a
+    /// lost stop would leave it walking on in that client); the positions on the way may be.
+    pub(crate) fn think(&mut self, now: Instant) {
+        let worlds: Vec<WorldId> = self.objects.keys().copied().collect();
+        for world in worlds {
+            let Some(instance) = self.registry.instance(world) else {
+                // Unloaded: nobody is there to be told, and the mobs end with it.
+                self.objects.remove(&world);
+                continue;
+            };
+            let players: Vec<(u64, [f32; 3])> = instance
+                .players()
+                .map(|(_, view)| {
+                    let at = view.position;
+                    (view.entity.0, [at.x, at.y, at.z])
+                })
+                .collect();
+            let sessions = self.sessions_in(world);
+            let mut frames = Vec::new();
+            let mut hits = Vec::new();
+            let objects = self.objects.entry(world).or_default();
+            for object in objects.iter_mut() {
+                for act in object.brain.think(now, &players) {
+                    match act {
+                        Act::Hit { target } => hits.push((object.entity, target)),
+                        act => frames.push(act_frame(object.entity, act)),
+                    }
+                }
+            }
+            objects.retain(|object| match object.remove_at {
+                Some(at) if at <= now => {
+                    let position = object.brain.position(now);
+                    frames.push((
+                        vec![protocol::object_despawn(object.entity, position)],
+                        Delivery::Reliable,
+                    ));
+                    false
+                }
+                _ => true,
+            });
+            if objects.is_empty() {
+                self.objects.remove(&world);
+            }
+            for (frame, delivery) in frames {
+                for &session in &sessions {
+                    self.deliver_frame(session, frame.clone(), delivery);
+                }
+            }
+            for (mob, target) in hits {
+                self.mob_hits(&sessions, mob, target, now);
+            }
+        }
+        self.regenerate(now);
+    }
+
+    /// The swing of the mob `mob` lands on the player entity `target` (module docs): to the player
+    /// and the others of its world `SetHealthLocal`, `DamageReceived` and `CancelFishing` on the
+    /// player, and to the player alone the mob's `OnDamageDealt` (OBSERVED forms and receivers,
+    /// docs/research/s8-mob-attacks.md section 4).
+    fn mob_hits(&mut self, sessions: &[SessionId], mob: u64, target: u64, now: Instant) {
+        let Some((&hit, member)) = self
+            .members
+            .iter_mut()
+            .find(|(session, member)| member.entity.0 == target && sessions.contains(session))
+        else {
+            return;
+        };
+        let Some(health) = member.health.as_mut() else {
+            return;
+        };
+        let before = health.now;
+        health.now = (health.now - health.max * MOB_HIT_SHARE).max(1.0);
+        if health.regen_at <= now {
+            health.regen_at = now + REGEN_PERIOD;
+        }
+        let after = health.now;
+        let amount = (before - after).round() as i64;
+        let shown = vec![
+            protocol::set_health_local(target, after.round() as i64),
+            protocol::damage_received(target, mob, protocol::HitKind::Other),
+            protocol::cancel_fishing(target),
+        ];
+        for &session in sessions {
+            if !self.shown_to(target, session) {
+                continue;
+            }
+            let mut frame = shown.clone();
+            if session == hit {
+                frame.push(protocol::on_damage_dealt(mob, target, amount));
+            }
+            self.deliver_frame(session, frame, Delivery::Reliable);
+        }
+    }
+
+    /// Hurt players heal by [`REGEN_SHARE`] every [`REGEN_PERIOD`] up to their maximum, and the
+    /// players of their world see the health bar (OBSERVED cadence, s8-mob-attacks section 5).
+    fn regenerate(&mut self, now: Instant) {
+        let mut healed = Vec::new();
+        for (session, member) in &mut self.members {
+            let Some(health) = member.health.as_mut() else {
+                continue;
+            };
+            if health.now >= health.max || health.regen_at > now {
+                continue;
+            }
+            health.now = (health.now + health.max * REGEN_SHARE).min(health.max);
+            health.regen_at = now + REGEN_PERIOD;
+            healed.push((
+                *session,
+                member.entity.0,
+                health.now,
+                health.now >= health.max,
+            ));
+        }
+        for (session, entity, health, full) in healed {
+            let Some(world) = self.registry.world_of(session) else {
+                continue;
+            };
+            let update = protocol::health_update(entity, health);
+            // The step to full health ends the updates, so it must arrive.
+            let delivery = if full {
+                Delivery::Reliable
+            } else {
+                Delivery::Lossy
+            };
+            for to in self.sessions_in(world) {
+                if self.shown_to(entity, to) {
+                    self.deliver(to, update.clone(), delivery);
+                }
+            }
+        }
+    }
+
+    /// A player's attack (module docs): the mobs of its world it hits lose health, chase the
+    /// attacker, or die. Returns how many mobs it hit.
+    pub(crate) fn strike(&mut self, session: SessionId, strike: Strike, now: Instant) -> usize {
+        let Some(attacker) = self.members.get(&session).map(|member| member.entity.0) else {
+            return 0;
+        };
+        let Some(world) = self.registry.world_of(session) else {
+            return 0;
+        };
+        let Some(at) = self
+            .registry
+            .instance(world)
+            .and_then(|instance| instance.player(session))
+            .map(|view| [view.position.x, view.position.y, view.position.z])
+        else {
+            return 0;
+        };
+        let Some(objects) = self.objects.get(&world) else {
+            return 0;
+        };
+        let alive = objects.iter().filter(|object| object.remove_at.is_none());
+        let hit: Vec<usize> = match strike {
+            Strike::Swing { yaw } => objects
+                .iter()
+                .enumerate()
+                .filter(|(_, object)| object.remove_at.is_none())
+                .filter(|(_, object)| swing_hits(at, yaw, object.brain.position(now)))
+                .map(|(index, _)| index)
+                .collect(),
+            Strike::Ability => objects
+                .iter()
+                .enumerate()
+                .filter(|(_, object)| object.remove_at.is_none())
+                .filter(|(_, object)| {
+                    let mob = object.brain.position(now);
+                    mobs::distance(at, mob) <= ABILITY_REACH
+                        && (mob[1] - at[1]).abs() <= SWING_HEIGHT + 1.0
+                })
+                .map(|(index, _)| index)
+                .collect(),
+            Strike::Shot { origin, direction } => {
+                let [dx, dy, dz] = [origin[0] - at[0], origin[1] - at[1], origin[2] - at[2]];
+                if (dx * dx + dy * dy + dz * dz).sqrt() > SHOT_ORIGIN_SLACK {
+                    debug!(session = %session, "a shot from away from its shooter; refused");
+                    return 0;
+                }
+                shot_hits(origin, direction, alive, now)
+                    .and_then(|entity| objects.iter().position(|object| object.entity == entity))
+                    .into_iter()
+                    .collect()
+            }
+        };
+        let (factor, kind) = match strike {
+            Strike::Swing { .. } => (1.0, protocol::HitKind::Melee),
+            Strike::Ability => (ABILITY_FACTOR, protocol::HitKind::Melee),
+            Strike::Shot { .. } => (1.0, protocol::HitKind::Other),
+        };
+        let sessions = self.sessions_in(world);
+        let mut frames: Vec<(Vec<RawMessage>, Vec<RawMessage>)> = Vec::new();
+        for index in &hit {
+            let critical = self.roll().is_multiple_of(CRITICAL_ONE_IN);
+            let amount = PLAYER_DAMAGE * factor * if critical { 1.5 } else { 1.0 };
+            let Some(object) = self.objects.get_mut(&world).and_then(|o| o.get_mut(*index)) else {
+                continue;
+            };
+            let was_moving = object.brain.moving();
+            let Some(hurt) = object.brain.hurt(amount, attacker, now) else {
+                continue;
+            };
+            let mob = object.entity;
+            let mut events = vec![
+                protocol::set_health_local(mob, hurt.health.round() as i64),
+                protocol::damage_received(mob, attacker, kind),
+            ];
+            let mut updates = Vec::new();
+            if hurt.died {
+                events.push(protocol::play_dying_effects(mob, object.brain.yaw()));
+                if was_moving {
+                    // It stops where it fell rather than slide on until its removal.
+                    events.push(protocol::set_velocity(mob, [0.0; 3]));
+                    updates.push(protocol::mob_position(
+                        mob,
+                        object.brain.position(now),
+                        [0.0; 3],
+                        object.brain.yaw(),
+                    ));
+                }
+                updates.push(protocol::mob_state(mob, protocol::MobState::Dead));
+                object.remove_at = Some(now + REMOVE_AFTER_DEATH);
+            } else {
+                if hurt.provoked {
+                    updates.push(protocol::mob_state(
+                        mob,
+                        protocol::MobState::Chase { target: attacker },
+                    ));
+                }
+                updates.push(protocol::health_update(mob, hurt.health));
+            }
+            let amount = amount.round() as i64;
+            let mut own = events.clone();
+            own.push(protocol::queue_combat_text(attacker, mob, amount, critical));
+            own.push(protocol::on_damage_dealt(attacker, mob, amount));
+            own.extend(updates.iter().cloned());
+            events.extend(updates);
+            frames.push((own, events));
+        }
+        for (own, others) in frames {
+            for &to in &sessions {
+                let frame = if to == session {
+                    own.clone()
+                } else {
+                    others.clone()
+                };
+                self.deliver_frame(to, frame, Delivery::Reliable);
+            }
+        }
+        hit.len()
+    }
+
+    /// A number for the dice (xorshift64).
+    fn roll(&mut self) -> u64 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
     }
 
     /// The players of `world`.
@@ -971,6 +1514,7 @@ impl WorldHost {
             return;
         };
         let radius = instance.config().interest_radius.map(f64::from);
+        let from_entity = self.members.get(&from).map_or(0, |member| member.entity.0);
         let to: Vec<SessionId> = instance
             .players()
             .filter(|(session, view)| {
@@ -980,6 +1524,7 @@ impl WorldHost {
                     })
             })
             .map(|(session, _)| session)
+            .filter(|session| self.shown_to(from_entity, *session))
             .collect();
         for (frame, delivery) in frames {
             for &session in &to {
@@ -995,6 +1540,11 @@ impl WorldHost {
     fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<RawMessage> {
         let mut direct = Vec::new();
         for Outgoing { to, event } in events {
+            if let Some(about) = event_subject(&event)
+                && !self.shown_to(about, to)
+            {
+                continue;
+            }
             let messages = self.encode(&event);
             if messages.is_empty() {
                 trace!(
@@ -1032,6 +1582,27 @@ impl WorldHost {
             },
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the player of `to` is told of the player entity `about`: always, unless `about` is
+    /// a hidden puppet's, which only puppets are told of.
+    fn shown_to(&self, about: u64, to: SessionId) -> bool {
+        let hidden = self.members.values().any(|member| {
+            member.entity.0 == about && member.seat == (Seat::Puppet { visible: false })
+        });
+        !hidden || self.is_puppet(to)
+    }
+
+    /// Whether `session` is a puppet's.
+    fn is_puppet(&self, session: SessionId) -> bool {
+        self.members
+            .get(&session)
+            .is_some_and(|member| matches!(member.seat, Seat::Puppet { .. }))
+    }
+
+    /// The players' maximum health, when they have health (module docs).
+    pub(crate) fn player_health(&self) -> Option<f64> {
+        self.player_health
     }
 
     fn deliver(&mut self, to: SessionId, message: RawMessage, delivery: Delivery) {
@@ -1119,6 +1690,16 @@ mod tests {
             account: AccountId,
             entity: u64,
         ) -> (OutboxReader, Vec<RawMessage>) {
+            self.join_seat(session, account, entity, Seat::Client)
+        }
+
+        fn join_seat(
+            &mut self,
+            session: u64,
+            account: AccountId,
+            entity: u64,
+            seat: Seat,
+        ) -> (OutboxReader, Vec<RawMessage>) {
             let (outbox, reader) = outbox();
             let direct = self
                 .host
@@ -1130,6 +1711,7 @@ mod tests {
                         account,
                         entity: EntityId(entity),
                         outbox,
+                        seat,
                     },
                 )
                 .unwrap();
@@ -1294,7 +1876,7 @@ mod tests {
         let (alice, bob) = (f.account("Alice"), f.account("Bob"));
         let (_to_alice, _) = f.join(1, alice, 7);
         let (mut to_bob, _) = f.join(2, bob, 8);
-        // Wire number 6 is the icemage (S1). Bob learns of it through an update of Alice's
+        // Wire number 6 is the icemage (class enum). Bob learns of it through an update of Alice's
         // entity, never a SetClass.
         let switch = f.host.set_class(&mut f.store, SessionId(1), 6).unwrap();
         assert_eq!(switch.key, "icemage");
@@ -1310,8 +1892,8 @@ mod tests {
             drain(&mut to_bob).is_empty(),
             "nothing changed, nothing told"
         );
-        // Numbers S1 did not show, and table positions, are refused.
-        for number in [-1, 2, 20, i64::MAX] {
+        // Numbers outside the class enum are refused.
+        for number in [-1, 18, 20, i64::MAX] {
             assert!(matches!(
                 f.host.set_class(&mut f.store, SessionId(1), number),
                 Err(ClassRefusal::UnknownNumber(n)) if n == number
@@ -1605,6 +2187,237 @@ mod tests {
             Err(ObjectRefusal::Full { held })
         );
         assert_eq!(f.host.whereabouts(alice).unwrap().objects, held);
+    }
+
+    /// A frame's messages by name: net events by their event name, the others by type id.
+    fn names(frame: &[RawMessage]) -> Vec<String> {
+        frame
+            .iter()
+            .map(|message| match wire::WorldNetEvent::from_raw(message) {
+                Ok(event) => event.event_name,
+                Err(_) => format!("0x{:08X}", message.type_id),
+            })
+            .collect()
+    }
+
+    /// The `(actor, i64)` of a `SetHealthLocal`.
+    fn set_health(message: &RawMessage) -> Option<(u64, i64)> {
+        let event = wire::WorldNetEvent::from_raw(message).ok()?;
+        (event.event_name == "SetHealthLocal").then_some(())?;
+        let params = crate::world::net_event::parse_params(&event.params.bytes).ok()?;
+        let [crate::world::net_event::Param::Int64(health)] = params[..] else {
+            return None;
+        };
+        Some((event.entity_id, health))
+    }
+
+    /// A fae spawned beside Alice (session 1, entity 41) and where it stands.
+    fn fae_beside(f: &mut Fixture, alice: AccountId) -> [f32; 3] {
+        let templates = spawns::testing::templates();
+        let template = templates.get(protocol::FAE).unwrap();
+        let fae = protocol::mob("fae").unwrap();
+        f.host
+            .spawn_objects(alice, fae, &template, &[ids(100)])
+            .unwrap();
+        f.host.objects[&f.hub][0].born
+    }
+
+    #[test]
+    fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join(2, bob, 42);
+        let mob = fae_beside(&mut f, alice);
+        // Alice steps west of it, within reach.
+        f.moved(1, [mob[0] - 1.5, mob[1], mob[2]]);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        let now = Instant::now();
+        let (east, west) = (std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2);
+        // Facing away it misses; a class ability hits at any angle; a shot along +x hits.
+        assert_eq!(
+            f.host
+                .strike(SessionId(1), Strike::Swing { yaw: Some(west) }, now),
+            0
+        );
+        assert!(drain(&mut to_alice).is_empty());
+        let mut hits = 0;
+        let mut damage = 0.0;
+        loop {
+            let strike = match hits {
+                0 => Strike::Ability,
+                1 => Strike::Shot {
+                    origin: [mob[0] - 1.5, mob[1] + 1.5, mob[2]],
+                    direction: [1.0, 0.0, 0.0],
+                },
+                _ => Strike::Swing { yaw: Some(east) },
+            };
+            assert_eq!(f.host.strike(SessionId(1), strike, now), 1);
+            hits += 1;
+            damage += match strike {
+                Strike::Ability => PLAYER_DAMAGE * ABILITY_FACTOR,
+                _ => PLAYER_DAMAGE,
+            };
+            let (own, seen) = (drain_frames(&mut to_alice), drain_frames(&mut to_bob));
+            assert_eq!((own.len(), seen.len()), (1, 1));
+            let (own, seen) = (names(&own[0]), names(&seen[0]));
+            let died = own.contains(&"PlayDyingEffects".to_owned());
+            let shown: &[&str] = if died {
+                &["SetHealthLocal", "DamageReceived", "PlayDyingEffects"]
+            } else {
+                &["SetHealthLocal", "DamageReceived"]
+            };
+            // The attacker gets the numbers, the others only the mob's events; updates last.
+            assert_eq!(&seen[..shown.len()], shown);
+            assert_eq!(&own[..shown.len()], shown);
+            assert_eq!(
+                own[shown.len()..shown.len() + 2],
+                ["QueueCombatText", "OnDamageDealt"]
+            );
+            assert_eq!(own.len(), seen.len() + 2);
+            let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+            assert!(seen[shown.len()..].iter().all(|name| *name == update));
+            if died {
+                break;
+            }
+            assert!(hits < 10, "{damage} damage and still alive");
+        }
+        assert!(
+            damage >= DEFAULT_MOB_HEALTH - PLAYER_DAMAGE * 1.5,
+            "{damage}"
+        );
+        // A dead mob takes no more hits and goes away REMOVE_AFTER_DEATH after the blow.
+        assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 0);
+        f.host.think(now + REMOVE_AFTER_DEATH / 2);
+        assert!(drain(&mut to_alice).is_empty());
+        f.host.think(now + REMOVE_AFTER_DEATH);
+        for reader in [&mut to_alice, &mut to_bob] {
+            let gone: Vec<u64> = drain(reader)
+                .iter()
+                .filter_map(protocol::parse_object_despawn)
+                .collect();
+            assert_eq!(gone, [100]);
+        }
+        assert_eq!(f.host.whereabouts(alice).unwrap().objects, 0);
+    }
+
+    #[test]
+    fn a_mobs_hits_cost_a_player_health_that_comes_back() {
+        let mut f = Fixture::new();
+        f.host.set_player_health(Some(1000.0));
+        let alice = f.account("Alice");
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let mob = fae_beside(&mut f, alice);
+        f.moved(1, [mob[0] - 1.0, mob[1], mob[2]]);
+        drain(&mut to_alice);
+        // Three seconds next to it: it swings, and each hit costs 3 % of the maximum.
+        let start = Instant::now();
+        let mut now = start;
+        let mut healths = Vec::new();
+        while now < start + Duration::from_secs(3) {
+            now += mobs::TICK;
+            f.host.think(now);
+            for frame in drain_frames(&mut to_alice) {
+                let at = names(&frame);
+                if let Some((41, health)) = frame.first().and_then(set_health) {
+                    assert_eq!(
+                        at,
+                        [
+                            "SetHealthLocal",
+                            "DamageReceived",
+                            "CancelFishing",
+                            "OnDamageDealt"
+                        ]
+                    );
+                    healths.push(health);
+                }
+            }
+        }
+        assert!(healths.len() >= 2, "{healths:?}");
+        assert_eq!(healths[0], 970);
+        assert!(healths.windows(2).all(|pair| pair[1] < pair[0]));
+        // Far away, health comes back by 1 % every REGEN_PERIOD up to the maximum, then rests.
+        f.moved(1, [mob[0] + 200.0, mob[1], mob[2]]);
+        let mut regen = Vec::new();
+        let until = now + REGEN_PERIOD * 20;
+        while now < until {
+            now += mobs::TICK;
+            f.host.think(now);
+            regen.extend(
+                drain(&mut to_alice)
+                    .iter()
+                    .filter_map(protocol::parse_health_update)
+                    .filter(|(entity, _)| *entity == 41)
+                    .map(|(_, health)| health),
+            );
+        }
+        assert!(regen.windows(2).all(|pair| pair[1] > pair[0]), "{regen:?}");
+        assert_eq!(regen.last(), Some(&1000.0));
+        assert!(regen.len() <= 10);
+    }
+
+    #[test]
+    fn a_hidden_puppet_is_shown_to_puppets_only() {
+        let mut f = Fixture::new();
+        f.host.set_player_health(Some(1000.0));
+        let (alice, robot, shown) = (f.account("Alice"), f.account("Robot"), f.account("Shown"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        // The hidden puppet sees Alice; Alice is told nothing of it, not even its arrival.
+        let (mut to_robot, direct) = f.join_seat(2, robot, 42, Seat::Puppet { visible: false });
+        let kinds: Vec<u32> = direct.iter().map(|message| message.type_id).collect();
+        assert_eq!(kinds, [wire::WorldPlayerFullData::TYPE_ID]);
+        assert!(drain(&mut to_alice).is_empty());
+        // A visible puppet is shown to both, and is told of the hidden one.
+        let (mut to_shown, direct) = f.join_seat(3, shown, 43, Seat::Puppet { visible: true });
+        assert_eq!(direct.len(), 2, "Alice and the hidden puppet");
+        assert_eq!(drain(&mut to_alice).len(), 1);
+        assert_eq!(drain(&mut to_robot).len(), 1);
+        // Its moves, relays and the hits it takes stay hidden too.
+        f.step(2, [1.0, 0.0, 0.0]);
+        f.host.relay(
+            SessionId(2),
+            vec![(vec![protocol::rotation_local(42, 1.0)], Delivery::Lossy)],
+        );
+        assert!(drain(&mut to_alice).is_empty());
+        assert_eq!(drain(&mut to_shown).len(), 2);
+        let mob = fae_beside(&mut f, robot);
+        drain(&mut to_alice);
+        drain(&mut to_shown);
+        f.moved(1, [mob[0] + 60.0, mob[1], mob[2]]);
+        f.moved(3, [mob[0] + 60.0, mob[1], mob[2] + 2.0]);
+        f.moved(2, [mob[0] - 1.0, mob[1], mob[2]]);
+        let start = Instant::now();
+        let mut now = start;
+        let mut robot_hit = false;
+        while now < start + Duration::from_secs(2) {
+            now += mobs::TICK;
+            f.host.think(now);
+            robot_hit |= drain(&mut to_robot)
+                .iter()
+                .filter_map(set_health)
+                .any(|(entity, _)| entity == 42);
+            assert!(
+                !drain(&mut to_alice)
+                    .iter()
+                    .filter_map(set_health)
+                    .any(|(e, _)| e == 42)
+            );
+            drain(&mut to_shown);
+        }
+        assert!(robot_hit, "the mob hit the puppet");
+        // It leaves unseen.
+        f.host.leave(&mut f.store, SessionId(2));
+        assert!(
+            drain(&mut to_alice)
+                .iter()
+                .all(|message| message.type_id != wire::WorldPlayerRemoved::TYPE_ID)
+        );
+        assert!(
+            drain(&mut to_shown)
+                .iter()
+                .any(|message| message.type_id == wire::WorldPlayerRemoved::TYPE_ID)
+        );
     }
 
     #[test]

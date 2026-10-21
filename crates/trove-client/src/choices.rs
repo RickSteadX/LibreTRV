@@ -688,7 +688,7 @@ pub fn needs_world_data_first(type_id: u32) -> bool {
 pub const IN_GAME_NEEDS_LOCAL_PLAYER: bool = true;
 
 // ---------------------------------------------------------------------------------------------
-// Anti-cheat, liveness, logout, refusals
+// Challenges, liveness, logout, refusals
 // ---------------------------------------------------------------------------------------------
 
 /// `WORLD_XC_CHALLENGE` ends the session with a clear error, on whichever connection it comes.
@@ -1068,18 +1068,33 @@ pub const ON_CLASS_CHANGE_COMPLETE: &str = "OnClassChangeComplete";
 /// The server's third reply to `SetClass`, `(int 0)`, or -1 after a class coin (game §4.3).
 pub const ON_SUBCLASS_CHANGE_COMPLETE: &str = "OnSubclassChangeComplete";
 
-/// The class numbers S1 showed, as the client sends them in `SetClass` (game §4.2). They are not
-/// positions in the class table. There are 18 wire classes (INFERRED from the profile's per-class
-/// vectors); the other 13 numbers are UNKNOWN, and 0 rests on one source.
+/// The class numbers as the client sends them in `SetClass`, with the class file stems: the
+/// client's class enum, 18 classes (OBSERVED in the exes of builds 103-455 and 103-457,
+/// `docs/research/s7-action-content.md` section 2.5; the names lowercased). They are not positions
+/// in the class table, and the two `_ultimate` class files have none. The enum agrees with every
+/// class number S1 showed (game §4.2).
 pub const CLASS_NUMBERS: &[(i64, &str)] = &[
     (0, "knight"),
+    (1, "gunslinger"),
+    (2, "faetrickster"),
+    (3, "dracolyte"),
+    (4, "neonninja"),
+    (5, "candybarbarian"),
     (6, "icemage"),
     (7, "shadowhunter"),
+    (8, "piratelord"),
     (9, "adventurer"),
+    (10, "tombraiser"),
     (11, "lunarlancer"),
+    (12, "spirittank"),
+    (13, "chloromancer"),
+    (14, "dinotamer"),
+    (15, "crimefighter"),
+    (16, "bard"),
+    (17, "solarion"),
 ];
 
-/// The class name of a wire number, where S1 showed it.
+/// The class name of a wire number, if the class enum has it.
 #[must_use]
 pub fn class_name(class: i64) -> Option<&'static str> {
     CLASS_NUMBERS
@@ -1088,7 +1103,7 @@ pub fn class_name(class: i64) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// The wire number of a class name, where S1 showed it (case-insensitive).
+/// The wire number of a class name, if the class enum has it (case-insensitive).
 #[must_use]
 pub fn class_number(name: &str) -> Option<i64> {
     CLASS_NUMBERS
@@ -1940,9 +1955,11 @@ mod tests {
             )),
             None
         );
-        assert_eq!(class_name(6), Some("icemage"));
-        assert_eq!(class_number("LunarLancer"), Some(11));
-        assert_eq!(class_number("dracolyte"), None, "not shown by S1");
+        assert_eq!(class_name(1), Some("gunslinger"));
+        assert_eq!(class_name(18), None);
+        assert_eq!(class_number("GunSlinger"), Some(1));
+        assert_eq!(class_number("solarion"), Some(17));
+        assert_eq!(class_number("dracolyte_ultimate"), None, "not in the enum");
     }
 
     #[test]

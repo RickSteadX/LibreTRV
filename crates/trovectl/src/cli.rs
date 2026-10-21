@@ -10,17 +10,19 @@ use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use trove_admin::{
     AUDIT_TAIL_MAX, AccountRef, AreaId, DEFAULT_SOCKET_PATH, DisplayName, GlyphAccountId,
-    InvalidValue, MergeMode, PendingToken, WorldKind, WorldName, WorldRef,
+    InvalidValue, MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PuppetAction, WorldKind,
+    WorldName, WorldRef,
 };
 
 const AFTER_HELP: &str = "\
-ACCOUNT is a local account id (3, or '#3' quoted for the shell), WORLD a world id or name.
+ACCOUNT is a local account id (3, or '#3' quoted for the shell), WORLD a world id or name,
+PUPPET a puppet id from `puppet add` or `puppet list`.
 
 Exit codes: 0 success, 1 RPC error or import apply not confirmed, 2 usage error,
 3 cannot connect to troved.";
 
-/// Admin CLI for troved: account allow-list, profile re-import, worlds, protected areas and the
-/// audit log.
+/// Admin CLI for troved: account allow-list, profile re-import, worlds, protected areas, test
+/// puppets and the audit log.
 #[derive(Debug, Parser)]
 #[command(name = "trovectl", version, after_help = AFTER_HELP)]
 pub struct Cli {
@@ -57,6 +59,9 @@ pub enum Command {
     /// Manage worlds and their protected areas.
     #[command(subcommand)]
     World(WorldCommand),
+    /// Run puppets: players troved runs itself, for tests (in memory only).
+    #[command(subcommand)]
+    Puppet(PuppetCommand),
     /// Read the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -244,6 +249,135 @@ impl From<KindArg> for WorldKind {
     }
 }
 
+/// `puppet` verbs.
+#[derive(Debug, Subcommand)]
+pub enum PuppetCommand {
+    /// Put a puppet into a world, playing an allowed local account that is not in a world.
+    Add {
+        /// Local account id the puppet plays.
+        #[arg(long, value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// World id or name (the hub when omitted).
+        #[arg(long)]
+        world: Option<WorldRef>,
+        /// Name shown to the players when --visible (the account's display name when omitted).
+        #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
+        name: Option<DisplayName>,
+        /// Show the puppet to the real players of its world (hidden by default).
+        #[arg(long)]
+        visible: bool,
+    },
+    /// List puppets.
+    List,
+    /// Show a puppet's state, the mobs it sees and the messages it received.
+    Status {
+        /// Puppet id.
+        puppet: u32,
+    },
+    /// Have a puppet do something.
+    #[command(subcommand_value_name = "ACTION", subcommand_help_heading = "Actions")]
+    Act {
+        /// Puppet id.
+        puppet: u32,
+        /// What it does.
+        #[command(subcommand)]
+        action: ActionArg,
+    },
+    /// Take a puppet out of its world.
+    Remove {
+        /// Puppet id.
+        puppet: u32,
+    },
+}
+
+/// What `puppet act` has a puppet do. Points are in blocks; yaw is in degrees, 0 facing +z and 90
+/// facing +x.
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+pub enum ActionArg {
+    /// Walk to a point.
+    Goto {
+        /// East-west coordinate.
+        #[arg(allow_negative_numbers = true)]
+        x: f32,
+        /// Height.
+        #[arg(allow_negative_numbers = true)]
+        y: f32,
+        /// North-south coordinate.
+        #[arg(allow_negative_numbers = true)]
+        z: f32,
+    },
+    /// Stand at a point at once.
+    Teleport {
+        /// East-west coordinate.
+        #[arg(allow_negative_numbers = true)]
+        x: f32,
+        /// Height.
+        #[arg(allow_negative_numbers = true)]
+        y: f32,
+        /// North-south coordinate.
+        #[arg(allow_negative_numbers = true)]
+        z: f32,
+    },
+    /// Turn to a yaw.
+    Face {
+        /// Yaw in degrees.
+        #[arg(value_name = "DEG", allow_negative_numbers = true)]
+        degrees: f32,
+    },
+    /// Stop walking, attacking and fighting.
+    Stop,
+    /// Hold the basic attack for a while, swinging where it faces.
+    Attack {
+        /// How long, 0.1 to 60 seconds.
+        #[arg(value_name = "SECS", default_value_t = 3.0)]
+        seconds: f32,
+    },
+    /// Use a class ability once.
+    Ability,
+    /// Shoot once where it faces.
+    Shoot,
+    /// Fight the nearest living mob it sees, then the next, until told to stop.
+    Fight,
+    /// Walk after an entity (a player or a mob).
+    Follow {
+        /// Entity id in the puppet's world (see `puppet status`).
+        entity: u64,
+    },
+    /// Spawn mobs beside it, as an admin's `!spawn`.
+    Spawn {
+        /// Mob name, as `!spawn` takes it (e.g. tortoise_small).
+        mob: MobName,
+        /// How many, 1 to 5.
+        #[arg(
+            default_value_t = 1,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(PUPPET_SPAWN_MAX))
+        )]
+        count: u32,
+    },
+    /// Remove the spawned mobs of its world, as `!despawn`.
+    Despawn,
+}
+
+impl From<ActionArg> for PuppetAction {
+    fn from(action: ActionArg) -> Self {
+        match action {
+            ActionArg::Goto { x, y, z } => Self::Goto { x, y, z },
+            ActionArg::Teleport { x, y, z } => Self::Teleport { x, y, z },
+            ActionArg::Face { degrees } => Self::Face {
+                yaw_degrees: degrees,
+            },
+            ActionArg::Stop => Self::Stop,
+            ActionArg::Attack { seconds } => Self::Attack { seconds },
+            ActionArg::Ability => Self::Ability,
+            ActionArg::Shoot => Self::Shoot,
+            ActionArg::Fight => Self::Fight,
+            ActionArg::Follow { entity } => Self::Follow { entity },
+            ActionArg::Spawn { mob, count } => Self::Spawn { mob, count },
+            ActionArg::Despawn => Self::Despawn,
+        }
+    }
+}
+
 /// `audit` verbs.
 #[derive(Debug, Subcommand)]
 pub enum AuditCommand {
@@ -384,6 +518,163 @@ mod tests {
             cli.command,
             Command::Import(ImportCommand::Arm { account }) if account.id().0 == 3
         ));
+    }
+
+    fn puppet(args: &[&str]) -> Result<PuppetCommand, clap::Error> {
+        let argv = ["trovectl", "puppet"]
+            .into_iter()
+            .chain(args.iter().copied());
+        Cli::try_parse_from(argv).map(|cli| match cli.command {
+            Command::Puppet(command) => command,
+            other => panic!("unexpected {other:?}"),
+        })
+    }
+
+    fn action(args: &[&str]) -> Result<ActionArg, clap::Error> {
+        let argv: Vec<&str> = ["act", "7"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        puppet(&argv).map(|command| match command {
+            PuppetCommand::Act { puppet: 7, action } => action,
+            other => panic!("unexpected {other:?}"),
+        })
+    }
+
+    #[test]
+    fn puppet_verbs_parse() {
+        match puppet(&[
+            "add",
+            "--account",
+            "#3",
+            "--world",
+            "hub",
+            "--name",
+            "Dummy",
+            "--visible",
+        ])
+        .unwrap()
+        {
+            PuppetCommand::Add {
+                account,
+                world,
+                name,
+                visible,
+            } => {
+                assert_eq!(account.id().0, 3);
+                assert_eq!(world, Some("hub".parse().unwrap()));
+                assert_eq!(name.unwrap().as_str(), "Dummy");
+                assert!(visible);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            puppet(&["add", "--account", "3"]).unwrap(),
+            PuppetCommand::Add {
+                world: None,
+                name: None,
+                visible: false,
+                ..
+            }
+        ));
+        assert!(matches!(puppet(&["list"]).unwrap(), PuppetCommand::List));
+        assert!(matches!(
+            puppet(&["status", "4"]).unwrap(),
+            PuppetCommand::Status { puppet: 4 }
+        ));
+        assert!(matches!(
+            puppet(&["remove", "4"]).unwrap(),
+            PuppetCommand::Remove { puppet: 4 }
+        ));
+        for bad in [
+            &["add"][..],
+            &["add", "--account", "someone@example.com"],
+            &["add", "--account", "3", "--name", "me@example.com"],
+            &["status"],
+            &["status", "-1"],
+            &["remove", "#4"],
+            &["act", "4"],
+        ] {
+            let error = puppet(bad).unwrap_err();
+            assert!(
+                !error.render().to_string().contains("example.com"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn puppet_actions_parse_with_defaults_and_negative_numbers() {
+        assert_eq!(
+            action(&["goto", "-10.5", "64", "-3"]).unwrap(),
+            ActionArg::Goto {
+                x: -10.5,
+                y: 64.0,
+                z: -3.0
+            }
+        );
+        assert_eq!(
+            action(&["teleport", "1", "-2", "3"]).unwrap(),
+            ActionArg::Teleport {
+                x: 1.0,
+                y: -2.0,
+                z: 3.0
+            }
+        );
+        assert_eq!(
+            action(&["face", "-90"]).unwrap(),
+            ActionArg::Face { degrees: -90.0 }
+        );
+        assert_eq!(
+            action(&["attack"]).unwrap(),
+            ActionArg::Attack { seconds: 3.0 }
+        );
+        assert_eq!(
+            action(&["attack", "0.5"]).unwrap(),
+            ActionArg::Attack { seconds: 0.5 }
+        );
+        assert_eq!(
+            action(&["follow", "70001"]).unwrap(),
+            ActionArg::Follow { entity: 70_001 }
+        );
+        assert_eq!(
+            action(&["spawn", "tortoise_small"]).unwrap(),
+            ActionArg::Spawn {
+                mob: MobName::new("tortoise_small").unwrap(),
+                count: 1
+            }
+        );
+        assert_eq!(
+            action(&["spawn", "trex", "5"]).unwrap(),
+            ActionArg::Spawn {
+                mob: MobName::new("trex").unwrap(),
+                count: 5
+            }
+        );
+        for (args, expected) in [
+            (&["stop"][..], ActionArg::Stop),
+            (&["ability"], ActionArg::Ability),
+            (&["shoot"], ActionArg::Shoot),
+            (&["fight"], ActionArg::Fight),
+            (&["despawn"], ActionArg::Despawn),
+        ] {
+            assert_eq!(action(args).unwrap(), expected);
+        }
+
+        for bad in [
+            &["dance"][..],
+            &["goto", "1", "2"],
+            &["goto", "1", "2", "z"],
+            &["face"],
+            &["follow", "-1"],
+            &["spawn"],
+            &["spawn", "T-Rex"],
+            &["spawn", "trex", "0"],
+            &["spawn", "trex", "6"],
+            &["stop", "now"],
+        ] {
+            assert!(action(bad).is_err(), "{bad:?} accepted");
+        }
     }
 
     #[test]

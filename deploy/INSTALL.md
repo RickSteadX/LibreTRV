@@ -130,7 +130,7 @@ On the same LAN:
 Over WireGuard, with this host at, say, `10.66.0.1` on `wg0` and the friend at `10.66.0.2`:
 
 1. Forward the WireGuard UDP port (51820 by default) on the router to this host.
-2. Set the friend's `AllowedIPs` to `10.66.0.1/32, 10.0.1.12/32`, so only TrovePS traffic uses the tunnel. Their Steam, Glyph and anti-cheat traffic keeps going straight to the official servers.
+2. Set the friend's `AllowedIPs` to `10.66.0.1/32, 10.0.1.12/32`, so only TrovePS traffic uses the tunnel. Their Steam and Glyph traffic keeps going straight to the official servers.
 3. On this host, allow the friend in three places: `@FRIEND_ADDR@` in the nftables table (`10.66.0.2`), `access.allowed_cidrs` in `troved.yaml` (`10.66.0.2/32`), and systemd. For systemd, `sudo systemctl edit troved` and add:
 
    ```ini

@@ -42,7 +42,7 @@ use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{Message, RawMessage};
 use trove_frame::Flag;
 use troved::trove_world::{Block, BlockId, BlockPos, RejectReason, WorldError, provisional};
-use troved::world::classes::OBSERVED_CLASS_NUMBERS;
+use troved::world::classes::CLASS_NUMBERS;
 use troved::{ClassNumbering, Timeouts, WorldOpError, protocol};
 
 use support::e2e::*;
@@ -1006,15 +1006,17 @@ async fn class_switch_all_classes() {
         ("adventurer", Some(9))
     );
 
-    // Every class S1 showed a number for, the starting one last. A is answered, B learns of each
-    // switch through an update of A's entity, and troved holds the new class.
-    let numbers: Vec<(i64, &str)> = OBSERVED_CLASS_NUMBERS
+    // Every class of the exe's class enum, the starting one last. A is answered, B learns of each
+    // switch through an update of A's entity, and troved holds the new class. The test client
+    // numbers classes the same way.
+    assert_eq!(trove_client::choices::CLASS_NUMBERS, &CLASS_NUMBERS[..]);
+    let numbers: Vec<(i64, &str)> = CLASS_NUMBERS
         .iter()
         .copied()
         .filter(|&(number, _)| number != 9)
         .chain([(9, "adventurer")])
         .collect();
-    assert_eq!(numbers.len(), 5);
+    assert_eq!(numbers.len(), 18);
     for (class, stem) in numbers {
         a.switch_class(class).await.unwrap();
         let answered = expect_event(&mut a, "the class-switch reply", class_of(entity_a)).await;
@@ -1027,7 +1029,7 @@ async fn class_switch_all_classes() {
 
     // Numbers troved has no class for are refused and tell no one: the next event B sees is
     // the next valid switch.
-    for refused in [3, 20, -1, i64::MAX, i64::MIN] {
+    for refused in [18, 20, -1, i64::MAX, i64::MIN] {
         a.switch_class(refused).await.unwrap();
     }
     a.switch_class(11).await.unwrap();
@@ -1076,8 +1078,8 @@ async fn class_switch_all_classes() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replaced_class_table_maps_the_numbers() {
-    // The class table is one replaceable value: with another numbering (as S7c may show), the
-    // client's number 1 names whatever class the table says, and only listed numbers work.
+    // The class table is one replaceable value: with another numbering (another build's enum),
+    // the client's number 1 names whatever class the table says, and only listed numbers work.
     let content = troved::world::tables::placeholder();
     let numbering =
         ClassNumbering::from_stems(&content.classes, [(1, "tombraiser"), (2, "knight")]).unwrap();

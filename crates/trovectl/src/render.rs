@@ -8,9 +8,12 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use trove_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, ImportStatus, PendingLogin, ProtectedArea,
-    ServerStatus, WorldResetReport, WorldSummary,
+    AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount, PendingLogin,
+    ProtectedArea, PuppetStatus, ServerStatus, WorldResetReport, WorldSummary,
 };
+
+/// Message names `puppet status` lists, most received first.
+const TOP_RECEIVED: usize = 15;
 
 /// Bidirectional overrides and isolates, which reorder what a terminal shows.
 fn is_bidi_control(c: char) -> bool {
@@ -386,6 +389,114 @@ pub(crate) fn areas(out: &mut dyn Write, areas: &[ProtectedArea]) -> io::Result<
     table.write(out)
 }
 
+/// A point to one decimal: `10.5, 64.0, -3.2`.
+fn point([x, y, z]: [f32; 3]) -> String {
+    format!("{x:.1}, {y:.1}, {z:.1}")
+}
+
+fn percent(value: Option<f32>) -> String {
+    value.map_or_else(|| "-".to_owned(), |value| format!("{value:.1}%"))
+}
+
+/// `puppet add`, `puppet status`, `puppet act`: the puppet, the mobs it sees and the messages it
+/// received most often.
+pub(crate) fn puppet(out: &mut dyn Write, puppet: &PuppetStatus) -> io::Result<()> {
+    writeln!(
+        out,
+        "puppet {}: account {}, entity {}, world {}, {}",
+        puppet.id,
+        puppet.account,
+        puppet.entity,
+        puppet.world,
+        if puppet.visible { "visible" } else { "hidden" }
+    )?;
+    writeln!(
+        out,
+        "mode {}, position {}, yaw {:.1}, health {}",
+        clean(&puppet.mode),
+        point(puppet.position),
+        puppet.yaw_degrees,
+        percent(puppet.health_percent)
+    )?;
+    writeln!(
+        out,
+        "hits dealt {}, damage {}, kills {}, hits taken {}",
+        puppet.hits_dealt, puppet.damage_dealt, puppet.kills, puppet.hits_taken
+    )?;
+    if let Some(note) = &puppet.note {
+        writeln!(out, "note: {}", clean(note))?;
+    }
+
+    writeln!(out)?;
+    if puppet.mobs.is_empty() {
+        writeln!(out, "no mobs seen")?;
+    } else {
+        let mut table = Table::new(["MOB", "ASSET PATH", "DISTANCE", "HEALTH", "DYING"])
+            .right_aligned(&[0, 2, 3]);
+        for mob in &puppet.mobs {
+            table.row([
+                mob.entity.to_string(),
+                or_dash(mob.asset_path.as_deref()),
+                format!("{:.1}", mob.distance),
+                or_dash(mob.health),
+                yes_no(mob.dying).to_owned(),
+            ]);
+        }
+        table.write(out)?;
+    }
+
+    writeln!(out)?;
+    if puppet.received.is_empty() {
+        return writeln!(out, "no messages received");
+    }
+    let mut received: Vec<&MessageCount> = puppet.received.iter().collect();
+    received.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    let mut table = Table::new(["RECEIVED", "COUNT"]).right_aligned(&[1]);
+    for message in received.iter().take(TOP_RECEIVED) {
+        table.row([message.name.clone(), message.count.to_string()]);
+    }
+    table.write(out)?;
+    let more = received.len().saturating_sub(TOP_RECEIVED);
+    if more > 0 {
+        writeln!(out, "and {more} more message names")?;
+    }
+    Ok(())
+}
+
+/// `puppet remove`: the puppet as it was last.
+pub(crate) fn puppet_removed(out: &mut dyn Write, removed: &PuppetStatus) -> io::Result<()> {
+    writeln!(out, "removed puppet {}, as it was last:", removed.id)?;
+    puppet(out, removed)
+}
+
+/// `puppet list`.
+pub(crate) fn puppets(out: &mut dyn Write, puppets: &[PuppetStatus]) -> io::Result<()> {
+    if puppets.is_empty() {
+        return writeln!(out, "no puppets");
+    }
+    let mut table = Table::new([
+        "ID", "ACCOUNT", "ENTITY", "WORLD", "VISIBLE", "MODE", "POSITION", "HEALTH", "KILLS",
+        "MOBS",
+    ])
+    .right_aligned(&[0, 2, 7, 8, 9]);
+    for puppet in puppets {
+        let [x, y, z] = puppet.position;
+        table.row([
+            puppet.id.to_string(),
+            puppet.account.to_string(),
+            puppet.entity.to_string(),
+            puppet.world.to_string(),
+            yes_no(puppet.visible).to_owned(),
+            puppet.mode.clone(),
+            format!("{x:.1},{y:.1},{z:.1}"),
+            percent(puppet.health_percent),
+            puppet.kills.to_string(),
+            puppet.mobs.len().to_string(),
+        ]);
+    }
+    table.write(out)
+}
+
 /// `audit tail`.
 pub(crate) fn audit(out: &mut dyn Write, entries: &[AuditEntry]) -> io::Result<()> {
     if entries.is_empty() {
@@ -454,6 +565,136 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&safe).unwrap(),
             value
         );
+    }
+
+    fn sample_puppet() -> PuppetStatus {
+        PuppetStatus {
+            id: 1,
+            account: trove_admin::AccountId(3),
+            entity: 70_001,
+            world: trove_admin::WorldId(1),
+            visible: false,
+            position: [10.46, 64.0, -3.25],
+            yaw_degrees: 90.0,
+            mode: "fighting".to_owned(),
+            health_percent: Some(87.5),
+            hits_dealt: 12,
+            damage_dealt: 340,
+            kills: 2,
+            hits_taken: 5,
+            mobs: vec![
+                trove_admin::results::SeenMob {
+                    entity: 4_242,
+                    asset_path: Some("mobs/trex".to_owned()),
+                    position: [12.0, 64.0, -3.0],
+                    distance: 1.54,
+                    health: Some(120),
+                    dying: false,
+                },
+                trove_admin::results::SeenMob {
+                    entity: 4_243,
+                    asset_path: None,
+                    position: [30.0, 64.0, 0.0],
+                    distance: 20.0,
+                    health: None,
+                    dying: true,
+                },
+            ],
+            received: vec![
+                MessageCount {
+                    name: "SetHealthLocal".to_owned(),
+                    count: 7,
+                },
+                MessageCount {
+                    name: "EntityUpdate".to_owned(),
+                    count: 420,
+                },
+            ],
+            note: Some("fighting \u{1b}[31m #4242".to_owned()),
+        }
+    }
+
+    #[test]
+    fn puppet_status_renders_a_summary_its_mobs_and_messages() {
+        let mut out = Vec::new();
+        puppet(&mut out, &sample_puppet()).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "puppet 1: account #3, entity 70001, world #1, hidden\n\
+             mode fighting, position 10.5, 64.0, -3.2, yaw 90.0, health 87.5%\n\
+             hits dealt 12, damage 340, kills 2, hits taken 5\n\
+             note: fighting \\u{1b}[31m #4242\n\
+             \n\
+             \x20MOB  ASSET PATH  DISTANCE  HEALTH  DYING\n\
+             4242  mobs/trex        1.5     120  no\n\
+             4243  -               20.0       -  yes\n\
+             \n\
+             RECEIVED        COUNT\n\
+             EntityUpdate      420\n\
+             SetHealthLocal      7\n"
+        );
+
+        let bare = PuppetStatus {
+            health_percent: None,
+            mobs: vec![],
+            received: vec![],
+            note: None,
+            visible: true,
+            ..sample_puppet()
+        };
+        let mut out = Vec::new();
+        puppet_removed(&mut out, &bare).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "removed puppet 1, as it was last:\n\
+             puppet 1: account #3, entity 70001, world #1, visible\n\
+             mode fighting, position 10.5, 64.0, -3.2, yaw 90.0, health -\n\
+             hits dealt 12, damage 340, kills 2, hits taken 5\n\
+             \n\
+             no mobs seen\n\
+             \n\
+             no messages received\n"
+        );
+    }
+
+    #[test]
+    fn puppet_status_lists_the_top_received_messages_only() {
+        let received = (0..20u64)
+            .map(|n| MessageCount {
+                name: format!("M{n:02}"),
+                count: n,
+            })
+            .collect();
+        let status = PuppetStatus {
+            received,
+            ..sample_puppet()
+        };
+        let mut out = Vec::new();
+        puppet(&mut out, &status).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let listed: Vec<&str> = text
+            .lines()
+            .skip_while(|line| !line.starts_with("RECEIVED"))
+            .skip(1)
+            .collect();
+        assert_eq!(listed.len(), TOP_RECEIVED + 1, "{text}");
+        assert_eq!(listed[0], "M19          19");
+        assert_eq!(listed[TOP_RECEIVED - 1], "M05           5");
+        assert_eq!(listed[TOP_RECEIVED], "and 5 more message names");
+    }
+
+    #[test]
+    fn puppet_list_is_a_table() {
+        let mut out = Vec::new();
+        puppets(&mut out, &[sample_puppet()]).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "ID  ACCOUNT  ENTITY  WORLD  VISIBLE  MODE      POSITION        HEALTH  KILLS  MOBS\n\
+             \x201  #3        70001  #1     no       fighting  10.5,64.0,-3.2   87.5%      2     2\n"
+        );
+        let mut out = Vec::new();
+        puppets(&mut out, &[]).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "no puppets\n");
     }
 
     #[test]

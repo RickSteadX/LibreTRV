@@ -1,5 +1,5 @@
 //! Failure cases against the scripted fake server: version rejection, login refusal, a world
-//! address outside the allowed ranges, silence, anti-cheat challenges, malformed frames and
+//! address outside the allowed ranges, silence, server challenges, malformed frames and
 //! messages, and broken limits. Each must end the login with a clear error, recorded in the
 //! trace, without hanging.
 

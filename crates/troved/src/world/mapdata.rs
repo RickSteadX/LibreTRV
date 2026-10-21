@@ -112,8 +112,8 @@ pub(super) async fn serve(
                     if message.type_id == wire::MapdataPing::TYPE_ID {
                         pings.echoed();
                     } else {
-                        // The client sends nothing else here except anti-cheat answers, and
-                        // troved never asks.
+                        // The client sends nothing else here except `WORLD_XC_RESPONSE`, and
+                        // troved never asks for one.
                         trace!(message = %type_name(message.type_id), "ignored on the map-data connection");
                     }
                     Ok(())

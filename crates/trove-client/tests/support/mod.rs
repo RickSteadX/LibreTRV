@@ -5,8 +5,8 @@
 //! sections 3 to 5), built from `trove-frame` (`Role::Server`) and the generated messages of
 //! `trove-codec`'s `p1-103-455` set: the AS sends flag-0 frames only, the `NET_NM` sequence comes
 //! after the client's follow-up, world and map data send flag-1 frames except `WORLD_MAP_DATA` and
-//! `WORLD_PLAYER_FULL_DATA`, and there is no keepalive on world or map data. It never sends an
-//! anti-cheat challenge except where a test checks that the client refuses one. It listens on
+//! `WORLD_PLAYER_FULL_DATA`, and there is no keepalive on world or map data. It never sends
+//! `WORLD_XC_CHALLENGE` except where a test checks that the client refuses one. It listens on
 //! 127.0.0.1 port 0 only and uses arbitrary test keys, never the game's. Every value is fake. Each
 //! step is a small async function, so a test can follow the standard script and deviate wherever
 //! its case needs to.
