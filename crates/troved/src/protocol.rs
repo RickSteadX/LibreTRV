@@ -664,17 +664,17 @@ pub struct CellOverride {
     pub cell: u16,
     /// The block kind; 0 is air.
     pub kind: u16,
-    /// The data word; the overrides carry its high 16 bits only.
+    /// The data word, as the map columns hold it.
     pub data: u32,
     /// The light word; its low nibble is sky light.
     pub light: u16,
 }
 
-/// The `MAPDATA_CHUNK_OVERRIDES` of `cells`, and the one place hypothesis H-A lives: list 0 the
-/// cells, list 1 their kinds, list 2 the data words' high 16 bits, list 3 their light, list 4 empty
-/// (INFERRED: lists 1 to 3 fit the base cells, docs/research/s9-map-columns.md; settled by `!probe`
-/// and capture shot D4 of docs/showcase.md). No cells give the form most column overrides take,
-/// list 4 alone (OBSERVED).
+/// The `MAPDATA_CHUNK_OVERRIDES` of `cells`: list 0 the cells, list 1 their kinds, list 2 their
+/// whole data words (the schema's name `data_high` is older than this), list 3 their light, list 4
+/// empty. FACT for 103-457: the client's override code reads them so
+/// (docs/research/protocol-map/world.md section 2.2). No cells give the form most column overrides
+/// take, list 4 alone (OBSERVED).
 #[must_use]
 pub fn override_lists(cells: &[CellOverride]) -> wire::MapdataChunkOverrides {
     let list = |part: fn(&CellOverride) -> u32| -> Option<Vec<u32>> {
@@ -683,15 +683,15 @@ pub fn override_lists(cells: &[CellOverride]) -> wire::MapdataChunkOverrides {
     wire::MapdataChunkOverrides {
         cells: list(|c| u32::from(c.cell)),
         kinds: list(|c| u32::from(c.kind)),
-        data_high: list(|c| c.data >> 16),
+        data_high: list(|c| c.data),
         light: list(|c| u32::from(c.light)),
         unknown_4: Some(Vec::new()),
         unknown_fields: Vec::new(),
     }
 }
 
-/// Reads [`override_lists`] back by H-A (for test clients): the data word with its low 16 bits 0;
-/// `None` when the lists do not line up or a value does not fit.
+/// Reads [`override_lists`] back (for test clients); `None` when the lists do not line up or a value
+/// does not fit.
 #[must_use]
 pub fn parse_override_lists(overrides: &wire::MapdataChunkOverrides) -> Option<Vec<CellOverride>> {
     let empty = Vec::new();
@@ -708,7 +708,7 @@ pub fn parse_override_lists(overrides: &wire::MapdataChunkOverrides) -> Option<V
             Some(CellOverride {
                 cell: u16::try_from(cell).ok()?,
                 kind: u16::try_from(parts[0][i]).ok()?,
-                data: u32::from(u16::try_from(parts[1][i]).ok()?) << 16,
+                data: parts[1][i],
                 light: u16::try_from(parts[2][i]).ok()?,
             })
         })
@@ -736,7 +736,7 @@ pub fn block_change(chunk: [i32; 3], cells: &[CellOverride]) -> RawMessage {
     .to_raw()
 }
 
-/// Reads a [`block_change`] (for test clients): the chunk's corner and its cells by H-A.
+/// Reads a [`block_change`] (for test clients): the chunk's corner and its cells.
 #[must_use]
 pub fn parse_block_change(message: &RawMessage) -> Option<([i32; 3], Vec<CellOverride>)> {
     let change = wire::MapdataBlockChange::from_raw(message).ok()?;
@@ -1428,6 +1428,9 @@ pub struct ShownObject {
     pub cell: [i32; 3],
     /// Where it stands: the position at the start of the override list's transform, if it has one.
     pub position: Option<[f32; 3]>,
+    /// The yaw of the transform's facing, `2·atan2(qy, qw)`, when it carries one (a placed
+    /// object's turn, [`placed_object_spawn`]).
+    pub yaw: Option<f32>,
     /// The override list's length.
     pub overrides: usize,
 }
@@ -1439,21 +1442,22 @@ pub fn parse_object_spawn(message: &RawMessage) -> Option<ShownObject> {
         return None;
     }
     let spawn = wire::WorldSpawnEntity::from_raw(message).ok()?;
-    let position = components(&spawn.entity)
-        .find(|(kind, _)| *kind == TRANSFORM_COMPONENT)
-        .and_then(|(_, component)| {
-            let mut reader = trove_codec::wire::Reader::new(component);
-            reader.read_varint().ok()?;
-            let body = component.get(reader.read_length_delimited().ok()?)?;
-            let at = body.strip_prefix(&TRANSFORM_POSITION)?;
-            let float = |i: usize| Some(f32::from_le_bytes(at.get(i..i + 4)?.try_into().ok()?));
-            Some([float(0)?, float(4)?, float(8)?])
-        });
+    let transform = components(&spawn.entity).find(|(kind, _)| *kind == TRANSFORM_COMPONENT);
+    let yaw = transform.and_then(|(_, component)| parse_transform_yaw(component));
+    let position = transform.and_then(|(_, component)| {
+        let mut reader = trove_codec::wire::Reader::new(component);
+        reader.read_varint().ok()?;
+        let body = component.get(reader.read_length_delimited().ok()?)?;
+        let at = body.strip_prefix(&TRANSFORM_POSITION)?;
+        let float = |i: usize| Some(f32::from_le_bytes(at.get(i..i + 4)?.try_into().ok()?));
+        Some([float(0)?, float(4)?, float(8)?])
+    });
     Some(ShownObject {
         entity: spawn.entity_id?,
         asset_path: spawn.asset_path,
         cell: [spawn.cell_x, spawn.cell_y, spawn.cell_z].map(|value| value.unwrap_or(0)),
         position,
+        yaw,
         overrides: spawn.entity.len(),
     })
 }
@@ -1489,6 +1493,46 @@ pub fn object_despawn(entity: u64, position: [f32; 3]) -> RawMessage {
         type_id: wire::WorldEntityPosition::TYPE_ID,
         fields,
     }
+}
+
+/// Where a placed object on the block cell `cell` stands: the centre of the cell's floor, as the
+/// official server put a crafting station placed on a cell (OBSERVED once in S1, 0.209 s after its
+/// `SetPlacement`: the cell plus (0.5, 0, 0.5); docs/research/s9-map-columns.md section 14).
+#[must_use]
+pub fn placed_object_position(cell: [i32; 3]) -> [f32; 3] {
+    // Cells lie in the world's bounds, far inside the range an f32 holds exactly.
+    let [x, y, z] = cell.map(f64::from);
+    [(x + 0.5) as f32, y as f32, (z + 0.5) as f32]
+}
+
+/// The yaw of a placed object turned `rotation` quarter turns: a quarter turn is −90° about the
+/// vertical axis, written as 270° (INFERRED from the one OBSERVED pair, S1: `SetPlacement`'s
+/// fourth parameter 1 and the spawn's quaternion (0, 0.707, 0, −0.707), which [`yaw_quaternion`]
+/// gives for 3π/2; docs/research/s9-map-columns.md section 14).
+#[must_use]
+pub fn placed_object_yaw(rotation: u8) -> f32 {
+    let quarters = f32::from(rotation % 4);
+    (-quarters * std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU)
+}
+
+/// `WORLD_SPAWN_ENTITY {0: entity id, 1: transform, 2: path, 3/4/5: cell origin}`: a placed object
+/// (a decoration, a crafting station) spawned from the client's own prefab `prefabs/<path>.binfab`
+/// with a transform alone, the form-A spawn of S1's 273 placeables (OBSERVED: 271 carried only the
+/// transform; docs/research/s7-spawn-and-chat.md section 5.5 and docs/research/s9-map-columns.md
+/// section 14). With field 2 the client builds that prefab, whose own entity kind it keeps, and
+/// reads field 1 over it as a bare component list (FACT, docs/research/protocol-map/entities.md
+/// section 8), so no kind byte travels. It stands on `cell` ([`placed_object_position`]) turned
+/// `rotation` quarter turns ([`placed_object_yaw`]); an unturned object carries no facing.
+#[must_use]
+pub fn placed_object_spawn(entity: u64, path: &str, cell: [i32; 3], rotation: u8) -> RawMessage {
+    let position = placed_object_position(cell);
+    let yaw = (!rotation.is_multiple_of(4)).then(|| placed_object_yaw(rotation));
+    object_spawn(
+        entity,
+        path,
+        transform_component(position, None, yaw),
+        position,
+    )
 }
 
 /// Reads an [`object_despawn`] message (for test clients): its entity.
@@ -2884,7 +2928,7 @@ mod tests {
         let cell = CellOverride {
             cell: 1878,
             kind: 1,
-            data: 0x0001_0000,
+            data: 1,
             light: 0,
         };
         let change = block_change([16, 80, 112], &[cell]);
@@ -2938,7 +2982,7 @@ mod tests {
     }
 
     #[test]
-    fn override_lists_follow_h_a_and_read_back() {
+    fn override_lists_carry_whole_words_and_read_back() {
         let cells = [
             // Air lit by the sky, and a solid block in the dark.
             CellOverride {
@@ -2957,12 +3001,10 @@ mod tests {
         let lists = override_lists(&cells);
         assert_eq!(lists.cells, Some(vec![0, 4095]));
         assert_eq!(lists.kinds, Some(vec![0, 24]));
-        assert_eq!(lists.data_high, Some(vec![0, 0xf81f]));
+        assert_eq!(lists.data_high, Some(vec![0, 0xf81f_6000]));
         assert_eq!(lists.light, Some(vec![15, 0]));
-        // The data word's low 16 bits do not travel.
-        let mut read = cells.to_vec();
-        read[1].data = 0xf81f_0000;
-        assert_eq!(parse_override_lists(&lists), Some(read));
+        // The whole data word travels.
+        assert_eq!(parse_override_lists(&lists), Some(cells.to_vec()));
         // Lists that do not line up are refused.
         let mut uneven = lists;
         uneven.kinds = Some(vec![0]);
@@ -3157,6 +3199,7 @@ mod tests {
                 asset_path: Some("npc/tortoise_giant".to_owned()),
                 cell: [64, 80, 0],
                 position: Some([66.5, 85.0, 3.5]),
+                yaw: None,
                 overrides: overrides.len(),
             })
         );
@@ -3205,6 +3248,53 @@ mod tests {
         assert_eq!(parse_object_despawn(&gone), Some(70_000));
         assert_eq!(parse_object_despawn(&spawn), None);
         assert_eq!(parse_object_spawn(&gone), None);
+    }
+
+    #[test]
+    fn placed_objects_spawn_from_their_prefab_with_a_transform_alone() {
+        // A quarter turn: the 33-byte transform of S1's placed station, its facing the quaternion
+        // (0, 0.707, 0, -0.707) (docs/research/s9-map-columns.md section 14).
+        let spawn = round_trip(&placed_object_spawn(
+            70_001,
+            "placeable/crafting/forge_interactive",
+            [-3, 85, 20],
+            1,
+        ));
+        let overrides = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        assert_eq!(&overrides[..4], [0x2e, 0x21, 0x0c, 0x34]);
+        assert_eq!(overrides.len(), 2 + 33);
+        assert_eq!(&overrides[16..18], [0x6c, 0x44]);
+        let quaternion: Vec<f32> = overrides[18..34]
+            .chunks(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        for (got, want) in quaternion.iter().zip([0.0, half, 0.0, -half]) {
+            assert!((got - want).abs() < 1e-6, "{quaternion:?}");
+        }
+        let shown = parse_object_spawn(&spawn).unwrap();
+        assert_eq!(
+            shown.asset_path.as_deref(),
+            Some("placeable/crafting/forge_interactive")
+        );
+        assert_eq!(shown.position, Some([-2.5, 85.0, 20.5]));
+        assert_eq!(shown.cell, [-16, 80, 16]);
+        let yaw = shown.yaw.unwrap();
+        assert!(
+            (yaw.rem_euclid(std::f32::consts::TAU) - 3.0 * std::f32::consts::FRAC_PI_2).abs()
+                < 1e-5
+        );
+        // Unturned: the 15-byte transform, position only.
+        let plain = placed_object_spawn(70_002, "placeable/deco/plant", [0, 85, 0], 0);
+        let overrides = plain.field(1).unwrap().value.as_bytes().unwrap();
+        assert_eq!(&overrides[..2], [0x2e, 0x0f]);
+        assert_eq!(parse_object_spawn(&plain).unwrap().yaw, None);
+        // Each turn is another quarter, all four apart.
+        let yaws: Vec<f32> = (0..4).map(placed_object_yaw).collect();
+        assert_eq!(yaws[0], 0.0);
+        assert!((yaws[2] - std::f32::consts::PI).abs() < 1e-6);
+        assert!((yaws[3] - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert_eq!(placed_object_yaw(5), yaws[1]);
     }
 
     #[test]

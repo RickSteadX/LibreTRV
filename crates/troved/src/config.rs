@@ -59,6 +59,26 @@ pub struct Config {
     pub timeouts: TimeoutsConfig,
 }
 
+/// `world.player`: how each player's own entity is made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerSource {
+    /// Rendered from `world.profile_template` (or the entry file's own entity without one).
+    #[default]
+    Template,
+    /// Built by troved ([`crate::world::content::PlayerBuilder`]).
+    Built,
+}
+
+impl std::fmt::Display for PlayerSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Template => "template",
+            Self::Built => "built",
+        })
+    }
+}
+
 /// `install`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +125,16 @@ pub struct WorldConfig {
     /// owns the template's starter class. Absent (the default), `entry_content` is sent as it is.
     #[serde(default)]
     pub profile_template: Option<PathBuf>,
+    /// How each player's own entity is made: `template` (the default) renders it from
+    /// `profile_template`; `built` builds it from the game's data and troved's records
+    /// ([`crate::world::content::PlayerBuilder`], PLAN.md milestone A), with no captured profile.
+    /// `built` needs `entry_content` (the `troveps-world-entry/2` file) and no `profile_template`.
+    #[serde(default)]
+    pub player: PlayerSource,
+    /// The class a new player owns and starts in when `player` is `built`: a class file stem
+    /// (`knight`, `gunslinger`, ...). Absent, `knight`.
+    #[serde(default)]
+    pub starter_class: Option<String>,
     /// A component stub file written by `trovecap entity-census`
     /// ([`crate::world::content::ComponentStubs`]): the bodies strangers' entities carried, which
     /// the other players' view of each player takes for the private components
@@ -823,6 +853,50 @@ impl Config {
                  components for the other players",
             );
         }
+        if world.player == PlayerSource::Built {
+            if world.entry_content.is_none() {
+                issues.push(
+                    "world.player",
+                    "built needs world.entry_content: the troveps-world-entry/2 file gives the \
+                     world, troved builds the player",
+                );
+            }
+            if world.profile_template.is_some() {
+                issues.push(
+                    "world.profile_template",
+                    "must be left out with world.player: built, which builds every player \
+                     instead of rendering the template",
+                );
+            }
+            if world.component_stubs.is_some() {
+                issues.push(
+                    "world.component_stubs",
+                    "must be left out with world.player: built",
+                );
+            }
+            if world.content == ContentSource::Placeholder {
+                issues.push(
+                    "world.player",
+                    "built needs world.content: install, for the class and skin files",
+                );
+            }
+        }
+        if let Some(stem) = &world.starter_class {
+            if world.player != PlayerSource::Built {
+                issues.push(
+                    "world.starter_class",
+                    "only applies with world.player: built (a template's starter class is its own)",
+                );
+            } else if !crate::world::classes::CLASS_NUMBERS
+                .iter()
+                .any(|(_, known)| known == stem)
+            {
+                issues.push(
+                    "world.starter_class",
+                    format!("{stem:?} is not a class file stem (knight, gunslinger, ...)"),
+                );
+            }
+        }
         if world.map_stream && world.entry_content.is_none() {
             issues.push(
                 "world.map_stream",
@@ -846,7 +920,11 @@ impl Config {
         // shared one and the template scrubbed, which only loading them shows
         // (crate::startup::check_entry_exposure).
         let open = self.non_loopback_listen();
-        if world.entry_content.is_some() && world.profile_template.is_none() && !open.is_empty() {
+        if world.entry_content.is_some()
+            && world.profile_template.is_none()
+            && world.player == PlayerSource::Template
+            && !open.is_empty()
+        {
             issues.push(
                 "world.entry_content",
                 format!(
@@ -1425,6 +1503,38 @@ admin:
             let text = MINIMAL.replace("world:\n", both).replace(from, to);
             assert!(parse(&text).is_ok(), "{to}");
         }
+    }
+
+    #[test]
+    fn built_players_need_the_shared_entry_and_no_template() {
+        let built = "install:\n  path: /srv/trove/Live\nlisten:\n  as: [0.0.0.0:6560]\n  world: [10.0.0.2]\n\
+                     world:\n  public_world_address: 10.0.0.2\n  entry_content: /srv/e.jsonl\n  \
+                     player: built\n  starter_class: bard\n";
+        let config = parse(built).unwrap();
+        assert_eq!(config.world.player, PlayerSource::Built);
+        assert_eq!(config.world.starter_class.as_deref(), Some("bard"));
+        // Beyond loopback is fine: nothing of a captured profile reaches a player.
+        assert!(!config.non_loopback_listen().is_empty());
+        assert_eq!(parse(MINIMAL).unwrap().world.player, PlayerSource::Template);
+        // Without the entry file, with a template, with stubs, with an unknown class, on the
+        // placeholder content: refused.
+        let alone = format!("{MINIMAL}  player: built\n");
+        assert_eq!(issue_keys(&alone), ["world.player"]);
+        let template = format!(
+            "{MINIMAL}  entry_content: /srv/e.jsonl\n  player: built\n  profile_template: /srv/t.jsonl\n"
+        );
+        assert_eq!(issue_keys(&template), ["world.profile_template"]);
+        let unknown = format!(
+            "{MINIMAL}  entry_content: /srv/e.jsonl\n  player: built\n  starter_class: wizard\n"
+        );
+        assert_eq!(issue_keys(&unknown), ["world.starter_class"]);
+        let placeholder = format!(
+            "{MINIMAL}  entry_content: /srv/e.jsonl\n  player: built\n  content: placeholder\n"
+        );
+        assert_eq!(issue_keys(&placeholder), ["world.player"]);
+        // A starter class without built players means nothing.
+        let stray = format!("{MINIMAL}  starter_class: bard\n");
+        assert_eq!(issue_keys(&stray), ["world.starter_class"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Game-world logic for troved: world instances (the hub and adventure worlds) and the registry
-//! that routes players between them, player presence, generated terrain, block edits with
-//! protected areas, cornerstones and class switching (PLAN.md MVP criteria 2 to 5; requirements
-//! R2 to R5).
+//! that routes players between them, player presence, generated terrain, block edits and placed
+//! objects with protected areas, cornerstones and class switching (PLAN.md MVP criteria 2 to 5;
+//! requirements R2 to R5).
 //!
 //! # Sans-IO and protocol-agnostic
 //!
@@ -46,6 +46,11 @@
 //!   nobody changed since. Each writes one audit row with the actor its caller vouches for
 //!   (troved's chat commands act as the server, naming the account in the note).
 //!   [`BlockCatalog::nearest`] is the one rule that picks a block for a blueprint voxel.
+//! - A placed object ([`Registry::place_object`], docs/showcase.md W7) passes the same check as a
+//!   block edit and occupies its cell: it needs air and no other object there, and no block is
+//!   placed on it ([`RejectReason::Occupied`]). A player takes away only its own objects
+//!   ([`Registry::remove_object`]); an admin's ([`Registry::admin_place_objects`],
+//!   [`Registry::admin_remove_objects`]) are audited like a stamp.
 //! - Gameplay writes use [`RegistryOptions::server`] where the store asks for an actor.
 //! - A session and an account are in at most one world; an account has at most one cornerstone
 //!   placed; events never cross instances.
@@ -57,7 +62,9 @@
 //! ([`Registry::save_cornerstone`]), when their owner leaves the world and on shutdown, and the
 //! latest revision is restored when the owner places the cornerstone again. Both use the
 //! [`voxels`] format, which names blocks by palette path so saved builds survive a palette
-//! reorder. The current class is stored in `profile_meta.active_class_id`.
+//! reorder. Placed objects are written when they are placed or removed (trove-store's
+//! `placed_objects`) and loaded with their instance. The current class is stored in
+//! `profile_meta.active_class_id`.
 //!
 //! # Sensitive data
 //!
@@ -128,6 +135,7 @@ mod events;
 mod geom;
 mod guard;
 mod instance;
+mod objects;
 pub mod provisional;
 mod registry;
 mod terrain;
@@ -151,13 +159,15 @@ pub use guard::{EditTarget, Protection};
 pub use instance::{
     EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };
+pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use registry::{
     CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds, FlushReport,
-    MAX_STAMP_CELLS, PlayerSeed, Registry, RegistryOptions, ResetOutcome, SaveSummary,
-    StampOutcome, TransferDecision, TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec,
-    WorldTarget,
+    MAX_STAMP_CELLS, ObjectPlacement, ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed,
+    Registry, RegistryOptions, ResetOutcome, SaveSummary, StampOutcome, TransferDecision,
+    TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget,
 };
 pub use terrain::{FlatTerrain, TerrainGenerator};
+pub use trove_store::ObjectId;
 
 #[cfg(test)]
 mod tests {

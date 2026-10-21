@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crate::audit::Actor;
-use crate::ids::{AccountId, AreaId, WorldId};
+use crate::ids::{AccountId, AreaId, ObjectId, WorldId};
 use crate::import::{ImportAction, ImportState};
 
 /// Result alias used throughout the crate.
@@ -72,6 +72,19 @@ pub enum StoreError {
     /// No protected area has this id.
     #[error("protected area {0} not found")]
     AreaNotFound(AreaId),
+
+    /// No placed object has this id.
+    #[error("placed object {0} not found")]
+    ObjectNotFound(ObjectId),
+
+    /// A placed object already stands on this cell of the world (one per cell).
+    #[error("a placed object already stands at {pos:?} in world {world}")]
+    ObjectCellTaken {
+        /// The world.
+        world: WorldId,
+        /// The cell.
+        pos: [i32; 3],
+    },
 
     /// The import state machine does not allow this action in the account's current state.
     #[error("account {account}: import action {action} is not allowed in state {from}")]

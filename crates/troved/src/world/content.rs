@@ -36,6 +36,7 @@
 //! position, facing, health and ability ids written in.
 
 mod assembled;
+mod built;
 mod captured;
 pub(crate) mod class_templates;
 mod others;
@@ -52,6 +53,10 @@ use trove_codec::typed::Message;
 use trove_store::{WorldKind, mask_glyph_id};
 
 pub use self::assembled::{AssembledEntryContent, AssembledError};
+pub use self::built::{
+    BaseStats, BuiltEntryContent, BuiltEntryError, ClassBody, OWN_COMPONENTS, PlayerBuilder,
+    PlayerBuilderError, START_LEVEL, STAT_COUNT,
+};
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub use self::class_templates::{
     ClassTemplate, ClassTemplates, ClassTemplatesError, ClassTemplatesSummary,

@@ -82,7 +82,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         help,
         "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, !pvp [on|off], \
          !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], !unstamp, \
-         !blueprints <prefix>. !spawn takes fae, spider, tortoise, tortoise_small, hoppet, \
+         !blueprints <prefix>, !pickup. !spawn takes fae, spider, tortoise, tortoise_small, hoppet, \
          howlug, trex."
     );
     let here = command(&mut admin.as_conn, "!where").await;

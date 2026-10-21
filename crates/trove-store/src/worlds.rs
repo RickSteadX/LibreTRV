@@ -138,6 +138,15 @@ impl fmt::Display for Aabb {
     }
 }
 
+/// What [`Worlds::reset`] discarded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldReset {
+    /// Edited chunks.
+    pub chunks: usize,
+    /// Placed objects.
+    pub objects: usize,
+}
+
 /// A non-editable region of a world.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtectedArea {
@@ -294,13 +303,15 @@ impl Worlds<'_> {
             .optional()?)
     }
 
-    /// Discards every block edit of the world (its chunk edits); protected areas stay. Returns the
-    /// number of edited chunks removed. Audited as `world.reset`.
-    pub fn reset(&mut self, actor: Actor, world: WorldId) -> Result<usize> {
+    /// Discards every block edit of the world (its chunk edits) and every placed object;
+    /// protected areas stay. Returns how many of each went. Audited as `world.reset`.
+    pub fn reset(&mut self, actor: Actor, world: WorldId) -> Result<WorldReset> {
         let tx = self.store.conn.transaction()?;
         load_world(&tx, world)?;
-        let removed = tx.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
-        let note = format!("{removed} edited chunk(s) discarded");
+        let chunks = tx.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
+        let objects = tx.execute("DELETE FROM placed_objects WHERE world_id = ?1", [world])?;
+        let removed = WorldReset { chunks, objects };
+        let note = format!("{chunks} edited chunk(s) and {objects} placed object(s) discarded");
         audit::append(
             &tx,
             actor,
@@ -312,7 +323,7 @@ impl Worlds<'_> {
             },
         )?;
         tx.commit()?;
-        info!(world = %world, removed, %actor, "world reset");
+        info!(world = %world, chunks, objects, %actor, "world reset");
         Ok(removed)
     }
 

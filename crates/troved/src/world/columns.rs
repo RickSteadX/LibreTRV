@@ -31,16 +31,16 @@
 //!   taken from the edge, the flat ground meets the captured terrain at the height it has there.
 //! - **Its chunks.** A chunk whose 16 layers hold no block has no cells (INFERRED all air, as in
 //!   the captured columns above the ground); the others hold the layers in every cell. Each copies
-//!   the 80-byte fixed part of a captured chunk at the same height and of the same sort (with or
-//!   without cells, no tail preferred), from the column the layers came from first. Only the
-//!   word at offset 72 is set, to the chunk's non-air cell count in its high half, which is how
-//!   most captured chunks hold it.
+//!   the 78-byte fixed part of a captured chunk at the same height and of the same sort (with or
+//!   without cells, no records preferred), from the column the layers came from first. Only the
+//!   cell count is set, to the chunk's non-air cells, which is how most captured chunks hold it.
+//!   Every chunk ends with empty record lists.
 //! - **Its header.** Version 29, stamp 0 (most streamed columns' value), no anchors (their
-//!   positions are absolute, so a column shared by every position cannot carry any), no tails
+//!   positions are absolute, so a column shared by every position cannot carry any), no records
 //!   (they hold the placeables of one place).
 //!
 //! The fallback docs/showcase.md names, one flat captured column as the blob everywhere, would
-//! carry that column's anchors and placeable tails to every position; it stays the next step if
+//! carry that column's anchors and placeable records to every position; it stays the next step if
 //! the generated chunks render wrong.
 //!
 //! Nothing read from the entry is logged or kept on disk: [`ColumnsSummary`] holds counts, sizes
@@ -439,7 +439,7 @@ fn flat_column(
         let per_layer = kiwi::CHUNK_EDGE * kiwi::CHUNK_EDGE;
         let solid = u32::try_from(solid_layers * per_layer).unwrap_or(u32::MAX);
         let word = kiwi::FIXED_CELLS_WORD;
-        fixed[word..word + 4].copy_from_slice(&(solid << 16).to_le_bytes());
+        fixed[word..word + 4].copy_from_slice(&solid.to_le_bytes());
         let mut cells = ChunkCells::filled(Cell::default());
         for (y, cell) in layers.iter().enumerate() {
             for z in 0..kiwi::CHUNK_EDGE {
@@ -454,7 +454,7 @@ fn flat_column(
             version: kiwi::KIWI_VERSION,
             fixed,
             cells: Some(cells),
-            tail: Vec::new(),
+            tail: kiwi::NO_RECORDS.to_vec(),
         });
     }
     Ok(KiwiColumn {
@@ -468,7 +468,7 @@ fn flat_column(
 }
 
 /// The fixed part of a captured chunk `k` with or without cells, from the first column of
-/// `preference` that has one, a chunk without a tail first; any height when none has one at `k`.
+/// `preference` that has one, a chunk without records first; any height when none has one at `k`.
 fn template_fixed(
     preference: &[&KiwiColumn],
     k: usize,
@@ -478,7 +478,7 @@ fn template_fixed(
     let at_k = || preference.iter().filter_map(|column| column.chunks.get(k));
     at_k()
         .filter(fits)
-        .find(|chunk| chunk.tail.is_empty())
+        .find(|chunk| chunk.has_no_records())
         .or_else(|| at_k().find(fits))
         .or_else(|| {
             preference
@@ -516,18 +516,18 @@ pub(crate) mod tests {
     /// The light of an open-air cell and of a solid one (s9 section 3).
     const SKY: u16 = 0x0F;
 
-    /// A fixed part like the observed ones: sixteen floats, then four words; `cells` sets the
-    /// word at 72.
+    /// A fixed part like the observed ones: sixteen floats, the colour varint (0x0BAD_F00D in 5
+    /// bytes), a zero byte, the word 11 and the cell count; `cells` sets the count.
     pub(crate) fn fixed(seed: u32, cells: bool) -> [u8; kiwi::CHUNK_FIXED_LEN] {
         let mut out = [0u8; kiwi::CHUNK_FIXED_LEN];
         for i in 0..16 {
             let value = 0.25 + ((seed as usize + i * 5) % 11) as f32 * 0.05;
             out[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
-        out[64..68].copy_from_slice(&0x0BAD_F00Du32.to_le_bytes());
-        out[68..72].copy_from_slice(&11u32.to_le_bytes());
+        out[64..69].copy_from_slice(&[0x8D, 0xE0, 0xB7, 0xDD, 0x00]);
+        out[70..74].copy_from_slice(&11u32.to_le_bytes());
         if cells {
-            out[72..76].copy_from_slice(&(1u32 << 16).to_le_bytes());
+            out[74..78].copy_from_slice(&1u32.to_le_bytes());
         }
         out
     }
@@ -573,12 +573,12 @@ pub(crate) mod tests {
                 }
                 let mut fixed = fixed(k as u32, true);
                 let solid = cells.solid_count() as u32;
-                fixed[72..76].copy_from_slice(&(solid << 16).to_le_bytes());
+                fixed[74..78].copy_from_slice(&solid.to_le_bytes());
                 KiwiChunk {
                     version: kiwi::KIWI_VERSION,
                     fixed,
                     cells: Some(cells),
-                    tail: vec![0x00],
+                    tail: vec![0x00, 0x01, 0x36, 0x02, 0x01, 0x1E],
                 }
             })
             .collect();
@@ -637,12 +637,12 @@ pub(crate) mod tests {
             }
         }
         for (k, chunk) in flat.chunks.iter().enumerate() {
-            assert!(chunk.tail.is_empty());
-            let words = chunk.fixed_u32();
-            assert_eq!(words[1], 11, "chunk {k}: copied from a captured chunk");
+            assert!(chunk.has_no_records());
+            let parts = chunk.fixed_parts();
+            assert_eq!(parts.word, 11, "chunk {k}: copied from a captured chunk");
             match &chunk.cells {
-                Some(cells) => assert_eq!(words[2] >> 16, cells.solid_count() as u32),
-                None => assert_eq!(words[2], 0),
+                Some(cells) => assert_eq!(parts.cell_count, cells.solid_count() as u32),
+                None => assert_eq!(parts.cell_count, 0),
             }
             // The floats are a captured chunk's of the same height.
             assert_eq!(chunk.fixed[..64], fixed(k as u32, false)[..64], "chunk {k}");
@@ -768,14 +768,14 @@ pub(crate) mod tests {
             );
         }
         for (k, chunk) in flat.chunks.iter().enumerate() {
-            let words = chunk.fixed_u32();
+            let parts = chunk.fixed_parts();
             println!(
-                "chunk {k}: cells {}, word 64 {}, word 68 {}, word 72 high {}, word 76 {}",
+                "chunk {k}: cells {}, colour {}, byte {}, word {}, cell count {}",
                 chunk.cells.is_some(),
-                if words[0] == 0 { "0" } else { "set" },
-                words[1],
-                words[2] >> 16,
-                if words[3] == 0 { "0" } else { "set" }
+                if parts.colour == 0 { "0" } else { "set" },
+                parts.flag,
+                parts.word,
+                parts.cell_count
             );
         }
         // The tops of the edge's sides that face streamed ground, against the flat top.
@@ -805,20 +805,19 @@ pub(crate) mod tests {
             }
         }
         println!("edge side tops minus the flat top (difference: cells): {seam:?}");
-        // Word 76 against cells and tails, over every chunk of the entry.
-        let mut word76: std::collections::BTreeMap<(bool, bool, bool), usize> = Default::default();
+        // The cell count against cells and records, over every chunk of the entry.
+        let mut by: std::collections::BTreeMap<(bool, bool, bool), usize> = Default::default();
         let mut values = std::collections::BTreeSet::new();
         for column in decoded.values() {
             for chunk in &column.chunks {
-                let w = chunk.fixed_u32()[3];
-                values.insert(w);
-                *word76
-                    .entry((chunk.cells.is_some(), !chunk.tail.is_empty(), w != 0))
+                let count = chunk.fixed_parts().cell_count;
+                values.insert(count);
+                *by.entry((chunk.cells.is_some(), !chunk.has_no_records(), count != 0))
                     .or_default() += 1;
             }
         }
         println!(
-            "chunks by (cells, tail, word 76 set): {word76:?}; {} distinct word 76 values",
+            "chunks by (cells, records, cell count set): {by:?}; {} distinct cell counts",
             values.len()
         );
         let blocks = crate::world::tables::placeholder();

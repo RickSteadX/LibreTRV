@@ -55,16 +55,16 @@ fn line(phase: &str, message: &RawMessage, subst: &str) -> String {
     )
 }
 
-/// A made-up fixed part: sixteen floats, the words at 64 and 68, the cell count at 72.
+/// A made-up fixed part: sixteen floats, the colour varint, the word 11 and the cell count.
 fn fixed(k: usize, solid: usize) -> [u8; kiwi::CHUNK_FIXED_LEN] {
-    let mut out = [0u8; kiwi::CHUNK_FIXED_LEN];
+    let mut out = kiwi::BLANK_FIXED;
     for i in 0..16 {
         let value = 0.2 + ((k + i * 3) % 13) as f32 * 0.05;
         out[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
     }
-    out[64..68].copy_from_slice(&0x5EED_0001u32.to_le_bytes());
-    out[68..72].copy_from_slice(&11u32.to_le_bytes());
-    out[72..76].copy_from_slice(&((solid as u32) << 16).to_le_bytes());
+    out[64..69].copy_from_slice(&[0x81, 0x80, 0xB4, 0xF7, 0x05]);
+    out[70..74].copy_from_slice(&11u32.to_le_bytes());
+    out[74..78].copy_from_slice(&(solid as u32).to_le_bytes());
     out
 }
 
@@ -103,7 +103,7 @@ fn ground_column() -> KiwiColumn {
                 version: kiwi::KIWI_VERSION,
                 fixed: fixed(k, solid),
                 cells: Some(cells),
-                tail: Vec::new(),
+                tail: kiwi::NO_RECORDS.to_vec(),
             }
         })
         .collect();

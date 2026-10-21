@@ -87,6 +87,13 @@ fn every_class_of_the_install_is_switchable() {
         assert_eq!(content.blocks.palette_len(), 329);
         // The block items beyond the palette (docs/research/s9-map-columns.md section 12).
         assert_eq!(content.blocks.len(), 329 + 159);
+        // The items that place objects, and what from (section 14).
+        assert_eq!(content.objects.len(), 5_114);
+        let spawn = |item: &str| content.objects.item(item).map(|item| item.spawn.as_str());
+        assert_eq!(
+            spawn("placeable/armorforge"),
+            Some("placeable/armorforge_interactive")
+        );
         let stems: Vec<&str> = content
             .classes
             .iter()

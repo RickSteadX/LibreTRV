@@ -174,6 +174,7 @@ impl AdminBackend for Fake {
                     pvp: false,
                 },
                 chunk_edits_removed: 42,
+                objects_removed: 0,
             }),
             Request::ImportSkip(params) => to_result(&ImportStatus {
                 account: AccountLabel {
@@ -514,7 +515,10 @@ async fn world_reset_needs_yes() {
 
     let reset = h.run(&["world", "reset", "hub", "--yes"]).await;
     assert_eq!(reset.code, EXIT_OK, "{}", reset.err);
-    assert_eq!(reset.out, "reset world #1 hub: 42 block edits discarded\n");
+    assert_eq!(
+        reset.out,
+        "reset world #1 hub: 42 block edits and 0 placed objects discarded\n"
+    );
     let Request::WorldReset(params) = &h.seen()[0] else {
         panic!("expected world.reset");
     };

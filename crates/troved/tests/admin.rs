@@ -364,7 +364,7 @@ async fn every_method_end_to_end_with_audit_rows() {
         }))
         .await
         .unwrap();
-    assert_eq!(reset.chunk_edits_removed, 0);
+    assert_eq!((reset.chunk_edits_removed, reset.objects_removed), (0, 0));
     assert_eq!(reset.world.name, "hub");
     assert_eq!(last_audit(&mut admin).await.action, "world.reset");
     // PvP on: stored, shown by world.list, audited; the same switch again changes nothing.

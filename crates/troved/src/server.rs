@@ -39,7 +39,7 @@ use crate::world::columns::{ColumnsError, HubColumns, MapStreamSettings, STREAM_
 use crate::world::content::{
     ClassTemplates, MinimalEntryContent, ProductBooks, SpawnTemplates, WorldEntryContent,
 };
-use crate::world::host::{MapStream, WorldHost};
+use crate::world::host::{EntityIds, MapStream, WorldHost};
 use crate::world::ops::WorldOps;
 use crate::world::stamp::Blueprints;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
@@ -690,6 +690,12 @@ impl ServerBuilder {
                 }
             }
         };
+        let world_content = Arc::clone(&content);
+        // One counter for every entity id troved hands out: players, their embedded entities,
+        // mobs and placed objects (the host draws from it on the store thread).
+        let entity_ids = EntityIds::new(self.content.highest_entity_id().saturating_add(1));
+        let host_ids = entity_ids.clone();
+        let admins: Vec<AccountId> = self.chat_accounts.clone();
         let others = self.content.others_view();
         match &others {
             Some(view) => info!(
@@ -705,6 +711,8 @@ impl ServerBuilder {
                     |(mut host, worlds)| {
                         host.set_player_health(player_health);
                         host.set_others_view(others);
+                        host.set_entity_ids(host_ids);
+                        host.set_admins(admins);
                         (host, worlds)
                     },
                 )
@@ -803,8 +811,9 @@ impl ServerBuilder {
             failure: Mutex::new(None),
             started: Instant::now(),
             daemon_uid,
+            world_content,
             next_conn: AtomicU64::new(1),
-            next_entity: AtomicU64::new(self.content.highest_entity_id().saturating_add(1)),
+            entity_ids,
         });
 
         let mut as_addrs = Vec::with_capacity(as_listeners.len());
@@ -998,8 +1007,10 @@ pub(crate) struct Shared {
     pub(crate) started: Instant,
     /// troved's own uid, reported for audit rows the server wrote.
     pub(crate) daemon_uid: u32,
+    /// The block palette, object items and class table the worlds run with.
+    pub(crate) world_content: Arc<WorldContent>,
     next_conn: AtomicU64,
-    next_entity: AtomicU64,
+    entity_ids: EntityIds,
 }
 
 impl Shared {
@@ -1011,7 +1022,7 @@ impl Shared {
     /// id the entry content gives entities of its own
     /// ([`WorldEntryContent::highest_entity_id`]).
     pub(crate) fn next_entity_id(&self) -> u64 {
-        self.next_entity.fetch_add(1, Ordering::Relaxed)
+        self.entity_ids.next()
     }
 }
 

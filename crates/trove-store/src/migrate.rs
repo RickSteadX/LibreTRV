@@ -28,6 +28,7 @@ macro_rules! migration {
 const MIGRATIONS: &[Migration] = &[
     migration!(1, "0001_initial.sql"),
     migration!(2, "0002_world_pvp.sql"),
+    migration!(3, "0003_placed_objects.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -130,6 +131,7 @@ mod tests {
                 "cornerstones",
                 "import_staging",
                 "inventory",
+                "placed_objects",
                 "profile_meta",
                 "profile_snapshots",
                 "protected_areas",

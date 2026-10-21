@@ -1040,7 +1040,9 @@ pub fn map_event(msg: &RawMessage) -> Option<Event> {
 }
 
 /// Reads `WORLD_SPAWN_ENTITY` leniently: what does not parse stays `None`. Spawns bring non-player
-/// entities only; players arrive by `WORLD_PLAYER_FULL_DATA` (game §5).
+/// entities only; players arrive by `WORLD_PLAYER_FULL_DATA` (game §5). Field 1 is a whole entity,
+/// or, with a prefab in field 2, a bare component list the client reads over the prefab's
+/// (FACT, docs/research/protocol-map/entities.md section 8); the position is read from either.
 #[must_use]
 pub fn parse_spawn(msg: &RawMessage) -> SpawnInfo {
     SpawnInfo {
@@ -1049,7 +1051,11 @@ pub fn parse_spawn(msg: &RawMessage) -> SpawnInfo {
         position: msg
             .field(1)
             .and_then(|f| f.value.as_bytes())
-            .and_then(|blob| entity_transform(blob)?.position),
+            .and_then(|blob| {
+                entity_transform(blob)
+                    .and_then(|transform| transform.position)
+                    .or_else(|| update_transform(blob)?.position)
+            }),
     }
 }
 
@@ -1826,6 +1832,15 @@ mod tests {
             }
         );
         assert_eq!(parse_spawn(&RawMessage::empty(0)), SpawnInfo::default());
+        // A prefab with a bare component list over it, as placed objects come.
+        let over_prefab = msgs::WorldSpawnEntity {
+            entity_id: Some(74),
+            entity: Bytes::from(components.clone()),
+            asset_path: Some("example/asset".to_owned()),
+            ..Default::default()
+        }
+        .to_raw();
+        assert_eq!(parse_spawn(&over_prefab).position, Some(position));
 
         let left = msgs::WorldEntityPosition {
             entity_id: Some(73),

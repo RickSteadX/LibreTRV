@@ -115,10 +115,11 @@ admin:
   # Local account ids (the ID column of `trovectl account list`, never a Glyph id) whose in-game
   # chat lines starting with "!" are admin commands: !help, !where, !spawn <name> [count] (which
   # needs world.spawn_templates), !despawn, !pvp [on|off], !probe <kind> <hi> <light>,
-  # !stamp <blueprint> [0|90|180|270] (one of the install's blueprints as blocks in front of the
-  # admin, stored and audited; needs world.content: install), !unstamp (takes the last stamp
-  # back) and !blueprints <prefix>. troved answers each with a system line in that
-  # player's chat. Lines of any other
+  # !stamp <blueprint> [0|90|180|270] (one of the install's blueprints as blocks and placed
+  # objects in front of the admin, stored and audited; needs world.content: install), !unstamp
+  # (takes the last stamp back), !blueprints <prefix> and !pickup (takes the nearest placed object
+  # away, audited). These accounts may also break anyone's placed object with the block tool.
+  # troved answers each command with a system line in that player's chat. Lines of any other
   # account, "!" lines included, are not relayed, as all chat. Empty, the default, turns chat
   # commands off. troved logs the command names and outcomes, never chat text, and warns at
   # startup about a listed account the store does not hold or does not allow.

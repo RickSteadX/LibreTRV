@@ -609,7 +609,8 @@ impl Backend {
                     .ok_or_else(|| AdminError::internal("cornerstone worlds are not listed"))?;
                 to_result(&WorldResetReport {
                     world,
-                    chunk_edits_removed: u64::try_from(removed).unwrap_or(u64::MAX),
+                    chunk_edits_removed: u64::try_from(removed.0).unwrap_or(u64::MAX),
+                    objects_removed: u64::try_from(removed.1).unwrap_or(u64::MAX),
                 })
             }
             Request::WorldPvp(params) => {

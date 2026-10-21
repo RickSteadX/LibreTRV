@@ -9,12 +9,14 @@
 mod class;
 mod items;
 mod language;
+mod look;
 mod palette;
 
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use items::{
     ANCHOR_TYPES, PLACEABLE_PREFABS, PLACEMENT_COMPONENT, PlaceableItem, PlaceableItems,
-    PlacementMaterial, load_placeable_items, placement_material,
+    PlacementMaterial, load_placeable_items, placement, placement_material,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
+pub use look::{ClassLook, SKIN_DIR, Skin, SkinPart, class_look, skin};
 pub use palette::{BLOCK_MAPPING_PATH, BlockPalette, PaletteEntry, load_block_palette};

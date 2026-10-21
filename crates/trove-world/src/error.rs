@@ -27,10 +27,26 @@ pub enum RejectReason {
     /// The position lies inside another player's cornerstone.
     #[error("inside the cornerstone of account {0}")]
     ForeignCornerstone(AccountId),
+    /// A block or a placed object is there already: a block is not placed where an object
+    /// stands, and an object only where air is and no other object stands.
+    #[error("a block or an object is there already")]
+    Occupied,
+    /// No placed object stands there.
+    #[error("no placed object stands there")]
+    NoObject,
+    /// The placed object there is not the player's own.
+    #[error("the object there belongs to someone else")]
+    NotOwner,
+    /// The object's prefab path or rotation cannot be stored.
+    #[error("not a prefab path or rotation an object can have")]
+    InvalidObject,
+    /// The world holds [`crate::MAX_WORLD_OBJECTS`] objects already.
+    #[error("the world holds the most objects it may")]
+    TooManyObjects,
 }
 
-/// A refused block edit. It carries the block the position really holds, so troved can correct a
-/// client that applied the edit before asking.
+/// A refused block edit or object placement or removal. It carries the block the position really
+/// holds, so troved can correct a client that applied the edit before asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("block edit at {pos} refused: {reason}")]
 pub struct EditRejection {

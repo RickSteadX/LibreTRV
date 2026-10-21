@@ -1,0 +1,656 @@
+//! Component bodies built field by field and checked against the [`Schema`].
+//!
+//! A [`Body`] holds the fields a builder sets, by section and number; every other field keeps the
+//! client's constructor default, because the reader leaves a field the stream lacks as it is (FACT,
+//! docs/research/protocol-map/encoding.md section 3). [`Body::set`] refuses a field the component does
+//! not have, a field that never travels, and a value whose kind the field's type cannot take, so a
+//! wrong field number or type is a build error here rather than a silent misreading in the client.
+//!
+//! Encoding follows the writer rules of encoding.md section 3.1 for a full body: containers start
+//! with the reset (vectors) or clear (maps) and their entries are written whole.
+
+use trove_content::binfab::{self, Element, Field, Object, Pointer, Value};
+use trove_content::varint::zigzag;
+
+use crate::schema::{ElementDef, FieldDef, FieldType, Schema};
+
+/// A field value, owned.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Val {
+    /// `int`, `enum` and `uint` fields: a zigzag varint.
+    Int(i64),
+    /// `bool` fields.
+    Bool(bool),
+    /// `float` fields.
+    F32(f32),
+    /// `color` fields: the four bytes as the client keeps them.
+    Color(u32),
+    /// `double` fields.
+    F64(f64),
+    /// `int64` and `uint64` fields: eight bytes.
+    I64(i64),
+    /// `string` fields (and a single-string `formatstring`).
+    Str(String),
+    /// `vector2`, `vector3`, `vector4` and `quaternion` fields.
+    Floats(Vec<f32>),
+    /// `coordinate` and `intpair` fields.
+    Ints(Vec<i64>),
+    /// `object` fields, and object elements.
+    Obj(Obj),
+    /// `array`, `objectarray` and `formatstring` fields: elements of one kind.
+    List(Vec<Val>),
+    /// `map` fields (and `bigmap` written in the map form): int keys.
+    Map(Vec<(u64, Val)>),
+    /// `stringmap` fields.
+    StrMap(Vec<(String, Val)>),
+    /// `custom` fields: no entity.
+    Null,
+    /// `custom` fields: an embedded entity.
+    Entity(EmbeddedEntity),
+}
+
+/// An entity embedded in a `custom` field: an item in a slot, an ability in an ability slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedEntity {
+    /// The entity kind byte.
+    pub kind: u8,
+    /// The entity id.
+    pub id: i64,
+    /// Component wire ids and encoded bodies, in order.
+    pub components: Vec<(u64, Vec<u8>)>,
+}
+
+/// An object value: sections of fields. Most classes have one section.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Obj {
+    sections: Vec<Vec<(u64, Val)>>,
+}
+
+impl Obj {
+    /// An empty object of one section.
+    pub fn new() -> Self {
+        Self {
+            sections: vec![Vec::new()],
+        }
+    }
+
+    /// This object with field `num` of its first section set to `value`.
+    #[must_use]
+    pub fn with(mut self, num: u64, value: Val) -> Self {
+        self.put(0, num, value);
+        self
+    }
+
+    /// Sets field `num` of section `section`, replacing an earlier value.
+    pub fn put(&mut self, section: usize, num: u64, value: Val) {
+        if self.sections.len() <= section {
+            self.sections.resize_with(section + 1, Vec::new);
+        }
+        let fields = &mut self.sections[section];
+        match fields.iter_mut().find(|(n, _)| *n == num) {
+            Some(slot) => slot.1 = value,
+            None => fields.push((num, value)),
+        }
+    }
+
+    /// The value of field `num` of section `section`, if set.
+    pub fn get(&self, section: usize, num: u64) -> Option<&Val> {
+        self.sections
+            .get(section)?
+            .iter()
+            .find(|(n, _)| *n == num)
+            .map(|(_, v)| v)
+    }
+}
+
+/// Why a body cannot be built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BuildError {
+    /// The schema has no such component.
+    #[error("component {0:#x} is not in the schema")]
+    UnknownComponent(u64),
+    /// The component or class has no such field.
+    #[error("{at}: no field {num} in section {section}")]
+    NoSuchField {
+        /// Where: component and path.
+        at: String,
+        /// The section.
+        section: usize,
+        /// The field number.
+        num: u64,
+    },
+    /// The field number occurs in more than one section; name the section.
+    #[error("{at}: field {num} is in more than one section")]
+    Ambiguous {
+        /// Where.
+        at: String,
+        /// The field number.
+        num: u64,
+    },
+    /// The field never travels (flag 0x1), so the client would not read it.
+    #[error("{at}: field {num} is never sent")]
+    NeverSent {
+        /// Where.
+        at: String,
+        /// The field number.
+        num: u64,
+    },
+    /// The value's kind does not fit the field's type.
+    #[error("{at}: field {num} is {expected:?}, not {got}")]
+    WrongType {
+        /// Where.
+        at: String,
+        /// The field number.
+        num: u64,
+        /// The field's type.
+        expected: FieldType,
+        /// The value's kind.
+        got: &'static str,
+    },
+    /// A list mixes element kinds, or its kind does not fit the element type.
+    #[error("{at}: field {num}: {why}")]
+    BadElements {
+        /// Where.
+        at: String,
+        /// The field number.
+        num: u64,
+        /// What is wrong.
+        why: &'static str,
+    },
+}
+
+/// A component body under construction.
+#[derive(Debug, Clone)]
+pub struct Body {
+    wire: u64,
+    obj: Obj,
+}
+
+impl Body {
+    /// An empty body of component `wire`: every field at the client's default.
+    pub fn new(wire: u64) -> Result<Self, BuildError> {
+        let def = Schema::get()
+            .component(wire)
+            .ok_or(BuildError::UnknownComponent(wire))?;
+        Ok(Self {
+            wire,
+            obj: Obj {
+                sections: vec![Vec::new(); def.sections.len()],
+            },
+        })
+    }
+
+    /// The component's wire id.
+    pub fn wire(&self) -> u64 {
+        self.wire
+    }
+
+    /// Sets field `num` in the one section that has it.
+    pub fn set(&mut self, num: u64, value: Val) -> Result<&mut Self, BuildError> {
+        let def = self.def();
+        let mut sections = def
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, fields)| fields.iter().any(|f| f.num == num))
+            .map(|(i, _)| i);
+        let at = || format!("{:#x}", self.wire);
+        let section = sections.next().ok_or_else(|| BuildError::NoSuchField {
+            at: at(),
+            section: 0,
+            num,
+        })?;
+        if sections.next().is_some() {
+            return Err(BuildError::Ambiguous { at: at(), num });
+        }
+        self.set_in(section, num, value)
+    }
+
+    /// Sets field `num` of section `section`.
+    pub fn set_in(
+        &mut self,
+        section: usize,
+        num: u64,
+        value: Val,
+    ) -> Result<&mut Self, BuildError> {
+        let at = format!("{:#x}", self.wire);
+        let field = self
+            .def()
+            .field(section, num)
+            .ok_or_else(|| BuildError::NoSuchField {
+                at: at.clone(),
+                section,
+                num,
+            })?;
+        check(field, &value, &at)?;
+        self.obj.put(section, num, value);
+        Ok(self)
+    }
+
+    /// The value set for field `num` of section `section`.
+    pub fn get(&self, section: usize, num: u64) -> Option<&Val> {
+        self.obj.get(section, num)
+    }
+
+    /// The body's bytes: each section's set fields in ascending number, each section closed by END.
+    pub fn encode(&self) -> Vec<u8> {
+        let def = self.def();
+        let sections: Vec<Object<'_>> = self
+            .obj
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(i, fields)| object(fields, def.sections.get(i).map(Vec::as_slice)))
+            .collect();
+        binfab::encode_sections(&sections)
+    }
+
+    fn def(&self) -> &'static crate::schema::ComponentDef {
+        Schema::get()
+            .component(self.wire)
+            .expect("a body's component is in the schema")
+    }
+}
+
+/// Checks `value` against `field`, its elements and nested objects included.
+fn check(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
+    let num = field.num;
+    if field.never_sent() {
+        return Err(BuildError::NeverSent {
+            at: at.to_owned(),
+            num,
+        });
+    }
+    let wrong = || BuildError::WrongType {
+        at: at.to_owned(),
+        num,
+        expected: field.kind,
+        got: kind_name(value),
+    };
+    use FieldType as T;
+    match (field.kind, value) {
+        (T::Int | T::Enum | T::Uint | T::Unknown, Val::Int(_))
+        | (T::Bool, Val::Bool(_))
+        | (T::Float, Val::F32(_))
+        | (T::Color, Val::Color(_))
+        | (T::Double, Val::F64(_))
+        | (T::Int64 | T::Uint64, Val::I64(_))
+        | (T::String | T::Formatstring, Val::Str(_))
+        | (T::Custom, Val::Null | Val::Entity(_)) => Ok(()),
+        (T::Vector2, Val::Floats(v)) if v.len() == 2 => Ok(()),
+        (T::Vector3, Val::Floats(v)) if v.len() == 3 => Ok(()),
+        (T::Vector4 | T::Quaternion, Val::Floats(v)) if v.len() == 4 => Ok(()),
+        (T::Coordinate, Val::Ints(v)) if v.len() == 3 => Ok(()),
+        (T::Intpair, Val::Ints(v)) if v.len() == 2 => Ok(()),
+        (T::Object, Val::Obj(obj)) => {
+            check_obj(field.class.as_deref(), obj, &format!("{at} f{num}"))
+        }
+        (T::Array | T::Objectarray | T::Formatstring, Val::List(items)) => {
+            check_elements(field, items.iter(), at)
+        }
+        (T::Map | T::Bigmap, Val::Map(entries)) => {
+            check_elements(field, entries.iter().map(|(_, v)| v), at)
+        }
+        (T::Stringmap, Val::StrMap(entries)) => {
+            check_elements(field, entries.iter().map(|(_, v)| v), at)
+        }
+        _ => Err(wrong()),
+    }
+}
+
+/// Checks container elements: one kind throughout, fitting the element type where it is known,
+/// objects against their class.
+fn check_elements<'v>(
+    field: &FieldDef,
+    items: impl Iterator<Item = &'v Val>,
+    at: &str,
+) -> Result<(), BuildError> {
+    let bad = |why| BuildError::BadElements {
+        at: at.to_owned(),
+        num: field.num,
+        why,
+    };
+    let element = field.element.as_ref();
+    let mut first: Option<&'static str> = None;
+    for (i, item) in items.enumerate() {
+        let kind = kind_name(item);
+        match first {
+            None => first = Some(kind),
+            Some(k) if k != kind => return Err(bad("the elements are of more than one kind")),
+            Some(_) => {}
+        }
+        if let Some(ElementDef {
+            kind: elem_kind,
+            class,
+            ..
+        }) = element
+        {
+            let fits = match (elem_kind, item) {
+                (FieldType::Unknown, _) => true,
+                (FieldType::Object, Val::Obj(obj)) => {
+                    check_obj(class.as_deref(), obj, &format!("{at} f{}[{i}]", field.num))?;
+                    true
+                }
+                (FieldType::Objectarray, Val::List(_)) => true,
+                (FieldType::Object, _) => false,
+                _ => !matches!(item, Val::Obj(_)),
+            };
+            if !fits {
+                return Err(bad("an element does not fit the element type"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks an object's fields against its class, when the class is known.
+fn check_obj(class: Option<&str>, obj: &Obj, at: &str) -> Result<(), BuildError> {
+    let Some(def) = class.and_then(|name| Schema::get().class(name)) else {
+        return Ok(());
+    };
+    for (section, fields) in obj.sections.iter().enumerate() {
+        for (num, value) in fields {
+            let field = def
+                .field(section, *num)
+                .ok_or_else(|| BuildError::NoSuchField {
+                    at: at.to_owned(),
+                    section,
+                    num: *num,
+                })?;
+            check(field, value, at)?;
+        }
+    }
+    Ok(())
+}
+
+fn kind_name(value: &Val) -> &'static str {
+    match value {
+        Val::Int(_) => "an int",
+        Val::Bool(_) => "a bool",
+        Val::F32(_) => "a float",
+        Val::Color(_) => "a colour",
+        Val::F64(_) => "a double",
+        Val::I64(_) => "an int64",
+        Val::Str(_) => "a string",
+        Val::Floats(_) => "floats",
+        Val::Ints(_) => "ints",
+        Val::Obj(_) => "an object",
+        Val::List(_) => "a list",
+        Val::Map(_) => "a map",
+        Val::StrMap(_) => "a string map",
+        Val::Null | Val::Entity(_) => "a pointer",
+    }
+}
+
+/// An object section as the binfab tree: its set fields in ascending number.
+fn object<'a>(fields: &'a [(u64, Val)], defs: Option<&[FieldDef]>) -> Object<'a> {
+    let mut fields: Vec<&(u64, Val)> = fields.iter().collect();
+    fields.sort_by_key(|(num, _)| *num);
+    Object {
+        fields: fields
+            .into_iter()
+            .map(|(num, value)| {
+                let def = defs.and_then(|d| d.iter().find(|f| f.num == *num));
+                Field {
+                    number: *num,
+                    value: tree(value, def.and_then(|d| d.element.as_ref())),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// A value as the binfab tree.
+fn tree<'a>(value: &'a Val, element: Option<&ElementDef>) -> Value<'a> {
+    match value {
+        Val::Int(v) => Value::Varint(zigzag(*v)),
+        Val::Bool(b) => Value::Varint(if *b { zigzag(1) } else { 0 }),
+        Val::F32(v) => Value::Fixed32(v.to_bits()),
+        Val::Color(v) => Value::Fixed32(*v),
+        Val::F64(v) => Value::Fixed64(v.to_bits()),
+        Val::I64(v) => Value::Fixed64(*v as u64),
+        Val::Str(s) => Value::Bytes(s.as_bytes()),
+        Val::Floats(v) => Value::FixedArray {
+            items: v.iter().map(|f| Value::Fixed32(f.to_bits())).collect(),
+            element: Element::Scalar(0x4),
+        },
+        Val::Ints(v) => Value::FixedArray {
+            items: v.iter().map(|i| Value::Varint(zigzag(*i))).collect(),
+            element: Element::Scalar(0x0),
+        },
+        Val::Obj(obj) => element_object(obj),
+        Val::List(items) => Value::Vector {
+            items: items.iter().map(|item| tree(item, None)).collect(),
+            element: element_tag(items.first(), element),
+            header_extra: 0,
+        },
+        Val::Map(entries) => Value::Map {
+            entries: entries
+                .iter()
+                .map(|(key, item)| (*key, tree(item, None)))
+                .collect(),
+            element: element_tag(entries.first().map(|(_, v)| v), element),
+            header_extra: 0,
+        },
+        Val::StrMap(entries) => Value::StringMap {
+            entries: entries
+                .iter()
+                .map(|(key, item)| (key.as_bytes(), tree(item, None)))
+                .collect(),
+            element: element_tag(entries.first().map(|(_, v)| v), element),
+            header_extra: [0, 0],
+        },
+        Val::Null => Value::Pointer(Pointer::Null),
+        Val::Entity(entity) => Value::Pointer(Pointer::Entity(binfab::Entity {
+            kind: entity.kind,
+            id: entity.id,
+            components: entity
+                .components
+                .iter()
+                .map(|(wire, body)| (*wire, body.as_slice()))
+                .collect(),
+        })),
+    }
+}
+
+/// An object as a field value or element: one section as an object, several as sections.
+fn element_object(obj: &Obj) -> Value<'_> {
+    if obj.sections.len() <= 1 {
+        let fields = obj.sections.first().map_or(&[][..], Vec::as_slice);
+        Value::Object(object(fields, None))
+    } else {
+        Value::Sections(
+            obj.sections
+                .iter()
+                .map(|fields| object(fields, None))
+                .collect(),
+        )
+    }
+}
+
+/// The element tag of a container: from its first element, or from the schema's element type when
+/// it is empty.
+fn element_tag(first: Option<&Val>, element: Option<&ElementDef>) -> Element {
+    if let Some(value) = first {
+        return tree(value, None).element();
+    }
+    match element.map(|e| e.kind) {
+        Some(FieldType::Float | FieldType::Color) => Element::Scalar(0x4),
+        Some(FieldType::Double | FieldType::Int64 | FieldType::Uint64) => Element::Scalar(0x6),
+        Some(FieldType::String) => Element::Scalar(0x8),
+        Some(
+            FieldType::Vector2
+            | FieldType::Vector3
+            | FieldType::Vector4
+            | FieldType::Quaternion
+            | FieldType::Coordinate
+            | FieldType::Intpair,
+        ) => Element::Scalar(0xC),
+        Some(FieldType::Object) => Element::Composite(2),
+        Some(FieldType::Objectarray | FieldType::Array) => Element::Composite(3),
+        Some(FieldType::Map) => Element::Composite(4),
+        Some(FieldType::Custom) => Element::Composite(5),
+        _ => Element::Scalar(0x0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(bytes: &[u8]) -> binfab::Document<'_> {
+        let doc = binfab::parse_sections(bytes);
+        assert!(doc.is_complete(), "{:?}", doc.failure);
+        doc
+    }
+
+    #[test]
+    fn an_empty_body_is_one_end_per_section() {
+        // Locomotion (0x58) has two sections (components.md).
+        let body = Body::new(0x58).unwrap();
+        assert_eq!(body.encode(), [0x1e, 0x1e]);
+        assert_eq!(
+            Body::new(0x3).map(|b| b.wire()),
+            Err(BuildError::UnknownComponent(0x3))
+        );
+    }
+
+    #[test]
+    fn scalars_are_written_as_their_types_travel() {
+        let mut health = Body::new(0x02).unwrap();
+        health.set(22, Val::F64(250.0)).unwrap();
+        health.set(5, Val::F32(100.0)).unwrap();
+        let bytes = health.encode();
+        let doc = parse(&bytes);
+        let root = doc.root().unwrap();
+        assert_eq!(root.get(22), Some(&Value::Fixed64(250.0f64.to_bits())));
+        assert_eq!(root.get(5), Some(&Value::Fixed32(100.0f32.to_bits())));
+        // Fields go out in ascending number whatever the order they were set in.
+        assert_eq!(
+            root.fields.iter().map(|f| f.number).collect::<Vec<_>>(),
+            [5, 22]
+        );
+        let mut class = Body::new(0x14).unwrap();
+        class
+            .set(2, Val::Int(4))
+            .unwrap()
+            .set(3, Val::Bool(false))
+            .unwrap();
+        let bytes = class.encode();
+        let root = parse(&bytes).sections[0].clone();
+        assert_eq!(root.get(2).and_then(Value::as_zigzag), Some(4));
+        assert_eq!(root.get(3), Some(&Value::Varint(0)));
+    }
+
+    #[test]
+    fn wrong_fields_and_types_are_refused() {
+        let mut health = Body::new(0x02).unwrap();
+        assert!(matches!(
+            health.set(22, Val::F32(1.0)),
+            Err(BuildError::WrongType {
+                expected: FieldType::Double,
+                ..
+            })
+        ));
+        assert!(matches!(
+            health.set(99, Val::Int(1)),
+            Err(BuildError::NoSuchField { num: 99, .. })
+        ));
+        // Field 7 never travels (flag 0x1).
+        assert!(matches!(
+            health.set(7, Val::Map(Vec::new())),
+            Err(BuildError::NeverSent { num: 7, .. })
+        ));
+        // Locomotion has field 0 in both sections.
+        let mut locomotion = Body::new(0x58).unwrap();
+        assert!(matches!(
+            locomotion.set(1, Val::Int(0)),
+            Ok(_) | Err(BuildError::Ambiguous { .. })
+        ));
+        // A vector3 takes three floats.
+        let mut transform = Body::new(0x2e).unwrap();
+        assert!(transform.set(0, Val::Floats(vec![1.0, 2.0])).is_err());
+        transform.set(0, Val::Floats(vec![1.0, 2.0, 3.0])).unwrap();
+    }
+
+    #[test]
+    fn containers_and_nested_objects_follow_their_classes() {
+        // The model rig: a skeleton and a map of PartAttachment {0 model, 1 attach point, 3 scale}.
+        let part = |model: &str, point: &str| {
+            Val::Obj(
+                Obj::new()
+                    .with(0, Val::Str(model.into()))
+                    .with(1, Val::Str(point.into()))
+                    .with(3, Val::F32(1.0)),
+            )
+        };
+        let mut rig = Body::new(0x50).unwrap();
+        rig.set(0, Val::Str("zq_mock.skeleton.gr2".into())).unwrap();
+        rig.set(
+            1,
+            Val::Map(vec![
+                (0, part("zq_torso", "AP_chest")),
+                (1, part("zq_hand", "AP_l_hand")),
+            ]),
+        )
+        .unwrap();
+        let bytes = rig.encode();
+        let doc = parse(&bytes);
+        let Some(Value::Map { entries, .. }) = doc.root().unwrap().get(1) else {
+            panic!("a map");
+        };
+        assert_eq!(entries.len(), 2);
+        let Value::Object(first) = &entries[0].1 else {
+            panic!("an object");
+        };
+        assert_eq!(
+            first.get(1).and_then(Value::as_bytes),
+            Some(&b"AP_chest"[..])
+        );
+        // A part field the class does not have is refused.
+        let bad = Val::Obj(Obj::new().with(9, Val::Int(1)));
+        assert!(matches!(
+            rig.set(1, Val::Map(vec![(0, bad)])),
+            Err(BuildError::NoSuchField { num: 9, .. })
+        ));
+        // Mixed lists are refused.
+        let mut class = Body::new(0x14).unwrap();
+        assert!(matches!(
+            class.set(0, Val::List(vec![Val::Int(1), Val::Str("x".into())])),
+            Err(BuildError::BadElements { .. })
+        ));
+        class.set(0, Val::List(vec![Val::Int(1); 18])).unwrap();
+        let bytes = class.encode();
+        let doc = parse(&bytes);
+        assert_eq!(
+            doc.root().unwrap().items(0).map(<[Value<'_>]>::len),
+            Some(18)
+        );
+    }
+
+    #[test]
+    fn pointers_carry_embedded_entities() {
+        // The ability bar's slots are objects (s1-gameplay-messages section 12.2); an item or ability
+        // rides in a pointer as an embedded entity, `01 01` and the entity framing.
+        let bar = Schema::get().component(0x194).unwrap();
+        assert_eq!(bar.field(0, 0).unwrap().kind, FieldType::Objectarray);
+        let entity = Val::Entity(EmbeddedEntity {
+            kind: 0x4e,
+            id: 77,
+            components: vec![(0x62, vec![0x1e])],
+        });
+        let section = Object {
+            fields: vec![Field {
+                number: 1,
+                value: tree(&entity, None),
+            }],
+        };
+        let bytes = binfab::encode_sections(&[section]);
+        let doc = parse(&bytes);
+        let Some(Value::Pointer(Pointer::Entity(read))) = doc.root().unwrap().get(1) else {
+            panic!("an embedded entity");
+        };
+        assert_eq!((read.kind, read.id), (0x4e, 77));
+        assert_eq!(read.component(0x62), Some(&[0x1e][..]));
+    }
+}

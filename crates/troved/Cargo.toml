@@ -13,6 +13,7 @@ trove-codec.workspace = true
 trove-frame.workspace = true
 trove-schema.workspace = true
 trove-content.workspace = true
+trove-entity.workspace = true
 trove-store.workspace = true
 trove-admin.workspace = true
 trove-world.workspace = true

@@ -1518,6 +1518,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "trove-entity"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_norway",
+ "thiserror 2.0.21",
+ "trove-content",
+]
+
+[[package]]
 name = "trove-frame"
 version = "0.1.0"
 dependencies = [
@@ -1685,6 +1695,7 @@ dependencies = [
  "trove-client",
  "trove-codec",
  "trove-content",
+ "trove-entity",
  "trove-frame",
  "trove-schema",
  "trove-store",

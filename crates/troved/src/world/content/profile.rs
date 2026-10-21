@@ -63,11 +63,13 @@ const CLASS_COUNT: usize = 18;
 const NAME_COMPONENT: u64 = 0x00;
 const NAME_SECTION: usize = 1;
 const NAME_FIELD: u64 = 2;
-/// The class progression: field 2 the active class (zigzag), field 4 the per-class levels
-/// (INFERRED).
+/// The class progression: field 2 the active class (zigzag), field 0 the per-class levels and
+/// field 4 per class zigzag 1 when the class is owned (FACT, docs/research/protocol-map/symptom.md
+/// section 4).
 const CLASS_COMPONENT: u64 = 0x14;
 const ACTIVE_CLASS_FIELD: u64 = 2;
-const LEVEL_FIELD: u64 = 4;
+const LEVEL_FIELD: u64 = 0;
+const OWNED_FIELD: u64 = 4;
 /// The transform: field 0 the position, three `f32`.
 const TRANSFORM_COMPONENT: u64 = 0x2E;
 const POSITION_FIELD: u64 = 0;
@@ -753,9 +755,8 @@ fn active_class(body: &[u8]) -> Option<i64> {
         .as_zigzag()
 }
 
-/// The class component with `class` active and, in the per-class levels (INFERRED, as the scrub
-/// reads them), level 1 for each of `owned` and `class` that is at 0; `None` when the component
-/// has no active class in one section.
+/// The class component with `class` active and each of `owned` and `class` marked owned, at level
+/// 1 where its level is 0; `None` when the component has no active class in one section.
 pub(super) fn with_class(body: &[u8], class: i64, owned: &[i64]) -> Option<Vec<u8>> {
     let mut doc = parse_complete(body)?;
     let [root] = doc.sections.as_mut_slice() else {
@@ -766,14 +767,16 @@ pub(super) fn with_class(body: &[u8], class: i64, owned: &[i64]) -> Option<Vec<u
             (ACTIVE_CLASS_FIELD, Value::Varint(value)) => *value = varint::zigzag(class),
             (ACTIVE_CLASS_FIELD, Value::Signed(value)) => *value = class,
             (ACTIVE_CLASS_FIELD, _) => return None,
-            (LEVEL_FIELD, Value::Vector { items, .. }) if items.len() == CLASS_COUNT => {
+            (LEVEL_FIELD | OWNED_FIELD, Value::Vector { items, .. })
+                if items.len() == CLASS_COUNT =>
+            {
                 for owned in owned.iter().chain([&class]) {
-                    if let Some(Value::Varint(level)) = usize::try_from(*owned)
+                    if let Some(Value::Varint(value)) = usize::try_from(*owned)
                         .ok()
                         .and_then(|index| items.get_mut(index))
-                        && *level == 0
+                        && *value == 0
                     {
-                        *level = varint::zigzag(1);
+                        *value = varint::zigzag(1);
                     }
                 }
             }
@@ -860,7 +863,7 @@ pub(crate) mod testing {
     }
 
     /// The components of a synthetic own entity, in order: name (empty slot), health, class
-    /// progression (starter at level 1), transform, the ability bar, and one holding the captured
+    /// progression (starter owned at level 1), transform, the ability bar, and one holding the captured
     /// own id as eight bytes at offset 1; plus `marker` as a string of a kept component.
     pub(crate) fn components(marker: &'static [u8]) -> Vec<(u64, Vec<u8>)> {
         let name = sections(vec![
@@ -875,16 +878,15 @@ pub(crate) mod testing {
         health.push(0x1e);
         let mut levels = vec![Value::Varint(0); CLASS_COUNT];
         levels[STARTER as usize] = Value::Varint(varint::zigzag(1));
+        let per_class = |items: Vec<Value<'static>>| Value::Vector {
+            items,
+            element: Element::Scalar(0),
+            header_extra: 0,
+        };
         let class = sections(vec![object(vec![
+            field(0, per_class(levels.clone())),
             field(2, Value::Varint(varint::zigzag(STARTER))),
-            field(
-                4,
-                Value::Vector {
-                    items: levels,
-                    element: Element::Scalar(0),
-                    header_extra: 0,
-                },
-            ),
+            field(4, per_class(levels)),
         ])]);
         let transform = sections(vec![object(vec![field(
             0,
@@ -1027,15 +1029,18 @@ mod tests {
         let class = parse_complete(component(&entity, 0x14)).unwrap();
         let root = class.root().unwrap();
         assert_eq!(root.get(2).unwrap().as_zigzag(), Some(4));
-        let levels: Vec<i64> = root
-            .items(4)
-            .unwrap()
-            .iter()
-            .map(|level| level.as_zigzag().unwrap())
-            .collect();
-        for (class, level) in levels.iter().enumerate() {
-            let owned = [1, 4, 6].contains(&class);
-            assert_eq!(*level, i64::from(owned), "class {class}");
+        // Levels (field 0) and the owned marker (field 4).
+        for number in [0, 4] {
+            let values: Vec<i64> = root
+                .items(number)
+                .unwrap()
+                .iter()
+                .map(|value| value.as_zigzag().unwrap())
+                .collect();
+            for (class, value) in values.iter().enumerate() {
+                let owned = [1, 4, 6].contains(&class);
+                assert_eq!(*value, i64::from(owned), "field {number}, class {class}");
+            }
         }
         let transform = parse_complete(component(&entity, 0x2e)).unwrap();
         let position: Vec<f32> = transform

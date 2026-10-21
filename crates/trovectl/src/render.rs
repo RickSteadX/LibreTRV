@@ -360,10 +360,11 @@ pub(crate) fn world_created(out: &mut dyn Write, world: &WorldSummary) -> io::Re
 pub(crate) fn world_reset(out: &mut dyn Write, report: &WorldResetReport) -> io::Result<()> {
     writeln!(
         out,
-        "reset world {} {}: {} block edits discarded",
+        "reset world {} {}: {} block edits and {} placed objects discarded",
         report.world.id,
         clean(&report.world.name),
-        report.chunk_edits_removed
+        report.chunk_edits_removed,
+        report.objects_removed
     )
 }
 

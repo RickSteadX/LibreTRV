@@ -13,6 +13,7 @@ trove-admin = { path = "crates/trove-admin" }
 trove-client = { path = "crates/trove-client" }
 trove-codec = { path = "crates/trove-codec" }
 trove-content = { path = "crates/trove-content" }
+trove-entity = { path = "crates/trove-entity" }
 trove-frame = { path = "crates/trove-frame" }
 trove-proto-gen = { path = "crates/trove-proto-gen" }
 trove-schema = { path = "crates/trove-schema" }

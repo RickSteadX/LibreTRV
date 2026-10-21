@@ -1,5 +1,6 @@
 //! SQLite persistence for troved: the account allow-list, imported profiles and their local
-//! progress, cornerstones, worlds and protected areas, chunk edits, and the append-only audit log
+//! progress, cornerstones, worlds and protected areas, chunk edits, placed objects, and the
+//! append-only audit log
 //! (docs/03-investigation-answers.md §2.7, docs/05-recommended-architecture.md).
 //!
 //! # Ownership and concurrency
@@ -15,8 +16,8 @@
 //! edits) commit on their own.
 //!
 //! Operations are grouped behind short-lived handles: [`Store::accounts`], [`Store::profile`],
-//! [`Store::import`], [`Store::cornerstones`], [`Store::worlds`], [`Store::chunk_edits`] and
-//! [`Store::audit`].
+//! [`Store::import`], [`Store::cornerstones`], [`Store::worlds`], [`Store::chunk_edits`],
+//! [`Store::objects`] and [`Store::audit`].
 //!
 //! # Import policy
 //!
@@ -147,6 +148,7 @@ mod error;
 mod ids;
 pub mod import;
 mod migrate;
+pub mod objects;
 pub mod profile;
 mod ts;
 pub mod worlds;
@@ -156,16 +158,19 @@ pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
 pub use chunks::{ChunkEdit, ChunkEdits};
 pub use cornerstones::{Cornerstone, CornerstoneRevision, Cornerstones, StagedCornerstone};
 pub use error::{Result, StoreError};
-pub use ids::{AccountId, AreaId, WorldId};
+pub use ids::{AccountId, AreaId, ObjectId, WorldId};
 pub use import::{
     ApplyMode, ApplyOptions, ApplyReport, Import, ImportAction, ImportKind, ImportState,
     ProfileTable, StagedRow, TableCounts,
 };
+pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
 pub use profile::{
     CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile, ProfileMeta,
     ProfileSnapshot, Profiles, RESET_ACTION, ResetReport, Tracked,
 };
-pub use worlds::{Aabb, InvalidAabb, NewWorld, ProtectedArea, World, WorldKind, Worlds};
+pub use worlds::{
+    Aabb, InvalidAabb, NewWorld, ProtectedArea, World, WorldKind, WorldReset, Worlds,
+};
 
 /// Tunables for [`Store::open_with`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,6 +288,11 @@ impl Store {
     /// Persisted chunk edits.
     pub fn chunk_edits(&mut self) -> ChunkEdits<'_> {
         ChunkEdits { store: self }
+    }
+
+    /// Placed objects.
+    pub fn objects(&mut self) -> PlacedObjects<'_> {
+        PlacedObjects { store: self }
     }
 
     /// The audit log.

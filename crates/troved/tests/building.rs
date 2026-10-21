@@ -28,8 +28,8 @@ const BUILDER_ACCOUNT: i64 = 1;
 const ITEM: i64 = 77_001;
 /// The placeholder palette's colour block, as the held item names it.
 const BLOCK_ITEM: &str = "placeable/block/color/placeholder_plaza";
-/// Its cell: kind 24, and H-A's data >> 16 of its value 0x808080 in r, g, b order.
-const BLOCK_CELL: (u16, u32, u16) = (24, 0x80, 0);
+/// Its cell: kind 24, and its value 0x808080 as the data word.
+const BLOCK_CELL: (u16, u32, u16) = (24, 0x80_8080, 0);
 /// Air as troved puts it back: sky light 15.
 const AIR_CELL: (u16, u32, u16) = (0, 0, 15);
 
@@ -100,7 +100,7 @@ fn place(actor: u64, counter: i64, pos: [i64; 3]) -> RawMessage {
     item_rpc(actor, net_event::SET_PLACEMENT, 50, counter, &payload, 201)
 }
 
-/// One changed cell: its block, and its kind, data >> 16 and light (H-A).
+/// One changed cell: its block, and its kind, data word and light.
 type Changed = ([i32; 3], (u16, u32, u16));
 
 /// The next `MAPDATA_BLOCK_CHANGE` on a map-data connection, cell by cell.
@@ -116,7 +116,7 @@ async fn expect_block_change(conn: &mut Client) -> Vec<Changed> {
                 corner[1] + i / 256,
                 corner[2] + i / 16 % 16,
             ];
-            (pos, (cell.kind, cell.data >> 16, cell.light))
+            (pos, (cell.kind, cell.data, cell.light))
         })
         .collect()
 }
@@ -284,7 +284,7 @@ async fn set_mode_and_a_probe_answer_their_player() {
     }
 
     // !probe 2 1 0: one cell 2 blocks ahead (facing +z, no SetInput yet) and 1 up, to the admin
-    // alone, as H-A reads it; nothing stored.
+    // alone; nothing stored.
     a.as_conn.send(&chat_line("!probe 2 1 0")).await;
     let reply = expect_system_line(&mut a.as_conn).await;
     assert!(reply.starts_with("Probe at 63, 86, 66"), "{reply}");

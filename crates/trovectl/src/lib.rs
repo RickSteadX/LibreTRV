@@ -579,6 +579,7 @@ mod tests {
                 pvp: false,
             },
             chunk_edits_removed: 12,
+            objects_removed: 3,
         };
         let mut out = Vec::new();
         let value = serde_json::to_value(&report).unwrap();
@@ -589,7 +590,7 @@ mod tests {
         print_result(&mut out, &mut err, false, &request, &value).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "reset world #2 hub: 12 block edits discarded\n"
+            "reset world #2 hub: 12 block edits and 3 placed objects discarded\n"
         );
     }
 

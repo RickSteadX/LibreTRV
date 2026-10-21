@@ -1,8 +1,9 @@
-//! Blueprint stamps end to end (docs/showcase.md step W6): an admin's `!stamp` of a synthetic
-//! blueprint reaches its own map-data connection and a trove-client watching in the same hub,
-//! `!unstamp` puts the ground back for both, and a stamp outlives a restart: a player who enters
-//! again is sent its blocks, while `!unstamp` has nothing to take back. Blocks come from the
-//! placeholder palette; the blueprint is built here.
+//! Blueprint stamps end to end (docs/showcase.md steps W6 and W7): an admin's `!stamp` of a
+//! synthetic blueprint reaches its own map-data connection and a trove-client watching in the same
+//! hub, its entity a placed object spawned on the admin's world connection; `!unstamp` puts the
+//! ground back for both and takes the object away, and a stamp outlives a restart: a player who
+//! enters again is sent its blocks and its object, while `!unstamp` has nothing to take back.
+//! Blocks come from the placeholder palette; the blueprint is built here.
 
 mod support;
 
@@ -30,12 +31,12 @@ const ADMIN_ACCOUNT: i64 = 1;
 /// without a facing it looks along +z.
 const OUTSIDE: [f32; 3] = [103.5, 85.0, 64.5];
 
-/// The placeholder palette's cells as H-A carries them: kind and data >> 16 (the value's blue
-/// byte, the bytes in r, g, b order), light 0. Its colour block is 0x808080, its glass 0x2d3b92,
-/// its metal 0xc0c0c0.
-const COLOUR: (u16, u32, u16) = (24, 0x80, 0);
-const GLASS: (u16, u32, u16) = (18, 0x92, 0);
-const METAL: (u16, u32, u16) = (24, 0xC0, 0);
+/// The placeholder palette's cells as the overrides carry them: kind, the whole data word (the
+/// material's value as it is) and light 0. Its colour block is 0x808080, its glass 0x2d3b92, its
+/// metal 0xc0c0c0.
+const COLOUR: (u16, u32, u16) = (24, 0x80_8080, 0);
+const GLASS: (u16, u32, u16) = (18, 0x2d_3b92, 0);
+const METAL: (u16, u32, u16) = (24, 0xc0_c0c0, 0);
 /// Air as troved puts it back: sky light 15.
 const AIR: (u16, u32, u16) = (0, 0, 15);
 
@@ -48,8 +49,20 @@ fn voxel(pos: [i32; 3], block_type: u16, [r, g, b]: [u8; 3], flags: u8) -> Voxel
     }
 }
 
-/// A small hut: two solid red voxels, a glass one above, a metal one behind, an anchor (left out)
-/// and one placed object (not placed yet).
+/// The prefab the hut's placed object names: the placeholder station's world entity.
+const STATION: &str = troved::world::tables::PLACEHOLDER_OBJECTS[0].1;
+
+/// The record of a placed object naming `path` in its field 6, the usual form.
+fn record(pos: [i32; 3], path: &str) -> BlueprintEntity {
+    let mut data = vec![0x68, u8::try_from(path.len()).unwrap()];
+    data.extend_from_slice(path.as_bytes());
+    data.push(0x1E);
+    BlueprintEntity { pos, data }
+}
+
+/// A small hut: two solid red voxels, a glass one above, a metal one behind, an anchor (left out
+/// as a block) and two entity records on it, a bare one and one naming the station, which
+/// becomes a placed object.
 fn hut() -> Blueprint {
     Blueprint {
         version: 5,
@@ -62,11 +75,31 @@ fn hut() -> Blueprint {
             voxel([0, 1, 0], 18, [40, 60, 150], 4),
             voxel([1, 1, 0], 5, [0, 0, 0], 8),
         ],
-        entities: vec![BlueprintEntity {
-            pos: [1, 1, 0],
-            data: vec![0x1E],
-        }],
+        entities: vec![
+            BlueprintEntity {
+                pos: [1, 1, 0],
+                data: vec![0x1E],
+            },
+            record([1, 1, 0], STATION),
+        ],
     }
+}
+
+/// The next placed object spawned on a world connection: its entity, prefab and position.
+async fn expect_object(conn: &mut Client) -> (u64, String, [f32; 3]) {
+    let message = conn.expect(wire::WorldSpawnEntity::TYPE_ID).await;
+    let shown = protocol::parse_object_spawn(&message).expect("a placed object");
+    (
+        shown.entity,
+        shown.asset_path.unwrap_or_default(),
+        shown.position.expect("a position"),
+    )
+}
+
+/// The next entity taken away on a world connection.
+async fn expect_gone(conn: &mut Client) -> u64 {
+    let message = conn.expect(wire::WorldEntityPosition::TYPE_ID).await;
+    protocol::parse_object_despawn(&message).expect("an entity taken away")
 }
 
 /// The admin's feet are at (103, 85, 64); the hut's voxels span x 0 to 1 and z 0 to 1, so its
@@ -91,7 +124,7 @@ fn air_where(cells: &[Changed]) -> Vec<Changed> {
     cells.iter().map(|&(pos, _)| (pos, AIR)).collect()
 }
 
-/// One changed cell: its block, and its kind, data >> 16 and light (H-A).
+/// One changed cell: its block, and its kind, data word and light.
 type Changed = ([i32; 3], (u16, u32, u16));
 
 fn block_of(chunk: [i32; 3], cell: u32) -> [i32; 3] {
@@ -112,7 +145,7 @@ async fn expect_block_change(conn: &mut Client) -> Vec<Changed> {
         .map(|cell| {
             (
                 block_of(corner, u32::from(cell.cell)),
-                (cell.kind, cell.data >> 16, cell.light),
+                (cell.kind, cell.data, cell.light),
             )
         })
         .collect()
@@ -190,23 +223,37 @@ async fn a_stamp_reaches_every_player_comes_back_out_and_outlives_a_restart() {
     assert_eq!(
         say(&mut admin, "!stamp E_TEST_HUT").await,
         "Stamped E_TEST_HUT at 103, 85, 66, turned 0: 4 blocks placed, 1 anchors and markers \
-         left out, 1 objects not placed yet; shown to 2 player(s). !unstamp takes it back."
+         left out, 1 objects placed, 1 objects not placed (refused, on a taken cell or without a \
+         prefab); shown to 2 player(s). !unstamp takes it back."
     );
     assert_eq!(sorted(expect_block_change(&mut admin.mapdata).await), HUT);
     assert_eq!(sorted(watched_block_change(&mut watcher).await), HUT);
+    // The anchor's object, on the anchor's cell (104, 86, 66).
+    let (object, path, at) = expect_object(&mut admin.world).await;
+    assert_eq!((path.as_str(), at), (STATION, [104.5, 86.0, 66.5]));
 
     // Taken back: the ground as it was (air above the flat floor), for both.
     assert_eq!(
         say(&mut admin, "!unstamp").await,
-        "Took E_TEST_HUT back: 4 blocks restored."
+        "Took E_TEST_HUT back: 4 blocks restored, 1 objects removed."
     );
+    assert_eq!(expect_gone(&mut admin.world).await, object);
+    // The blocks, then the object's cell (air already).
     assert_eq!(
         sorted(expect_block_change(&mut admin.mapdata).await),
         air_where(&HUT)
     );
     assert_eq!(
+        expect_block_change(&mut admin.mapdata).await,
+        [([104, 86, 66], AIR)]
+    );
+    assert_eq!(
         sorted(watched_block_change(&mut watcher).await),
         air_where(&HUT)
+    );
+    assert_eq!(
+        watched_block_change(&mut watcher).await,
+        [([104, 86, 66], AIR)]
     );
     assert_eq!(
         say(&mut admin, "!unstamp").await,
@@ -224,6 +271,9 @@ async fn a_stamp_reaches_every_player_comes_back_out_and_outlives_a_restart() {
         TURNED
     );
     assert_eq!(sorted(watched_block_change(&mut watcher).await), TURNED);
+    // The object turned with the hut: its anchor (1, 1, 0) goes to (0, 1, -1).
+    let (_, _, turned_at) = expect_object(&mut admin.world).await;
+    assert_eq!(turned_at, [103.5, 86.0, 66.5]);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
     drain_until(&mut watcher, deadline).await;
     watcher.close().await;
@@ -237,6 +287,8 @@ async fn a_stamp_reaches_every_player_comes_back_out_and_outlives_a_restart() {
         sorted(expect_block_change(&mut again.mapdata).await),
         TURNED
     );
+    let (_, path, at) = expect_object(&mut again.world).await;
+    assert_eq!((path.as_str(), at), (STATION, turned_at));
     assert_eq!(
         say(&mut again, "!unstamp").await,
         "You have no stamp to take back."
@@ -246,7 +298,7 @@ async fn a_stamp_reaches_every_player_comes_back_out_and_outlives_a_restart() {
 
     // Each stamp and take-back left one audit row, as the server, naming the account.
     let mut store = Store::open(&harness.db_path).unwrap();
-    let rows = store.audit().tail(10, Some("world.")).unwrap();
+    let rows = store.audit().tail(20, Some("world.")).unwrap();
     let stamps: Vec<(&str, &str)> = rows
         .iter()
         .filter(|row| row.action.contains("stamp"))
@@ -275,6 +327,31 @@ async fn a_stamp_reaches_every_player_comes_back_out_and_outlives_a_restart() {
         rows.iter()
             .filter(|row| row.action.contains("stamp"))
             .all(|row| row.actor.kind_str() == "server")
+    );
+    // The objects, one row with each stamp and take-back.
+    let objects: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|row| row.action.contains("objects"))
+        .map(|row| (row.action.as_str(), row.note.as_deref().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        objects,
+        [
+            (
+                "world.place_objects",
+                "E_TEST_HUT at 103, 85, 66 turned 0; asked in chat by account:1; 1 placed, 0 \
+                 refused"
+            ),
+            (
+                "world.remove_objects",
+                "E_TEST_HUT taken back; asked in chat by account:1; 1 removed, 0 missing"
+            ),
+            (
+                "world.place_objects",
+                "e_test_hut at 103, 85, 67 turned 90; asked in chat by account:1; 1 placed, 0 \
+                 refused"
+            ),
+        ]
     );
 }
 

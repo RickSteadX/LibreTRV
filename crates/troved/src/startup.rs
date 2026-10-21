@@ -42,18 +42,20 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 use trove_codec::FoundOffsets;
-use trove_content::BuildFingerprint;
+use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use trove_world::WorldContent;
 
-use crate::config::{Config, ContentSource};
+use crate::config::{Config, ContentSource, PlayerSource};
 use crate::protocol;
+use crate::world::classes::CLASS_NUMBERS;
 use crate::world::columns::HubColumns;
 use crate::world::content::{
-    AssembledEntryContent, AssembledError, CapturedEntryContent, CapturedError, ClassTemplates,
-    ClassTemplatesError, ComponentStubs, ComponentStubsError, ProductBooks, ProductBooksError,
-    ProfileTemplate, ProfileTemplateError, SpawnTemplates, SpawnTemplatesError, WorldEntryContent,
+    AssembledEntryContent, AssembledError, BaseStats, BuiltEntryContent, CapturedEntryContent,
+    CapturedError, ClassTemplates, ClassTemplatesError, ComponentStubs, ComponentStubsError,
+    PlayerBuilder, ProductBooks, ProductBooksError, ProfileTemplate, ProfileTemplateError,
+    SpawnTemplates, SpawnTemplatesError, WorldEntryContent,
 };
 use crate::world::tables;
 
@@ -92,6 +94,8 @@ pub struct Prepared {
     /// The entry content and the profile template together (with the stubs, when given), when
     /// both are configured.
     pub assembled: Option<Arc<AssembledEntryContent>>,
+    /// The entry content with players built by troved, with `world.player: built`.
+    pub built: Option<Arc<BuiltEntryContent>>,
     /// The spawn templates, when `world.spawn_templates` names a file.
     pub spawn_templates: Option<Arc<SpawnTemplates>>,
     /// The store's product books, when `world.product_books` names a file.
@@ -101,10 +105,14 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// What players get when they enter a world: the assembled entry when a profile template is
-    /// configured, else the captured entry; `None` for troved's minimal entry.
+    /// What players get when they enter a world: the built entry with `world.player: built`, the
+    /// assembled entry when a profile template is configured, else the captured entry; `None` for
+    /// troved's minimal entry.
     #[must_use]
     pub fn world_entry(&self) -> Option<Arc<dyn WorldEntryContent>> {
+        if let Some(built) = &self.built {
+            return Some(Arc::clone(built) as Arc<dyn WorldEntryContent>);
+        }
         match (&self.assembled, &self.entry_content) {
             (Some(assembled), _) => Some(Arc::clone(assembled) as Arc<dyn WorldEntryContent>),
             (None, Some(captured)) => Some(Arc::clone(captured) as Arc<dyn WorldEntryContent>),
@@ -214,6 +222,9 @@ pub enum StartupError {
         /// Why (fixed text and addresses).
         reason: String,
     },
+    /// The player builder could not load its game data (`world.player: built`).
+    #[error("world.player: built: {0}")]
+    PlayerBuilder(String),
     /// The spawn template file could not be used.
     #[error(
         "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
@@ -530,6 +541,52 @@ pub fn load_component_stubs(config: &Config) -> Result<Option<Arc<ComponentStubs
         .transpose()
 }
 
+/// Step 5, with `world.player: built`: the shared entry file with players built from the install's
+/// class and skin files ([`BuiltEntryContent`]); `None` for `world.player: template`. Nothing of a
+/// captured profile reaches a player, so no listen address is refused.
+///
+/// # Errors
+///
+/// [`StartupError::EntryExposure`] for a missing or `troveps-world-entry/1` entry file;
+/// [`StartupError::PlayerBuilder`] when the install lacks a class or skin file.
+pub fn load_built_entry(
+    config: &Config,
+    captured: Option<&Arc<CapturedEntryContent>>,
+) -> Result<Option<Arc<BuiltEntryContent>>, StartupError> {
+    if config.world.player != PlayerSource::Built {
+        return Ok(None);
+    }
+    let Some(captured) = captured else {
+        return Err(StartupError::EntryExposure {
+            key: "world.entry_content",
+            reason: "world.player: built needs the troveps-world-entry/2 file".to_owned(),
+        });
+    };
+    let stem = config
+        .world
+        .starter_class
+        .as_deref()
+        .unwrap_or(DEFAULT_STARTER_CLASS);
+    let starter = CLASS_NUMBERS
+        .iter()
+        .find(|(_, known)| *known == stem)
+        .map(|(number, _)| *number)
+        .ok_or_else(|| StartupError::PlayerBuilder(format!("no class file stem {stem:?}")))?;
+    let install = Install::open(&config.install.path)
+        .map_err(|error| StartupError::PlayerBuilder(error.to_string()))?;
+    let players = PlayerBuilder::load(&install, BaseStats::troved())
+        .map_err(|error| StartupError::PlayerBuilder(error.to_string()))?;
+    BuiltEntryContent::new(Arc::clone(captured), Arc::new(players), starter)
+        .map(|built| Some(Arc::new(built)))
+        .map_err(|error| StartupError::EntryExposure {
+            key: "world.entry_content",
+            reason: error.to_string(),
+        })
+}
+
+/// The class a built player starts in when `world.starter_class` is absent.
+pub const DEFAULT_STARTER_CLASS: &str = "knight";
+
 /// Step 5: whether the entry content and the profile template may be served on the configured
 /// listen addresses, and the two put together when both are there, the others' view cut to
 /// `stubs` when given.
@@ -798,12 +855,24 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             warn!("{warning}");
         }
     }
-    let assembled = check_entry_exposure(
-        config,
-        entry_content.as_ref(),
-        profile_template.as_ref(),
-        component_stubs.as_deref(),
-    )?;
+    let built = load_built_entry(config, entry_content.as_ref())?;
+    if let Some(built) = &built {
+        info!(
+            classes = CLASS_NUMBERS.len(),
+            stats = ?built.players().stats(),
+            "players are built by troved from the game's data (world.player: built)"
+        );
+    }
+    let assembled = if built.is_some() {
+        None
+    } else {
+        check_entry_exposure(
+            config,
+            entry_content.as_ref(),
+            profile_template.as_ref(),
+            component_stubs.as_deref(),
+        )?
+    };
     if let Some(assembled) = &assembled {
         info!(
             summary = %assembled.others().summary(),
@@ -861,6 +930,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         profile_template,
         component_stubs,
         assembled,
+        built,
         spawn_templates,
         product_books,
         class_templates,
@@ -1102,7 +1172,26 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     let entry_loaded = config.world.entry_content.is_none() || loaded_entry.is_some();
     let template_loaded = config.world.profile_template.is_none() || loaded_template.is_some();
     let stubs_loaded = config.world.component_stubs.is_none() || loaded_stubs.is_some();
-    if entry_loaded && template_loaded && stubs_loaded {
+    if entry_loaded && config.world.player == PlayerSource::Built {
+        match load_built_entry(&config, loaded_entry.as_ref()) {
+            Ok(Some(built)) => {
+                let _ = writeln!(
+                    report,
+                    "players: built by troved from the game's data ({} classes, base stats {:?}); \
+                     a new player owns {} only",
+                    CLASS_NUMBERS.len(),
+                    built.players().stats(),
+                    config
+                        .world
+                        .starter_class
+                        .as_deref()
+                        .unwrap_or(DEFAULT_STARTER_CLASS)
+                );
+            }
+            Ok(None) => {}
+            Err(error) => problem(&mut report, error.to_string()),
+        }
+    } else if entry_loaded && template_loaded && stubs_loaded {
         match check_entry_exposure(
             &config,
             loaded_entry.as_ref(),

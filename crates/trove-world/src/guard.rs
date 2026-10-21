@@ -6,7 +6,8 @@
 //! for its owner), [`authorize_stamp`] for each block of an admin's blueprint stamp (the same, with
 //! every cornerstone refused) and [`authorize_volume`] for placing a cornerstone (the whole volume
 //! inside the bounds, overlapping no protected area and no other player's cornerstone). The permit
-//! types have private fields, so no other module can make one.
+//! types have private fields, so no other module can make one. Placed objects pass the same checks
+//! ([`authorize_object`]) before they are placed or taken away.
 //!
 //! Three writes need no permit, because none places a new block: restoring persisted edits when
 //! an instance loads (they passed the checks when they were made; an area protected later stops
@@ -114,6 +115,22 @@ pub(crate) fn authorize_stamp(
         pos,
         target: EditTarget::World,
     })
+}
+
+/// Checks that a placed object may stand at, or be taken from, `pos`: for a player the checks of
+/// [`authorize_block`] (an object inside the player's own cornerstone stays a world object), for
+/// the server (`None`, an admin's stamp or command) those of [`authorize_stamp`]. Objects are
+/// written to the store directly, so no permit is issued; whether the cell is free is the
+/// instance's check.
+pub(crate) fn authorize_object(
+    rules: &Rules<'_>,
+    editor: Option<AccountId>,
+    pos: BlockPos,
+) -> Result<(), RejectReason> {
+    match editor {
+        Some(editor) => authorize_block(rules, editor, pos).map(|_| ()),
+        None => authorize_stamp(rules, pos).map(|_| ()),
+    }
 }
 
 /// Proof that a cornerstone volume passed [`authorize_volume`] for its owner.

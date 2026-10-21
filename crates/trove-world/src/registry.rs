@@ -10,15 +10,15 @@
 //! and runs the registry off the async runtime (trove-store's crate docs), so blocking SQLite
 //! calls are fine here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
 use tracing::{error, info, warn};
 use trove_store::{
-    Aabb, AccountId, Actor, AreaId, AuditRecord, NewWorld, ProfileMeta, ProtectedArea, Store,
-    World, WorldId, WorldKind,
+    Aabb, AccountId, Actor, AreaId, AuditRecord, NewObject, NewWorld, ObjectId, ProfileMeta,
+    ProtectedArea, Store, World, WorldId, WorldKind,
 };
 
 use crate::block::{Block, BlockCatalog};
@@ -32,6 +32,7 @@ use crate::guard::Protection;
 use crate::instance::{
     Arrival, EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };
+use crate::objects::{ObjectSpec, ObjectView};
 use crate::provisional;
 use crate::terrain::FlatTerrain;
 use crate::voxels::{self, VoxelSet};
@@ -298,7 +299,52 @@ pub struct CornerstoneRemoval {
 pub struct ResetOutcome {
     /// Edited cells the store discarded.
     pub removed_chunks: usize,
-    /// Reverted blocks for the world's players (empty when it is not loaded).
+    /// Placed objects the store discarded.
+    pub removed_objects: usize,
+    /// Reverted blocks and removed objects for the world's players (empty when it is not
+    /// loaded).
+    pub events: Vec<Outgoing>,
+}
+
+/// The result of a player's placement of an object ([`Registry::place_object`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectPlacement {
+    /// The object, as stored.
+    pub object: ObjectView,
+    /// [`crate::WorldEvent::ObjectPlaced`] for every player of the world, the placer included.
+    pub events: Vec<Outgoing>,
+}
+
+/// The result of a player's removal of its object ([`Registry::remove_object`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectRemoval {
+    /// The object that went.
+    pub object: ObjectView,
+    /// [`crate::WorldEvent::ObjectRemoved`] for every player of the world, the remover included.
+    pub events: Vec<Outgoing>,
+}
+
+/// The result of [`Registry::admin_place_objects`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectsPlaced {
+    /// The objects placed, in the order asked.
+    pub placed: Vec<ObjectView>,
+    /// Objects refused: outside the bounds, protected, in a cornerstone, on a cell that holds a
+    /// block or an object, past [`crate::MAX_WORLD_OBJECTS`], or a path or rotation that cannot
+    /// be stored.
+    pub refused: usize,
+    /// The objects for every player of the world.
+    pub events: Vec<Outgoing>,
+}
+
+/// The result of [`Registry::admin_remove_objects`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectsRemoved {
+    /// The objects removed.
+    pub removed: Vec<ObjectView>,
+    /// Ids no object of the world has (any more).
+    pub missing: usize,
+    /// The removals for every player of the world.
     pub events: Vec<Outgoing>,
 }
 
@@ -1056,6 +1102,75 @@ impl Registry {
         self.located_mut(session)?.edit(session, pos, block)
     }
 
+    // ----- placed objects -----
+
+    /// A player places an object spawned from `path` on the block cell `cell`, turned by
+    /// `rotation` quarter turns (crate::objects). Refused ([`WorldError::EditRejected`]) outside
+    /// the world's bounds, inside a protected area or another player's cornerstone, on a cell
+    /// that holds a block or an object, past [`crate::MAX_WORLD_OBJECTS`], or for a path or
+    /// rotation that cannot be stored. The object is stored at once (a gameplay write, not
+    /// audited) and shown to every player of the world.
+    pub fn place_object(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        path: &str,
+        cell: BlockPos,
+        rotation: u8,
+    ) -> Result<ObjectPlacement, WorldError> {
+        let (world, account) = self.account_in(session)?;
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownSession(session))?;
+        let spec = ObjectSpec {
+            path: path.to_owned(),
+            cell,
+            rotation,
+        };
+        instance
+            .check_object_site(Some(account), &spec, &HashSet::new())
+            .map_err(|reason| instance.object_rejection(cell, reason))?;
+        let stored = store.objects().place(
+            world,
+            &NewObject {
+                path: spec.path,
+                pos: cell.to_array(),
+                rotation,
+                owner: Some(account),
+            },
+        )?;
+        let object = ObjectView::from(stored);
+        let events = instance.add_object(object.clone());
+        Ok(ObjectPlacement { object, events })
+    }
+
+    /// A player takes its own object at `cell` away. Refused ([`WorldError::EditRejected`]) when
+    /// none stands there, when it is not the player's, or where the guard refuses the player an
+    /// edit (outside the bounds, protected, another's cornerstone). Removed from the store at once
+    /// (not audited) and from every player's view. Admins take any object with
+    /// [`Registry::admin_remove_objects`].
+    pub fn remove_object(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        cell: BlockPos,
+    ) -> Result<ObjectRemoval, WorldError> {
+        let (world, account) = self.account_in(session)?;
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownSession(session))?;
+        let id = instance
+            .check_object_removal(account, cell)
+            .map_err(|reason| instance.object_rejection(cell, reason))?;
+        store.objects().remove(id)?;
+        let (object, events) = instance
+            .take_object(id)
+            .ok_or(WorldError::UnknownSession(session))?;
+        Ok(ObjectRemoval { object, events })
+    }
+
     // ----- cornerstones -----
 
     /// Places the player's cornerstone with its anchor at `anchor`, restoring its latest saved
@@ -1505,9 +1620,137 @@ impl Registry {
         })
     }
 
-    /// `trovectl world reset`: discards every block edit of a world (audited as `world.reset`),
-    /// unsaved ones included, and reverts the blocks for the players in it. Protected areas and
-    /// cornerstones stay.
+    /// Places objects in a loaded world for an admin (a blueprint stamp's, troved's `!stamp`):
+    /// each goes through the guard as a stamp's block does (inside the bounds, outside every
+    /// protected area and every cornerstone) and needs a cell that holds air and no object, none
+    /// named before it in `objects` included. The objects that pass are stored with `owner` and one
+    /// audit row, `world.place_objects` with `actor`, `note` and the counts, in one transaction;
+    /// when none passes the row is written alone. The caller vouches for the actor, as for
+    /// [`Registry::admin_stamp`]. Every player of the world sees the objects.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownWorld`] when the world is not loaded, [`WorldError::Store`] when the
+    /// store fails (nothing is placed then).
+    pub fn admin_place_objects(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        objects: &[ObjectSpec],
+        owner: Option<AccountId>,
+        note: Option<&str>,
+    ) -> Result<ObjectsPlaced, WorldError> {
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let mut taken = HashSet::new();
+        let mut wanted = Vec::new();
+        for spec in objects {
+            if instance.check_object_site(None, spec, &taken).is_ok() {
+                taken.insert(spec.cell);
+                wanted.push(NewObject {
+                    path: spec.path.clone(),
+                    pos: spec.cell.to_array(),
+                    rotation: spec.rotation,
+                    owner,
+                });
+            }
+        }
+        let refused = objects.len() - wanted.len();
+        let counts = format!("{} placed, {refused} refused", wanted.len());
+        if wanted.is_empty() {
+            audit_world(store, actor, "world.place_objects", world, note, &counts)?;
+            return Ok(ObjectsPlaced {
+                placed: Vec::new(),
+                refused,
+                events: Vec::new(),
+            });
+        }
+        let target = format!("world:{}", world.0);
+        let note = note.map_or_else(|| counts.clone(), |note| format!("{note}; {counts}"));
+        let record = AuditRecord {
+            action: "world.place_objects",
+            target: Some(&target),
+            note: Some(&note),
+            ..AuditRecord::default()
+        };
+        let stored = store
+            .objects()
+            .place_all(world, &wanted, Some((actor, &record)))?;
+        let mut placed = Vec::with_capacity(stored.len());
+        let mut events = Vec::new();
+        for object in stored.into_iter().map(ObjectView::from) {
+            events.extend(instance.add_object(object.clone()));
+            placed.push(object);
+        }
+        info!(world = %world, placed = placed.len(), refused, "objects placed for an admin");
+        Ok(ObjectsPlaced {
+            placed,
+            refused,
+            events,
+        })
+    }
+
+    /// Removes objects of a loaded world for an admin (troved's `!pickup`, `!unstamp`, an admin's
+    /// block tool), whoever placed them: those of `ids` the world holds go from the store with one
+    /// audit row, `world.remove_objects` with `actor`, `note` and the counts, in one transaction,
+    /// then from every player's view. The caller vouches for the actor.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::admin_place_objects`].
+    pub fn admin_remove_objects(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        ids: &[ObjectId],
+        note: Option<&str>,
+    ) -> Result<ObjectsRemoved, WorldError> {
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let mut seen = HashSet::new();
+        let present: Vec<ObjectId> = ids
+            .iter()
+            .copied()
+            .filter(|id| instance.object(*id).is_some() && seen.insert(*id))
+            .collect();
+        let missing = ids.len() - present.len();
+        let counts = format!("{} removed, {missing} missing", present.len());
+        let target = format!("world:{}", world.0);
+        let note = note.map_or_else(|| counts.clone(), |note| format!("{note}; {counts}"));
+        let record = AuditRecord {
+            action: "world.remove_objects",
+            target: Some(&target),
+            note: Some(&note),
+            ..AuditRecord::default()
+        };
+        store
+            .objects()
+            .remove_all(&present, Some((actor, &record)))?;
+        let mut removed = Vec::with_capacity(present.len());
+        let mut events = Vec::new();
+        for id in present {
+            if let Some((object, gone)) = instance.take_object(id) {
+                removed.push(object);
+                events.extend(gone);
+            }
+        }
+        info!(world = %world, removed = removed.len(), missing, "objects removed for an admin");
+        Ok(ObjectsRemoved {
+            removed,
+            missing,
+            events,
+        })
+    }
+
+    /// `trovectl world reset`: discards every block edit and placed object of a world (audited as
+    /// `world.reset`), unsaved edits included, and reverts the blocks and takes the objects away
+    /// for the players in it. Protected areas and cornerstones stay.
     pub fn admin_reset(
         &mut self,
         store: &mut Store,
@@ -1515,14 +1758,19 @@ impl Registry {
         world: WorldId,
     ) -> Result<ResetOutcome, WorldError> {
         require_admin(actor, "world.reset")?;
-        let removed_chunks = store.worlds().reset(actor, world)?;
+        let removed = store.worlds().reset(actor, world)?;
         let events = self
             .instances
             .get_mut(&world)
-            .map(Instance::reset_edits)
+            .map(|instance| {
+                let mut events = instance.reset_edits();
+                events.extend(instance.clear_objects());
+                events
+            })
             .unwrap_or_default();
         Ok(ResetOutcome {
-            removed_chunks,
+            removed_chunks: removed.chunks,
+            removed_objects: removed.objects,
             events,
         })
     }

@@ -11,16 +11,18 @@
 //! | `!spawn <name> [count]` | brings 1 to [`MAX_SPAWN_COUNT`] mobs `name` of the mob table ([`protocol::mobs`]) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
 //! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
 //! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
-//! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, a data word of `hi << 16`, light `light` (each 0 to 65535), to test which override list carries what (hypothesis H-A, [`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
-//! | `!stamp <name> [0\|90\|180\|270]` | stamps the game's blueprint `name` (its file stem) into the admin's world as blocks, in front of the admin, turned by the given degrees or else with the admin's facing; every block goes through the world's guard, the stamp is stored like any edit and audited as the server, naming the account ([`crate::world::host::WorldHost::stamp`], [`crate::world::stamp`]) |
-//! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
+//! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, the data word `hi`, light `light` (each 0 to 65535), to see a cell the override lists carry ([`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
+//! | `!stamp <name> [0\|90\|180\|270]` | stamps the game's blueprint `name` (its file stem) into the admin's world as blocks and its entities as placed objects of the server, in front of the admin, turned by the given degrees or else with the admin's facing; every block and object goes through the world's guard, the stamp is stored like any edit and audited as the server, naming the account ([`crate::world::host::WorldHost::stamp`], [`crate::world::stamp`]) |
+//! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since, and its objects still there; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
+//! | `!pickup` | takes the placed object nearest the admin within reach away, whoever placed it; audited as the server, naming the account; the inventory is not credited ([`crate::world::host::WorldHost::pickup`]) |
 //! | `!blueprints <prefix>` | lists at most [`MAX_LISTED`] blueprint names that start with `prefix` |
 //!
 //! Blueprint names are ASCII letters, digits, `_`, `-` and `.`, at most [`MAX_BLUEPRINT_NAME`]
 //! long (the few stems with spaces or brackets cannot be named). The install's blueprints are
 //! indexed on the first `!stamp` or `!blueprints`, and each blueprint is read off the async
 //! runtime. The last stamp of each admin is kept in memory only: after a restart the stamped
-//! blocks stay and `!unstamp` has nothing to take back.
+//! blocks and objects stay and `!unstamp` has nothing to take back. A blueprint entity whose
+//! prefab the install lacks is not placed.
 //!
 //! A mob is a copy of a birth the official server sent, from the templates of
 //! `world.spawn_templates` ([`crate::SpawnTemplates`]); without them `!spawn` says that none are
@@ -30,7 +32,7 @@
 //! or a bad argument gets a short system line saying so. Chat text is never logged: a command is
 //! logged by its name (`unknown` for any other) and its outcome.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use tracing::{info, warn};
 use trove_content::kiwi::Cell;
@@ -41,7 +43,8 @@ use crate::protocol::{self, Mob};
 use crate::server::Shared;
 use crate::sessions::Session;
 use crate::world::host::{
-    OBJECT_OFFSETS, ObjectIds, ObjectRefusal, PvpRefusal, StampRefusal, Stamped, Whereabouts,
+    OBJECT_OFFSETS, ObjectIds, ObjectRefusal, PickupRefusal, PvpRefusal, StampRefusal, Stamped,
+    Whereabouts,
 };
 use crate::world::stamp::{BlueprintError, MAX_STAMP_VOXELS, QuarterTurn};
 
@@ -115,7 +118,7 @@ pub(crate) enum Command {
     Despawn,
     /// `!pvp`: report the switch (`None`) or set it.
     Pvp(Option<bool>),
-    /// `!probe`: one cell's override lists, as H-A reads them.
+    /// `!probe`: one cell's override lists.
     Probe {
         kind: u16,
         hi: u16,
@@ -129,6 +132,8 @@ pub(crate) enum Command {
     },
     /// `!unstamp`: the admin's last stamp taken back.
     Unstamp,
+    /// `!pickup`: the placed object nearest the admin taken away.
+    Pickup,
     /// `!blueprints`: names that start with `prefix` (it passed [`blueprint_name`]).
     Blueprints {
         prefix: String,
@@ -147,6 +152,7 @@ impl Command {
             Self::Probe { .. } => "probe",
             Self::Stamp { .. } => "stamp",
             Self::Unstamp => "unstamp",
+            Self::Pickup => "pickup",
             Self::Blueprints { .. } => "blueprints",
         }
     }
@@ -221,6 +227,8 @@ fn parse(text: &str) -> Option<Result<Command, CommandError>> {
         parse_stamp(&args)
     } else if is("unstamp") {
         bare(Command::Unstamp, "Usage: !unstamp")
+    } else if is("pickup") {
+        bare(Command::Pickup, "Usage: !pickup")
     } else if is("blueprints") {
         parse_blueprints(&args)
     } else {
@@ -362,7 +370,7 @@ fn help_text() -> String {
     format!(
         "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn, \
          !pvp [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
-         !unstamp, !blueprints <prefix>. {}",
+         !unstamp, !blueprints <prefix>, !pickup. {}",
         names_line()
     )
 }
@@ -392,6 +400,7 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
         Command::Probe { kind, hi, light } => probe(shared, account, kind, hi, light).await,
         Command::Stamp { name, rotation } => stamp(shared, account, name, rotation).await,
         Command::Unstamp => unstamp(shared, account).await,
+        Command::Pickup => pickup(shared, account).await,
         Command::Blueprints { prefix } => list_blueprints(shared, prefix).await,
         Command::Despawn => {
             let removed = shared
@@ -450,7 +459,7 @@ async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
 async fn probe(shared: &Shared, account: AccountId, kind: u16, hi: u16, light: u16) -> Reply {
     let cell = Cell {
         kind,
-        data: u32::from(hi) << 16,
+        data: u32::from(hi),
         light,
     };
     let sent = shared
@@ -461,7 +470,7 @@ async fn probe(shared: &Shared, account: AccountId, kind: u16, hi: u16, light: u
         Ok(Some([x, y, z])) => Reply::new(
             "sent",
             format!(
-                "Probe at {x}, {y}, {z}: list 1 (kind) {kind}, list 2 (data >> 16) {hi}, \
+                "Probe at {x}, {y}, {z}: list 1 (kind) {kind}, list 2 (data word) {hi}, \
                  list 3 (light) {light}. Nothing is stored."
             ),
         ),
@@ -496,8 +505,21 @@ async fn stamp(
         return Reply::new("no blueprints", NO_BLUEPRINTS);
     };
     let wanted = name.clone();
-    let blueprint = match tokio::task::spawn_blocking(move || blueprints.load(&wanted)).await {
-        Ok(Ok(blueprint)) => blueprint,
+    // The blueprint, and the prefabs its entities name that the install lacks (not placed).
+    let loaded = tokio::task::spawn_blocking(move || {
+        let blueprint = blueprints.load(&wanted)?;
+        let missing: HashSet<String> = blueprint
+            .entities
+            .iter()
+            .filter_map(|entity| entity.prefab_path())
+            .filter(|path| !blueprints.has_prefab(path))
+            .map(str::to_owned)
+            .collect();
+        Ok::<_, BlueprintError>((blueprint, missing))
+    })
+    .await;
+    let (blueprint, missing) = match loaded {
+        Ok(Ok(loaded)) => loaded,
         Ok(Err(error)) => return blueprint_unavailable(&name, &error),
         Err(error) => {
             warn!(%error, "reading a blueprint failed");
@@ -508,7 +530,15 @@ async fn stamp(
     let stamped = shared
         .store
         .call_world(move |store, world| {
-            world.stamp(store, account, &stamped_name, &blueprint, rotation)
+            let spawnable = |path: &str| !missing.contains(path);
+            world.stamp(
+                store,
+                account,
+                &stamped_name,
+                &blueprint,
+                rotation,
+                &spawnable,
+            )
         })
         .await;
     match stamped {
@@ -533,7 +563,11 @@ fn stamped_text(name: &str, stamped: &Stamped) -> String {
         ),
         (stamped.skipped, "anchors and markers left out"),
         (stamped.unmapped, "without a matching block"),
-        (stamped.entities, "objects not placed yet"),
+        (stamped.objects, "objects placed"),
+        (
+            stamped.objects_left,
+            "objects not placed (refused, on a taken cell or without a prefab)",
+        ),
     ] {
         if count > 0 {
             text.push_str(&format!(", {count} {what}"));
@@ -549,9 +583,10 @@ fn stamped_text(name: &str, stamped: &Stamped) -> String {
 fn stamp_refused(name: &str, refusal: &StampRefusal) -> Reply {
     match refusal {
         StampRefusal::NotInWorld => Reply::new("not in a world", NOT_IN_WORLD),
-        StampRefusal::Empty => {
-            Reply::new("empty blueprint", format!("{name} has no blocks to place."))
-        }
+        StampRefusal::Empty => Reply::new(
+            "empty blueprint",
+            format!("{name} has no blocks or objects to place."),
+        ),
         StampRefusal::TooLarge { voxels } => Reply::new(
             "too large",
             format!(
@@ -600,10 +635,45 @@ async fn unstamp(shared: &Shared, account: AccountId) -> Reply {
                     unstamped.refused
                 ));
             }
+            if unstamped.objects > 0 {
+                text.push_str(&format!(", {} objects removed", unstamped.objects));
+            }
             text.push('.');
             Reply::new("taken back", text)
         }
         Ok(Err(refusal)) => stamp_refused("", &refusal),
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
+/// `!pickup`: the placed object nearest the admin taken away (module docs).
+async fn pickup(shared: &Shared, account: AccountId) -> Reply {
+    let taken = shared
+        .store
+        .call_world(move |store, world| world.pickup(store, account))
+        .await;
+    match taken {
+        Ok(Ok(picked)) => {
+            let [x, y, z] = picked.cell;
+            Reply::new(
+                "picked up",
+                format!(
+                    "Picked up {} at {x}, {y}, {z}. Your inventory is not credited.",
+                    picked.path
+                ),
+            )
+        }
+        Ok(Err(PickupRefusal::NotInWorld)) => Reply::new("not in a world", NOT_IN_WORLD),
+        Ok(Err(PickupRefusal::NothingNear)) => {
+            Reply::new("nothing near", "No placed object is within reach.")
+        }
+        Ok(Err(PickupRefusal::World(error))) => {
+            warn!(%error, "a pick-up could not be carried out");
+            Reply::new(
+                "not stored",
+                "The pick-up could not be carried out; see troved's log.",
+            )
+        }
         Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
     }
 }
@@ -758,6 +828,7 @@ mod tests {
             "stamp" => STAMP_USAGE,
             "blueprints" => BLUEPRINTS_USAGE,
             "unstamp" => "Usage: !unstamp",
+            "pickup" => "Usage: !pickup",
             "help" => "Usage: !help",
             "where" => "Usage: !where",
             _ => "Usage: !despawn",
@@ -939,6 +1010,9 @@ mod tests {
         }
         assert_eq!(parse("!unstamp"), Some(Ok(Command::Unstamp)));
         assert_eq!(parse("!unstamp now"), usage("unstamp"));
+        assert_eq!(parse("!PickUp"), Some(Ok(Command::Pickup)));
+        assert_eq!(parse("!pickup all"), usage("pickup"));
+        assert_eq!(Command::Pickup.name(), "pickup");
         assert_eq!(
             parse("!blueprints E_F_"),
             Some(Ok(Command::Blueprints {
@@ -976,14 +1050,16 @@ mod tests {
             refused: 12,
             skipped: 0,
             unmapped: 0,
-            entities: 3,
+            objects: 5,
+            objects_left: 3,
             players: 2,
         };
         assert_eq!(
             stamped_text("e_f_castle_01", &stamped),
             "Stamped e_f_castle_01 at 100, 85, 66, turned 90: 38000 blocks placed, 12 refused \
-             (protected, outside the world or in a cornerstone), 3 objects not placed yet; shown \
-             to 2 player(s). !unstamp takes it back."
+             (protected, outside the world or in a cornerstone), 5 objects placed, 3 objects not \
+             placed (refused, on a taken cell or without a prefab); shown to 2 player(s). \
+             !unstamp takes it back."
         );
         let reply = stamp_refused("big", &StampRefusal::TooLarge { voxels: 70_000 });
         assert_eq!(reply.outcome, "too large");
@@ -1013,6 +1089,7 @@ mod tests {
             "!stamp <blueprint> [0|90|180|270]",
             "!unstamp",
             "!blueprints <prefix>",
+            "!pickup",
         ] {
             assert!(help.contains(word), "{help}");
         }

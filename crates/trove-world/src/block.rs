@@ -572,6 +572,7 @@ mod tests {
                 flags,
                 value,
             },
+            places: None,
         }
     }
 

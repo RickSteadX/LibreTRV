@@ -8,7 +8,7 @@
 //!
 //! | Cause | Event | Recipients |
 //! |---|---|---|
-//! | join | [`WorldEvent::Joined`], then [`WorldEvent::PlayerSpawned`] per present player and [`WorldEvent::CornerstonePlaced`] per placed cornerstone | the newcomer |
+//! | join | [`WorldEvent::Joined`], then [`WorldEvent::PlayerSpawned`] per present player, [`WorldEvent::CornerstonePlaced`] per placed cornerstone and [`WorldEvent::ObjectPlaced`] per placed object | the newcomer |
 //! | join | [`WorldEvent::PlayerSpawned`] | every other player |
 //! | leave | [`WorldEvent::PlayerDespawned`] | every other player |
 //! | move | [`WorldEvent::PlayerMoved`] | other players within the interest radius (and the mover, for players that just came into range) |
@@ -16,17 +16,19 @@
 //! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
 //! | cornerstone placed or removed, admin reset | [`WorldEvent::BlocksChanged`], [`WorldEvent::CornerstonePlaced`], [`WorldEvent::CornerstoneRemoved`] | every player present, the owner included (its client cannot know the saved content) |
 //! | admin stamp, taking it back | [`WorldEvent::BlocksChanged`] | every player present, the admin included |
+//! | object placed or removed (by a player, an admin, a stamp, an admin reset) | [`WorldEvent::ObjectPlaced`], [`WorldEvent::ObjectRemoved`] | every player present, the one who acted included (its client does not spawn the object itself) |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.
 
 use std::fmt;
 
-use trove_store::{Aabb, AccountId, WorldId, WorldKind};
+use trove_store::{Aabb, AccountId, ObjectId, WorldId, WorldKind};
 
 use crate::block::Block;
 use crate::class::ClassId;
 use crate::geom::{BlockPos, Position, Rotation};
+use crate::objects::ObjectView;
 
 /// troved's handle for one connected client. Opaque to this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,6 +137,15 @@ pub enum WorldEvent {
         owner: AccountId,
         /// Its volume.
         volume: Aabb,
+    },
+    /// A placed object is there: just placed, or present when the recipient joined.
+    ObjectPlaced(ObjectView),
+    /// A placed object went away.
+    ObjectRemoved {
+        /// Its id.
+        id: ObjectId,
+        /// The cell it stood on.
+        cell: BlockPos,
     },
 }
 

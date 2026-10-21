@@ -78,6 +78,11 @@ pub(crate) fn is_foreign_key_violation(err: &rusqlite::Error) -> bool {
     err.sqlite_extended_error_code() == Some(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
 }
 
+/// True when `err` is a unique constraint violation (a row with the same key exists).
+pub(crate) fn is_unique_violation(err: &rusqlite::Error) -> bool {
+    err.sqlite_extended_error_code() == Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+}
+
 /// Serde adapter for `Vec<u8>` as a hex string.
 pub(crate) mod hex_bytes {
     use serde::de::Error as _;

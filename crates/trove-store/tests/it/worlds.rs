@@ -275,7 +275,7 @@ fn chunk_edit_revisions_bump_and_reset_clears_only_that_world() {
         "the (-1,2,-3) chunk was written last"
     );
 
-    assert_eq!(store.worlds().reset(admin(), hub).unwrap(), 2);
+    assert_eq!(store.worlds().reset(admin(), hub).unwrap().chunks, 2);
     assert!(store.chunk_edits().load_all(hub).unwrap().is_empty());
     assert_eq!(
         store.chunk_edits().load_all(other).unwrap().len(),
@@ -293,7 +293,10 @@ fn chunk_edit_revisions_bump_and_reset_clears_only_that_world() {
         .find(|row| row.action == "world.reset")
         .unwrap();
     assert_eq!(reset.target, Some(format!("world:{hub}")));
-    assert_eq!(reset.note.as_deref(), Some("2 edited chunk(s) discarded"));
+    assert_eq!(
+        reset.note.as_deref(),
+        Some("2 edited chunk(s) and 0 placed object(s) discarded")
+    );
 
     let ghost = WorldId(404);
     assert!(

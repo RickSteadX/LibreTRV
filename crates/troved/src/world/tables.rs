@@ -8,8 +8,9 @@
 //! - [`ContentSource::Placeholder`]: a stand-in for test fixtures and dry runs on an install
 //!   without archives. Its class table lists the 20 class file stems of build 103-455
 //!   (docs/research/s6-content-census.md section 4) without display names, so class numbers mean
-//!   the same as with that build's own table. Its palette has four made-up blocks. Never for play:
-//!   blocks saved under it name placeholder paths that a real palette does not have.
+//!   the same as with that build's own table. Its palette has four made-up blocks, and two
+//!   made-up items place objects ([`PLACEHOLDER_OBJECTS`]). Never for play: blocks and objects
+//!   saved under it name placeholder paths that a real install does not have.
 //!
 //! [`crate::ServerBuilder`] uses the placeholder unless it is given content
 //! ([`crate::ServerBuilder::world_content`]), which suits its tests; the binary always passes what
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use trove_content::Install;
 use trove_content::tables::{ClassInfo, PlacementMaterial};
-use trove_world::{BlockCatalog, BlockKey, ClassCatalog, WorldContent, WorldError};
+use trove_world::{BlockCatalog, BlockKey, ClassCatalog, ObjectCatalog, WorldContent, WorldError};
 
 /// The language whose display names the class table carries (only logs show them).
 pub const LOCALE: &str = "en";
@@ -89,6 +90,21 @@ pub const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
     (24, 1, 0xc0_c0_c0),
 ];
 
+/// The placeholder items that place objects, and the prefabs their objects are spawned from, in
+/// the two forms of the install's object items (docs/research/s9-map-columns.md section 14): a
+/// crafting station spawned as its world entity `<item>_interactive`, and a decoration spawned
+/// from its own item prefab.
+pub const PLACEHOLDER_OBJECTS: [(&str, &str); 2] = [
+    (
+        "placeable/crafting/placeholder_station",
+        "placeable/crafting/placeholder_station_interactive",
+    ),
+    (
+        "placeable/deco/placeholder_plant",
+        "placeable/deco/placeholder_plant",
+    ),
+];
+
 /// The placeholder content (module docs).
 ///
 /// # Panics
@@ -119,7 +135,13 @@ pub fn placeholder() -> Arc<WorldContent> {
     ));
     let classes = ClassCatalog::from_classes(&classes);
     match (blocks, classes) {
-        (Ok(blocks), Ok(classes)) => Arc::new(WorldContent::new(blocks, classes)),
+        (Ok(blocks), Ok(classes)) => Arc::new(
+            WorldContent::new(blocks, classes).with_objects(ObjectCatalog::from_pairs(
+                PLACEHOLDER_OBJECTS
+                    .iter()
+                    .map(|(item, spawn)| ((*item).to_owned(), (*spawn).to_owned())),
+            )),
+        ),
         // The constants are valid; an empty content would only fail later and louder.
         _ => Arc::new(WorldContent::new(
             BlockCatalog::default(),
@@ -169,6 +191,13 @@ mod tests {
             Some(0)
         );
         assert!(trove_world::FlatWorlds::new(&content.blocks).is_ok());
+        assert_eq!(content.objects.len(), PLACEHOLDER_OBJECTS.len());
+        for (item, _) in PLACEHOLDER_OBJECTS {
+            assert!(
+                content.blocks.item_block(item).is_none(),
+                "{item} places no block"
+            );
+        }
     }
 
     #[test]

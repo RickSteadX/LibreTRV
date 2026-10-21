@@ -5,6 +5,7 @@ mod common;
 mod cornerstones;
 mod import_state;
 mod merge_policy;
+mod objects;
 mod persistence;
 mod reset;
 mod worlds;

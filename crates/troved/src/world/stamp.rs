@@ -16,7 +16,11 @@
 //!
 //! - Anchor voxels (`trove_content::tables::ANCHOR_TYPES`, which carry the blueprint's placed
 //!   objects) and the internal markers ([`MARKER_KINDS`]: 38 trigger, 39 deco placeholder) are
-//!   left out. The blueprint's entities, its placed objects, are counted and left for step W7.
+//!   left out as blocks. The blueprint's entities, its placed objects, become objects of the stamp
+//!   (step W7): each record that names a prefab (`BlueprintEntity::prefab_path`, the rule of
+//!   docs/research/s9-map-columns.md section 14) on its anchor's cell, turned by the anchor
+//!   voxel's `w` bits 3 and 4 (INFERRED, docs/research/p4-content-formats.md section 2.7) and the
+//!   stamp's turn ([`QuarterTurn::object_turns`]). Bare records are counted and left out.
 //! - Every other voxel becomes the catalog block `trove_world::BlockCatalog::nearest` picks for
 //!   its material, the one place of that rule (docs/research/s9-map-columns.md section 13). A
 //!   voxel no block stands for is left out and counted.
@@ -35,14 +39,14 @@
 //! Without a turn in the command the blueprint turns with the admin: its +z, forward (INFERRED,
 //! docs/research/p4-content-formats.md section 2.6), points where the admin looks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use trove_content::Install;
 use trove_content::blueprint::{self, Blueprint};
 use trove_content::tables::ANCHOR_TYPES;
-use trove_world::{Block, BlockCatalog, BlockChange, BlockPos, voxel_material};
+use trove_world::{Block, BlockCatalog, BlockChange, BlockPos, ObjectSpec, voxel_material};
 
 /// Most blocks one stamp places: trove-world's [`trove_world::MAX_STAMP_CELLS`], 65,536 (ours).
 pub(crate) const MAX_STAMP_VOXELS: usize = trove_world::MAX_STAMP_CELLS;
@@ -108,6 +112,17 @@ impl QuarterTurn {
         }
     }
 
+    /// The turn as a placed object's quarter turns, each −90° of yaw (`crate::protocol::placed_object_yaw`),
+    /// while this turn's quarters are +90° (INFERRED, module docs).
+    pub(crate) fn object_turns(self) -> u8 {
+        match self {
+            Self::R0 => 0,
+            Self::R90 => 3,
+            Self::R180 => 2,
+            Self::R270 => 1,
+        }
+    }
+
     /// `pos` turned about the vertical axis through the origin.
     pub(crate) fn apply(self, [x, y, z]: [i64; 3]) -> [i64; 3] {
         match self {
@@ -130,8 +145,10 @@ pub(crate) struct StampPlan {
     pub(crate) unmapped: usize,
     /// Voxels placed as a block of their family rather than of their own type.
     pub(crate) stand_ins: usize,
-    /// The blueprint's placed objects, not placed (W7).
+    /// The blueprint's entity records, its placed objects.
     pub(crate) entities: usize,
+    /// The records that name a prefab, as objects of the stamp, in record order (module docs).
+    pub(crate) objects: Vec<ObjectSpec>,
 }
 
 /// Why a blueprint cannot be stamped.
@@ -200,6 +217,31 @@ pub(crate) fn plan_stamp(
         plan.cells.push(BlockChange {
             pos,
             block: Block::Palette(nearest.id),
+        });
+    }
+    // The anchors' `w` bytes, for the objects' turns.
+    let anchors: HashMap<[i32; 3], u8> = blueprint
+        .voxels
+        .iter()
+        .filter(|voxel| ANCHOR_TYPES.contains(&i64::from(voxel.block_type)))
+        .map(|voxel| (voxel.pos, voxel.flags))
+        .collect();
+    for entity in &blueprint.entities {
+        let Some(path) = entity.prefab_path() else {
+            continue;
+        };
+        let [x, y, z] = rotation.apply(entity.pos.map(i64::from));
+        let cell = BlockPos::from_i64(
+            i64::from(origin[0]) + x,
+            i64::from(origin[1]) + y,
+            i64::from(origin[2]) + z,
+        )
+        .ok_or(PlanError::OutOfRange)?;
+        let own = anchors.get(&entity.pos).map_or(0, |w| (w >> 3) & 3);
+        plan.objects.push(ObjectSpec {
+            path: path.to_owned(),
+            cell,
+            rotation: (own + rotation.object_turns()) % 4,
         });
     }
     Ok(plan)
@@ -434,6 +476,21 @@ impl Blueprints {
         }
     }
 
+    /// Whether the prefab `path` (relative to `prefabs/`, no extension) is in the install, so that
+    /// a stamp's object can be spawned from it: always for a fixed set, and when the install is
+    /// not open. Blocking on first use, like [`Blueprints::load`].
+    pub(crate) fn has_prefab(&self, path: &str) -> bool {
+        match &self.source {
+            Source::Fixed(_) => true,
+            Source::Install { root, opened } => Self::opened(root, opened).map_or(true, |opened| {
+                opened
+                    .install
+                    .entry(&format!("prefabs/{path}.binfab"))
+                    .is_some()
+            }),
+        }
+    }
+
     /// At most `max` names starting with `prefix` (case ignored), in order, and how many do.
     /// Blocking on first use, like [`Blueprints::load`].
     pub(crate) fn names(
@@ -565,6 +622,64 @@ mod tests {
         let plan = plan_stamp(&shape, [0, 0, 0], QuarterTurn::R0, &bare).unwrap();
         assert!(plan.cells.is_empty());
         assert_eq!(plan.unmapped, 5);
+    }
+
+    /// A blueprint entity record naming `path` in its field 6, the usual form.
+    fn record(pos: [i32; 3], path: &str) -> BlueprintEntity {
+        let mut data = vec![0x68, u8::try_from(path.len()).unwrap()];
+        data.extend_from_slice(path.as_bytes());
+        data.push(0x1E);
+        BlueprintEntity { pos, data }
+    }
+
+    #[test]
+    fn entities_become_objects_on_their_anchors_turned_with_the_stamp() {
+        let mut shape = blueprint(
+            vec![
+                voxel([0, 0, 0], 21, [250, 0, 0], 0),
+                voxel([1, 1, 0], 5, [0, 0, 0], 8), // an anchor, w bits 3 and 4 = 1
+                voxel([0, 1, 2], 4, [0, 0, 0], 0), // an anchor, unturned
+            ],
+            1, // a bare record
+        );
+        shape
+            .entities
+            .push(record([1, 1, 0], "placeable/crafting/a_interactive"));
+        shape.entities.push(record([0, 1, 2], "placeable/deco/b"));
+        let spec = |path: &str, cell: [i32; 3], rotation| ObjectSpec {
+            path: path.to_owned(),
+            cell: BlockPos::new(cell[0], cell[1], cell[2]),
+            rotation,
+        };
+        let plan = plan_stamp(&shape, [100, 85, 200], QuarterTurn::R0, &catalog()).unwrap();
+        assert_eq!((plan.entities, plan.skipped), (3, 2));
+        assert_eq!(
+            plan.objects,
+            [
+                spec("placeable/crafting/a_interactive", [101, 86, 200], 1),
+                spec("placeable/deco/b", [100, 86, 202], 0),
+            ]
+        );
+        // A quarter turn takes (x, y, z) to (z, y, -x), and turns each object three of its
+        // quarters (each -90 degrees of yaw) more.
+        let plan = plan_stamp(&shape, [100, 85, 200], QuarterTurn::R90, &catalog()).unwrap();
+        assert_eq!(
+            plan.objects,
+            [
+                spec("placeable/crafting/a_interactive", [100, 86, 199], 0),
+                spec("placeable/deco/b", [102, 86, 200], 3),
+            ]
+        );
+        assert_eq!(
+            [
+                QuarterTurn::R0,
+                QuarterTurn::R90,
+                QuarterTurn::R180,
+                QuarterTurn::R270
+            ]
+            .map(QuarterTurn::object_turns),
+            [0, 3, 2, 1]
+        );
     }
 
     #[test]

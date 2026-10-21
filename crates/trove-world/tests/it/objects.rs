@@ -1,0 +1,329 @@
+//! Placed objects (docs/showcase.md W7): the guard and the cell's occupancy, every player told,
+//! removal by the owner or an admin, the admin's audit rows, a restart and an admin reset.
+
+use trove_store::{Store, WorldId};
+use trove_world::{
+    BlockPos, CornerstoneGeometry, ObjectId, ObjectSpec, ObjectView, RejectReason, SessionId,
+    WorldError, WorldEvent,
+};
+
+use crate::common::{BLUE, Harness, SURFACE, admin, recipients, server, to};
+
+const STATION: &str = "placeable/crafting/forge_interactive";
+const DECO: &str = "placeable/deco/plant";
+
+/// Above the flat ground, away from the hub's protected centre.
+fn spot(x: i32, z: i32) -> BlockPos {
+    BlockPos::new(x, SURFACE + 1, z)
+}
+
+fn reason(result: Result<impl std::fmt::Debug, WorldError>) -> RejectReason {
+    match result {
+        Err(WorldError::EditRejected(rejection)) => rejection.reason,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn place(
+    t: &mut Harness,
+    session: u64,
+    path: &str,
+    cell: BlockPos,
+    rotation: u8,
+) -> Result<trove_world::ObjectPlacement, WorldError> {
+    t.registry
+        .place_object(&mut t.store, SessionId(session), path, cell, rotation)
+}
+
+fn spec(path: &str, cell: BlockPos, rotation: u8) -> ObjectSpec {
+    ObjectSpec {
+        path: path.into(),
+        cell,
+        rotation,
+    }
+}
+
+fn audit_actions(store: &mut Store) -> Vec<(String, Option<String>)> {
+    store
+        .audit()
+        .tail(usize::MAX, Some("world."))
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.action, row.note))
+        .collect()
+}
+
+#[test]
+fn a_placed_object_reaches_every_player_and_occupies_its_cell() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let audited = audit_actions(&mut t.store).len();
+
+    let cell = spot(40, 40);
+    let placed = place(&mut t, 1, STATION, cell, 1).unwrap();
+    let expected = ObjectView {
+        id: placed.object.id,
+        path: STATION.into(),
+        cell,
+        rotation: 1,
+        owner: Some(alice),
+    };
+    assert_eq!(placed.object, expected);
+    assert_eq!(recipients(&placed.events), [1, 2].into());
+    for session in [1, 2] {
+        assert_eq!(
+            to(&placed.events, session),
+            [WorldEvent::ObjectPlaced(expected.clone())]
+        );
+    }
+    assert_eq!(t.hub().object_at(cell), Some(&expected));
+    assert_eq!(t.hub().object_count(), 1);
+    // Stored at once, and a player's placement is not audited.
+    let stored = t.store.objects().list(t.hub).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].pos, cell.to_array());
+    assert_eq!(audit_actions(&mut t.store).len(), audited);
+
+    // The cell is taken: for a block, and for another object.
+    assert_eq!(reason(t.edit(2, cell, BLUE)), RejectReason::Occupied);
+    assert_eq!(
+        reason(place(&mut t, 2, DECO, cell, 0)),
+        RejectReason::Occupied
+    );
+    // Breaking the air of its cell changes nothing and leaves the object.
+    assert!(
+        t.edit(2, cell, trove_world::Block::Air)
+            .unwrap()
+            .change
+            .is_none()
+    );
+    assert!(t.hub().object_at(cell).is_some());
+    // An object needs air: not on the ground's top layer.
+    assert_eq!(
+        reason(place(&mut t, 1, DECO, BlockPos::new(41, SURFACE, 40), 0)),
+        RejectReason::Occupied
+    );
+    // The guard as for a block: the protected centre, the bounds, another's cornerstone.
+    assert!(matches!(
+        reason(place(&mut t, 1, DECO, spot(0, 0), 0)),
+        RejectReason::Protected(_)
+    ));
+    assert_eq!(
+        reason(place(&mut t, 1, DECO, BlockPos::new(100_000, 90, 0), 0)),
+        RejectReason::OutOfBounds
+    );
+    let anchor = BlockPos::new(-80, SURFACE, -80);
+    t.registry
+        .place_cornerstone(&mut t.store, SessionId(2), anchor)
+        .unwrap();
+    let volume = CornerstoneGeometry::default().volume_at(anchor).unwrap();
+    let inside = BlockPos::new(volume.min()[0], SURFACE + 1, volume.min()[2]);
+    assert_eq!(
+        reason(place(&mut t, 1, DECO, inside, 0)),
+        RejectReason::ForeignCornerstone(bob)
+    );
+    // Paths and rotations that cannot be stored.
+    for (path, rotation) in [("", 0), (DECO, 4), ("bad\npath", 0)] {
+        assert_eq!(
+            reason(place(&mut t, 1, path, spot(42, 40), rotation)),
+            RejectReason::InvalidObject
+        );
+    }
+    assert_eq!(t.hub().object_count(), 1);
+    assert_eq!(t.store.objects().list(t.hub).unwrap().len(), 1);
+}
+
+#[test]
+fn the_owner_takes_its_object_away_and_an_admin_any() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let mine = place(&mut t, 1, STATION, spot(40, 40), 0).unwrap().object;
+    let theirs = place(&mut t, 2, DECO, spot(44, 40), 2).unwrap().object;
+
+    // Not Bob's, and nothing at an empty cell.
+    assert_eq!(
+        reason(
+            t.registry
+                .remove_object(&mut t.store, SessionId(2), mine.cell)
+        ),
+        RejectReason::NotOwner
+    );
+    assert_eq!(
+        reason(
+            t.registry
+                .remove_object(&mut t.store, SessionId(1), spot(50, 50))
+        ),
+        RejectReason::NoObject
+    );
+    let audited = audit_actions(&mut t.store).len();
+    let removed = t
+        .registry
+        .remove_object(&mut t.store, SessionId(1), mine.cell)
+        .unwrap();
+    assert_eq!(removed.object, mine);
+    for session in [1, 2] {
+        assert_eq!(
+            to(&removed.events, session),
+            [WorldEvent::ObjectRemoved {
+                id: mine.id,
+                cell: mine.cell
+            }]
+        );
+    }
+    assert!(t.hub().object_at(mine.cell).is_none());
+    assert_eq!(audit_actions(&mut t.store).len(), audited, "not audited");
+    // The cell is free again.
+    t.edit(2, mine.cell, BLUE).unwrap();
+
+    // An admin takes Bob's, audited with the counts; an id the world lacks is counted.
+    let note = "picked up in chat by account:1";
+    let outcome = t
+        .registry
+        .admin_remove_objects(
+            &mut t.store,
+            server(),
+            t.hub,
+            &[theirs.id, ObjectId(9_999)],
+            Some(note),
+        )
+        .unwrap();
+    assert_eq!(outcome.removed, std::slice::from_ref(&theirs));
+    assert_eq!(outcome.missing, 1);
+    assert_eq!(recipients(&outcome.events), [1, 2].into());
+    assert!(t.store.objects().list(t.hub).unwrap().is_empty());
+    assert_eq!(
+        audit_actions(&mut t.store).pop().unwrap(),
+        (
+            "world.remove_objects".to_owned(),
+            Some(format!("{note}; 1 removed, 1 missing"))
+        )
+    );
+    assert!(matches!(
+        t.registry
+            .admin_remove_objects(&mut t.store, server(), WorldId(404), &[], None),
+        Err(WorldError::UnknownWorld(_))
+    ));
+}
+
+#[test]
+fn an_admins_objects_pass_the_guard_and_one_row_audits_them() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let anchor = BlockPos::new(60, SURFACE, 60);
+    t.registry
+        .place_cornerstone(&mut t.store, SessionId(2), anchor)
+        .unwrap();
+    let volume = CornerstoneGeometry::default().volume_at(anchor).unwrap();
+    let in_cornerstone = BlockPos::new(volume.min()[0], SURFACE + 1, volume.min()[2]);
+    t.edit(1, spot(100, 101), BLUE).unwrap();
+
+    let specs = [
+        spec(DECO, spot(100, 100), 3),    // placed
+        spec(STATION, spot(100, 100), 0), // the same cell again
+        spec(DECO, spot(0, 0), 0),        // the protected centre
+        spec(DECO, in_cornerstone, 0),    // any cornerstone
+        spec(DECO, spot(100, 101), 0),    // a block there
+        spec(STATION, spot(102, 100), 1), // placed
+        spec(DECO, spot(104, 100), 7),    // a rotation out of range
+    ];
+    let note = "e_test at 100, 85, 100 turned 0; asked in chat by account:1";
+    let outcome = t
+        .registry
+        .admin_place_objects(
+            &mut t.store,
+            server(),
+            t.hub,
+            &specs,
+            Some(alice),
+            Some(note),
+        )
+        .unwrap();
+    assert_eq!(outcome.placed.len(), 2);
+    assert_eq!(outcome.refused, 5);
+    assert_eq!(
+        outcome
+            .placed
+            .iter()
+            .map(|object| (
+                object.path.as_str(),
+                object.cell,
+                object.rotation,
+                object.owner
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (DECO, spot(100, 100), 3, Some(alice)),
+            (STATION, spot(102, 100), 1, Some(alice)),
+        ]
+    );
+    assert_eq!(to(&outcome.events, 2).len(), 2, "Bob sees both");
+    assert_eq!(
+        audit_actions(&mut t.store).pop().unwrap(),
+        (
+            "world.place_objects".to_owned(),
+            Some(format!("{note}; 2 placed, 5 refused"))
+        )
+    );
+    assert_eq!(t.store.objects().list(t.hub).unwrap().len(), 2);
+
+    // Nothing to place: the row alone.
+    let none = t
+        .registry
+        .admin_place_objects(&mut t.store, server(), t.hub, &specs[..1], None, None)
+        .unwrap();
+    assert_eq!((none.placed.len(), none.refused), (0, 1));
+    assert!(none.events.is_empty());
+    assert_eq!(
+        audit_actions(&mut t.store).pop().unwrap().1.as_deref(),
+        Some("0 placed, 1 refused")
+    );
+}
+
+#[test]
+fn objects_survive_a_restart_and_a_newcomer_is_shown_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let placed;
+    {
+        let mut t = Harness::with_store(Store::open(&path).unwrap());
+        let alice = t.account("Alice");
+        t.join(1, alice);
+        placed = place(&mut t, 1, STATION, spot(40, 40), 2).unwrap().object;
+    }
+    let mut t = Harness::with_store(Store::open(&path).unwrap());
+    assert_eq!(t.hub().objects().collect::<Vec<_>>(), [&placed]);
+    let bob = t.account("Bob");
+    let events = t.join(5, bob);
+    assert!(
+        to(&events, 5).contains(&WorldEvent::ObjectPlaced(placed.clone())),
+        "the newcomer is shown the object"
+    );
+    // Still occupied after the restart.
+    assert_eq!(reason(t.edit(5, placed.cell, BLUE)), RejectReason::Occupied);
+}
+
+#[test]
+fn an_admin_reset_takes_the_objects_away() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let placed = place(&mut t, 1, STATION, spot(40, 40), 0).unwrap().object;
+    t.edit(1, spot(41, 40), BLUE).unwrap();
+    let outcome = t
+        .registry
+        .admin_reset(&mut t.store, admin(), t.hub)
+        .unwrap();
+    assert_eq!(outcome.removed_objects, 1);
+    assert!(to(&outcome.events, 1).contains(&WorldEvent::ObjectRemoved {
+        id: placed.id,
+        cell: placed.cell
+    }));
+    assert_eq!(t.hub().object_count(), 0);
+    assert!(t.store.objects().list(t.hub).unwrap().is_empty());
+}

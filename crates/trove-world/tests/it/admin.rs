@@ -281,7 +281,7 @@ fn admin_reset_reverts_a_live_instance() {
     );
     assert_eq!(
         audit[0].note.as_deref(),
-        Some("1 edited chunk(s) discarded")
+        Some("1 edited chunk(s) and 0 placed object(s) discarded")
     );
 }
 

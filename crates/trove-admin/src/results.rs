@@ -200,6 +200,9 @@ pub struct WorldResetReport {
     pub world: WorldSummary,
     /// Block edits discarded.
     pub chunk_edits_removed: u64,
+    /// Placed objects discarded (docs/showcase.md step W7); 0 from a troved before it.
+    #[serde(default)]
+    pub objects_removed: u64,
 }
 
 /// A protected, non-editable box in a world.

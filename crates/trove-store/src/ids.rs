@@ -46,6 +46,11 @@ id_type!(
     AreaId
 );
 
+id_type!(
+    /// Id of a placed object (`placed_objects.id`).
+    ObjectId
+);
+
 impl AccountId {
     /// Audit-log target naming this account.
     pub(crate) fn audit_target(self) -> String {

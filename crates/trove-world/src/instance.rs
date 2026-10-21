@@ -1,5 +1,5 @@
 //! A world instance: one hub or adventure world with its players, terrain, persisted edits,
-//! protected areas and placed cornerstones.
+//! placed objects, protected areas and placed cornerstones.
 //!
 //! Instances are created and changed only through [`crate::Registry`], which keeps the invariants
 //! that span instances (a session or an account is in one world at a time; one cornerstone per
@@ -7,15 +7,18 @@
 //! [`Instance::chunk_blocks`].
 //!
 //! The block visible at a position is, in order: air outside the world's bounds, a placed
-//! cornerstone's edit, a persisted world edit, the generated terrain.
+//! cornerstone's edit, a persisted world edit, the generated terrain. A placed object occupies the
+//! cell it stands on, which holds air ([`crate::objects`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
 use tracing::{debug, info, trace, warn};
-use trove_store::{Aabb, AccountId, AreaId, ProtectedArea, Store, World, WorldId, WorldKind};
+use trove_store::{
+    Aabb, AccountId, AreaId, ObjectId, ProtectedArea, Store, World, WorldId, WorldKind,
+};
 
 use crate::block::Block;
 use crate::class::ClassId;
@@ -26,6 +29,7 @@ use crate::error::{CornerstoneRejection, EditRejection, RejectReason, WorldError
 use crate::events::{BlockChange, EntityId, Outgoing, PlayerView, SessionId, WorldEvent};
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
+use crate::objects::{self, MAX_WORLD_OBJECTS, ObjectSpec, ObjectView};
 use crate::provisional;
 use crate::terrain::TerrainGenerator;
 
@@ -231,6 +235,9 @@ pub struct Instance {
     areas: Vec<Protection>,
     edits: EditLayer,
     cornerstones: BTreeMap<AccountId, PlacedCornerstone>,
+    /// Placed objects, by id, and the cell each occupies.
+    objects: BTreeMap<ObjectId, ObjectView>,
+    object_cells: HashMap<BlockPos, ObjectId>,
     players: BTreeMap<SessionId, Player>,
     /// Unordered pairs (smaller session first) of players within the interest radius.
     in_range: BTreeSet<(SessionId, SessionId)>,
@@ -247,6 +254,7 @@ impl fmt::Debug for Instance {
             .field("areas", &self.areas.len())
             .field("edits", &self.edits.len())
             .field("cornerstones", &self.cornerstones.len())
+            .field("objects", &self.objects.len())
             .field("players", &self.players.len())
             .finish_non_exhaustive()
     }
@@ -257,7 +265,7 @@ fn pair(a: SessionId, b: SessionId) -> (SessionId, SessionId) {
 }
 
 impl Instance {
-    /// Loads a world's protected areas and persisted edits.
+    /// Loads a world's protected areas, persisted edits and placed objects.
     pub(crate) fn open(
         store: &mut Store,
         world: World,
@@ -297,6 +305,13 @@ impl Instance {
             .map(Protection::from)
             .collect();
         let (edits, stats) = EditLayer::load(store, world.id, &content.blocks)?;
+        let mut objects = BTreeMap::new();
+        let mut object_cells = HashMap::new();
+        for object in store.objects().list(world.id)? {
+            let view = ObjectView::from(object);
+            object_cells.insert(view.cell, view.id);
+            objects.insert(view.id, view);
+        }
         info!(
             world = %world.id,
             name = %world.name,
@@ -304,6 +319,7 @@ impl Instance {
             areas = areas.len(),
             edits = stats.edits,
             rows = stats.rows,
+            objects = objects.len(),
             "instance loaded"
         );
         Ok(Self {
@@ -314,6 +330,8 @@ impl Instance {
             areas,
             edits,
             cornerstones: BTreeMap::new(),
+            objects,
+            object_cells,
             players: BTreeMap::new(),
             in_range: BTreeSet::new(),
             next_entity: provisional::FIRST_ENTITY_ID,
@@ -436,6 +454,28 @@ impl Instance {
     /// The cornerstone of `owner`, if placed here.
     pub fn cornerstone(&self, owner: AccountId) -> Option<CornerstoneView> {
         self.cornerstones.get(&owner).map(PlacedCornerstone::view)
+    }
+
+    /// Every placed object, by id.
+    pub fn objects(&self) -> impl Iterator<Item = &ObjectView> + '_ {
+        self.objects.values()
+    }
+
+    /// The placed object with this id.
+    pub fn object(&self, id: ObjectId) -> Option<&ObjectView> {
+        self.objects.get(&id)
+    }
+
+    /// The placed object standing on `pos`.
+    pub fn object_at(&self, pos: BlockPos) -> Option<&ObjectView> {
+        self.object_cells
+            .get(&pos)
+            .and_then(|id| self.objects.get(id))
+    }
+
+    /// Number of placed objects.
+    pub fn object_count(&self) -> usize {
+        self.objects.len()
     }
 
     /// Number of positions with a persisted world edit (saved or not).
@@ -596,6 +636,11 @@ impl Instance {
                 },
             )
         }));
+        events.extend(
+            self.objects
+                .values()
+                .map(|object| Outgoing::new(session, WorldEvent::ObjectPlaced(object.clone()))),
+        );
         events.extend(self.to_all(&WorldEvent::PlayerSpawned(player.view())));
         let near: Vec<SessionId> = self
             .players
@@ -735,6 +780,9 @@ impl Instance {
             return Err(reject(RejectReason::UnknownBlock(id)));
         }
         let permit = guard::authorize_block(&self.rules(), editor, pos).map_err(reject)?;
+        if !block.is_air() && self.object_cells.contains_key(&pos) {
+            return Err(reject(RejectReason::Occupied));
+        }
         let target = permit.target();
         if current == block {
             return Ok(EditApplied {
@@ -783,6 +831,9 @@ impl Instance {
             }
             match guard::authorize_stamp(&rules, pos) {
                 Err(_) => check.refused += 1,
+                Ok(_) if !block.is_air() && self.object_cells.contains_key(&pos) => {
+                    check.refused += 1;
+                }
                 Ok(_) if self.world_block_at(pos) == block => check.unchanged += 1,
                 Ok(permit) => check.writes.push((permit, block, self.edits.get(pos))),
             }
@@ -912,6 +963,86 @@ impl Instance {
         } else {
             self.to_all(&WorldEvent::BlocksChanged(changes))
         }
+    }
+
+    // ----- placed objects -----
+
+    /// Checks that `editor` (`None` for the server) may place `spec` (crate::objects): a path and
+    /// rotation that can be stored, the guard's checks, a cell that holds air and no object (nor
+    /// one of `taken`, the cells of a batch before it), and room for another object besides
+    /// `taken`.
+    pub(crate) fn check_object_site(
+        &self,
+        editor: Option<AccountId>,
+        spec: &ObjectSpec,
+        taken: &HashSet<BlockPos>,
+    ) -> Result<(), RejectReason> {
+        objects::check_object(&spec.path, spec.rotation)?;
+        guard::authorize_object(&self.rules(), editor, spec.cell)?;
+        if self.object_cells.contains_key(&spec.cell)
+            || taken.contains(&spec.cell)
+            || !self.block_at(spec.cell).is_air()
+        {
+            return Err(RejectReason::Occupied);
+        }
+        if self.objects.len() + taken.len() >= MAX_WORLD_OBJECTS {
+            return Err(RejectReason::TooManyObjects);
+        }
+        Ok(())
+    }
+
+    /// Checks that `editor` may take the object at `pos` away: one stands there, it is the
+    /// editor's own, and the guard lets the editor change the cell. Returns its id.
+    pub(crate) fn check_object_removal(
+        &self,
+        editor: AccountId,
+        pos: BlockPos,
+    ) -> Result<ObjectId, RejectReason> {
+        let object = self.object_at(pos).ok_or(RejectReason::NoObject)?;
+        if object.owner != Some(editor) {
+            return Err(RejectReason::NotOwner);
+        }
+        guard::authorize_object(&self.rules(), Some(editor), pos)?;
+        Ok(object.id)
+    }
+
+    /// The refusal of an object operation at `pos`, with the block there.
+    pub(crate) fn object_rejection(&self, pos: BlockPos, reason: RejectReason) -> WorldError {
+        WorldError::EditRejected(EditRejection {
+            pos,
+            reason,
+            current: self.block_at(pos),
+        })
+    }
+
+    /// Shows a placed object (stored already) to everyone present.
+    pub(crate) fn add_object(&mut self, object: ObjectView) -> Vec<Outgoing> {
+        debug!(world = %self.world.id, object = %object.id, cell = %object.cell, "object placed");
+        self.object_cells.insert(object.cell, object.id);
+        let events = self.to_all(&WorldEvent::ObjectPlaced(object.clone()));
+        self.objects.insert(object.id, object);
+        events
+    }
+
+    /// Takes a placed object (removed from the store already) away for everyone present.
+    pub(crate) fn take_object(&mut self, id: ObjectId) -> Option<(ObjectView, Vec<Outgoing>)> {
+        let object = self.objects.remove(&id)?;
+        self.object_cells.remove(&object.cell);
+        debug!(world = %self.world.id, object = %id, "object removed");
+        let events = self.to_all(&WorldEvent::ObjectRemoved {
+            id,
+            cell: object.cell,
+        });
+        Some((object, events))
+    }
+
+    /// Takes every placed object away (after the store discarded them) for everyone present.
+    pub(crate) fn clear_objects(&mut self) -> Vec<Outgoing> {
+        let ids: Vec<ObjectId> = self.objects.keys().copied().collect();
+        ids.into_iter()
+            .filter_map(|id| self.take_object(id))
+            .flat_map(|(_, events)| events)
+            .collect()
     }
 
     pub(crate) fn add_area(&mut self, area: Protection) {

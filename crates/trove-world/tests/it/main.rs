@@ -9,6 +9,7 @@ mod cornerstones;
 mod edits;
 mod hub_layout;
 mod model;
+mod objects;
 mod persistence;
 mod presence;
 mod props;

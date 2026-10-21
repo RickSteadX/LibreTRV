@@ -230,7 +230,8 @@ pub struct CellChange {
     pub cell: u32,
     /// List 1: the kind (H-A).
     pub kind: u32,
-    /// List 2: the data word's high 16 bits (H-A).
+    /// List 2: the whole data word (FACT for 103-457, docs/research/protocol-map/world.md section
+    /// 2.2; the name is older).
     pub data_high: u32,
     /// List 3: the light (INFERRED, docs/research/s9-map-columns.md section 6).
     pub light: u32,

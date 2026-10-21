@@ -74,15 +74,25 @@ impl BlueprintEntity {
     /// 103-455). The other 214 records name two paths: field 0, usually an `_interactive` or `npc/`
     /// variant, and field 2, the base placeable (`placeable/crafting/deconstructor_interactive`
     /// and `placeable/crafting/deconstructor`); field 0 is empty in 10 of them. `None` for bare
-    /// records (`1E`).
+    /// records (`1E`). The rule is [`anchor_prefab`]'s.
     pub fn prefab_path(&self) -> Option<&str> {
         let doc = crate::binfab::parse_sections(&self.data);
-        let root = doc.root()?;
-        [6, 0, 2]
-            .into_iter()
-            .filter_map(|field| root.str(field))
-            .find(|path| !path.is_empty())
+        anchor_prefab(doc.root()?)
     }
+}
+
+/// The prefab an anchor's sub-message names: the first non-empty string of its fields 6, 0 and
+/// 2. A blueprint's entity records ([`BlueprintEntity::prefab_path`]) and a placeable item's
+/// placement material (its field 2, `crate::tables::PlaceableItem::places`) share this form
+/// (docs/research/s9-map-columns.md section 14): field 6 names a prefab of the item itself for
+/// most decorations, field 0 a world entity (`<item>_interactive`, an `npc/` prefab) with field 1
+/// a NaN f64 and field 2 empty or the base placeable. `None` for a bare record.
+#[must_use]
+pub fn anchor_prefab<'a>(record: &crate::binfab::Object<'a>) -> Option<&'a str> {
+    [6, 0, 2]
+        .into_iter()
+        .filter_map(|field| record.str(field))
+        .find(|path| !path.is_empty())
 }
 
 impl Blueprint {

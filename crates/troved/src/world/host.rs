@@ -42,6 +42,8 @@
 //! | `Joined` | nothing: the entry sends `WORLD_LOCAL_PLAYER_LOADED` | P1 |
 //! | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk on the map-data connection ([`build::block_changes`]), the cells as the world holds them ([`WorldHost::cells_at`]) | OBSERVED message; the lists INFERRED (H-A) |
 //! | `CornerstonePlaced`, `CornerstoneRemoved` | nothing yet | S7c |
+//! | `ObjectPlaced` | the form-A `WORLD_SPAWN_ENTITY` of a placed object, its transform alone ([`protocol::placed_object_spawn`]), with an entity id from the shared counter ([`EntityIds`]), to the players who have its map column | OBSERVED form (one placement in S1); the prefab rule, docs/research/s9-map-columns.md section 14 |
+//! | `ObjectRemoved` | `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]), and the cell as air on the map-data connection | OBSERVED form for mobs; INFERRED for objects (D5) |
 //!
 //! Cornerstones and world changes are reachable as domain operations
 //! ([`WorldHost::place_cornerstone`] and the methods next to it, exposed through
@@ -63,15 +65,36 @@
 //! [`build::MAX_ENTRY_EDITS`], and a column streamed later is followed by the edits inside it.
 //! Block changes share map-data frames up to [`build::MAP_FRAME_BYTES`] ([`build::frames`]).
 //!
+//! # Placed objects
+//!
+//! A held item that places an object (`trove_world::ObjectCatalog`) reaches [`WorldHost::build`]
+//! as [`BuildRequest::PlaceObject`]: trove-world places the object spawned from the prefab the item
+//! names, through the guard, on a free cell within reach, and stores it at once; every player of
+//! the world gets its spawn on the world connection, the placer too (OBSERVED: the official server
+//! spawned the placed station for its placer). Each object gets an entity id from the shared
+//! counter when it is first shown and keeps it while troved runs. Objects follow their map
+//! column, as stored edits do: a player entering a world gets those in the columns its entry sent
+//! right after the players present, and the others as their columns stream in (a client that
+//! holds an object already ignores its spawn again); they survive a restart. When an object goes,
+//! every player gets its cell as air too, for a client that drew the item's block there when it
+//! placed it (the client's building tool writes the cell itself). Until capture D5 shows
+//! the official pick-up, the block tool picks an object up on its cell, for its owner or an admin
+//! (`admin.chat_accounts`; audited as the server naming the account), and an admin's `!pickup`
+//! takes the nearest within reach ([`WorldHost::pickup`]). The inventory is neither debited on a
+//! placement nor credited on a pick-up: the delta's form is unknown (D5).
+//!
 //! # Blueprint stamps
 //!
 //! An admin's `!stamp` ([`crate::chat`]) reaches [`WorldHost::stamp`] with a decoded blueprint:
 //! [`stamp::plan_stamp`] picks a block for each voxel and places the blueprint in front of the
 //! admin, and trove-world's [`Registry::admin_stamp`] writes the blocks through its guard as
-//! world edits, audited as the server with a note naming the account. Every player of the world
-//! gets the changes as for an edit. The admin's last stamp is kept in memory for `!unstamp`
+//! world edits, audited as the server with a note naming the account. The blueprint's entities
+//! become placed objects of the server ([`stamp::plan_stamp`], [`Registry::admin_place_objects`]),
+//! through the same guard. Every player of the world gets the changes as for an edit. The admin's
+//! last stamp is kept in memory for `!unstamp`
 //! ([`WorldHost::unstamp`], [`Registry::admin_unstamp`]), which puts back what each block held
-//! where nobody changed it since: the entry's own map cell where the terrain shows again.
+//! where nobody changed it since: the entry's own map cell where the terrain shows again, and
+//! removes the stamp's objects still there.
 //!
 //! # Spawned mobs
 //!
@@ -134,7 +157,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
@@ -147,9 +170,10 @@ use trove_store::{
 };
 use trove_world::{
     Block, BlockPos, COLUMN_EDGE, ClassId, CornerstonePlacement, CornerstoneRemoval, EditApplied,
-    EntityId, FlatWorlds, FlushReport, Outgoing, PlayerSeed, PlayerView, Position, Protection,
-    Registry, RegistryOptions, Rotation, SessionId, StampedCell, TransferDecision, WorldContent,
-    WorldError, WorldEvent, WorldFactory, WorldSpec, WorldTarget, column_origin, provisional,
+    EntityId, FlatWorlds, FlushReport, ObjectId, ObjectView, Outgoing, PlayerSeed, PlayerView,
+    Position, Protection, Registry, RegistryOptions, Rotation, SessionId, StampedCell,
+    TransferDecision, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, WorldTarget,
+    column_origin, provisional,
 };
 
 use trove_content::blueprint::Blueprint;
@@ -545,6 +569,28 @@ pub(crate) enum PvpRefusal {
     Store(StoreError),
 }
 
+/// The one counter of entity ids troved hands out (players, the entities their own entities
+/// embed, mobs, placed objects), shared by the async side and the store thread: never 0, above
+/// every id the entry content gives entities of its own, each handed out once.
+#[derive(Debug, Clone)]
+pub(crate) struct EntityIds(Arc<AtomicU64>);
+
+impl EntityIds {
+    /// Ids from `first` on (at least 1).
+    pub(crate) fn new(first: u64) -> Self {
+        Self(Arc::new(AtomicU64::new(first.max(1))))
+    }
+
+    /// The next id.
+    pub(crate) fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// Where a host's own entity ids start until troved gives it the shared counter
+/// ([`WorldHost::set_entity_ids`]); far above the ids tests give players.
+const OWN_ENTITY_IDS: u64 = 1 << 40;
+
 /// An admin's last blueprint stamp, kept for `!unstamp` ([`WorldHost::stamp`]).
 #[derive(Debug, Clone)]
 struct LastStamp {
@@ -553,6 +599,8 @@ struct LastStamp {
     name: String,
     /// What each changed block held before.
     cells: Vec<StampedCell>,
+    /// The objects it placed.
+    objects: Vec<ObjectId>,
 }
 
 /// What a `!stamp` did ([`WorldHost::stamp`]).
@@ -571,8 +619,10 @@ pub(crate) struct Stamped {
     pub(crate) skipped: usize,
     /// Voxels no block stands for.
     pub(crate) unmapped: usize,
-    /// The blueprint's placed objects, not placed (W7).
-    pub(crate) entities: usize,
+    /// The blueprint's entities placed as objects.
+    pub(crate) objects: usize,
+    /// Its entities not placed: refused by the guard or on a taken cell, or naming no prefab.
+    pub(crate) objects_left: usize,
     /// Players of the world who were sent the blocks, the admin included.
     pub(crate) players: usize,
 }
@@ -588,6 +638,28 @@ pub(crate) struct Unstamped {
     pub(crate) kept: usize,
     /// Earlier blocks the guard now refuses.
     pub(crate) refused: usize,
+    /// The stamp's objects removed.
+    pub(crate) objects: usize,
+}
+
+/// What a `!pickup` took ([`WorldHost::pickup`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PickedUp {
+    /// The prefab the object was spawned from (the game's content path, safe to show).
+    pub(crate) path: String,
+    /// The cell it stood on.
+    pub(crate) cell: [i32; 3],
+}
+
+/// Why `!pickup` took nothing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PickupRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("no placed object is within reach")]
+    NothingNear,
+    #[error("the world refused: {0}")]
+    World(WorldError),
 }
 
 /// Why `!stamp` or `!unstamp` did nothing.
@@ -595,7 +667,7 @@ pub(crate) struct Unstamped {
 pub(crate) enum StampRefusal {
     #[error("the player is not in a world")]
     NotInWorld,
-    #[error("the blueprint has no blocks to place")]
+    #[error("the blueprint has no blocks or objects to place")]
     Empty,
     #[error("the blueprint has {voxels} blocks to place, more than a stamp takes")]
     TooLarge { voxels: usize },
@@ -792,6 +864,12 @@ pub(crate) struct WorldHost {
     others: Option<Arc<OtherView>>,
     /// Each admin's last blueprint stamp, for `!unstamp`; in memory only ([`WorldHost::stamp`]).
     stamps: HashMap<AccountId, LastStamp>,
+    /// Where entity ids come from ([`WorldHost::set_entity_ids`]).
+    entity_ids: EntityIds,
+    /// The entity id each placed object was shown with (module docs).
+    object_entities: HashMap<ObjectId, u64>,
+    /// The accounts that may take any placed object away (`admin.chat_accounts`).
+    admins: HashSet<AccountId>,
 }
 
 /// The frame that tells the players what the mob `entity` does, and how it is delivered. A swing's
@@ -906,6 +984,8 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::BlocksChanged(_) => "blocks changed",
         WorldEvent::CornerstonePlaced { .. } => "cornerstone placed",
         WorldEvent::CornerstoneRemoved { .. } => "cornerstone removed",
+        WorldEvent::ObjectPlaced(_) => "object placed",
+        WorldEvent::ObjectRemoved { .. } => "object removed",
         _ => "other",
     }
 }
@@ -1028,6 +1108,9 @@ impl WorldHost {
             wear: HashMap::new(),
             others: None,
             stamps: HashMap::new(),
+            entity_ids: EntityIds::new(OWN_ENTITY_IDS),
+            object_entities: HashMap::new(),
+            admins: HashSet::new(),
         };
         Ok((host, worlds))
     }
@@ -1090,6 +1173,17 @@ impl WorldHost {
     /// (module docs).
     pub(crate) fn set_others_view(&mut self, view: Option<Arc<OtherView>>) {
         self.others = view;
+    }
+
+    /// Draws the entity ids of placed objects from `ids`, the counter the players' and mobs' come
+    /// from (module docs).
+    pub(crate) fn set_entity_ids(&mut self, ids: EntityIds) {
+        self.entity_ids = ids;
+    }
+
+    /// The accounts that may take any placed object away (`admin.chat_accounts`).
+    pub(crate) fn set_admins(&mut self, admins: impl IntoIterator<Item = AccountId>) {
+        self.admins = admins.into_iter().collect();
     }
 
     /// The registry, for reads.
@@ -1409,10 +1503,49 @@ impl WorldHost {
         for message in frames {
             self.send_map(session, vec![message], Delivery::Reliable);
         }
-        // A column streamed again (or for the first time) shows the edits made in it.
+        // A column streamed again (or for the first time) shows the edits made in it and the
+        // objects placed in it.
         if !streamed.is_empty() {
             self.send_stored_edits(session, hub, Some(&streamed));
+            self.send_objects(session, hub, &streamed);
         }
+    }
+
+    /// The spawns of the placed objects of `world` that stand in the columns `origins`, which the
+    /// player of `session` was just sent (module docs). A client that holds an object already
+    /// ignores its spawn (docs/research/protocol-map/entities.md section 8).
+    fn send_objects(&mut self, session: SessionId, world: WorldId, origins: &HashSet<(i32, i32)>) {
+        let Some(instance) = self.registry.instance(world) else {
+            return;
+        };
+        let objects: Vec<ObjectView> = instance
+            .objects()
+            .filter(|object| {
+                let [x, _, z] = object.cell.to_array();
+                let [ox, oz] = column_origin(x, z);
+                origins.contains(&(ox, oz))
+            })
+            .cloned()
+            .collect();
+        if objects.is_empty() {
+            return;
+        }
+        debug!(session = %session, objects = objects.len(), "placed objects sent with their columns");
+        for object in &objects {
+            let spawn = self.object_spawn(object);
+            self.deliver(session, spawn, Delivery::Reliable);
+        }
+    }
+
+    /// Whether the player of `session` was sent the map column of `cell`: always when its columns
+    /// are not streamed (module docs).
+    fn has_column(&self, session: SessionId, cell: BlockPos) -> bool {
+        let [x, _, z] = cell.to_array();
+        let [ox, oz] = column_origin(x, z);
+        self.members
+            .get(&session)
+            .and_then(|member| member.columns.as_ref())
+            .is_none_or(|view| view.sent.contains(&(ox, oz)))
     }
 
     /// A player's facing from its `SetInput` ([`super::actions`]): kept by trove-world, so the
@@ -2168,16 +2301,17 @@ impl WorldHost {
     }
 
     /// `world.reset`: discards every edit, the unsaved ones in memory included, so the next flush
-    /// writes nothing back. Returns the number of edit cells the store discarded.
+    /// writes nothing back, and every placed object, which its players see go. Returns the number
+    /// of edit cells and of objects the store discarded.
     pub(crate) fn reset(
         &mut self,
         store: &mut Store,
         actor: Actor,
         world: WorldId,
-    ) -> Result<usize, WorldError> {
+    ) -> Result<(usize, usize), WorldError> {
         let outcome = self.registry.admin_reset(store, actor, world)?;
         self.route(outcome.events, None);
-        Ok(outcome.removed_chunks)
+        Ok((outcome.removed_chunks, outcome.removed_objects))
     }
 
     // ----- domain operations without a wire binding (S7b, S7c) -------------------------------
@@ -2259,8 +2393,15 @@ impl WorldHost {
     /// change reaches the editor too); a refused or impossible one gives the editor alone the block
     /// back as the world holds it. Damage wears blocks down and is shown to every player of the
     /// world. Requests beyond [`build::BUILD_REACH`] of where trove-world has the player are
-    /// refused the same way.
-    pub(crate) fn build(&mut self, session: SessionId, request: BuildRequest, now: Instant) {
+    /// refused the same way. A held object is placed, and the block tool picks a placed object up
+    /// (module docs).
+    pub(crate) fn build(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        request: BuildRequest,
+        now: Instant,
+    ) {
         let Some(world) = self.registry.world_of(session) else {
             return;
         };
@@ -2298,18 +2439,250 @@ impl WorldHost {
                     }
                 }
             }
+            BuildRequest::PlaceObject {
+                pos,
+                item,
+                orientation,
+            } => self.place_object(store, world, session, at, pos, &item, orientation),
             BuildRequest::Destroy { pos } => {
-                if build::within_reach(at, pos) {
-                    self.edit(world, session, pos, Block::Air);
-                } else {
+                if !build::within_reach(at, pos) {
                     debug!(session = %session, "block removal out of reach; the editor gets it back");
                     self.show_cells(&[session], world, &[pos]);
+                } else if self.object_at(world, pos).is_some() {
+                    self.break_object(store, world, session, pos);
+                } else {
+                    self.edit(world, session, pos, Block::Air);
                 }
             }
             BuildRequest::Damage { positions } => {
-                self.damage_blocks(world, actor, at, &positions, now);
+                let (objects, blocks): (Vec<[i32; 3]>, Vec<[i32; 3]>) = positions
+                    .into_iter()
+                    .partition(|&pos| self.object_at(world, pos).is_some());
+                self.damage_blocks(world, actor, at, &blocks, now);
+                self.wear_objects(store, world, session, actor, at, &objects, now);
             }
         }
+    }
+
+    /// The placed object standing on `pos` in `world`.
+    fn object_at(&self, world: WorldId, pos: [i32; 3]) -> Option<&ObjectView> {
+        self.registry
+            .instance(world)?
+            .object_at(build::block_pos(pos))
+    }
+
+    /// A held item's object placed on `pos` ([`BuildRequest::PlaceObject`]): spawned from the prefab
+    /// the item names, through trove-world's guard; every player of the world is shown it (route).
+    /// A refused one gives the placer the cell back, as a refused block does. The inventory is not
+    /// debited (module docs).
+    #[allow(clippy::too_many_arguments)]
+    fn place_object(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        session: SessionId,
+        at: [f32; 3],
+        pos: [i32; 3],
+        item: &[u8],
+        orientation: i64,
+    ) {
+        let spawn = std::str::from_utf8(item).ok().and_then(|item| {
+            self.registry
+                .content()
+                .objects
+                .item(item)
+                .map(|object| object.spawn.clone())
+        });
+        let Some(spawn) = spawn else {
+            debug!(session = %session, "the held item places no object; the placer gets the cell back");
+            self.show_cells(&[session], world, &[pos]);
+            return;
+        };
+        if !build::within_reach(at, pos) {
+            debug!(session = %session, "object placement out of reach; the placer gets the cell back");
+            self.show_cells(&[session], world, &[pos]);
+            return;
+        }
+        let rotation = build::quarter_turns(orientation);
+        match self
+            .registry
+            .place_object(store, session, &spawn, build::block_pos(pos), rotation)
+        {
+            Ok(placement) => {
+                if let Some(wear) = self.wear.get_mut(&world) {
+                    wear.forget(pos);
+                }
+                debug!(session = %session, object = %placement.object.id, "object placed");
+                self.route(placement.events, None);
+            }
+            Err(error) => {
+                match &error {
+                    WorldError::EditRejected(rejection) => debug!(
+                        session = %session,
+                        reason = %rejection.reason,
+                        "object placement refused; the placer gets the cell back"
+                    ),
+                    other => warn!(session = %session, error = %other, "object placement failed"),
+                }
+                self.show_cells(&[session], world, &[pos]);
+            }
+        }
+    }
+
+    /// Whether `account` may take `object` away: its owner, or an admin.
+    fn may_take(&self, account: AccountId, object: &ObjectView) -> bool {
+        object.owner == Some(account) || self.admins.contains(&account)
+    }
+
+    /// The block tool broke the placed object on `pos` (module docs): its owner takes it away
+    /// (not audited); an admin takes anyone's, audited as the server naming the account. Anyone
+    /// else's break leaves it. No inventory delta follows (D5).
+    fn break_object(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        session: SessionId,
+        pos: [i32; 3],
+    ) {
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return;
+        };
+        let Some(object) = self.object_at(world, pos).cloned() else {
+            return;
+        };
+        if let Some(wear) = self.wear.get_mut(&world) {
+            wear.forget(pos);
+        }
+        if object.owner == Some(account) {
+            match self
+                .registry
+                .remove_object(store, session, build::block_pos(pos))
+            {
+                Ok(removal) => {
+                    debug!(session = %session, object = %object.id, "object picked up by its owner");
+                    self.route(removal.events, None);
+                    return;
+                }
+                Err(error) => {
+                    debug!(session = %session, %error, "the owner's pick-up was refused");
+                }
+            }
+        }
+        if self.admins.contains(&account) {
+            // The store's form for an account in the audit log.
+            let note = format!("broken with the block tool by account:{}", account.0);
+            match self.registry.admin_remove_objects(
+                store,
+                Actor::server(),
+                world,
+                &[object.id],
+                Some(&note),
+            ) {
+                Ok(removed) => {
+                    debug!(session = %session, object = %object.id, "object taken by an admin");
+                    self.route(removed.events, None);
+                }
+                Err(error) => warn!(%error, "an admin's pick-up failed"),
+            }
+        } else {
+            debug!(session = %session, "not the player's object; it stays");
+        }
+    }
+
+    /// `DamageBlocks` on placed objects' cells: those the hitter may take wear down as a block
+    /// does, shown to every player of the world, and go when worn out ([`build::BLOCK_MAX_HEALTH`]);
+    /// others' are not touched.
+    #[allow(clippy::too_many_arguments)]
+    fn wear_objects(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        session: SessionId,
+        actor: u64,
+        at: [f32; 3],
+        positions: &[[i32; 3]],
+        now: Instant,
+    ) {
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return;
+        };
+        let mut hits = Vec::new();
+        let mut worn_out = Vec::new();
+        for &pos in positions {
+            let takes = self
+                .object_at(world, pos)
+                .is_some_and(|object| self.may_take(account, object));
+            if !takes || !build::within_reach(at, pos) {
+                continue;
+            }
+            let wear = self.wear.entry(world).or_default();
+            let amount = wear.hit(pos, now);
+            if wear.damage(pos) >= build::BLOCK_MAX_HEALTH {
+                worn_out.push(pos);
+            }
+            if let Ok(amount) = i32::try_from(amount)
+                && amount > 0
+            {
+                hits.push(protocol::block_damage(
+                    pos,
+                    amount,
+                    Some((build::BLOCK_MAX_HEALTH, actor)),
+                ));
+            }
+        }
+        for session in self.sessions_in(world) {
+            for hit in &hits {
+                self.send_map(session, vec![hit.clone()], Delivery::Lossy);
+            }
+        }
+        for pos in worn_out {
+            self.break_object(store, world, session, pos);
+        }
+    }
+
+    /// `!pickup`: the placed object nearest `account`'s player within [`build::BUILD_REACH`] of
+    /// its feet is taken away, whoever placed it, audited as the server naming the account
+    /// ([`Registry::admin_remove_objects`]). The inventory is not credited (module docs).
+    pub(crate) fn pickup(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<PickedUp, PickupRefusal> {
+        let (world, at) = self.locate(account).ok_or(PickupRefusal::NotInWorld)?;
+        let at = [at.x, at.y, at.z];
+        let instance = self
+            .registry
+            .instance(world)
+            .ok_or(PickupRefusal::NotInWorld)?;
+        let away = |object: &ObjectView| {
+            let pos = object.cell.to_array();
+            (0..3)
+                .map(|i| {
+                    let d = f64::from(pos[i]) + 0.5 - f64::from(at[i]);
+                    d * d
+                })
+                .sum::<f64>()
+        };
+        let nearest = instance
+            .objects()
+            .filter(|object| build::within_reach(at, object.cell.to_array()))
+            .min_by(|a, b| away(a).total_cmp(&away(b)).then(a.id.cmp(&b.id)))
+            .cloned()
+            .ok_or(PickupRefusal::NothingNear)?;
+        // The store's form for an account in the audit log.
+        let note = format!("picked up in chat by account:{}", account.0);
+        let removed = self
+            .registry
+            .admin_remove_objects(store, Actor::server(), world, &[nearest.id], Some(&note))
+            .map_err(PickupRefusal::World)?;
+        if let Some(wear) = self.wear.get_mut(&world) {
+            wear.forget(nearest.cell.to_array());
+        }
+        self.route(removed.events, None);
+        Ok(PickedUp {
+            path: nearest.path,
+            cell: nearest.cell.to_array(),
+        })
     }
 
     /// The block edit of a build request: the others learn of a change through trove-world's
@@ -2506,7 +2879,7 @@ impl WorldHost {
     }
 
     /// `!probe`: a block change of one cell, `cell`, 2 blocks in front of the player of `account`
-    /// and 1 above its feet, to that player alone (to test hypothesis H-A in game,
+    /// and 1 above its feet, to that player alone (to see a cell the override lists carry in game,
     /// [`protocol::override_lists`]). Returns where, `None` when the player is not in a world.
     pub(crate) fn probe(&mut self, account: AccountId, cell: Cell) -> Option<[i32; 3]> {
         let session = self.session_of_account(account)?;
@@ -2531,8 +2904,10 @@ impl WorldHost {
     /// `rotation` or else with the player's facing, in front of it ([`stamp`] module docs).
     /// trove-world places the blocks through its guard, audited as the server with a note naming
     /// the blueprint, where it went and the account ([`Registry::admin_stamp`]); every player of
-    /// the world gets the block changes on its map-data connection, and the stamp is kept, in
-    /// memory only, as the admin's last for [`WorldHost::unstamp`].
+    /// the world gets the block changes on its map-data connection. The blueprint's entities whose
+    /// prefab `spawnable` accepts (the install has it) become objects of the server through the
+    /// same guard ([`Registry::admin_place_objects`], audited the same way) and are shown to every
+    /// player. The stamp is kept, in memory only, as the admin's last for [`WorldHost::unstamp`].
     pub(crate) fn stamp(
         &mut self,
         store: &mut Store,
@@ -2540,6 +2915,7 @@ impl WorldHost {
         name: &str,
         blueprint: &Blueprint,
         rotation: Option<QuarterTurn>,
+        spawnable: &dyn Fn(&str) -> bool,
     ) -> Result<Stamped, StampRefusal> {
         let session = self
             .session_of_account(account)
@@ -2558,12 +2934,14 @@ impl WorldHost {
         let extent = stamp::turned_extent(blueprint, rotation).ok_or(StampRefusal::Empty)?;
         let origin = stamp::front_origin(block_of(view.position), facing, extent)
             .ok_or(StampRefusal::OutOfRange)?;
-        let plan = stamp::plan_stamp(blueprint, origin, rotation, &self.registry.content().blocks)
-            .map_err(|error| match error {
-                PlanError::TooLarge { voxels } => StampRefusal::TooLarge { voxels },
-                PlanError::OutOfRange => StampRefusal::OutOfRange,
-            })?;
-        if plan.cells.is_empty() {
+        let mut plan =
+            stamp::plan_stamp(blueprint, origin, rotation, &self.registry.content().blocks)
+                .map_err(|error| match error {
+                    PlanError::TooLarge { voxels } => StampRefusal::TooLarge { voxels },
+                    PlanError::OutOfRange => StampRefusal::OutOfRange,
+                })?;
+        plan.objects.retain(|object| spawnable(&object.path));
+        if plan.cells.is_empty() && plan.objects.is_empty() {
             return Err(StampRefusal::Empty);
         }
         let [x, y, z] = origin;
@@ -2583,21 +2961,46 @@ impl WorldHost {
             }
         }
         let players = outcome.events.len();
+        self.route(outcome.events, None);
+        // The blueprint's entities as the server's objects, through the same guard.
+        let objects = if plan.objects.is_empty() {
+            Vec::new()
+        } else {
+            match self.registry.admin_place_objects(
+                store,
+                Actor::server(),
+                world,
+                &plan.objects,
+                None,
+                Some(&note),
+            ) {
+                Ok(placed) => {
+                    self.route(placed.events, None);
+                    placed.placed.iter().map(|object| object.id).collect()
+                }
+                Err(error) => {
+                    warn!(%error, "the stamp's objects could not be placed; its blocks stay");
+                    Vec::new()
+                }
+            }
+        };
         debug!(
             account = %account,
             stand_ins = plan.stand_ins,
             unmapped = plan.unmapped,
             entities = plan.entities,
+            objects = objects.len(),
             "blueprint stamp planned and placed"
         );
-        self.route(outcome.events, None);
-        if !outcome.previous.is_empty() {
+        let objects_placed = objects.len();
+        if !outcome.previous.is_empty() || !objects.is_empty() {
             self.stamps.insert(
                 account,
                 LastStamp {
                     world,
                     name: name.to_owned(),
                     cells: outcome.previous,
+                    objects,
                 },
             );
         }
@@ -2609,7 +3012,8 @@ impl WorldHost {
             refused: outcome.refused,
             skipped: plan.skipped,
             unmapped: plan.unmapped,
-            entities: plan.entities,
+            objects: objects_placed,
+            objects_left: plan.entities - objects_placed,
             players,
         })
     }
@@ -2649,11 +3053,33 @@ impl WorldHost {
                     }
                 }
                 self.route(outcome.events, None);
+                let objects = if last.objects.is_empty() {
+                    0
+                } else {
+                    match self.registry.admin_remove_objects(
+                        store,
+                        Actor::server(),
+                        last.world,
+                        &last.objects,
+                        Some(&note),
+                    ) {
+                        Ok(removed) => {
+                            let count = removed.removed.len();
+                            self.route(removed.events, None);
+                            count
+                        }
+                        Err(error) => {
+                            warn!(%error, "the stamp's objects could not be removed");
+                            0
+                        }
+                    }
+                };
                 Ok(Unstamped {
                     name: last.name,
                     restored: outcome.restored,
                     kept: outcome.kept,
                     refused: outcome.refused,
+                    objects,
                 })
             }
             Err(error) => {
@@ -2705,6 +3131,7 @@ impl WorldHost {
     /// others go to their players' outboxes.
     fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<RawMessage> {
         let mut direct = Vec::new();
+        let mut gone = Vec::new();
         for Outgoing { to, event } in events {
             if let Some(about) = event_subject(&event)
                 && !self.shown_to(about, to)
@@ -2720,7 +3147,36 @@ impl WorldHost {
                 }
                 continue;
             }
-            let messages = self.encode(&event);
+            let messages = match &event {
+                // Placed objects travel as spawns with an entity id of the shared counter, to the
+                // players who have their column; the others get them as it streams in.
+                WorldEvent::ObjectPlaced(object) => {
+                    if !self.has_column(to, object.cell) {
+                        continue;
+                    }
+                    vec![self.object_spawn(object)]
+                }
+                WorldEvent::ObjectRemoved { id, cell } => {
+                    gone.push(*id);
+                    // The cell as the world holds it, air, for a client that drew the item's
+                    // block there when it placed the object (module docs).
+                    if let Some(world) = self.registry.world_of(to) {
+                        self.show_cells(&[to], world, &[cell.to_array()]);
+                    }
+                    // An object nobody was shown has nothing to take away.
+                    self.object_entities
+                        .get(id)
+                        .map(|&entity| {
+                            protocol::object_despawn(
+                                entity,
+                                protocol::placed_object_position(cell.to_array()),
+                            )
+                        })
+                        .into_iter()
+                        .collect()
+                }
+                _ => self.encode(&event),
+            };
             if messages.is_empty() {
                 trace!(
                     event = event_kind(&event),
@@ -2736,7 +3192,28 @@ impl WorldHost {
                 }
             }
         }
+        for id in gone {
+            self.object_entities.remove(&id);
+        }
         direct
+    }
+
+    /// The entity id placed object `id` is shown with: drawn from the shared counter the first
+    /// time it is shown, then kept (module docs).
+    fn object_entity(&mut self, id: ObjectId) -> u64 {
+        let ids = &self.entity_ids;
+        *self.object_entities.entry(id).or_insert_with(|| ids.next())
+    }
+
+    /// The form-A spawn of a placed object ([`protocol::placed_object_spawn`]).
+    fn object_spawn(&mut self, object: &ObjectView) -> RawMessage {
+        let entity = self.object_entity(object.id);
+        protocol::placed_object_spawn(
+            entity,
+            &object.path,
+            object.cell.to_array(),
+            object.rotation,
+        )
     }
 
     /// The wire messages of one event (module docs; movement is handled by [`WorldHost::tick`]).
@@ -4307,7 +4784,7 @@ mod tests {
 
     use crate::protocol::CellOverride;
 
-    /// A cell as the test reads it back by H-A: the data word with its low 16 bits 0.
+    /// A cell as the test reads it back: kind, whole data word, light.
     fn cell_of(change: &CellOverride) -> (u16, u32, u16) {
         (change.kind, change.data, change.light)
     }
@@ -4322,27 +4799,31 @@ mod tests {
         // Outside the protected plaza (x 47 to 79), on the flat ground (top at y 84).
         f.step(1, [40.0, 0.0, 0.0]);
         let target = [105, 85, 64];
-        f.host.build(SessionId(1), place(target), now);
+        f.host.build(&mut f.store, SessionId(1), place(target), now);
         for session in [1, 2] {
             let cells = changed(&mut f, session);
             assert_eq!(cells.len(), 1, "session {session}");
             assert_eq!(cells[0].0, target);
-            // H-A carries data >> 16: 0x80.
-            assert_eq!((cells[0].1.kind, cells[0].1.data >> 16), (24, 0x80));
+            // The whole data word: the colour block's value 0x808080.
+            assert_eq!((cells[0].1.kind, cells[0].1.data), (24, 0x80_8080));
         }
         // Placing into a block is refused: the editor gets the block back, Bob nothing.
-        f.host.build(SessionId(1), place(target), now);
+        f.host.build(&mut f.store, SessionId(1), place(target), now);
         let cells = changed(&mut f, 1);
         assert_eq!(cells.len(), 1);
         assert_eq!(
             cell_of(&cells[0].1),
-            (24, 0x0080_0000, 0),
-            "H-A keeps data >> 16"
+            (24, 0x80_8080, 0),
+            "the whole data word"
         );
         assert!(changed(&mut f, 2).is_empty());
         // The block tool takes it away: air with sky light for both.
-        f.host
-            .build(SessionId(1), BuildRequest::Destroy { pos: target }, now);
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            BuildRequest::Destroy { pos: target },
+            now,
+        );
         for session in [1, 2] {
             let cells = changed(&mut f, session);
             assert_eq!(cells.len(), 1);
@@ -4351,21 +4832,27 @@ mod tests {
         // Inside the plaza: refused, the editor alone gets the cell back.
         f.step(1, [0.0, 0.0, 0.0]);
         let plaza = [64, 85, 66];
-        f.host.build(SessionId(1), place(plaza), now);
+        f.host.build(&mut f.store, SessionId(1), place(plaza), now);
         let cells = changed(&mut f, 1);
         assert_eq!(cells.len(), 1);
         assert_eq!((cells[0].0, cells[0].1.kind), (plaza, 0));
         assert!(changed(&mut f, 2).is_empty());
         let floor = [64, 84, 66];
-        f.host
-            .build(SessionId(1), BuildRequest::Destroy { pos: floor }, now);
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            BuildRequest::Destroy { pos: floor },
+            now,
+        );
         let cells = changed(&mut f, 1);
         assert_eq!(cells.len(), 1);
         assert_ne!(cells[0].1.kind, 0, "the plaza's floor comes back");
         assert!(changed(&mut f, 2).is_empty());
         // Out of reach, or an item that places no block: refused alike.
-        f.host.build(SessionId(1), place([63 + 30, 85, 64]), now);
+        f.host
+            .build(&mut f.store, SessionId(1), place([63 + 30, 85, 64]), now);
         f.host.build(
+            &mut f.store,
             SessionId(1),
             BuildRequest::Place {
                 pos: [64, 85, 66],
@@ -4389,6 +4876,7 @@ mod tests {
         let ground = [104, 84, 64];
         let air = [104, 90, 64];
         f.host.build(
+            &mut f.store,
             SessionId(1),
             BuildRequest::Damage {
                 positions: vec![ground, air],
@@ -4408,6 +4896,7 @@ mod tests {
         // both, without maximum or hitter.
         let later = start + Duration::from_secs(3);
         f.host.build(
+            &mut f.store,
             SessionId(1),
             BuildRequest::Damage {
                 positions: vec![ground],
@@ -4429,14 +4918,19 @@ mod tests {
         }
         // A block hit and then taken away does not regrow.
         f.host.build(
+            &mut f.store,
             SessionId(1),
             BuildRequest::Damage {
                 positions: vec![ground],
             },
             later,
         );
-        f.host
-            .build(SessionId(1), BuildRequest::Destroy { pos: ground }, later);
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            BuildRequest::Destroy { pos: ground },
+            later,
+        );
         damaged(&mut f, 1);
         f.host.think(later + 2 * build::REGROW_AFTER);
         assert!(damaged(&mut f, 1).is_empty());
@@ -4451,9 +4945,13 @@ mod tests {
         f.step(1, [40.0, 0.0, 0.0]);
         let now = Instant::now();
         let (kept, gone) = ([105, 85, 64], [104, 84, 64]);
-        f.host.build(SessionId(1), place(kept), now);
-        f.host
-            .build(SessionId(1), BuildRequest::Destroy { pos: gone }, now);
+        f.host.build(&mut f.store, SessionId(1), place(kept), now);
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            BuildRequest::Destroy { pos: gone },
+            now,
+        );
         f.host.leave(&mut f.store, SessionId(1));
         f.host.flush_all(&mut f.store).unwrap();
         // A new host on the same store, as after a restart.
@@ -4469,7 +4967,7 @@ mod tests {
         assert_eq!((cells[0].0, cells[0].1.kind), (gone, 0));
         assert_eq!(
             (cells[1].0, cell_of(&cells[1].1)),
-            (kept, (24, 0x0080_0000, 0))
+            (kept, (24, 0x80_8080, 0))
         );
     }
 
@@ -4490,6 +4988,7 @@ mod tests {
         let now = Instant::now();
         // The plaza's grass: refused, the captured grass comes back (kind 2, its data).
         f.host.build(
+            &mut f.store,
             SessionId(1),
             BuildRequest::Destroy { pos: [63, 40, 64] },
             now,
@@ -4498,15 +4997,18 @@ mod tests {
         assert_eq!(cells.len(), 1);
         assert_eq!(cell_of(&cells[0].1), (2, 0x0001_0000, 0));
         // Air above it, and the stone below, the same way.
-        f.host.build(SessionId(1), place([63, 41, 64]), now);
+        f.host
+            .build(&mut f.store, SessionId(1), place([63, 41, 64]), now);
         f.host.build(
+            &mut f.store,
             SessionId(1),
             BuildRequest::Destroy { pos: [62, 38, 64] },
             now,
         );
         let cells = changed(&mut f, 1);
         assert_eq!(cell_of(&cells[0].1), (0, 0, build::AIR_LIGHT));
-        assert_eq!(cell_of(&cells[1].1), (3, 0x0001_0000, 0));
+        // The captured stone comes back whole (the synthetic column's word 0x0001_0203).
+        assert_eq!(cell_of(&cells[1].1), (3, 0x0001_0203, 0));
     }
 
     #[test]
@@ -4534,5 +5036,405 @@ mod tests {
         assert_eq!(f.host.registry().instance(f.hub).unwrap().edit_count(), 0);
         f.host.leave(&mut f.store, SessionId(1));
         assert_eq!(f.host.probe(alice, probe), None);
+    }
+
+    // ----- placed objects (W7) ---------------------------------------------------------------
+
+    /// The placeholder's crafting station item, the prefab its object is spawned from, and its
+    /// decoration item, spawned from itself.
+    const STATION_ITEM: &str = tables::PLACEHOLDER_OBJECTS[0].0;
+    const STATION: &str = tables::PLACEHOLDER_OBJECTS[0].1;
+    const PLANT_ITEM: &str = tables::PLACEHOLDER_OBJECTS[1].0;
+
+    fn place_object(item: &'static str, pos: [i32; 3], orientation: i64) -> BuildRequest {
+        BuildRequest::PlaceObject {
+            pos,
+            item: bytes::Bytes::from_static(item.as_bytes()),
+            orientation,
+        }
+    }
+
+    /// The placed objects shown and taken away in `messages`: their spawns, and the entities
+    /// taken away.
+    fn objects_in(messages: &[RawMessage]) -> (Vec<protocol::ShownObject>, Vec<u64>) {
+        let spawns = messages
+            .iter()
+            .filter_map(protocol::parse_object_spawn)
+            .collect();
+        let gone = messages
+            .iter()
+            .filter_map(protocol::parse_object_despawn)
+            .collect();
+        (spawns, gone)
+    }
+
+    /// The audit rows of world actions, oldest first: action and note.
+    fn world_audit(store: &mut Store) -> Vec<(String, String)> {
+        store
+            .audit()
+            .tail(100, Some("world."))
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.action, row.note.unwrap_or_default()))
+            .collect()
+    }
+
+    /// A blueprint entity record naming `path` in its field 6, the usual form.
+    fn record(pos: [i32; 3], path: &str) -> trove_content::blueprint::BlueprintEntity {
+        let mut data = vec![0x68, u8::try_from(path.len()).unwrap()];
+        data.extend_from_slice(path.as_bytes());
+        data.push(0x1E);
+        trove_content::blueprint::BlueprintEntity { pos, data }
+    }
+
+    #[test]
+    fn placed_objects_reach_every_player_and_their_owner_breaks_them() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join(2, bob, 42);
+        // Outside the protected plaza (x 47 to 79), on the flat ground (top at y 84).
+        f.step(1, [40.0, 0.0, 0.0]);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        let now = Instant::now();
+        let cell = [105, 85, 64];
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            place_object(STATION_ITEM, cell, 1),
+            now,
+        );
+        // Its spawn reaches both, the placer too: the station's world entity on the cell's floor
+        // centre, turned a quarter.
+        let (spawns, _) = objects_in(&drain(&mut to_alice));
+        assert_eq!(spawns.len(), 1);
+        let station = spawns[0].clone();
+        assert_eq!(station.asset_path.as_deref(), Some(STATION));
+        assert_eq!(station.position, Some([105.5, 85.0, 64.5]));
+        let yaw = station.yaw.unwrap().rem_euclid(std::f32::consts::TAU);
+        assert!(
+            (yaw - 3.0 * std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+            "{yaw}"
+        );
+        assert_eq!(
+            objects_in(&drain(&mut to_bob)).0,
+            std::slice::from_ref(&station)
+        );
+        assert!(
+            changed(&mut f, 1).is_empty(),
+            "no block change for an object"
+        );
+        let stored = f.store.objects().list(f.hub).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            (stored[0].pos, stored[0].rotation, stored[0].owner),
+            (cell, 1, Some(alice))
+        );
+
+        // Its cell is taken: a block placed there is refused, the editor gets air back.
+        f.host.build(&mut f.store, SessionId(1), place(cell), now);
+        let cells = changed(&mut f, 1);
+        assert_eq!(cells.len(), 1);
+        assert_eq!((cells[0].0, cells[0].1.kind), (cell, 0));
+        // Out of reach, in the plaza, or an item that places no object: refused alike, the
+        // placer gets the cell back, nobody a spawn.
+        for (item, pos) in [
+            (STATION_ITEM, [140, 85, 64]),
+            (STATION_ITEM, [64, 85, 66]),
+            ("placeable/crafting/forge_basic", [106, 85, 64]),
+        ] {
+            f.host
+                .build(&mut f.store, SessionId(1), place_object(item, pos, 0), now);
+            let cells = changed(&mut f, 1);
+            assert_eq!((cells.len(), cells[0].0), (1, pos), "{item}");
+        }
+        assert!(objects_in(&drain(&mut to_alice)).0.is_empty());
+
+        // Bob may not take it: his break and his hit leave it.
+        f.step(2, [41.0, 0.0, 1.0]);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        f.host.build(
+            &mut f.store,
+            SessionId(2),
+            BuildRequest::Destroy { pos: cell },
+            now,
+        );
+        f.host.build(
+            &mut f.store,
+            SessionId(2),
+            BuildRequest::Damage {
+                positions: vec![cell],
+            },
+            now,
+        );
+        assert!(objects_in(&drain(&mut to_alice)).1.is_empty());
+        assert!(damaged(&mut f, 1).is_empty());
+        assert_eq!(f.store.objects().list(f.hub).unwrap().len(), 1);
+
+        // Alice wears it down with the block tool, both see the hits, and it goes when worn out:
+        // a despawn on the world connections, air on the map-data ones.
+        for _ in 0..3 {
+            f.host.build(
+                &mut f.store,
+                SessionId(1),
+                BuildRequest::Damage {
+                    positions: vec![cell],
+                },
+                now,
+            );
+            for session in [1, 2] {
+                let hits = damaged(&mut f, session);
+                assert_eq!(hits, [(cell, 60, Some(200), Some(41))]);
+            }
+        }
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            BuildRequest::Damage {
+                positions: vec![cell],
+            },
+            now,
+        );
+        for session in [1, 2] {
+            let map = drain(f.maps.get_mut(&session).unwrap());
+            assert!(
+                map.iter()
+                    .any(|m| m.type_id == wire::MapdataBlockDamage::TYPE_ID)
+            );
+            let kinds: Vec<u16> = map
+                .iter()
+                .filter_map(protocol::parse_block_change)
+                .flat_map(|(_, cells)| cells.into_iter().map(|cell| cell.kind))
+                .collect();
+            assert_eq!(kinds, [0], "the cell as air");
+        }
+        for reader in [&mut to_alice, &mut to_bob] {
+            assert_eq!(objects_in(&drain(reader)).1, [station.entity]);
+        }
+        assert!(f.store.objects().list(f.hub).unwrap().is_empty());
+        assert_eq!(f.host.registry().instance(f.hub).unwrap().object_count(), 0);
+        // A player's placement and pick-up are not audited.
+        assert!(
+            world_audit(&mut f.store)
+                .iter()
+                .all(|(action, _)| !action.contains("objects"))
+        );
+        // The cell is free again.
+        f.host.build(&mut f.store, SessionId(1), place(cell), now);
+        assert_eq!(changed(&mut f, 2).len(), 1);
+    }
+
+    #[test]
+    fn objects_outlive_a_restart_reach_newcomers_and_admins_take_anyones() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        f.join(1, alice, 41);
+        f.step(1, [40.0, 0.0, 0.0]);
+        let now = Instant::now();
+        let plant = [105, 85, 64];
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            place_object(PLANT_ITEM, plant, 0),
+            now,
+        );
+        f.host.leave(&mut f.store, SessionId(1));
+        // A new host on the same store, as after a restart; Bob is an admin.
+        let content = tables::placeholder();
+        let classes = ClassNumbering::observed(&content.classes);
+        let (host, _) = WorldHost::start(&mut f.store, content, classes, None, None, None).unwrap();
+        f.host = host;
+        f.host.set_admins([bob]);
+        f.host.set_entity_ids(EntityIds::new(500_000));
+        assert!(matches!(
+            f.host.pickup(&mut f.store, bob),
+            Err(PickupRefusal::NotInWorld)
+        ));
+        // Entering, Bob is shown the plant after the players present: unturned, from its item.
+        let (mut to_bob, direct) = f.join(2, bob, 42);
+        let (spawns, _) = objects_in(&direct);
+        assert_eq!(spawns.len(), 1);
+        assert_eq!(spawns[0].asset_path.as_deref(), Some(PLANT_ITEM));
+        assert_eq!(spawns[0].position, Some([105.5, 85.0, 64.5]));
+        assert_eq!(spawns[0].yaw, None);
+        assert_eq!(spawns[0].entity, 500_000, "from the shared counter");
+
+        // !pickup takes the nearest within reach, audited as the server naming the account.
+        assert!(matches!(
+            f.host.pickup(&mut f.store, bob),
+            Err(PickupRefusal::NothingNear)
+        ));
+        f.step(2, [40.0, 0.0, 2.0]);
+        drain(&mut to_bob);
+        let picked = f.host.pickup(&mut f.store, bob).unwrap();
+        assert_eq!(
+            picked,
+            PickedUp {
+                path: PLANT_ITEM.to_owned(),
+                cell: plant,
+            }
+        );
+        assert_eq!(objects_in(&drain(&mut to_bob)).1, [500_000]);
+        assert!(f.store.objects().list(f.hub).unwrap().is_empty());
+        let picked_note = format!(
+            "picked up in chat by account:{}; 1 removed, 0 missing",
+            bob.0
+        );
+        assert_eq!(
+            world_audit(&mut f.store).pop(),
+            Some(("world.remove_objects".to_owned(), picked_note))
+        );
+
+        // Alice places a station again; Bob, an admin, breaks it with the block tool.
+        let (mut to_alice, _) = f.join(1, alice, 43);
+        f.step(1, [40.0, 0.0, 0.0]);
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            place_object(STATION_ITEM, plant, 2),
+            now,
+        );
+        let (spawns, _) = objects_in(&drain(&mut to_alice));
+        assert_eq!(spawns.len(), 1);
+        assert_eq!(spawns[0].entity, 500_001, "a new id for a new object");
+        f.host.build(
+            &mut f.store,
+            SessionId(2),
+            BuildRequest::Destroy { pos: plant },
+            now,
+        );
+        assert_eq!(objects_in(&drain(&mut to_alice)).1, [500_001]);
+        let broken_note = format!(
+            "broken with the block tool by account:{}; 1 removed, 0 missing",
+            bob.0
+        );
+        assert_eq!(
+            world_audit(&mut f.store).pop(),
+            Some(("world.remove_objects".to_owned(), broken_note))
+        );
+    }
+
+    #[test]
+    fn objects_in_columns_not_yet_sent_follow_their_column() {
+        let settings = MapStreamSettings {
+            radius: 64,
+            unload: false,
+        };
+        let mut f = Fixture::streaming(settings);
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join(2, bob, 42);
+        // Alice streams every column within 64 blocks and walks east, out of the plaza.
+        for _ in 0..12 {
+            f.step(1, [0.0, 0.0, 0.0]);
+        }
+        f.step(1, [25.0, 0.0, 0.0]);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        // On the entry's ground (top at 40), in the column (80, 64): Bob has only the entry's.
+        let cell = [90, 41, 64];
+        f.host.build(
+            &mut f.store,
+            SessionId(1),
+            place_object(STATION_ITEM, cell, 0),
+            Instant::now(),
+        );
+        let (spawns, _) = objects_in(&drain(&mut to_alice));
+        assert_eq!(spawns.len(), 1);
+        assert!(
+            objects_in(&drain(&mut to_bob)).0.is_empty(),
+            "not Bob's column yet"
+        );
+        // Bob's columns stream in: the station follows its column.
+        let mut shown = Vec::new();
+        for _ in 0..12 {
+            f.step(2, [0.0, 0.0, 0.0]);
+            shown.extend(objects_in(&drain(&mut to_bob)).0);
+        }
+        assert_eq!(shown, spawns);
+    }
+
+    #[test]
+    fn a_stamps_entities_become_objects_and_unstamp_takes_them_away() {
+        let mut f = Fixture::new();
+        let alice = f.account("Alice");
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        f.step(1, [40.0, 0.0, 0.0]);
+        drain(&mut to_alice);
+        let voxel = |pos, block_type, flags| trove_content::blueprint::Voxel {
+            pos,
+            block_type,
+            colour: trove_content::blueprint::Colour {
+                r: 200,
+                g: 30,
+                b: 30,
+            },
+            flags,
+        };
+        let hut = Blueprint {
+            version: 5,
+            origin: Some([0, 0, 0]),
+            bounds: None,
+            voxels: vec![
+                voxel([0, 0, 0], 21, 0),
+                voxel([1, 0, 0], 5, 8),
+                voxel([0, 0, 1], 4, 0),
+            ],
+            entities: vec![
+                record([1, 0, 0], STATION),
+                record([0, 0, 1], "placeable/deco/not_installed"),
+                trove_content::blueprint::BlueprintEntity {
+                    pos: [0, 0, 0],
+                    data: vec![0x1E],
+                },
+            ],
+        };
+        let installed = |path: &str| path != "placeable/deco/not_installed";
+        let stamped = f
+            .host
+            .stamp(
+                &mut f.store,
+                alice,
+                "hut",
+                &hut,
+                Some(QuarterTurn::R0),
+                &installed,
+            )
+            .unwrap();
+        // The admin's feet at (103, 85, 64): the hut 2 blocks ahead, from (103, 85, 66).
+        assert_eq!(stamped.origin, [103, 85, 66]);
+        assert_eq!(
+            (stamped.changed, stamped.objects, stamped.objects_left),
+            (1, 1, 2)
+        );
+        let (spawns, _) = objects_in(&drain(&mut to_alice));
+        assert_eq!(spawns.len(), 1);
+        assert_eq!(spawns[0].asset_path.as_deref(), Some(STATION));
+        // On its anchor's cell, turned by the anchor's w bits 3 and 4 (1).
+        assert_eq!(spawns[0].position, Some([104.5, 85.0, 66.5]));
+        assert!(spawns[0].yaw.is_some());
+        let stored = f.store.objects().list(f.hub).unwrap();
+        assert_eq!((stored.len(), stored[0].owner), (1, None), "the server's");
+
+        let unstamped = f.host.unstamp(&mut f.store, alice).unwrap();
+        assert_eq!((unstamped.restored, unstamped.objects), (1, 1));
+        assert_eq!(objects_in(&drain(&mut to_alice)).1, [spawns[0].entity]);
+        assert!(f.store.objects().list(f.hub).unwrap().is_empty());
+        let actions: Vec<String> = world_audit(&mut f.store)
+            .into_iter()
+            .map(|(action, _)| action)
+            .filter(|action| action.contains("stamp") || action.contains("objects"))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                "world.stamp",
+                "world.place_objects",
+                "world.unstamp",
+                "world.remove_objects"
+            ]
+        );
     }
 }

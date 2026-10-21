@@ -364,16 +364,17 @@ mod tests {
                         }
                     }
                 }
-                let mut fixed = [0u8; kiwi::CHUNK_FIXED_LEN];
+                let mut fixed = kiwi::BLANK_FIXED;
                 if solid == 0 {
                     return KiwiChunk::empty(fixed);
                 }
-                fixed[72..76].copy_from_slice(&(solid << 16).to_le_bytes());
+                let word = kiwi::FIXED_CELLS_WORD;
+                fixed[word..word + 4].copy_from_slice(&solid.to_le_bytes());
                 KiwiChunk {
                     version: kiwi::KIWI_VERSION,
                     fixed,
                     cells: Some(cells),
-                    tail: Vec::new(),
+                    tail: kiwi::NO_RECORDS.to_vec(),
                 }
             })
             .collect();

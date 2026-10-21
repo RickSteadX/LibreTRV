@@ -19,9 +19,9 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the block item and the block tool remembered for the RPCs; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
 //! | `EndOrQueueInteraction (counter, path)` | stops the teleport, or the swings, the counter names | `EndInteraction ()` |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection; other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `FinishPing`, `FinishTeleport` | nothing | nothing |
 //!
@@ -69,7 +69,7 @@ use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
 use trove_store::WorldKind;
-use trove_world::SessionId;
+use trove_world::{ObjectCatalog, SessionId};
 
 use super::Instance;
 use super::build::{self, BuildRequest};
@@ -154,11 +154,12 @@ const CLASS_ABILITY_PREFIX: &[u8] = b"abilities/";
 const ABILITY_ITEM_PREFIX: &[u8] = b"ability_";
 
 /// The block items, whose interactions place blocks (OBSERVED, s7-net-events section 7.1;
-/// `trove_world::BLOCK_ITEM_PREFIX`); other placeables are still cancelled.
+/// `trove_world::BLOCK_ITEM_PREFIX`). Placeables that place objects are served too
+/// ([`Context::objects`]); the others are still cancelled.
 const BLOCK_ITEM_PREFIX: &[u8] = trove_world::BLOCK_ITEM_PREFIX.as_bytes();
 
-/// Most interactions whose held item a connection remembers for their block RPCs; ours (a client
-/// has one or two open).
+/// Most interactions whose held item a connection remembers for their block and object RPCs; ours
+/// (a client has one or two open).
 pub(crate) const MAX_HELD: usize = 8;
 
 /// The largest quick-slot mode (`KQuickSlotMode` Discovery, 3).
@@ -333,10 +334,17 @@ pub(super) struct Context<'a> {
     pub(super) home: Option<[f32; 3]>,
     /// When the event is handled.
     pub(super) now: Instant,
+    /// The held items that place objects (`trove_world::WorldContent::objects`).
+    pub(super) objects: &'a ObjectCatalog,
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(instance: &'a Instance, entity: u64, now: Instant) -> Self {
+    pub(super) fn new(
+        instance: &'a Instance,
+        objects: &'a ObjectCatalog,
+        entity: u64,
+        now: Instant,
+    ) -> Self {
         // The spawn block's centre at its floor, where trove-world puts players: (63.5, 85, 64.5)
         // in the hub, against the official (63.5, 85.1, 64.5).
         let home = (instance.world.kind == WorldKind::Hub).then(|| {
@@ -348,6 +356,7 @@ impl<'a> Context<'a> {
             clock: &instance.clock,
             home,
             now,
+            objects,
         }
     }
 }
@@ -407,6 +416,8 @@ pub(super) struct Actions {
 enum Held {
     /// A block item, by its prefab path.
     Block(Bytes),
+    /// An item that places an object, by its prefab path.
+    Object(Bytes),
     /// `ability_delete_block`, or a class ability (mining).
     BlockTool,
 }
@@ -678,6 +689,13 @@ impl Actions {
                 context.now + HOMEWORLD_CHANNEL,
                 Due::Teleport { counter, to },
             )
+        } else if path.len() <= MAX_PATH
+            && std::str::from_utf8(path).is_ok_and(|item| context.objects.item(item).is_some())
+        {
+            // An object from the inventory (some live under placeable/block/): SetPlacement names
+            // its cell (crate::world::build).
+            self.hold(counter, Held::Object(path.clone()));
+            true
         } else if path.starts_with(BLOCK_ITEM_PREFIX) && path.len() <= MAX_PATH {
             // A block from the inventory: SetPlacement names where (crate::world::build).
             self.hold(counter, Held::Block(path.clone()));
@@ -781,7 +799,7 @@ impl Actions {
     }
 
     /// The block RPCs (`crate::world::build`): `SetPlacement` of an interaction that holds a block
-    /// places it, `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the block tool or
+    /// or an object places it, `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the block tool or
     /// a class ability wear and take blocks away, `SetTarget` gets nothing. `None` for another
     /// RPC; an RPC of these whose interaction or payload does not fit is dropped (logged at
     /// debug, without values).
@@ -794,6 +812,13 @@ impl Actions {
                     build::placement_block(payload).map(|pos| BuildRequest::Place {
                         pos,
                         item: item.clone(),
+                    })
+                }
+                Some(Held::Object(item)) => {
+                    build::placement(payload).map(|(pos, orientation)| BuildRequest::PlaceObject {
+                        pos,
+                        item: item.clone(),
+                        orientation,
                     })
                 }
                 _ => None,
@@ -990,11 +1015,11 @@ impl Actions {
             self.dropped_relays += 1;
             return;
         };
-        let posted = shared.store.post_world(move |_, world| {
+        let posted = shared.store.post_world(move |store, world| {
             let _slot = slot;
             let now = std::time::Instant::now();
             for request in builds {
-                world.build(session, request, now);
+                world.build(store, session, request, now);
             }
         });
         if !posted {
@@ -1306,11 +1331,15 @@ mod tests {
         );
     }
 
+    /// The one held item of the fixture's catalog that places an object.
+    const STATION_ITEM: &str = "placeable/crafting/workbench";
+
     /// One connection's actions in the hub, with its world's clock and a clock of its own.
     struct Fixture {
         actions: Actions,
         clock: WorldClock,
         now: Instant,
+        objects: ObjectCatalog,
     }
 
     impl Fixture {
@@ -1319,6 +1348,10 @@ mod tests {
                 actions: Actions::default(),
                 clock: WorldClock::new(std::time::Instant::now()),
                 now: Instant::now(),
+                objects: ObjectCatalog::from_pairs([(
+                    STATION_ITEM.to_owned(),
+                    format!("{STATION_ITEM}_interactive"),
+                )]),
             }
         }
 
@@ -1334,6 +1367,7 @@ mod tests {
                 clock: &self.clock,
                 home,
                 now: self.now,
+                objects: &self.objects,
             };
             self.actions.on_event(&context, name, params)
         }
@@ -1349,6 +1383,7 @@ mod tests {
                 clock: &self.clock,
                 home: Some(HOME),
                 now: self.now,
+                objects: &self.objects,
             };
             self.actions.due(&context)
         }
@@ -1731,6 +1766,27 @@ mod tests {
             .on(begin, &interaction(3, "placeable/crafting/forge_basic"))
             .unwrap();
         assert_eq!(answer.own, own(protocol::cancel_interaction(ENTITY, 3)));
+        // An item that places an object is served; its SetPlacement places the object, turned by
+        // the fourth parameter.
+        let answer = f.on(begin, &interaction(4, STATION_ITEM)).unwrap();
+        assert!(answer.own.is_empty(), "not cancelled");
+        let turned = [
+            Param::Vec3([71, 91, -12]),
+            Param::Vec3([71, 91, -12]),
+            Param::Int(0),
+            Param::Int(1),
+        ];
+        let answer = f
+            .on(rpc, &item_rpc_params("SetPlacement", 50, 4, &turned))
+            .unwrap();
+        assert_eq!(
+            answer.builds,
+            [BuildRequest::PlaceObject {
+                pos: [71, 91, -12],
+                item: Bytes::from_static(STATION_ITEM.as_bytes()),
+                orientation: 1,
+            }]
+        );
 
         // SetPlacement of the block's interaction places the held block at its first vec3.
         let placement = [

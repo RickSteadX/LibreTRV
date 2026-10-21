@@ -991,4 +991,70 @@ fn placeable_items_carry_the_palettes_materials() {
         .filter(|i| i.material.is_anchor())
         .count();
     assert_eq!(anchors, 4_412);
+    // docs/research/s9-map-columns.md section 14: what an anchor item's material names.
+    let mut itself = 0;
+    let mut other = 0;
+    let mut none = 0;
+    for item in items.items.iter().filter(|i| i.material.is_anchor()) {
+        match item.places.as_deref() {
+            None => none += 1,
+            Some(places) if places.eq_ignore_ascii_case(&item.path) => itself += 1,
+            Some(_) => other += 1,
+        }
+    }
+    assert_eq!((itself, other, none), (3_048, 1_092, 272));
+    // Items of other block types whose material names a prefab too: 879, 45 of them under
+    // `placeable/block/` (types 60, 89, 107, 160 and 175), the rest elsewhere (types 11 (465),
+    // 177 (151), 61 (83), 7 (76) and 7 more).
+    let (under_block, elsewhere) = items
+        .items
+        .iter()
+        .filter(|i| !i.material.is_anchor() && i.places.is_some())
+        .fold((0, 0), |(under, elsewhere), i| {
+            if i.path.starts_with("placeable/block/") {
+                (under + 1, elsewhere)
+            } else {
+                (under, elsewhere + 1)
+            }
+        });
+    assert_eq!((under_block, elsewhere), (45, 834));
+}
+
+/// Every full class prefab gives a look whose skins exist and hang their parts on the class's
+/// skeleton; the starter items name prefabs the install has (docs/research/protocol-map/content-files.md
+/// section 2).
+#[test]
+fn every_class_has_a_look_and_its_skins() {
+    let Some(install) = install() else { return };
+    let mut classes = 0;
+    for entry in install
+        .entries_in_dir(tables::CLASS_DIR)
+        .filter(|e| is_ext(e, "binfab") && !e.name().contains("_ultimate"))
+    {
+        let data = install.read_entry(entry).expect("read");
+        let look = tables::class_look(&data).unwrap_or_else(|| panic!("{}: no look", entry.name()));
+        assert!(look.skeleton.ends_with(".skeleton.gr2"), "{}", entry.name());
+        assert!(look.animation_set.ends_with(".gsf"), "{}", entry.name());
+        assert!(!look.skins.is_empty(), "{}: no skin", entry.name());
+        for name in look.skins.values() {
+            let path = format!("{}/{name}.binfab", tables::SKIN_DIR);
+            let data = install
+                .read(&path)
+                .unwrap_or_else(|e| panic!("{path}: {e}"));
+            let skin = tables::skin(&data).unwrap_or_else(|| panic!("{path}: no skin"));
+            assert_eq!(skin.skeleton, look.skeleton, "{path}");
+            assert!(!skin.parts.is_empty(), "{path}: no parts");
+            assert!(
+                skin.parts.iter().all(|p| p.attach_point.starts_with("AP_")),
+                "{path}"
+            );
+        }
+        for item in &look.starter_items {
+            let stem = item.strip_suffix(".prefab").unwrap_or(item);
+            let path = format!("prefabs/{stem}.binfab");
+            assert!(install.entry(&path).is_some(), "{}: {path}", entry.name());
+        }
+        classes += 1;
+    }
+    assert_eq!(classes, 18);
 }

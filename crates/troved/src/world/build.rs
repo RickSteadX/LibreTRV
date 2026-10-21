@@ -1,5 +1,5 @@
-//! Block edits on the wire (item 2 of docs/showcase.md, step W5): what a player's build requests
-//! are, how a block becomes a map cell, and the wear of damaged blocks.
+//! Block edits on the wire (item 2 of docs/showcase.md, steps W5 and W7): what a player's build
+//! requests are, how a block becomes a map cell, and the wear of damaged blocks.
 //!
 //! # Requests
 //!
@@ -10,13 +10,25 @@
 //!
 //! | RPC (component) | Payload | Request |
 //! |---|---|---|
-//! | `SetPlacement` (50) | `(vec3 block, vec3, int, int)` | [`BuildRequest::Place`] of the held item at the first vec3 |
+//! | `SetPlacement` (50) | `(vec3 block, vec3, int, int)` | [`BuildRequest::Place`] of the held block item at the first vec3; [`BuildRequest::PlaceObject`] of a held item that places an object (`trove_world::ObjectCatalog`), turned by the fourth parameter |
 //! | `DamageBlocks` (69) | `(list[vec3])` | [`BuildRequest::Damage`] of each block |
-//! | `ConfirmBlockDestruction` (69) | `(vec3)` | [`BuildRequest::Destroy`] |
+//! | `ConfirmBlockDestruction` (69) | `(vec3)` | [`BuildRequest::Destroy`]; on a placed object's cell, its pick-up |
 //! | `SetTarget` (69) | `(vec3)` | none (no answer OBSERVED) |
 //!
 //! The world host carries a request out against trove-world ([`super::host::WorldHost::build`]),
 //! only within [`BUILD_REACH`] of where trove-world has the player.
+//!
+//! # Placed objects (W7)
+//!
+//! A held item that places an object (a decoration, a crafting station) is placed as an object
+//! spawned from the prefab its placement material names, on the first vec3's cell, turned by
+//! `SetPlacement`'s fourth parameter in quarter turns (INFERRED from one OBSERVED placement; the
+//! client's code reads that parameter as a 2-bit value of the building tool and the third as a
+//! block's rotation, docs/research/protocol-map/world.md section 2.1;
+//! docs/research/s9-map-columns.md section 14). Until capture D5 shows
+//! the official pick-up request, the block tool picks an object up: `DamageBlocks` on its cell
+//! wears it like a block and takes it at [`BLOCK_MAX_HEALTH`], `ConfirmBlockDestruction` at once,
+//! for its owner or an admin only. No inventory delta follows either way (D5).
 //!
 //! # Blocks as map cells
 //!
@@ -27,16 +39,16 @@
 //! - kind: the material's block type. OBSERVED: in 22 kinds of the captured maps (dirt, grass,
 //!   stone and 19 more), solid cells hold data words that equal a value of a block item or palette
 //!   entry of the same type.
-//! - data: the material's value (`0xRRGGBB`, or a variant index) with its bytes in the order r, g,
-//!   b from the low byte up, and a high byte of 0. OBSERVED for the terrain kinds: 9,324,156 of
-//!   9,347,443 dirt cells, 1,435,391 of 1,497,007 grass cells and 118,933,166 of 118,962,553 stone
-//!   cells, with a high byte of 0 in every one. UNKNOWN for the colour kinds (18 glass, 24
-//!   placeable colour, 55 glowing): no captured colour cell holds a palette or item colour in
-//!   either byte order, and their high bytes (85, 211, 252, 255, ...) are not the material's
-//!   flags; the flags go nowhere here.
+//! - data: the material's value (`0xRRGGBB`, or a variant index) as it is, in bits 0-23, and 0
+//!   above (the rotation and the other small fields the building tool writes there). OBSERVED with
+//!   the client's chunk grammar: every solid cell of kinds 1, 2 and 3 of the s1b entry holds its
+//!   material's value unchanged (docs/research/protocol-map/world.md section 2.3; the r-low order of
+//!   s9 section 12 was the 16-bit rotation of the shifted reader). UNKNOWN for the colour kinds (18
+//!   glass, 24 placeable colour, 55 glowing): no captured colour cell holds a palette or item
+//!   colour. The flags go nowhere here.
 //! - light: 0 for a block, sky light 15 for air (OBSERVED in most cells, s9 section 3).
 //!
-//! Which override list carries what is hypothesis H-A, in [`protocol::override_lists`].
+//! Which override list carries what is in [`protocol::override_lists`] (FACT for 103-457).
 //!
 //! # Wear
 //!
@@ -105,6 +117,13 @@ pub(crate) enum BuildRequest {
     /// Place the block the held item at `item` (its prefab path) places at `pos`
     /// ([`BlockCatalog::item_block`]).
     Place { pos: [i32; 3], item: Bytes },
+    /// Place the object the held item at `item` places on the cell `pos`, turned by
+    /// `orientation` (`SetPlacement`'s fourth parameter; module docs).
+    PlaceObject {
+        pos: [i32; 3],
+        item: Bytes,
+        orientation: i64,
+    },
     /// Wear the blocks at `positions` down.
     Damage { positions: Vec<[i32; 3]> },
     /// Take the block at `pos` away.
@@ -116,6 +135,7 @@ impl BuildRequest {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Place { .. } => "place",
+            Self::PlaceObject { .. } => "place object",
             Self::Damage { .. } => "damage",
             Self::Destroy { .. } => "destroy",
         }
@@ -144,10 +164,29 @@ fn block_of(value: &Param) -> Option<[i32; 3]> {
 /// `SetPlacement`'s block: the first vec3 of `(vec3, vec3, int, int)` (FACT layout; the second
 /// vec3 equalled the first in 5 of the 6 S1 placements, its meaning is UNKNOWN).
 pub(crate) fn placement_block(payload: &[u8]) -> Option<[i32; 3]> {
+    placement(payload).map(|(pos, _)| pos)
+}
+
+/// `SetPlacement`'s block and its fourth parameter, the orientation (0 when it is missing or not
+/// an int). OBSERVED in S1: the ints (0, 0) with the 5 blocks, (0, 1) with the crafting station,
+/// whose spawn came turned a quarter (docs/research/s9-map-columns.md section 14).
+pub(crate) fn placement(payload: &[u8]) -> Option<([i32; 3], i64)> {
     match payload_params(payload)?.as_slice() {
-        [first @ Param::Vec3(_), Param::Vec3(_), ..] => block_of(first),
+        [first @ Param::Vec3(_), Param::Vec3(_), rest @ ..] => {
+            let orientation = match rest {
+                [_, Param::Int(orientation), ..] => *orientation,
+                _ => 0,
+            };
+            Some((block_of(first)?, orientation))
+        }
         _ => None,
     }
+}
+
+/// Quarter turns of a placed object from `SetPlacement`'s orientation int (module docs).
+pub(crate) fn quarter_turns(orientation: i64) -> u8 {
+    // `rem_euclid(4)` is 0 to 3.
+    orientation.rem_euclid(4) as u8
 }
 
 /// `DamageBlocks`' blocks, `(list[vec3])`; at most [`MAX_DAMAGE_CELLS`], the rest dropped.
@@ -179,10 +218,9 @@ pub(crate) fn material_cell(material: PlacementMaterial) -> Option<Cell> {
         .ok()
         .filter(|&k| k != 0)?;
     let value = u32::try_from(material.value).unwrap_or_default() & 0x00FF_FFFF;
-    let [b, g, r, _] = value.to_le_bytes();
     Some(Cell {
         kind,
-        data: u32::from_le_bytes([r, g, b, 0]),
+        data: value,
         light: SOLID_LIGHT,
     })
 }
@@ -312,6 +350,11 @@ impl BlockWear {
         amount
     }
 
+    /// The damage the block at `pos` has taken (0 when it is not worn).
+    pub(crate) fn damage(&self, pos: [i32; 3]) -> u32 {
+        self.blocks.get(&pos).map_or(0, |wear| wear.damage)
+    }
+
     /// The block at `pos` was placed or taken away: its wear ends without a regrowth.
     pub(crate) fn forget(&mut self, pos: [i32; 3]) {
         self.blocks.remove(&pos);
@@ -364,6 +407,13 @@ mod tests {
         ]);
         assert!((17..=24).contains(&place.len()), "{}", place.len());
         assert_eq!(placement_block(&place), Some([70, 91, -12]));
+        assert_eq!(placement(&place), Some(([70, 91, -12], 3)));
+        // Without the ints the orientation is 0.
+        let bare = payload(&[Param::Vec3([1, 2, 3]), Param::Vec3([1, 2, 3])]);
+        assert_eq!(placement(&bare), Some(([1, 2, 3], 0)));
+        assert_eq!(quarter_turns(1), 1);
+        assert_eq!(quarter_turns(5), 1);
+        assert_eq!(quarter_turns(-1), 3);
         assert_eq!(placement_block(&payload(&[Param::Vec3([1, 2, 3])])), None);
         assert_eq!(placement_block(b"\x00"), None);
         // DamageBlocks (list[vec3])·00: `16 02 01 10 <x y z> 00`.
@@ -390,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn materials_become_cells_with_the_values_bytes_in_r_g_b_order() {
+    fn materials_become_cells_with_their_values_as_they_are() {
         let blue = PlacementMaterial {
             block_type: 24,
             flags: 0,
@@ -400,18 +450,18 @@ mod tests {
             material_cell(blue),
             Some(Cell {
                 kind: 24,
-                data: 0x38_16_00,
+                data: 0x00_16_38,
                 light: SOLID_LIGHT
             })
         );
-        // A dirt item's dark value 0x000001 is the captured dirt's data, 0x010000: data >> 16 is
-        // 1, as in the captured overrides (s9 section 6).
+        // A dirt item's dark value 0x000001 is the captured dirt's data word, 1, as in the captured
+        // overrides (s9 section 6).
         let dirt = PlacementMaterial {
             block_type: 1,
             flags: 0,
             value: 1,
         };
-        assert_eq!(material_cell(dirt).unwrap().data, 0x0001_0000);
+        assert_eq!(material_cell(dirt).unwrap().data, 1);
         // Flags do not reach the cell; air and odd types make none.
         let glass = PlacementMaterial {
             block_type: 18,
@@ -435,7 +485,7 @@ mod tests {
     fn cells_group_into_one_change_per_chunk() {
         let cell = |kind| Cell {
             kind,
-            data: 0x0001_0000,
+            data: 1,
             light: 0,
         };
         assert_eq!(

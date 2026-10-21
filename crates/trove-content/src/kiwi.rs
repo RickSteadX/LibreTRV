@@ -3,29 +3,35 @@
 //! ```text
 //! blob    = zlib, sync-flushed and never finished (like the archives), of a column
 //! column  = "kiwid" u32 version u32 stamp u32 reserved u32 n
-//!           n x anchor { u8 tag, svarint x, svarint y, svarint z }
-//!           u8 pad[4]
+//!           n x anchor { svarint tag (one byte here), svarint x, svarint y, svarint z }
+//!           u32 m (kept as pad[4]; m x scheduled change { f64, svarint x y z, cell } in the
+//!           client, none observed and not supported here)
 //!           16 x chunk, bottom first; chunk k covers y 16k to 16k + 15
-//! chunk   = "kiwic" u32 version u8 fixed[80]
-//!           u16 kind[4096] u32 data[4096] u16 light[4096], only if fixed's u32 at 72 is not 0
-//!           u8 tail[...], up to the next chunk or the end of the column; often empty
+//! chunk   = "kiwic" u32 version u8 fixed[78]
+//!           u16 kind[4096] u32 data[4096] u16 light[4096], only if fixed's u32 at 74 is not 0
+//!           records: varint b, b x { svarint x y z; varint len; binfab body }   (block entities)
+//!                    varint e, e x { varint kind; svarint id; varint len; body } (entities)
+//! fixed   = u32 word[16]; varint colour (5 bytes in every observed chunk); u8 flag; u32 word;
+//!           u32 cell_count
 //! cell    = y * 256 + z * 16 + x, with x, y, z local to the chunk
 //! ```
 //!
-//! The magics are FACT: the exe holds `kiwid` and `kiwic` next to the class name `KiwiChunk`
-//! (docs/research/s6-content-census.md). The layout is OBSERVED in the official columns of the S1
-//! and s1b captures, measured by `trovecap map-study` (docs/research/s9-map-columns.md): version 29
-//! in every column and chunk, 16 chunks, cells exactly when the fixed part's word at offset 72 is
-//! not zero (all 97,456 chunks of 6,091 columns), a chunk without cells or tail exactly 89 bytes.
-//! What the parts mean is mostly INFERRED and noted on each field; the fixed part, the anchor tags
-//! and the tails are UNKNOWN and kept as raw bytes, so [`KiwiColumn::encode`] gives back exactly
-//! what [`KiwiColumn::decode`] read.
+//! The chunk layout is FACT for build 103-457: it is what the client's column reader
+//! (`FUN_14094f5b0`) and chunk reader (`FUN_14094f170`) read (docs/research/protocol-map/world.md
+//! section 2.1). The first version of this module took it from the data alone, with an 80-byte
+//! fixed part that read the cells two bytes late and the records as raw bytes.
 //!
-//! A tail carries no length and no count (OBSERVED: no length rule fits). It runs from the end of
-//! the cells (or of the fixed part) to the next chunk's `kiwic` + version, and the top chunk's tail
-//! to the end of the column (INFERRED). So a column cannot be told from one cut short inside its
-//! top chunk's tail, and the encoder refuses what would not decode back to itself: cells that
-//! disagree with the fixed part's word at 72, and a tail holding the chunk marker.
+//! OBSERVED in the official columns of the S1 and s1b captures: version 29 in every column and
+//! chunk, and a colour varint of 5 bytes in every chunk. What most parts mean is UNKNOWN or
+//! INFERRED and noted on each field; the fixed part and the records are kept as raw bytes, so
+//! [`KiwiColumn::encode`] gives back exactly what [`KiwiColumn::decode`] read.
+//!
+//! The records after the cells (the chunk's "tail") are two counted lists, so their length comes
+//! from their structure: block entities, whose body the client reads with the reflection reader
+//! into an object of the cell's block type, and entities in the network framing (INFERRED: the
+//! placed objects). [`KiwiChunk::tail`] keeps them as raw bytes, counts included;
+//! [`KiwiChunk::records`] reads them. The encoder refuses what would not decode back to itself:
+//! cells that disagree with the fixed part's cell count, and records that do not parse.
 //!
 //! Decoding is strict and bounded: every malformed or truncated column gives a [`KiwiError`], never
 //! a panic; the anchor count is checked against the bytes left before anything is reserved, and
@@ -54,12 +60,30 @@ pub const CHUNK_EDGE: usize = 16;
 pub const COLUMN_HEIGHT: usize = COLUMN_CHUNKS * CHUNK_EDGE;
 /// Cells in a chunk.
 pub const CHUNK_CELLS: usize = CHUNK_EDGE * CHUNK_EDGE * CHUNK_EDGE;
-/// Length of a chunk's fixed part, after its magic and version.
-pub const CHUNK_FIXED_LEN: usize = 80;
-/// Length of a chunk without cells or tail: magic, version and fixed part.
-pub const EMPTY_CHUNK_LEN: usize = CHUNK_MAGIC.len() + 4 + CHUNK_FIXED_LEN;
-/// Offset in the fixed part of the word that is non-zero exactly when the chunk has cells.
-pub const FIXED_CELLS_WORD: usize = 72;
+/// Length of a chunk's fixed part, after its magic and version: sixteen words, the colour varint (5
+/// bytes), a byte, a word and the cell count.
+pub const CHUNK_FIXED_LEN: usize = 78;
+/// The records of a chunk without block entities or entities: two zero counts.
+pub const NO_RECORDS: [u8; 2] = [0, 0];
+/// Length of a chunk without cells or records: magic, version, fixed part and two zero counts.
+pub const EMPTY_CHUNK_LEN: usize = CHUNK_MAGIC.len() + 4 + CHUNK_FIXED_LEN + NO_RECORDS.len();
+/// Offset in the fixed part of the cell count, which is non-zero exactly when the chunk has cells
+/// (FACT: the chunk reader reads the cells when it is not 0).
+pub const FIXED_CELLS_WORD: usize = 74;
+/// Offset in the fixed part of the colour varint, which must take exactly 5 bytes here.
+const FIXED_COLOUR: usize = 64;
+/// A fixed part of zeros for made-up chunks, its colour varint (0) written in 5 bytes.
+pub const BLANK_FIXED: [u8; CHUNK_FIXED_LEN] = {
+    let mut fixed = [0u8; CHUNK_FIXED_LEN];
+    let mut i = 0;
+    while i < 4 {
+        fixed[FIXED_COLOUR + i] = 0x80;
+        i += 1;
+    }
+    fixed
+};
+/// Bytes of a chunk before its cells: magic, version and fixed part.
+const CHUNK_HEAD_LEN: usize = CHUNK_MAGIC.len() + 4 + CHUNK_FIXED_LEN;
 /// Length of a chunk's cells: `u16 kind`, `u32 data` and `u16 light` for each of its 4,096 cells.
 pub const CELLS_LEN: usize = CHUNK_CELLS * 8;
 /// Upper bound for an inflated column. The largest of the 6,091 in S1 and s1b is 537,958 bytes.
@@ -88,8 +112,9 @@ pub struct KiwiColumn {
     pub reserved: u32,
     /// Block positions listed before the chunks.
     pub anchors: Vec<Anchor>,
-    /// The four bytes after the anchors. OBSERVED: always zero; INFERRED: the empty count of a
-    /// second list, whose records would follow (a column with a non-zero value fails to decode).
+    /// The four bytes after the anchors: FACT, the client reads them as the count of a list of
+    /// scheduled cell changes that follows. OBSERVED: always zero; a column with a non-zero count
+    /// fails to decode here.
     pub anchor_pad: [u8; 4],
     /// The [`COLUMN_CHUNKS`] chunks, bottom first.
     pub chunks: Vec<KiwiChunk>,
@@ -101,8 +126,9 @@ pub struct KiwiColumn {
 /// solid cell or the one below it. Meaning UNKNOWN; they are not the entity anchors of blueprints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Anchor {
-    /// The record's first byte. OBSERVED: 8 (mostly on dirt or grass), 6 (mostly on stone) or 14
-    /// (mostly on air); meaning UNKNOWN.
+    /// The record's first byte, a zigzag varint to the client (FACT), so one byte only while the
+    /// tag is below 64. OBSERVED: 8 (mostly on dirt or grass), 6 (mostly on stone) or 14 (mostly
+    /// on air), which are 4, 3 and 7; meaning UNKNOWN.
     pub tag: u8,
     /// x, y, z: absolute block coordinates, zigzag varints on the wire.
     pub pos: [i32; 3],
@@ -113,13 +139,13 @@ pub struct Anchor {
 pub struct KiwiChunk {
     /// Format version, [`KIWI_VERSION`].
     pub version: u32,
-    /// The fixed part, kept raw (see [`KiwiChunk::fixed_f32`] and [`KiwiChunk::fixed_u32`]). Its
-    /// word at [`FIXED_CELLS_WORD`] is non-zero exactly when the chunk has cells.
+    /// The fixed part, kept raw (see [`KiwiChunk::fixed_f32`] and [`KiwiChunk::fixed_parts`]). Its
+    /// cell count at [`FIXED_CELLS_WORD`] is non-zero exactly when the chunk has cells.
     pub fixed: [u8; CHUNK_FIXED_LEN],
     /// The cells; `None` for a chunk without (INFERRED: all air).
     pub cells: Option<ChunkCells>,
-    /// Bytes after the cells, or after the fixed part in a chunk without cells, kept raw.
-    /// INFERRED: records of the placeables standing in the chunk; their layout is UNKNOWN.
+    /// The records after the cells (or after the fixed part in a chunk without cells), raw, their
+    /// two counts included: [`NO_RECORDS`] in a chunk without any. See [`KiwiChunk::records`].
     pub tail: Vec<u8>,
 }
 
@@ -135,21 +161,39 @@ impl fmt::Debug for KiwiChunk {
 }
 
 impl KiwiChunk {
-    /// A chunk without cells or tail, with this fixed part (whose word at [`FIXED_CELLS_WORD`] must
-    /// be zero for the chunk to encode).
+    /// A chunk without cells or records, with this fixed part (whose cell count at
+    /// [`FIXED_CELLS_WORD`] must be zero for the chunk to encode).
     pub fn empty(fixed: [u8; CHUNK_FIXED_LEN]) -> Self {
         Self {
             version: KIWI_VERSION,
             fixed,
             cells: None,
-            tail: Vec::new(),
+            tail: NO_RECORDS.to_vec(),
         }
     }
 
-    /// Whether the fixed part says the chunk has cells: its word at [`FIXED_CELLS_WORD`] is not
-    /// zero. OBSERVED: the word's low half is 0 and its high half at least the non-air cell count.
+    /// Whether the fixed part says the chunk has cells: its cell count at [`FIXED_CELLS_WORD`] is
+    /// not zero. OBSERVED: it is at least the non-air cell count.
     pub fn fixed_says_cells(&self) -> bool {
         fixed_says_cells(&self.fixed)
+    }
+
+    /// Whether the chunk has neither block entities nor entities.
+    pub fn has_no_records(&self) -> bool {
+        self.tail == NO_RECORDS
+    }
+
+    /// The block entities and entities of the chunk, read from [`KiwiChunk::tail`].
+    pub fn records(&self) -> Result<ChunkRecords, KiwiError> {
+        let mut r = Reader::at(&self.tail, 0);
+        let records = read_records(&mut r)?;
+        if r.remaining() != 0 {
+            return Err(KiwiError::Truncated {
+                what: "chunk records",
+                offset: r.pos(),
+            });
+        }
+        Ok(records)
     }
 
     /// The fixed part's first 64 bytes as sixteen little-endian `f32`. OBSERVED: all between 0 and
@@ -159,19 +203,99 @@ impl KiwiChunk {
         std::array::from_fn(|i| words.get(i).map_or(0.0, |w| f32::from_le_bytes(*w)))
     }
 
-    /// The fixed part's last 16 bytes as four little-endian `u32`, at offsets 64, 68, 72 and 76.
-    /// OBSERVED in s1 and s1b: the first is the same in every chunk and the second is 11; the
-    /// third is 0 exactly in chunks without cells, and otherwise its high half equals the non-air
-    /// cell count in most chunks and is never below it; the fourth is 0 or one of a few large
-    /// values. Meanings UNKNOWN.
-    pub fn fixed_u32(&self) -> [u32; 4] {
-        let (words, _) = self.fixed[64..].as_chunks::<4>();
-        std::array::from_fn(|i| words.get(i).map_or(0, |w| u32::from_le_bytes(*w)))
+    /// The fixed part after its sixteen words (FACT, the chunk reader): the colour varint (the
+    /// client stores it byte-swapped), a byte, a word and the cell count. OBSERVED in s1b: the
+    /// colour is the same in every chunk; the cell count is at least the non-air cell count.
+    /// Meanings of the byte and the word UNKNOWN.
+    pub fn fixed_parts(&self) -> FixedParts {
+        let colour = Reader::at(&self.fixed, FIXED_COLOUR)
+            .uleb()
+            .ok()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let word = |at: usize| {
+            self.fixed
+                .get(at..at + 4)
+                .and_then(|w| <[u8; 4]>::try_from(w).ok())
+                .map_or(0, u32::from_le_bytes)
+        };
+        FixedParts {
+            colour,
+            flag: self.fixed[FIXED_COLOUR + 5],
+            word: word(FIXED_COLOUR + 6),
+            cell_count: word(FIXED_CELLS_WORD),
+        }
     }
 
-    /// Encoded length: [`EMPTY_CHUNK_LEN`], plus the cells and the tail.
+    /// Encoded length: magic, version, fixed part, the cells and the records.
     pub fn encoded_len(&self) -> usize {
-        EMPTY_CHUNK_LEN + self.cells.as_ref().map_or(0, |_| CELLS_LEN) + self.tail.len()
+        CHUNK_HEAD_LEN + self.cells.as_ref().map_or(0, |_| CELLS_LEN) + self.tail.len()
+    }
+}
+
+/// The parts of a chunk's fixed part after its sixteen words ([`KiwiChunk::fixed_parts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedParts {
+    /// The colour varint's value.
+    pub colour: u32,
+    /// The byte after it.
+    pub flag: u8,
+    /// The word after that.
+    pub word: u32,
+    /// The cell count: non-zero exactly when the chunk has cells.
+    pub cell_count: u32,
+}
+
+/// A chunk's records ([`KiwiChunk::records`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChunkRecords {
+    /// Block entities: a position and a binfab body.
+    pub block_entities: Vec<BlockEntityRecord>,
+    /// Entities: kind, id and body.
+    pub entities: Vec<EntityRecord>,
+}
+
+/// One block entity of a chunk.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BlockEntityRecord {
+    /// x, y, z (zigzag varints on the wire; chunk-local or absolute, UNKNOWN).
+    pub pos: [i32; 3],
+    /// The body, a binfab object (the client reads it with the reflection reader).
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for BlockEntityRecord {
+    // Lengths only: the body holds bytes of a capture.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "BlockEntityRecord({:?}, <{} bytes>)",
+            self.pos,
+            self.body.len()
+        )
+    }
+}
+
+/// One entity of a chunk.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EntityRecord {
+    /// The entity kind (a varint).
+    pub kind: u64,
+    /// The entity id (a zigzag varint).
+    pub id: i64,
+    /// The body: the entity's component list.
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for EntityRecord {
+    // Lengths only: the body holds bytes of a capture.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "EntityRecord(kind {}, <{} bytes>)",
+            self.kind,
+            self.body.len()
+        )
     }
 }
 
@@ -372,16 +496,24 @@ pub enum KiwiError {
     },
     /// Encoding only: cells on a chunk whose fixed part says it has none, or none where it says
     /// it has some (see [`KiwiChunk::fixed_says_cells`]).
-    #[error("chunk {chunk}: the cells disagree with the fixed part's word at 72")]
+    #[error("chunk {chunk}: the cells disagree with the fixed part's cell count")]
     CellsMismatch {
         /// The chunk, 0 at the bottom.
         chunk: usize,
     },
-    /// Encoding only: a tail holding the chunk marker, which would decode as a chunk boundary.
-    #[error("chunk {chunk}: the tail would read as a chunk boundary")]
-    TailHoldsMarker {
+    /// Encoding only: records that do not parse as the two counted lists.
+    #[error("chunk {chunk}: the records do not parse")]
+    BadRecords {
         /// The chunk, 0 at the bottom.
         chunk: usize,
+    },
+    /// A colour varint of other than 5 bytes, which the fixed-size fixed part cannot hold.
+    #[error("chunk at byte {offset}: a colour varint of {len} bytes is not supported")]
+    UnsupportedColour {
+        /// Where the chunk starts.
+        offset: usize,
+        /// The varint's length.
+        len: usize,
     },
     /// The compressor failed.
     #[error("deflate: {0}")]
@@ -557,11 +689,18 @@ impl KiwiColumn {
                     limit: MAX_CHUNK_TAIL,
                 });
             }
+            let colour = colour_len(&chunk.fixed);
+            if colour != 5 {
+                return Err(KiwiError::UnsupportedColour {
+                    offset: at,
+                    len: colour,
+                });
+            }
             if chunk.cells.is_some() != chunk.fixed_says_cells() {
                 return Err(KiwiError::CellsMismatch { chunk: k });
             }
-            if find_marker(&chunk.tail).is_some() {
-                return Err(KiwiError::TailHoldsMarker { chunk: k });
+            if chunk.records().is_err() {
+                return Err(KiwiError::BadRecords { chunk: k });
             }
             out.extend_from_slice(CHUNK_MARKER);
             out.extend_from_slice(&chunk.fixed);
@@ -630,13 +769,6 @@ fn uleb_len(value: u64) -> usize {
     (64 - value.leading_zeros() as usize).div_ceil(7).max(1)
 }
 
-/// The first chunk marker in `bytes`.
-fn find_marker(bytes: &[u8]) -> Option<usize> {
-    bytes
-        .windows(CHUNK_MARKER.len())
-        .position(|w| w == CHUNK_MARKER)
-}
-
 /// Decodes chunk `k` starting at `start`; returns it and where the next one starts.
 fn decode_chunk(data: &[u8], start: usize, k: usize) -> Result<(KiwiChunk, usize), KiwiError> {
     let last = k + 1 == COLUMN_CHUNKS;
@@ -669,6 +801,13 @@ fn decode_chunk(data: &[u8], start: usize, k: usize) -> Result<(KiwiChunk, usize
         what: "chunk fixed part",
         offset: r.pos(),
     })?;
+    let colour = colour_len(&fixed);
+    if colour != 5 {
+        return Err(KiwiError::UnsupportedColour {
+            offset: start,
+            len: colour,
+        });
+    }
     let body = r.pos();
     let cells = if fixed_says_cells(&fixed) {
         let cells = r
@@ -683,17 +822,8 @@ fn decode_chunk(data: &[u8], start: usize, k: usize) -> Result<(KiwiChunk, usize
         None
     };
     let tail_start = r.pos();
-    let rest = r.rest();
-    let tail_len = match (find_marker(rest), last) {
-        (Some(_), true) => {
-            return Err(KiwiError::ChunkCount {
-                found: COLUMN_CHUNKS + 1,
-            });
-        }
-        (Some(at), false) => at,
-        (None, true) => rest.len(),
-        (None, false) => return Err(KiwiError::ChunkCount { found: k + 1 }),
-    };
+    read_records(&mut r)?;
+    let tail_len = r.pos() - tail_start;
     if tail_len > MAX_CHUNK_TAIL {
         return Err(KiwiError::TailTooLarge {
             chunk: k,
@@ -701,7 +831,18 @@ fn decode_chunk(data: &[u8], start: usize, k: usize) -> Result<(KiwiChunk, usize
             limit: MAX_CHUNK_TAIL,
         });
     }
-    let tail = rest[..tail_len].to_vec();
+    let next = r.pos();
+    let rest = data.get(next..).unwrap_or_default();
+    match (last, rest.is_empty()) {
+        (true, false) => {
+            return Err(KiwiError::ChunkCount {
+                found: COLUMN_CHUNKS + 1,
+            });
+        }
+        (false, true) => return Err(KiwiError::ChunkCount { found: k + 1 }),
+        _ => {}
+    }
+    let tail = data[tail_start..next].to_vec();
     Ok((
         KiwiChunk {
             version: KIWI_VERSION,
@@ -709,8 +850,67 @@ fn decode_chunk(data: &[u8], start: usize, k: usize) -> Result<(KiwiChunk, usize
             cells,
             tail,
         },
-        tail_start + tail_len,
+        next,
     ))
+}
+
+/// Reads a chunk's records: block entities, then entities, each list behind its varint count.
+fn read_records(r: &mut Reader<'_>) -> Result<ChunkRecords, KiwiError> {
+    fn count(r: &mut Reader<'_>, what: &'static str) -> Result<usize, KiwiError> {
+        let at = r.pos();
+        let n = r.uleb().map_err(|error| KiwiError::Varint {
+            what,
+            offset: at,
+            error,
+        })?;
+        usize::try_from(n)
+            .ok()
+            .filter(|&n| n <= r.remaining())
+            .ok_or(KiwiError::Truncated { what, offset: at })
+    }
+    fn body(r: &mut Reader<'_>, what: &'static str) -> Result<Vec<u8>, KiwiError> {
+        let len = count(r, what)?;
+        let at = r.pos();
+        r.take(len)
+            .map(<[u8]>::to_vec)
+            .ok_or(KiwiError::Truncated { what, offset: at })
+    }
+    let mut records = ChunkRecords::default();
+    for _ in 0..count(r, "block entity count")? {
+        let pos = [
+            svarint(r, "block entity x")?,
+            svarint(r, "block entity y")?,
+            svarint(r, "block entity z")?,
+        ];
+        let body = body(r, "block entity body")?;
+        records.block_entities.push(BlockEntityRecord { pos, body });
+    }
+    for _ in 0..count(r, "entity count")? {
+        let at = r.pos();
+        let kind = r.uleb().map_err(|error| KiwiError::Varint {
+            what: "entity kind",
+            offset: at,
+            error,
+        })?;
+        let at = r.pos();
+        let raw = r.uleb().map_err(|error| KiwiError::Varint {
+            what: "entity id",
+            offset: at,
+            error,
+        })?;
+        let id = varint::unzigzag(raw);
+        let body = body(r, "entity body")?;
+        records.entities.push(EntityRecord { kind, id, body });
+    }
+    Ok(records)
+}
+
+/// Bytes of the fixed part's colour varint; 6 when the five it has room for do not end it.
+fn colour_len(fixed: &[u8; CHUNK_FIXED_LEN]) -> usize {
+    fixed[FIXED_COLOUR..FIXED_COLOUR + 5]
+        .iter()
+        .position(|b| b & 0x80 == 0)
+        .map_or(6, |i| i + 1)
 }
 
 fn fixed_says_cells(fixed: &[u8; CHUNK_FIXED_LEN]) -> bool {
@@ -721,16 +921,38 @@ fn fixed_says_cells(fixed: &[u8; CHUNK_FIXED_LEN]) -> bool {
 mod tests {
     use super::*;
 
-    /// A fixed part like the observed ones: sixteen floats, then four words.
+    /// A fixed part like the observed ones: sixteen floats, the colour varint (0x1234_5678 in 5
+    /// bytes), a zero byte, the word 11 and the cell count.
     fn fixed(seed: u32, solid: u16) -> [u8; CHUNK_FIXED_LEN] {
         let mut out = [0u8; CHUNK_FIXED_LEN];
         for i in 0..16 {
             let value = 0.3 + ((seed as usize + i * 7) % 13) as f32 * 0.05;
             out[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
-        out[64..68].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-        out[68..72].copy_from_slice(&11u32.to_le_bytes());
-        out[74..76].copy_from_slice(&solid.to_le_bytes());
+        out[64..69].copy_from_slice(&[0xF8, 0xAC, 0xD1, 0x91, 0x01]);
+        out[70..74].copy_from_slice(&11u32.to_le_bytes());
+        out[74..78].copy_from_slice(&u32::from(solid).to_le_bytes());
+        out
+    }
+
+    /// Records: block entities `(x, y, z, body)`, then entities `(kind, id, body)`.
+    fn records(blocks: &[([i32; 3], &[u8])], entities: &[(u64, i64, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        varint::write_uleb(blocks.len() as u64, &mut out);
+        for (pos, body) in blocks {
+            for c in pos {
+                varint::write_uleb(u64::from(varint::zigzag32(*c)), &mut out);
+            }
+            varint::write_uleb(body.len() as u64, &mut out);
+            out.extend_from_slice(body);
+        }
+        varint::write_uleb(entities.len() as u64, &mut out);
+        for (kind, id, body) in entities {
+            varint::write_uleb(*kind, &mut out);
+            varint::write_uleb(varint::zigzag(*id), &mut out);
+            varint::write_uleb(body.len() as u64, &mut out);
+            out.extend_from_slice(body);
+        }
         out
     }
 
@@ -801,12 +1023,20 @@ mod tests {
             },
         ];
         column(anchors, |k| match k {
-            0 => full(0, ground(16), &[]),
-            1 => full(1, ground(8), b"\x10\x02\x04\x68\x05place\x1e\x00"),
-            5 => full(5, ground(1), &[0x1E; 300]),
-            // A tail on a chunk without cells (OBSERVED twice in s1).
+            0 => full(0, ground(16), &NO_RECORDS),
+            1 => full(
+                1,
+                ground(8),
+                &records(&[([3, 18, 4], b"\x0e\x05place\x1e")], &[]),
+            ),
+            5 => full(
+                5,
+                ground(1),
+                &records(&[([0, 80, 0], &[0x1E; 300])], &[(27, -5, b"\x00\x01\x1e")]),
+            ),
+            // Records on a chunk without cells (OBSERVED twice in s1).
             9 => KiwiChunk {
-                tail: b"\x02\x04\x06\x68\x05place\x1e".to_vec(),
+                tail: records(&[], &[(0x36, 7, b"\x62\x01\x1e")]),
                 ..KiwiChunk::empty(fixed(9, 0))
             },
             _ => KiwiChunk::empty(fixed(k as u32, 0)),
@@ -847,7 +1077,7 @@ mod tests {
         assert_eq!(empty.len(), COLUMN_HEADER_LEN + 4 + 16 * EMPTY_CHUNK_LEN);
         assert!(empty.starts_with(b"kiwid\x1d\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0"));
 
-        let solid = column(Vec::new(), |k| full(k as u32, ground(16), &[]));
+        let solid = column(Vec::new(), |k| full(k as u32, ground(16), &NO_RECORDS));
         let bytes = round_trip(&solid);
         assert_eq!(
             bytes.len(),
@@ -856,9 +1086,9 @@ mod tests {
 
         let mixed = mixed_column();
         let bytes = round_trip(&mixed);
-        // A tail on the top chunk runs to the end of the column, with or without cells.
+        // Records on the top chunk, with or without cells.
         let mut top = mixed.clone();
-        top.chunks[15] = full(15, ground(3), b"\x02\x1e");
+        top.chunks[15] = full(15, ground(3), &records(&[([1, 2, 3], b"\x1e")], &[]));
         round_trip(&top);
         top.chunks[15].cells = None;
         top.chunks[15].fixed = fixed(15, 0);
@@ -870,7 +1100,7 @@ mod tests {
         let chunks: usize = mixed.chunks.iter().map(KiwiChunk::encoded_len).sum();
         let chunk0 = bytes.len() - chunks;
         assert_eq!(&bytes[chunk0 - 4..chunk0 + 5], b"\0\0\0\0kiwic");
-        let cells_at = chunk0 + EMPTY_CHUNK_LEN;
+        let cells_at = chunk0 + CHUNK_HEAD_LEN;
         assert_eq!(&bytes[cells_at..cells_at + 2], &21u16.to_le_bytes());
         let data_at = cells_at + 2 * CHUNK_CELLS;
         assert_eq!(&bytes[data_at..data_at + 4], &0x00A0_0001u32.to_le_bytes());
@@ -907,16 +1137,29 @@ mod tests {
         assert_eq!(format!("{cells:?}"), "ChunkCells(<2048 solid>)");
 
         let chunk = &column.chunks[1];
-        assert_eq!(chunk.fixed_u32(), [0x1234_5678, 11, 2048 << 16, 0]);
+        assert_eq!(
+            chunk.fixed_parts(),
+            FixedParts {
+                colour: 0x1234_5678,
+                flag: 0,
+                word: 11,
+                cell_count: 2048
+            }
+        );
         let floats = chunk.fixed_f32();
         assert!(floats.iter().all(|f| (0.3..1.0).contains(f)));
-        assert_eq!(format!("{chunk:?}").matches("tail: <12 bytes>").count(), 1);
+        assert_eq!(format!("{chunk:?}").matches("tail: <14 bytes>").count(), 1);
+        let recs = chunk.records().expect("records");
+        assert_eq!(recs.block_entities.len(), 1);
+        assert_eq!(recs.block_entities[0].pos, [3, 18, 4]);
+        assert!(recs.entities.is_empty());
+        let recs = column.chunks[5].records().expect("records");
+        assert_eq!((recs.entities[0].kind, recs.entities[0].id), (27, -5));
+        assert!(column.chunks[2].has_no_records());
     }
 
     #[test]
     fn every_truncation_is_an_error() {
-        // The top chunk is empty here, as in every observed column: with cells in it, a cut inside
-        // its tail would read as a shorter tail (see `top_tail_has_no_length`).
         let bytes = small_column().encode().expect("encode");
         for cut in 0..bytes.len() {
             assert!(KiwiColumn::decode(&bytes[..cut]).is_err(), "cut at {cut}");
@@ -928,15 +1171,21 @@ mod tests {
     }
 
     #[test]
-    fn top_tail_has_no_length() {
+    fn top_records_have_a_length() {
+        // The records carry their own counts and lengths, so a cut inside them is an error.
         let mut column = empty_column();
-        column.chunks[15] = full(15, ground(2), b"\x04\x06\x1e");
+        column.chunks[15] = full(
+            15,
+            ground(2),
+            &records(&[([0, 0, 0], b"\x04\x06\x1e")], &[]),
+        );
         let bytes = column.encode().expect("encode");
-        let shorter = KiwiColumn::decode(&bytes[..bytes.len() - 1]).expect("decodes");
-        assert_eq!(shorter.chunks[15].tail.len(), 2);
-        // A cut inside or before the cells is still an error: the fixed part says they are there.
-        assert!(KiwiColumn::decode(&bytes[..bytes.len() - 4]).is_err());
-        assert!(KiwiColumn::decode(&bytes[..bytes.len() - 3 - CELLS_LEN]).is_err());
+        for cut in 1..12 {
+            assert!(
+                KiwiColumn::decode(&bytes[..bytes.len() - cut]).is_err(),
+                "cut {cut}"
+            );
+        }
     }
 
     #[test]
@@ -1053,7 +1302,7 @@ mod tests {
         seventeen.extend_from_slice(&bytes[first..first + EMPTY_CHUNK_LEN]);
         assert!(KiwiColumn::decode(&seventeen).is_err());
         let mut full_top = empty_column();
-        full_top.chunks[15] = full(15, ground(1), &[]);
+        full_top.chunks[15] = full(15, ground(1), &NO_RECORDS);
         let mut bytes = full_top.encode().expect("encode");
         bytes.extend_from_slice(CHUNK_MARKER);
         bytes.extend_from_slice(&[0; CHUNK_FIXED_LEN]);
@@ -1063,20 +1312,34 @@ mod tests {
         );
         // A fixed part that says cells, with fewer bytes left than cells take.
         let mut short = empty_column().encode().expect("encode");
-        short[first + 9 + FIXED_CELLS_WORD + 2] = 1;
+        short[first + 9 + FIXED_CELLS_WORD] = 1;
         assert_eq!(
             KiwiColumn::decode(&short),
             Err(KiwiError::Truncated {
                 what: "chunk cells",
-                offset: first + EMPTY_CHUNK_LEN
+                offset: first + CHUNK_HEAD_LEN
             })
         );
-        // Bytes after a fixed part that says no cells are a tail.
+        // Records after a fixed part that says no cells.
         let mut tailed = empty_column().encode().expect("encode");
-        tailed.splice(first + EMPTY_CHUNK_LEN..first + EMPTY_CHUNK_LEN, [7u8; 100]);
+        let entity = records(&[], &[(1, 2, &[0x1E; 100])]);
+        tailed.splice(
+            first + CHUNK_HEAD_LEN..first + EMPTY_CHUNK_LEN,
+            entity.clone(),
+        );
         let column = KiwiColumn::decode(&tailed).expect("decodes");
-        assert_eq!(column.chunks[0].tail, [7u8; 100]);
+        assert_eq!(column.chunks[0].tail, entity);
         assert!(column.chunks[0].cells.is_none());
+        // A colour varint of other than 5 bytes.
+        let mut colour = empty_column().encode().expect("encode");
+        colour[first + 9 + 64] = 0x01;
+        assert_eq!(
+            KiwiColumn::decode(&colour),
+            Err(KiwiError::UnsupportedColour {
+                offset: first,
+                len: 1
+            })
+        );
     }
 
     #[test]
@@ -1096,23 +1359,22 @@ mod tests {
             wrong.encode(),
             Err(KiwiError::UnsupportedVersion { what: "chunk", .. })
         ));
-        // Cells and the fixed part's word at 72 must agree.
+        // Cells and the fixed part's cell count must agree.
         let mut wrong = empty_column();
         wrong.chunks[2].cells = Some(ground(1));
         assert_eq!(wrong.encode(), Err(KiwiError::CellsMismatch { chunk: 2 }));
         let mut wrong = mixed_column();
         wrong.chunks[0].cells = None;
         assert_eq!(wrong.encode(), Err(KiwiError::CellsMismatch { chunk: 0 }));
+        // Records must parse.
         let mut wrong = empty_column();
-        let mut tail = b"abc".to_vec();
-        tail.extend_from_slice(CHUNK_MARKER);
-        wrong.chunks[4] = full(4, ground(2), &tail);
-        assert_eq!(wrong.encode(), Err(KiwiError::TailHoldsMarker { chunk: 4 }));
+        wrong.chunks[4] = full(4, ground(2), b"abc");
+        assert_eq!(wrong.encode(), Err(KiwiError::BadRecords { chunk: 4 }));
         wrong.chunks[4] = KiwiChunk {
-            tail,
+            tail: Vec::new(),
             ..KiwiChunk::empty(fixed(4, 0))
         };
-        assert_eq!(wrong.encode(), Err(KiwiError::TailHoldsMarker { chunk: 4 }));
+        assert_eq!(wrong.encode(), Err(KiwiError::BadRecords { chunk: 4 }));
         // Cells holding the marker are fine: their length comes from the fixed part.
         let mut cells = ground(0);
         let marker: Vec<u16> = CHUNK_MARKER
@@ -1122,7 +1384,7 @@ mod tests {
         cells.kind[..5].copy_from_slice(&marker);
         cells.kind[4090..4095].copy_from_slice(&marker);
         let mut odd = empty_column();
-        odd.chunks[6] = full(6, cells, &[]);
+        odd.chunks[6] = full(6, cells, &NO_RECORDS);
         round_trip(&odd);
         let mut wrong = empty_column();
         wrong.chunks[1] = full(1, ground(1), &vec![0; MAX_CHUNK_TAIL + 1]);
@@ -1131,7 +1393,7 @@ mod tests {
             Err(KiwiError::TailTooLarge { chunk: 1, .. })
         ));
         // Tails within their own limit can still take the column past its limit.
-        let mut big = column(Vec::new(), |k| full(k as u32, ground(1), &[]));
+        let mut big = column(Vec::new(), |k| full(k as u32, ground(1), &NO_RECORDS));
         for chunk in big.chunks.iter_mut().take(3) {
             chunk.tail = vec![0x1E; MAX_CHUNK_TAIL];
         }
@@ -1155,11 +1417,19 @@ mod tests {
                 limit: MAX_COLUMN_INFLATED
             }))
         );
-        // The longest tail the encoder allows, and one byte more, on the top chunk.
+        // The longest records the encoder allows, and one byte more, on the top chunk: two counts,
+        // the kind, the id and a three-byte length, then the body.
+        let body_len = MAX_CHUNK_TAIL - 7;
         let mut top = empty_column();
-        top.chunks[15] = full(15, ground(1), &vec![0x1E; MAX_CHUNK_TAIL]);
+        let body = vec![0x1E; body_len];
+        top.chunks[15] = full(15, ground(1), &records(&[], &[(1, 1, &body)]));
+        assert_eq!(top.chunks[15].tail.len(), MAX_CHUNK_TAIL);
         let mut bytes = top.encode().expect("within limits");
         assert_eq!(KiwiColumn::decode(&bytes).as_ref(), Ok(&top));
+        let len_at = bytes.len() - body_len - 3;
+        let mut longer = Vec::new();
+        varint::write_uleb(body_len as u64 + 1, &mut longer);
+        bytes.splice(len_at..len_at + 3, longer);
         bytes.push(0x1E);
         assert_eq!(
             KiwiColumn::decode(&bytes),
