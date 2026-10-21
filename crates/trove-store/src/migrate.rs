@@ -25,7 +25,10 @@ macro_rules! migration {
     };
 }
 
-const MIGRATIONS: &[Migration] = &[migration!(1, "0001_initial.sql")];
+const MIGRATIONS: &[Migration] = &[
+    migration!(1, "0001_initial.sql"),
+    migration!(2, "0002_world_pvp.sql"),
+];
 
 /// Schema version produced by the newest embedded migration.
 pub(crate) fn latest_version() -> u32 {

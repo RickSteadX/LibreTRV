@@ -2,6 +2,7 @@
 //! and, when present, the user's install (read-only).
 
 mod admin;
+mod blueprint_colours;
 mod classes;
 mod common;
 mod cornerstones;
@@ -11,4 +12,5 @@ mod model;
 mod persistence;
 mod presence;
 mod props;
+mod stamps;
 mod transfer;

@@ -94,11 +94,13 @@ pub use server::{
 /// The world logic troved hosts; its types appear in [`WorldOps`].
 pub use trove_world;
 pub use world::classes::{ClassNumbering, ClassNumberingError};
+pub use world::columns::{ColumnsError, ColumnsSummary, MapStreamSettings};
 pub use world::content::{
     EntryContext, MinimalEntryContent, SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary,
     WorldEntryContent,
 };
 pub use world::ops::{PlayerClass, WorldOpError, WorldOps};
+pub use world::stamp::Blueprints;
 
 /// A message type id with its schema name, for logs: `WORLD_READY (0x01FD6115)`.
 pub(crate) fn type_name(type_id: u32) -> String {

@@ -22,12 +22,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace};
 use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{Message, RawMessage};
 use trove_store::mask_glyph_id;
 use zeroize::Zeroize;
 
+use super::host::OutboxReader;
 use super::{Instance, log_end};
 use crate::protocol::{self, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MapDataLifetime};
 use crate::server::Shared;
@@ -99,6 +101,11 @@ pub(super) async fn serve(
     let mut ping = tokio::time::interval_at(opened + shared.timeouts.mapdata_first_ping, period);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut pings = Pings::default();
+    // What the world host sends after the entry's map data: block changes, columns as the
+    // player moves ([`super::host::map_outbox`]). Only the first map-data login of a world login
+    // gets it.
+    let mut inbox = grant.map_inbox;
+    let fell_behind = inbox.as_ref().map(|inbox| inbox.fell_behind().clone());
     loop {
         let step = tokio::select! {
             () = grant.game.cancelled() => {
@@ -106,6 +113,18 @@ pub(super) async fn serve(
                 break;
             }
             () = shared.shutdown.cancelled() => break,
+            () = cancelled(fell_behind.as_ref()) => {
+                info!("the client fell too far behind on map data; closing its map-data connection");
+                break;
+            }
+            frame = next_frame(&mut inbox) => match frame {
+                Some(frame) => conn.send_frame(&frame).await,
+                None => {
+                    // The world host let go of this player; the world connection ends too.
+                    inbox = None;
+                    Ok(())
+                }
+            },
             _ = ping.tick() => conn.send(&pings.next()).await,
             received = conn.recv() => match received {
                 Ok(message) => {
@@ -127,6 +146,22 @@ pub(super) async fn serve(
         }
     }
     conn.log_unparsed();
+}
+
+/// The next frame of the map-data outbox; never, without one.
+async fn next_frame(inbox: &mut Option<OutboxReader>) -> Option<Vec<RawMessage>> {
+    match inbox {
+        Some(inbox) => inbox.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Waits for `token`; never, without one.
+async fn cancelled(token: Option<&CancellationToken>) {
+    match token {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Most pings whose send times are kept while their echoes are outstanding. Over a path slower

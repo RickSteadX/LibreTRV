@@ -54,6 +54,7 @@ use zeroize::Zeroizing;
 use crate::net::lock;
 use crate::notify::Notifier;
 use crate::token::{Nonce, RandomError, Token};
+use crate::world::host::{Outbox, OutboxReader, map_outbox};
 
 /// Where a session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +118,8 @@ struct WorldState {
     mapdata: Option<(Token, Nonce)>,
     game: CancellationToken,
     world_data_sent: CancellationToken,
+    /// The reading side of the map-data outbox, until the map-data login takes it.
+    map_inbox: Option<OutboxReader>,
 }
 
 impl Session {
@@ -243,6 +246,9 @@ pub(crate) struct WorldGrant {
     /// Cancelled once this world connection has sent the entry's `WORLD_DATA`: the map-data
     /// connection holds its map data until then.
     pub(crate) world_data_sent: CancellationToken,
+    /// The sending side of the map-data outbox, for the world host: what it queues goes out on the
+    /// map-data connection of this world login.
+    pub(crate) map_outbox: Outbox,
 }
 
 impl Drop for WorldGrant {
@@ -260,6 +266,8 @@ pub(crate) struct MapDataGrant {
     pub(crate) game: CancellationToken,
     /// See [`WorldGrant::world_data_sent`].
     pub(crate) world_data_sent: CancellationToken,
+    /// The reading side of [`WorldGrant::map_outbox`]: handed to the first map-data login only.
+    pub(crate) map_inbox: Option<OutboxReader>,
 }
 
 /// A session as `status` reports it.
@@ -432,6 +440,7 @@ impl Registry {
         let login_finished = Token::positive_i31()?;
         let value = Zeroizing::new(login_finished.as_i64());
         let world_data_sent = CancellationToken::new();
+        let (map_outbox, map_inbox) = map_outbox();
         let (game, replaced) = {
             let mut state = lock(&session.state);
             if state.phase == Phase::Ended {
@@ -452,6 +461,7 @@ impl Registry {
                     mapdata: Some((login_finished, Nonce::new(nonce))),
                     game: game.clone(),
                     world_data_sent: world_data_sent.clone(),
+                    map_inbox: Some(map_inbox),
                 })
                 .map(|old| old.game);
             state.world_conns += 1;
@@ -483,6 +493,7 @@ impl Registry {
             login_finished: value,
             game,
             world_data_sent,
+            map_outbox,
         })
     }
 
@@ -499,7 +510,7 @@ impl Registry {
         if session.assignment.world != world {
             return Err(WorldRefusal::WrongWorld);
         }
-        let (entity, game, world_data_sent) = {
+        let (entity, game, world_data_sent, map_inbox) = {
             let mut state = lock(&session.state);
             if state.phase != Phase::InWorld {
                 return Err(WorldRefusal::WrongPhase);
@@ -526,6 +537,7 @@ impl Registry {
                 world_state.entity,
                 world_state.game.clone(),
                 world_state.world_data_sent.clone(),
+                world_state.map_inbox.take(),
             );
             state.world_conns += 1;
             found
@@ -539,6 +551,7 @@ impl Registry {
             entity,
             game,
             world_data_sent,
+            map_inbox,
         })
     }
 
@@ -768,7 +781,7 @@ mod tests {
             Some(WorldRefusal::Mismatch),
             "wrong token"
         );
-        let mapdata = registry
+        let mut mapdata = registry
             .mapdata_login(GLYPH, WorldId(1), nonce, token)
             .unwrap();
         assert_eq!(mapdata.entity, 101);
@@ -776,6 +789,20 @@ mod tests {
         assert!(!mapdata.world_data_sent.is_cancelled());
         grant.world_data_sent.cancel();
         assert!(mapdata.world_data_sent.is_cancelled());
+        // What the world host queues on the grant's map outbox reaches this map-data login.
+        let ping = crate::protocol::mapdata_ping(None);
+        let pushed = grant
+            .map_outbox
+            .push_frame(vec![ping.clone()], crate::world::host::Delivery::Reliable);
+        assert_eq!(pushed, crate::world::host::Pushed::Queued);
+        let inbox = mapdata
+            .map_inbox
+            .as_mut()
+            .expect("the first login gets the inbox");
+        assert_eq!(
+            futures::FutureExt::now_or_never(inbox.recv()).flatten(),
+            Some(vec![ping])
+        );
         assert_eq!(
             registry
                 .mapdata_login(GLYPH, WorldId(1), nonce, token)

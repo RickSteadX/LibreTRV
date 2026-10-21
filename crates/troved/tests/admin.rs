@@ -5,13 +5,13 @@ mod support;
 
 use trove_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ImportStatus, PendingLogin, ProtectedArea,
-    ServerStatus, WorldResetReport, WorldSummary,
+    ServerStatus, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::{
     Aabb, AccountAllowParams, AccountId, AccountParams, AccountRef, AdminClient, AdminError,
     AuditTailParams, DisplayName, GlyphAccountId, ImportApplyParams, ImportSkipParams, ImportState,
     MergeMode, Request, WorldCreateParams, WorldKind, WorldName, WorldParams, WorldProtectParams,
-    WorldRef, WorldResetParams, WorldUnprotectParams,
+    WorldPvpParams, WorldRef, WorldResetParams, WorldUnprotectParams,
 };
 use trove_store::{Actor, Character, ImportKind, ProfileMeta, StagedRow, Store};
 
@@ -367,6 +367,35 @@ async fn every_method_end_to_end_with_audit_rows() {
     assert_eq!(reset.chunk_edits_removed, 0);
     assert_eq!(reset.world.name, "hub");
     assert_eq!(last_audit(&mut admin).await.action, "world.reset");
+    // PvP on: stored, shown by world.list, audited; the same switch again changes nothing.
+    let pvp: WorldPvpReport = admin
+        .call_as(&Request::WorldPvp(WorldPvpParams {
+            world: hub.clone(),
+            enabled: true,
+        }))
+        .await
+        .unwrap();
+    assert!(pvp.changed && pvp.world.pvp);
+    let row = last_audit(&mut admin).await;
+    assert_eq!(
+        (row.action.as_str(), row.note.as_deref()),
+        ("world.pvp", Some("pvp on"))
+    );
+    let worlds: Vec<WorldSummary> = admin.call_as(&Request::WorldList).await.unwrap();
+    assert!(worlds.iter().any(|world| world.name == "hub" && world.pvp));
+    let again: WorldPvpReport = admin
+        .call_as(&Request::WorldPvp(WorldPvpParams {
+            world: hub.clone(),
+            enabled: true,
+        }))
+        .await
+        .unwrap();
+    assert!(!again.changed);
+    assert_eq!(
+        last_audit(&mut admin).await.action,
+        "world.pvp",
+        "no new row"
+    );
     let no_such_world = admin
         .call(&Request::WorldAreas(WorldParams {
             world: WorldRef::Name(WorldName::new("nowhere").unwrap()),

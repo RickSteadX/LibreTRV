@@ -432,7 +432,8 @@ async fn two_clients_see_each_other() {
             entity_id: entity_a,
             position: Some(step.position),
             velocity: Some(step.velocity),
-            rotation: None,
+            // The first update tells the facing troved holds: none turned yet, so straight ahead.
+            rotation: Some([0.0, 0.0, 0.0, 1.0]),
             is_self: false,
         }
     );

@@ -44,6 +44,8 @@ pub struct World {
     pub profile_id: Option<String>,
     /// When the world was created.
     pub created_at: OffsetDateTime,
+    /// Whether every player can damage every other here ([`Worlds::set_pvp`]); off by default.
+    pub pvp: bool,
 }
 
 /// Parameters for [`Worlds::create`].
@@ -151,7 +153,7 @@ pub struct ProtectedArea {
     pub created_at: OffsetDateTime,
 }
 
-const WORLD_COLUMNS: &str = "id, name, kind, seed, profile_id, created_at";
+const WORLD_COLUMNS: &str = "id, name, kind, seed, profile_id, created_at, pvp";
 const AREA_COLUMNS: &str =
     "id, world_id, min_x, min_y, min_z, max_x, max_y, max_z, label, created_at";
 
@@ -163,6 +165,7 @@ fn world_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<World> {
         seed: row.get(3)?,
         profile_id: row.get(4)?,
         created_at: row.get::<_, Ts>(5)?.0,
+        pvp: row.get(6)?,
     })
 }
 
@@ -311,6 +314,41 @@ impl Worlds<'_> {
         tx.commit()?;
         info!(world = %world, removed, %actor, "world reset");
         Ok(removed)
+    }
+
+    /// Turns PvP on or off for `world`, with `note` in the audit row (who asked, for a chat command
+    /// the server carries out). Returns whether it changed; an unchanged switch writes no audit
+    /// row. Audited as `world.pvp`.
+    pub fn set_pvp(
+        &mut self,
+        actor: Actor,
+        world: WorldId,
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<bool> {
+        let tx = self.store.conn.transaction()?;
+        if load_world(&tx, world)?.pvp == on {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE worlds SET pvp = ?1 WHERE id = ?2",
+            params![on, world],
+        )?;
+        let state = if on { "pvp on" } else { "pvp off" };
+        let note = note.map_or_else(|| state.to_owned(), |note| format!("{state}; {note}"));
+        audit::append(
+            &tx,
+            actor,
+            &AuditRecord {
+                action: "world.pvp",
+                target: Some(&world.audit_target()),
+                note: Some(&note),
+                ..AuditRecord::default()
+            },
+        )?;
+        tx.commit()?;
+        info!(world = %world, on, %actor, "world PvP switched");
+        Ok(true)
     }
 
     /// Defines a protected area. Audited as `world.protect`.

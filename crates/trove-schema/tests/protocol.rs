@@ -258,8 +258,8 @@ fn profile_lookups() {
 
     let registry = profile.exe_registry.as_ref().expect("registry");
     assert_eq!(registry.total, 429);
-    assert_eq!(registry.unnamed.len(), 361);
-    // 68 ids the schema set names occur in the exe: 361 + 68 = 429.
+    assert_eq!(registry.unnamed.len(), 359);
+    // 70 ids the schema set names occur in the exe: 359 + 70 = 429.
     let named_present: std::collections::BTreeSet<u32> = set
         .types()
         .chain(set.inner_types())

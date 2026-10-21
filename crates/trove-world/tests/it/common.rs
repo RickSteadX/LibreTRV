@@ -134,6 +134,7 @@ pub fn options() -> RegistryOptions {
     RegistryOptions {
         server: server(),
         hub_name: "hub".into(),
+        starter_class: None,
     }
 }
 
@@ -158,11 +159,20 @@ impl Harness {
     }
 
     pub fn with_factory(
-        mut store: Store,
+        store: Store,
         content: Arc<WorldContent>,
         factory: Box<dyn WorldFactory>,
     ) -> Self {
-        let mut registry = Registry::new(content, factory, options());
+        Self::with_options(store, content, factory, options())
+    }
+
+    pub fn with_options(
+        mut store: Store,
+        content: Arc<WorldContent>,
+        factory: Box<dyn WorldFactory>,
+        options: RegistryOptions,
+    ) -> Self {
+        let mut registry = Registry::new(content, factory, options);
         let hub = registry.ensure_hub(&mut store).unwrap();
         let next_glyph = store.accounts().list().unwrap().len() as u32 + 1;
         Self {

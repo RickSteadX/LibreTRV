@@ -43,6 +43,7 @@
 //! | world | `WORLD_LOGIN_FINISHED` field 0 = `00 00` refuses the login (P1, not seen in S1); field 1 is the map-data token | msg §3.2, login §5 |
 //! | mapdata | connect to the world socket's peer IP and port; `WORLD_POST_LOGIN_ACK {0: account id, 1: nonce, 2: token}` | login §5 |
 //! | mapdata | each map-data ping (0x0D5E6671) is echoed byte for byte | capture §4.2 |
+//! | mapdata | in game, `WORLD_MAP_DATA`, `MAPDATA_COLUMN_NOTICE` and `MAPDATA_BLOCK_CHANGE` are reported with their fields; the column blob is not read | s9-map-columns §1, §6 (see [`map_event`]) |
 //! | world | on `WORLD_POST_LOGIN_ACK_ACK`: `WORLD_CHANNEL_JOIN {0: world id}` and `WORLD_CHANNEL_JOIN2 {0: 192}` | login §3.2, §5 |
 //! | world | `WORLD_READY` once, when the first `WORLD_DATA` and the first `WORLD_MAP_DATA` are both in, or 1.5 s after that `WORLD_DATA` | login §4.1; msg §3.2 for the timer |
 //! | world | `WORLD_LOCAL_PLAYER_LOADED` field 0 (wire 3, non-zero) is the own entity, field 2 its whole state with the own position | game §3.4, §12 |
@@ -71,6 +72,7 @@ use zeroize::Zeroize;
 
 use crate::config::Limits;
 use crate::entity::{Scalar, entity_components, find_component, inflate_unfinished, scalar_fields};
+use crate::event::{CellChange, ColumnBlob, Event};
 use crate::guard::{Host, is_host_name};
 use crate::identity::TestIdentity;
 use crate::trace::{Conn, FrameKind};
@@ -922,14 +924,29 @@ pub fn update_transform(components: &[u8]) -> Option<Transform> {
 ///
 /// INFERRED and partial: the entity reader stops at the first vector or map (see `entity.rs`), and
 /// the full component holds vectors in fields 0 and 1 before field 2, so this reads field 2 only
-/// when nothing of that kind comes first, as in an update that carries the class alone.
+/// when nothing of that kind comes first, as in an update that carries the class alone, or the
+/// two fields 2 and 6 other players' entities carry. Field 2 is a zigzag integer: written with
+/// token `20` in the official component (OBSERVED in every 0x14 of S1, docs/research/
+/// showcase-profile-template.md section 7) and `22` by troved's class-only update.
 #[must_use]
 pub fn update_active_class(components: &[u8]) -> Option<i64> {
     let body = find_component(components, CLASS_COMPONENT)?;
     scalar_fields(body).find_map(|(field, value)| match (field, value) {
         (2, Scalar::Int(class)) => Some(class),
+        (2, Scalar::Uint(zigzag)) => Some(unzigzag(zigzag)),
         _ => None,
     })
+}
+
+/// The integer a zigzag varint holds.
+fn unzigzag(value: u64) -> i64 {
+    // The low bit is the sign, the rest the magnitude (`(n << 1) ^ (n >> 63)` reversed).
+    let magnitude = i64::try_from(value >> 1).unwrap_or(i64::MAX);
+    if value & 1 == 0 {
+        magnitude
+    } else {
+        -magnitude - 1
+    }
 }
 
 /// An integer field as a non-negative id.
@@ -967,6 +984,59 @@ pub struct SpawnInfo {
     /// The position of the transform in the entity blob, field 1 (game §5: the exact position is
     /// there; fields 3 to 5 only hold the 16-block cell).
     pub position: Option<Vec3>,
+}
+
+/// The event of a map-data message: a column (`WORLD_MAP_DATA`), an unload notice
+/// (`MAPDATA_COLUMN_NOTICE`) or a block change (`MAPDATA_BLOCK_CHANGE`), in the forms of
+/// `docs/research/s9-map-columns.md` sections 1 and 6 (OBSERVED in the s1b capture). `None` for any
+/// other message, or one that does not parse; a block change whose lists do not line up is `None`
+/// too.
+#[must_use]
+pub fn map_event(msg: &RawMessage) -> Option<Event> {
+    let id = msg.type_id;
+    if id == msgs::WorldMapData::TYPE_ID {
+        let column = msgs::WorldMapData::from_raw(msg).ok()?;
+        Some(Event::MapColumn {
+            x: column.x.unwrap_or(0),
+            z: column.z.unwrap_or(0),
+            column: ColumnBlob::new(column.column),
+            overrides: column.overrides.is_some(),
+            entry: column.entry_column.is_some_and(|value| value != 0),
+        })
+    } else if id == msgs::MapdataColumnNotice::TYPE_ID {
+        let notice = msgs::MapdataColumnNotice::from_raw(msg).ok()?;
+        Some(Event::ColumnNotice {
+            x: notice.x.unwrap_or(0),
+            z: notice.z.unwrap_or(0),
+        })
+    } else if id == msgs::MapdataBlockChange::TYPE_ID {
+        let change = msgs::MapdataBlockChange::from_raw(msg).ok()?;
+        let lists = &change.overrides;
+        let empty = Vec::new();
+        let [cells, kinds, data_high, light] =
+            [&lists.cells, &lists.kinds, &lists.data_high, &lists.light]
+                .map(|list| list.as_ref().unwrap_or(&empty));
+        if [kinds, data_high, light]
+            .iter()
+            .any(|list| list.len() != cells.len())
+        {
+            return None;
+        }
+        let cells = (0..cells.len())
+            .map(|i| CellChange {
+                cell: cells[i],
+                kind: kinds[i],
+                data_high: data_high[i],
+                light: light[i],
+            })
+            .collect();
+        Some(Event::BlockChanged {
+            chunk: [change.chunk_x, change.chunk_y, change.chunk_z].map(|v| v.unwrap_or(0)),
+            cells,
+        })
+    } else {
+        None
+    }
 }
 
 /// Reads `WORLD_SPAWN_ENTITY` leniently: what does not parse stays `None`. Spawns bring non-player
@@ -1825,6 +1895,11 @@ mod tests {
         assert_eq!(transform.position, Some(position));
         assert_eq!(transform.velocity, None);
         assert_eq!(update_active_class(blob), Some(7));
+        // The official form, token `20` and field 6 after it, behind an ability bar.
+        let official = [0x10, 0x01, 0x1e, 0x14, 0x05, 0x20, 0x0c, 0x60, 0x04, 0x1e];
+        assert_eq!(update_active_class(&official), Some(6));
+        let negative = [0x14, 0x03, 0x20, 0x01, 0x1e];
+        assert_eq!(update_active_class(&negative), Some(-1));
         // A class component whose vectors come first is not read (see `update_active_class`).
         let full = [0x14, 0x06, 0x0e, 0x00, 0x00, 0x22, 0x0e, 0x1e];
         assert_eq!(update_active_class(&full), None);

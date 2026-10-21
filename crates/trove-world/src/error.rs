@@ -150,6 +150,9 @@ pub enum WorldError {
     /// The class is not in the class table.
     #[error("class {0} is not in the class table")]
     UnknownClass(ClassId),
+    /// The player does not own the class ([`crate::RegistryOptions::starter_class`]).
+    #[error("class {0} is not owned")]
+    ClassNotOwned(ClassId),
     /// A position is not finite or too far outside the world.
     #[error("position is not finite or too far outside world {0}")]
     InvalidPosition(WorldId),
@@ -211,5 +214,13 @@ pub enum WorldError {
         action: &'static str,
         /// Who attempted it.
         actor: Actor,
+    },
+    /// A stamp names more blocks than [`crate::MAX_STAMP_CELLS`]; nothing changed.
+    #[error("a stamp of {cells} blocks is more than the {max} one stamp may place")]
+    StampTooLarge {
+        /// The blocks it named.
+        cells: usize,
+        /// The most one stamp may place.
+        max: usize,
     },
 }

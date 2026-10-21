@@ -17,6 +17,28 @@ CHANNEL_JOIN:
     Carried in NET_NM (the server joined the client to a channel) and in AUTH_SESSION_DATA (the client asks to
     join the global channel; the server confirms with NET_NM 0.21 to 0.28 s later). OBSERVED, high.
 
+MAPDATA_CHUNK_OVERRIDES:
+  id: "0x05451D5F"
+  direction: s2c
+  connection: mapdata
+  provenance:
+    source: "S1 (inside payloads redaction dropped); layout from the s1b entry file (docs/showcase.md); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Embedded as a wire-23 struct: 16 of them in WORLD_MAP_DATA field 3, one per chunk of the column, and one
+    in MAPDATA_BLOCK_CHANGE field 3. OBSERVED structure; what lists 1 to 4 mean is INFERRED.
+
+MAPDATA_COLUMN_REF:
+  id: "0x07EFB5D8"
+  direction: s2c
+  connection: mapdata
+  provenance:
+    source: "S1 (inside payloads redaction dropped); layout from the s1b entry file (docs/showcase.md); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+  notes: "Embedded as a wire-23 struct in MAPDATA_COLUMN_MANIFEST's list: one column's x and z (OBSERVED)."
+
 NM_ACCOUNT_ID:
   id: "0x00B1D821"
   direction: s2c

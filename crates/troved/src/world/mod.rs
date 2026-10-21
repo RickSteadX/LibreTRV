@@ -16,14 +16,17 @@
 //! [`content::WorldEntryContent`].
 //!
 //! In game, the player's actions (pings, jumps, facing, conveyances, interactions) are answered
-//! and relayed by the `actions` module, against one world clock per instance.
+//! and relayed by the `actions` module, against one world clock per instance. With map streaming
+//! on, the world host sends the hub's columns past the entry's as the player walks ([`columns`]).
 //!
 //! This module owns the network side of an instance (its listeners, port and spawn block); the
 //! game side (players, protected areas, edits, cornerstones, classes) is trove-world's instance of
 //! the same world in the host's registry.
 
 mod actions;
+pub(crate) mod build;
 pub mod classes;
+pub mod columns;
 pub mod content;
 mod game;
 pub(crate) mod host;
@@ -32,6 +35,8 @@ pub(crate) mod mobs;
 pub mod net_event;
 pub mod ops;
 pub(crate) mod puppets;
+pub mod shop;
+pub(crate) mod stamp;
 pub mod tables;
 
 use std::io;
@@ -99,16 +104,15 @@ impl Instance {
 
     /// The entry context of a player with `entity` from `session`.
     pub(crate) fn entry(&self, session: &Session, entity: u64) -> EntryContext {
-        EntryContext {
-            world_id: self.world.id.0,
-            wire_world_id: self.wire_world_id(),
-            world_name: self.world.name.clone(),
-            world_kind: self.world.kind,
-            account_id: session.account.id.0,
-            glyph_account_id: session.glyph(),
-            entity_id: entity,
-            spawn_point: self.spawn,
-        }
+        EntryContext::new(
+            self.world.id.0,
+            self.world.name.clone(),
+            self.world.kind,
+            session.account.id.0,
+            session.glyph(),
+            entity,
+            self.spawn,
+        )
     }
 }
 

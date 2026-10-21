@@ -13,25 +13,39 @@
 //!         t=C: fixed array: H, then count bare values of the element type
 //!         t=A: uleb class id, then an object (rare; reading unconfirmed)
 //!         t=E kind 2: object
-//!         t=E kind 3: vector = H X { uleb((i<<4)|4) value(elem) }*count 0x08
-//!         t=E kind 4: map    = H X { key value(elem) }*count 0x08, key token = (k<<4)|2
+//!         t=E kind 3: vector     = H X { uleb((i<<4)|4) element }*count 08
+//!         t=E kind 4: map        = H X { key element }*count 08, key token = (k<<4)|2
+//!         t=E kind 5: pointer    = uleb len + payload: 00 (null) | 01 01 entity
+//!         t=E kind 6: int map    = H X X2 { 01 uleb key element }*count 04 00
+//!         t=E kind 7: string map = H X X2 { 01 uleb len + key bytes element }*count 04 00
+//! element = value(element type of H); an object element goes on with further sections until
+//!           the token that starts the next element or ends the composite
 //! H       = element tag: low nibble E: count = H>>7, element = composite of kind (H>>4)&7
 //!                        otherwise:    count = H>>4, element type = H & 0xF
-//! X       = uleb, 0 in all but one header of 103-455 (meaning unknown)
+//! X, X2   = uleb, 0 in all but one header of 103-455 (meaning unknown)
 //! ```
 //!
 //! Elements take the full value rule for their type (a C element is a nested fixed array, an A
 //! element a class-tagged object); composite elements are written without a token of their own. A
-//! map's integer key lives in its key token. Composite kinds 5, 6 and 7 are not understood, and an
-//! object written as several END-terminated sections cannot be told apart from its parent's next
-//! token when it is a vector element; both stop the parse there (doc §4.5 "What is still unknown").
+//! map's integer key lives in its key token. Kinds 5 to 7 and the multi-section rule follow
+//! docs/research/s1-gameplay-messages.md §12.2 (OBSERVED on S1's entities and on 103-455's
+//! binfabs; doc §4.5); a pointer's entity has the framing of [`super::parse_entity`]. An object
+//! written as several END-terminated sections cannot be told from its parent's next fields when it
+//! is the value of a field: the reader keeps the first section as the field and the others as
+//! fields of the parent, which writes back to the same bytes.
+//!
+//! Every varint must be in its shortest form ([`FailureKind::NonMinimalVarint`]; none occurs in
+//! 103-455's binfabs or in the own entity of the s1b capture, OBSERVED). The tree then holds every
+//! choice a writer makes, and [`super::encode_document`] gives a complete document back byte for
+//! byte.
 
 use std::fmt;
 use std::ops::Range;
 
 use thiserror::Error;
 
-use super::{COMPOSITE_TERMINATOR, END, Token};
+use super::entity::{Entity, parse_entity};
+use super::{COMPOSITE_TERMINATOR, END, KEYED_ENTRY, KEYED_TERMINATOR, Token};
 use crate::varint::{self, VarintError};
 
 /// Deepest composite nesting the parser follows before failing. No binfab or blueprint entity in
@@ -58,7 +72,12 @@ pub enum Value<'a> {
     /// Wire type 8: length-prefixed bytes, usually UTF-8 text.
     Bytes(&'a [u8]),
     /// Wire type C: a fixed array of bare values.
-    FixedArray(Vec<Value<'a>>),
+    FixedArray {
+        /// The elements.
+        items: Vec<Value<'a>>,
+        /// Their type, from the element tag.
+        element: Element,
+    },
     /// Wire type A: a class id and an object (4 occurrences in 103-455; reading unconfirmed).
     Tagged {
         /// The class id.
@@ -68,19 +87,47 @@ pub enum Value<'a> {
     },
     /// Composite kind 2.
     Object(Object<'a>),
+    /// An object element of a vector or map written as several END-terminated sections, in order
+    /// (INFERRED: base-class fields, then derived-class fields). An element of one section is a
+    /// [`Value::Object`]; this form is read and written only as an element.
+    Sections(Vec<Object<'a>>),
     /// Composite kind 3.
     Vector {
         /// The elements.
         items: Vec<Value<'a>>,
+        /// Their type, from the element tag.
+        element: Element,
         /// The header varint `X` (meaning unknown).
         header_extra: u64,
     },
-    /// Composite kind 4, keyed by integers.
+    /// Composite kind 4, keyed by integers in the key tokens.
     Map {
         /// Key and value pairs, in file order.
         entries: Vec<(u64, Value<'a>)>,
+        /// The values' type, from the element tag.
+        element: Element,
         /// The header varint `X` (meaning unknown).
         header_extra: u64,
+    },
+    /// Composite kind 5 (INFERRED: the exe's `custom` field type).
+    Pointer(Pointer<'a>),
+    /// Composite kind 6, keyed by integers (INFERRED: the exe's `bigmap`).
+    IntMap {
+        /// Key and value pairs, in file order.
+        entries: Vec<(u64, Value<'a>)>,
+        /// The values' type, from the element tag.
+        element: Element,
+        /// The header varints `X X2` (meaning unknown).
+        header_extra: [u64; 2],
+    },
+    /// Composite kind 7, keyed by strings (INFERRED: the exe's `stringmap`).
+    StringMap {
+        /// Key and value pairs, in file order.
+        entries: Vec<(&'a [u8], Value<'a>)>,
+        /// The values' type, from the element tag.
+        element: Element,
+        /// The header varints `X X2` (meaning unknown).
+        header_extra: [u64; 2],
     },
 }
 
@@ -139,12 +186,130 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// The sections of an object: one for a kind-2 composite or a class-tagged value, all of them
+    /// for a multi-section element.
+    pub fn as_sections(&self) -> Option<&[Object<'a>]> {
+        match self {
+            Self::Object(object) | Self::Tagged { object, .. } => {
+                Some(std::slice::from_ref(object))
+            }
+            Self::Sections(sections) => Some(sections),
+            _ => None,
+        }
+    }
+
     /// The elements of a vector or fixed array.
     pub fn as_items(&self) -> Option<&[Value<'a>]> {
         match self {
-            Self::Vector { items, .. } | Self::FixedArray(items) => Some(items),
+            Self::Vector { items, .. } | Self::FixedArray { items, .. } => Some(items),
             _ => None,
         }
+    }
+
+    /// The pointer of a kind-5 composite.
+    pub fn as_pointer(&self) -> Option<&Pointer<'a>> {
+        match self {
+            Self::Pointer(pointer) => Some(pointer),
+            _ => None,
+        }
+    }
+
+    /// The type a token or element tag names for this value: its wire type, or its composite kind
+    /// (2 for [`Value::Sections`]).
+    pub fn element(&self) -> Element {
+        match self {
+            Self::Varint(_) => Element::Scalar(0x0),
+            Self::Signed(_) => Element::Scalar(0x2),
+            Self::Fixed32(_) => Element::Scalar(0x4),
+            Self::Fixed64(_) => Element::Scalar(0x6),
+            Self::Bytes(_) => Element::Scalar(0x8),
+            Self::Tagged { .. } => Element::Scalar(0xA),
+            Self::FixedArray { .. } => Element::Scalar(0xC),
+            Self::Object(_) | Self::Sections(_) => Element::Composite(2),
+            Self::Vector { .. } => Element::Composite(3),
+            Self::Map { .. } => Element::Composite(4),
+            Self::Pointer(_) => Element::Composite(5),
+            Self::IntMap { .. } => Element::Composite(6),
+            Self::StringMap { .. } => Element::Composite(7),
+        }
+    }
+}
+
+/// The type of a fixed array's, vector's or map's elements, from its element tag `H`; also the
+/// type a field token names ([`Value::element`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Element {
+    /// A bare value of this wire type (0, 2, 4, 6, 8, A or C).
+    Scalar(u8),
+    /// A composite of this kind (2 to 7), written without a token of its own.
+    Composite(u8),
+}
+
+impl Element {
+    /// Splits an element tag `H` into the element count and type.
+    pub fn from_tag(tag: u64) -> (u64, Self) {
+        let token = Token(tag);
+        let element = match token.composite_kind() {
+            Some(kind) => Self::Composite(kind),
+            None => Self::Scalar(token.wire()),
+        };
+        (token.number(), element)
+    }
+
+    /// The token with number `n` for this type: the element tag of `n` elements, or the token of
+    /// field `n` holding a value of this type.
+    pub fn token(self, n: u64) -> u64 {
+        match self {
+            Self::Scalar(wire) => (n << 4) | u64::from(wire & 0xF),
+            Self::Composite(kind) => (n << 7) | (u64::from(kind & 7) << 4) | 0xE,
+        }
+    }
+}
+
+/// The payload of a kind-5 composite: an embedded entity, or none (OBSERVED on the own entity of
+/// S1, docs/research/s1-gameplay-messages.md §12.2; every one in 103-455's binfabs is null).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pointer<'a> {
+    /// The payload `00`: no entity, as in an empty inventory slot.
+    Null,
+    /// The payload `01 01`, then an entity in the framing of [`super::parse_entity`] that fills the
+    /// rest: an item in a slot, an ability in an ability slot.
+    Entity(Entity<&'a [u8]>),
+    /// Any other payload, kept as it is. Mob spawn deltas write `00`, a prefab path, an id and
+    /// component overrides here (docs/research/s7-spawn-and-chat.md §3.2); no full body seen does.
+    Other(&'a [u8]),
+}
+
+impl<'a> Pointer<'a> {
+    /// The payload of a null pointer.
+    pub const NULL: [u8; 1] = [0x00];
+
+    /// The bytes before an embedded entity.
+    pub const ENTITY: [u8; 2] = [0x01, 0x01];
+
+    /// Reads a payload: null, an entity that frames exactly (and so writes back to the same bytes),
+    /// or other bytes.
+    pub fn read(payload: &'a [u8]) -> Self {
+        if payload == Self::NULL {
+            return Self::Null;
+        }
+        payload
+            .strip_prefix(&Self::ENTITY[..])
+            .and_then(|entity| parse_entity(entity).ok())
+            .map_or(Self::Other(payload), Self::Entity)
+    }
+
+    /// The embedded entity, if there is one.
+    pub fn entity(&self) -> Option<&Entity<&'a [u8]>> {
+        match self {
+            Self::Entity(entity) => Some(entity),
+            _ => None,
+        }
+    }
+
+    /// Whether the pointer is null.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
     }
 }
 
@@ -207,7 +372,7 @@ impl Failure {
 /// The kinds of [`Failure`]. The first four are the categories doc §4.5 counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum FailureKind {
-    /// A composite of a kind the grammar does not know (5, 6, 7; also 0 and 1 as a value).
+    /// A composite of a kind the grammar does not know: 0, or 1 other than as END.
     #[error("composite kind {0} is not understood")]
     CompositeKind(u8),
     /// A vector element token other than `(i << 4) | 4`.
@@ -218,25 +383,34 @@ pub enum FailureKind {
         /// The token read.
         found: u64,
     },
-    /// Something other than `0x08` after the last element of a vector or map. `0x1E` here is the
-    /// usual sign of a multi-section element.
-    #[error("expected terminator 0x08, found {0:#x}")]
+    /// Something other than the terminator after the last element: `08` after a vector or a
+    /// kind-4 map, `04 00` after a kind-6 or kind-7 map. Holds the token read.
+    #[error("expected a terminator, found {0:#x}")]
     Terminator(u64),
     /// A map key token whose low nibble is not 2.
     #[error("map key token {0:#x} is not an integer key")]
     MapKey(u64),
+    /// A kind-6 or kind-7 entry token other than `01`.
+    #[error("map entry token {0:#x} is not 0x01")]
+    EntryToken(u64),
     /// A field or element type nibble outside the grammar (1, 3, 5, 7, 9, B, D, F).
     #[error("wire type {0:#x} outside the grammar")]
     WireType(u8),
-    /// The data ends inside a token or value, or before an object's END.
+    /// The data ends inside a token, value or object, or before an object's END.
     #[error("data ends inside a token, value or object")]
     Truncated,
     /// A varint longer than 64 bits.
     #[error("varint longer than 64 bits")]
     VarintTooLong,
+    /// A varint longer than its shortest form, which a writer would not give back.
+    #[error("varint longer than its shortest form")]
+    NonMinimalVarint,
     /// A length that runs past the end of the data.
     #[error("length {0} runs past the end")]
     LengthPastEnd(u64),
+    /// An entity header length other than the number of bytes after it.
+    #[error("entity length {0} is not the rest of the data")]
+    EntityLength(u64),
     /// Composites nested deeper than [`MAX_DEPTH`].
     #[error("nesting deeper than {MAX_DEPTH}")]
     TooDeep,
@@ -299,22 +473,26 @@ pub fn parse_sections_in(data: &[u8], range: Range<usize>) -> Document<'_> {
     }
 }
 
-/// The element type from a tag `H`.
-#[derive(Debug, Clone, Copy)]
-enum Element {
-    /// A bare value of this wire type.
-    Scalar(u8),
-    /// A composite of this kind, without a token of its own.
-    Composite(u8),
+/// The token of vector element `i`.
+pub(super) fn index_token(i: u64) -> u64 {
+    (i << 4) | 4
 }
 
-fn element_tag(tag: u64) -> (u64, Element) {
-    let nibble = (tag & 0xF) as u8;
-    if nibble == 0xE {
-        (tag >> 7, Element::Composite(((tag >> 4) & 7) as u8))
-    } else {
-        (tag >> 4, Element::Scalar(nibble))
-    }
+/// What follows an object element that has no further section: the token that starts the next
+/// element or ends the composite.
+#[derive(Debug, Clone, Copy)]
+enum Next {
+    /// This token.
+    Token(u64),
+    /// A kind-4 map key token (low nibble 2).
+    Key,
+}
+
+/// The parts of a kind-6 or kind-7 map, keyed by `K`.
+struct Keyed<'a, K> {
+    entries: Vec<(K, Value<'a>)>,
+    element: Element,
+    header_extra: [u64; 2],
 }
 
 /// Recursive-descent reader. After the first failure every method returns at once and the partial
@@ -351,19 +529,34 @@ impl<'a> Parser<'a> {
             .min(MAX_RESERVE)
     }
 
+    /// A uleb in its shortest form.
     fn uleb(&mut self) -> Option<u64> {
         let at = self.pos;
         let window = self.data.get(at..self.end).unwrap_or_default();
         match varint::read_uleb(window) {
-            Ok((value, len)) => {
+            Ok((value, len)) if len == varint::uleb_len(value) => {
                 self.pos += len;
                 Some(value)
+            }
+            Ok(_) => {
+                self.fail(at, FailureKind::NonMinimalVarint);
+                None
             }
             Err(err) => {
                 let failure = Failure::from_varint(at, err);
                 self.fail(failure.offset, failure.kind);
                 None
             }
+        }
+    }
+
+    /// Whether the next token is `next`, without reading it.
+    fn at(&self, next: Next) -> bool {
+        let window = self.data.get(self.pos..self.end).unwrap_or_default();
+        match (next, varint::read_uleb(window)) {
+            (Next::Token(token), Ok((found, _))) => found == token,
+            (Next::Key, Ok((found, _))) => found & 0xF == 2,
+            (_, Err(_)) => false,
         }
     }
 
@@ -458,6 +651,11 @@ impl<'a> Parser<'a> {
             2 => self.nested(|p| Some(Value::Object(p.object()))),
             3 => self.nested(Self::vector),
             4 => self.nested(Self::map),
+            5 => self
+                .bytes()
+                .map(|payload| Value::Pointer(Pointer::read(payload))),
+            6 => self.nested(Self::int_map),
+            7 => self.nested(Self::string_map),
             other => {
                 self.fail(at, FailureKind::CompositeKind(other));
                 None
@@ -472,9 +670,33 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// An element of a vector or map; an object element goes on with further sections until the
+    /// next token is `next`.
+    fn element_sections(
+        &mut self,
+        tag_at: usize,
+        element: Element,
+        next: Next,
+    ) -> Option<Value<'a>> {
+        let value = self.element(tag_at, element)?;
+        let Value::Object(first) = value else {
+            return Some(value);
+        };
+        if !self.ok() || self.at(next) {
+            return Some(Value::Object(first));
+        }
+        let mut sections = vec![first];
+        while self.ok() && !self.at(next) {
+            if let Some(Value::Object(section)) = self.nested(|p| Some(Value::Object(p.object()))) {
+                sections.push(section);
+            }
+        }
+        Some(Value::Sections(sections))
+    }
+
     fn fixed_array(&mut self) -> Option<Value<'a>> {
         let tag_at = self.pos;
-        let (count, element) = element_tag(self.uleb()?);
+        let (count, element) = Element::from_tag(self.uleb()?);
         let mut items = Vec::with_capacity(self.capacity(count));
         let mut i = 0;
         while i < count && self.ok() {
@@ -483,7 +705,7 @@ impl<'a> Parser<'a> {
             }
             i += 1;
         }
-        Some(Value::FixedArray(items))
+        Some(Value::FixedArray { items, element })
     }
 
     fn tagged(&mut self) -> Option<Value<'a>> {
@@ -494,14 +716,14 @@ impl<'a> Parser<'a> {
 
     fn vector(&mut self) -> Option<Value<'a>> {
         let tag_at = self.pos;
-        let (count, element) = element_tag(self.uleb()?);
+        let (count, element) = Element::from_tag(self.uleb()?);
         let header_extra = self.uleb()?;
         let mut items = Vec::with_capacity(self.capacity(count));
         let mut i: u64 = 0;
         while i < count && self.ok() {
             let token_at = self.pos;
             let Some(token) = self.uleb() else { break };
-            let expected = (i << 4) | 4;
+            let expected = index_token(i);
             if token != expected {
                 self.fail(
                     token_at,
@@ -512,21 +734,27 @@ impl<'a> Parser<'a> {
                 );
                 break;
             }
-            if let Some(value) = self.element(tag_at, element) {
+            i += 1;
+            let next = Next::Token(if i < count {
+                index_token(i)
+            } else {
+                COMPOSITE_TERMINATOR
+            });
+            if let Some(value) = self.element_sections(tag_at, element, next) {
                 items.push(value);
             }
-            i += 1;
         }
         self.terminator();
         Some(Value::Vector {
             items,
+            element,
             header_extra,
         })
     }
 
     fn map(&mut self) -> Option<Value<'a>> {
         let tag_at = self.pos;
-        let (count, element) = element_tag(self.uleb()?);
+        let (count, element) = Element::from_tag(self.uleb()?);
         let header_extra = self.uleb()?;
         let mut entries = Vec::with_capacity(self.capacity(count));
         let mut i: u64 = 0;
@@ -537,14 +765,89 @@ impl<'a> Parser<'a> {
                 self.fail(key_at, FailureKind::MapKey(key));
                 break;
             }
-            if let Some(value) = self.element(tag_at, element) {
+            i += 1;
+            let next = if i < count {
+                Next::Key
+            } else {
+                Next::Token(COMPOSITE_TERMINATOR)
+            };
+            if let Some(value) = self.element_sections(tag_at, element, next) {
                 entries.push((key >> 4, value));
             }
-            i += 1;
         }
         self.terminator();
         Some(Value::Map {
             entries,
+            element,
+            header_extra,
+        })
+    }
+
+    fn int_map(&mut self) -> Option<Value<'a>> {
+        let Keyed {
+            entries,
+            element,
+            header_extra,
+        } = self.keyed(Self::uleb)?;
+        Some(Value::IntMap {
+            entries,
+            element,
+            header_extra,
+        })
+    }
+
+    fn string_map(&mut self) -> Option<Value<'a>> {
+        let Keyed {
+            entries,
+            element,
+            header_extra,
+        } = self.keyed(Self::bytes)?;
+        Some(Value::StringMap {
+            entries,
+            element,
+            header_extra,
+        })
+    }
+
+    /// The body of a kind-6 or kind-7 map, whose entry keys `key` reads.
+    fn keyed<K>(&mut self, key: fn(&mut Self) -> Option<K>) -> Option<Keyed<'a, K>> {
+        let tag_at = self.pos;
+        let (count, element) = Element::from_tag(self.uleb()?);
+        let header_extra = [self.uleb()?, self.uleb()?];
+        let mut entries = Vec::with_capacity(self.capacity(count));
+        let mut i: u64 = 0;
+        while i < count && self.ok() {
+            let token_at = self.pos;
+            let Some(token) = self.uleb() else { break };
+            if token != KEYED_ENTRY {
+                self.fail(token_at, FailureKind::EntryToken(token));
+                break;
+            }
+            let Some(key) = key(self) else { break };
+            i += 1;
+            let next = Next::Token(if i < count {
+                KEYED_ENTRY
+            } else {
+                KEYED_TERMINATOR[0]
+            });
+            if let Some(value) = self.element_sections(tag_at, element, next) {
+                entries.push((key, value));
+            }
+        }
+        for expected in KEYED_TERMINATOR {
+            if !self.ok() {
+                break;
+            }
+            let at = self.pos;
+            if let Some(token) = self.uleb()
+                && token != expected
+            {
+                self.fail(at, FailureKind::Terminator(token));
+            }
+        }
+        Some(Keyed {
+            entries,
+            element,
             header_extra,
         })
     }
@@ -620,6 +923,7 @@ mod tests {
         match doc.sections[0].get(7) {
             Some(Value::Map {
                 entries,
+                element: Element::Composite(2),
                 header_extra: 0,
             }) => {
                 assert_eq!(entries.len(), 30);
@@ -644,6 +948,17 @@ mod tests {
         assert!(doc.is_complete(), "{doc}");
         assert_eq!(doc.sections[0].items(0).map(<[Value<'_>]>::len), Some(3));
         assert_eq!(doc.sections[0].items(3).map(<[Value<'_>]>::len), Some(0));
+        assert_eq!(
+            doc.sections[0].get(3).map(Value::element),
+            Some(Element::Composite(3))
+        );
+        assert!(matches!(
+            doc.sections[0].get(3),
+            Some(Value::Vector {
+                element: Element::Scalar(8),
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -672,36 +987,219 @@ mod tests {
     }
 
     #[test]
-    fn failures_keep_the_partial_tree() {
-        // A vector of two objects whose first element has a second section: after its first END
-        // the parser reads the section's field token 0x08 where element token 0x14 belongs.
+    fn element_tags_and_tokens() {
+        for (tag, count, element) in [
+            (0x44, 4, Element::Scalar(4)),
+            (0x08, 0, Element::Scalar(8)),
+            (0x82E, 16, Element::Composite(2)),
+            (0x3A2E, 116, Element::Composite(2)),
+            (0x2E, 0, Element::Composite(2)),
+        ] {
+            assert_eq!(Element::from_tag(tag), (count, element));
+            assert_eq!(element.token(count), tag);
+        }
+        // Field tokens: 0x38 is field 3 bytes, 0xBE 0x01 field 1 vector, 0x5E field 0 pointer.
+        assert_eq!(Value::Bytes(b"").element().token(3), 0x38);
+        assert_eq!(Element::Composite(3).token(1), 0xBE);
+        assert_eq!(Element::Composite(5).token(0), 0x5E);
+        assert_eq!(Element::Composite(7).token(0), 0x7E);
+    }
+
+    #[test]
+    fn multi_section_elements() {
+        // A vector of two objects whose first element has a second section `08 00 1E` before the
+        // next element token 0x14, and whose last has a third before the terminator.
         let data = [
-            0x3E, 0xAE, 0x02, 0x00, 0x04, 0x08, 0x01, b'a', 0x1E, 0x08, 0x00, 0x1E, 0x08, 0x1E,
+            0x3E, 0xAE, 0x02, 0x00, // field 0, vector of 2 objects
+            0x04, 0x08, 0x01, b'a', 0x1E, 0x08, 0x00, 0x1E, // element 0, two sections
+            0x14, 0x00, 0x02, 0x1E, 0x1E, 0x10, 0x04, 0x1E, // element 1, three sections
+            0x08, 0x1E,
         ];
         let doc = parse_sections(&data);
+        assert!(doc.is_complete(), "{doc}");
+        let items = doc.sections[0].items(0).expect("vector");
+        let first = items[0].as_sections().expect("sections");
+        assert_eq!(first.len(), 2);
+        assert_eq!((first[0].str(0), first[1].str(0)), (Some("a"), Some("")));
+        assert_eq!(items[0].as_object(), None);
+        let last = items[1].as_sections().expect("sections");
+        assert_eq!(last.len(), 3);
+        assert!(last[1].fields.is_empty());
+        assert_eq!(last[2].get(1), Some(&Value::Varint(4)));
+
+        // A map keyed 1 and 2, the first with a second section before key token 0x22.
+        let data = [
+            0x4E, 0xAE, 0x02, 0x00, 0x12, 0x00, 0x01, 0x1E, 0x10, 0x02, 0x1E, 0x22, 0x1E, 0x08,
+            0x1E,
+        ];
+        let doc = parse_sections(&data);
+        assert!(doc.is_complete(), "{doc}");
+        match doc.sections[0].get(0) {
+            Some(Value::Map { entries, .. }) => {
+                assert_eq!(entries[0].1.as_sections().map(<[_]>::len), Some(2));
+                assert_eq!(entries[1].1.as_sections().map(<[_]>::len), Some(1));
+            }
+            other => panic!("expected a map, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pointers() {
+        // Field 0: a null pointer; field 1: an embedded entity (kind 0x36, id 7, one component
+        // 0 with body `08 01 'p' 1E`); field 2: some other payload.
+        let mut data = vec![0x5E, 0x01, 0x00, 0xDE, 0x01, 0x0B, 0x01, 0x01];
+        data.extend([0x36, 0x0E, 0x06, 0x00, 0x04, 0x08, 0x01, b'p', 0x1E]);
+        data.extend([0xDE, 0x02, 0x03, 0x00, 0x01, b'q', 0x1E]);
+        let doc = parse_sections(&data);
+        assert!(doc.is_complete(), "{doc}");
+        let root = doc.root().expect("root");
+        assert_eq!(root.get(0), Some(&Value::Pointer(Pointer::Null)));
+        assert!(
+            root.get(0)
+                .and_then(Value::as_pointer)
+                .is_some_and(Pointer::is_null)
+        );
+        let entity = root
+            .get(1)
+            .and_then(Value::as_pointer)
+            .and_then(Pointer::entity)
+            .expect("entity");
+        assert_eq!((entity.kind, entity.id), (0x36, 7));
+        assert_eq!(entity.component(0), Some(&[0x08, 0x01, b'p', 0x1E][..]));
         assert_eq!(
-            doc.failure,
+            root.get(2),
+            Some(&Value::Pointer(Pointer::Other(&[0x00, 0x01, b'q'])))
+        );
+        // A payload that starts like an entity but does not frame stays other bytes, and so does
+        // one with a non-minimal varint.
+        assert_eq!(
+            Pointer::read(&[0x01, 0x01, 0x36, 0x00, 0x05]),
+            Pointer::Other(&[0x01, 0x01, 0x36, 0x00, 0x05])
+        );
+        assert!(matches!(
+            Pointer::read(&[0x01, 0x01, 0x36, 0x80, 0x00, 0x00]),
+            Pointer::Other(_)
+        ));
+        assert_eq!(Pointer::read(&[]), Pointer::Other(&[]));
+        // A pointer past the end.
+        assert_eq!(
+            parse_sections(&[0x5E, 0x05, 0x00]).failure.map(|f| f.kind),
+            Some(FailureKind::LengthPastEnd(5))
+        );
+    }
+
+    #[test]
+    fn keyed_maps() {
+        // Field 0: int map of two objects keyed 3 and 200, the second with two sections; field 1:
+        // empty int map; field 2: string map {"ab": {f0 1}}.
+        let data = [
+            0x6E, 0xAE, 0x02, 0x00, 0x00, // H (2 objects), X, X2
+            0x01, 0x03, 0x00, 0x02, 0x1E, // key 3: {f0 2}
+            0x01, 0xC8, 0x01, 0x1E, 0x10, 0x01, 0x1E, // key 200: {} {f1 1}
+            0x04, 0x00, // terminator
+            0xEE, 0x01, 0x2E, 0x00, 0x00, 0x04, 0x00, // field 1, empty
+            0xFE, 0x02, 0xAE, 0x01, 0x00, 0x00, 0x01, 0x02, b'a', b'b', 0x00, 0x02, 0x1E, 0x04,
+            0x00, 0x1E,
+        ];
+        let doc = parse_sections(&data);
+        assert!(doc.is_complete(), "{doc}");
+        let root = doc.root().expect("root");
+        match root.get(0) {
+            Some(Value::IntMap {
+                entries,
+                element: Element::Composite(2),
+                header_extra: [0, 0],
+            }) => {
+                assert_eq!(
+                    entries.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+                    [3, 200]
+                );
+                assert_eq!(entries[1].1.as_sections().map(<[_]>::len), Some(2));
+            }
+            other => panic!("expected an int map, got {other:?}"),
+        }
+        assert!(matches!(
+            root.get(1),
+            Some(Value::IntMap { entries, .. }) if entries.is_empty()
+        ));
+        match root.get(2) {
+            Some(Value::StringMap { entries, .. }) => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].0, b"ab");
+                assert_eq!(
+                    entries[0].1.as_object().and_then(|o| o.get(0)),
+                    Some(&Value::Varint(2))
+                );
+            }
+            other => panic!("expected a string map, got {other:?}"),
+        }
+
+        // A bad entry token, and a terminator other than `04 00`.
+        assert_eq!(
+            parse_sections(&[0x6E, 0xAE, 0x01, 0x00, 0x00, 0x02]).failure,
             Some(Failure {
-                offset: 9,
+                offset: 5,
+                kind: FailureKind::EntryToken(2)
+            })
+        );
+        assert_eq!(
+            parse_sections(&[0x6E, 0x2E, 0x00, 0x00, 0x04, 0x01, 0x1E])
+                .failure
+                .map(|f| (f.offset, f.kind)),
+            Some((5, FailureKind::Terminator(1)))
+        );
+        assert_eq!(
+            parse_sections(&[0x7E, 0x2E, 0x00, 0x00, 0x08, 0x1E])
+                .failure
+                .map(|f| f.kind),
+            Some(FailureKind::Terminator(8))
+        );
+    }
+
+    #[test]
+    fn failures_keep_the_partial_tree() {
+        // A vector of two objects whose second element token is wrong: 0x24 where 0x14 belongs.
+        let data = [
+            0x3E, 0xAE, 0x02, 0x00, 0x04, 0x08, 0x01, b'a', 0x1E, 0x24, 0x08, 0x1E,
+        ];
+        let doc = parse_sections(&data);
+        // 0x24 is no element token, so it starts a second section of element 0 (field 2, f32).
+        assert_eq!(doc.failure.map(|f| f.kind), Some(FailureKind::Truncated));
+        assert_eq!(doc.sections[0].items(0).map(<[Value<'_>]>::len), Some(1));
+        // A vector of one varint, then END where its terminator belongs.
+        let data = [0x3E, 0x10, 0x00, 0x04, 0x05, 0x1E, 0x1E];
+        assert_eq!(
+            parse_sections(&data).failure,
+            Some(Failure {
+                offset: 5,
+                kind: FailureKind::Terminator(0x1E)
+            })
+        );
+        let data = [0x3E, 0x2E, 0x00, 0x14, 0x1E];
+        assert_eq!(
+            parse_sections(&data).failure,
+            Some(Failure {
+                offset: 3,
+                kind: FailureKind::Terminator(0x14)
+            })
+        );
+        let data = [0x3E, 0xAE, 0x01, 0x00, 0x14, 0x1E, 0x08, 0x1E];
+        assert_eq!(
+            parse_sections(&data).failure,
+            Some(Failure {
+                offset: 4,
                 kind: FailureKind::IndexToken {
-                    expected: 0x14,
-                    found: 0x08
+                    expected: 0x04,
+                    found: 0x14
                 }
             })
         );
-        assert_eq!(doc.sections[0].items(0).map(<[Value<'_>]>::len), Some(1));
 
-        // The last element with an empty second section: 1E where the terminator should be.
-        let data = [0x3E, 0xAE, 0x01, 0x00, 0x04, 0x1E, 0x1E, 0x08, 0x1E];
-        let doc = parse_sections(&data);
-        assert_eq!(
-            doc.failure.map(|f| (f.offset, f.kind)),
-            Some((6, FailureKind::Terminator(0x1E)))
-        );
-
-        // Composite kinds 5, 6, 7 are not understood.
-        for (token, kind) in [(0x5E, 5), (0x6E, 6), (0x7E, 7)] {
-            let data = [0x00, 0x01, token, 0x2E, 0x00, 0x00, 0x04, 0x00, 0x1E];
+        // Composite kinds 0 and 1 (other than END) are not understood.
+        for (token, kind) in [(&[0x0E][..], 0), (&[0x9E, 0x01][..], 1)] {
+            let mut data = vec![0x00, 0x01];
+            data.extend(token);
+            data.extend([0x2E, 0x00, 0x00, 0x04, 0x00, 0x1E]);
             let doc = parse_sections(&data);
             assert_eq!(
                 doc.failure,
@@ -739,6 +1237,18 @@ mod tests {
             parse_sections(&[0x00, 0x80, 0x80]).failure.map(|f| f.kind),
             Some(FailureKind::Truncated)
         );
+        // A varint longer than its shortest form, as a value and as a token.
+        assert_eq!(
+            parse_sections(&[0x00, 0x81, 0x00, 0x1E]).failure,
+            Some(Failure {
+                offset: 1,
+                kind: FailureKind::NonMinimalVarint
+            })
+        );
+        assert_eq!(
+            parse_sections(&[0x9E, 0x80, 0x00]).failure.map(|f| f.kind),
+            Some(FailureKind::NonMinimalVarint)
+        );
     }
 
     #[test]
@@ -751,6 +1261,14 @@ mod tests {
         let mut ok = vec![0x2E; MAX_DEPTH];
         ok.extend(vec![0x1E; MAX_DEPTH + 1]);
         assert!(parse_sections(&ok).is_complete());
+        // The same through kind-6 maps of one object each, `AE 01 00 00 01 00` and the next map's
+        // token per level.
+        let mut data = vec![0x6E];
+        for _ in 0..100 {
+            data.extend([0xAE, 0x01, 0x00, 0x00, 0x01, 0x00, 0x6E]);
+        }
+        let doc = parse_sections(&data);
+        assert_eq!(doc.failure.map(|f| f.kind), Some(FailureKind::TooDeep));
     }
 
     #[test]
@@ -766,7 +1284,7 @@ mod tests {
         assert_eq!(doc.failure.map(|f| f.kind), Some(FailureKind::TooDeep));
         let (mut levels, mut reserved) = (0, 0);
         let mut value = doc.sections[0].get(0);
-        while let Some(Value::FixedArray(items)) = value {
+        while let Some(Value::FixedArray { items, .. }) = value {
             levels += 1;
             reserved += items.capacity();
             value = items.first();
@@ -805,6 +1323,20 @@ mod tests {
             }
             other => panic!("expected a partial map, got {other:?}"),
         }
+        // A kind-7 map declaring 2^40 entries, then padding: the entry token fails.
+        let mut data = vec![0x7E];
+        crate::varint::write_uleb((1 << 47) | 0x2E, &mut data);
+        data.extend([0x00, 0x00]);
+        data.resize(data.len() + (64 << 10), 0);
+        let doc = parse_sections(&data);
+        assert_eq!(
+            doc.failure.map(|f| f.kind),
+            Some(FailureKind::EntryToken(0))
+        );
+        match doc.sections[0].get(0) {
+            Some(Value::StringMap { entries, .. }) => assert!(entries.capacity() <= MAX_RESERVE),
+            other => panic!("expected a partial string map, got {other:?}"),
+        }
     }
 
     #[test]
@@ -816,11 +1348,12 @@ mod tests {
             state ^= state << 17;
             state
         };
-        for _ in 0..5000 {
+        for _ in 0..20_000 {
             let len = (next() % 64) as usize;
             // Bias towards grammar bytes so the parser goes deep.
-            const ALPHABET: [u8; 12] = [
-                0x00, 0x04, 0x08, 0x1E, 0x2E, 0x3E, 0x4E, 0x0C, 0x0A, 0x14, 0xAE, 0x80,
+            const ALPHABET: [u8; 18] = [
+                0x00, 0x01, 0x04, 0x08, 0x1E, 0x2E, 0x3E, 0x4E, 0x5E, 0x6E, 0x7E, 0x0C, 0x0A, 0x14,
+                0xAE, 0x80, 0x36, 0x02,
             ];
             let data: Vec<u8> = (0..len)
                 .map(|_| {

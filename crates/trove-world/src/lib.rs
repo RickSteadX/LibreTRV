@@ -18,13 +18,16 @@
 //!
 //! # What is verified
 //!
-//! - The class table (20 classes on build 103-455) and the block palette (329 entries) are read
-//!   from the user's install by trove-content, checked against the install in its tests and in
-//!   this crate's install-backed test (docs/research/s6-content-census.md §4, §5.1).
+//! - The class table (20 classes on build 103-455), the block palette (329 entries) and the
+//!   placeable items with their materials (159 block items beyond the palette) are read from the
+//!   user's install by trove-content, checked against the install in its tests and in this crate's
+//!   install-backed test (docs/research/s6-content-census.md §4, §5.1;
+//!   docs/research/s9-map-columns.md section 12).
 //! - Persistence goes through trove-store: worlds, protected areas, `chunk_edits`, cornerstone
 //!   revisions (the store keeps 20), `profile_meta.active_class_id` and the audit log.
-//! - The hub's spawn point is the official hub's (S1). The chunk edge of 16 blocks holds for x
-//!   and z (S1). The block-id numbering, the cornerstone volume and the replication radius are
+//! - The hub's spawn point is the official hub's (S1); with [`ColumnTerrain`] it is taken from the
+//!   map columns of the entry troved replays. The chunk edge of 16 blocks holds for x
+//!   and z (S1). The cornerstone volume and the replication radius are
 //!   placeholders, and the class ids and rotations are ours; [`provisional`] lists each.
 //!
 //! # Rules the crate enforces
@@ -37,6 +40,12 @@
 //! - Admin operations ([`Registry::admin_protect`], [`Registry::admin_unprotect`],
 //!   [`Registry::admin_reset`], [`Registry::admin_create_world`]) require an [`trove_store::Actor::Admin`],
 //!   are audited by the store, and take effect on a loaded instance at once.
+//! - A blueprint stamp ([`Registry::admin_stamp`], at most [`MAX_STAMP_CELLS`] blocks) passes
+//!   each block through the same check as an edit, refusing every placed cornerstone, and writes
+//!   the world's own edits; taking it back ([`Registry::admin_unstamp`]) restores only blocks
+//!   nobody changed since. Each writes one audit row with the actor its caller vouches for
+//!   (troved's chat commands act as the server, naming the account in the note).
+//!   [`BlockCatalog::nearest`] is the one rule that picks a block for a blueprint voxel.
 //! - Gameplay writes use [`RegistryOptions::server`] where the store asks for an actor.
 //! - A session and an account are in at most one world; an account has at most one cornerstone
 //!   placed; events never cross instances.
@@ -110,6 +119,7 @@
 
 mod block;
 mod class;
+mod columns;
 mod content;
 mod cornerstone;
 mod edits;
@@ -123,8 +133,12 @@ mod registry;
 mod terrain;
 pub mod voxels;
 
-pub use block::{Block, BlockCatalog, BlockEntry, BlockId, BlockKey};
+pub use block::{
+    BLOCK_ITEM_PREFIX, Block, BlockCatalog, BlockEntry, BlockId, BlockKey, COLOUR_TYPE, GLASS_TYPE,
+    GLOW_TYPE, METAL_FLAGS, NearestBlock, colour_distance, stand_in, voxel_material,
+};
 pub use class::{ClassCatalog, ClassEntry, ClassId};
+pub use columns::{BaseColumn, COLUMN_EDGE, COLUMN_HEIGHT, ColumnTerrain, column_origin};
 pub use content::WorldContent;
 pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE};
 pub use edits::FlushPolicy;
@@ -134,11 +148,14 @@ pub use geom::{
     BlockPos, ChunkGeometry, ChunkPos, InvalidChunkGeometry, MAX_CHUNK_EDGE, Position, Rotation,
 };
 pub use guard::{EditTarget, Protection};
-pub use instance::{EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup};
+pub use instance::{
+    EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
+};
 pub use registry::{
     CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds, FlushReport,
-    PlayerSeed, Registry, RegistryOptions, ResetOutcome, SaveSummary, TransferDecision,
-    TransferOutcome, WorldFactory, WorldSpec, WorldTarget,
+    MAX_STAMP_CELLS, PlayerSeed, Registry, RegistryOptions, ResetOutcome, SaveSummary,
+    StampOutcome, TransferDecision, TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec,
+    WorldTarget,
 };
 pub use terrain::{FlatTerrain, TerrainGenerator};
 
@@ -154,5 +171,6 @@ mod tests {
         assert_send::<WorldError>();
         assert_send::<Departure>();
         assert_send::<WorldContent>();
+        assert_send::<ColumnTerrain>();
     }
 }

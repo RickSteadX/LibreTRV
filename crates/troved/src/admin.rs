@@ -7,7 +7,8 @@
 //! an account must be allowed before any import step that touches its profile (`arm`, `apply`,
 //! `skip`), checked in the same store job as the step; and `account deny` also ends the
 //! account's live session and revokes a login of it that is past its store check
-//! ([`crate::sessions::Registry::deny`]).
+//! ([`crate::sessions::Registry::deny`]). `account.reset_profile` is refused while the account has
+//! a session or a player in a world, so that nothing in memory is saved over the wipe.
 //!
 //! The world methods (`world.create`, `world.reset`, `world.protect`, `world.unprotect`,
 //! `world.areas`, `world.list`) go through trove-world's registry in the world host, never to the
@@ -28,8 +29,8 @@ use serde_json::Value;
 use tracing::{error, info};
 use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount,
-    ProtectedArea, PuppetStatus, SeenMob, ServerStatus, SessionInfo, TableChanges,
-    WorldResetReport, WorldSummary,
+    ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus, SessionInfo,
+    TableChanges, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{AdminBackend, AdminError, Request, Timestamp, WorldRef, to_result};
@@ -404,6 +405,7 @@ fn world_summary(world: &World, areas: usize, players: usize) -> Option<WorldSum
         seed: seed_out(world.seed),
         areas: u32::try_from(areas).unwrap_or(u32::MAX),
         players: u32::try_from(players).unwrap_or(u32::MAX),
+        pvp: world.pvp,
     })
 }
 
@@ -502,6 +504,10 @@ impl Backend {
                 })?;
                 let name = params.display_name.map(String::from);
                 to_result(&self.allow(actor, glyph.to_string(), name).await?)
+            }
+            Request::AccountResetProfile(params) => {
+                let id = local_account(params.account.id());
+                to_result(&self.reset_profile(actor, id).await?)
             }
             Request::ImportStatus(params) => {
                 let id = local_account(params.account.id());
@@ -605,6 +611,22 @@ impl Backend {
                     world,
                     chunk_edits_removed: u64::try_from(removed).unwrap_or(u64::MAX),
                 })
+            }
+            Request::WorldPvp(params) => {
+                let (summary, changed) = self
+                    .world(move |store, host| {
+                        let world = resolve_world(store, &params.world)?;
+                        let changed = host.set_pvp(store, actor, world.id, params.enabled, None)?;
+                        let world = store
+                            .worlds()
+                            .get(world.id)?
+                            .ok_or(StoreError::WorldNotFound(world.id))?;
+                        Ok((summary_on_host(store, host, &world)?, changed))
+                    })
+                    .await?;
+                let world = summary
+                    .ok_or_else(|| AdminError::internal("cornerstone worlds are not listed"))?;
+                to_result(&WorldPvpReport { world, changed })
             }
             Request::WorldProtect(params) => {
                 let bounds = trove_store::Aabb::new(params.aabb.min(), params.aabb.max())
@@ -731,6 +753,59 @@ impl Backend {
                 to_result(&entries)
             }
         }
+    }
+
+    /// `account.reset_profile`: refused while the account has a session (a login, a player in a
+    /// world or a puppet), whose in-memory state could be written back over the wipe; the world
+    /// host's check and the wipe run in one job on the store thread, where players join.
+    async fn reset_profile(
+        &self,
+        actor: Actor,
+        id: AccountId,
+    ) -> Result<ProfileResetReport, AdminError> {
+        let online = || {
+            AdminError::invalid_state(format!(
+                "account #{id} is online; reset its profile once it has logged out (or `trovectl \
+                 account deny` it first)"
+            ))
+        };
+        if self
+            .shared
+            .registry
+            .summaries()
+            .iter()
+            .any(|session| session.account.id == id)
+        {
+            return Err(online());
+        }
+        let reset = self
+            .world(move |store, host| {
+                if host.session_of_account(id).is_some() {
+                    return Ok(None);
+                }
+                let account = store
+                    .accounts()
+                    .get(id)?
+                    .ok_or(StoreError::AccountNotFound(id))?;
+                let report = store.profile().reset(actor, id)?;
+                Ok(Some((account, report)))
+            })
+            .await?;
+        let (account, report) = reset.ok_or_else(online)?;
+        info!(account = %id, removed = report.removed(), "profile reset by an admin");
+        Ok(ProfileResetReport {
+            account: label(&account),
+            snapshot: report.snapshot,
+            removed: [
+                ("characters", report.characters),
+                ("inventory", report.inventory),
+                ("collections", report.collections),
+                ("profile_meta", report.profile_meta),
+            ]
+            .into_iter()
+            .map(|(table, rows)| (table.to_owned(), rows))
+            .collect(),
+        })
     }
 
     async fn add_puppet(

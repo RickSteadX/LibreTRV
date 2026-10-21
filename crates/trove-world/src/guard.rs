@@ -3,14 +3,16 @@
 //! An instance's persisted edit layer and a cornerstone's blocks can only be changed with a permit,
 //! and the only way to get one is through this module: [`authorize_block`] for a single block
 //! (inside the world's bounds, outside every protected area, and inside a placed cornerstone only
-//! for its owner) and [`authorize_volume`] for placing a cornerstone (the whole volume inside the
-//! bounds, overlapping no protected area and no other player's cornerstone). The permit types have
-//! private fields, so no other module can make one.
+//! for its owner), [`authorize_stamp`] for each block of an admin's blueprint stamp (the same, with
+//! every cornerstone refused) and [`authorize_volume`] for placing a cornerstone (the whole volume
+//! inside the bounds, overlapping no protected area and no other player's cornerstone). The permit
+//! types have private fields, so no other module can make one.
 //!
-//! Two writes need no permit, because neither places a new block: restoring persisted edits when
+//! Three writes need no permit, because none places a new block: restoring persisted edits when
 //! an instance loads (they passed the checks when they were made; an area protected later stops
 //! new edits and leaves old ones, just as trove-store's `world.protect` leaves stored edits alone),
-//! and an admin reset, which only reverts positions to the generated terrain.
+//! an admin reset, which only reverts positions to the generated terrain, and taking a stamp back
+//! where it reverts a position to the generated terrain.
 
 use std::collections::BTreeMap;
 
@@ -86,6 +88,32 @@ pub(crate) fn authorize_block(
         Some(cornerstone) => return Err(RejectReason::ForeignCornerstone(cornerstone.owner())),
     };
     Ok(BlockPermit { pos, target })
+}
+
+/// Checks that an admin stamp may change the block at `pos`: the checks of [`authorize_block`]
+/// for an editor who owns no cornerstone, so every placed cornerstone is refused and the permit
+/// always aims at the world's own edits.
+pub(crate) fn authorize_stamp(
+    rules: &Rules<'_>,
+    pos: BlockPos,
+) -> Result<BlockPermit, RejectReason> {
+    if !pos.is_in(rules.bounds) {
+        return Err(RejectReason::OutOfBounds);
+    }
+    if let Some(area) = rules.areas.iter().find(|area| pos.is_in(&area.bounds)) {
+        return Err(RejectReason::Protected(area.id));
+    }
+    if let Some(cornerstone) = rules
+        .cornerstones
+        .values()
+        .find(|cornerstone| pos.is_in(&cornerstone.volume()))
+    {
+        return Err(RejectReason::ForeignCornerstone(cornerstone.owner()));
+    }
+    Ok(BlockPermit {
+        pos,
+        target: EditTarget::World,
+    })
 }
 
 /// Proof that a cornerstone volume passed [`authorize_volume`] for its owner.
@@ -199,6 +227,27 @@ mod tests {
         );
         assert_eq!(check(5, 8, 3, 8), Ok(EditTarget::Cornerstone(AccountId(5))));
         assert_eq!(check(5, 9, 3, 8), Ok(EditTarget::World));
+    }
+
+    #[test]
+    fn a_stamp_is_refused_in_every_cornerstone() {
+        let bounds = Aabb::new([-10, 0, -10], [10, 20, 10]).unwrap();
+        let areas = [area(7, [-2, 0, -2], [2, 20, 2])];
+        let cornerstones = BTreeMap::from([(AccountId(5), placed(5, [5, 0, 5], [8, 3, 8]))]);
+        let rules = Rules {
+            bounds: &bounds,
+            areas: &areas,
+            cornerstones: &cornerstones,
+        };
+        let check =
+            |x, y, z| authorize_stamp(&rules, BlockPos::new(x, y, z)).map(|permit| permit.target());
+        assert_eq!(check(11, 0, 0), Err(RejectReason::OutOfBounds));
+        assert_eq!(check(0, 0, 0), Err(RejectReason::Protected(AreaId(7))));
+        assert_eq!(
+            check(8, 3, 8),
+            Err(RejectReason::ForeignCornerstone(AccountId(5)))
+        );
+        assert_eq!(check(9, 3, 8), Ok(EditTarget::World));
     }
 
     #[test]

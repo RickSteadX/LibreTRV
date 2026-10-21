@@ -1,5 +1,8 @@
 //! Typed events delivered while in game.
 
+use std::fmt;
+
+use bytes::Bytes;
 use serde::{Serialize, Serializer};
 
 use crate::choices::Vec3;
@@ -104,6 +107,36 @@ pub enum Event {
         /// Whether the client echoed it.
         answered: bool,
     },
+    /// `WORLD_MAP_DATA` on the map-data connection: a map column, 16 × 256 × 16 blocks with its
+    /// minimum corner at `x`, `z` (docs/research/s9-map-columns.md). The entry's own columns come
+    /// before the client is in game, so these are the ones streamed after it.
+    MapColumn {
+        /// Field 0, 0 when left out.
+        x: i32,
+        /// Field 1, 0 when left out.
+        z: i32,
+        /// Field 2, the zlib `kiwid` column as sent (`trove_content::kiwi` reads it).
+        column: ColumnBlob,
+        /// Whether field 3, the 16 chunks' overrides, came with it.
+        overrides: bool,
+        /// Field 4: set on the columns of a connection's first batch (OBSERVED).
+        entry: bool,
+    },
+    /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z}`: the server let go of the column at `x`, `z` (INFERRED
+    /// an unload).
+    ColumnNotice {
+        /// Field 0, 0 when left out.
+        x: i32,
+        /// Field 1, 0 when left out.
+        z: i32,
+    },
+    /// `MAPDATA_BLOCK_CHANGE`: cells of one 16³ chunk changed.
+    BlockChanged {
+        /// The chunk's minimum corner, in blocks (fields 0 to 2).
+        chunk: [i32; 3],
+        /// The changed cells, in the order of the override lists.
+        cells: Vec<CellChange>,
+    },
     /// A later `NM_WORLD_INFO` named a different world address. The client does not follow it.
     WorldReassigned {
         /// The new address.
@@ -146,6 +179,61 @@ pub enum Event {
         /// How many since the last report.
         count: u64,
     },
+}
+
+/// The bytes of a map column as the server sent them. `Debug` and JSON show their length only.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ColumnBlob(Bytes);
+
+impl ColumnBlob {
+    /// The bytes.
+    pub(crate) fn new(bytes: Bytes) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Their number.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for ColumnBlob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ColumnBlob(<{} bytes>)", self.0.len())
+    }
+}
+
+impl Serialize for ColumnBlob {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(self.0.len() as u64)
+    }
+}
+
+/// One entry of a `MAPDATA_CHUNK_OVERRIDES`: list 0 to 3 at the same position. What lists 1 to 3
+/// mean is hypothesis H-A (docs/showcase.md); the client reports them as sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CellChange {
+    /// List 0: the cell's index in the chunk, `y·256 + z·16 + x`.
+    pub cell: u32,
+    /// List 1: the kind (H-A).
+    pub kind: u32,
+    /// List 2: the data word's high 16 bits (H-A).
+    pub data_high: u32,
+    /// List 3: the light (INFERRED, docs/research/s9-map-columns.md section 6).
+    pub light: u32,
 }
 
 impl Event {
@@ -257,5 +345,31 @@ mod tests {
             .is_other_entity()
         );
         assert!(!Event::MapDataPing { answered: true }.is_other_entity());
+        let column = Event::MapColumn {
+            x: -16,
+            z: 32,
+            column: ColumnBlob::new(Bytes::from_static(b"\x78\x9c\x00\x00\xff\xff")),
+            overrides: false,
+            entry: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&column).expect("json"),
+            r#"{"event":"map_column","x":-16,"z":32,"column":6,"overrides":false,"entry":false}"#
+        );
+        assert!(format!("{column:?}").contains("ColumnBlob(<6 bytes>)"));
+        assert_eq!(column.entity_id(), None);
+        let change = Event::BlockChanged {
+            chunk: [16, 80, 112],
+            cells: vec![CellChange {
+                cell: 1878,
+                kind: 1,
+                data_high: 1,
+                light: 0,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_string(&change).expect("json"),
+            r#"{"event":"block_changed","chunk":[16,80,112],"cells":[{"cell":1878,"kind":1,"data_high":1,"light":0}]}"#
+        );
     }
 }

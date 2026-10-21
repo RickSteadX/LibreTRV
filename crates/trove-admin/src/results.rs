@@ -103,6 +103,18 @@ pub struct PendingLogin {
     pub attempts: u32,
 }
 
+/// Result of `account.reset_profile`: the snapshot taken and the rows removed, per table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileResetReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Id of the snapshot that holds the profile as it was (`profile_snapshots`).
+    pub snapshot: i64,
+    /// Rows removed, per table (`characters`, `inventory`, `collections`, `profile_meta`).
+    #[serde(default)]
+    pub removed: BTreeMap<String, u64>,
+}
+
 /// Result of `import.status`, `import.arm`, `import.cancel` and `import.skip`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportStatus {
@@ -167,6 +179,18 @@ pub struct WorldSummary {
     pub areas: u32,
     /// Players currently in the world.
     pub players: u32,
+    /// Whether every player there can damage every other (`world.pvp`).
+    #[serde(default)]
+    pub pvp: bool,
+}
+
+/// Result of `world.pvp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldPvpReport {
+    /// The world after the switch.
+    pub world: WorldSummary,
+    /// Whether the switch changed anything (an unchanged one writes no audit row).
+    pub changed: bool,
 }
 
 /// Result of `world.reset`.

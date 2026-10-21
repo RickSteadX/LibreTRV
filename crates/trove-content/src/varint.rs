@@ -67,6 +67,11 @@ pub fn write_uleb(mut value: u64, out: &mut Vec<u8>) {
     }
 }
 
+/// The length of the shortest LEB128 encoding of `value`, the one [`write_uleb`] writes.
+pub fn uleb_len(value: u64) -> usize {
+    (64 - value.leading_zeros() as usize).max(1).div_ceil(7)
+}
+
 /// Zigzag decoding: 0, 1, 2, 3, 4 map to 0, -1, 1, -2, 2.
 pub fn unzigzag(value: u64) -> i64 {
     ((value >> 1) as i64) ^ -((value & 1) as i64)
@@ -117,7 +122,12 @@ mod tests {
             let mut encoded = Vec::new();
             write_uleb(value, &mut encoded);
             assert_eq!(encoded, &bytes[..len]);
+            assert_eq!(uleb_len(value), len);
         }
+        // A non-minimal encoding reads, but is longer than the shortest one.
+        assert_eq!(read_uleb(&[0x80, 0x00]), Ok((0, 2)));
+        assert_eq!(uleb_len(0), 1);
+        assert_eq!(uleb_len(1 << 63), 10);
     }
 
     #[test]

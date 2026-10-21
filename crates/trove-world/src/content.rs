@@ -22,15 +22,20 @@ impl WorldContent {
         Self { blocks, classes }
     }
 
-    /// Reads the palette (`prefabs/blocks/mapping/mapping.binfab`) and the class table
+    /// Reads the palette (`prefabs/blocks/mapping/mapping.binfab`), the placeable items
+    /// (`prefabs/placeable/**`, [`BlockCatalog::with_items`]) and the class table
     /// (`prefabs/class/*.binfab`, display names from `languages/<locale>/`) from the user's install.
     /// Only archive files are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
-        let blocks = BlockCatalog::from_palette(&tables::load_block_palette(install)?)?;
+        let items = tables::load_placeable_items(install)?;
+        let blocks = BlockCatalog::from_palette(&tables::load_block_palette(install)?)?
+            .with_items(&items)?;
         tracing::info!(
+            palette = blocks.palette_len(),
             blocks = blocks.len(),
+            placeable_items = items.len(),
             classes = classes.len(),
             "world content loaded from the install"
         );

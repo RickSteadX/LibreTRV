@@ -80,8 +80,10 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     let help = command(&mut admin.as_conn, "!help").await;
     assert_eq!(
         help,
-        "Commands: !help, !where, !spawn <name> [count 1-5], !despawn. !spawn takes fae, spider, \
-         tortoise, tortoise_small, hoppet, howlug, trex."
+        "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, !pvp [on|off], \
+         !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], !unstamp, \
+         !blueprints <prefix>. !spawn takes fae, spider, tortoise, tortoise_small, hoppet, \
+         howlug, trex."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -162,6 +164,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              hoppet, howlug, trex.",
         ),
         ("!where now", "Usage: !where"),
+        ("!pvp maybe", "Usage: !pvp, !pvp on or !pvp off"),
     ] {
         assert_eq!(command(&mut admin.as_conn, line).await, answer, "{line}");
     }
@@ -350,4 +353,47 @@ async fn real_spawn_templates_give_well_formed_messages() {
     assert!(spawned > 0, "no mob name had a template");
     let removed = command(&mut admin.as_conn, "!despawn").await;
     eprintln!("{removed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_switches_pvp_for_its_world() {
+    let harness = chat_harness(&[]).await;
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    assert_eq!(
+        command(&mut admin.as_conn, "!pvp").await,
+        "PvP is off in hub."
+    );
+    assert_eq!(
+        command(&mut admin.as_conn, "!pvp on").await,
+        "PvP is on in hub."
+    );
+    assert_eq!(
+        command(&mut admin.as_conn, "!PVP").await,
+        "PvP is on in hub."
+    );
+    assert_eq!(
+        command(&mut admin.as_conn, "!pvp OFF").await,
+        "PvP is off in hub."
+    );
+    // Each switch is stored and audited as the server, naming the admin's account.
+    let rows: Vec<trove_admin::results::AuditEntry> = harness
+        .admin()
+        .await
+        .call_as(&trove_admin::Request::AuditTail(
+            trove_admin::AuditTailParams {
+                n: 10,
+                action_prefix: Some("world.pvp".to_owned()),
+            },
+        ))
+        .await
+        .unwrap();
+    let notes: Vec<_> = rows.iter().map(|row| row.note.as_deref()).collect();
+    assert_eq!(
+        notes,
+        [
+            Some("pvp on; asked in chat by account:1"),
+            Some("pvp off; asked in chat by account:1")
+        ]
+    );
 }

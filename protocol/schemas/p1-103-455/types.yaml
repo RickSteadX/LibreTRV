@@ -106,31 +106,20 @@ CHAT_MESSAGE:
     the server sends it top level and in NET_NM; the client sends it only embedded in SD_SEND_CHAT on the AS.
     One type id names one message class wherever it travels (INFERRED, s1-gameplay-messages.md section 8.4).
 
-MAPDATA_0688C5F2:
-  id: "0x0688C5F2"
-  direction: s2c
-  connection: mapdata
-  provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe"
-    exe_hits: 10
-    verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    Placeholder. OBSERVED in S1: once per map-data connection, before the first WORLD_MAP_DATA, 636 to 714
-    bytes. Redaction dropped every payload, so the layout is UNKNOWN; INFERRED: a map or stream header that
-    carries a wire-31 list (low).
-
-MAPDATA_0F1C50FA:
+MAPDATA_BLOCK_CHANGE:
   id: "0x0F1C50FA"
   direction: s2c
   connection: mapdata
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md sections 6.2 and 9); registered in the exe"
+    source: >-
+      S1 (docs/research/s1-gameplay-messages.md sections 6.2 and 9); layout from the whole copies in the s1b
+      entry file (docs/showcase.md); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
   notes: >-
-    Placeholder. OBSERVED in S1: 2,555 messages, one 85 to 125 ms after each block placement or destruction
-    request. Redaction dropped every payload, so the layout is UNKNOWN; INFERRED: the block change, carrying a
-    wire-31 list (low).
+    OBSERVED in S1: 2,555 messages, one 85 to 125 ms after each block placement or destruction request.
+    Renamed from MAPDATA_0F1C50FA: one chunk's MAPDATA_CHUNK_OVERRIDES, the incremental form of WORLD_MAP_DATA
+    field 3 (OBSERVED structure). S1 dropped its payloads because the codec then lacked wires 23 and 31.
 
 MAPDATA_BLOCK_DAMAGE:
   id: "0x04FC4D4C"
@@ -141,6 +130,20 @@ MAPDATA_BLOCK_DAMAGE:
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
   notes: "INFERRED: block damage and its regeneration (medium)."
+
+MAPDATA_COLUMN_MANIFEST:
+  id: "0x0688C5F2"
+  direction: s2c
+  connection: mapdata
+  provenance:
+    source: >-
+      S1 (docs/research/s1-gameplay-messages.md section 9); layout from the whole copy in the s1b entry file
+      (docs/showcase.md); registered in the exe
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    OBSERVED: once per map-data connection, before the first WORLD_MAP_DATA, 636 to 714 bytes. Renamed from
+    MAPDATA_0688C5F2: a list of MAPDATA_COLUMN_REF, one per column that follows, in the order they are sent.
 
 MAPDATA_COLUMN_NOTICE:
   id: "0x00292A4A"

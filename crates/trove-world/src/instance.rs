@@ -25,7 +25,7 @@ use crate::edits::{EditLayer, FlushPolicy};
 use crate::error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 use crate::events::{BlockChange, EntityId, Outgoing, PlayerView, SessionId, WorldEvent};
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
-use crate::guard::{self, EditTarget, Protection, Rules, VolumePermit};
+use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
 use crate::provisional;
 use crate::terrain::TerrainGenerator;
 
@@ -160,6 +160,56 @@ pub struct EditApplied {
     pub target: EditTarget,
     /// [`WorldEvent::BlocksChanged`] for every other player of the instance.
     pub events: Vec<Outgoing>,
+}
+
+/// One block an admin stamp changed ([`crate::Registry::admin_stamp`]), with what the world's own
+/// edits held there before, so that [`crate::Registry::admin_unstamp`] can put it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StampedCell {
+    /// Where.
+    pub pos: BlockPos,
+    /// The block the stamp placed.
+    pub placed: Block,
+    /// The world's edit there before the stamp; `None` when the generated terrain showed.
+    pub before: Option<Block>,
+}
+
+/// What a stamp would do, checked before anything changes.
+#[derive(Debug, Default)]
+pub(crate) struct StampCheck {
+    /// Permitted writes: the block, and the world's edit there before.
+    writes: Vec<(BlockPermit, Block, Option<Block>)>,
+    /// Positions that already held their block.
+    pub(crate) unchanged: usize,
+    /// Positions the guard refused, or blocks the catalog does not have.
+    pub(crate) refused: usize,
+}
+
+impl StampCheck {
+    /// How many blocks the stamp changes.
+    pub(crate) fn changes(&self) -> usize {
+        self.writes.len()
+    }
+}
+
+/// What taking a stamp back would do, checked before anything changes.
+#[derive(Debug, Default)]
+pub(crate) struct UnstampCheck {
+    /// Positions whose edit goes, so the generated terrain shows again.
+    removals: Vec<BlockPos>,
+    /// Permitted writes of the block that was there before.
+    restores: Vec<(BlockPermit, Block)>,
+    /// Positions that no longer hold what the stamp placed; left as they are.
+    pub(crate) kept: usize,
+    /// Earlier blocks the guard now refuses (a protected area or a cornerstone came since).
+    pub(crate) refused: usize,
+}
+
+impl UnstampCheck {
+    /// How many blocks are put back.
+    pub(crate) fn changes(&self) -> usize {
+        self.removals.len() + self.restores.len()
+    }
 }
 
 impl From<ProtectedArea> for Protection {
@@ -391,6 +441,29 @@ impl Instance {
     /// Number of positions with a persisted world edit (saved or not).
     pub fn edit_count(&self) -> usize {
         self.edits.len()
+    }
+
+    /// Every persisted world edit (saved or not), in position order, with the block visible there
+    /// now (a cornerstone's own edit wins inside its volume).
+    pub fn edits(&self) -> Vec<BlockChange> {
+        self.edits
+            .positions()
+            .into_iter()
+            .map(|pos| BlockChange {
+                pos,
+                block: self.block_at(pos),
+            })
+            .collect()
+    }
+
+    /// Whether the block visible at `pos` is the generated terrain's: no world edit and no
+    /// cornerstone edit holds it.
+    pub fn is_generated(&self, pos: BlockPos) -> bool {
+        self.edits.get(pos).is_none()
+            && self
+                .cornerstones
+                .values()
+                .all(|cornerstone| cornerstone.get(pos).is_none())
     }
 
     /// Number of edit cells waiting to be written.
@@ -693,6 +766,131 @@ impl Instance {
             target,
             events: self.to_others(session, &WorldEvent::BlocksChanged(vec![change])),
         })
+    }
+
+    /// Checks an admin stamp of `cells` (the last block of a position named twice wins): each
+    /// block must be air or in the catalog and pass [`guard::authorize_stamp`]; a position that
+    /// already shows its block is left alone. Nothing changes.
+    pub(crate) fn check_stamp(&self, cells: &[BlockChange]) -> StampCheck {
+        let wanted: BTreeMap<BlockPos, Block> =
+            cells.iter().map(|cell| (cell.pos, cell.block)).collect();
+        let rules = self.rules();
+        let mut check = StampCheck::default();
+        for (pos, block) in wanted {
+            if !self.content.blocks.is_known(block) {
+                check.refused += 1;
+                continue;
+            }
+            match guard::authorize_stamp(&rules, pos) {
+                Err(_) => check.refused += 1,
+                Ok(_) if self.world_block_at(pos) == block => check.unchanged += 1,
+                Ok(permit) => check.writes.push((permit, block, self.edits.get(pos))),
+            }
+        }
+        check
+    }
+
+    /// Carries a checked stamp out: the world's edits take its blocks (written by the next
+    /// flush), and every player present learns of them. Returns what changed, for taking it back.
+    pub(crate) fn apply_stamp(&mut self, check: StampCheck) -> (Vec<StampedCell>, Vec<Outgoing>) {
+        let mut stamped = Vec::with_capacity(check.writes.len());
+        for (permit, block, before) in check.writes {
+            if self.edits.apply(&permit, block) {
+                stamped.push(StampedCell {
+                    pos: permit.pos(),
+                    placed: block,
+                    before,
+                });
+            }
+        }
+        info!(
+            world = %self.world.id,
+            changed = stamped.len(),
+            unchanged = check.unchanged,
+            refused = check.refused,
+            "blueprint stamped"
+        );
+        let changes: Vec<BlockChange> = stamped
+            .iter()
+            .map(|cell| BlockChange {
+                pos: cell.pos,
+                block: self.block_at(cell.pos),
+            })
+            .collect();
+        let events = if changes.is_empty() {
+            Vec::new()
+        } else {
+            self.to_all(&WorldEvent::BlocksChanged(changes))
+        };
+        (stamped, events)
+    }
+
+    /// Checks taking back the stamp that changed `cells`: a position that still holds what the
+    /// stamp placed gets its earlier edit back (through [`guard::authorize_stamp`]), or loses its
+    /// edit where the generated terrain showed before; any other position was edited since and is
+    /// kept. Nothing changes.
+    pub(crate) fn check_unstamp(&self, cells: &[StampedCell]) -> UnstampCheck {
+        let rules = self.rules();
+        let mut check = UnstampCheck::default();
+        let mut seen = BTreeSet::new();
+        for cell in cells {
+            if !seen.insert(cell.pos) || self.edits.get(cell.pos) != Some(cell.placed) {
+                check.kept += 1;
+                continue;
+            }
+            match cell.before {
+                None => check.removals.push(cell.pos),
+                Some(block) if self.content.blocks.is_known(block) => {
+                    match guard::authorize_stamp(&rules, cell.pos) {
+                        Ok(permit) => check.restores.push((permit, block)),
+                        Err(_) => check.refused += 1,
+                    }
+                }
+                Some(_) => check.refused += 1,
+            }
+        }
+        check
+    }
+
+    /// Carries a checked take-back out; every player present learns of the blocks that look
+    /// different now. Returns how many were put back.
+    pub(crate) fn apply_unstamp(&mut self, check: UnstampCheck) -> (usize, Vec<Outgoing>) {
+        let mut changes = Vec::with_capacity(check.changes());
+        let mut restored = 0;
+        for pos in check.removals {
+            let old = self.block_at(pos);
+            if self.edits.remove(pos) {
+                restored += 1;
+                let block = self.block_at(pos);
+                if block != old {
+                    changes.push(BlockChange { pos, block });
+                }
+            }
+        }
+        for (permit, block) in check.restores {
+            let pos = permit.pos();
+            let old = self.block_at(pos);
+            if self.edits.apply(&permit, block) {
+                restored += 1;
+                if block != old {
+                    changes.push(BlockChange { pos, block });
+                }
+            }
+        }
+        info!(
+            world = %self.world.id,
+            restored,
+            kept = check.kept,
+            refused = check.refused,
+            "blueprint stamp taken back"
+        );
+        changes.sort_unstable_by_key(|change| change.pos);
+        let events = if changes.is_empty() {
+            Vec::new()
+        } else {
+            self.to_all(&WorldEvent::BlocksChanged(changes))
+        };
+        (restored, events)
     }
 
     /// Discards every world edit (after the store did) and reverts the blocks for everyone.

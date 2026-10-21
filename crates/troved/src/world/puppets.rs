@@ -8,9 +8,11 @@
 //! it dealt and took. The admin endpoint drives it (`trovectl puppet ...`, [`PuppetAction`]).
 //!
 //! A puppet is hidden by default: the real players of its world are not told of it, so a test
-//! never shows them a player entity troved builds (the minimal entity of
-//! [`crate::protocol::player_full_data`], untested on the real client). A visible one is shown and
-//! moves for them like another player.
+//! never shows them a player entity troved builds (the generic profile's others' view,
+//! [`crate::world::content::OtherView`], or the minimal entity of
+//! [`crate::protocol::player_full_data`], both untested on the real client). A visible one is shown
+//! and moves for them like another player, under its `puppet.add` name when given, else its
+//! account's display name, with the ability ids troved gives it as it gives a client's own entity.
 //!
 //! A puppet's account must be an allowed local account that is not in a world. Puppets live in
 //! troved's memory only and end with it.
@@ -226,8 +228,14 @@ impl Puppets {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let session = SessionId(SESSION_BASE + u64::from(id));
         let entity = shared.next_entity_id();
+        // Ids for what a generic profile's entity embeds, as a client's own entity gets them: the
+        // others' view of the puppet names them.
+        let embedded: Vec<u64> = (0..shared.content.embedded_entities())
+            .map(|_| shared.next_entity_id())
+            .collect();
         let account = spec.account;
         let visible = spec.visible;
+        let shown_name = spec.name;
         let (outbox, reader) = host::outbox();
         let joined = shared
             .store
@@ -245,7 +253,10 @@ impl Puppets {
                     account,
                     entity: EntityId(entity),
                     outbox,
+                    map: None,
                     seat: Seat::Puppet { visible },
+                    embedded,
+                    shown_name,
                 };
                 let direct = world.join(store, join).map_err(|error| error.to_string())?;
                 let position = world
@@ -926,8 +937,9 @@ impl Puppet {
         }
         self.facing_told = Some((self.yaw, now));
         let frame = vec![protocol::rotation_local(self.entity, self.yaw)];
-        let session = self.session;
+        let (session, yaw) = (self.session, self.yaw);
         self.shared.store.post_world(move |_, world| {
+            world.face(session, yaw);
             world.relay(session, vec![(frame, host::Delivery::Lossy)]);
         });
     }

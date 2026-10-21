@@ -18,8 +18,10 @@
 //!   WORLD_READY                            ->   the player enters the world (trove-world)
 //!                                          <-  WorldEntryContent::player_loaded (WORLD_LOCAL_PLAYER_LOADED)
 //!                                          <-  WORLD_PLAYER_FULL_DATA of each player present
-//!   in game: MovementUpdate (answered by Confirm), SetClass (answered by the class-switch reply),
-//!            the game actions of actions.rs (Ping, jumps, SetInput, mounts, interactions)
+//!   in game: MovementUpdate (answered by Confirm), SetClass (answered by the class-switch reply
+//!            and, with class templates, the own update with the class's abilities), the store's
+//!            events of shop.rs, the game actions of actions.rs (Ping, jumps, SetInput, mounts,
+//!            interactions)
 //! ```
 //!
 //! troved sends `WORLD_DATA` at the first join, or at `WORLD_READY` if no join came, so it always
@@ -68,7 +70,7 @@ use zeroize::Zeroize;
 
 use super::actions::{self, Actions};
 use super::host::{self, ClassRefusal, Join, TickGate};
-use super::{Instance, log_end, net_event};
+use super::{Instance, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
 use crate::sessions::{WorldGrant, WorldRefusal};
@@ -256,6 +258,8 @@ struct Player<'a> {
     gate: TickGate,
     /// Cancelled once `WORLD_DATA` went out: the map-data connection waits for it.
     world_data_sent: CancellationToken,
+    /// What the world host sends on this login's map-data connection ([`host::map_outbox`]).
+    map_outbox: host::Outbox,
 }
 
 async fn in_game(
@@ -276,6 +280,7 @@ async fn in_game(
         entity: EntityId(entity),
         gate: TickGate::default(),
         world_data_sent: grant.world_data_sent.clone(),
+        map_outbox: grant.map_outbox.clone(),
     };
     let (outbox, mut inbox) = host::outbox();
     let fell_behind = inbox.fell_behind().clone();
@@ -378,28 +383,44 @@ async fn handle(
 }
 
 /// The player enters its world at `WORLD_READY`: trove-world takes it in, then the entry
-/// content (`WORLD_LOCAL_PLAYER_LOADED`) and the players already there go out.
+/// content (`WORLD_LOCAL_PLAYER_LOADED`) and the players already there go out. The entry's own
+/// entity gets the player as trove-world took it in (name, class, position, owned classes) and
+/// fresh entity ids for what it embeds (the abilities of a generic profile).
 async fn enter(
     player: &Player<'_>,
     conn: &mut Conn,
     entry: &mut Entry,
     outbox: host::Outbox,
 ) -> Result<(), ConnError> {
+    let shared = player.shared;
+    // The own entity's embedded entities (a generic profile's abilities) get their ids before the
+    // join, so that the others' view of the player names the same ones.
+    let embedded: Vec<u64> = (0..shared.content.embedded_entities())
+        .map(|_| shared.next_entity_id())
+        .collect();
     let join = Join {
         world: player.instance.world.id,
         session: player.session,
         account: player.account,
         entity: player.entity,
         outbox,
+        map: Some(player.map_outbox.clone()),
         seat: host::Seat::Client,
+        embedded: embedded.clone(),
+        shown_name: None,
     };
+    let session = player.session;
     let joined = player
         .shared
         .store
-        .call_world(move |store, world| world.join(store, join))
+        .call_world(move |store, world| {
+            world
+                .join(store, join)
+                .map(|present| (present, world.player_profile(store, session)))
+        })
         .await;
-    let present = match joined {
-        Ok(Ok(present)) => present,
+    let (present, profile) = match joined {
+        Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             info!(%error, "the world refused the player");
             return Err(ConnError::Ended("the player could not enter its world"));
@@ -412,11 +433,13 @@ async fn enter(
     // From here on leaving must be reported, whatever happens to the sends below.
     entry.joined = true;
     player.instance.clock.entered();
-    let shared = player.shared;
     entry
         .actions
         .entered(Instant::now(), shared.timeouts.world_time_sync);
-    conn.send_all(&shared.content.player_loaded(&player.context))
+    let mut context = player.context.clone();
+    context.profile = profile;
+    context.embedded_ids = embedded;
+    conn.send_all(&shared.content.player_loaded(&context))
         .await?;
     conn.send_all(&present).await?;
     info!(
@@ -455,6 +478,9 @@ async fn net_event(
     match event.event_name.as_str() {
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
+        store if shop::STORE_EVENTS.contains(&store) => {
+            store_event(player, conn, entry, &event, &name).await
+        }
         action if net_event::ACTION_EVENTS.contains(&action) => {
             game_action(player, conn, entry, &event, &name).await
         }
@@ -497,10 +523,13 @@ async fn game_action(
     };
     entry
         .actions
-        .post(player.shared, player.session, answer.others);
+        .post(player.shared, player.session, answer.others, answer.facing);
     entry
         .actions
         .post_strikes(player.shared, player.session, answer.strikes);
+    entry
+        .actions
+        .post_builds(player.shared, player.session, answer.builds);
     for frame in &answer.own {
         conn.send_frame(frame).await?;
     }
@@ -591,10 +620,14 @@ async fn set_class(
         return Ok(());
     };
     let session = player.session;
+    let bar = class_bar(player, number);
+    let sent = bar.clone();
     let switched = player
         .shared
         .store
-        .call_world(move |store, world| world.set_class(store, session, number))
+        .call_world(move |store, world| {
+            world.switch_class_with(store, session, number, sent.as_deref())
+        })
         .await;
     match switched {
         Ok(Ok(switch)) => {
@@ -603,10 +636,18 @@ async fn set_class(
                 class = number,
                 key = %switch.key,
                 changed = switch.changed,
+                abilities = bar.is_some(),
                 "class switched"
             );
-            conn.send_all(&protocol::class_switch_reply(player.entity.0, number))
-                .await?;
+            let mut reply = protocol::class_switch_reply(player.entity.0, number);
+            if let Some(bar) = &bar {
+                reply.push(protocol::own_class_update(
+                    player.entity.0,
+                    number,
+                    Some(bar),
+                ));
+            }
+            conn.send_all(&reply).await?;
         }
         Ok(Err(ClassRefusal::UnknownNumber(number))) => info!(
             class = number,
@@ -615,6 +656,132 @@ async fn set_class(
         ),
         Ok(Err(error)) => info!(%error, "class switch refused"),
         Err(gone) => debug!(%gone, "class switch not done"),
+    }
+    Ok(())
+}
+
+/// The ability bar of class `class` for this player, with fresh ability ids
+/// ([`crate::world::content::ClassTemplates`]); `None` without class templates or without one
+/// for the class (logged once per process, without the class: the templates' classes are the
+/// capture's).
+fn class_bar(player: &Player<'_>, class: i64) -> Option<Vec<u8>> {
+    let templates = player.shared.class_templates.as_ref()?;
+    let Some(template) = templates.get(class) else {
+        if templates.first_miss() {
+            info!(
+                "a class switch to a class the class templates hold no ability bar for: the \
+                 reply alone (logged once)"
+            );
+        }
+        return None;
+    };
+    let ids: Vec<u64> = (0..template.abilities())
+        .map(|_| player.shared.next_entity_id())
+        .collect();
+    templates.render(class, player.entity.0, &ids)
+}
+
+/// A store event ([`shop`]): lists and payment methods are answered at once, a purchase goes
+/// through the world host. Parameters are never logged: they name products.
+async fn store_event(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    if !entry.joined {
+        trace!(event = %name, "store event before the player entered its world; ignored");
+        return Ok(());
+    }
+    let request = net_event::parse_params(&event.params.bytes)
+        .ok()
+        .and_then(|params| shop::request(&event.event_name, &params));
+    let Some(request) = request else {
+        note_event(entry, name, "store event in another layout; ignored");
+        return Ok(());
+    };
+    let books = player.shared.product_books.as_deref();
+    if let shop::Request::Purchase { product, currency } = &request {
+        return purchase(player, conn, entry, product, currency).await;
+    }
+    let answer = shop::answer(&request, books, player.entity.0);
+    if answer.is_empty() {
+        note_event(
+            entry,
+            name,
+            "store event answered by nothing, as officially",
+        );
+        return Ok(());
+    }
+    debug!(event = %name, "store event answered");
+    conn.send_all(&answer).await
+}
+
+/// `RequestPurchase` (module docs of [`shop`]): a class product grants and activates its class,
+/// anything else gets the refusal form when the product books carry one.
+async fn purchase(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    product: &bytes::Bytes,
+    currency: &bytes::Bytes,
+) -> Result<(), ConnError> {
+    let own = player.entity.0;
+    let books = player.shared.product_books.as_deref();
+    let Some(key) = books.and_then(|books| books.class_of(product)) else {
+        let refused = books.and_then(|books| books.refused(product));
+        note_event(
+            entry,
+            shop::REQUEST_PURCHASE,
+            "a purchase of something troved does not sell; refused",
+        );
+        if let Some(refused) = refused {
+            conn.send(&protocol::purchase_update(own, refused)).await?;
+        }
+        return Ok(());
+    };
+    let key = key.to_owned();
+    let session = player.session;
+    let entity = own;
+    let templates = player.shared.class_templates.clone();
+    let ids: Vec<u64> = (0..templates.as_ref().map_or(0, |t| t.max_abilities()))
+        .map(|_| player.shared.next_entity_id())
+        .collect();
+    let bought = player
+        .shared
+        .store
+        .call_world(move |store, world| {
+            world.buy_class(store, session, &key, |wire| {
+                templates.as_ref()?.render(wire, entity, &ids)
+            })
+        })
+        .await;
+    let bought = match bought {
+        Ok(Ok(bought)) => bought,
+        Ok(Err(error)) => {
+            info!(%error, "purchase of a class refused");
+            return Ok(());
+        }
+        Err(gone) => {
+            debug!(%gone, "purchase not done");
+            return Ok(());
+        }
+    };
+    match &bought {
+        shop::Bought::Granted { class, bar } => info!(
+            account = %player.account,
+            class,
+            abilities = bar.is_some(),
+            "class bought in the store: granted and active"
+        ),
+        shop::Bought::Owned => info!(
+            account = %player.account,
+            "class bought in the store, owned already: nothing granted"
+        ),
+    }
+    for frame in shop::purchase_frames(own, product, currency, &bought) {
+        conn.send_frame(&frame).await?;
     }
     Ok(())
 }

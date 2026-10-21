@@ -31,11 +31,11 @@ pub mod wire;
 pub use access::{Access, AccessPolicy};
 pub use client::{AdminClient, ClientError};
 pub use request::{
-    AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AllowPendingParams, AuditTailParams,
-    ImportApplyParams, ImportSkipParams, METHODS, PUPPET_ATTACK_MAX_SECONDS,
-    PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX, PuppetActParams,
-    PuppetAction, PuppetAddParams, PuppetParams, Request, WorldCreateParams, WorldParams,
-    WorldProtectParams, WorldResetParams, WorldUnprotectParams,
+    AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AccountResetProfileParams,
+    AllowPendingParams, AuditTailParams, ImportApplyParams, ImportSkipParams, METHODS,
+    PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX,
+    PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request, WorldCreateParams,
+    WorldParams, WorldProtectParams, WorldPvpParams, WorldResetParams, WorldUnprotectParams,
 };
 pub use server::{
     Actor, AdminBackend, DEFAULT_SOCKET_PATH, SOCKET_MODE, bind_admin_socket, serve, to_result,

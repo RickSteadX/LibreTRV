@@ -1,6 +1,7 @@
 //! Read-only loaders for the Trove client's own content: the `.tfi/.tfa` archive tree, `kiwib`
 //! blueprints and binfab prefabs, plus the build fingerprint and the tables the server needs from
-//! them (classes, the block palette, language strings).
+//! them (classes, the block palette, language strings). [`kiwi`] reads and writes the map columns
+//! of `WORLD_MAP_DATA`, which travel on the wire rather than in the install.
 //!
 //! Format knowledge comes from prior art P4 (AallynReed/BetterTroveTools, MIT License; see
 //! `THIRD_PARTY_NOTICES.md`) as restated and checked in `docs/research/p4-content-formats.md`, and
@@ -45,6 +46,7 @@ mod error;
 pub mod fingerprint;
 pub mod hash;
 pub mod inflate;
+pub mod kiwi;
 mod reader;
 pub mod tables;
 pub mod varint;

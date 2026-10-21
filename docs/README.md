@@ -22,8 +22,9 @@ Section numbers (§N) referenced inside the files map to the list below.
 | [12-research-sources.md](12-research-sources.md) | §12 | web research digest with sources |
 
 Written after the plan: [status.md](status.md) (what is built, what is verified, next steps),
-[flows.md](flows.md) (the login conversation as troved and trove-client implement it), and
-[parity.md](parity.md) (troved against the official server, feature by feature). The research notes are in
+[flows.md](flows.md) (the login conversation as troved and trove-client implement it),
+[parity.md](parity.md) (troved against the official server, feature by feature), and
+[showcase.md](showcase.md) (the plan for the showcase, with the shot list of its capture). The research notes are in
 [research/](research/), the S1 capture procedure is [runbooks/S1-official-capture.md](runbooks/S1-official-capture.md), and the S4 procedure (the real client against troved) is [runbooks/S4-real-client.md](runbooks/S4-real-client.md).
 
 Reading order for a newcomer: PLAN.md for the rules and the plan, status.md for where things stand, then 00 → 02 → 05 → 08 → 10. Everything marked FACT

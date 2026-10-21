@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use trove_content::Install;
-use trove_content::tables::ClassInfo;
+use trove_content::tables::{ClassInfo, PlacementMaterial};
 use trove_world::{BlockCatalog, BlockKey, ClassCatalog, WorldContent, WorldError};
 
 /// The language whose display names the class table carries (only logs show them).
@@ -79,6 +79,16 @@ pub const PLACEHOLDER_BLOCKS: [&str; 4] = [
     "placeable/block/metal/placeholder_metal",
 ];
 
+/// The placeholder blocks' materials (block type, flags, value), in the forms the real palette's
+/// colour, textured, glass and metal blocks take (docs/research/s6-content-census.md §5.1), so
+/// that their blocks have map cells (`crate::world::build`).
+pub const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
+    (24, 0, 0x80_80_80),
+    (10, 0, 1),
+    (18, 3, 0x2d_3b_92),
+    (24, 1, 0xc0_c0_c0),
+];
+
 /// The placeholder content (module docs).
 ///
 /// # Panics
@@ -95,8 +105,18 @@ pub fn placeholder() -> Arc<WorldContent> {
             is_variant: stem.ends_with("_ultimate"),
         })
         .collect();
-    let blocks =
-        BlockCatalog::from_keys(PLACEHOLDER_BLOCKS.iter().map(|path| BlockKey::path(*path)));
+    let blocks = BlockCatalog::from_keys(PLACEHOLDER_BLOCKS.iter().zip(PLACEHOLDER_MATERIALS).map(
+        |(path, (block_type, flags, value))| {
+            BlockKey::with_material(
+                *path,
+                PlacementMaterial {
+                    block_type,
+                    flags,
+                    value,
+                },
+            )
+        },
+    ));
     let classes = ClassCatalog::from_classes(&classes);
     match (blocks, classes) {
         (Ok(blocks), Ok(classes)) => Arc::new(WorldContent::new(blocks, classes)),

@@ -31,6 +31,8 @@ sd-notify.workspace = true
 zeroize.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
+# WORLD_PLAYER_FULL_DATA carries its entity deflated at level 1 (protocol::zlib_unfinished).
+flate2.workspace = true
 time.workspace = true
 ipnet.workspace = true
 getrandom.workspace = true

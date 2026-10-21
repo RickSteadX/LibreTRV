@@ -9,7 +9,8 @@ use std::io::{self, Write};
 
 use trove_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount, PendingLogin,
-    ProtectedArea, PuppetStatus, ServerStatus, WorldResetReport, WorldSummary,
+    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldPvpReport,
+    WorldResetReport, WorldSummary,
 };
 
 /// Message names `puppet status` lists, most received first.
@@ -235,6 +236,26 @@ pub(crate) fn pending(out: &mut dyn Write, logins: &[PendingLogin]) -> io::Resul
     table.write(out)
 }
 
+/// `account reset-profile`.
+pub(crate) fn profile_reset(out: &mut dyn Write, report: &ProfileResetReport) -> io::Result<()> {
+    let removed: Vec<String> = report
+        .removed
+        .iter()
+        .map(|(table, rows)| format!("{} {rows}", clean(table)))
+        .collect();
+    writeln!(
+        out,
+        "reset the profile of account {}: removed {}; snapshot {} keeps the old one",
+        clean(&report.account.to_string()),
+        if removed.is_empty() {
+            "nothing".to_owned()
+        } else {
+            removed.join(", ")
+        },
+        report.snapshot
+    )
+}
+
 /// `import status`, `import arm`, `import cancel`, `import skip`.
 pub(crate) fn import_status(out: &mut dyn Write, status: &ImportStatus) -> io::Result<()> {
     writeln!(
@@ -307,8 +328,8 @@ pub(crate) fn worlds(out: &mut dyn Write, worlds: &[WorldSummary]) -> io::Result
     if worlds.is_empty() {
         return writeln!(out, "no worlds");
     }
-    let mut table =
-        Table::new(["ID", "NAME", "KIND", "SEED", "AREAS", "PLAYERS"]).right_aligned(&[3, 4, 5]);
+    let mut table = Table::new(["ID", "NAME", "KIND", "SEED", "AREAS", "PLAYERS", "PVP"])
+        .right_aligned(&[3, 4, 5]);
     for world in worlds {
         table.row([
             world.id.to_string(),
@@ -317,6 +338,7 @@ pub(crate) fn worlds(out: &mut dyn Write, worlds: &[WorldSummary]) -> io::Result
             world.seed.to_string(),
             world.areas.to_string(),
             world.players.to_string(),
+            if world.pvp { "on" } else { "off" }.to_owned(),
         ]);
     }
     table.write(out)
@@ -342,6 +364,18 @@ pub(crate) fn world_reset(out: &mut dyn Write, report: &WorldResetReport) -> io:
         report.world.id,
         clean(&report.world.name),
         report.chunk_edits_removed
+    )
+}
+
+/// `world pvp`.
+pub(crate) fn world_pvp(out: &mut dyn Write, report: &WorldPvpReport) -> io::Result<()> {
+    writeln!(
+        out,
+        "PvP {} in world {} {}{}",
+        if report.world.pvp { "on" } else { "off" },
+        report.world.id,
+        clean(&report.world.name),
+        if report.changed { "" } else { " (unchanged)" }
     )
 }
 

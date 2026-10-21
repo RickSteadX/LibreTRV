@@ -137,7 +137,7 @@ fn flush_all_saves_placed_cornerstones_and_unsaved_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("troved.db");
     let anchor = BlockPos::new(-60, SURFACE, 60);
-    let inside = BlockPos::new(-61, SURFACE + 3, 61);
+    let inside = BlockPos::new(anchor.x + 1, SURFACE + 3, anchor.z + 1);
     let outside = BlockPos::new(120, SURFACE + 1, 120);
     {
         let mut t = open(&path);

@@ -1,5 +1,6 @@
 //! A world entry as the official server sent it, replayed with troved's own values
-//! ([`CapturedEntryContent`]).
+//! ([`CapturedEntryContent`]), with or without the own entity (formats `troveps-world-entry/1` and
+//! `/2`).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -11,13 +12,28 @@ use bytes::Bytes;
 use serde::Deserialize;
 use trove_codec::typed::Message;
 use trove_codec::wire::{Reader, put_varint, zigzag_encode};
-use trove_codec::{ParseLimits, RawMessage, RawValue};
+use trove_codec::{ParseLimits, RawField, RawMessage, RawValue};
 
 use super::{EntryContext, WorldEntryContent, wire};
 use crate::protocol;
 
-/// The format name in the file's `meta` record.
+/// The format name in the `meta` record of an entry with the captured own entity.
 pub const FORMAT: &str = "troveps-world-entry/1";
+
+/// The format name in the `meta` record of the shared entry `trovecap profile-template` writes:
+/// the `/1` messages with field 2 of the own `WORLD_LOCAL_PLAYER_LOADED` taken out, that line
+/// marked `"own_entity": "template"`, and the meta record naming `"own_entity_source":
+/// "profile-template"` (crates/trove-tools/src/profiletemplate.rs).
+pub const SHARED_FORMAT: &str = "troveps-world-entry/2";
+
+/// The `own_entity_source` of a [`SHARED_FORMAT`] meta record.
+const OWN_ENTITY_SOURCE: &str = "profile-template";
+
+/// The `own_entity` marking of the own-entity line of a [`SHARED_FORMAT`] file.
+const OWN_ENTITY_TEMPLATE: &str = "template";
+
+/// The field of `WORLD_LOCAL_PLAYER_LOADED` that holds the own entity.
+pub(super) const OWN_ENTITY_FIELD: u32 = 2;
 
 /// Largest content file read (S1's hub entries are about 3 MiB, and their map columns, had
 /// redaction kept them, would add about 0.6 MiB).
@@ -49,7 +65,7 @@ pub enum CapturedError {
         #[source]
         source: std::io::Error,
     },
-    /// The file is not a usable `troveps-world-entry/1` file.
+    /// The file is not a usable `troveps-world-entry/1` or `/2` file.
     #[error("{}: {reason}", path.display())]
     Format {
         /// The file.
@@ -77,6 +93,9 @@ pub struct CapturedSummary {
     pub complete: bool,
     /// Messages of the entry that redaction dropped, as trovecap counted them.
     pub dropped: u64,
+    /// Whether the file is a shared entry without the own entity (`troveps-world-entry/2`),
+    /// which a profile template completes.
+    pub own_entity_from_template: bool,
 }
 
 impl fmt::Display for CapturedSummary {
@@ -100,6 +119,9 @@ impl fmt::Display for CapturedSummary {
         }
         if self.filled > 0 {
             write!(f, ", {} stand-in map columns", self.filled)?;
+        }
+        if self.own_entity_from_template {
+            f.write_str(", own entity from a profile template")?;
         }
         Ok(())
     }
@@ -154,11 +176,16 @@ const PLAYER_LOADED: usize = 2;
 /// If the file has no `WORLD_MAP_DATA`, the map data ends with the empty one of
 /// [`super::MinimalEntryContent`], which P1 waits for before `WORLD_READY`.
 ///
-/// The file holds the owner's whole profile (`WORLD_LOCAL_PLAYER_LOADED` field 2). troved only
-/// reads it; `Debug`, [`CapturedSummary`] and every error describe it by counts, line numbers and
-/// type ids, never by content.
+/// A `/1` file holds the owner's whole profile (`WORLD_LOCAL_PLAYER_LOADED` field 2). A `/2` file
+/// (`troveps-world-entry/2`) is the same entry without it: its own `WORLD_LOCAL_PLAYER_LOADED`
+/// lacks field 2, which [`super::AssembledEntryContent`] renders from a profile template per
+/// player. troved only reads either; `Debug`, [`CapturedSummary`] and every error describe it by
+/// counts, line numbers and type ids, never by content.
 pub struct CapturedEntryContent {
     phases: [Vec<Captured>; 3],
+    /// In a `/2` file, the position in the `player_loaded` phase of the own
+    /// `WORLD_LOCAL_PLAYER_LOADED`, which lacks field 2.
+    own_line: Option<usize>,
     /// The entity id the capture gave the player.
     own_entity: u64,
     /// Every entity id at a place the file names, the own one included.
@@ -191,6 +218,8 @@ struct MetaLine {
     own_entity: Option<u64>,
     #[serde(default)]
     missing: Vec<MissingLine>,
+    #[serde(default)]
+    own_entity_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -207,6 +236,9 @@ struct MessageLine {
     subst: Vec<SubstLine>,
     #[serde(default)]
     fill: bool,
+    /// `"template"` on the own-entity line of a `/2` file.
+    #[serde(default)]
+    own_entity: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -222,15 +254,17 @@ struct EndLine {
 }
 
 impl CapturedEntryContent {
-    /// Reads a content file written by `trovecap world-entry`.
+    /// Reads a content file written by `trovecap world-entry` (`/1`) or `trovecap
+    /// profile-template` (`/2`).
     ///
     /// # Errors
     ///
     /// [`CapturedError::Io`] when the file cannot be read; [`CapturedError::Format`] when it is
-    /// not a complete `troveps-world-entry/1` file, is larger than 16 MiB, a message does not parse
-    /// within 4096 fields and 8 levels or re-encode to its own bytes, the messages hold more than
-    /// 65,536 fields together, a substitution names a field the message does not have, or the
-    /// entry lacks `WORLD_DATA` or the own `WORLD_LOCAL_PLAYER_LOADED`.
+    /// not a complete `troveps-world-entry/1` or `/2` file, is larger than 16 MiB, a message does
+    /// not parse within 4096 fields and 8 levels or re-encode to its own bytes, the messages hold
+    /// more than 65,536 fields together, a substitution names a field the message does not have,
+    /// the entry lacks `WORLD_DATA` or the own `WORLD_LOCAL_PLAYER_LOADED`, or (in a `/2` file)
+    /// the own-entity line is not marked, marked twice, or still holds field 2.
     pub fn load(path: &Path) -> Result<Self, CapturedError> {
         let io = |source| CapturedError::Io {
             path: path.to_path_buf(),
@@ -254,20 +288,30 @@ impl CapturedEntryContent {
         };
         let (_, first) = next()?.ok_or_else(|| bad("empty file".to_owned()))?;
         let meta: MetaLine = parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
-        if meta.format != FORMAT {
-            return Err(bad(format!("not a {FORMAT} file")));
+        let shared = match meta.format.as_str() {
+            FORMAT => false,
+            SHARED_FORMAT => true,
+            _ => return Err(bad(format!("not a {FORMAT} or {SHARED_FORMAT} file"))),
+        };
+        if shared && meta.own_entity_source.as_deref() != Some(OWN_ENTITY_SOURCE) {
+            return Err(bad(format!(
+                "a {SHARED_FORMAT} file whose meta record does not name {OWN_ENTITY_SOURCE:?} as \
+                 the own entity's source"
+            )));
         }
         let own_entity = meta
             .own_entity
             .ok_or_else(|| bad("the meta record names no own entity".to_owned()))?;
         let mut content = Self {
             phases: Default::default(),
+            own_line: None,
             own_entity,
             entities: HashSet::from([own_entity]),
             fields: 0,
             summary: CapturedSummary {
                 complete: meta.complete,
                 dropped: meta.missing.iter().map(|m| m.count).sum(),
+                own_entity_from_template: shared,
                 ..CapturedSummary::default()
             },
         };
@@ -287,7 +331,7 @@ impl CapturedEntryContent {
                     let record: MessageLine =
                         parse_line(&line, "message").map_err(|e| bad(format!("line {n}: {e}")))?;
                     content
-                        .add(record)
+                        .add(record, shared)
                         .map_err(|e| bad(format!("line {n}: {e}")))?;
                     read += 1;
                 }
@@ -312,8 +356,8 @@ impl CapturedEntryContent {
         Ok(content)
     }
 
-    /// Adds one message record.
-    fn add(&mut self, record: MessageLine) -> Result<(), String> {
+    /// Adds one message record; `shared` for a `/2` file.
+    fn add(&mut self, record: MessageLine, shared: bool) -> Result<(), String> {
         let phase = match record.phase.as_str() {
             "map_data" => MAP_DATA,
             "world_data" => WORLD_DATA,
@@ -340,6 +384,9 @@ impl CapturedEntryContent {
                 "message 0x{:08X} does not re-encode to its own bytes",
                 message.type_id
             ));
+        }
+        if let Some(marking) = &record.own_entity {
+            self.mark_own_line(&message, &record, marking, phase, shared)?;
         }
         let mut subst = Vec::with_capacity(record.subst.len());
         for line in &record.subst {
@@ -372,6 +419,46 @@ impl CapturedEntryContent {
         Ok(())
     }
 
+    /// Notes the own-entity line of a `/2` file: one `WORLD_LOCAL_PLAYER_LOADED` after
+    /// `WORLD_READY`, marked `"template"`, without field 2 and without substitutions in it.
+    fn mark_own_line(
+        &mut self,
+        message: &RawMessage,
+        record: &MessageLine,
+        marking: &str,
+        phase: usize,
+        shared: bool,
+    ) -> Result<(), String> {
+        if !shared {
+            return Err(format!(
+                "an own-entity marking, which only a {SHARED_FORMAT} file has"
+            ));
+        }
+        if marking != OWN_ENTITY_TEMPLATE {
+            return Err("an unknown own-entity marking".to_owned());
+        }
+        if phase != PLAYER_LOADED || message.type_id != wire::WorldLocalPlayerLoaded::TYPE_ID {
+            return Err(
+                "the own-entity marking is on another message than a WORLD_LOCAL_PLAYER_LOADED \
+                 after WORLD_READY"
+                    .to_owned(),
+            );
+        }
+        if message.field(OWN_ENTITY_FIELD).is_some()
+            || record.subst.iter().any(|s| s.field == OWN_ENTITY_FIELD)
+        {
+            return Err(format!(
+                "the own-entity line of a {SHARED_FORMAT} file still holds field \
+                 {OWN_ENTITY_FIELD}, the own entity"
+            ));
+        }
+        if self.own_line.is_some() {
+            return Err("a second own-entity line".to_owned());
+        }
+        self.own_line = Some(self.phases[PLAYER_LOADED].len());
+        Ok(())
+    }
+
     /// The entry needs `WORLD_DATA` at the join and the own `WORLD_LOCAL_PLAYER_LOADED`.
     fn check(&self) -> Result<(), String> {
         if !self.phases[WORLD_DATA]
@@ -390,7 +477,56 @@ impl CapturedEntryContent {
                 "no WORLD_LOCAL_PLAYER_LOADED of the own entity after WORLD_READY".to_owned(),
             );
         }
+        if self.summary.own_entity_from_template {
+            let marked = self
+                .own_line
+                .and_then(|at| self.phases[PLAYER_LOADED].get(at));
+            let own = marked.is_some_and(|c| {
+                c.subst.contains(&Subst::Entity(0))
+                    && protocol::parse_local_player_loaded(&c.message) == Some(self.own_entity)
+            });
+            if !own {
+                return Err(format!(
+                    "no own-entity line marked {OWN_ENTITY_TEMPLATE:?} for the own entity's \
+                     WORLD_LOCAL_PLAYER_LOADED"
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the file is a shared entry without the own entity (`troveps-world-entry/2`), which a
+    /// profile template completes ([`super::AssembledEntryContent`]).
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        self.summary.own_entity_from_template
+    }
+
+    /// The entity id the capture gave the player (the meta record's `own_entity`).
+    #[must_use]
+    pub fn own_entity(&self) -> u64 {
+        self.own_entity
+    }
+
+    /// The messages after `WORLD_READY` for `entry`, with `own_entity` as field 2 of the own
+    /// `WORLD_LOCAL_PLAYER_LOADED` of a `/2` file (a `/1` file's are sent as they are).
+    pub(super) fn player_loaded_with(
+        &self,
+        entry: &EntryContext,
+        own_entity: Vec<u8>,
+    ) -> Vec<RawMessage> {
+        let mut messages = self.render(PLAYER_LOADED, entry);
+        if let Some(message) = self.own_line.and_then(|at| messages.get_mut(at)) {
+            let at = message
+                .fields
+                .iter()
+                .position(|field| field.num > OWN_ENTITY_FIELD)
+                .unwrap_or(message.fields.len());
+            message
+                .fields
+                .insert(at, RawField::bytes(OWN_ENTITY_FIELD, own_entity));
+        }
+        messages
     }
 
     /// What the file holds, by counts.
@@ -458,6 +594,17 @@ impl WorldEntryContent for CapturedEntryContent {
         self.max_entity_id()
     }
 
+    fn map_columns(&self) -> Vec<RawMessage> {
+        // A column's fields are its position and its terrain: nothing to fill in.
+        self.phases[MAP_DATA]
+            .iter()
+            .filter(|c| c.subst.is_empty())
+            .map(|c| &c.message)
+            .filter(|m| m.type_id == wire::WorldMapData::TYPE_ID && m.field(2).is_some())
+            .cloned()
+            .collect()
+    }
+
     fn player_health(&self) -> Option<f64> {
         let loaded = self.phases[PLAYER_LOADED].iter().find(|c| {
             c.message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID
@@ -467,12 +614,24 @@ impl WorldEntryContent for CapturedEntryContent {
     }
 }
 
+/// The health component of an entity: field 22 is its health (`f64`).
+pub(super) const HEALTH_COMPONENT: u64 = 0x02;
+
+/// f22 of a body of the health component [`HEALTH_COMPONENT`], when it is finite and positive.
+pub(super) fn component_health(body: &[u8]) -> Option<f64> {
+    const HEALTH_FIELD: u64 = 22;
+    let document = trove_content::binfab::parse_sections(body);
+    let health = document
+        .sections
+        .iter()
+        .find_map(|section| section.get(HEALTH_FIELD)?.as_f64())?;
+    (health.is_finite() && health > 0.0).then_some(health)
+}
+
 /// f22 of the health component 0x02 of an entity blob `[kind][zigzag id][uleb length][components]`,
 /// each component `[uleb type][uleb length][body]` (s1-gameplay-messages section 12.2), when it is
 /// finite and positive.
 fn entity_health(blob: &[u8]) -> Option<f64> {
-    const HEALTH_COMPONENT: u64 = 0x02;
-    const HEALTH_FIELD: u64 = 22;
     let (_, _, rest) = header_parts(blob)?;
     let mut reader = Reader::new(rest);
     let length = usize::try_from(reader.read_varint().ok()?).ok()?;
@@ -482,12 +641,7 @@ fn entity_health(blob: &[u8]) -> Option<f64> {
         let kind = reader.read_varint().ok()?;
         let range = reader.read_length_delimited().ok()?;
         if kind == HEALTH_COMPONENT {
-            let document = trove_content::binfab::parse_sections(components.get(range)?);
-            let health = document
-                .sections
-                .iter()
-                .find_map(|section| section.get(HEALTH_FIELD)?.as_f64())?;
-            return (health.is_finite() && health > 0.0).then_some(health);
+            return component_health(components.get(range)?);
         }
         components = components.get(range.end..)?;
     }
@@ -676,7 +830,6 @@ pub(super) fn decode_base64(text: &str) -> Option<Vec<u8>> {
 mod tests {
     use std::io::Write;
 
-    use trove_codec::RawField;
     use trove_store::WorldKind;
 
     use super::*;
@@ -687,16 +840,7 @@ mod tests {
     const GLYPH: u64 = 900_000_000_000_077;
 
     fn entry(entity_id: u64) -> EntryContext {
-        EntryContext {
-            world_id: 3,
-            wire_world_id: protocol::wire_world_id(3),
-            world_name: "hub".to_owned(),
-            world_kind: WorldKind::Hub,
-            account_id: 7,
-            glyph_account_id: GLYPH,
-            entity_id,
-            spawn_point: [0, 32, 0],
-        }
+        EntryContext::new(3, "hub", WorldKind::Hub, 7, GLYPH, entity_id, [0, 32, 0])
     }
 
     fn b64(bytes: &[u8]) -> String {
@@ -873,6 +1017,7 @@ mod tests {
         let map = content.map_data(&entry);
         assert_eq!(map.len(), 1);
         assert_eq!(map[0].type_id, wire::WorldMapData::TYPE_ID);
+        assert_eq!(content.map_columns(), map, "the column, as captured");
     }
 
     #[test]
@@ -897,6 +1042,7 @@ mod tests {
         let content = load(&lines).unwrap();
         let map = content.map_data(&entry(5));
         assert_eq!(map, [RawMessage::empty(wire::WorldMapData::TYPE_ID)]);
+        assert!(content.map_columns().is_empty());
     }
 
     #[test]
@@ -916,7 +1062,10 @@ mod tests {
 
         let mut lines = sample();
         lines[0] = lines[0].replace(FORMAT, "troveps-world-entry/9");
-        refused(lines, "not a troveps-world-entry/1 file");
+        refused(
+            lines,
+            "not a troveps-world-entry/1 or troveps-world-entry/2 file",
+        );
 
         let mut lines = sample();
         lines[2] = lines[2].replace("0x019F2382", "0x019F2383");

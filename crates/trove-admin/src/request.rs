@@ -27,13 +27,14 @@ pub const PUPPET_ATTACK_MAX_SECONDS: f32 = 60.0;
 pub const PUPPET_SPAWN_MAX: u32 = 5;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 23] = [
+pub const METHODS: [&str; 25] = [
     "status",
     "account.list",
     "account.allow",
     "account.deny",
     "account.pending",
     "account.allow_pending",
+    "account.reset_profile",
     "import.status",
     "import.arm",
     "import.cancel",
@@ -45,6 +46,7 @@ pub const METHODS: [&str; 23] = [
     "world.protect",
     "world.unprotect",
     "world.areas",
+    "world.pvp",
     "puppet.add",
     "puppet.list",
     "puppet.status",
@@ -94,6 +96,13 @@ pub enum Request {
     /// [`AccountSummary`](crate::results::AccountSummary).
     #[serde(rename = "account.allow_pending")]
     AccountAllowPending(AllowPendingParams),
+    /// `account.reset_profile`: wipe an account's profile (characters, inventory, collections
+    /// with its owned classes, profile metadata) after snapshotting it, so that its next login
+    /// starts from the generic profile and the starter class (requires `confirm: true`; refused
+    /// while the account is online). Cornerstones are kept. Returns
+    /// [`ProfileResetReport`](crate::results::ProfileResetReport).
+    #[serde(rename = "account.reset_profile")]
+    AccountResetProfile(AccountResetProfileParams),
     /// `import.status`: an account's import state; returns
     /// [`ImportStatus`](crate::results::ImportStatus).
     #[serde(rename = "import.status")]
@@ -136,6 +145,10 @@ pub enum Request {
     /// [`ProtectedArea`](crate::results::ProtectedArea).
     #[serde(rename = "world.unprotect")]
     WorldUnprotect(WorldUnprotectParams),
+    /// `world.pvp`: turn PvP on or off in a world, so that every player there can damage every
+    /// other; returns [`WorldPvpReport`](crate::results::WorldPvpReport).
+    #[serde(rename = "world.pvp")]
+    WorldPvp(WorldPvpParams),
     /// `world.areas`: a world's protected areas; returns a list of
     /// [`ProtectedArea`](crate::results::ProtectedArea).
     #[serde(rename = "world.areas")]
@@ -197,6 +210,16 @@ pub struct AllowPendingParams {
     pub display_name: Option<DisplayName>,
 }
 
+/// Parameters of `account.reset_profile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountResetProfileParams {
+    /// The account whose profile is wiped.
+    pub account: AccountRef,
+    /// Must be `true`; a guard against wiping a profile by accident.
+    pub confirm: bool,
+}
+
 /// Parameters of `import.apply`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -242,6 +265,16 @@ pub struct WorldResetParams {
     pub world: WorldRef,
     /// Must be `true`; a guard against accidental resets.
     pub confirm: bool,
+}
+
+/// Parameters of `world.pvp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldPvpParams {
+    /// The world.
+    pub world: WorldRef,
+    /// PvP on (`true`) or off.
+    pub enabled: bool,
 }
 
 /// Parameters of `world.protect`.
@@ -493,6 +526,7 @@ impl Request {
             Self::AccountDeny(_) => "account.deny",
             Self::AccountPending => "account.pending",
             Self::AccountAllowPending(_) => "account.allow_pending",
+            Self::AccountResetProfile(_) => "account.reset_profile",
             Self::ImportStatus(_) => "import.status",
             Self::ImportArm(_) => "import.arm",
             Self::ImportCancel(_) => "import.cancel",
@@ -504,6 +538,7 @@ impl Request {
             Self::WorldProtect(_) => "world.protect",
             Self::WorldUnprotect(_) => "world.unprotect",
             Self::WorldAreas(_) => "world.areas",
+            Self::WorldPvp(_) => "world.pvp",
             Self::PuppetAdd(_) => "puppet.add",
             Self::PuppetList => "puppet.list",
             Self::PuppetStatus(_) => "puppet.status",
@@ -531,6 +566,7 @@ impl Request {
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
             | Self::AccountAllowPending(_)
+            | Self::AccountResetProfile(_)
             | Self::ImportArm(_)
             | Self::ImportCancel(_)
             | Self::ImportSkip(_)
@@ -538,16 +574,17 @@ impl Request {
             | Self::WorldReset(_)
             | Self::WorldProtect(_)
             | Self::WorldUnprotect(_)
+            | Self::WorldPvp(_)
             | Self::PuppetAdd(_)
             | Self::PuppetAct(_)
             | Self::PuppetRemove(_) => true,
         }
     }
 
-    /// Checks the rules that the parameter types cannot express: `world.reset` and
-    /// `import.skip` need `confirm: true`, labels and prefixes are short printable text,
-    /// `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows, and a `puppet.act` action keeps to its
-    /// ranges ([`PuppetAction::check`]).
+    /// Checks the rules that the parameter types cannot express: `world.reset`, `import.skip`
+    /// and `account.reset_profile` need `confirm: true`, labels and prefixes are short
+    /// printable text, `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows, and a `puppet.act`
+    /// action keeps to its ranges ([`PuppetAction::check`]).
     ///
     /// # Errors
     ///
@@ -562,6 +599,11 @@ impl Request {
             Self::ImportSkip(params) if !params.confirm => {
                 return Err(AdminError::invalid_params(
                     "import.skip requires \"confirm\": true",
+                ));
+            }
+            Self::AccountResetProfile(params) if !params.confirm => {
+                return Err(AdminError::invalid_params(
+                    "account.reset_profile requires \"confirm\": true",
                 ));
             }
             Self::WorldProtect(WorldProtectParams {
@@ -755,6 +797,14 @@ mod tests {
                 json!({"method": "account.allow_pending", "params": {"token": "p-1a2b"}}),
             ),
             (
+                Request::AccountResetProfile(AccountResetProfileParams {
+                    account: AccountRef(AccountId(3)),
+                    confirm: true,
+                }),
+                json!({"method": "account.reset_profile",
+                       "params": {"account": 3, "confirm": true}}),
+            ),
+            (
                 Request::ImportStatus(account(3)),
                 json!({"method": "import.status", "params": {"account": 3}}),
             ),
@@ -800,6 +850,13 @@ mod tests {
                     confirm: true,
                 }),
                 json!({"method": "world.reset", "params": {"world": 2, "confirm": true}}),
+            ),
+            (
+                Request::WorldPvp(WorldPvpParams {
+                    world: WorldRef::Id(WorldId(1)),
+                    enabled: true,
+                }),
+                json!({"method": "world.pvp", "params": {"world": 1, "enabled": true}}),
             ),
             (
                 Request::WorldProtect(WorldProtectParams {
@@ -920,6 +977,7 @@ mod tests {
             "account.allow",
             "account.deny",
             "account.allow_pending",
+            "account.reset_profile",
             "import.arm",
             "import.cancel",
             "import.apply",
@@ -928,6 +986,7 @@ mod tests {
             "world.reset",
             "world.protect",
             "world.unprotect",
+            "world.pvp",
             "puppet.add",
             "puppet.act",
             "puppet.remove",
@@ -1009,6 +1068,23 @@ mod tests {
         assert_eq!(refused.code, AdminError::INVALID_PARAMS);
         assert!(refused.message.contains("confirm"), "{refused}");
         assert!(skip(true).validate().is_ok());
+        let reset_profile = |confirm| {
+            Request::AccountResetProfile(AccountResetProfileParams {
+                account: AccountRef(AccountId(1)),
+                confirm,
+            })
+        };
+        let refused = reset_profile(false).validate().unwrap_err();
+        assert_eq!(refused.code, AdminError::INVALID_PARAMS);
+        assert!(refused.message.contains("confirm"), "{refused}");
+        assert!(reset_profile(true).validate().is_ok());
+        assert_eq!(
+            Request::from_method_params("account.reset_profile", Some(json!({"account": 1})))
+                .unwrap_err()
+                .code,
+            AdminError::INVALID_PARAMS,
+            "confirm is required on the wire"
+        );
         assert_eq!(
             Request::from_method_params("import.skip", Some(json!({"account": 1})))
                 .unwrap_err()

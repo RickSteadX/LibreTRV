@@ -283,10 +283,13 @@ fn failure_label(kind: FailureKind) -> String {
         FailureKind::Terminator(0x1E) => "terminator 1e".to_owned(),
         FailureKind::Terminator(_) => "terminator other".to_owned(),
         FailureKind::MapKey(_) => "map key".to_owned(),
+        FailureKind::EntryToken(_) => "entry token".to_owned(),
         FailureKind::WireType(w) => format!("wire type {w:#x}"),
         FailureKind::Truncated => "truncated".to_owned(),
         FailureKind::VarintTooLong => "varint too long".to_owned(),
+        FailureKind::NonMinimalVarint => "non-minimal varint".to_owned(),
         FailureKind::LengthPastEnd(_) => "length past end".to_owned(),
+        FailureKind::EntityLength(_) => "entity length".to_owned(),
         FailureKind::TooDeep => "too deep".to_owned(),
     }
 }

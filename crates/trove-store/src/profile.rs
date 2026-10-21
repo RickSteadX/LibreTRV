@@ -15,6 +15,7 @@ use time::OffsetDateTime;
 
 use crate::Store;
 use crate::accounts;
+use crate::audit::{self, Actor, AuditRecord};
 use crate::cornerstones::{self, Cornerstone};
 use crate::encoding::{self, json_column, json_param};
 use crate::error::{Result, StoreError};
@@ -378,6 +379,49 @@ pub struct Profiles<'s> {
     pub(crate) store: &'s mut Store,
 }
 
+/// The collection kind owned classes are kept under: one row per class, its key the class file
+/// stem (e.g. `gunslinger`), written when a class is granted (docs/showcase.md, P3 and P6).
+pub const CLASS_COLLECTION: &str = "class";
+
+/// The audit action of [`Profiles::reset`].
+pub const RESET_ACTION: &str = "account.reset_profile";
+
+/// What [`Profiles::reset`] did: the snapshot it took and the rows it removed, per table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResetReport {
+    /// The `profile_snapshots` row holding the profile as it was.
+    pub snapshot: i64,
+    /// Rows removed from `characters`.
+    pub characters: u64,
+    /// Rows removed from `inventory`.
+    pub inventory: u64,
+    /// Rows removed from `collections` (owned classes included).
+    pub collections: u64,
+    /// Rows removed from `profile_meta` (0 or 1).
+    pub profile_meta: u64,
+    /// Hex SHA-256 of the canonical profile before the reset (the snapshot's).
+    pub before_hash: String,
+    /// Hex SHA-256 of the canonical profile after it (the latest cornerstone revision only).
+    pub after_hash: String,
+}
+
+impl ResetReport {
+    /// All rows removed.
+    pub fn removed(&self) -> u64 {
+        self.characters + self.inventory + self.collections + self.profile_meta
+    }
+}
+
+impl std::fmt::Display for ResetReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "snapshot {}; removed characters {}, inventory {}, collections {}, profile_meta {}",
+            self.snapshot, self.characters, self.inventory, self.collections, self.profile_meta
+        )
+    }
+}
+
 impl Profiles<'_> {
     /// All live profile rows of an account.
     pub fn load(&self, account: AccountId) -> Result<Profile> {
@@ -450,6 +494,91 @@ impl Profiles<'_> {
         validate_collection(entry)?;
         write_collection(&self.store.conn, account, entry, true)
             .map_err(|err| map_account_fk(err, account))
+    }
+
+    /// The classes `account` owns: the keys of its [`CLASS_COLLECTION`] rows, sorted.
+    pub fn owned_classes(&self, account: AccountId) -> Result<Vec<String>> {
+        let mut statement = self.store.conn.prepare(
+            "SELECT key FROM collections WHERE account_id = ?1 AND kind = ?2 ORDER BY key",
+        )?;
+        let keys = statement
+            .query_map(params![account, CLASS_COLLECTION], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(keys)
+    }
+
+    /// Gameplay grant of the class `key`: a [`CLASS_COLLECTION`] row unlocked now, marked
+    /// modified locally. Returns whether the account did not own it before.
+    pub fn grant_class_local(&mut self, account: AccountId, key: &str) -> Result<bool> {
+        if self
+            .owned_classes(account)?
+            .iter()
+            .any(|owned| owned == key)
+        {
+            return Ok(false);
+        }
+        self.upsert_collection_local(
+            account,
+            &CollectionEntry {
+                kind: CLASS_COLLECTION.to_owned(),
+                key: key.to_owned(),
+                unlocked_at: Some(ts::now()),
+            },
+        )?;
+        Ok(true)
+    }
+
+    /// Wipes the account's profile in one transaction: snapshots it into `profile_snapshots`
+    /// (reason `before account.reset_profile`), deletes its characters, inventory, collections
+    /// (owned classes included) and profile metadata, and writes an `account.reset_profile`
+    /// audit row with the hashes before and after. Cornerstones and the import state are kept.
+    ///
+    /// The store cannot tell whether the account is playing; troved refuses the reset while it
+    /// has a live session, so that no in-memory state is written back over it.
+    pub fn reset(&mut self, actor: Actor, account: AccountId) -> Result<ResetReport> {
+        let tx = self.store.conn.transaction()?;
+        accounts::ensure_exists(&tx, account)?;
+        let before_json = canonical_json(&tx, account)?;
+        let before_hash = encoding::sha256_hex(before_json.as_bytes());
+        let reason = format!("before {RESET_ACTION}");
+        let snapshot = insert_snapshot(&tx, account, &reason, &before_json)?;
+        let mut removed = [0u64; 4];
+        for (count, table) in
+            removed
+                .iter_mut()
+                .zip(["characters", "inventory", "collections", "profile_meta"])
+        {
+            let deleted = tx.execute(
+                &format!("DELETE FROM {table} WHERE account_id = ?1"),
+                [account],
+            )?;
+            *count = u64::try_from(deleted).unwrap_or(u64::MAX);
+        }
+        let [characters, inventory, collections, profile_meta] = removed;
+        let report = ResetReport {
+            snapshot,
+            characters,
+            inventory,
+            collections,
+            profile_meta,
+            before_hash,
+            after_hash: hash(&tx, account)?,
+        };
+        let note = report.to_string();
+        let target = account.audit_target();
+        audit::append(
+            &tx,
+            actor,
+            &AuditRecord {
+                action: RESET_ACTION,
+                target: Some(&target),
+                before_hash: Some(&report.before_hash),
+                after_hash: Some(&report.after_hash),
+                note: Some(&note),
+            },
+        )?;
+        tx.commit()?;
+        Ok(report)
     }
 
     /// Gameplay write of the profile metadata; marks it modified locally.

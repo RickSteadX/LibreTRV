@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use bytes::Bytes;
-use trove_content::binfab::{self, Binfab, FailureKind};
+use trove_content::binfab::{self, Binfab, Document, Element, FailureKind, Pointer, Value};
 use trove_content::blueprint::{self, BlueprintError};
 use trove_content::fingerprint::{self, BuildFingerprint};
 use trove_content::tables::{self, LanguageTable};
@@ -433,13 +433,98 @@ fn all_blueprints_decode() {
 
 fn failure_label(kind: FailureKind) -> &'static str {
     match kind {
-        FailureKind::CompositeKind(5) => "kind 5",
-        FailureKind::CompositeKind(6) => "kind 6",
-        FailureKind::CompositeKind(7) => "kind 7",
+        FailureKind::CompositeKind(_) => "composite kind",
         FailureKind::IndexToken { .. } => "index token",
         FailureKind::Terminator(0x1E) => "terminator 1e",
         FailureKind::Terminator(_) => "terminator other",
+        FailureKind::MapKey(_) => "map key",
+        FailureKind::EntryToken(_) => "entry token",
+        FailureKind::WireType(_) => "wire type",
+        FailureKind::Truncated => "truncated",
+        FailureKind::LengthPastEnd(_) => "length past end",
+        FailureKind::NonMinimalVarint => "non-minimal varint",
         _ => "other",
+    }
+}
+
+/// Counts the composites of a parsed tree by kind: kind 5 by payload, kinds 6 and 7 with their
+/// entries, and the multi-section elements.
+fn tally_composites(tally: &mut Tally, value: &Value<'_>) {
+    let children: Vec<&Value<'_>> = match value {
+        Value::FixedArray { items, .. } | Value::Vector { items, .. } => items.iter().collect(),
+        Value::Tagged { object, .. } | Value::Object(object) => {
+            object.fields.iter().map(|f| &f.value).collect()
+        }
+        Value::Sections(sections) => {
+            tally.add("multi-section elements", 1);
+            sections
+                .iter()
+                .flat_map(|s| s.fields.iter().map(|f| &f.value))
+                .collect()
+        }
+        Value::Map { entries, .. } => entries.iter().map(|(_, v)| v).collect(),
+        Value::Pointer(Pointer::Null) => {
+            tally.add("kind 5 null", 1);
+            vec![]
+        }
+        Value::Pointer(Pointer::Entity(_)) => {
+            tally.add("kind 5 entity", 1);
+            vec![]
+        }
+        Value::Pointer(Pointer::Other(_)) => {
+            tally.add("kind 5 other", 1);
+            vec![]
+        }
+        Value::IntMap {
+            entries,
+            element,
+            header_extra,
+        } => {
+            tally.add("kind 6", 1);
+            tally.add("kind 6 entries", entries.len() as u64);
+            tally.add(
+                "kind 6 other header",
+                u64::from(*element != Element::Composite(2) || *header_extra != [0, 0]),
+            );
+            entries.iter().map(|(_, v)| v).collect()
+        }
+        Value::StringMap {
+            entries,
+            element,
+            header_extra,
+        } => {
+            tally.add("kind 7", 1);
+            tally.add("kind 7 entries", entries.len() as u64);
+            tally.add(
+                "kind 7 other header",
+                u64::from(*element != Element::Composite(2) || *header_extra != [0, 0]),
+            );
+            entries.iter().map(|(_, v)| v).collect()
+        }
+        _ => vec![],
+    };
+    for child in children {
+        tally_composites(tally, child);
+    }
+}
+
+/// Tallies one parse of `data`: complete or why not, written back identically, and its composites.
+fn tally_document(tally: &mut Tally, what: &str, doc: &Document<'_>, data: &[u8]) {
+    tally.add(what, 1);
+    match doc.failure {
+        None => {
+            tally.add(format!("{what} complete"), 1);
+            tally.add(
+                format!("{what} identical"),
+                u64::from(binfab::encode_document(doc) == data),
+            );
+            for section in &doc.sections {
+                for field in &section.fields {
+                    tally_composites(tally, &field.value);
+                }
+            }
+        }
+        Some(failure) => tally.add(format!("{what} {}", failure_label(failure.kind)), 1),
     }
 }
 
@@ -453,12 +538,9 @@ fn binfab_grammar_coverage() {
             let data = data.unwrap_or_else(|err| panic!("{}: {err}", entry.path()));
             match binfab::parse(&data) {
                 Binfab::Sections(doc) => {
-                    tally.add("headerless", 1);
-                    match doc.failure {
-                        None => tally.add("headerless complete", 1),
-                        Some(failure) => {
-                            tally.add(format!("headerless {}", failure_label(failure.kind)), 1)
-                        }
+                    tally_document(tally, "headerless", &doc, &data);
+                    if !doc.is_complete() && entry.path().starts_with("prefabs/blocks/") {
+                        tally.add("failing headerless block tables", 1);
                     }
                     for (group, prefix) in
                         [("class", "prefabs/class/"), ("languages", "languages/")]
@@ -476,23 +558,61 @@ fn binfab_grammar_coverage() {
                 } => {
                     tally.add("entity", 1);
                     tally.add("entity framed", u64::from(framing_failure.is_none()));
+                    let reassembled = binfab::parse_entity(&data)
+                        .is_ok_and(|entity| binfab::assemble_entity(&entity) == data[..]);
+                    tally.add("entity reassembled", u64::from(reassembled));
                     for component in components {
-                        tally.add("components", 1);
                         tally.add(format!("type {:#x}", component.kind), 1);
-                        match component.parse().failure {
-                            None => tally.add("bodies complete", 1),
-                            Some(failure) => {
-                                tally.add(format!("body {}", failure_label(failure.kind)), 1)
-                            }
+                        let doc = component.parse();
+                        if !doc.is_complete() {
+                            tally.add(format!("failing type {:#x}", component.kind), 1);
                         }
+                        tally_document(tally, "body", &doc, component.body());
                     }
                 }
             }
         },
     );
     let tally = Tally::merge(parts);
-    // The component framing is exact wherever the header is present.
+    eprintln!(
+        "binfab round trip: component bodies {} parsed fully, {} re-encoded identically, of {}; \
+         header-less files {} parsed fully, {} re-encoded identically, of {}; \
+         entity prefabs {} reassembled identically, of {}",
+        tally.get("body complete"),
+        tally.get("body identical"),
+        tally.get("body"),
+        tally.get("headerless complete"),
+        tally.get("headerless identical"),
+        tally.get("headerless"),
+        tally.get("entity reassembled"),
+        tally.get("entity"),
+    );
+    eprintln!(
+        "binfab composites: {:?}; failures: {:?}",
+        tally
+            .0
+            .iter()
+            .filter(|(k, _)| k.starts_with("kind ") || k.starts_with("multi"))
+            .collect::<Vec<_>>(),
+        tally
+            .0
+            .iter()
+            .filter(|(k, _)| (k.starts_with("body ")
+                || k.starts_with("headerless ")
+                || k.starts_with("failing "))
+                && !k.ends_with(" complete")
+                && !k.ends_with(" identical"))
+            .collect::<Vec<_>>()
+    );
+    // The component framing is exact wherever the header is present, and gives the file back.
     assert_eq!(tally.get("entity framed"), tally.get("entity"));
+    assert_eq!(tally.get("entity reassembled"), tally.get("entity"));
+    // Whatever parses completely is written back byte for byte.
+    assert_eq!(tally.get("body identical"), tally.get("body complete"));
+    assert_eq!(
+        tally.get("headerless identical"),
+        tally.get("headerless complete")
+    );
     // Class and language files parse to the last byte (doc §4.5).
     assert_eq!(tally.get("class complete"), tally.get("class"));
     assert_eq!(tally.get("languages complete"), tally.get("languages"));
@@ -502,29 +622,63 @@ fn binfab_grammar_coverage() {
             (tally.get("entity"), tally.get("headerless")),
             (34_824, 9_801)
         );
-        assert_eq!(tally.get("components"), 272_018);
+        assert_eq!(tally.get("body"), 272_018);
         assert_eq!(
             tally.0.keys().filter(|k| k.starts_with("type ")).count(),
             315
         );
         assert_eq!(tally.get("type 0x62"), 18_784);
-        assert_eq!(tally.get("bodies complete"), 248_862);
-        assert_eq!(tally.get("headerless complete"), 9_201);
+        assert_eq!(tally.get("body complete"), 271_980);
+        assert_eq!(tally.get("headerless complete"), 9_793);
         assert_eq!((tally.get("class"), tally.get("languages")), (20, 2_033));
-        assert_eq!(
-            [7, 6, 5].map(|k| tally.get(&format!("body kind {k}"))),
-            [8_589, 3_835, 3_072]
-        );
-        assert_eq!(tally.get("body terminator 1e"), 6_480);
-        assert_eq!(tally.get("body terminator other"), 55);
-        assert_eq!(tally.get("body index token"), 1_088);
+        // Every body that stops is an effect spawner, 0x140. In the one examined (doc §4.5), an
+        // object element's later section starts with field 0 as a string, `08`, the byte of the
+        // vector terminator.
+        assert_eq!(tally.get("failing type 0x140"), 38);
         assert_eq!(
             [
-                tally.get("headerless index token"),
-                tally.get("headerless kind 7"),
-                tally.get("headerless terminator 1e") + tally.get("headerless terminator other"),
+                tally.get("body length past end"),
+                tally.get("body wire type"),
+                tally.get("body map key"),
             ],
-            [366, 161, 73]
+            [34, 3, 1]
+        );
+        // The 8 header-less files that stop are block tables under prefabs/blocks/.
+        assert_eq!(tally.get("failing headerless block tables"), 8);
+        assert_eq!(
+            [
+                tally.get("headerless wire type"),
+                tally.get("headerless index token")
+            ],
+            [7, 1]
+        );
+        // What the composites of the complete parses are: no kind-5 pointer of a content file
+        // points anywhere, no kind-6 map has an entry, and no varint is longer than it must be.
+        assert_eq!(
+            [
+                tally.get("kind 5 null"),
+                tally.get("kind 5 entity"),
+                tally.get("kind 5 other"),
+            ],
+            [49_152, 0, 0]
+        );
+        assert_eq!(
+            [tally.get("kind 6"), tally.get("kind 6 entries")],
+            [10_585, 0]
+        );
+        assert_eq!(
+            [tally.get("kind 7"), tally.get("kind 7 entries")],
+            [8_770, 3_778]
+        );
+        // Every kind-6 and kind-7 map holds objects, with `X` and `X2` both 0.
+        assert_eq!(
+            tally.get("kind 6 other header") + tally.get("kind 7 other header"),
+            0
+        );
+        assert_eq!(tally.get("multi-section elements"), 20_972);
+        assert_eq!(
+            tally.get("body non-minimal varint") + tally.get("headerless non-minimal varint"),
+            0
         );
     }
 }
@@ -792,4 +946,49 @@ fn block_palette() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn placeable_items_carry_the_palettes_materials() {
+    let install = require_install!();
+    let palette = tables::load_block_palette(install).expect("palette");
+    let items = tables::load_placeable_items(install).expect("placeable items");
+    assert!(!items.is_empty());
+    // Every palette entry has an item prefab with a material; where the palette lists its path
+    // once, the item's material is the entry's (a flags of 0 the prefab leaves out reads as 0).
+    let mut equal = 0;
+    for entry in &palette.entries {
+        let item = items
+            .get(&entry.path)
+            .unwrap_or_else(|| panic!("no item for {}", entry.path));
+        let material = item.material;
+        let same = (
+            Some(material.block_type),
+            Some(material.flags),
+            Some(material.value),
+        ) == (entry.block_type, entry.flags, entry.value);
+        equal += usize::from(same);
+        if palette.indices_of(&entry.path).count() == 1 {
+            assert!(same, "{}", entry.path);
+        }
+    }
+    for pair in items.items.windows(2) {
+        assert!(
+            pair[0].path.to_ascii_lowercase() < pair[1].path.to_ascii_lowercase(),
+            "sorted and unique"
+        );
+    }
+    if !pinned(install) {
+        return;
+    }
+    // docs/research/s9-map-columns.md section 12.
+    assert_eq!(items.len(), 5_704);
+    assert_eq!(equal, 302);
+    // 4,408 objects, and 4 palette entries of anchor types (the water source and the monorails).
+    let anchors = items
+        .items
+        .iter()
+        .filter(|i| i.material.is_anchor())
+        .count();
+    assert_eq!(anchors, 4_412);
 }

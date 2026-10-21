@@ -378,6 +378,16 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
     b.world.stays_open(Duration::from_millis(300)).await;
     // Nothing went back to the jumper.
     a.world.stays_open(Duration::from_millis(10)).await;
+
+    // The facing is kept: A's next movement update carries it in the transform, as S1's
+    // rotation-carrying updates did.
+    a.world
+        .send(&movement_update(a.entity, [62.5, 85.0, 63.5], 1.0))
+        .await;
+    let moved = b.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+    let transform = moved.field(1).unwrap().value.as_bytes().unwrap();
+    let yaw = protocol::parse_transform_yaw(transform).expect("a facing");
+    assert!((yaw - 1.5).abs() < 1e-5, "{yaw}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

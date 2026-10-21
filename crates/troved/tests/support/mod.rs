@@ -8,6 +8,8 @@
 #![allow(dead_code)] // every test binary uses a different part
 
 pub mod e2e;
+pub mod profile;
+pub mod store;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -96,6 +98,14 @@ pub struct Options {
     pub chat_accounts: Vec<i64>,
     /// The mob births `!spawn` copies ([`spawn_templates`]); none by default.
     pub spawn_templates: Option<Arc<troved::SpawnTemplates>>,
+    /// Map streaming (`world.map_stream`); off by default. Needs `content` with map columns.
+    pub map_stream: Option<troved::MapStreamSettings>,
+    /// The store's product books (`world.product_books`); none by default.
+    pub product_books: Option<Arc<troved::world::content::ProductBooks>>,
+    /// The class templates (`world.class_templates`); none by default.
+    pub class_templates: Option<Arc<troved::world::content::ClassTemplates>>,
+    /// The blueprints `!stamp` places; none by default.
+    pub blueprints: Option<Arc<troved::Blueprints>>,
 }
 
 impl Default for Options {
@@ -109,6 +119,10 @@ impl Default for Options {
             class_numbering: None,
             chat_accounts: Vec::new(),
             spawn_templates: None,
+            map_stream: None,
+            product_books: None,
+            class_templates: None,
+            blueprints: None,
         }
     }
 }
@@ -122,6 +136,10 @@ struct Settings {
     class_numbering: Option<troved::ClassNumbering>,
     chat_accounts: Vec<i64>,
     spawn_templates: Option<Arc<troved::SpawnTemplates>>,
+    map_stream: Option<troved::MapStreamSettings>,
+    product_books: Option<Arc<troved::world::content::ProductBooks>>,
+    class_templates: Option<Arc<troved::world::content::ClassTemplates>>,
+    blueprints: Option<Arc<troved::Blueprints>>,
 }
 
 /// A running troved with a file database and an admin socket in temporary directories.
@@ -160,6 +178,10 @@ impl Harness {
                 class_numbering: options.class_numbering,
                 chat_accounts: options.chat_accounts,
                 spawn_templates: options.spawn_templates,
+                map_stream: options.map_stream,
+                product_books: options.product_books,
+                class_templates: options.class_templates,
+                blueprints: options.blueprints,
             },
         };
         let server = harness.builder().store(store).start().await.unwrap();
@@ -194,6 +216,18 @@ impl Harness {
         }
         if let Some(templates) = &settings.spawn_templates {
             builder = builder.spawn_templates(Arc::clone(templates));
+        }
+        if let Some(stream) = settings.map_stream {
+            builder = builder.map_stream(stream);
+        }
+        if let Some(books) = &settings.product_books {
+            builder = builder.product_books(Arc::clone(books));
+        }
+        if let Some(templates) = &settings.class_templates {
+            builder = builder.class_templates(Arc::clone(templates));
+        }
+        if let Some(blueprints) = &settings.blueprints {
+            builder = builder.blueprints(Arc::clone(blueprints));
         }
         builder
     }

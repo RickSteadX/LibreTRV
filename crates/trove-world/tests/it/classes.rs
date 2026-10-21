@@ -84,7 +84,9 @@ fn every_class_of_the_install_is_switchable() {
     if version == "STABLE-103-455-A-339046" {
         // docs/research/s6-content-census.md §4 and §5.1.
         assert_eq!(content.classes.len(), 20);
-        assert_eq!(content.blocks.len(), 329);
+        assert_eq!(content.blocks.palette_len(), 329);
+        // The block items beyond the palette (docs/research/s9-map-columns.md section 12).
+        assert_eq!(content.blocks.len(), 329 + 159);
         let stems: Vec<&str> = content
             .classes
             .iter()
@@ -140,6 +142,36 @@ fn every_class_of_the_install_is_switchable() {
             .find(&BlockKey::path("placeable/block/not/a/block"))
             .is_none()
     );
+    // Every block names a material, and the held items name their blocks: a palette path its
+    // own entry (or, for a path the palette has twice, the one with the item's material), a block
+    // item beyond the palette its new entry; objects and other placeables none.
+    for entry in content.blocks.iter() {
+        assert!(
+            content.blocks.material(entry.id).is_some(),
+            "{}",
+            entry.key.path
+        );
+    }
+    for entry in content.blocks.iter().skip(content.blocks.palette_len()) {
+        assert_eq!(
+            content.blocks.item_block(&entry.key.path),
+            Some(entry.id),
+            "{}",
+            entry.key.path
+        );
+    }
+    let blue = content
+        .blocks
+        .item_block("placeable/block/color/blue_01")
+        .unwrap();
+    assert!(blue.0 < 329);
+    for object in [
+        "placeable/crafting/forge_basic",
+        "ability_delete_block",
+        "placeable/block/not/a/block",
+    ] {
+        assert_eq!(content.blocks.item_block(object), None, "{object}");
+    }
 
     // The default worlds pick their blocks from the real palette.
     let flat = crate::common::flat_worlds(&content.blocks);
@@ -237,4 +269,53 @@ fn a_failed_store_write_leaves_the_class_unchanged() {
     ));
     let current = t.hub().player(SessionId(1)).unwrap().class;
     assert_ne!(current, ClassId(2));
+}
+
+#[test]
+fn with_a_starter_class_players_own_it_and_switch_only_to_classes_granted() {
+    let content = crate::common::content();
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let classes: Vec<ClassId> = content.classes.iter().map(|class| class.id).collect();
+    let (starter, other) = (classes[1], classes[2]);
+    let key = |class: ClassId| content.classes.get(class).unwrap().key.clone();
+    let (starter_key, other_key) = (key(starter), key(other));
+    let mut t = Harness::with_options(
+        Store::open_in_memory().unwrap(),
+        Arc::clone(&content),
+        Box::new(factory),
+        trove_world::RegistryOptions {
+            starter_class: Some(starter),
+            ..crate::common::options()
+        },
+    );
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    // The first join owns the starter, and plays it.
+    assert_eq!(t.hub().player(SessionId(1)).unwrap().class, starter);
+    assert_eq!(
+        t.store.profile().owned_classes(alice).unwrap(),
+        std::slice::from_ref(&starter_key)
+    );
+    // Another class is refused until it is granted; a grant counts once.
+    assert!(matches!(
+        t.registry.switch_class(&mut t.store, SessionId(1), other),
+        Err(WorldError::ClassNotOwned(class)) if class == other
+    ));
+    assert!(
+        t.registry
+            .grant_class(&mut t.store, SessionId(1), other)
+            .unwrap()
+    );
+    assert!(
+        !t.registry
+            .grant_class(&mut t.store, SessionId(1), other)
+            .unwrap()
+    );
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), other)
+        .unwrap();
+    assert_eq!(t.hub().player(SessionId(1)).unwrap().class, other);
+    let mut owned = vec![starter_key, other_key];
+    owned.sort();
+    assert_eq!(t.store.profile().owned_classes(alice).unwrap(), owned);
 }

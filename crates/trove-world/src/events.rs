@@ -15,6 +15,7 @@
 //! | class switch | [`WorldEvent::ClassChanged`] | every other player |
 //! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
 //! | cornerstone placed or removed, admin reset | [`WorldEvent::BlocksChanged`], [`WorldEvent::CornerstonePlaced`], [`WorldEvent::CornerstoneRemoved`] | every player present, the owner included (its client cannot know the saved content) |
+//! | admin stamp, taking it back | [`WorldEvent::BlocksChanged`] | every player present, the admin included |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.

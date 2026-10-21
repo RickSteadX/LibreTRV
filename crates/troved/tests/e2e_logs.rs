@@ -5,6 +5,13 @@
 //! unknown account, and a world login with a token changed on the way.
 //!
 //! A class switch (`SetClass`) and an unhandled net event are part of the login's in-game part.
+//! troved serves the generic profile (a synthetic shared entry, profile template and component
+//! stub file), so the own entity it renders carries the player's display name: a marker name, and
+//! a marker string in a component the template keeps, must reach the client but never the logs,
+//! the client's output or (the template's) the database. A second player comes in meanwhile, so
+//! each is shown the other (docs/showcase.md, P4): the other's marker name and a marker string of
+//! a stranger's stub reach the other client in `WORLD_PLAYER_FULL_DATA`, never the logs or either
+//! client's output.
 //!
 //! The markers: the Glyph account ids, the emails, the minted ticket's token and signature, and
 //! the session tokens and the nonce as they crossed the wire (read off a [`Tap`] between client
@@ -36,6 +43,16 @@ const GLYPH: u64 = 918_273_645_546_381;
 const EMAIL: &str = "zq.e2e.marker5@example.invalid";
 const UNKNOWN_GLYPH: u64 = 918_273_645_546_382;
 const UNKNOWN_EMAIL: &str = "zq.e2e.marker6@example.invalid";
+/// The player's display name, which its own entity carries.
+const NAME: &str = "Zqnamemarker7";
+/// A string of a component the template keeps.
+const TEMPLATE_MARKER: &str = "zq.template.marker8";
+/// The second player: its Glyph account id, email and display name.
+const GLYPH_B: u64 = 918_273_645_546_383;
+const EMAIL_B: &str = "zq.e2e.marker9@example.invalid";
+const NAME_B: &str = "Zqnamemarker9";
+/// A string of a stranger's stub, which the others' view of a player carries.
+const STUB_MARKER: &str = "zq.stub.marker10";
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -88,8 +105,28 @@ async fn logs_never_contain_secrets() {
         )
         .init();
 
-    let mut harness = Harness::start().await;
-    harness.allow_and_skip(GLYPH, "Marker").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, template) =
+        support::profile::write_pair(dir.path(), TEMPLATE_MARKER.as_bytes(), true);
+    let stubs = troved::world::content::ComponentStubs::load(&support::profile::write_stubs(
+        dir.path(),
+        STUB_MARKER.as_bytes(),
+    ))
+    .unwrap();
+    let content = troved::world::content::AssembledEntryContent::new(
+        Arc::new(troved::world::content::CapturedEntryContent::load(&shared).unwrap()),
+        Arc::new(troved::world::content::ProfileTemplate::load(&template).unwrap()),
+    )
+    .unwrap()
+    .with_stubs(&stubs)
+    .unwrap();
+    let mut harness = Harness::start_with(Options {
+        content: Some(Arc::new(content)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(GLYPH, NAME).await;
+    harness.allow_and_skip(GLYPH_B, NAME_B).await;
     let identity = TestIdentity::with_email(GLYPH, EMAIL).unwrap();
     let mut client_output = String::new();
 
@@ -103,7 +140,32 @@ async fn logs_never_contain_secrets() {
         };
         session.send_movement(&step).await.unwrap();
     }
-    session.switch_class(7).await.unwrap();
+    // Classes are owned with the generic profile: the player owns the starter only.
+    session
+        .switch_class(support::profile::STARTER)
+        .await
+        .unwrap();
+    // A second player comes in and is shown the first; the first is shown the second.
+    let entity_a = session.own_entity_id().unwrap();
+    let identity_b = TestIdentity::with_email(GLYPH_B, EMAIL_B).unwrap();
+    let mut session_b = login_with(harness.as_addr(), config_for(identity_b.clone())).await;
+    let arrived = session_b
+        .wait_for_event(TIMEOUT, |event| {
+            matches!(event, Event::PlayerArrived { entity_id, .. } if *entity_id == entity_a)
+        })
+        .await
+        .unwrap();
+    let events_b = drain_until(
+        &mut session_b,
+        tokio::time::Instant::now() + Duration::from_millis(100),
+    )
+    .await;
+    client_output.push_str(&serde_json::to_string(session_b.trace()).unwrap());
+    client_output.push_str(&serde_json::to_string(&events_b).unwrap());
+    client_output.push_str(&format!(
+        "{arrived:?} {session_b:?} {identity_b:?} {events_b:?}"
+    ));
+    client_output.push_str(&format!("{:?}", session_b.close().await));
     session
         .send_net_event(&trove_client::NetEvent {
             name: "InvitePlayer".to_owned(),
@@ -151,6 +213,40 @@ async fn logs_never_contain_secrets() {
         wire::WorldPostLoginAck::TYPE_ID,
     );
     assert_eq!((token(&ack, 1), token(&ack, 2)), (nonce, finished));
+    // The own entity carried both markers to the client.
+    let loaded = first(
+        &tap,
+        Leg::World,
+        Dir::ToClient,
+        wire::WorldLocalPlayerLoaded::TYPE_ID,
+    );
+    let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
+    for marker in [NAME, TEMPLATE_MARKER] {
+        assert!(
+            contains(own, marker.as_bytes()),
+            "{marker} not in the own entity"
+        );
+    }
+    // The second player reached the first as its full entity: its name and the stranger's stub,
+    // not the template's string of the component the stub replaced.
+    let full = first(
+        &tap,
+        Leg::World,
+        Dir::ToClient,
+        wire::WorldPlayerFullData::TYPE_ID,
+    );
+    assert_eq!(
+        support::profile::shown_entity(&full).name.as_deref(),
+        Some(NAME_B)
+    );
+    let shown =
+        troved::protocol::read_zlib_unfinished(full.field(1).unwrap().value.as_bytes().unwrap())
+            .unwrap();
+    assert!(
+        contains(&shown, STUB_MARKER.as_bytes()),
+        "the stub in the others' view"
+    );
+    assert!(!contains(&shown, TEMPLATE_MARKER.as_bytes()));
     drop(tap);
     harness.wait_for_sessions(0).await;
 
@@ -240,6 +336,7 @@ async fn logs_never_contain_secrets() {
     ];
     let mut markers: Vec<String> = vec![
         GLYPH.to_string(),
+        GLYPH_B.to_string(),
         UNKNOWN_GLYPH.to_string(),
         EMAIL.to_owned(),
         UNKNOWN_EMAIL.to_owned(),
@@ -268,6 +365,30 @@ async fn logs_never_contain_secrets() {
             assert!(!text.contains(marker.as_str()), "{marker} reached {what}");
         }
     }
+    // The display names are the admin's to see (account.list), never the log's, not even as the
+    // other player's name in an arrival; the template's and the stubs' strings go to the clients
+    // only.
+    assert!(admin_output.contains(NAME), "admin output captured");
+    assert!(admin_output.contains(NAME_B), "admin output captured");
+    for (what, text) in [("the log", &logs), ("the client's output", &client_output)] {
+        for marker in [
+            NAME,
+            NAME_B,
+            TEMPLATE_MARKER,
+            STUB_MARKER,
+            "Zqnamemarker",
+            "zq.template",
+            "zq.stub",
+        ] {
+            assert!(!text.contains(marker), "{marker} reached {what}");
+        }
+    }
+    for marker in [TEMPLATE_MARKER, STUB_MARKER] {
+        assert!(
+            !admin_output.contains(marker),
+            "{marker} reached the admin results"
+        );
+    }
 
     // The database files, byte by byte; the Glyph account id is stored by design.
     let mut db_bytes = Vec::new();
@@ -277,9 +398,15 @@ async fn logs_never_contain_secrets() {
         db_bytes.extend(std::fs::read(&path).unwrap_or_default());
     }
     assert!(!db_bytes.is_empty());
+    for marker in [TEMPLATE_MARKER, STUB_MARKER] {
+        assert!(
+            !contains(&db_bytes, marker.as_bytes()),
+            "{marker} reached the database"
+        );
+    }
     for marker in markers
         .iter()
-        .filter(|marker| **marker != GLYPH.to_string())
+        .filter(|marker| **marker != GLYPH.to_string() && **marker != GLYPH_B.to_string())
     {
         assert!(
             !contains(&db_bytes, marker.as_bytes()),

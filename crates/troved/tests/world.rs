@@ -241,6 +241,44 @@ async fn the_map_data_connection_is_pinged_and_the_echo_timed() {
     assert_eq!(timed, f64::from(timed as f32), "exactly an f32");
 }
 
+/// What the world host queues for a player goes out on its map-data connection, after the entry's
+/// map data, and on no other connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_world_reaches_a_players_map_data_connection() {
+    let harness = Harness::start().await;
+    let glyph = 900_000_000_000_224;
+    let account = harness.allow_and_skip(glyph, "Mapper").await;
+    let mut player = enter(&harness, glyph, EMAIL_A, 24).await;
+    let cell = protocol::CellOverride {
+        cell: 1878,
+        kind: 1,
+        data: 0x0001_0000,
+        light: 0,
+    };
+    let change = protocol::block_change([16, 80, 112], &[cell]);
+    harness
+        .server()
+        .world_ops()
+        .send_map(i64::try_from(account).unwrap(), change)
+        .await
+        .unwrap();
+    let got = player
+        .mapdata
+        .expect(wire::MapdataBlockChange::TYPE_ID)
+        .await;
+    assert_eq!(
+        protocol::parse_block_change(&got),
+        Some(([16, 80, 112], vec![cell]))
+    );
+    let on_world = player.world.drain().await;
+    assert!(
+        on_world
+            .iter()
+            .all(|m| m.type_id != wire::MapdataBlockChange::TYPE_ID),
+        "map data never travels on the world connection"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_logout_notice_ends_the_session_cleanly() {
     let harness = Harness::start().await;

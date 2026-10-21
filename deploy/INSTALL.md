@@ -116,6 +116,8 @@ An allowed account's first entrance runs through the relay import (docs/03 §2.6
 
 The current troved build has no relay yet: it refuses a first entrance and logs why. For a test account, or to reach the hub before the relay exists (spike S4), `trovectl import skip <account> --yes` marks the account imported with an empty profile; a real import can follow later through `import arm` and `import apply`, whose merge policy keeps what was played locally in between.
 
+With the generic profile (`world.entry_content` and `world.profile_template` in `troved.yaml`, see the example file), every player enters with a scrubbed copy of a captured profile and owns one starter class. `trovectl account reset-profile <account> --yes` wipes an account's characters, inventory, collections and owned classes, after saving a snapshot in the database; its cornerstone stays. troved refuses it while the account is online. The account's next login starts from the starter class again.
+
 No timeout needs changing for S4. troved never drops a client for saying nothing (`timeouts.idle` is 0): the game client may send nothing at all once logged in. A client that vanished is found through TCP after `timeouts.dead_peer` (60 s). docs/flows.md section 6 lists what S4 checks.
 
 ## 8. The friend

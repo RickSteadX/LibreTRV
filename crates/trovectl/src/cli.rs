@@ -98,6 +98,18 @@ pub enum AccountCommand {
         #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
         name: Option<DisplayName>,
     },
+    /// Wipe an account's profile (characters, inventory, collections and owned classes,
+    /// profile metadata) after snapshotting it; its next login starts from the generic profile
+    /// with the starter class. Cornerstones are kept; refused while the account is online.
+    /// Requires --yes.
+    ResetProfile {
+        /// Local account id.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Confirm the reset.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 /// `import` verbs.
@@ -203,6 +215,14 @@ pub enum WorldCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// Turn PvP on or off in a world: every player there can damage every other.
+    Pvp {
+        /// World id or name.
+        world: WorldRef,
+        /// On or off.
+        #[arg(value_enum)]
+        state: OnOff,
+    },
     /// Protect a box of a world from edits.
     Protect {
         /// World id or name.
@@ -229,6 +249,15 @@ pub enum WorldCommand {
         /// World id or name.
         world: WorldRef,
     },
+}
+
+/// A switch's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OnOff {
+    /// On.
+    On,
+    /// Off.
+    Off,
 }
 
 /// World kinds.
@@ -675,6 +704,22 @@ mod tests {
         ] {
             assert!(action(bad).is_err(), "{bad:?} accepted");
         }
+    }
+
+    #[test]
+    fn world_pvp_takes_a_world_and_on_or_off() {
+        for (word, state) in [("on", OnOff::On), ("off", OnOff::Off)] {
+            let cli = Cli::try_parse_from(["trovectl", "world", "pvp", "hub", word]).unwrap();
+            match cli.command {
+                Command::World(WorldCommand::Pvp { world, state: got }) => {
+                    assert_eq!(world.to_string(), "hub");
+                    assert_eq!(got, state);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(Cli::try_parse_from(["trovectl", "world", "pvp", "hub"]).is_err());
+        assert!(Cli::try_parse_from(["trovectl", "world", "pvp", "hub", "maybe"]).is_err());
     }
 
     #[test]

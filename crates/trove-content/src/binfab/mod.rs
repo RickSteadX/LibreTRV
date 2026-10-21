@@ -21,26 +21,40 @@
 //! - Header-less files (language tables, class files, the block palette, collection tables, ...):
 //!   a sequence of END-terminated objects to the end of the file.
 //!
+//! The entity framing is the game's general one ([`parse_entity`], [`Entity`]): the own entity in
+//! `WORLD_LOCAL_PLAYER_LOADED` field 2, other players, mobs, and the items embedded in kind-5
+//! pointers use it with a nonzero id (docs/research/s1-gameplay-messages.md §12.2).
+//!
 //! Three readers, from structured to schema-free:
 //!
-//! - [`parse`], [`parse_sections`]: the doc §4.5 grammar, returning a value tree and the position of
-//!   the first failure. Composite kinds 5, 6 and 7 and multi-section objects inside vectors are not
-//!   understood, so some bodies stop early (91.5% of component bodies and 9,201 of 9,801 header-less
-//!   files parse to the end); the tree up to the failure is kept.
+//! - [`parse`], [`parse_sections`]: the doc §4.5 grammar with composite kinds 5 (pointer), 6 (int
+//!   map) and 7 (string map) and multi-section elements, returning a value tree and the position of
+//!   the first failure; the tree up to the failure is kept. 271,980 of 272,018 component bodies and
+//!   9,793 of 9,801 header-less files of 103-455 parse to the end (doc §4.5). [`encode_document`]
+//!   and [`encode_value`] write a tree back; a complete document gives its input back byte for byte.
 //! - [`tokens`], [`flat_walk`]: P4's flat reading, which treats composites as payload-less markers
 //!   and reaches the end of only 1,250 files; kept for diagnostics and the census.
 //! - [`harvest_strings`]: the census's desync-proof scan for length-prefixed strings.
 
+mod delta;
+mod entity;
 mod flat;
 mod harvest;
 mod tree;
+mod write;
 
+pub use delta::{
+    DeltaPointer, DeltaWalk, ElementSpan, KEYED_REMOVE, PointerSpan, delta_pointers,
+    read_delta_pointer, remove_spans, replace_pointers,
+};
+pub use entity::{Entity, assemble_entity, parse_entity};
 pub use flat::{FlatStop, FlatToken, FlatValue, FlatWalk, Tokens, flat_walk, tokens};
 pub use harvest::{HarvestedString, StringKey, harvest_strings, harvest_strings_from};
 pub use tree::{
-    Document, Failure, FailureKind, Field, MAX_DEPTH, Object, Value, parse_sections,
-    parse_sections_in,
+    Document, Element, Failure, FailureKind, Field, MAX_DEPTH, Object, Pointer, Value,
+    parse_sections, parse_sections_in,
 };
+pub use write::{encode_document, encode_field, encode_object, encode_sections, encode_value};
 
 use std::fmt;
 
@@ -49,8 +63,14 @@ use crate::varint;
 /// The token that ends an object section: wire type E, kind 1, field 0.
 pub const END: u64 = 0x1E;
 
-/// The token that ends a vector or a map.
+/// The token that ends a vector or a kind-4 map.
 pub const COMPOSITE_TERMINATOR: u64 = 0x08;
+
+/// The token before each entry of a kind-6 or kind-7 map.
+pub const KEYED_ENTRY: u64 = 0x01;
+
+/// The two tokens that end a kind-6 or kind-7 map.
+pub const KEYED_TERMINATOR: [u64; 2] = [0x04, 0x00];
 
 /// A decoded token `T`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,8 +87,8 @@ impl Token {
         self.wire() == 0xE
     }
 
-    /// For wire type E, the composite kind `(T >> 4) & 7`: 1 END, 2 object, 3 vector, 4 map;
-    /// 5, 6 and 7 are not understood (INFERRED: 7 is a string-keyed map, doc §4.5).
+    /// For wire type E, the composite kind `(T >> 4) & 7`: 1 END, 2 object, 3 vector, 4 map,
+    /// 5 pointer, 6 int map, 7 string map (doc §4.5).
     pub fn composite_kind(self) -> Option<u8> {
         self.is_composite().then_some(((self.0 >> 4) & 7) as u8)
     }

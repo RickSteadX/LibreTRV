@@ -35,17 +35,43 @@
 //!
 //! | trove-world event | Message | Source |
 //! |---|---|---|
-//! | `PlayerSpawned` | `WORLD_PLAYER_FULL_DATA` ([`protocol::player_full_data`]): an entity with the player's transform and active class | OBSERVED message; the entity inside INFERRED |
+//! | `PlayerSpawned` | `WORLD_PLAYER_FULL_DATA`: with a generic profile, its others' view ([`OtherView`], [`protocol::player_full_data_of`]) with the player's name, class, position, facing, current health and the ability ids its own entity got; otherwise troved's minimal entity, transform and active class ([`protocol::player_full_data`]) | OBSERVED message; the entity inside INFERRED |
 //! | `PlayerDespawned` | `WORLD_PLAYER_REMOVED` 0x0AA401B5 ([`protocol::player_removed`]) | OBSERVED |
 //! | `PlayerMoved` | `WORLD_ENTITY_UPDATE` with the transform component | OBSERVED |
-//! | `ClassChanged` | `WORLD_ENTITY_UPDATE` with the class component ([`protocol::class_update`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] from its connection | OBSERVED messages; the update's content INFERRED |
+//! | `ClassChanged` | `WORLD_ENTITY_UPDATE`: the class's ability bar and class component when class templates hold the class ([`protocol::own_class_update`], [`WorldHost::switch_class_with`], [`WorldHost::buy_class`]); otherwise, with a generic profile, the others' view's ability bar (the starter's) and class component ([`protocol::entity_update`]); otherwise the class component alone ([`protocol::class_update`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] and, with a class template, the same update from its connection | OBSERVED messages; the update's content INFERRED |
 //! | `Joined` | nothing: the entry sends `WORLD_LOCAL_PLAYER_LOADED` | P1 |
-//! | `BlocksChanged`, `CornerstonePlaced`, `CornerstoneRemoved` | nothing yet | S7b, S7c |
+//! | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk on the map-data connection ([`build::block_changes`]), the cells as the world holds them ([`WorldHost::cells_at`]) | OBSERVED message; the lists INFERRED (H-A) |
+//! | `CornerstonePlaced`, `CornerstoneRemoved` | nothing yet | S7c |
 //!
-//! Block edits, cornerstones and world changes are reachable as domain operations
-//! ([`WorldHost::edit_block`] and the methods next to it, exposed through
-//! [`crate::world::ops::WorldOps`]) without a wire binding: their messages are unknown until S7b and
-//! S7c (docs/flows.md section 7).
+//! Cornerstones and world changes are reachable as domain operations
+//! ([`WorldHost::place_cornerstone`] and the methods next to it, exposed through
+//! [`crate::world::ops::WorldOps`]) without a wire binding: their messages are unknown until S7c
+//! (docs/flows.md section 7).
+//!
+//! # Block edits
+//!
+//! A player's build requests ([`build::BuildRequest`], from its item RPCs) reach
+//! [`WorldHost::build`]: a block placed or taken away is trove-world's edit, and every player of
+//! the world gets the block change on its map-data connection, the editor too; a refused edit
+//! (protected area, another's cornerstone, bounds, out of reach, a cell not free, an item that
+//! places no block) sends the editor alone the cell as the world holds it. Damage and its
+//! regrowth go to every player of the world ([`build::BlockWear`], from [`WorldHost::think`]).
+//! Where the world shows its generated terrain, the cell sent is the entry's own map cell when the
+//! hub has the entry's columns ([`MapStream`], with or without streaming), so a refused edit in the
+//! captured hub puts back exactly what the client had. The captured map data holds none of the
+//! world's stored edits, so a player entering gets them after it, nearest first, at most
+//! [`build::MAX_ENTRY_EDITS`], and a column streamed later is followed by the edits inside it.
+//! Block changes share map-data frames up to [`build::MAP_FRAME_BYTES`] ([`build::frames`]).
+//!
+//! # Blueprint stamps
+//!
+//! An admin's `!stamp` ([`crate::chat`]) reaches [`WorldHost::stamp`] with a decoded blueprint:
+//! [`stamp::plan_stamp`] picks a block for each voxel and places the blueprint in front of the
+//! admin, and trove-world's [`Registry::admin_stamp`] writes the blocks through its guard as
+//! world edits, audited as the server with a note naming the account. Every player of the world
+//! gets the changes as for an edit. The admin's last stamp is kept in memory for `!unstamp`
+//! ([`WorldHost::unstamp`], [`Registry::admin_unstamp`]), which puts back what each block held
+//! where nobody changed it since: the entry's own map cell where the terrain shows again.
 //!
 //! # Spawned mobs
 //!
@@ -87,8 +113,26 @@
 //! which delivers it to the other players of its world within trove-world's interest radius. An
 //! outbox holds frames, so messages that share a frame on the official wire (a jump's two events)
 //! share one here too.
+//!
+//! # Map streaming
+//!
+//! With [`MapStream`] given at [`WorldHost::start`], the hub's terrain is the entry's map columns
+//! and a flat column beyond them ([`crate::world::columns`]). With its streaming settings too, the
+//! hub's bounds are [`columns::HUB_STREAM_BOUNDS`], and each client in the hub has a
+//! [`ColumnView`]: the columns it
+//! was sent, the entry's from the start. After every movement tick ([`WorldHost::stream_columns`];
+//! the real client ticks at about 5 Hz, moving or not, so the first comes right after the entry),
+//! the columns within the streaming radius of the player's column
+//! that it has not been sent go to its map-data outbox, nearest first, at most
+//! [`columns::COLUMNS_PER_FRAME`] per tick, each `WORLD_MAP_DATA` in a frame of its own (as the
+//! entry's columns go), as messages it must not miss. A tick sends none while the outbox holds more
+//! than [`MAP_STREAM_LOW_WATER_BYTES`] or has fewer than [`MAP_STREAM_LOW_WATER_FRAMES`] frames
+//! free, so streaming never fills it. With unloading on, a column past the radius plus
+//! [`columns::UNLOAD_MARGIN`] gets `MAPDATA_COLUMN_NOTICE` ([`protocol::column_unload`]) and is
+//! forgotten, so it is sent again when the player comes back (the entry's own columns as
+//! captured).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -102,25 +146,51 @@ use trove_store::{
     Aabb, AccountId, Actor, AreaId, ProtectedArea, Store, StoreError, World, WorldId, WorldKind,
 };
 use trove_world::{
-    Block, BlockPos, ClassId, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId,
-    FlatWorlds, FlushReport, Outgoing, PlayerSeed, PlayerView, Position, Protection, Registry,
-    RegistryOptions, Rotation, SessionId, TransferDecision, WorldContent, WorldError, WorldEvent,
-    WorldTarget, provisional,
+    Block, BlockPos, COLUMN_EDGE, ClassId, CornerstonePlacement, CornerstoneRemoval, EditApplied,
+    EntityId, FlatWorlds, FlushReport, Outgoing, PlayerSeed, PlayerView, Position, Protection,
+    Registry, RegistryOptions, Rotation, SessionId, StampedCell, TransferDecision, WorldContent,
+    WorldError, WorldEvent, WorldFactory, WorldSpec, WorldTarget, column_origin, provisional,
 };
 
+use trove_content::blueprint::Blueprint;
+use trove_content::kiwi::Cell;
+
 use crate::protocol;
+use crate::world::build::{self, BlockWear, BuildRequest};
 use crate::world::classes::ClassNumbering;
+use crate::world::columns::{self, HubColumns, MapStreamSettings};
 use crate::world::content::spawns::SpawnTemplate;
+use crate::world::content::{OtherView, OwnIds, PlayerProfile};
 use crate::world::mobs::{self, Act, Brain};
 use crate::world::net_event::MovementUpdate;
+use crate::world::shop::Bought;
+use crate::world::stamp::{self, PlanError, QuarterTurn};
 
 /// Most frames one player's outbox holds: messages, each in its own frame, except the few that
 /// share one (a relayed jump's two events).
 pub(crate) const OUTBOX_MESSAGES: usize = 512;
 
-/// Most bytes (encoded messages) one player's outbox holds. A transform update is under 64 bytes,
-/// so this is about a thousand of them; ours, not a protocol value.
-pub(crate) const OUTBOX_BYTES: usize = 64 * 1024;
+/// Most bytes (encoded messages) one player's outbox holds: 1 MiB. A transform update is under 64
+/// bytes, a player's arrival with the generic profile 10 to 20 KB deflated and a class change with
+/// its ability bar about as much again (the official ones were 10 to 40 KB, s1-gameplay-messages
+/// section 4.3), so this holds a few dozen of those besides the movement; ours, not a protocol
+/// value.
+pub(crate) const OUTBOX_BYTES: usize = 1024 * 1024;
+
+/// Most frames one player's map-data outbox holds ([`map_outbox`]); ours.
+pub(crate) const MAP_OUTBOX_FRAMES: usize = 1024;
+
+/// Most bytes one player's map-data outbox holds: a map column is 1.7 to 7.6 KB compressed
+/// (OBSERVED), so this is a few hundred of them; ours.
+pub(crate) const MAP_OUTBOX_BYTES: usize = 2 * 1024 * 1024;
+
+/// Map streaming sends columns to a player only while its map-data outbox holds fewer bytes than
+/// this (a quarter of [`MAP_OUTBOX_BYTES`]) ...
+pub(crate) const MAP_STREAM_LOW_WATER_BYTES: usize = MAP_OUTBOX_BYTES / 4;
+
+/// ... and has at least this many frames free (half of [`MAP_OUTBOX_FRAMES`]); ours. The rest
+/// stays for block changes and the like.
+pub(crate) const MAP_STREAM_LOW_WATER_FRAMES: usize = MAP_OUTBOX_FRAMES / 2;
 
 /// Most movement ticks of one session waiting for the store thread; ours.
 pub(crate) const TICKS_IN_FLIGHT: usize = 32;
@@ -189,6 +259,10 @@ pub(crate) const SHOT_ORIGIN_SLACK: f32 = 4.0;
 /// mobs took under 0.02 %, which would not show (s8-mob-attacks section 6).
 pub(crate) const MOB_HIT_SHARE: f64 = 0.03;
 
+/// Share of a player's maximum health one hit of another player takes in a PvP world, before
+/// [`ABILITY_FACTOR`] and critical hits; ours (no PvP hit was captured; docs/showcase.md, D10).
+pub(crate) const PVP_HIT_SHARE: f64 = 0.08;
+
 /// A hurt player's health comes back by this share of its maximum every [`REGEN_PERIOD`]
 /// (OBSERVED 0.5 to 1 % every 1.054 s, s8-mob-attacks section 5).
 pub(crate) const REGEN_SHARE: f64 = 0.01;
@@ -218,6 +292,7 @@ pub(crate) enum Pushed {
 pub(crate) struct Outbox {
     tx: mpsc::Sender<Vec<RawMessage>>,
     queued_bytes: Arc<AtomicUsize>,
+    max_bytes: usize,
     behind: CancellationToken,
 }
 
@@ -228,15 +303,28 @@ pub(crate) struct OutboxReader {
     behind: CancellationToken,
 }
 
-/// A new outbox of [`OUTBOX_MESSAGES`] messages and [`OUTBOX_BYTES`] bytes.
+/// A new outbox of [`OUTBOX_MESSAGES`] messages and [`OUTBOX_BYTES`] bytes, for a player's world
+/// connection.
 pub(crate) fn outbox() -> (Outbox, OutboxReader) {
-    let (tx, rx) = mpsc::channel(OUTBOX_MESSAGES);
+    outbox_with(OUTBOX_MESSAGES, OUTBOX_BYTES)
+}
+
+/// A new outbox of [`MAP_OUTBOX_FRAMES`] frames and [`MAP_OUTBOX_BYTES`] bytes, for a player's
+/// map-data connection: what the world sends there after the entry's map data (block changes,
+/// columns as the player moves).
+pub(crate) fn map_outbox() -> (Outbox, OutboxReader) {
+    outbox_with(MAP_OUTBOX_FRAMES, MAP_OUTBOX_BYTES)
+}
+
+fn outbox_with(frames: usize, max_bytes: usize) -> (Outbox, OutboxReader) {
+    let (tx, rx) = mpsc::channel(frames);
     let queued_bytes = Arc::new(AtomicUsize::new(0));
     let behind = CancellationToken::new();
     (
         Outbox {
             tx,
             queued_bytes: Arc::clone(&queued_bytes),
+            max_bytes,
             behind: behind.clone(),
         },
         OutboxReader {
@@ -260,7 +348,7 @@ impl Outbox {
         let len = frame_len(&frame);
         // Reserve the bytes first, and give them back when the frame does not go in.
         let before = self.queued_bytes.fetch_add(len, Ordering::AcqRel);
-        let sent = if before.saturating_add(len) <= OUTBOX_BYTES {
+        let sent = if before.saturating_add(len) <= self.max_bytes {
             self.tx.try_send(frame)
         } else {
             Err(TrySendError::Full(frame))
@@ -282,6 +370,11 @@ impl Outbox {
                 Pushed::Gone
             }
         }
+    }
+
+    /// Whether at least `frames` frames are free and fewer than `bytes` bytes are queued.
+    pub(crate) fn below(&self, frames: usize, bytes: usize) -> bool {
+        self.tx.capacity() >= frames && self.queued_bytes.load(Ordering::Acquire) < bytes
     }
 }
 
@@ -378,7 +471,16 @@ pub(crate) struct Join {
     /// The entity id handed out at the world login (unique across worlds).
     pub(crate) entity: EntityId,
     pub(crate) outbox: Outbox,
+    /// The map-data connection's outbox ([`map_outbox`]); `None` for a puppet.
+    pub(crate) map: Option<Outbox>,
     pub(crate) seat: Seat,
+    /// The ids of the entities its own entity embeds (the generic profile's abilities), as its
+    /// own entity got them: the others' view of it names the same ([`OtherView::render`]). Empty
+    /// without a generic profile.
+    pub(crate) embedded: Vec<u64>,
+    /// The name the others' view shows instead of the account's display name (a puppet's
+    /// `puppet.add` name); `None` for a client.
+    pub(crate) shown_name: Option<String>,
 }
 
 /// A world as the host reports it: its store row and the block players appear on, `None` when
@@ -396,6 +498,8 @@ pub(crate) enum ClassRefusal {
     NotInWorld,
     #[error("class number {0} is not in the class table")]
     UnknownNumber(i64),
+    #[error("the product names a class that is not in the class table or has no class number")]
+    UnknownKey,
     #[error(transparent)]
     World(#[from] WorldError),
 }
@@ -430,6 +534,79 @@ pub(crate) enum ObjectRefusal {
     NotInWorld,
     #[error("the world keeps {held} spawned objects, the most it keeps")]
     Full { held: usize },
+}
+
+/// Why `!pvp` did not answer or switch.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PvpRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("the switch could not be stored: {0}")]
+    Store(StoreError),
+}
+
+/// An admin's last blueprint stamp, kept for `!unstamp` ([`WorldHost::stamp`]).
+#[derive(Debug, Clone)]
+struct LastStamp {
+    world: WorldId,
+    /// The blueprint's name as the admin gave it (it passed the chat command's name check).
+    name: String,
+    /// What each changed block held before.
+    cells: Vec<StampedCell>,
+}
+
+/// What a `!stamp` did ([`WorldHost::stamp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamped {
+    /// Where the blueprint's model origin went.
+    pub(crate) origin: [i32; 3],
+    pub(crate) rotation: QuarterTurn,
+    /// Blocks placed.
+    pub(crate) changed: usize,
+    /// Positions that held their block already.
+    pub(crate) unchanged: usize,
+    /// Blocks refused: protected, outside the world, or in a cornerstone.
+    pub(crate) refused: usize,
+    /// Anchor and marker voxels left out.
+    pub(crate) skipped: usize,
+    /// Voxels no block stands for.
+    pub(crate) unmapped: usize,
+    /// The blueprint's placed objects, not placed (W7).
+    pub(crate) entities: usize,
+    /// Players of the world who were sent the blocks, the admin included.
+    pub(crate) players: usize,
+}
+
+/// What a `!unstamp` did ([`WorldHost::unstamp`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unstamped {
+    /// The blueprint's name as the admin gave it.
+    pub(crate) name: String,
+    /// Blocks put back.
+    pub(crate) restored: usize,
+    /// Blocks changed since the stamp, left as they are.
+    pub(crate) kept: usize,
+    /// Earlier blocks the guard now refuses.
+    pub(crate) refused: usize,
+}
+
+/// Why `!stamp` or `!unstamp` did nothing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StampRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("the blueprint has no blocks to place")]
+    Empty,
+    #[error("the blueprint has {voxels} blocks to place, more than a stamp takes")]
+    TooLarge { voxels: usize },
+    #[error("the stamp would lie outside the coordinate range")]
+    OutOfRange,
+    #[error("there is no stamp to take back")]
+    NothingToTakeBack,
+    #[error("the world of the last stamp is not loaded")]
+    NotLoaded,
+    #[error("the world refused: {0}")]
+    World(WorldError),
 }
 
 /// The entity ids of one mob: its own, and its ability entities' in the template's order.
@@ -507,6 +684,13 @@ pub(crate) enum Strike {
 
 /// A player's health, kept by the host while the player is in a world.
 #[derive(Debug, Clone, Copy)]
+/// Another player as a target of an attack in a PvP world.
+struct PlayerTarget {
+    session: SessionId,
+    entity: u64,
+    position: [f32; 3],
+}
+
 struct Health {
     now: f64,
     max: f64,
@@ -543,6 +727,44 @@ struct Member {
     /// Its health, when the entry content gives the maximum (module docs).
     health: Option<Health>,
     seat: Seat,
+    /// The yaw its last movement update carried (`f32` bits), so a turn goes out once.
+    told_yaw: Option<u32>,
+    /// Its map-data connection's outbox, `None` for a puppet.
+    map: Option<Outbox>,
+    /// The map columns it was sent, when columns are streamed to it (module docs).
+    columns: Option<ColumnView>,
+    /// The ids of the entities its own entity embeds ([`Join::embedded`]).
+    embedded: Vec<u64>,
+    /// The name the others see instead of the display name ([`Join::shown_name`]).
+    shown_name: Option<String>,
+}
+
+/// The map columns one client was sent (module docs), by origin.
+#[derive(Debug, Default)]
+struct ColumnView {
+    sent: HashSet<(i32, i32)>,
+    /// The column the player stood in when every column it wants had been sent: nothing to do
+    /// until it stands in another.
+    settled: Option<(i32, i32)>,
+}
+
+/// The hub's map columns for [`WorldHost::start`] (module docs): the hub's terrain, the cells
+/// block edits put back, and map streaming when it is on.
+pub(crate) struct MapStream {
+    /// The entry's columns and the flat one beyond.
+    pub(crate) columns: Arc<HubColumns>,
+    /// Radius and unloading; `None` streams nothing past the entry's columns.
+    pub(crate) settings: Option<MapStreamSettings>,
+}
+
+/// Map streaming as the host runs it.
+struct Streaming {
+    hub: WorldId,
+    columns: Arc<HubColumns>,
+    /// [`columns::stream_offsets`] of the radius.
+    offsets: Vec<(i32, i32)>,
+    /// Columns farther than this, in blocks, are unloaded; `None` keeps them.
+    unload: Option<u64>,
 }
 
 /// trove-world's registry and troved's delivery around it (module docs).
@@ -556,6 +778,20 @@ pub(crate) struct WorldHost {
     player_health: Option<f64>,
     /// xorshift64 state for critical hits.
     rng: u64,
+    /// The worlds where every player can damage every other ([`WorldHost::set_pvp`]).
+    pvp: HashSet<WorldId>,
+    /// Map streaming, when on (module docs).
+    stream: Option<Streaming>,
+    /// The hub and its map columns, when the entry sends columns that decode: the cells block
+    /// edits put back ([`build`]).
+    hub_columns: Option<(WorldId, Arc<HubColumns>)>,
+    /// The damaged blocks per world ([`build::BlockWear`]).
+    wear: HashMap<WorldId, BlockWear>,
+    /// How the players see each other, when the entry content has a generic profile
+    /// ([`WorldHost::set_others_view`]); `None` shows troved's minimal entity.
+    others: Option<Arc<OtherView>>,
+    /// Each admin's last blueprint stamp, for `!unstamp`; in memory only ([`WorldHost::stamp`]).
+    stamps: HashMap<AccountId, LastStamp>,
 }
 
 /// The frame that tells the players what the mob `entity` does, and how it is delivered. A swing's
@@ -604,14 +840,14 @@ fn swing_hits(at: [f32; 3], yaw: Option<f32>, mob: [f32; 3]) -> bool {
     }
 }
 
-/// The first mob a shot from `origin` along `direction` hits within [`SHOT_RANGE`], if any: the
-/// line passes within [`SHOT_RADIUS`] of the mob's axis between its feet and [`MOB_HEIGHT`].
-fn shot_hits<'a>(
+/// The first of `targets` (entity, feet position) a shot from `origin` along `direction` hits
+/// within [`SHOT_RANGE`], if any, and how far along the line: the line passes within
+/// [`SHOT_RADIUS`] of the target's axis between its feet and [`MOB_HEIGHT`].
+fn shot_hits(
     origin: [f32; 3],
     direction: [f32; 3],
-    objects: impl Iterator<Item = &'a SpawnedObject>,
-    now: Instant,
-) -> Option<u64> {
+    targets: impl Iterator<Item = (u64, [f32; 3])>,
+) -> Option<(f32, u64)> {
     let [dx, dy, dz] = direction;
     let length = (dx * dx + dy * dy + dz * dz).sqrt();
     if !length.is_finite() || length < f32::EPSILON || origin.iter().any(|v| !v.is_finite()) {
@@ -619,8 +855,7 @@ fn shot_hits<'a>(
     }
     let unit = [dx / length, dy / length, dz / length];
     let mut best: Option<(f32, u64)> = None;
-    for object in objects {
-        let mob = object.brain.position(now);
+    for (entity, mob) in targets {
         // Along the line, the point nearest the mob's axis on the ground plane.
         let along = (mob[0] - origin[0]) * unit[0] + (mob[2] - origin[2]) * unit[2];
         let flat = unit[0].hypot(unit[2]);
@@ -637,10 +872,10 @@ fn shot_hits<'a>(
         let near = mobs::distance(point, mob) <= SHOT_RADIUS;
         let level = point[1] >= mob[1] - SHOT_RADIUS && point[1] <= mob[1] + MOB_HEIGHT;
         if near && level && best.is_none_or(|(nearest, _)| t < nearest) {
-            best = Some((t, object.entity));
+            best = Some((t, entity));
         }
     }
-    best.map(|(_, entity)| entity)
+    best
 }
 
 /// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
@@ -701,20 +936,50 @@ impl WorldHost {
     /// once, both audited as the server), then every other world of the store, loaded now so that
     /// a world whose saved edits cannot be read is found at startup. Such a world is reported with
     /// no spawn and is not served; the hub must load.
+    ///
+    /// Movement reaches the players within `interest_radius` blocks, or everyone in the world with
+    /// `None`, as the official server replicates players at any distance (s1-gameplay-messages
+    /// section 3.5). With `map`, the hub's terrain is the entry's columns', and with its settings
+    /// they are streamed (module docs). With `starter_class` (the generic profile's), classes are
+    /// owned: a player owns the starter from its first join and switches only to classes it owns
+    /// ([`RegistryOptions::starter_class`]).
     pub(crate) fn start(
         store: &mut Store,
         content: Arc<WorldContent>,
         classes: ClassNumbering,
+        interest_radius: Option<f32>,
+        map: Option<MapStream>,
+        starter_class: Option<ClassId>,
     ) -> Result<(Self, Vec<HostedWorld>), WorldError> {
         classes
             .check(&content.classes)
             .map_err(|error| WorldError::InvalidConfig(error.to_string()))?;
-        let factory = FlatWorlds::new(&content.blocks)?;
+        let mut flat = FlatWorlds::new(&content.blocks)?;
+        flat.hub.config.interest_radius = interest_radius;
+        flat.adventure.config.interest_radius = interest_radius;
+        let factory: Box<dyn WorldFactory> = match &map {
+            None => Box::new(flat),
+            Some(map) => {
+                let terrain = map.columns.terrain(&content.blocks)?;
+                if map.settings.is_some() {
+                    let (min, max) = columns::HUB_STREAM_BOUNDS;
+                    flat.hub.config.bounds = Aabb::from_corners(min, max);
+                }
+                Box::new(move |spec: &WorldSpec<'_>| {
+                    let mut setup = flat.setup(spec)?;
+                    if spec.kind == WorldKind::Hub {
+                        setup.generator = Box::new(terrain.clone());
+                    }
+                    Ok(setup)
+                })
+            }
+        };
         let options = RegistryOptions {
             server: Actor::server(),
             hub_name: hub_name(store)?,
+            starter_class,
         };
-        let mut registry = Registry::new(content, Box::new(factory), options);
+        let mut registry = Registry::new(content, factory, options);
         let hub = registry.ensure_hub(store)?;
         let mut worlds = Vec::new();
         for world in store.worlds().list()? {
@@ -743,14 +1008,88 @@ impl WorldHost {
             objects: HashMap::new(),
             player_health: None,
             rng: 0x2545_F491_4F6C_DD1D,
+            pvp: worlds
+                .iter()
+                .filter(|hosted| hosted.world.pvp)
+                .map(|hosted| hosted.world.id)
+                .collect(),
+            stream: map.as_ref().and_then(|map| {
+                let settings = map.settings?;
+                Some(Streaming {
+                    hub,
+                    columns: Arc::clone(&map.columns),
+                    offsets: columns::stream_offsets(settings.radius),
+                    unload: settings
+                        .unload
+                        .then(|| u64::from(settings.radius) + u64::from(columns::UNLOAD_MARGIN)),
+                })
+            }),
+            hub_columns: map.map(|map| (hub, map.columns)),
+            wear: HashMap::new(),
+            others: None,
+            stamps: HashMap::new(),
         };
         Ok((host, worlds))
+    }
+
+    /// Whether every player of `world` can damage every other.
+    pub(crate) fn pvp(&self, world: WorldId) -> bool {
+        self.pvp.contains(&world)
+    }
+
+    /// Turns PvP on or off for `world`: stored first (audited as `world.pvp` with `note`), then in
+    /// force for the next hit. Returns whether it changed.
+    pub(crate) fn set_pvp(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let changed = store.worlds().set_pvp(actor, world, on, note)?;
+        if on {
+            self.pvp.insert(world);
+        } else {
+            self.pvp.remove(&world);
+        }
+        Ok(changed)
+    }
+
+    /// `!pvp`: the PvP switch of `account`'s player's world, set to `on` when given, audited as the
+    /// server with a note naming the account. Returns the world's name and its switch.
+    pub(crate) fn pvp_command(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        on: Option<bool>,
+    ) -> Result<(String, bool), PvpRefusal> {
+        let (world, _) = self.locate(account).ok_or(PvpRefusal::NotInWorld)?;
+        let name = self
+            .registry
+            .instance(world)
+            .map(|instance| instance.world().name.clone())
+            .ok_or(PvpRefusal::NotInWorld)?;
+        if let Some(on) = on {
+            // The store's form for an account in the audit log.
+            let note = format!("asked in chat by account:{}", account.0);
+            self.set_pvp(store, Actor::server(), world, on, Some(&note))
+                .map_err(PvpRefusal::Store)?;
+        }
+        Ok((name, self.pvp(world)))
     }
 
     /// Gives players `max` health from their entry on (module docs); `None` takes it away. A value
     /// that is not finite and positive counts as `None`.
     pub(crate) fn set_player_health(&mut self, max: Option<f64>) {
         self.player_health = max.filter(|max| max.is_finite() && *max > 0.0);
+    }
+
+    /// Shows the players to each other through `view` (the generic profile's,
+    /// [`crate::WorldEntryContent::others_view`]); `None` shows troved's minimal entity
+    /// (module docs).
+    pub(crate) fn set_others_view(&mut self, view: Option<Arc<OtherView>>) {
+        self.others = view;
     }
 
     /// The registry, for reads.
@@ -802,6 +1141,14 @@ impl WorldHost {
         let seed = PlayerSeed::new(join.account).with_entity(join.entity);
         let events = self.registry.join(store, join.world, join.session, seed)?;
         let now = Instant::now();
+        // The entry's map data went out before the join: its columns count as sent.
+        let columns = match &self.stream {
+            Some(stream) if stream.hub == join.world && join.map.is_some() => Some(ColumnView {
+                sent: stream.columns.entry_origins().collect(),
+                settled: None,
+            }),
+            _ => None,
+        };
         self.members.insert(
             join.session,
             Member {
@@ -815,9 +1162,27 @@ impl WorldHost {
                     regen_at: now,
                 }),
                 seat: join.seat,
+                told_yaw: None,
+                map: join.map,
+                columns,
+                embedded: join.embedded,
+                shown_name: join.shown_name,
             },
         );
         let mut direct = self.route(events, Some(join.session));
+        // The captured map data holds none of the world's edits: they follow it.
+        if self
+            .members
+            .get(&join.session)
+            .is_some_and(|member| member.map.is_some())
+        {
+            let origins = self
+                .members
+                .get(&join.session)
+                .and_then(|member| member.columns.as_ref())
+                .map(|view| view.sent.clone());
+            self.send_stored_edits(join.session, join.world, origins.as_ref());
+        }
         let alive = |object: &&SpawnedObject| object.remove_at.is_none();
         for object in self
             .objects
@@ -831,6 +1196,41 @@ impl WorldHost {
             direct.extend(object.catch_up(now));
         }
         Ok(direct)
+    }
+
+    /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
+    /// the name trove-world gave it (the account's display name, from the accounts table), its
+    /// class (stored in `profile_meta`, or the starter) and position, and the classes its account
+    /// owns, as wire numbers. `None` when it is in no world or its class has no wire number.
+    pub(crate) fn player_profile(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+    ) -> Option<PlayerProfile> {
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let active = self.classes.wire(view.class)?;
+        let catalog = &self.registry.content().classes;
+        let owned: Vec<i64> = match store.profile().owned_classes(view.account) {
+            Ok(keys) => keys
+                .iter()
+                .filter_map(|key| catalog.by_key(key))
+                .filter_map(|class| self.classes.wire(class.id))
+                .collect(),
+            Err(error) => {
+                warn!(
+                    account = %view.account,
+                    %error,
+                    "the owned classes could not be read; the own entity shows the active one only"
+                );
+                Vec::new()
+            }
+        };
+        let at = view.position;
+        Some(
+            PlayerProfile::new(view.name.unwrap_or_default(), active, [at.x, at.y, at.z])
+                .with_owned(owned),
+        )
     }
 
     /// Takes a player out of its world (its connection ended). Saves happen as trove-world does
@@ -879,7 +1279,8 @@ impl WorldHost {
         let Some(mover) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
-        // MovementUpdate carries no facing (s1-gameplay-messages section 3.1).
+        // MovementUpdate carries no facing (s1-gameplay-messages section 3.1): the one
+        // `SetInput` gave ([`WorldHost::face`]).
         let rotation = self.current_rotation(session).unwrap_or_default();
         let events = match self.registry.move_player(session, position, rotation) {
             Ok(events) => events,
@@ -888,9 +1289,15 @@ impl WorldHost {
                 return;
             }
         };
+        // A turn goes out with the next update, as S1's rotation-carrying updates did.
+        let turned = self.members.get_mut(&session).is_some_and(|member| {
+            member.told_yaw.replace(rotation.yaw.to_bits()) != Some(rotation.yaw.to_bits())
+        });
         for Outgoing { to, event } in events {
             let WorldEvent::PlayerMoved {
-                entity, position, ..
+                entity,
+                position,
+                rotation,
             } = event
             else {
                 continue;
@@ -900,22 +1307,154 @@ impl WorldHost {
             }
             let at = [position.x, position.y, position.z];
             let update = if entity == mover {
-                protocol::transform_update(mover.0, at, velocity)
+                protocol::transform_update(mover.0, at, velocity, turned.then_some(rotation.yaw))
             } else {
-                // `to` just came into range of `entity`: where it stands.
-                protocol::transform_update(entity.0, at, None)
+                // `to` just came into range of `entity`: where it stands and faces.
+                protocol::transform_update(entity.0, at, None, Some(rotation.yaw))
             };
             self.deliver(to, update, Delivery::Lossy);
+        }
+        self.stream_columns(session);
+    }
+
+    /// Sends the player of `session` the map columns around it that it has not been sent, and
+    /// unloads the far ones when unloading is on (module docs). Does nothing without streaming,
+    /// outside the hub, or for a player without a map-data connection.
+    pub(crate) fn stream_columns(&mut self, session: SessionId) {
+        let Some(stream) = &self.stream else {
+            return;
+        };
+        if self.registry.world_of(session) != Some(stream.hub) {
+            return;
+        }
+        let Some(instance) = self.registry.instance(stream.hub) else {
+            return;
+        };
+        let Some(block) = instance
+            .player(session)
+            .and_then(|view| view.position.block())
+        else {
+            return;
+        };
+        let [hx, hz] = column_origin(block.x, block.z);
+        let here = (hx, hz);
+        let bounds = instance.config().bounds;
+        let (min, max) = (bounds.min(), bounds.max());
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let (Some(map), Some(view)) = (member.map.as_ref(), member.columns.as_mut()) else {
+            return;
+        };
+        if view.settled == Some(here) {
+            return;
+        }
+        let mut frames = Vec::new();
+        if let Some(unload) = stream.unload {
+            let mut far: Vec<(i32, i32)> = view
+                .sent
+                .iter()
+                .copied()
+                .filter(|&origin| columns::column_distance(origin, here) > unload)
+                .collect();
+            far.sort_unstable();
+            for origin in far {
+                view.sent.remove(&origin);
+                frames.push(protocol::column_unload(origin.0, origin.1));
+            }
+        }
+        let unloaded = frames.len();
+        let mut streamed = HashSet::new();
+        let mut left = !map.below(MAP_STREAM_LOW_WATER_FRAMES, MAP_STREAM_LOW_WATER_BYTES);
+        if !left {
+            let edge = COLUMN_EDGE;
+            // Columns wholly outside the world's bounds stay unsent.
+            let inside = |at: i32, low: i32, high: i32| {
+                at <= high && at.checked_add(edge - 1).is_none_or(|end| end >= low)
+            };
+            for &(dx, dz) in &stream.offsets {
+                let Some(origin) = dx
+                    .checked_mul(edge)
+                    .and_then(|dx| hx.checked_add(dx))
+                    .zip(dz.checked_mul(edge).and_then(|dz| hz.checked_add(dz)))
+                else {
+                    continue;
+                };
+                if !inside(origin.0, min[0], max[0]) || !inside(origin.1, min[2], max[2]) {
+                    continue;
+                }
+                if view.sent.contains(&origin) {
+                    continue;
+                }
+                if frames.len() - unloaded == columns::COLUMNS_PER_FRAME {
+                    left = true;
+                    break;
+                }
+                view.sent.insert(origin);
+                streamed.insert(origin);
+                frames.push(stream.columns.column(origin));
+            }
+        }
+        let hub = stream.hub;
+        view.settled = (!left).then_some(here);
+        if !frames.is_empty() {
+            trace!(
+                session = %session,
+                columns = frames.len() - unloaded,
+                unloaded,
+                settled = !left,
+                "map columns streamed"
+            );
+        }
+        for message in frames {
+            self.send_map(session, vec![message], Delivery::Reliable);
+        }
+        // A column streamed again (or for the first time) shows the edits made in it.
+        if !streamed.is_empty() {
+            self.send_stored_edits(session, hub, Some(&streamed));
+        }
+    }
+
+    /// A player's facing from its `SetInput` ([`super::actions`]): kept by trove-world, so the
+    /// player's next movement update and its arrival elsewhere carry it. The others already saw the
+    /// turn as `SetRotationLocal`, so the events of the turn itself are not sent.
+    pub(crate) fn face(&mut self, session: SessionId, yaw: f32) {
+        if !yaw.is_finite() {
+            return;
+        }
+        let pitch = self
+            .current_rotation(session)
+            .map_or(0.0, |rotation| rotation.pitch);
+        if let Err(error) = self
+            .registry
+            .rotate_player(session, Rotation::new(yaw, pitch))
+        {
+            trace!(session = %session, %error, "facing not kept");
         }
     }
 
     /// Switches the player's class to the one wire number `wire` names (through
     /// [`ClassNumbering`]); trove-world stores it and the others are told.
+    #[cfg(test)]
     pub(crate) fn set_class(
         &mut self,
         store: &mut Store,
         session: SessionId,
         wire: i64,
+    ) -> Result<ClassSwitch, ClassRefusal> {
+        self.switch_class_with(store, session, wire, None)
+    }
+
+    /// Switches the player's class to the one wire number `wire` names (through
+    /// [`ClassNumbering`]); trove-world stores it and the others are told, with the class's
+    /// ability bar `bar` in the update when there is one ([`protocol::own_class_update`];
+    /// docs/showcase.md P5).
+    pub(crate) fn switch_class_with(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        wire: i64,
+        bar: Option<&[u8]>,
     ) -> Result<ClassSwitch, ClassRefusal> {
         if !self.members.contains_key(&session) {
             return Err(ClassRefusal::NotInWorld);
@@ -926,7 +1465,7 @@ impl WorldHost {
             .ok_or(ClassRefusal::UnknownNumber(wire))?;
         let events = self.registry.switch_class(store, session, class)?;
         let changed = !events.is_empty();
-        self.route(events, None);
+        self.route_class_change(events, bar);
         let key = self
             .registry
             .content()
@@ -939,6 +1478,65 @@ impl WorldHost {
             key,
             changed,
         })
+    }
+
+    /// A class bought in the store (docs/showcase.md P6): the class of file stem `key` is granted
+    /// to the player of `session` and made active, the others told as for a switch, with the bar
+    /// `bar` renders for the class's wire number. A class the player owns already changes
+    /// nothing ([`Bought::Owned`]).
+    pub(crate) fn buy_class(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        key: &str,
+        bar: impl FnOnce(i64) -> Option<Vec<u8>>,
+    ) -> Result<Bought, ClassRefusal> {
+        if !self.members.contains_key(&session) {
+            return Err(ClassRefusal::NotInWorld);
+        }
+        let class = self
+            .registry
+            .content()
+            .classes
+            .by_key(key)
+            .map(|entry| entry.id)
+            .ok_or(ClassRefusal::UnknownKey)?;
+        let wire = self.classes.wire(class).ok_or(ClassRefusal::UnknownKey)?;
+        if !self.registry.grant_class(store, session, class)? {
+            return Ok(Bought::Owned);
+        }
+        let bar = bar(wire);
+        let events = self.registry.switch_class(store, session, class)?;
+        self.route_class_change(events, bar.as_deref());
+        Ok(Bought::Granted { class: wire, bar })
+    }
+
+    /// Routes the events of a class change: with `bar`, a class change goes out as
+    /// [`protocol::own_class_update`] with the ability bar; everything else as [`WorldHost::route`]
+    /// sends it.
+    fn route_class_change(&mut self, events: Vec<Outgoing>, bar: Option<&[u8]>) {
+        let Some(bar) = bar else {
+            self.route(events, None);
+            return;
+        };
+        for outgoing in events {
+            let WorldEvent::ClassChanged { entity, class } = &outgoing.event else {
+                self.route(vec![outgoing], None);
+                continue;
+            };
+            if !self.shown_to(entity.0, outgoing.to) {
+                continue;
+            }
+            match self.classes.wire(*class) {
+                Some(wire) => {
+                    let update = protocol::own_class_update(entity.0, wire, Some(bar));
+                    self.deliver(outgoing.to, update, Delivery::Reliable);
+                }
+                None => {
+                    debug!(class = %class, "the class has no wire number; its change is not sent")
+                }
+            }
+        }
     }
 
     // ----- spawned objects (admin chat commands) ----------------------------------------------
@@ -1114,6 +1712,7 @@ impl WorldHost {
             }
         }
         self.regenerate(now);
+        self.regrow_blocks(now);
     }
 
     /// The swing of the mob `mob` lands on the player entity `target` (module docs): to the player
@@ -1211,39 +1810,86 @@ impl WorldHost {
         else {
             return 0;
         };
-        let Some(objects) = self.objects.get(&world) else {
-            return 0;
+        let none = Vec::new();
+        let objects = self.objects.get(&world).unwrap_or(&none);
+        // In a PvP world, the other players the attacker sees are targets too.
+        let players = if self.pvp(world) {
+            self.player_targets(world, session)
+        } else {
+            Vec::new()
         };
-        let alive = objects.iter().filter(|object| object.remove_at.is_none());
-        let hit: Vec<usize> = match strike {
-            Strike::Swing { yaw } => objects
+        let mobs_where = |hits: &dyn Fn([f32; 3]) -> bool| -> Vec<usize> {
+            objects
                 .iter()
                 .enumerate()
                 .filter(|(_, object)| object.remove_at.is_none())
-                .filter(|(_, object)| swing_hits(at, yaw, object.brain.position(now)))
+                .filter(|(_, object)| hits(object.brain.position(now)))
                 .map(|(index, _)| index)
-                .collect(),
-            Strike::Ability => objects
+                .collect()
+        };
+        let players_where = |hits: &dyn Fn([f32; 3]) -> bool| -> Vec<SessionId> {
+            players
                 .iter()
-                .enumerate()
-                .filter(|(_, object)| object.remove_at.is_none())
-                .filter(|(_, object)| {
-                    let mob = object.brain.position(now);
-                    mobs::distance(at, mob) <= ABILITY_REACH
-                        && (mob[1] - at[1]).abs() <= SWING_HEIGHT + 1.0
-                })
-                .map(|(index, _)| index)
-                .collect(),
+                .filter(|target| hits(target.position))
+                .map(|target| target.session)
+                .collect()
+        };
+        let (hit, victims): (Vec<usize>, Vec<SessionId>) = match strike {
+            Strike::Swing { yaw } => {
+                let reaches = |target: [f32; 3]| swing_hits(at, yaw, target);
+                (mobs_where(&reaches), players_where(&reaches))
+            }
+            Strike::Ability => {
+                let reaches = |target: [f32; 3]| {
+                    mobs::distance(at, target) <= ABILITY_REACH
+                        && (target[1] - at[1]).abs() <= SWING_HEIGHT + 1.0
+                };
+                (mobs_where(&reaches), players_where(&reaches))
+            }
             Strike::Shot { origin, direction } => {
                 let [dx, dy, dz] = [origin[0] - at[0], origin[1] - at[1], origin[2] - at[2]];
                 if (dx * dx + dy * dy + dz * dz).sqrt() > SHOT_ORIGIN_SLACK {
                     debug!(session = %session, "a shot from away from its shooter; refused");
                     return 0;
                 }
-                shot_hits(origin, direction, alive, now)
-                    .and_then(|entity| objects.iter().position(|object| object.entity == entity))
-                    .into_iter()
-                    .collect()
+                let mob = shot_hits(
+                    origin,
+                    direction,
+                    objects
+                        .iter()
+                        .filter(|object| object.remove_at.is_none())
+                        .map(|object| (object.entity, object.brain.position(now))),
+                );
+                let player = shot_hits(
+                    origin,
+                    direction,
+                    players
+                        .iter()
+                        .map(|target| (target.entity, target.position)),
+                );
+                // A shot stops at the first target along its line.
+                let mob_index = |entity: u64| -> Vec<usize> {
+                    objects
+                        .iter()
+                        .position(|object| object.entity == entity)
+                        .into_iter()
+                        .collect()
+                };
+                let victim = |entity: u64| -> Vec<SessionId> {
+                    players
+                        .iter()
+                        .filter(|target| target.entity == entity)
+                        .map(|target| target.session)
+                        .collect()
+                };
+                match (mob, player) {
+                    (Some((to_mob, mob)), Some((to_player, _))) if to_mob <= to_player => {
+                        (mob_index(mob), Vec::new())
+                    }
+                    (_, Some((_, player))) => (Vec::new(), victim(player)),
+                    (Some((_, mob)), None) => (mob_index(mob), Vec::new()),
+                    (None, None) => (Vec::new(), Vec::new()),
+                }
             }
         };
         let (factor, kind) = match strike {
@@ -1310,7 +1956,115 @@ impl WorldHost {
                 self.deliver_frame(to, frame, Delivery::Reliable);
             }
         }
-        hit.len()
+        for &victim in &victims {
+            self.hurt_player(world, session, attacker, victim, factor, kind, now);
+        }
+        hit.len() + victims.len()
+    }
+
+    /// The other players of `world` that `attacker` sees, as targets of its attack.
+    fn player_targets(&self, world: WorldId, attacker: SessionId) -> Vec<PlayerTarget> {
+        let Some(instance) = self.registry.instance(world) else {
+            return Vec::new();
+        };
+        self.sessions_in(world)
+            .into_iter()
+            .filter(|&session| session != attacker)
+            .filter_map(|session| {
+                let entity = self.members.get(&session)?.entity.0;
+                let view = instance.player(session)?;
+                self.shown_to(entity, attacker).then_some(PlayerTarget {
+                    session,
+                    entity,
+                    position: [view.position.x, view.position.y, view.position.z],
+                })
+            })
+            .collect()
+    }
+
+    /// A player's hit on another player of a PvP world: the victim loses [`PVP_HIT_SHARE`] of
+    /// its maximum health times `factor` (half again on a critical hit), and the players who see
+    /// it get the forms of a mob's hit ([`WorldHost::mob_hits`]), the attacker its combat text as
+    /// after hitting a mob. A hit that would take the victim to 0 is a knockout instead: its
+    /// health shows 1, then comes back in full and the victim is sent to the spawn, until a capture
+    /// shows how the official server kills a player (docs/showcase.md, D11).
+    #[allow(clippy::too_many_arguments)]
+    fn hurt_player(
+        &mut self,
+        world: WorldId,
+        attacker_session: SessionId,
+        attacker: u64,
+        victim: SessionId,
+        factor: f64,
+        kind: protocol::HitKind,
+        now: Instant,
+    ) {
+        let critical = self.roll().is_multiple_of(CRITICAL_ONE_IN);
+        let Some(member) = self.members.get_mut(&victim) else {
+            return;
+        };
+        let target = member.entity.0;
+        let Some(health) = member.health.as_mut() else {
+            // No maximum health known (no entry content gives one): nothing to take.
+            return;
+        };
+        let share = PVP_HIT_SHARE * factor * if critical { 1.5 } else { 1.0 };
+        let before = health.now;
+        let knocked_out = before - health.max * share < 1.0;
+        let after = if knocked_out {
+            1.0
+        } else {
+            before - health.max * share
+        };
+        let amount = (before - after).round() as i64;
+        let max = health.max;
+        if knocked_out {
+            health.now = max;
+        } else {
+            health.now = after;
+            if health.regen_at <= now {
+                health.regen_at = now + REGEN_PERIOD;
+            }
+        }
+        let shown = vec![
+            protocol::set_health_local(target, after.round() as i64),
+            protocol::damage_received(target, attacker, kind),
+            protocol::cancel_fishing(target),
+        ];
+        let spawn = self
+            .registry
+            .instance(world)
+            .map(|instance| instance.spawn());
+        for to in self.sessions_in(world) {
+            if !self.shown_to(target, to) && to != attacker_session {
+                continue;
+            }
+            let mut frame = shown.clone();
+            if to == attacker_session {
+                frame.push(protocol::queue_combat_text(
+                    attacker, target, amount, critical,
+                ));
+                frame.push(protocol::on_damage_dealt(attacker, target, amount));
+            }
+            self.deliver_frame(to, frame, Delivery::Reliable);
+            if knocked_out {
+                let mut back = vec![protocol::health_update(target, max)];
+                if to == victim {
+                    back.push(protocol::set_health_local(target, max.round() as i64));
+                    if let Some(spawn) = spawn {
+                        back.push(protocol::teleport_to(target, [spawn.x, spawn.y, spawn.z]));
+                    }
+                }
+                self.deliver_frame(to, back, Delivery::Reliable);
+            }
+        }
+        if knocked_out {
+            debug!(
+                attacker = attacker,
+                victim = target,
+                "PvP knockout; the victim goes to the spawn"
+            );
+        }
     }
 
     /// A number for the dice (xorshift64).
@@ -1497,6 +2251,418 @@ impl WorldHost {
             .unwrap_or_default()
     }
 
+    // ----- block edits (crate::world::build) -------------------------------------------------
+
+    /// A player's build request ([`build`]): a block placed or taken away goes through
+    /// trove-world's edit (bounds, protected areas, cornerstones), and every player of the world
+    /// with a map-data connection gets the block change, the editor included (OBSERVED: the
+    /// change reaches the editor too); a refused or impossible one gives the editor alone the block
+    /// back as the world holds it. Damage wears blocks down and is shown to every player of the
+    /// world. Requests beyond [`build::BUILD_REACH`] of where trove-world has the player are
+    /// refused the same way.
+    pub(crate) fn build(&mut self, session: SessionId, request: BuildRequest, now: Instant) {
+        let Some(world) = self.registry.world_of(session) else {
+            return;
+        };
+        let Some(actor) = self.members.get(&session).map(|member| member.entity.0) else {
+            return;
+        };
+        let Some(at) = self
+            .registry
+            .instance(world)
+            .and_then(|instance| instance.player(session))
+            .map(|view| [view.position.x, view.position.y, view.position.z])
+        else {
+            return;
+        };
+        trace!(session = %session, request = request.name(), "build request");
+        match request {
+            BuildRequest::Place { pos, item } => {
+                let block = build::item_block(&self.registry.content().blocks, &item);
+                let free = self
+                    .registry
+                    .instance(world)
+                    .is_some_and(|instance| instance.block_at(build::block_pos(pos)).is_air());
+                match block {
+                    Some(block) if free && build::within_reach(at, pos) => {
+                        self.edit(world, session, pos, Block::Palette(block));
+                    }
+                    _ => {
+                        debug!(
+                            session = %session,
+                            places_a_block = block.is_some(),
+                            free,
+                            "block placement refused; the editor gets the cell back"
+                        );
+                        self.show_cells(&[session], world, &[pos]);
+                    }
+                }
+            }
+            BuildRequest::Destroy { pos } => {
+                if build::within_reach(at, pos) {
+                    self.edit(world, session, pos, Block::Air);
+                } else {
+                    debug!(session = %session, "block removal out of reach; the editor gets it back");
+                    self.show_cells(&[session], world, &[pos]);
+                }
+            }
+            BuildRequest::Damage { positions } => {
+                self.damage_blocks(world, actor, at, &positions, now);
+            }
+        }
+    }
+
+    /// The block edit of a build request: the others learn of a change through trove-world's
+    /// events ([`WorldHost::route`]), the editor gets the cell as the world now holds it, whether
+    /// the edit changed it, changed nothing or was refused.
+    fn edit(&mut self, world: WorldId, session: SessionId, pos: [i32; 3], block: Block) {
+        match self
+            .registry
+            .edit_block(session, build::block_pos(pos), block)
+        {
+            Ok(applied) => {
+                if applied.change.is_some()
+                    && let Some(wear) = self.wear.get_mut(&world)
+                {
+                    wear.forget(pos);
+                }
+                self.route(applied.events, None);
+            }
+            Err(WorldError::EditRejected(rejection)) => debug!(
+                session = %session,
+                reason = %rejection.reason,
+                "block edit refused; the editor gets the block back"
+            ),
+            Err(error) => debug!(session = %session, %error, "block edit not done"),
+        }
+        self.show_cells(&[session], world, &[pos]);
+    }
+
+    /// `DamageBlocks`: each block within reach that holds a block wears down, and every player of
+    /// the world sees the hit, with the block's maximum health and the hitter ([`build`]).
+    fn damage_blocks(
+        &mut self,
+        world: WorldId,
+        actor: u64,
+        at: [f32; 3],
+        positions: &[[i32; 3]],
+        now: Instant,
+    ) {
+        let Some(instance) = self.registry.instance(world) else {
+            return;
+        };
+        let solid: Vec<[i32; 3]> = positions
+            .iter()
+            .copied()
+            .filter(|&pos| {
+                build::within_reach(at, pos) && !instance.block_at(build::block_pos(pos)).is_air()
+            })
+            .collect();
+        let wear = self.wear.entry(world).or_default();
+        let hits: Vec<RawMessage> = solid
+            .into_iter()
+            .filter_map(|pos| {
+                let amount = i32::try_from(wear.hit(pos, now)).ok()?;
+                (amount > 0).then(|| {
+                    protocol::block_damage(pos, amount, Some((build::BLOCK_MAX_HEALTH, actor)))
+                })
+            })
+            .collect();
+        if wear.is_empty() {
+            self.wear.remove(&world);
+        }
+        for session in self.sessions_in(world) {
+            for hit in &hits {
+                self.send_map(session, vec![hit.clone()], Delivery::Lossy);
+            }
+        }
+    }
+
+    /// Worn blocks that were not hit for [`build::REGROW_AFTER`] regrow, shown to the players of
+    /// their world as a negative damage (from [`WorldHost::think`]).
+    fn regrow_blocks(&mut self, now: Instant) {
+        let worlds: Vec<WorldId> = self.wear.keys().copied().collect();
+        for world in worlds {
+            let Some(wear) = self.wear.get_mut(&world) else {
+                continue;
+            };
+            let due = wear.regrown(now);
+            if wear.is_empty() {
+                self.wear.remove(&world);
+            }
+            let regrowths: Vec<RawMessage> = due
+                .into_iter()
+                .filter_map(|(pos, damage)| {
+                    let amount = i32::try_from(damage).ok()?;
+                    Some(protocol::block_damage(pos, -amount, None))
+                })
+                .collect();
+            if regrowths.is_empty() {
+                continue;
+            }
+            for session in self.sessions_in(world) {
+                for regrowth in &regrowths {
+                    self.send_map(session, vec![regrowth.clone()], Delivery::Lossy);
+                }
+            }
+        }
+    }
+
+    /// The cells the players of `world` should see at `positions`, as the world holds them: the
+    /// map columns' own cell where the terrain was never edited (the hub with its columns), else
+    /// the block's cell ([`build::block_cell`]). A block without a material is left out.
+    fn cells_at(&self, world: WorldId, positions: &[[i32; 3]]) -> Vec<([i32; 3], Cell)> {
+        let Some(instance) = self.registry.instance(world) else {
+            return Vec::new();
+        };
+        let blocks = &self.registry.content().blocks;
+        let native = match &self.hub_columns {
+            Some((hub, columns)) if *hub == world => {
+                let generated: Vec<[i32; 3]> = positions
+                    .iter()
+                    .copied()
+                    .filter(|&pos| instance.is_generated(build::block_pos(pos)))
+                    .collect();
+                columns.native_cells(&generated)
+            }
+            _ => HashMap::new(),
+        };
+        positions
+            .iter()
+            .filter_map(|&pos| {
+                let cell = native.get(&pos).copied().or_else(|| {
+                    build::block_cell(blocks, instance.block_at(build::block_pos(pos)))
+                });
+                if cell.is_none() {
+                    trace!("a block without a material has no map cell; not shown");
+                }
+                cell.map(|cell| (pos, cell))
+            })
+            .collect()
+    }
+
+    /// Sends the players of `sessions` the block changes that show `positions` of `world` as the
+    /// world holds them ([`WorldHost::cells_at`]), on their map-data connections.
+    /// The changes share frames of up to [`build::MAP_FRAME_BYTES`] ([`build::frames`]), as the
+    /// official server batched its map data, so that a stamp's hundreds of chunks take few of
+    /// the outbox's frames.
+    fn show_cells(&mut self, sessions: &[SessionId], world: WorldId, positions: &[[i32; 3]]) {
+        let frames = build::frames(build::block_changes(self.cells_at(world, positions)));
+        for &session in sessions {
+            for frame in &frames {
+                self.send_map(session, frame.clone(), Delivery::Reliable);
+            }
+        }
+    }
+
+    /// The stored edits of `world` the player of `session` has not seen: those in the columns it
+    /// was sent (all of them without streaming), nearest first, at most
+    /// [`build::MAX_ENTRY_EDITS`] (module docs). The captured map columns do not hold them.
+    fn send_stored_edits(
+        &mut self,
+        session: SessionId,
+        world: WorldId,
+        origins: Option<&HashSet<(i32, i32)>>,
+    ) {
+        let Some(instance) = self.registry.instance(world) else {
+            return;
+        };
+        if instance.edit_count() == 0 {
+            return;
+        }
+        let Some(at) = instance.player(session).map(|view| view.position) else {
+            return;
+        };
+        let mut positions: Vec<[i32; 3]> = instance
+            .edits()
+            .into_iter()
+            .map(|change| change.pos.to_array())
+            .filter(|&[x, _, z]| {
+                origins.is_none_or(|origins| {
+                    let [ox, oz] = column_origin(x, z);
+                    origins.contains(&(ox, oz))
+                })
+            })
+            .collect();
+        if positions.is_empty() {
+            return;
+        }
+        let away = |pos: &[i32; 3]| {
+            (0..3)
+                .map(|i| {
+                    let d = f64::from(pos[i]) + 0.5 - f64::from([at.x, at.y, at.z][i]);
+                    d * d
+                })
+                .sum::<f64>()
+        };
+        positions.sort_by(|a, b| away(a).total_cmp(&away(b)).then(a.cmp(b)));
+        positions.truncate(build::MAX_ENTRY_EDITS);
+        debug!(
+            session = %session,
+            edits = positions.len(),
+            "stored block edits sent with the map data"
+        );
+        self.show_cells(&[session], world, &positions);
+    }
+
+    /// `!probe`: a block change of one cell, `cell`, 2 blocks in front of the player of `account`
+    /// and 1 above its feet, to that player alone (to test hypothesis H-A in game,
+    /// [`protocol::override_lists`]). Returns where, `None` when the player is not in a world.
+    pub(crate) fn probe(&mut self, account: AccountId, cell: Cell) -> Option<[i32; 3]> {
+        let session = self.session_of_account(account)?;
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let (at, yaw) = (view.position, f64::from(view.rotation.yaw));
+        // INFERRED: yaw 0 faces +z and grows towards +x (as `object_place`).
+        let x = (f64::from(at.x) + 2.0 * yaw.sin()).floor();
+        let z = (f64::from(at.z) + 2.0 * yaw.cos()).floor();
+        let y = f64::from(at.y).floor() + 1.0;
+        // Inside the world's bounds, so far inside the `i32` range (`as` saturates anyway).
+        let pos = [x as i32, y as i32, z as i32];
+        for change in build::block_changes([(pos, cell)]) {
+            self.send_map(session, vec![change], Delivery::Reliable);
+        }
+        Some(pos)
+    }
+
+    // ----- blueprint stamps (crate::world::stamp) ---------------------------------------------
+
+    /// `!stamp`: `blueprint`, named `name`, stamped at the feet of `account`'s player, turned by
+    /// `rotation` or else with the player's facing, in front of it ([`stamp`] module docs).
+    /// trove-world places the blocks through its guard, audited as the server with a note naming
+    /// the blueprint, where it went and the account ([`Registry::admin_stamp`]); every player of
+    /// the world gets the block changes on its map-data connection, and the stamp is kept, in
+    /// memory only, as the admin's last for [`WorldHost::unstamp`].
+    pub(crate) fn stamp(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        name: &str,
+        blueprint: &Blueprint,
+        rotation: Option<QuarterTurn>,
+    ) -> Result<Stamped, StampRefusal> {
+        let session = self
+            .session_of_account(account)
+            .ok_or(StampRefusal::NotInWorld)?;
+        let world = self
+            .registry
+            .world_of(session)
+            .ok_or(StampRefusal::NotInWorld)?;
+        let view = self
+            .registry
+            .instance(world)
+            .and_then(|instance| instance.player(session))
+            .ok_or(StampRefusal::NotInWorld)?;
+        let facing = QuarterTurn::of_yaw(view.rotation.yaw);
+        let rotation = rotation.unwrap_or(facing);
+        let extent = stamp::turned_extent(blueprint, rotation).ok_or(StampRefusal::Empty)?;
+        let origin = stamp::front_origin(block_of(view.position), facing, extent)
+            .ok_or(StampRefusal::OutOfRange)?;
+        let plan = stamp::plan_stamp(blueprint, origin, rotation, &self.registry.content().blocks)
+            .map_err(|error| match error {
+                PlanError::TooLarge { voxels } => StampRefusal::TooLarge { voxels },
+                PlanError::OutOfRange => StampRefusal::OutOfRange,
+            })?;
+        if plan.cells.is_empty() {
+            return Err(StampRefusal::Empty);
+        }
+        let [x, y, z] = origin;
+        // The store's form for an account in the audit log.
+        let note = format!(
+            "{name} at {x}, {y}, {z} turned {}; asked in chat by account:{}",
+            rotation.degrees(),
+            account.0
+        );
+        let outcome = self
+            .registry
+            .admin_stamp(store, Actor::server(), world, &plan.cells, Some(&note))
+            .map_err(StampRefusal::World)?;
+        if let Some(wear) = self.wear.get_mut(&world) {
+            for cell in &outcome.previous {
+                wear.forget(cell.pos.to_array());
+            }
+        }
+        let players = outcome.events.len();
+        debug!(
+            account = %account,
+            stand_ins = plan.stand_ins,
+            unmapped = plan.unmapped,
+            entities = plan.entities,
+            "blueprint stamp planned and placed"
+        );
+        self.route(outcome.events, None);
+        if !outcome.previous.is_empty() {
+            self.stamps.insert(
+                account,
+                LastStamp {
+                    world,
+                    name: name.to_owned(),
+                    cells: outcome.previous,
+                },
+            );
+        }
+        Ok(Stamped {
+            origin,
+            rotation,
+            changed: outcome.changed,
+            unchanged: outcome.unchanged,
+            refused: outcome.refused,
+            skipped: plan.skipped,
+            unmapped: plan.unmapped,
+            entities: plan.entities,
+            players,
+        })
+    }
+
+    /// `!unstamp`: takes back the last stamp of `account` ([`Registry::admin_unstamp`]), audited
+    /// like the stamp, and shows every player of its world the blocks as they are now: the
+    /// entry's own map cells where the terrain shows again. The stamp is forgotten unless the
+    /// world refused.
+    pub(crate) fn unstamp(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<Unstamped, StampRefusal> {
+        let last = self
+            .stamps
+            .remove(&account)
+            .ok_or(StampRefusal::NothingToTakeBack)?;
+        if self.registry.instance(last.world).is_none() {
+            self.stamps.insert(account, last);
+            return Err(StampRefusal::NotLoaded);
+        }
+        let note = format!(
+            "{} taken back; asked in chat by account:{}",
+            last.name, account.0
+        );
+        match self.registry.admin_unstamp(
+            store,
+            Actor::server(),
+            last.world,
+            &last.cells,
+            Some(&note),
+        ) {
+            Ok(outcome) => {
+                if let Some(wear) = self.wear.get_mut(&last.world) {
+                    for cell in &last.cells {
+                        wear.forget(cell.pos.to_array());
+                    }
+                }
+                self.route(outcome.events, None);
+                Ok(Unstamped {
+                    name: last.name,
+                    restored: outcome.restored,
+                    kept: outcome.kept,
+                    refused: outcome.refused,
+                })
+            }
+            Err(error) => {
+                self.stamps.insert(account, last);
+                Err(StampRefusal::World(error))
+            }
+        }
+    }
+
     // ----- game actions (crate::world::actions) ---------------------------------------------
 
     /// Delivers the frames of an action of `from`'s player to the other players of its world
@@ -1545,6 +2711,15 @@ impl WorldHost {
             {
                 continue;
             }
+            // Block changes travel on the map-data connection ([`build`]).
+            if let WorldEvent::BlocksChanged(changes) = &event {
+                if let Some(world) = self.registry.world_of(to) {
+                    let positions: Vec<[i32; 3]> =
+                        changes.iter().map(|change| change.pos.to_array()).collect();
+                    self.show_cells(&[to], world, &positions);
+                }
+                continue;
+            }
             let messages = self.encode(&event);
             if messages.is_empty() {
                 trace!(
@@ -1567,14 +2742,10 @@ impl WorldHost {
     /// The wire messages of one event (module docs; movement is handled by [`WorldHost::tick`]).
     fn encode(&self, event: &WorldEvent) -> Vec<RawMessage> {
         match event {
-            WorldEvent::PlayerSpawned(view) => vec![protocol::player_full_data(
-                view.entity.0,
-                view.position,
-                self.classes.wire(view.class),
-            )],
+            WorldEvent::PlayerSpawned(view) => vec![self.arrival(view)],
             WorldEvent::PlayerDespawned { entity } => vec![protocol::player_removed(entity.0)],
             WorldEvent::ClassChanged { entity, class } => match self.classes.wire(*class) {
-                Some(wire) => vec![protocol::class_update(entity.0, wire)],
+                Some(wire) => vec![self.class_change(*entity, wire)],
                 None => {
                     debug!(class = %class, "the class has no wire number; its change is not sent");
                     Vec::new()
@@ -1582,6 +2753,77 @@ impl WorldHost {
             },
             _ => Vec::new(),
         }
+    }
+
+    /// The member whose player is `entity`.
+    fn member_of(&self, entity: EntityId) -> Option<&Member> {
+        self.members.values().find(|member| member.entity == entity)
+    }
+
+    /// The ids the own entity of `entity`'s player got: its entity id and those of what it embeds.
+    fn own_ids(&self, entity: EntityId) -> OwnIds {
+        OwnIds {
+            entity: entity.0,
+            embedded: self
+                .member_of(entity)
+                .map(|member| member.embedded.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// `WORLD_PLAYER_FULL_DATA` of the player `view`: with a generic profile, its others' view
+    /// ([`OtherView::render`]) with its name, class, position, facing, current health and the
+    /// ability ids its own entity got; otherwise, or for a class without a wire number, troved's
+    /// minimal entity (module docs).
+    fn arrival(&self, view: &PlayerView) -> RawMessage {
+        let class = self.classes.wire(view.class);
+        let (Some(others), Some(class)) = (&self.others, class) else {
+            return protocol::player_full_data(
+                view.entity.0,
+                view.position,
+                view.rotation.yaw,
+                class,
+            );
+        };
+        let at = view.position;
+        let member = self.member_of(view.entity);
+        let health = member
+            .and_then(|member| member.health.as_ref())
+            .map(|health| health.now);
+        let name = member
+            .and_then(|member| member.shown_name.clone())
+            .or_else(|| view.name.clone())
+            .unwrap_or_default();
+        let profile = PlayerProfile::new(name, class, [at.x, at.y, at.z])
+            .facing(view.rotation.yaw)
+            .with_health(health);
+        protocol::player_full_data_of(
+            view.entity.0,
+            &others.render(&profile, &self.own_ids(view.entity)),
+        )
+    }
+
+    /// What the other players get when `entity`'s player switches to the class `wire`: an update
+    /// of its entity. With a generic profile it carries the ability bar and the class component
+    /// as the others' view has them, the bar with the ids its own entity got, in the order of the
+    /// official update's leading components (0x194 before 0x14, s1-gameplay-messages section 4.3);
+    /// otherwise the class component alone ([`protocol::class_update`]).
+    ///
+    /// The bar is the template's, the starter class's, whatever the class: the own entity keeps it
+    /// too until the classes' own bars exist (docs/showcase.md, step P5, which puts the new class's
+    /// bar here).
+    fn class_change(&self, entity: EntityId, wire: i64) -> RawMessage {
+        let Some((others, class)) = self
+            .others
+            .as_ref()
+            .and_then(|others| Some((others, others.class_component(wire)?)))
+        else {
+            return protocol::class_update(entity.0, wire);
+        };
+        let mut components = Vec::with_capacity(2);
+        components.extend(others.ability_bar(&self.own_ids(entity)));
+        components.push(class);
+        protocol::entity_update(entity.0, &components)
     }
 
     /// Whether the player of `to` is told of the player entity `about`: always, unless `about` is
@@ -1634,6 +2876,37 @@ impl WorldHost {
         }
     }
 
+    /// Queues `frame` for the map-data connection of `to`'s player, after the entry's map data.
+    /// Puppets have none, and a frame for them is dropped.
+    pub(crate) fn send_map(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
+        let Some(member) = self.members.get_mut(&to) else {
+            trace!(session = %to, "map data for a player no longer in a world");
+            return;
+        };
+        let Some(map) = &member.map else {
+            return;
+        };
+        match map.push_frame(frame, delivery) {
+            Pushed::Queued => {}
+            Pushed::Dropped => {
+                member.dropped += 1;
+                if member.dropped.is_power_of_two() {
+                    debug!(
+                        account = %member.account,
+                        dropped = member.dropped,
+                        "map-data outbox full; a map message dropped"
+                    );
+                }
+            }
+            Pushed::FellBehind => info!(
+                account = %member.account,
+                "the client fell too far behind on map data (its outbox is full); its map-data \
+                 connection closes"
+            ),
+            Pushed::Gone => trace!(session = %to, "map-data outbox closed"),
+        }
+    }
+
     fn current_rotation(&self, session: SessionId) -> Option<Rotation> {
         let world = self.registry.world_of(session)?;
         Some(self.registry.instance(world)?.player(session)?.rotation)
@@ -1655,14 +2928,32 @@ mod tests {
         host: WorldHost,
         hub: WorldId,
         spawn: [f32; 3],
+        /// The map-data outboxes of the clients joined, by session.
+        maps: HashMap<u64, OutboxReader>,
     }
 
     impl Fixture {
         fn new() -> Self {
+            Self::start(None)
+        }
+
+        /// A host streaming the hub's columns: the synthetic 2 x 2 entry of
+        /// [`columns::tests::sample_entry`] around the spawn, ground at 40.
+        fn streaming(settings: MapStreamSettings) -> Self {
+            let columns = HubColumns::from_entry(&columns::tests::sample_entry()).unwrap();
+            Self::start(Some(MapStream {
+                columns: Arc::new(columns),
+                settings: Some(settings),
+            }))
+        }
+
+        fn start(map: Option<MapStream>) -> Self {
             let mut store = Store::open_in_memory().unwrap();
             let content = tables::placeholder();
             let classes = ClassNumbering::observed(&content.classes);
-            let (host, worlds) = WorldHost::start(&mut store, content, classes).unwrap();
+            let radius = Some(trove_world::provisional::DEFAULT_INTEREST_RADIUS);
+            let (host, worlds) =
+                WorldHost::start(&mut store, content, classes, radius, map, None).unwrap();
             assert_eq!(worlds.len(), 1);
             let hub = worlds[0].world.id;
             let spawn = host.registry().instance(hub).unwrap().spawn();
@@ -1671,6 +2962,7 @@ mod tests {
                 host,
                 hub,
                 spawn: [spawn.x, spawn.y, spawn.z],
+                maps: HashMap::new(),
             }
         }
 
@@ -1701,6 +2993,12 @@ mod tests {
             seat: Seat,
         ) -> (OutboxReader, Vec<RawMessage>) {
             let (outbox, reader) = outbox();
+            // A client's map-data connection; its reader is kept for the test to look at.
+            let map = (seat == Seat::Client).then(|| {
+                let (map, map_reader) = map_outbox();
+                self.maps.insert(session, map_reader);
+                map
+            });
             let direct = self
                 .host
                 .join(
@@ -1711,7 +3009,11 @@ mod tests {
                         account,
                         entity: EntityId(entity),
                         outbox,
+                        map,
                         seat,
+                        // Ability ids as troved's counter would give them, after the entity's.
+                        embedded: (1..=3).map(|n| entity * 1000 + n).collect(),
+                        shown_name: None,
                     },
                 )
                 .unwrap();
@@ -1782,6 +3084,7 @@ mod tests {
             Some(protocol::ShownPlayer {
                 entity: 41,
                 position: Some(f.spawn),
+                yaw: Some(0.0),
                 class: Some(9),
             })
         );
@@ -1835,6 +3138,258 @@ mod tests {
         let left = drain(&mut to_alice);
         assert_eq!(left.len(), 1);
         assert_eq!(protocol::parse_player_removed(&left[0]), Some(42));
+    }
+
+    #[test]
+    fn map_frames_reach_only_the_players_map_data_connection() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join_seat(2, bob, 42, Seat::Puppet { visible: true });
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        let change = protocol::block_change([16, 80, 112], &[]);
+        f.host
+            .send_map(SessionId(1), vec![change.clone()], Delivery::Reliable);
+        let mut map = f.maps.remove(&1).unwrap();
+        assert_eq!(drain_frames(&mut map), vec![vec![change.clone()]]);
+        assert!(
+            drain(&mut to_alice).is_empty(),
+            "not on the world connection"
+        );
+        // A puppet has no map-data connection: nothing goes anywhere.
+        f.host
+            .send_map(SessionId(2), vec![change.clone()], Delivery::Reliable);
+        assert!(drain(&mut to_bob).is_empty());
+        // A frame that must not be missed and does not fit closes the map-data connection; a
+        // lossy one is dropped.
+        let big = protocol::map_column(0, 0, bytes::Bytes::from(vec![0; 64 * 1024]), None, false);
+        let fits = MAP_OUTBOX_BYTES / big.encoded_len();
+        for _ in 0..fits {
+            f.host
+                .send_map(SessionId(1), vec![big.clone()], Delivery::Lossy);
+        }
+        assert!(!map.fell_behind().is_cancelled());
+        // What is left is less than one more such frame.
+        f.host
+            .send_map(SessionId(1), vec![big.clone()], Delivery::Lossy);
+        assert!(
+            !map.fell_behind().is_cancelled(),
+            "lossy frames are dropped"
+        );
+        f.host.send_map(SessionId(1), vec![big], Delivery::Reliable);
+        assert!(map.fell_behind().is_cancelled());
+        assert!(map.queued_bytes() <= MAP_OUTBOX_BYTES);
+    }
+
+    /// The columns of the `WORLD_MAP_DATA` frames in `frames`, in order, each frame holding one
+    /// message; the unload notices go to `unloaded`.
+    fn streamed(frames: Vec<Vec<RawMessage>>, unloaded: &mut Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+        let mut columns = Vec::new();
+        for frame in frames {
+            assert_eq!(frame.len(), 1, "one message per frame");
+            let message = &frame[0];
+            if message.type_id == wire::MapdataColumnNotice::TYPE_ID {
+                let notice = wire::MapdataColumnNotice::from_raw(message).unwrap();
+                unloaded.push((notice.x.unwrap_or(0), notice.z.unwrap_or(0)));
+                continue;
+            }
+            let column = wire::WorldMapData::from_raw(message).unwrap();
+            assert_eq!(
+                column.entry_column, None,
+                "streamed columns carry no field 4"
+            );
+            columns.push((column.x.unwrap_or(0), column.z.unwrap_or(0)));
+        }
+        columns
+    }
+
+    const ENTRY: [(i32, i32); 4] = [(48, 48), (64, 48), (48, 64), (64, 64)];
+
+    #[test]
+    fn columns_stream_nearest_first_within_the_budget_and_the_radius() {
+        let settings = MapStreamSettings {
+            radius: 64,
+            unload: false,
+        };
+        let mut f = Fixture::streaming(settings);
+        // The hub's spawn is on the entry's ground, in the column (48, 64).
+        assert_eq!(f.spawn, [63.5, 41.0, 64.5]);
+        let alice = f.account("Alice");
+        let (_to_alice, _) = f.join(1, alice, 41);
+        let mut map = f.maps.remove(&1).unwrap();
+        let mut unloaded = Vec::new();
+        // Nothing at the join: the entry's map data is on its way.
+        assert!(drain_frames(&mut map).is_empty());
+        // The first movement tick sends the first batch: the nearest columns the entry did not
+        // send.
+        f.step(1, [0.0, 0.0, 0.0]);
+        let first = streamed(drain_frames(&mut map), &mut unloaded);
+        assert_eq!(first.len(), columns::COLUMNS_PER_FRAME);
+        let here = (48, 64);
+        let distance = |c: &(i32, i32)| columns::column_distance(*c, here);
+        assert!(first.windows(2).all(|w| distance(&w[0]) <= distance(&w[1])));
+        assert_eq!(distance(&first[0]), 16);
+        // Ring 1 holds 8 columns, 3 of them the entry's.
+        assert_eq!(first.iter().filter(|c| distance(c) == 16).count(), 5);
+        assert!(first.iter().all(|c| !ENTRY.contains(c)));
+
+        // Standing still, each movement tick sends the next batch until the radius is covered.
+        let mut all = first;
+        for _ in 0..10 {
+            f.step(1, [0.0, 0.0, 0.0]);
+            all.extend(streamed(drain_frames(&mut map), &mut unloaded));
+        }
+        let wanted = 9 * 9 - ENTRY.len();
+        assert_eq!(all.len(), wanted);
+        let distinct: HashSet<(i32, i32)> = all.iter().copied().collect();
+        assert_eq!(distinct.len(), wanted, "no column twice");
+        assert!(all.iter().all(|c| distance(c) <= 64));
+        assert!(all.iter().all(|c| c.0 % 16 == 0 && c.1 % 16 == 0));
+        assert!(unloaded.is_empty(), "unloading is off");
+        f.step(1, [-0.5, 0.0, 0.5]);
+        assert!(drain_frames(&mut map).is_empty(), "settled");
+
+        // A step into the next column east brings its new edge: 9 columns at x 48 + 16 + 64.
+        f.step(1, [16.0, 0.0, 0.0]);
+        let east = streamed(drain_frames(&mut map), &mut unloaded);
+        assert_eq!(east.len(), 9);
+        assert!(east.iter().all(|c| c.0 == 128 && !distinct.contains(c)));
+    }
+
+    #[test]
+    fn the_hub_widens_and_its_terrain_is_the_columns() {
+        let mut f = Fixture::streaming(MapStreamSettings::default());
+        let instance = f.host.registry().instance(f.hub).unwrap();
+        let (min, max) = columns::HUB_STREAM_BOUNDS;
+        assert_eq!(instance.config().bounds, Aabb::from_corners(min, max));
+        // The entry's ground and the flat ground beyond it.
+        assert!(!instance.block_at(BlockPos::new(60, 40, 60)).is_air());
+        assert!(instance.block_at(BlockPos::new(60, 41, 60)).is_air());
+        assert!(!instance.block_at(BlockPos::new(3000, 40, -3000)).is_air());
+        assert!(instance.block_at(BlockPos::new(3000, 41, -3000)).is_air());
+        // A player walks far out; a puppet gets no columns.
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        f.join(1, alice, 41);
+        f.join_seat(2, bob, 42, Seat::Puppet { visible: true });
+        f.moved(1, [3000.5, 41.0, 64.5]);
+        let at = f
+            .host
+            .registry()
+            .instance(f.hub)
+            .unwrap()
+            .player(SessionId(1));
+        assert_eq!(at.unwrap().position.x, 3000.5);
+        f.moved(2, [100.0, 41.0, 64.5]);
+    }
+
+    #[test]
+    fn a_full_map_outbox_holds_streaming_back() {
+        let mut f = Fixture::streaming(MapStreamSettings::default());
+        let alice = f.account("Alice");
+        f.join(1, alice, 41);
+        let mut map = f.maps.remove(&1).unwrap();
+        f.step(1, [0.0, 0.0, 0.0]);
+        drain_frames(&mut map);
+        // Something big waits on the map-data connection: no columns join it.
+        let big = protocol::map_column(0, 0, bytes::Bytes::from(vec![0; 600 * 1024]), None, false);
+        f.host.send_map(SessionId(1), vec![big], Delivery::Reliable);
+        f.step(1, [0.0, 0.0, 0.0]);
+        let mut unloaded = Vec::new();
+        assert_eq!(streamed(drain_frames(&mut map), &mut unloaded).len(), 1);
+        // Once it went out, streaming goes on.
+        f.step(1, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            streamed(drain_frames(&mut map), &mut unloaded).len(),
+            columns::COLUMNS_PER_FRAME
+        );
+        assert!(!map.fell_behind().is_cancelled());
+    }
+
+    #[test]
+    fn far_columns_unload_and_come_back_when_unloading_is_on() {
+        let settings = MapStreamSettings {
+            radius: 32,
+            unload: true,
+        };
+        let mut f = Fixture::streaming(settings);
+        let alice = f.account("Alice");
+        f.join(1, alice, 41);
+        let mut map = f.maps.remove(&1).unwrap();
+        let mut unloaded = Vec::new();
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            f.step(1, [0.0, 0.0, 0.0]);
+            got.extend(streamed(drain_frames(&mut map), &mut unloaded));
+        }
+        assert_eq!(got.len(), 5 * 5 - ENTRY.len());
+        assert!(unloaded.is_empty());
+        // 32 + 128 = 160 blocks: a walk of 400 east leaves every column so far behind.
+        let before: HashSet<(i32, i32)> = got.iter().copied().chain(ENTRY).collect();
+        f.step(1, [400.0, 0.0, 0.0]);
+        let far = streamed(drain_frames(&mut map), &mut unloaded);
+        assert_eq!(far.len(), columns::COLUMNS_PER_FRAME);
+        let gone: HashSet<(i32, i32)> = unloaded.iter().copied().collect();
+        assert_eq!(gone, before, "every column sent, the entry's included");
+        assert_eq!(gone.len(), unloaded.len(), "each once");
+        // Back at the spawn the entry's columns come again, as captured but for field 4.
+        unloaded.clear();
+        let mut back = Vec::new();
+        for _ in 0..4 {
+            f.step(1, [0.0, 0.0, 0.0]);
+            for frame in drain_frames(&mut map) {
+                if frame[0].type_id == wire::WorldMapData::TYPE_ID
+                    && ENTRY.contains(&{
+                        let c = wire::WorldMapData::from_raw(&frame[0]).unwrap();
+                        (c.x.unwrap_or(0), c.z.unwrap_or(0))
+                    })
+                {
+                    back.push(frame[0].clone());
+                }
+                streamed(vec![frame], &mut unloaded);
+            }
+        }
+        assert_eq!(back.len(), ENTRY.len());
+        let captured = columns::tests::sample_entry();
+        for message in &back {
+            assert!(message.field(4).is_none());
+            assert!(captured.iter().any(|c| c.field(2) == message.field(2)));
+        }
+        assert!(!unloaded.is_empty(), "the far columns went in turn");
+    }
+
+    #[test]
+    fn a_kept_facing_rides_once_in_the_next_movement_update() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join(2, bob, 42);
+        drain(&mut to_alice);
+        let yaw_of = |message: &RawMessage| {
+            protocol::parse_transform_yaw(message.field(1).unwrap().value.as_bytes().unwrap())
+        };
+        // The first update tells the facing troved holds, the default until a SetInput.
+        f.step(1, [1.0, 0.0, 1.0]);
+        assert_eq!(yaw_of(&drain(&mut to_bob)[0]), Some(0.0));
+        // Alice turns: the next update carries the new facing, the one after it none.
+        f.host.face(SessionId(1), 1.25);
+        f.step(1, [2.0, 0.0, 2.0]);
+        let turned = yaw_of(&drain(&mut to_bob)[0]).unwrap();
+        assert!((turned - 1.25).abs() < 1e-5, "{turned}");
+        f.step(1, [3.0, 0.0, 3.0]);
+        assert_eq!(yaw_of(&drain(&mut to_bob)[0]), None);
+        assert_eq!(
+            f.host.current_rotation(SessionId(1)).map(|r| r.yaw),
+            Some(1.25)
+        );
+        // Not a number, or a player not in a world: nothing kept, nothing sent.
+        f.host.face(SessionId(1), f32::NAN);
+        f.host.face(SessionId(9), 2.0);
+        assert_eq!(
+            f.host.current_rotation(SessionId(1)).map(|r| r.yaw),
+            Some(1.25)
+        );
+        assert!(drain(&mut to_bob).is_empty());
     }
 
     #[test]
@@ -1906,10 +3461,152 @@ mod tests {
         assert!(drain(&mut to_bob).is_empty());
     }
 
+    /// The synthetic generic profile's view, its 0x84 cut to a stranger's stub.
+    fn synthetic_view() -> Arc<OtherView> {
+        use crate::world::content::testing::{profile, stubs};
+        let template = profile::template(b"zq.template.marker.host");
+        let stubs = stubs::stubs(&[(0x84, vec![0x00, 0x01, 0x1e], true)]);
+        Arc::new(OtherView::new(&template, Some(&stubs)).unwrap())
+    }
+
+    /// An arrival's entity, parsed.
+    fn shown_entity(message: &RawMessage) -> trove_content::binfab::Entity {
+        let stream = message.field(1).unwrap().value.as_bytes().unwrap();
+        let blob = protocol::read_zlib_unfinished(stream).unwrap();
+        trove_content::binfab::parse_entity(&blob)
+            .unwrap()
+            .into_owned()
+    }
+
+    /// The ids of the entities a body embeds, depth first.
+    fn embedded_in(body: &[u8]) -> Vec<i64> {
+        use trove_content::binfab::{Pointer, Value, parse_sections};
+        fn walk(value: &Value<'_>, ids: &mut Vec<i64>) {
+            match value {
+                Value::Pointer(Pointer::Entity(entity)) => {
+                    ids.push(entity.id);
+                    for (_, body) in &entity.components {
+                        ids.extend(embedded_in(body));
+                    }
+                }
+                Value::Vector { items, .. } => items.iter().for_each(|item| walk(item, ids)),
+                Value::Object(object) => object.fields.iter().for_each(|f| walk(&f.value, ids)),
+                _ => {}
+            }
+        }
+        let mut ids = Vec::new();
+        for field in parse_sections(body).sections.iter().flat_map(|s| &s.fields) {
+            walk(&field.value, &mut ids);
+        }
+        ids
+    }
+
+    /// The name, class, health and embedded ids an arrival shows.
+    fn shown_profile(entity: &trove_content::binfab::Entity) -> (String, i64, f64, Vec<i64>) {
+        use trove_content::binfab::parse_sections;
+        let name = parse_sections(entity.component(0x00).unwrap());
+        let class = parse_sections(entity.component(0x14).unwrap());
+        let health = parse_sections(entity.component(0x02).unwrap());
+        (
+            name.sections[1].str(2).unwrap().to_owned(),
+            class.root().unwrap().get(2).unwrap().as_zigzag().unwrap(),
+            health
+                .sections
+                .iter()
+                .find_map(|section| section.get(22)?.as_f64())
+                .unwrap(),
+            embedded_in(entity.component(0x194).unwrap()),
+        )
+    }
+
+    /// The components of an entity update, in order.
+    fn update_components(message: &RawMessage) -> Vec<(u64, Vec<u8>)> {
+        let run = message.field(1).unwrap().value.as_bytes().unwrap();
+        // Framed as an entity, the run parses as one.
+        let mut blob = vec![0x00, 0x00];
+        trove_content::varint::write_uleb(run.len() as u64, &mut blob);
+        blob.extend_from_slice(run);
+        let entity = trove_content::binfab::parse_entity(&blob).unwrap();
+        entity
+            .components
+            .iter()
+            .map(|(kind, body)| (*kind, body.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn with_a_generic_profile_players_see_each_others_full_entity() {
+        let mut f = Fixture::new();
+        f.host.set_player_health(Some(1000.0));
+        f.host.set_others_view(Some(synthetic_view()));
+        let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, direct) = f.join(2, bob, 42);
+
+        // Bob is shown Alice: her name, class (a fresh account's adventurer, 9), position,
+        // facing, health and the ability ids her own entity got.
+        assert_eq!(direct.len(), 1);
+        let shown = protocol::parse_player_full_data(&direct[0]).unwrap();
+        assert_eq!(
+            (shown.entity, shown.position, shown.yaw, shown.class),
+            (41, Some(f.spawn), Some(0.0), Some(9))
+        );
+        let entity = shown_entity(&direct[0]);
+        assert_eq!(entity.id, 41);
+        assert_eq!(
+            shown_profile(&entity),
+            ("Alice".to_owned(), 9, 1000.0, vec![41_001, 41_002, 41_003])
+        );
+        assert_eq!(
+            entity.component(0x84),
+            Some(&[0x00, 0x01, 0x1e][..]),
+            "the stub"
+        );
+        // Alice is shown Bob the same way.
+        let told = drain(&mut to_alice);
+        assert_eq!(told.len(), 1);
+        assert_eq!(
+            shown_profile(&shown_entity(&told[0])),
+            ("Bob".to_owned(), 9, 1000.0, vec![42_001, 42_002, 42_003])
+        );
+
+        // Alice switches class and turns: Bob gets the ability bar with her ids, then the class.
+        f.host.face(SessionId(1), 1.25);
+        f.host.set_class(&mut f.store, SessionId(1), 6).unwrap();
+        let told = drain(&mut to_bob);
+        assert_eq!(told.len(), 1);
+        assert_eq!(protocol::parse_class_update(&told[0]), Some((41, 6)));
+        let components = update_components(&told[0]);
+        let kinds: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, [0x194, 0x14]);
+        assert_eq!(components[0].1, entity.component(0x194).unwrap());
+
+        // Alice is hurt; a newcomer sees her current health, class and facing.
+        f.host
+            .members
+            .get_mut(&SessionId(1))
+            .unwrap()
+            .health
+            .as_mut()
+            .unwrap()
+            .now = 400.0;
+        let (_to_carol, direct) = f.join(3, carol, 43);
+        let alice_shown = direct
+            .iter()
+            .find(|m| protocol::parse_player_full_data(m).unwrap().entity == 41)
+            .unwrap();
+        let shown = protocol::parse_player_full_data(alice_shown).unwrap();
+        assert!((shown.yaw.unwrap() - 1.25).abs() < 1e-5, "{shown:?}");
+        assert_eq!(
+            shown_profile(&shown_entity(alice_shown)),
+            ("Alice".to_owned(), 6, 400.0, vec![41_001, 41_002, 41_003])
+        );
+    }
+
     #[test]
     fn a_full_outbox_drops_movement_and_closes_on_what_must_not_be_missed() {
         let (outbox, mut reader) = outbox();
-        let tick = protocol::transform_update(1, [0.0; 3], Some([0.0; 3]));
+        let tick = protocol::transform_update(1, [0.0; 3], Some([0.0; 3]), None);
         let mut queued = 0;
         while outbox.push(tick.clone(), Delivery::Lossy) == Pushed::Queued {
             queued += 1;
@@ -1919,7 +3616,7 @@ mod tests {
         assert!(!reader.fell_behind().is_cancelled(), "movement is lossy");
         assert_eq!(
             outbox.push(
-                protocol::player_full_data(2, Position::new(0.0, 0.0, 0.0), None),
+                protocol::player_full_data(2, Position::new(0.0, 0.0, 0.0), 0.0, None),
                 Delivery::Reliable
             ),
             Pushed::FellBehind
@@ -1938,12 +3635,12 @@ mod tests {
 
     #[test]
     fn the_outbox_is_bounded_in_bytes_as_well() {
-        // Today's updates are small enough for the message bound to come first; larger messages
-        // (a block-edit form, say) meet the byte bound.
+        // Movement is small enough for the message bound to come first; arrivals and class changes
+        // of a generic profile (16 KiB here) meet the byte bound after a few dozen.
         let (outbox, reader) = outbox();
         let large = RawMessage {
             type_id: wire::WorldEntityUpdate::TYPE_ID,
-            fields: vec![trove_codec::RawField::bytes(1, vec![0; 4096])],
+            fields: vec![trove_codec::RawField::bytes(1, vec![0; 16 * 1024])],
         };
         let mut queued = 0;
         while outbox.push(large.clone(), Delivery::Lossy) == Pushed::Queued {
@@ -2303,6 +4000,95 @@ mod tests {
     }
 
     #[test]
+    fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
+        let mut f = Fixture::new();
+        f.host.set_player_health(Some(1000.0));
+        let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join(2, bob, 42);
+        // A hidden puppet beside Alice too: never a target of a client's attack.
+        let (mut to_carol, _) = f.join_seat(3, carol, 43, Seat::Puppet { visible: false });
+        f.step(2, [2.0, 0.0, 0.0]);
+        f.step(3, [0.0, 0.0, 2.0]);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        drain(&mut to_carol);
+        let now = Instant::now();
+        // PvE: an ability within reach of Bob does nothing to him.
+        assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 0);
+        assert!(drain(&mut to_bob).is_empty());
+
+        // PvP on: the ability costs Bob twice PVP_HIT_SHARE, half again on a critical hit.
+        let hub = f.hub;
+        assert!(
+            f.host
+                .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
+                .unwrap()
+        );
+        assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 1);
+        let hit = drain_frames(&mut to_bob).remove(0);
+        assert_eq!(
+            names(&hit),
+            ["SetHealthLocal", "DamageReceived", "CancelFishing"]
+        );
+        let (entity, health) = set_health(&hit[0]).unwrap();
+        assert_eq!(entity, 42);
+        assert!(health == 840 || health == 760, "{health}");
+        assert_eq!(
+            names(&drain_frames(&mut to_alice).remove(0)),
+            [
+                "SetHealthLocal",
+                "DamageReceived",
+                "CancelFishing",
+                "QueueCombatText",
+                "OnDamageDealt"
+            ]
+        );
+        // The hidden puppet sees Bob's hit, as puppets see everyone, but takes none.
+        assert!(
+            drain(&mut to_carol)
+                .iter()
+                .all(|message| set_health(message).is_none_or(|(entity, _)| entity != 43)),
+            "the hidden puppet was not hit"
+        );
+
+        // More hits until a knockout: Bob's health shows 1, then comes back in full, and he is
+        // sent to the spawn.
+        let mut knocked_out = false;
+        for _ in 0..10 {
+            f.host.strike(SessionId(1), Strike::Ability, now);
+            let frames = drain_frames(&mut to_bob);
+            if frames.len() == 2 {
+                assert_eq!(set_health(&frames[0][0]), Some((42, 1)));
+                let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+                assert_eq!(
+                    names(&frames[1]),
+                    [update.as_str(), "SetHealthLocal", "TeleportTo"]
+                );
+                assert_eq!(set_health(&frames[1][1]), Some((42, 1000)));
+                knocked_out = true;
+                break;
+            }
+        }
+        assert!(knocked_out, "no knockout within ten hits");
+
+        // The switch is stored: a restarted host has it; switched off, hits stop.
+        let content = tables::placeholder();
+        let classes = ClassNumbering::observed(&content.classes);
+        let (again, _) =
+            WorldHost::start(&mut f.store, content, classes, None, None, None).unwrap();
+        assert!(again.pvp(hub));
+        assert!(
+            f.host
+                .set_pvp(&mut f.store, Actor::server(), hub, false, None)
+                .unwrap()
+        );
+        drain(&mut to_bob);
+        assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 0);
+        assert!(drain(&mut to_bob).is_empty());
+    }
+
+    #[test]
     fn a_mobs_hits_cost_a_player_health_that_comes_back() {
         let mut f = Fixture::new();
         f.host.set_player_health(Some(1000.0));
@@ -2469,5 +4255,284 @@ mod tests {
             vec![(vec![protocol::end_interaction(41)], Delivery::Reliable)],
         );
         assert!(drain(&mut to_bob).is_empty());
+    }
+
+    // ----- block edits ---------------------------------------------------------------------
+
+    /// The placeholder palette's colour block, as a held item names it.
+    const PLAZA_ITEM: &str = "placeable/block/color/placeholder_plaza";
+
+    fn place(pos: [i32; 3]) -> BuildRequest {
+        BuildRequest::Place {
+            pos,
+            item: bytes::Bytes::from_static(PLAZA_ITEM.as_bytes()),
+        }
+    }
+
+    /// The cells of the block changes on `session`'s map-data connection: (block, override).
+    fn changed(f: &mut Fixture, session: u64) -> Vec<([i32; 3], CellOverride)> {
+        let map = f.maps.get_mut(&session).unwrap();
+        drain(map)
+            .iter()
+            .filter_map(protocol::parse_block_change)
+            .flat_map(|(corner, cells)| {
+                cells.into_iter().map(move |cell| {
+                    let i = i32::from(cell.cell);
+                    let pos = [
+                        corner[0] + i % 16,
+                        corner[1] + i / 256,
+                        corner[2] + i / 16 % 16,
+                    ];
+                    (pos, cell)
+                })
+            })
+            .collect()
+    }
+
+    /// One `MAPDATA_BLOCK_DAMAGE`: block, amount, maximum health, hitter.
+    type Damage = ([i32; 3], i32, Option<u32>, Option<u64>);
+
+    /// The block damage on `session`'s map-data connection.
+    fn damaged(f: &mut Fixture, session: u64) -> Vec<Damage> {
+        let map = f.maps.get_mut(&session).unwrap();
+        drain(map)
+            .iter()
+            .filter_map(|message| wire::MapdataBlockDamage::from_raw(message).ok())
+            .map(|d| {
+                let pos = [d.x, d.y, d.z].map(|v| v.unwrap_or(0));
+                (pos, d.amount.unwrap_or(0), d.max_health, d.actor_entity_id)
+            })
+            .collect()
+    }
+
+    use crate::protocol::CellOverride;
+
+    /// A cell as the test reads it back by H-A: the data word with its low 16 bits 0.
+    fn cell_of(change: &CellOverride) -> (u16, u32, u16) {
+        (change.kind, change.data, change.light)
+    }
+
+    #[test]
+    fn placed_and_broken_blocks_reach_every_player_and_refusals_only_the_editor() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        f.join(1, alice, 41);
+        f.join(2, bob, 42);
+        let now = Instant::now();
+        // Outside the protected plaza (x 47 to 79), on the flat ground (top at y 84).
+        f.step(1, [40.0, 0.0, 0.0]);
+        let target = [105, 85, 64];
+        f.host.build(SessionId(1), place(target), now);
+        for session in [1, 2] {
+            let cells = changed(&mut f, session);
+            assert_eq!(cells.len(), 1, "session {session}");
+            assert_eq!(cells[0].0, target);
+            // H-A carries data >> 16: 0x80.
+            assert_eq!((cells[0].1.kind, cells[0].1.data >> 16), (24, 0x80));
+        }
+        // Placing into a block is refused: the editor gets the block back, Bob nothing.
+        f.host.build(SessionId(1), place(target), now);
+        let cells = changed(&mut f, 1);
+        assert_eq!(cells.len(), 1);
+        assert_eq!(
+            cell_of(&cells[0].1),
+            (24, 0x0080_0000, 0),
+            "H-A keeps data >> 16"
+        );
+        assert!(changed(&mut f, 2).is_empty());
+        // The block tool takes it away: air with sky light for both.
+        f.host
+            .build(SessionId(1), BuildRequest::Destroy { pos: target }, now);
+        for session in [1, 2] {
+            let cells = changed(&mut f, session);
+            assert_eq!(cells.len(), 1);
+            assert_eq!(cell_of(&cells[0].1), (0, 0, build::AIR_LIGHT));
+        }
+        // Inside the plaza: refused, the editor alone gets the cell back.
+        f.step(1, [0.0, 0.0, 0.0]);
+        let plaza = [64, 85, 66];
+        f.host.build(SessionId(1), place(plaza), now);
+        let cells = changed(&mut f, 1);
+        assert_eq!(cells.len(), 1);
+        assert_eq!((cells[0].0, cells[0].1.kind), (plaza, 0));
+        assert!(changed(&mut f, 2).is_empty());
+        let floor = [64, 84, 66];
+        f.host
+            .build(SessionId(1), BuildRequest::Destroy { pos: floor }, now);
+        let cells = changed(&mut f, 1);
+        assert_eq!(cells.len(), 1);
+        assert_ne!(cells[0].1.kind, 0, "the plaza's floor comes back");
+        assert!(changed(&mut f, 2).is_empty());
+        // Out of reach, or an item that places no block: refused alike.
+        f.host.build(SessionId(1), place([63 + 30, 85, 64]), now);
+        f.host.build(
+            SessionId(1),
+            BuildRequest::Place {
+                pos: [64, 85, 66],
+                item: bytes::Bytes::from_static(b"placeable/crafting/forge_basic"),
+            },
+            now,
+        );
+        assert_eq!(changed(&mut f, 1).len(), 2);
+        assert!(changed(&mut f, 2).is_empty());
+        assert_eq!(f.host.registry().instance(f.hub).unwrap().edit_count(), 1);
+    }
+
+    #[test]
+    fn damaged_blocks_regrow_unless_they_go() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        f.join(1, alice, 41);
+        f.join(2, bob, 42);
+        f.step(1, [40.0, 0.0, 0.0]);
+        let start = Instant::now();
+        let ground = [104, 84, 64];
+        let air = [104, 90, 64];
+        f.host.build(
+            SessionId(1),
+            BuildRequest::Damage {
+                positions: vec![ground, air],
+            },
+            start,
+        );
+        let hit = (
+            ground,
+            build::HIT_DAMAGE as i32,
+            Some(build::BLOCK_MAX_HEALTH),
+            Some(41),
+        );
+        for session in [1, 2] {
+            assert_eq!(damaged(&mut f, session), [hit], "air takes no damage");
+        }
+        // Another hit 3 s later, then 5 s of quiet: the whole damage regrows in one step, to
+        // both, without maximum or hitter.
+        let later = start + Duration::from_secs(3);
+        f.host.build(
+            SessionId(1),
+            BuildRequest::Damage {
+                positions: vec![ground],
+            },
+            later,
+        );
+        for session in [1, 2] {
+            assert_eq!(damaged(&mut f, session).len(), 1);
+        }
+        f.host.think(start + build::REGROW_AFTER);
+        assert!(
+            damaged(&mut f, 1).is_empty(),
+            "five seconds after the last hit"
+        );
+        f.host.think(later + build::REGROW_AFTER);
+        let regrowth = (ground, -2 * build::HIT_DAMAGE as i32, None, None);
+        for session in [1, 2] {
+            assert_eq!(damaged(&mut f, session), [regrowth]);
+        }
+        // A block hit and then taken away does not regrow.
+        f.host.build(
+            SessionId(1),
+            BuildRequest::Damage {
+                positions: vec![ground],
+            },
+            later,
+        );
+        f.host
+            .build(SessionId(1), BuildRequest::Destroy { pos: ground }, later);
+        damaged(&mut f, 1);
+        f.host.think(later + 2 * build::REGROW_AFTER);
+        assert!(damaged(&mut f, 1).is_empty());
+        assert_eq!(changed(&mut f, 2).len(), 1, "Bob saw it go");
+    }
+
+    #[test]
+    fn stored_edits_reach_players_who_enter_after_a_restart() {
+        let mut f = Fixture::new();
+        let alice = f.account("Alice");
+        f.join(1, alice, 41);
+        f.step(1, [40.0, 0.0, 0.0]);
+        let now = Instant::now();
+        let (kept, gone) = ([105, 85, 64], [104, 84, 64]);
+        f.host.build(SessionId(1), place(kept), now);
+        f.host
+            .build(SessionId(1), BuildRequest::Destroy { pos: gone }, now);
+        f.host.leave(&mut f.store, SessionId(1));
+        f.host.flush_all(&mut f.store).unwrap();
+        // A new host on the same store, as after a restart.
+        let content = tables::placeholder();
+        let classes = ClassNumbering::observed(&content.classes);
+        let (host, _) = WorldHost::start(&mut f.store, content, classes, None, None, None).unwrap();
+        f.host = host;
+        let bob = f.account("Bob");
+        f.join(2, bob, 42);
+        let mut cells = changed(&mut f, 2);
+        cells.sort_by_key(|(pos, _)| *pos);
+        assert_eq!(cells.len(), 2);
+        assert_eq!((cells[0].0, cells[0].1.kind), (gone, 0));
+        assert_eq!(
+            (cells[1].0, cell_of(&cells[1].1)),
+            (kept, (24, 0x0080_0000, 0))
+        );
+    }
+
+    #[test]
+    fn with_the_entrys_columns_a_refusal_puts_the_captured_cell_back() {
+        let columns = HubColumns::from_entry(&columns::tests::sample_entry()).unwrap();
+        let mut f = Fixture::start(Some(MapStream {
+            columns: Arc::new(columns),
+            settings: None,
+        }));
+        // Without streaming the hub keeps its bounds, and stands on the columns' ground.
+        let instance = f.host.registry().instance(f.hub).unwrap();
+        let (min, max) = trove_world::provisional::HUB_BOUNDS;
+        assert_eq!(instance.config().bounds, Aabb::from_corners(min, max));
+        assert_eq!(f.spawn[1], 41.0);
+        let alice = f.account("Alice");
+        f.join(1, alice, 41);
+        let now = Instant::now();
+        // The plaza's grass: refused, the captured grass comes back (kind 2, its data).
+        f.host.build(
+            SessionId(1),
+            BuildRequest::Destroy { pos: [63, 40, 64] },
+            now,
+        );
+        let cells = changed(&mut f, 1);
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cell_of(&cells[0].1), (2, 0x0001_0000, 0));
+        // Air above it, and the stone below, the same way.
+        f.host.build(SessionId(1), place([63, 41, 64]), now);
+        f.host.build(
+            SessionId(1),
+            BuildRequest::Destroy { pos: [62, 38, 64] },
+            now,
+        );
+        let cells = changed(&mut f, 1);
+        assert_eq!(cell_of(&cells[0].1), (0, 0, build::AIR_LIGHT));
+        assert_eq!(cell_of(&cells[1].1), (3, 0x0001_0000, 0));
+    }
+
+    #[test]
+    fn a_probe_reaches_its_player_alone_in_front_of_it() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        f.join(1, alice, 41);
+        f.join(2, bob, 42);
+        let probe = Cell {
+            kind: 2,
+            data: 1 << 16,
+            light: 0,
+        };
+        // Facing +z (yaw 0): 2 blocks ahead, 1 up.
+        let at = f.host.probe(alice, probe).unwrap();
+        let [sx, sy, sz] = f.spawn.map(|v| v.floor() as i32);
+        assert_eq!(at, [sx, sy + 1, sz + 2]);
+        let cells = changed(&mut f, 1);
+        assert_eq!(cells.len(), 1);
+        assert_eq!((cells[0].0, cell_of(&cells[0].1)), (at, (2, 1 << 16, 0)));
+        assert!(changed(&mut f, 2).is_empty());
+        // Facing +x.
+        f.host.face(SessionId(1), std::f32::consts::FRAC_PI_2);
+        assert_eq!(f.host.probe(alice, probe), Some([sx + 2, sy + 1, sz]));
+        assert_eq!(f.host.registry().instance(f.hub).unwrap().edit_count(), 0);
+        f.host.leave(&mut f.store, SessionId(1));
+        assert_eq!(f.host.probe(alice, probe), None);
     }
 }

@@ -12,8 +12,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount,
-    PendingLogin, ProtectedArea, PuppetStatus, SeenMob, ServerStatus, TableChanges,
-    WorldResetReport, WorldSummary,
+    PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus,
+    TableChanges, WorldResetReport, WorldSummary,
 };
 use trove_admin::{
     AccessPolicy, AccountId, Actor, AdminBackend, AdminError, AreaId, ImportApplyParams,
@@ -171,6 +171,7 @@ impl AdminBackend for Fake {
                     seed: 9,
                     areas: 1,
                     players: 0,
+                    pvp: false,
                 },
                 chunk_edits_removed: 42,
             }),
@@ -183,6 +184,17 @@ impl AdminBackend for Fake {
                 imported_at: Some(at(1_000_000_000)),
                 imported_from_build: None,
                 staged_rows: Default::default(),
+            }),
+            Request::AccountResetProfile(params) => to_result(&ProfileResetReport {
+                account: AccountLabel {
+                    id: params.account.id(),
+                    label: Some("Tester".to_owned()),
+                },
+                snapshot: 12,
+                removed: [("characters", 1), ("collections", 3), ("profile_meta", 1)]
+                    .into_iter()
+                    .map(|(table, rows)| (table.to_owned(), rows))
+                    .collect(),
             }),
             Request::WorldProtect(params) => to_result(&ProtectedArea {
                 id: AreaId(1),
@@ -528,6 +540,30 @@ async fn import_skip_needs_yes() {
     );
     let Request::ImportSkip(params) = &h.seen()[0] else {
         panic!("expected import.skip");
+    };
+    assert_eq!(params.account.id(), AccountId(5));
+    assert!(params.confirm);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn account_reset_profile_needs_yes() {
+    let h = Harness::start().await;
+    let refused = h.run(&["account", "reset-profile", "5"]).await;
+    assert_eq!(refused.code, EXIT_USAGE);
+    assert!(refused.err.contains("--yes"), "{}", refused.err);
+    assert!(refused.err.contains("snapshot"), "{}", refused.err);
+    assert!(h.seen().is_empty(), "nothing may be sent without --yes");
+
+    let reset = h.run(&["account", "reset-profile", "#5", "--yes"]).await;
+    assert_eq!(reset.code, EXIT_OK, "{}", reset.err);
+    assert_eq!(
+        reset.out,
+        "reset the profile of account #5 (Tester): removed characters 1, collections 3, \
+         profile_meta 1; snapshot 12 keeps the old one\n"
+    );
+    let Request::AccountResetProfile(params) = &h.seen()[0] else {
+        panic!("expected account.reset_profile");
     };
     assert_eq!(params.account.id(), AccountId(5));
     assert!(params.confirm);

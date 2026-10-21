@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use tracing::{error, info, warn};
 use trove_store::{
-    Aabb, AccountId, Actor, AreaId, NewWorld, ProfileMeta, ProtectedArea, Store, World, WorldId,
-    WorldKind,
+    Aabb, AccountId, Actor, AreaId, AuditRecord, NewWorld, ProfileMeta, ProtectedArea, Store,
+    World, WorldId, WorldKind,
 };
 
 use crate::block::{Block, BlockCatalog};
@@ -26,10 +26,12 @@ use crate::class::ClassId;
 use crate::content::WorldContent;
 use crate::cornerstone;
 use crate::error::{CornerstoneRejection, WorldError};
-use crate::events::{EntityId, Outgoing, SessionId};
+use crate::events::{BlockChange, EntityId, Outgoing, SessionId};
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::guard::Protection;
-use crate::instance::{Arrival, EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup};
+use crate::instance::{
+    Arrival, EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
+};
 use crate::provisional;
 use crate::terrain::FlatTerrain;
 use crate::voxels::{self, VoxelSet};
@@ -131,6 +133,10 @@ pub struct RegistryOptions {
     pub server: Actor,
     /// Name of the hub world. Default: [`provisional::HUB_WORLD_NAME`].
     pub hub_name: String,
+    /// With a starter class, classes are owned (trove-store's class collection): a player owns
+    /// the starter from its first join and the classes granted since ([`Registry::grant_class`]),
+    /// and switches only to those. `None`, the default, makes every class available.
+    pub starter_class: Option<ClassId>,
 }
 
 impl Default for RegistryOptions {
@@ -138,6 +144,7 @@ impl Default for RegistryOptions {
         Self {
             server: Actor::server(),
             hub_name: provisional::HUB_WORLD_NAME.into(),
+            starter_class: None,
         }
     }
 }
@@ -295,6 +302,40 @@ pub struct ResetOutcome {
     pub events: Vec<Outgoing>,
 }
 
+/// Most blocks one [`Registry::admin_stamp`] places; ours (docs/showcase.md W6). The castle of the
+/// owner's check, `e_f_castle_01`, has 38,292 voxels; 7 of the 966 `e_` blueprints of 103-455 have
+/// more than this.
+pub const MAX_STAMP_CELLS: usize = 65_536;
+
+/// The result of an admin stamp.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StampOutcome {
+    /// Blocks changed.
+    pub changed: usize,
+    /// Positions that already held their block.
+    pub unchanged: usize,
+    /// Positions refused: outside the world's bounds, inside a protected area or a placed
+    /// cornerstone, or a block the catalog does not have.
+    pub refused: usize,
+    /// What each changed position held before, for [`Registry::admin_unstamp`].
+    pub previous: Vec<StampedCell>,
+    /// The changed blocks for every player of the world, the admin included.
+    pub events: Vec<Outgoing>,
+}
+
+/// The result of taking a stamp back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnstampOutcome {
+    /// Blocks put back as they were before the stamp.
+    pub restored: usize,
+    /// Positions changed since the stamp, left as they are.
+    pub kept: usize,
+    /// Earlier blocks the guard refuses now (a protected area or a cornerstone came since).
+    pub refused: usize,
+    /// The blocks that look different now, for every player of the world.
+    pub events: Vec<Outgoing>,
+}
+
 /// What a flush wrote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlushReport {
@@ -357,6 +398,30 @@ fn require_admin(actor: Actor, action: &'static str) -> Result<(), WorldError> {
     } else {
         Err(WorldError::AdminRequired { action, actor })
     }
+}
+
+/// One audit row about `world` (trove-store's target form, `world:<id>`), its note `note` and
+/// `counts`.
+fn audit_world(
+    store: &mut Store,
+    actor: Actor,
+    action: &str,
+    world: WorldId,
+    note: Option<&str>,
+    counts: &str,
+) -> Result<(), WorldError> {
+    let target = format!("world:{}", world.0);
+    let note = note.map_or_else(|| counts.to_owned(), |note| format!("{note}; {counts}"));
+    store.audit().record(
+        actor,
+        &AuditRecord {
+            action,
+            target: Some(&target),
+            note: Some(&note),
+            ..AuditRecord::default()
+        },
+    )?;
+    Ok(())
 }
 
 fn persist_class(store: &mut Store, account: AccountId, class: ClassId) -> Result<(), WorldError> {
@@ -683,6 +748,44 @@ impl Registry {
 
     // ----- presence -----
 
+    /// With a starter class ([`RegistryOptions::starter_class`]): an account that owns no class is
+    /// given the starter (a gameplay write), and a stored class it does not own gives way to the
+    /// starter. Without one, `class` as it is.
+    fn owned_class(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        class: ClassId,
+    ) -> Result<ClassId, WorldError> {
+        let Some(starter) = self.options.starter_class else {
+            return Ok(class);
+        };
+        let starter_key = &self
+            .content
+            .classes
+            .get(starter)
+            .ok_or(WorldError::UnknownClass(starter))?
+            .key;
+        let owned = store.profile().owned_classes(account)?;
+        if owned.is_empty() {
+            store.profile().grant_class_local(account, starter_key)?;
+            return Ok(starter);
+        }
+        Ok(if self.owns(&owned, class) {
+            class
+        } else {
+            starter
+        })
+    }
+
+    /// Whether the class keys `owned` hold `class`.
+    fn owns(&self, owned: &[String], class: ClassId) -> bool {
+        self.content
+            .classes
+            .get(class)
+            .is_some_and(|entry| owned.iter().any(|key| key.eq_ignore_ascii_case(&entry.key)))
+    }
+
     fn stored_class(&self, store: &mut Store, account: AccountId) -> Result<ClassId, WorldError> {
         let fallback = || {
             self.content
@@ -740,6 +843,7 @@ impl Registry {
             return Err(WorldError::AccountDenied(seed.account));
         }
         let class = self.stored_class(store, seed.account)?;
+        let class = self.owned_class(store, seed.account, class)?;
         self.load(store, world)?;
         let instance = self
             .instances
@@ -904,8 +1008,36 @@ impl Registry {
         if player.class == class {
             return Ok(Vec::new());
         }
-        persist_class(store, player.account, class)?;
+        let account = player.account;
+        if self.options.starter_class.is_some()
+            && !self.owns(&store.profile().owned_classes(account)?, class)
+        {
+            return Err(WorldError::ClassNotOwned(class));
+        }
+        persist_class(store, account, class)?;
         self.located_mut(session)?.set_class(session, class)
+    }
+
+    /// Grants `class` to the player of `session` (a gameplay write to trove-store's class
+    /// collection), so that it may switch to it. Returns whether the player did not own it before.
+    pub fn grant_class(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        class: ClassId,
+    ) -> Result<bool, WorldError> {
+        let key = &self
+            .content
+            .classes
+            .get(class)
+            .ok_or(WorldError::UnknownClass(class))?
+            .key;
+        let (_, instance) = self.located(session)?;
+        let account = instance
+            .player_state(session)
+            .ok_or(WorldError::UnknownSession(session))?
+            .account;
+        Ok(store.profile().grant_class_local(account, key)?)
     }
 
     // ----- blocks -----
@@ -1277,6 +1409,100 @@ impl Registry {
             instance.remove_area(area);
         }
         Ok(removed)
+    }
+
+    /// Stamps blocks into a loaded world, a blueprint for troved's `!stamp`: each of `cells` (at
+    /// most [`MAX_STAMP_CELLS`]; the last block of a position named twice wins) goes through the
+    /// guard as a player's edit would (inside the bounds, outside every protected area), and is
+    /// refused inside any placed cornerstone, so a stamp only writes the world's own edits, which
+    /// the next flush persists as any edit. One audit row, `world.stamp` with `actor` and `note`
+    /// and the counts, is written before anything changes; if it cannot be, nothing does. The
+    /// caller vouches for the actor: troved's chat commands act as the server with a note naming
+    /// the account (docs/showcase.md, decisions).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::StampTooLarge`], [`WorldError::UnknownWorld`] when the world is not loaded,
+    /// [`WorldError::Store`] when the audit row cannot be written.
+    pub fn admin_stamp(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        cells: &[BlockChange],
+        note: Option<&str>,
+    ) -> Result<StampOutcome, WorldError> {
+        if cells.len() > MAX_STAMP_CELLS {
+            return Err(WorldError::StampTooLarge {
+                cells: cells.len(),
+                max: MAX_STAMP_CELLS,
+            });
+        }
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let check = instance.check_stamp(cells);
+        let counts = format!(
+            "{} changed, {} unchanged, {} refused",
+            check.changes(),
+            check.unchanged,
+            check.refused
+        );
+        audit_world(store, actor, "world.stamp", world, note, &counts)?;
+        let (unchanged, refused) = (check.unchanged, check.refused);
+        let (previous, events) = instance.apply_stamp(check);
+        Ok(StampOutcome {
+            changed: previous.len(),
+            unchanged,
+            refused,
+            previous,
+            events,
+        })
+    }
+
+    /// Takes back a stamp of [`Registry::admin_stamp`] from its `previous` cells: each position
+    /// that still holds what the stamp placed gets the world's earlier edit back, through the
+    /// guard, or shows the generated terrain again where it did before; positions edited since
+    /// are kept. Audited as `world.unstamp` like the stamp.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::admin_stamp`].
+    pub fn admin_unstamp(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        previous: &[StampedCell],
+        note: Option<&str>,
+    ) -> Result<UnstampOutcome, WorldError> {
+        if previous.len() > MAX_STAMP_CELLS {
+            return Err(WorldError::StampTooLarge {
+                cells: previous.len(),
+                max: MAX_STAMP_CELLS,
+            });
+        }
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let check = instance.check_unstamp(previous);
+        let counts = format!(
+            "{} restored, {} kept, {} refused",
+            check.changes(),
+            check.kept,
+            check.refused
+        );
+        audit_world(store, actor, "world.unstamp", world, note, &counts)?;
+        let (kept, refused) = (check.kept, check.refused);
+        let (restored, events) = instance.apply_unstamp(check);
+        Ok(UnstampOutcome {
+            restored,
+            kept,
+            refused,
+            events,
+        })
     }
 
     /// `trovectl world reset`: discards every block edit of a world (audited as `world.reset`),

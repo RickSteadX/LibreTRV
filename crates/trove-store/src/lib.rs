@@ -162,8 +162,8 @@ pub use import::{
     ProfileTable, StagedRow, TableCounts,
 };
 pub use profile::{
-    Character, CollectionEntry, InventoryItem, Profile, ProfileMeta, ProfileSnapshot, Profiles,
-    Tracked,
+    CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile, ProfileMeta,
+    ProfileSnapshot, Profiles, RESET_ACTION, ResetReport, Tracked,
 };
 pub use worlds::{Aabb, InvalidAabb, NewWorld, ProtectedArea, World, WorldKind, Worlds};
 

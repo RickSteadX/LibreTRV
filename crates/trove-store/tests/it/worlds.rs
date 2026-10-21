@@ -304,3 +304,45 @@ fn chunk_edit_revisions_bump_and_reset_clears_only_that_world() {
         Err(StoreError::WorldNotFound(_))
     ));
 }
+
+#[test]
+fn the_pvp_switch_is_stored_and_audited_once_per_change() {
+    let mut store = store();
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Hub))
+        .unwrap();
+    assert!(!hub.pvp, "worlds start PvE");
+    assert!(
+        store
+            .worlds()
+            .set_pvp(server(), hub.id, true, Some("asked by account:3"))
+            .unwrap()
+    );
+    assert!(store.worlds().get(hub.id).unwrap().unwrap().pvp);
+    // The same switch again changes nothing and writes nothing.
+    assert!(!store.worlds().set_pvp(admin(), hub.id, true, None).unwrap());
+    assert!(
+        store
+            .worlds()
+            .set_pvp(admin(), hub.id, false, None)
+            .unwrap()
+    );
+    assert!(!store.worlds().get(hub.id).unwrap().unwrap().pvp);
+    let pvp: Vec<_> = audit_rows(&mut store)
+        .into_iter()
+        .filter(|entry| entry.action == "world.pvp")
+        .map(|entry| entry.note)
+        .collect();
+    assert_eq!(
+        pvp,
+        [
+            Some("pvp on; asked by account:3".to_owned()),
+            Some("pvp off".to_owned())
+        ]
+    );
+    assert!(matches!(
+        store.worlds().set_pvp(admin(), WorldId(99), true, None),
+        Err(StoreError::WorldNotFound(_))
+    ));
+}

@@ -98,11 +98,47 @@ pub struct WorldConfig {
     /// troved sends its minimal entry ([`crate::MinimalEntryContent`]).
     #[serde(default)]
     pub entry_content: Option<PathBuf>,
+    /// A profile template written by `trovecap profile-template`
+    /// ([`crate::world::content::ProfileTemplate`]): every player's own entity is rendered from
+    /// it, and `entry_content` must then name the `troveps-world-entry/2` file written with it
+    /// ([`crate::world::content::AssembledEntryContent`]). It makes classes owned: a new player
+    /// owns the template's starter class. Absent (the default), `entry_content` is sent as it is.
+    #[serde(default)]
+    pub profile_template: Option<PathBuf>,
+    /// A component stub file written by `trovecap entity-census`
+    /// ([`crate::world::content::ComponentStubs`]): the bodies strangers' entities carried, which
+    /// the other players' view of each player takes for the private components
+    /// ([`crate::world::content::OtherView`]). Needs `profile_template`. Absent (the default),
+    /// the others' view holds the template's form of every component.
+    #[serde(default)]
+    pub component_stubs: Option<PathBuf>,
     /// A spawn template file written by `trovecap spawn-templates`, the mob births an admin's
     /// `!spawn` copies ([`crate::SpawnTemplates`]); absent (the default), `!spawn` answers that no
     /// templates are loaded.
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
+    /// A product-book file written by `trovecap product-books`: the store's class page at 0
+    /// credits, and what buying a class grants ([`crate::world::content::ProductBooks`]); absent
+    /// (the default), product lists get an empty book and purchases no answer.
+    #[serde(default)]
+    pub product_books: Option<PathBuf>,
+    /// A class-template file written by `trovecap class-templates`: the ability bar a class switch
+    /// sends ([`crate::world::content::ClassTemplates`]); absent (the default), a switch gets the
+    /// class-switch reply alone.
+    #[serde(default)]
+    pub class_templates: Option<PathBuf>,
+    /// Streams the hub's map columns past the entry's as players walk, flat ground beyond them
+    /// ([`crate::world::columns`]); needs `entry_content`. Off by default.
+    #[serde(default)]
+    pub map_stream: bool,
+    /// How far around a player columns are streamed, in blocks (Chebyshev); 16 to 512, 192 by
+    /// default (about what the official hub streamed).
+    #[serde(default = "default_map_stream_radius")]
+    pub map_stream_radius: u32,
+    /// Whether columns far behind a player are unloaded (`MAPDATA_COLUMN_NOTICE`), past the
+    /// radius plus 128 blocks. Off by default: the official rule is not known yet.
+    #[serde(default)]
+    pub map_unload: bool,
 }
 
 /// `store`.
@@ -329,6 +365,10 @@ fn default_port_count() -> u16 {
     99
 }
 
+fn default_map_stream_radius() -> u32 {
+    crate::world::columns::STREAM_RADIUS
+}
+
 fn default_db_path() -> PathBuf {
     PathBuf::from("/var/lib/troved/troved.db")
 }
@@ -546,6 +586,19 @@ impl Config {
         issues.0
     }
 
+    /// The listen addresses (`listen.as` and `listen.world`) that are not on loopback, as text.
+    #[must_use]
+    pub fn non_loopback_listen(&self) -> Vec<String> {
+        self.listen
+            .as_addrs
+            .iter()
+            .map(SocketAddr::ip)
+            .chain(self.listen.world.iter().copied())
+            .filter(|ip| !ip.is_loopback())
+            .map(|ip| ip.to_string())
+            .collect()
+    }
+
     /// Non-fatal observations worth logging at startup and printing in `check-config`.
     #[must_use]
     pub fn warnings(&self) -> Vec<ConfigIssue> {
@@ -587,6 +640,9 @@ impl Config {
                     "a loopback address only works for a client on this host",
                 );
             }
+        }
+        if self.world.map_unload && !self.world.map_stream {
+            warnings.push("world.map_unload", "has no effect without world.map_stream");
         }
         warnings.0
     }
@@ -712,18 +768,85 @@ impl Config {
                 "must name a file written by trovecap spawn-templates, or be left out",
             );
         }
-        // Every player who enters gets the file's profile as their own: it is for a test by the
-        // capture's owner, on this host.
-        let open: Vec<String> = self
-            .listen
-            .as_addrs
-            .iter()
-            .map(SocketAddr::ip)
-            .chain(self.listen.world.iter().copied())
-            .filter(|ip| !ip.is_loopback())
-            .map(|ip| ip.to_string())
-            .collect();
-        if world.entry_content.is_some() && !open.is_empty() {
+        for (key, path, tool) in [
+            (
+                "world.product_books",
+                &world.product_books,
+                "trovecap product-books",
+            ),
+            (
+                "world.class_templates",
+                &world.class_templates,
+                "trovecap class-templates",
+            ),
+        ] {
+            if path
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+            {
+                issues.push(
+                    key,
+                    format!("must name a file written by {tool}, or be left out"),
+                );
+            }
+        }
+        if world
+            .profile_template
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.profile_template",
+                "must name a file written by trovecap profile-template, or be left out",
+            );
+        }
+        if world.profile_template.is_some() && world.entry_content.is_none() {
+            issues.push(
+                "world.profile_template",
+                "needs world.entry_content: the template completes the troveps-world-entry/2 file \
+                 trovecap profile-template wrote beside it",
+            );
+        }
+        if world
+            .component_stubs
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.component_stubs",
+                "must name a file written by trovecap entity-census, or be left out",
+            );
+        } else if world.component_stubs.is_some() && world.profile_template.is_none() {
+            issues.push(
+                "world.component_stubs",
+                "needs world.profile_template: the stubs cut the generic profile's private \
+                 components for the other players",
+            );
+        }
+        if world.map_stream && world.entry_content.is_none() {
+            issues.push(
+                "world.map_stream",
+                "needs world.entry_content: streaming starts from the captured entry's map columns",
+            );
+        }
+        let range = crate::world::columns::STREAM_RADIUS_RANGE;
+        if !range.contains(&world.map_stream_radius) {
+            issues.push(
+                "world.map_stream_radius",
+                format!(
+                    "must be {} to {} blocks, not {}",
+                    range.start(),
+                    range.end(),
+                    world.map_stream_radius
+                ),
+            );
+        }
+        // Without a template, every player who enters gets the file's profile as their own: it is
+        // for a test by the capture's owner, on this host. With one, the entry file must be the
+        // shared one and the template scrubbed, which only loading them shows
+        // (crate::startup::check_entry_exposure).
+        let open = self.non_loopback_listen();
+        if world.entry_content.is_some() && world.profile_template.is_none() && !open.is_empty() {
             issues.push(
                 "world.entry_content",
                 format!(
@@ -954,6 +1077,9 @@ world:
         assert_eq!(config.world.entry_content, None);
         assert!(config.admin.chat_accounts.is_empty(), "chat commands off");
         assert_eq!(config.world.spawn_templates, None);
+        assert!(!config.world.map_stream, "map streaming off");
+        assert_eq!(config.world.map_stream_radius, 192);
+        assert!(!config.world.map_unload);
     }
 
     #[test]
@@ -981,6 +1107,9 @@ world:
         assert_eq!(config.world.content, ContentSource::Install);
         assert_eq!(config.world.entry_content, None, "the minimal entry");
         assert_eq!(config.world.spawn_templates, None, "no spawn templates");
+        assert!(!config.world.map_stream, "no map streaming");
+        assert_eq!(config.world.map_stream_radius, 192);
+        assert!(!config.world.map_unload, "no unloading");
     }
 
     #[test]
@@ -1190,6 +1319,43 @@ admin:
     }
 
     #[test]
+    fn product_books_and_class_templates_name_files() {
+        let text = MINIMAL.replace(
+            "world:\n",
+            "world:\n  product_books: /srv/troveps/content/s1.product-books.jsonl\n  \
+             class_templates: /srv/troveps/content/s1.class-templates.jsonl\n",
+        );
+        let config = parse(&text).unwrap();
+        assert_eq!(
+            config.world.product_books,
+            Some(PathBuf::from("/srv/troveps/content/s1.product-books.jsonl"))
+        );
+        assert_eq!(
+            config.world.class_templates,
+            Some(PathBuf::from(
+                "/srv/troveps/content/s1.class-templates.jsonl"
+            ))
+        );
+        // Either alone, and neither, are fine; neither is the default.
+        let books = MINIMAL.replace("world:\n", "world:\n  product_books: /srv/p.jsonl\n");
+        assert_eq!(parse(&books).unwrap().world.class_templates, None);
+        let templates = MINIMAL.replace("world:\n", "world:\n  class_templates: /srv/c.jsonl\n");
+        assert_eq!(parse(&templates).unwrap().world.product_books, None);
+        let minimal = parse(MINIMAL).unwrap();
+        assert_eq!(
+            (minimal.world.product_books, minimal.world.class_templates),
+            (None, None)
+        );
+        // Not tied to loopback: the books are the store's catalogue, the templates scrubbed.
+        let lan = text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
+        assert!(parse(&lan).is_ok());
+        for key in ["product_books", "class_templates"] {
+            let text = MINIMAL.replace("world:\n", &format!("world:\n  {key}: ''\n"));
+            assert_eq!(issue_keys(&text), [format!("world.{key}")]);
+        }
+    }
+
+    #[test]
     fn world_content_names_its_source() {
         let text = MINIMAL.replace("world:\n", "world:\n  content: placeholder\n");
         assert_eq!(
@@ -1225,5 +1391,101 @@ admin:
             .replace("world:\n", lan)
             .replace("world: [127.0.0.1]", "world: [127.0.0.1, '::1']");
         assert!(parse(&text).is_ok());
+    }
+
+    #[test]
+    fn a_profile_template_needs_the_entry_content_and_lifts_the_static_loopback_rule() {
+        let both = "world:\n  entry_content: /srv/troveps/content/s1b.world-shared.jsonl\n  \
+                    profile_template: /srv/troveps/content/s1b.profile-template.jsonl\n";
+        let config = parse(&MINIMAL.replace("world:\n", both)).unwrap();
+        assert_eq!(
+            config.world.profile_template,
+            Some(PathBuf::from(
+                "/srv/troveps/content/s1b.profile-template.jsonl"
+            ))
+        );
+        assert_eq!(parse(MINIMAL).unwrap().world.profile_template, None);
+        // Without the entry, or with an empty path.
+        let alone = MINIMAL.replace(
+            "world:\n",
+            "world:\n  profile_template: /srv/troveps/content/s1b.profile-template.jsonl\n",
+        );
+        assert_eq!(issue_keys(&alone), ["world.profile_template"]);
+        let empty = MINIMAL.replace(
+            "world:\n",
+            "world:\n  entry_content: /srv/e.jsonl\n  profile_template: ''\n",
+        );
+        assert_eq!(issue_keys(&empty), ["world.profile_template"]);
+        // Other addresses than loopback pass the static check with a template: loading the files
+        // decides (crate::startup::check_entry_exposure).
+        for (from, to) in [
+            ("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]"),
+            ("world: [127.0.0.1]", "world: [127.0.0.1, 0.0.0.0]"),
+        ] {
+            let text = MINIMAL.replace("world:\n", both).replace(from, to);
+            assert!(parse(&text).is_ok(), "{to}");
+        }
+    }
+
+    #[test]
+    fn component_stubs_need_the_profile_template() {
+        let all = "world:\n  entry_content: /srv/troveps/content/s1b.world-shared.jsonl\n  \
+                   profile_template: /srv/troveps/content/s1b.profile-template.jsonl\n  \
+                   component_stubs: /srv/troveps/content/s1.component-stubs.jsonl\n";
+        let config = parse(&MINIMAL.replace("world:\n", all)).unwrap();
+        assert_eq!(
+            config.world.component_stubs,
+            Some(PathBuf::from(
+                "/srv/troveps/content/s1.component-stubs.jsonl"
+            ))
+        );
+        assert_eq!(parse(MINIMAL).unwrap().world.component_stubs, None);
+        // Without the template, or with an empty path.
+        let alone = MINIMAL.replace(
+            "world:\n",
+            "world:\n  entry_content: /srv/e.jsonl\n  \
+             component_stubs: /srv/troveps/content/s1.component-stubs.jsonl\n",
+        );
+        assert_eq!(issue_keys(&alone), ["world.component_stubs"]);
+        let empty = MINIMAL.replace(
+            "world:\n",
+            "world:\n  entry_content: /srv/e.jsonl\n  profile_template: /srv/t.jsonl\n  \
+             component_stubs: ''\n",
+        );
+        assert_eq!(issue_keys(&empty), ["world.component_stubs"]);
+    }
+
+    #[test]
+    fn map_streaming_needs_entry_content_and_a_sane_radius() {
+        let entry = "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n";
+        let on = MINIMAL.replace("world:\n", &format!("{entry}  map_stream: true\n"));
+        let config = parse(&on).unwrap();
+        assert!(config.world.map_stream);
+        assert_eq!(config.world.map_stream_radius, 192);
+        assert!(config.warnings().is_empty());
+
+        let alone = MINIMAL.replace("world:\n", "world:\n  map_stream: true\n");
+        assert_eq!(issue_keys(&alone), ["world.map_stream"]);
+        for radius in [0, 15, 513] {
+            let text = on.replace(
+                "map_stream: true\n",
+                &format!("map_stream: true\n  map_stream_radius: {radius}\n"),
+            );
+            assert_eq!(issue_keys(&text), ["world.map_stream_radius"], "{radius}");
+        }
+        let text = on.replace(
+            "map_stream: true\n",
+            "map_stream: true\n  map_unload: true\n",
+        );
+        assert!(parse(&text).unwrap().world.map_unload);
+        // Unloading without streaming does nothing, which is worth a warning, not a refusal.
+        let idle = MINIMAL.replace("world:\n", "world:\n  map_unload: true\n");
+        let keys: Vec<String> = parse(&idle)
+            .unwrap()
+            .warnings()
+            .into_iter()
+            .map(|w| w.key)
+            .collect();
+        assert_eq!(keys, ["world.map_unload"]);
     }
 }

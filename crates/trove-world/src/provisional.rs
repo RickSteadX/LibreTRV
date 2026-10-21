@@ -19,13 +19,15 @@
 //!   (docs/03-investigation-answers.md §2.8). S7b.
 //! - **One position unit is one block edge**: the block at `(x, y, z)` fills the unit cube from
 //!   `(x, y, z)` to `(x + 1, y + 1, z + 1)`. INFERRED; S7b.
-//! - **Block ids are palette indices**: a [`crate::BlockId`] is the position of an entry in
+//! - **Block ids are catalog positions**: a [`crate::BlockId`] is the position of an entry in
 //!   `prefabs/blocks/mapping/mapping.binfab` (docs/research/s6-content-census.md §5.1, read by
-//!   `trove_content::tables::BlockPalette`). Whether chunk and edit messages carry these indices is
-//!   INFERRED; S7b and S7c. Persisted voxels do not depend on it: they store the palette path (see
-//!   [`crate::voxels`]).
-//! - **Air is not a palette entry**: [`crate::Block::Air`] is our own value. S7b shows how the wire
-//!   encodes empty space.
+//!   `trove_content::tables::BlockPalette`), followed by the install's block items the palette
+//!   does not list ([`crate::BlockCatalog::with_items`]). Ours: no message carries a block id. The
+//!   client names the held item, and map cells hold a voxel type and colour, the entry's material
+//!   (docs/research/s9-map-columns.md section 12). Persisted voxels do not depend on the ids: they
+//!   store the path and material (see [`crate::voxels`]).
+//! - **Air is not a palette entry**: [`crate::Block::Air`] is our own value. On the wire it is a map
+//!   cell of kind 0 (OBSERVED, docs/research/s9-map-columns.md section 3).
 //! - **Rotation is yaw and pitch** in radians ([`crate::Rotation`]). Ours: on the wire rotations
 //!   travel as unit quaternions, and the real client's `MovementUpdate` carries no facing at all
 //!   (docs/research/s1-gameplay-messages.md sections 3.1 to 3.3), so troved keeps a player's
@@ -68,13 +70,16 @@ pub const DEFAULT_INTEREST_RADIUS: f32 = 128.0;
 /// ground layer, jumping above the build height) before a move is refused. Ours.
 pub const MOVEMENT_MARGIN: f32 = 64.0;
 
-/// Size of a cornerstone volume in blocks (x, y, z). INFERRED placeholder; S7c.
-pub const CORNERSTONE_SIZE: [u32; 3] = [40, 40, 40];
+/// Size of a cornerstone volume in blocks (x, y, z). X and Z are FACT: the client's
+/// `PlayClaimEffect` plays `gameplay_cornerstone_spawn_lot_16x16_01.pkfx` centred at the plot plus
+/// (8, 0, 8) (docs/research/wire-decode-server-features.md section 2.2). The height is an INFERRED
+/// placeholder until a capture or `prefabs/cornerstone.binfab` component 0x92 gives it; S7c.
+pub const CORNERSTONE_SIZE: [u32; 3] = [16, 40, 16];
 
 /// Position of the anchor block (where the player places the cornerstone) inside the volume,
-/// counted from its minimum corner: centred on X and Z, with 8 layers below the anchor. INFERRED
-/// placeholder; S7c.
-pub const CORNERSTONE_ANCHOR: [u32; 3] = [20, 8, 20];
+/// counted from its minimum corner. X and Z are FACT: the plot sits at the lot's minimum corner
+/// (same section). The 8 layers below the anchor are an INFERRED placeholder; S7c.
+pub const CORNERSTONE_ANCHOR: [u32; 3] = [0, 8, 0];
 
 /// Whether hub instances accept cornerstones. In the game as played, cornerstones go on plots in
 /// adventure worlds (INFERRED, not in the documents; S7c); the hub accepts them here so MVP 3 can
@@ -110,6 +115,10 @@ pub const HUB_SPAWN_COLUMN: [i32; 2] = [63, 64];
 
 /// Top layer of the hub's flat ground (inclusive): the official hub's floors are level at y 85.0
 /// (OBSERVED, s1-gameplay-messages section 7), so the spawn is at (63.5, 85, 64.5).
+///
+/// That is S1's hub. The s1b entry troved replays is another map, whose spawn column tops out at y
+/// 89 (docs/research/s9-map-columns.md section 7). With map streaming, troved gives the hub a
+/// [`crate::ColumnTerrain`] instead, which takes the floor from the entry's columns.
 pub const HUB_SURFACE_Y: i32 = 84;
 
 /// Half-width of the hub's square plaza around spawn: the plaza is 33 x 33 blocks. Ours.

@@ -47,8 +47,9 @@
 //! | `MovementUpdate` ([`crate::world::net_event::movement_update`]) goes through trove-world, which applies its interest radius; the mover gets [`confirm_event`], the others [`transform_update`] | `world::game`, `world::host` | OBSERVED forms (s1-gameplay-messages section 3) |
 //! | A player's outbox holds 512 messages and 64 KiB; full, it drops movement, and on a message the client must not miss the client's world connection closes | `world::host` | ours |
 //! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
+//! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store, and class switches with abilities": the class page from the product books at 0 credits, an empty book for other categories, the payment methods, a class purchase answered as the class coin's grant; a class switch's own update carries the class template's ability bar ([`own_class_update`]) | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the purchase of a class INFERRED from the coin's grant |
 //! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
-//! | Players arrive as [`player_full_data`] and leave as [`player_removed`]; the others learn of a class switch through [`class_update`], never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
+//! | Players arrive as [`player_full_data_of`] with the generic profile's others' view ([`crate::world::content::OtherView`]), else as [`player_full_data`] with troved's minimal entity, and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the view's ability bar and class component when there is a view, else through [`class_update`], never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
 //! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is not relayed | `auth`, `chat` | the system line's form OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
 //! | `!spawn` brings a mob into being for every player of the admin's world as a form-A [`object_spawn`] built from a captured birth ([`crate::SpawnTemplates`], the mob table [`mobs`]), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`] | `chat`, `world::host` | OBSERVED forms and timing (s7-spawn-and-chat sections 4 and 5); the borrowed override lists of the mobs S1 did not show are INFERRED |
 //!
@@ -58,9 +59,10 @@
 //! - **Block edits, cornerstones and world changes have no wire binding.** trove-world handles
 //!   them, reachable through [`crate::world::ops::WorldOps`]; S7b and S7c find the messages
 //!   (docs/flows.md section 7). A world change request (`SD_ATLAS_JOIN`) is logged and ignored.
-//! - **Entities are minimal.** troved has no entity blobs of its own: the own player's
-//!   `WORLD_LOCAL_PLAYER_LOADED` field 2 comes from the entry content, and other players are
-//!   shown as an entity holding only a transform ([`player_full_data`]).
+//! - **Entities come from the entry content.** troved has no entity blobs of its own: the own
+//!   player's `WORLD_LOCAL_PLAYER_LOADED` field 2 and the other players' entities come from the
+//!   generic profile; without one, other players are shown as an entity holding only a transform
+//!   and the class ([`player_full_data`]).
 
 use std::time::Duration;
 
@@ -652,6 +654,184 @@ pub fn mapdata_ping(round_trip: Option<Duration>) -> RawMessage {
     .to_raw()
 }
 
+/// One changed cell of a 16³ chunk, as `MAPDATA_CHUNK_OVERRIDES` carries it: the cell's index
+/// `y·256 + z·16 + x` inside the chunk (OBSERVED order) and what it holds in the map columns' terms:
+/// the block kind (a blueprint voxel type; 0 is air), the 32-bit data word and the light
+/// (docs/research/s9-map-columns.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellOverride {
+    /// `y·256 + z·16 + x` inside the chunk.
+    pub cell: u16,
+    /// The block kind; 0 is air.
+    pub kind: u16,
+    /// The data word; the overrides carry its high 16 bits only.
+    pub data: u32,
+    /// The light word; its low nibble is sky light.
+    pub light: u16,
+}
+
+/// The `MAPDATA_CHUNK_OVERRIDES` of `cells`, and the one place hypothesis H-A lives: list 0 the
+/// cells, list 1 their kinds, list 2 the data words' high 16 bits, list 3 their light, list 4 empty
+/// (INFERRED: lists 1 to 3 fit the base cells, docs/research/s9-map-columns.md; settled by `!probe`
+/// and capture shot D4 of docs/showcase.md). No cells give the form most column overrides take,
+/// list 4 alone (OBSERVED).
+#[must_use]
+pub fn override_lists(cells: &[CellOverride]) -> wire::MapdataChunkOverrides {
+    let list = |part: fn(&CellOverride) -> u32| -> Option<Vec<u32>> {
+        (!cells.is_empty()).then(|| cells.iter().map(part).collect())
+    };
+    wire::MapdataChunkOverrides {
+        cells: list(|c| u32::from(c.cell)),
+        kinds: list(|c| u32::from(c.kind)),
+        data_high: list(|c| c.data >> 16),
+        light: list(|c| u32::from(c.light)),
+        unknown_4: Some(Vec::new()),
+        unknown_fields: Vec::new(),
+    }
+}
+
+/// Reads [`override_lists`] back by H-A (for test clients): the data word with its low 16 bits 0;
+/// `None` when the lists do not line up or a value does not fit.
+#[must_use]
+pub fn parse_override_lists(overrides: &wire::MapdataChunkOverrides) -> Option<Vec<CellOverride>> {
+    let empty = Vec::new();
+    let cells = overrides.cells.as_ref().unwrap_or(&empty);
+    let parts = [&overrides.kinds, &overrides.data_high, &overrides.light]
+        .map(|list| list.as_ref().unwrap_or(&empty));
+    if parts.iter().any(|part| part.len() != cells.len()) {
+        return None;
+    }
+    cells
+        .iter()
+        .enumerate()
+        .map(|(i, &cell)| {
+            Some(CellOverride {
+                cell: u16::try_from(cell).ok()?,
+                kind: u16::try_from(parts[0][i]).ok()?,
+                data: u32::from(u16::try_from(parts[1][i]).ok()?) << 16,
+                light: u16::try_from(parts[2][i]).ok()?,
+            })
+        })
+        .collect()
+}
+
+/// An integer field the official encoders write only when it is not 0.
+fn unless_zero(value: i32) -> Option<i32> {
+    (value != 0).then_some(value)
+}
+
+/// `MAPDATA_BLOCK_CHANGE {0, 1, 2: the chunk's minimum corner, 3: its changed cells}` on the
+/// map-data connection, 85 to 125 ms after the edit request, to the editor too (OBSERVED,
+/// s1-gameplay-messages section 6). `chunk` is in blocks, a multiple of 16 on each axis.
+#[must_use]
+pub fn block_change(chunk: [i32; 3], cells: &[CellOverride]) -> RawMessage {
+    let [x, y, z] = chunk;
+    wire::MapdataBlockChange {
+        chunk_x: unless_zero(x),
+        chunk_y: unless_zero(y),
+        chunk_z: unless_zero(z),
+        overrides: override_lists(cells),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// Reads a [`block_change`] (for test clients): the chunk's corner and its cells by H-A.
+#[must_use]
+pub fn parse_block_change(message: &RawMessage) -> Option<([i32; 3], Vec<CellOverride>)> {
+    let change = wire::MapdataBlockChange::from_raw(message).ok()?;
+    let corner = [change.chunk_x, change.chunk_y, change.chunk_z].map(|v| v.unwrap_or(0));
+    Some((corner, parse_override_lists(&change.overrides)?))
+}
+
+/// `WORLD_MAP_DATA`: the 256-tall column at (`x`, `z`), its zlib `kiwid` base `column`, and, when
+/// given, the 16 chunks' overrides bottom first with field 5 set, as every column that carried
+/// them did; field 4 marks the columns of a connection's first batch (OBSERVED, docs/showcase.md).
+#[must_use]
+pub fn map_column(
+    x: i32,
+    z: i32,
+    column: Bytes,
+    overrides: Option<Vec<wire::MapdataChunkOverrides>>,
+    entry: bool,
+) -> RawMessage {
+    let carries = overrides.is_some();
+    wire::WorldMapData {
+        x: unless_zero(x),
+        z: unless_zero(z),
+        column,
+        overrides,
+        entry_column: entry.then_some(1),
+        unknown_5: carries.then_some(true),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// `MAPDATA_COLUMN_MANIFEST`: the (x, z) of the columns that follow, in the order they are sent,
+/// once per map-data connection before the first `WORLD_MAP_DATA` (OBSERVED).
+#[must_use]
+pub fn column_manifest(columns: &[(i32, i32)]) -> RawMessage {
+    wire::MapdataColumnManifest {
+        columns: columns
+            .iter()
+            .map(|&(x, z)| wire::MapdataColumnRef {
+                x: unless_zero(x),
+                unknown_1: None,
+                z: unless_zero(z),
+                unknown_fields: Vec::new(),
+            })
+            .collect(),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// `MAPDATA_COLUMN_NOTICE {0: x, 1: z}`: the column at (`x`, `z`), 80 to 182 blocks from the player
+/// (OBSERVED); INFERRED an unload.
+#[must_use]
+pub fn column_unload(x: i32, z: i32) -> RawMessage {
+    wire::MapdataColumnNotice {
+        x: unless_zero(x),
+        z: unless_zero(z),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// `MAPDATA_BLOCK_DAMAGE` for the block at `pos`: a hit (positive `amount`) carries the block's
+/// maximum health and the acting entity, a regrowth (negative, about 5 s after the last hit) neither;
+/// field 5 is 1 in all of them (OBSERVED, s1-gameplay-messages section 6.2).
+#[must_use]
+pub fn block_damage(pos: [i32; 3], amount: i32, hit: Option<(u32, u64)>) -> RawMessage {
+    let [x, y, z] = pos;
+    wire::MapdataBlockDamage {
+        x: unless_zero(x),
+        y: unless_zero(y),
+        z: unless_zero(z),
+        amount: unless_zero(amount),
+        max_health: hit.map(|(max, _)| max),
+        unknown_5: Some(true),
+        actor_entity_id: hit.map(|(_, actor)| actor),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// Component type of the quick-slot mode (`SetMode`, `SetQuickSlot`): field 1 is a `KQuickSlotMode`,
+/// Adventure 0, Build 1, PVP 2, Discovery 3 (OBSERVED, s7-net-events section 10).
+pub const QUICK_SLOT_COMPONENT: u64 = 0x5E;
+
+/// The answer to `SetMode`: `WORLD_ENTITY_UPDATE {0: player, 1: 5e 03 10 <zigzag mode> 1e}`, field 1
+/// the mode the player switched to (OBSERVED in 12 of 12, s7-net-events section 10, with the 0x84
+/// hide mask that troved's `HideEquipmentSlot` answer already carries).
+#[must_use]
+pub fn build_mode_update(player: u64, mode: i64) -> RawMessage {
+    let mut body = Writer::with_capacity(4);
+    body.bytes(&[0x10]).zigzag(mode).bytes(&[OBJECT_END]);
+    entity_update(player, &[component(QUICK_SLOT_COMPONENT, &body.into_vec())])
+}
+
 /// Component type of an entity's transform in entity blobs and `WORLD_ENTITY_UPDATE`: field 0 the
 /// position (`0c 34`, three f32), field 1 the velocity (`1c 34`), field 6 the rotation (`6c 44`,
 /// a quaternion), the body ending `1e` (OBSERVED, s1-gameplay-messages sections 3.2 and 12.3).
@@ -668,10 +848,15 @@ const OBJECT_END: u8 = 0x1e;
 /// s1-gameplay-messages section 12.3).
 pub const CLASS_COMPONENT: u64 = 0x14;
 
-/// Field 2 as a zigzag scalar in the binfab grammar (p4 §4.5: token `(2 << 4) | 2`).
-const CLASS_FIELD: u8 = 0x22;
+/// Field 2 as the official class components write it: token `20`, a type-0 scalar, which the
+/// client reads as zigzag (OBSERVED in every 0x14 of S1's and s1b's strangers;
+/// docs/research/showcase-profile-template.md section 7; s7-net-events section 3).
+const CLASS_FIELD: u8 = 0x20;
 
-/// A class component holding only the active class, `[uleb 0x14][uleb body length][22 <zigzag
+/// The token troved wrote before it followed the official form, still read by the test parsers.
+const OLD_CLASS_FIELD: u8 = 0x22;
+
+/// A class component holding only the active class, `[uleb 0x14][uleb body length][20 <zigzag
 /// class> 1e]`. INFERRED: the official component also holds the per-class vectors (fields 0 and
 /// 1, and more after field 2), which troved has nothing to put in.
 #[must_use]
@@ -699,7 +884,7 @@ pub fn parse_class_component(bytes: &[u8]) -> Option<i64> {
         return None;
     }
     let mut body = trove_codec::wire::Reader::new(bytes.get(range)?);
-    (body.read_u8().ok()? == CLASS_FIELD).then_some(())?;
+    matches!(body.read_u8().ok()?, CLASS_FIELD | OLD_CLASS_FIELD).then_some(())?;
     let class = body.read_zigzag().ok()?;
     (body.read_u8().ok()? == OBJECT_END && body.is_empty()).then_some(class)
 }
@@ -724,14 +909,25 @@ fn push_vec3(body: &mut Vec<u8>, tag: [u8; 2], values: [f32; 3]) {
 }
 
 /// A transform component, `[uleb 0x2E][uleb body length][body]`, with the position and, when
-/// given, the velocity. S1's position-only updates are 32 bytes, which this form gives for a
-/// three-byte entity id (OBSERVED sizes; the body layout is read from them).
+/// given, the velocity and the facing (field 6, the quaternion of [`yaw_quaternion`], after the
+/// velocity as in the mobs' 49-byte form). S1's position-only updates are 32 bytes, which this form
+/// gives for a three-byte entity id (OBSERVED sizes; the body layout is read from them).
 #[must_use]
-pub fn transform_component(position: [f32; 3], velocity: Option<[f32; 3]>) -> Vec<u8> {
-    let mut body = Vec::with_capacity(29);
+pub fn transform_component(
+    position: [f32; 3],
+    velocity: Option<[f32; 3]>,
+    yaw: Option<f32>,
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(47);
     push_vec3(&mut body, TRANSFORM_POSITION, position);
     if let Some(velocity) = velocity {
         push_vec3(&mut body, TRANSFORM_VELOCITY, velocity);
+    }
+    if let Some(yaw) = yaw {
+        body.extend_from_slice(&TRANSFORM_ROTATION);
+        for value in yaw_quaternion(yaw) {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
     }
     body.push(OBJECT_END);
     let mut out = Writer::with_capacity(body.len() + 2);
@@ -739,44 +935,74 @@ pub fn transform_component(position: [f32; 3], velocity: Option<[f32; 3]>) -> Ve
     out.into_vec()
 }
 
-/// Reads the position and velocity of a [`transform_component`] (for test clients); `None` for
-/// any other component.
-#[must_use]
-pub fn parse_transform_component(bytes: &[u8]) -> Option<([f32; 3], Option<[f32; 3]>)> {
+/// The parts of a [`transform_component`]: position, velocity and the facing's quaternion.
+type TransformParts = ([f32; 3], Option<[f32; 3]>, Option<[f32; 4]>);
+
+/// Reads a [`transform_component`] in the order troved writes it; `None` for any other component.
+fn transform_parts(bytes: &[u8]) -> Option<TransformParts> {
     let mut reader = trove_codec::wire::Reader::new(bytes);
     if reader.read_varint().ok()? != TRANSFORM_COMPONENT {
         return None;
     }
     let range = reader.read_length_delimited().ok()?;
     let body = bytes.get(range)?;
-    let vec3 = |at: &[u8]| -> Option<[f32; 3]> {
-        let float = |i: usize| Some(f32::from_le_bytes(at.get(i..i + 4)?.try_into().ok()?));
-        Some([float(0)?, float(4)?, float(8)?])
+    let floats = |at: &[u8], n: usize| -> Option<Vec<f32>> {
+        (0..n)
+            .map(|i| {
+                Some(f32::from_le_bytes(
+                    at.get(i * 4..i * 4 + 4)?.try_into().ok()?,
+                ))
+            })
+            .collect()
     };
-    let position = body.strip_prefix(&TRANSFORM_POSITION)?;
-    let position_value = vec3(position)?;
-    let rest = position.get(12..)?;
-    match rest {
-        [OBJECT_END] => Some((position_value, None)),
-        _ => {
-            let velocity = rest.strip_prefix(&TRANSFORM_VELOCITY)?;
-            (velocity.get(12..)? == [OBJECT_END].as_slice())
-                .then(|| (position_value, vec3(velocity)))
-        }
+    let rest = body.strip_prefix(&TRANSFORM_POSITION)?;
+    let position = floats(rest, 3)?.try_into().ok()?;
+    let mut rest = rest.get(12..)?;
+    let mut velocity = None;
+    if let Some(after) = rest.strip_prefix(&TRANSFORM_VELOCITY) {
+        velocity = Some(floats(after, 3)?.try_into().ok()?);
+        rest = after.get(12..)?;
     }
+    let mut rotation = None;
+    if let Some(after) = rest.strip_prefix(&TRANSFORM_ROTATION) {
+        rotation = Some(floats(after, 4)?.try_into().ok()?);
+        rest = after.get(16..)?;
+    }
+    (rest == [OBJECT_END]).then_some((position, velocity, rotation))
+}
+
+/// Reads the position and velocity of a [`transform_component`] (for test clients); `None` for
+/// any other component.
+#[must_use]
+pub fn parse_transform_component(bytes: &[u8]) -> Option<([f32; 3], Option<[f32; 3]>)> {
+    transform_parts(bytes).map(|(position, velocity, _)| (position, velocity))
+}
+
+/// The yaw of a [`transform_component`]'s facing, `2·atan2(qy, qw)` (for test clients); `None`
+/// when it carries none.
+#[must_use]
+pub fn parse_transform_yaw(bytes: &[u8]) -> Option<f32> {
+    let [_, qy, _, qw] = transform_parts(bytes)?.2?;
+    Some(2.0 * qy.atan2(qw))
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity id, 1: transform component}`: how a client sees another
 /// player move (OBSERVED, s1-gameplay-messages section 3.2). troved sends the position and
-/// velocity of the mover's `MovementUpdate`; S1's updates also carry a rotation, which the real
-/// client's `MovementUpdate` does not (section 3.1).
+/// velocity of the mover's `MovementUpdate`, and its facing when given: S1's updates also carry a
+/// rotation, which the real client's `MovementUpdate` does not (section 3.1), so troved takes it
+/// from `SetInput`.
 #[must_use]
-pub fn transform_update(entity: u64, position: [f32; 3], velocity: Option<[f32; 3]>) -> RawMessage {
+pub fn transform_update(
+    entity: u64,
+    position: [f32; 3],
+    velocity: Option<[f32; 3]>,
+    yaw: Option<f32>,
+) -> RawMessage {
     RawMessage {
         type_id: wire::WorldEntityUpdate::TYPE_ID,
         fields: vec![
             RawField::new(0, RawValue::Varint(entity)),
-            RawField::bytes(1, transform_component(position, velocity)),
+            RawField::bytes(1, transform_component(position, velocity, yaw)),
         ],
     }
 }
@@ -804,8 +1030,8 @@ pub fn parse_transform_update(message: &RawMessage) -> Option<(u64, [f32; 3], Op
 /// its transform and active class. The official ones hold about 130 components; how the real
 /// client takes one without them is S4's question once two real clients meet.
 #[must_use]
-pub fn player_entity(entity: u64, position: Position, class: Option<i64>) -> Vec<u8> {
-    let mut components = transform_component([position.x, position.y, position.z], None);
+pub fn player_entity(entity: u64, position: Position, yaw: f32, class: Option<i64>) -> Vec<u8> {
+    let mut components = transform_component([position.x, position.y, position.z], None, Some(yaw));
     if let Some(class) = class {
         components.extend(class_component(class));
     }
@@ -817,77 +1043,128 @@ pub fn player_entity(entity: u64, position: Position, class: Option<i64>) -> Vec
 }
 
 /// `data` as a zlib stream the way the official server writes `WORLD_PLAYER_FULL_DATA` field 1:
-/// header `78 01`, the data, a sync flush, never finished (OBSERVED, s1-gameplay-messages section
-/// 12.1). troved writes the data as stored deflate blocks, which every inflater reads; nothing
-/// it sends is worth compressing.
+/// deflated at level 1 (header `78 01`), ending in a sync flush (`00 00 ff ff`), never finished
+/// (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 5 and s1-gameplay-messages section
+/// 12.1; the redacted goldens hold `78 9c` there because redaction compressed the streams again
+/// after masking the names). A generic profile's entity is some 30 to 60 KB and deflates to a
+/// fraction of that.
 #[must_use]
 pub fn zlib_unfinished(data: &[u8]) -> Vec<u8> {
-    const MAX_STORED: usize = 0xffff;
-    let mut out = Vec::with_capacity(data.len() + 7 + 5 * (data.len() / MAX_STORED + 2));
-    out.extend_from_slice(&[0x78, 0x01]);
-    let mut stored = |chunk: &[u8]| {
-        // BFINAL 0, BTYPE 00 (stored), padded to the byte; then LEN and its complement.
-        let len = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
-        out.push(0x00);
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&(!len).to_le_bytes());
-        out.extend_from_slice(chunk);
-    };
-    for chunk in data.chunks(MAX_STORED) {
-        stored(chunk);
+    use flate2::{Compress, Compression, FlushCompress};
+    let mut deflater = Compress::new(Compression::fast(), true);
+    let mut out = Vec::with_capacity(data.len() / 2 + 64);
+    loop {
+        // Stored blocks grow data by 5 bytes in 65,535 at worst; the flush adds a few more.
+        out.reserve(data.len() / 8 + 1024);
+        let room = out.capacity() - out.len();
+        let before = deflater.total_out();
+        let rest = usize::try_from(deflater.total_in())
+            .ok()
+            .and_then(|taken| data.get(taken..))
+            .unwrap_or_default();
+        if deflater
+            .compress_vec(rest, &mut out, FlushCompress::Sync)
+            .is_err()
+        {
+            // miniz_oxide does not fail on a fresh stream with room to write; were it to, the
+            // stream so far stays as it is, and an inflater reads it up to there.
+            return out;
+        }
+        let made = usize::try_from(deflater.total_out() - before).unwrap_or(usize::MAX);
+        // The flush is complete once every byte is taken and the output did not fill up.
+        if u64::try_from(data.len()).ok() == Some(deflater.total_in()) && made < room {
+            return out;
+        }
     }
-    // The sync flush: an empty stored block, `00 00 ff ff` after its header byte.
-    stored(&[]);
-    out
 }
 
-/// Reads back what [`zlib_unfinished`] wrote (for test clients); `None` for any other stream.
+/// Most bytes [`read_zlib_unfinished`] inflates: 16 MiB, far above any player entity (the
+/// official others' entities are under 200 KB, the own entity about 500 KB).
+pub const MAX_PLAYER_ENTITY: usize = 16 << 20;
+
+/// Reads back a zlib stream that may be unfinished, as [`zlib_unfinished`] writes it (for test
+/// clients); `None` for a broken stream, input left over, or more than [`MAX_PLAYER_ENTITY`]
+/// bytes.
 #[must_use]
 pub fn read_zlib_unfinished(stream: &[u8]) -> Option<Vec<u8>> {
-    let mut rest = stream.strip_prefix(&[0x78, 0x01])?;
-    let mut out = Vec::new();
-    while let [0x00, l0, l1, n0, n1, tail @ ..] = rest {
-        let len = u16::from_le_bytes([*l0, *l1]);
-        if !len != u16::from_le_bytes([*n0, *n1]) {
-            return None;
+    use flate2::{Decompress, FlushDecompress, Status};
+    if stream.len() < 2 {
+        // Not even a zlib header.
+        return None;
+    }
+    let mut inflater = Decompress::new(true);
+    let mut out = Vec::with_capacity(stream.len().saturating_mul(4).min(MAX_PLAYER_ENTITY));
+    loop {
+        if out.len() == out.capacity() {
+            let room = MAX_PLAYER_ENTITY
+                .checked_sub(out.len())
+                .filter(|room| *room > 0)?;
+            out.reserve_exact(room.min(out.len().max(64 * 1024)));
         }
-        let len = usize::from(len);
-        if len == 0 {
+        let taken = usize::try_from(inflater.total_in()).ok()?;
+        let before = (inflater.total_in(), inflater.total_out());
+        let status = inflater
+            .decompress_vec(stream.get(taken..)?, &mut out, FlushDecompress::Sync)
+            .ok()?;
+        if status == Status::StreamEnd {
             return Some(out);
         }
-        out.extend_from_slice(tail.get(..len)?);
-        rest = &tail[len..];
+        if (inflater.total_in(), inflater.total_out()) == before {
+            let read = usize::try_from(inflater.total_in()).ok()?;
+            return (read == stream.len()).then_some(out);
+        }
     }
-    None
 }
 
-/// `WORLD_PLAYER_FULL_DATA {0: entity id, 1: zlib of the entity}`: another player is present.
+/// `WORLD_PLAYER_FULL_DATA {0: entity id, 1: zlib of the entity}`: another player is present,
+/// shown as troved's minimal entity ([`player_entity`]) when there is no generic profile to show
+/// it with ([`player_full_data_of`]).
 ///
 /// OBSERVED: players arrive this way, one per flag-0 frame, never as a `WORLD_SPAWN_ENTITY`
-/// (s1-gameplay-messages section 5). The entity is [`player_entity`] (INFERRED).
+/// (s1-gameplay-messages section 5). The minimal entity is INFERRED.
 #[must_use]
-pub fn player_full_data(entity: u64, position: Position, class: Option<i64>) -> RawMessage {
+pub fn player_full_data(
+    entity: u64,
+    position: Position,
+    yaw: f32,
+    class: Option<i64>,
+) -> RawMessage {
+    player_full_data_of(entity, &player_entity(entity, position, yaw, class))
+}
+
+/// `WORLD_PLAYER_FULL_DATA {0: entity id, 1: zlib of blob}`, the entity in the framing of
+/// [`player_entity`]: the others' view of the generic profile
+/// ([`crate::world::content::OtherView::render`]), with the 130 components the official entities
+/// had (OBSERVED form, s1-gameplay-messages sections 5 and 12; the content INFERRED,
+/// docs/research/showcase-profile-template.md section 7). [`zlib_unfinished`] compresses it.
+#[must_use]
+pub fn player_full_data_of(entity: u64, blob: &[u8]) -> RawMessage {
     RawMessage {
         type_id: wire::WorldPlayerFullData::TYPE_ID,
         fields: vec![
             RawField::uint(0, entity),
-            RawField::bytes(1, zlib_unfinished(&player_entity(entity, position, class))),
+            RawField::bytes(1, zlib_unfinished(blob)),
         ],
     }
 }
 
-/// Another player as a [`player_full_data`] message shows it.
+/// Another player as a [`player_full_data`] message shows it. Its name is left out, so that what
+/// a test client reports never carries one; tests read it from the entity themselves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShownPlayer {
     /// Its entity id.
     pub entity: u64,
-    /// Where it stands, when the entity is one troved wrote.
+    /// Where it stands, when the entity holds a transform.
     pub position: Option<[f32; 3]>,
+    /// Its facing, `2·atan2(qy, qw)` of the transform's field 6, when the entity holds one.
+    pub yaw: Option<f32>,
     /// Its class's wire number, when the entity carries one.
     pub class: Option<i64>,
 }
 
-/// Reads a [`player_full_data`] message (for test clients).
+/// Reads a [`player_full_data`] or [`player_full_data_of`] message (for test clients). The
+/// components are read in the binfab grammar, so the minimal entity and the generic profile's
+/// both read.
 #[must_use]
 pub fn parse_player_full_data(message: &RawMessage) -> Option<ShownPlayer> {
     if message.type_id != wire::WorldPlayerFullData::TYPE_ID {
@@ -900,31 +1177,47 @@ pub fn parse_player_full_data(message: &RawMessage) -> Option<ShownPlayer> {
     let mut shown = ShownPlayer {
         entity,
         position: None,
+        yaw: None,
         class: None,
     };
-    let blob = message
+    let Some(blob) = message
         .field(1)
         .and_then(|field| field.value.as_bytes())
         .and_then(|stream| read_zlib_unfinished(stream))
-        .unwrap_or_default();
-    let mut reader = trove_codec::wire::Reader::new(&blob);
-    let framed = reader.read_u8().ok() == Some(0x00) && reader.read_varint().is_ok();
-    let body = reader
-        .read_length_delimited()
-        .ok()
-        .filter(|_| framed)
-        .and_then(|range| blob.get(range))
-        .unwrap_or_default();
-    for (kind, component) in components(body) {
-        match kind {
+    else {
+        return Some(shown);
+    };
+    let Ok(parsed) = trove_content::binfab::parse_entity(&blob) else {
+        return Some(shown);
+    };
+    for (kind, body) in &parsed.components {
+        let doc = trove_content::binfab::parse_sections(body);
+        let Some(root) = doc.root() else { continue };
+        match *kind {
             TRANSFORM_COMPONENT => {
-                shown.position = parse_transform_component(component).map(|(at, _)| at);
+                let floats = |number| -> Option<Vec<f32>> {
+                    root.items(number)?.iter().map(|v| v.as_f32()).collect()
+                };
+                shown.position = floats(0).and_then(|v| v.try_into().ok());
+                shown.yaw = floats(6)
+                    .filter(|q| q.len() == 4)
+                    .map(|q| 2.0 * q[1].atan2(q[3]));
             }
-            CLASS_COMPONENT => shown.class = parse_class_component(component),
+            CLASS_COMPONENT => shown.class = root.get(2).and_then(active_class_value),
             _ => {}
         }
     }
     Some(shown)
+}
+
+/// The active class in a class component's field 2, a zigzag integer: written `20 <zigzag>` in
+/// the official component (OBSERVED in every own and stranger's 0x14 of S1 and s1b) and
+/// `22 <zigzag>` by [`class_component`].
+fn active_class_value(value: &trove_content::binfab::Value<'_>) -> Option<i64> {
+    match value {
+        trove_content::binfab::Value::Signed(class) => Some(*class),
+        other => other.as_zigzag(),
+    }
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity id, 1: class component}`: how the other players learn of a
@@ -943,7 +1236,9 @@ pub fn class_update(entity: u64, class: i64) -> RawMessage {
     }
 }
 
-/// Reads a [`class_update`] (for test clients): the entity and its class.
+/// Reads a [`class_update`] (for test clients): the entity and its class, from the class
+/// component among the update's components, in either form [`parse_player_full_data`] reads (a
+/// generic profile's update carries the ability bar before it).
 #[must_use]
 pub fn parse_class_update(message: &RawMessage) -> Option<(u64, i64)> {
     if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
@@ -953,10 +1248,13 @@ pub fn parse_class_update(message: &RawMessage) -> Option<(u64, i64)> {
         .field(0)
         .and_then(|field| field.value.as_int())
         .and_then(|value| u64::try_from(value).ok())?;
-    Some((
-        entity,
-        parse_class_component(message.field(1)?.value.as_bytes()?)?,
-    ))
+    let (_, component) = components(message.field(1)?.value.as_bytes()?)
+        .find(|(kind, _)| *kind == CLASS_COMPONENT)?;
+    let mut reader = trove_codec::wire::Reader::new(component);
+    reader.read_varint().ok()?;
+    let body = component.get(reader.read_length_delimited().ok()?)?;
+    let doc = trove_content::binfab::parse_sections(body);
+    Some((entity, doc.root()?.get(2).and_then(active_class_value)?))
 }
 
 /// `WORLD_PLAYER_REMOVED {0: entity id}` (0x0AA401B5): a player left. OBSERVED: it named a
@@ -1436,8 +1734,10 @@ pub fn hide_mask_component(mask: i64) -> Vec<u8> {
     component(EQUIPMENT_COMPONENT, &body.into_vec())
 }
 
-/// `WORLD_ENTITY_UPDATE {0: entity, 1: the components one after the other}`.
-fn entity_update(entity: u64, components: &[Vec<u8>]) -> RawMessage {
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: the components one after the other}`, each framed
+/// `[uleb type][uleb length][body]` (OBSERVED, s1-gameplay-messages section 3.2).
+#[must_use]
+pub fn entity_update(entity: u64, components: &[Vec<u8>]) -> RawMessage {
     RawMessage {
         type_id: wire::WorldEntityUpdate::TYPE_ID,
         fields: vec![
@@ -2029,6 +2329,181 @@ pub fn cancel_fishing(player: u64) -> RawMessage {
     action_event(player, net_event::CANCEL_FISHING, &[], FISHING_COMPONENT_ID)
 }
 
+// ----- the store, and class switches with abilities (docs/showcase.md P5, P6) ------------------
+//
+// The store's events travel on the player's component 0xA6 (field 4 = 83) and carry their data as
+// one text parameter holding a binfab object (OBSERVED, docs/research/showcase-store.md; the
+// objects are built in `crate::world::content::products`). A class switch's own update carries
+// the ability bar of `crate::world::content::ClassTemplates` (docs/research/s1-gameplay-messages.md
+// section 4.3).
+
+/// Field 4 of the store's events: the account and store component 0xA6 (OBSERVED, every store
+/// event of S1).
+pub const STORE_COMPONENT_ID: u32 = 83;
+
+/// The ability bar component (s1-gameplay-messages section 12.3).
+pub const ABILITY_BAR_COMPONENT: u64 = 0x194;
+
+/// Field 4 of `OnGrantComplete`: the container of the granting item, the inventory 0x196
+/// (OBSERVED for the class coin's grant; the reply repeats the request's field 4).
+pub const GRANT_CONTAINER_ID: u32 = 203;
+
+/// The one parameter of `OnGrantComplete`'s payload, a kind-1 value (OBSERVED: 2 for the class
+/// coin's grant; its meaning UNKNOWN, INFERRED success).
+pub const GRANT_COMPLETE_STATUS: u64 = 2;
+
+/// A store event of the server, `{0: own, 1: (string blob), 2: name, 4: 83}` (OBSERVED form of
+/// `HandleProductBookResponse`, `HandlePaymentMethods` and `HandlePurchaseUpdate`).
+#[must_use]
+pub fn store_event(own: u64, name: &str, blob: Vec<u8>) -> RawMessage {
+    net_event_message(
+        own,
+        name,
+        &[Param::Text(Bytes::from(blob))],
+        STORE_COMPONENT_ID,
+    )
+}
+
+/// `HandleProductBookResponse(book)`, the answer to `RequestProductList` (OBSERVED: 57 of 57
+/// requests of S1 answered, a median of 111 ms later).
+#[must_use]
+pub fn product_book_response(own: u64, book: Vec<u8>) -> RawMessage {
+    store_event(own, crate::world::shop::HANDLE_PRODUCT_BOOK_RESPONSE, book)
+}
+
+/// `HandlePaymentMethods(3e 2e 00 08 1e)`, the answer to `RequestPaymentMethods` (OBSERVED: all
+/// six answers of S1 carried these five bytes).
+#[must_use]
+pub fn payment_methods(own: u64) -> RawMessage {
+    store_event(
+        own,
+        crate::world::shop::HANDLE_PAYMENT_METHODS,
+        crate::world::content::PAYMENT_METHODS.to_vec(),
+    )
+}
+
+/// `HandlePurchaseUpdate(update)`, the answer to `RequestPurchase` (OBSERVED, 5 of 5 in S1).
+#[must_use]
+pub fn purchase_update(own: u64, update: Vec<u8>) -> RawMessage {
+    store_event(own, crate::world::shop::HANDLE_PURCHASE_UPDATE, update)
+}
+
+/// `ReceiveItemRPC {0: own, 1: (i64 item, "OnGrantComplete", int component, string payload·00),
+/// 4: 203}` with the payload `(uint 2)`: what the class coin's grant got (OBSERVED, S1 15:56:00;
+/// the reply named the request's item and component). A store purchase has no item: troved names
+/// item 0 and component 0 (INFERRED, capture shot D14).
+#[must_use]
+pub fn grant_complete(own: u64, item: i64, component: i64) -> RawMessage {
+    let mut payload = net_event::encode_params(&[Param::Uint(GRANT_COMPLETE_STATUS)]);
+    payload.push(0x00);
+    net_event_message(
+        own,
+        crate::world::shop::RECEIVE_ITEM_RPC,
+        &[
+            Param::Int64(item),
+            Param::Text(Bytes::from_static(
+                crate::world::shop::ON_GRANT_COMPLETE.as_bytes(),
+            )),
+            Param::Int(component),
+            Param::Text(Bytes::from(payload)),
+        ],
+        GRANT_CONTAINER_ID,
+    )
+}
+
+/// The class events of a grant, to the player only, on its own entity with field 4 = 10:
+/// `PlayInitSound(int class)`, `OnClassChangeComplete()`, `OnSubclassChangeComplete(int -1)`
+/// (OBSERVED for the class coin's grant, S1 15:56:00; a switch's last is 0,
+/// [`class_switch_reply`]).
+#[must_use]
+pub fn class_grant_reply(entity: u64, class: i64) -> Vec<RawMessage> {
+    let mut reply = class_switch_reply(entity, class);
+    if let Some(last) = reply.last_mut() {
+        *last = net_event_message(
+            entity,
+            net_event::ON_SUBCLASS_CHANGE_COMPLETE,
+            &[Param::Int(-1)],
+            net_event::SET_CLASS_CONSTANT,
+        );
+    }
+    reply
+}
+
+/// The class component with the active class and, in the per-class levels (field 4, 18 entries,
+/// INFERRED as the generic profile reads them), level 1 for `class`: `[22 <zigzag class>] [be 04
+/// a0 02 <index token> 02 08] 1e`, field 4 as a vector delta that changes one entry
+/// (s7-net-events section 3.3).
+#[must_use]
+pub fn owned_class_component(class: i64) -> Vec<u8> {
+    let mut body = Writer::with_capacity(16);
+    body.bytes(&[CLASS_FIELD]).zigzag(class);
+    // Field 4, a vector (composite kind 3): (4 << 7) | (3 << 4) | 0xE; 18 varints: 18 << 4.
+    body.varint((4 << 7) | (3 << 4) | 0xE).varint(18 << 4);
+    let index = u64::try_from(class).unwrap_or(0);
+    body.varint((index << 4) | 4)
+        .zigzag(1)
+        .bytes(&[0x08, OBJECT_END]);
+    component(CLASS_COMPONENT, &body.into_vec())
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: [0x194 the ability bar] [0x14 the class]}`: the update of a
+/// player's entity after a class switch, to the switcher and to the others alike (OBSERVED: the
+/// official update's leading components are 0x194 and, after four more, 0x14, 6 to 9 KB; INFERRED
+/// that everyone gets the same update, s1-gameplay-messages section 4.3). Without `bar` it holds
+/// the class alone, as [`class_update`].
+#[must_use]
+pub fn own_class_update(entity: u64, class: i64, bar: Option<&[u8]>) -> RawMessage {
+    class_change_update(entity, bar, class_component(class))
+}
+
+/// The update after a class bought in the store: as [`own_class_update`], with the class marked
+/// owned in the per-class levels ([`owned_class_component`]; OBSERVED that the coin's grant
+/// changed three vectors of 0x14 where a switch changes one, which ones UNKNOWN).
+#[must_use]
+pub fn bought_class_update(entity: u64, class: i64, bar: Option<&[u8]>) -> RawMessage {
+    class_change_update(entity, bar, owned_class_component(class))
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: [0x194 bar] <class>}`.
+fn class_change_update(entity: u64, bar: Option<&[u8]>, class: Vec<u8>) -> RawMessage {
+    match bar {
+        Some(bar) => entity_update(entity, &[component(ABILITY_BAR_COMPONENT, bar), class]),
+        None => entity_update(entity, &[class]),
+    }
+}
+
+/// Reads an [`own_class_update`] or [`bought_class_update`] (for test clients): the entity, the
+/// active class and the ability bar, if the update carries one.
+#[must_use]
+pub fn parse_own_class_update(message: &RawMessage) -> Option<(u64, i64, Option<Vec<u8>>)> {
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return None;
+    }
+    let entity = message
+        .field(0)
+        .and_then(|field| field.value.as_int())
+        .and_then(|value| u64::try_from(value).ok())?;
+    let bytes = message.field(1)?.value.as_bytes()?;
+    let mut class = None;
+    let mut bar = None;
+    for (kind, component) in components(bytes) {
+        let mut reader = trove_codec::wire::Reader::new(component);
+        reader.read_varint().ok()?;
+        let range = reader.read_length_delimited().ok()?;
+        let body = component.get(range)?;
+        match kind {
+            CLASS_COMPONENT => {
+                let mut body = trove_codec::wire::Reader::new(body);
+                matches!(body.read_u8().ok()?, CLASS_FIELD | OLD_CLASS_FIELD).then_some(())?;
+                class = Some(body.read_zigzag().ok()?);
+            }
+            ABILITY_BAR_COMPONENT => bar = Some(body.to_vec()),
+            _ => {}
+        }
+    }
+    Some((entity, class?, bar))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2356,22 +2831,158 @@ mod tests {
     #[test]
     fn transform_updates_have_the_official_sizes() {
         // s1-gameplay-messages section 3.2: position-only updates are 32 B (a three-byte id).
-        let update = transform_update(70_000, [63.5, 85.0, 64.5], None);
+        let update = transform_update(70_000, [63.5, 85.0, 64.5], None, None);
         assert_eq!(update.encoded_len(), 32);
         assert_eq!(
             parse_transform_update(&round_trip(&update)),
             Some((70_000, [63.5, 85.0, 64.5], None))
         );
-        let moving = transform_update(5, [1.0, 2.0, 3.0], Some([0.5, -9.8, 0.0]));
+        let moving = transform_update(5, [1.0, 2.0, 3.0], Some([0.5, -9.8, 0.0]), None);
         assert_eq!(
             parse_transform_update(&round_trip(&moving)),
             Some((5, [1.0, 2.0, 3.0], Some([0.5, -9.8, 0.0])))
         );
         assert_eq!(
-            hex(&transform_component([0.0; 3], None)),
+            hex(&transform_component([0.0; 3], None, None)),
             "2e 0f 0c 34 00 00 00 00 00 00 00 00 00 00 00 00 1e"
         );
         assert!(parse_transform_component(&[0x2f, 0x01, 0x1e]).is_none());
+    }
+
+    #[test]
+    fn a_players_facing_rides_in_its_transform() {
+        // A turn adds field 6 after the velocity, as in the mobs' 49-byte form: 18 bytes more.
+        let turned = transform_update(70_000, [63.5, 85.0, 64.5], None, Some(1.25));
+        assert_eq!(turned.encoded_len(), 32 + 18);
+        let moving = round_trip(&transform_update(
+            5,
+            [1.0, 2.0, 3.0],
+            Some([0.5, -9.8, 0.0]),
+            Some(-2.0),
+        ));
+        assert_eq!(
+            parse_transform_update(&moving),
+            Some((5, [1.0, 2.0, 3.0], Some([0.5, -9.8, 0.0])))
+        );
+        let component = moving.field(1).unwrap().value.as_bytes().unwrap();
+        assert_eq!(
+            component,
+            mob_transform_component([1.0, 2.0, 3.0], [0.5, -9.8, 0.0], -2.0).as_slice(),
+            "the same bytes as a mob's transform"
+        );
+        let yaw = parse_transform_yaw(component).unwrap();
+        assert!((yaw + 2.0).abs() < 1e-5, "{yaw}");
+        assert_eq!(
+            parse_transform_yaw(&transform_component([0.0; 3], None, None)),
+            None
+        );
+    }
+
+    #[test]
+    fn map_data_builders_give_the_schema_examples() {
+        // The fake examples of protocol/schemas/p1-103-455/messages/mapdata.yaml, built.
+        let cell = CellOverride {
+            cell: 1878,
+            kind: 1,
+            data: 0x0001_0000,
+            light: 0,
+        };
+        let change = block_change([16, 80, 112], &[cell]);
+        assert_eq!(
+            hex(&change.encode().unwrap()),
+            "25 00 00 00 fa 50 1c 0f 03 10 0b 50 13 70 d7 01 df ba 94 2a 1f 01 03 d6 0e 5f 01 01 9f 01 \
+             01 01 df 01 01 00 9f 02 00 0f 0f"
+        );
+        assert_eq!(
+            parse_block_change(&round_trip(&change)),
+            Some(([16, 80, 112], vec![cell]))
+        );
+        assert_eq!(
+            hex(&column_manifest(&[(16, 0), (0, 16)]).encode().unwrap()),
+            "17 00 00 00 f2 c5 88 06 1f 02 17 d8 eb be 3f 03 10 0f 17 d8 eb be 3f 13 10 0f 0f"
+        );
+        let empty_zlib = Bytes::from_static(&[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        assert_eq!(
+            hex(&map_column(16, -32, empty_zlib.clone(), None, false)
+                .encode()
+                .unwrap()),
+            "13 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 0f"
+        );
+        let entry = map_column(16, -32, empty_zlib, Some(vec![override_lists(&[])]), true);
+        assert_eq!(
+            hex(&entry.encode().unwrap()),
+            "21 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 df 01 01 17 df ba 94 2a \
+             9f 02 00 0f 21 29 0f"
+        );
+        assert_eq!(
+            hex(&column_unload(160, -32).encode().unwrap()),
+            "0a 00 00 00 4a 2a 29 00 03 a0 01 0a 3f 0f"
+        );
+        assert_eq!(
+            hex(&block_damage([12, 85, -3], 40, Some((100, 4242)))
+                .encode()
+                .unwrap()),
+            "13 00 00 00 4c 4d fc 04 03 0c 0b 55 12 05 1b 28 23 64 29 3b 92 21 0f"
+        );
+        // A regrowth carries neither the maximum nor the actor.
+        let regrowth =
+            wire::MapdataBlockDamage::from_raw(&block_damage([12, 85, -3], -40, None)).unwrap();
+        assert_eq!(
+            (
+                regrowth.amount,
+                regrowth.max_health,
+                regrowth.actor_entity_id
+            ),
+            (Some(-40), None, None)
+        );
+    }
+
+    #[test]
+    fn override_lists_follow_h_a_and_read_back() {
+        let cells = [
+            // Air lit by the sky, and a solid block in the dark.
+            CellOverride {
+                cell: 0,
+                kind: 0,
+                data: 0,
+                light: 15,
+            },
+            CellOverride {
+                cell: 4095,
+                kind: 24,
+                data: 0xf81f_6000,
+                light: 0,
+            },
+        ];
+        let lists = override_lists(&cells);
+        assert_eq!(lists.cells, Some(vec![0, 4095]));
+        assert_eq!(lists.kinds, Some(vec![0, 24]));
+        assert_eq!(lists.data_high, Some(vec![0, 0xf81f]));
+        assert_eq!(lists.light, Some(vec![15, 0]));
+        // The data word's low 16 bits do not travel.
+        let mut read = cells.to_vec();
+        read[1].data = 0xf81f_0000;
+        assert_eq!(parse_override_lists(&lists), Some(read));
+        // Lists that do not line up are refused.
+        let mut uneven = lists;
+        uneven.kinds = Some(vec![0]);
+        assert_eq!(parse_override_lists(&uneven), None);
+        // No cells: list 4 alone, as most column overrides are.
+        let none = override_lists(&[]);
+        assert_eq!(
+            (none.cells, none.kinds, none.unknown_4),
+            (None, None, Some(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn set_mode_is_answered_with_the_quick_slot_mode() {
+        for (mode, tail) in [(1, "5e 03 10 02 1e"), (0, "5e 03 10 00 1e")] {
+            let update = round_trip(&build_mode_update(70_000, mode));
+            assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
+            let components = update.field(1).unwrap().value.as_bytes().unwrap();
+            assert_eq!(hex(components), tail);
+        }
     }
 
     #[test]
@@ -2379,6 +2990,7 @@ mod tests {
         let full = round_trip(&player_full_data(
             42,
             Position::new(63.5, 85.0, 64.5),
+            0.5,
             Some(7),
         ));
         assert_eq!(full.type_id, 0x0E3E_4612);
@@ -2389,19 +3001,19 @@ mod tests {
             [0x00, 0x00, 0xff, 0xff],
             "sync flush"
         );
+        let shown = parse_player_full_data(&full).unwrap();
         assert_eq!(
-            parse_player_full_data(&full),
-            Some(ShownPlayer {
-                entity: 42,
-                position: Some([63.5, 85.0, 64.5]),
-                class: Some(7),
-            })
+            (shown.entity, shown.position, shown.class),
+            (42, Some([63.5, 85.0, 64.5]), Some(7))
         );
-        // The entity: [00][zigzag 42][length][transform][class].
+        assert!((shown.yaw.unwrap() - 0.5).abs() < 1e-5, "{shown:?}");
+        // The entity: [00][zigzag 42][length][transform with the facing][class].
         let entity = read_zlib_unfinished(stream).unwrap();
-        assert_eq!(&entity[..3], [0x00, 0x54, 0x16]);
-        assert_eq!(hex(&entity[entity.len() - 5..]), "14 03 22 0e 1e");
-        let classless = player_full_data(42, Position::new(0.0, 0.0, 0.0), None);
+        assert_eq!(&entity[..3], [0x00, 0x54, 0x28]);
+        assert_eq!(hex(&entity[entity.len() - 5..]), "14 03 20 0e 1e");
+        let yaw = parse_transform_yaw(&entity[3..entity.len() - 5]).unwrap();
+        assert!((yaw - 0.5).abs() < 1e-5, "{yaw}");
+        let classless = player_full_data(42, Position::new(0.0, 0.0, 0.0), 0.0, None);
         assert_eq!(parse_player_full_data(&classless).unwrap().class, None);
         // 13 B with a three-byte entity id, as in S1.
         let removed = round_trip(&player_removed(70_000));
@@ -2409,13 +3021,51 @@ mod tests {
         assert_eq!(removed.encoded_len(), 13);
         assert_eq!(parse_player_removed(&removed), Some(70_000));
         assert_eq!(parse_player_removed(&full), None);
-        // Large data spans several stored blocks.
+        // Large data: deflated (smaller than the data), level 1, sync-flushed, never finished, and
+        // it reads back.
         let data: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
+        let stream = zlib_unfinished(&data);
+        assert!(stream.len() < data.len() / 4, "{} bytes", stream.len());
+        assert_eq!(&stream[..2], [0x78, 0x01]);
+        assert_eq!(&stream[stream.len() - 4..], [0x00, 0x00, 0xff, 0xff]);
+        let inflated =
+            trove_content::inflate::inflate_zlib(&stream, data.len(), data.len()).unwrap();
+        assert!(!inflated.finished, "no final block");
+        assert_eq!(inflated.data, data);
+        assert_eq!(read_zlib_unfinished(&stream).as_deref(), Some(&data[..]));
         assert_eq!(
-            read_zlib_unfinished(&zlib_unfinished(&data)).as_deref(),
-            Some(&data[..])
+            zlib_unfinished(&[]).len(),
+            7,
+            "header and an empty sync flush"
         );
-        assert_eq!(read_zlib_unfinished(&[0x78, 0x9c, 0x00]), None);
+        assert_eq!(
+            read_zlib_unfinished(&zlib_unfinished(&[])),
+            Some(Vec::new())
+        );
+        // Broken streams: a reserved block type, no zlib header, nothing at all.
+        assert_eq!(read_zlib_unfinished(&[0x78, 0x01, 0xff, 0xff]), None);
+        assert_eq!(read_zlib_unfinished(&[0x00, 0x01, 0x02]), None);
+        assert_eq!(read_zlib_unfinished(&[]), None);
+    }
+
+    #[test]
+    fn class_updates_read_in_the_official_form_and_beside_the_ability_bar() {
+        // `20 <zigzag 6>`: the official form of field 2 (wire type 0, zigzag value), after
+        // another component, as a generic profile's update has the ability bar first.
+        let mut components = vec![0x10, 0x03, 0x00, 0x01, 0x1e];
+        components.extend([0x14, 0x05, 0x20, 0x0c, 0x60, 0x04, 0x1e]);
+        let update = RawMessage {
+            type_id: wire::WorldEntityUpdate::TYPE_ID,
+            fields: vec![
+                RawField::new(0, RawValue::Varint(77)),
+                RawField::bytes(1, components),
+            ],
+        };
+        assert_eq!(parse_class_update(&update), Some((77, 6)));
+        assert_eq!(
+            entity_update(77, &[class_component(6)]).field(1),
+            class_update(77, 6).field(1)
+        );
     }
 
     #[test]
@@ -2538,7 +3188,7 @@ mod tests {
             Some((70_000, activation.len()))
         );
         assert_eq!(
-            parse_object_activation(&transform_update(1, [0.0; 3], None)),
+            parse_object_activation(&transform_update(1, [0.0; 3], None, None)),
             None
         );
         assert_eq!(ACTIVATION_DELAY, Duration::from_millis(40));
@@ -2560,14 +3210,14 @@ mod tests {
     #[test]
     fn class_updates_carry_the_active_class_in_component_0x14() {
         // s1-gameplay-messages section 12.3: active_class_id = unzig(0x14.f2).
-        assert_eq!(hex(&class_component(7)), "14 03 22 0e 1e");
-        assert_eq!(hex(&class_component(0)), "14 03 22 00 1e");
+        assert_eq!(hex(&class_component(7)), "14 03 20 0e 1e");
+        assert_eq!(hex(&class_component(0)), "14 03 20 00 1e");
         let update = round_trip(&class_update(70_000, 11));
         assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
         assert_eq!(update.field(0).unwrap().wire, 3);
         assert_eq!(parse_class_update(&update), Some((70_000, 11)));
         assert_eq!(
-            parse_class_update(&transform_update(1, [0.0; 3], None)),
+            parse_class_update(&transform_update(1, [0.0; 3], None, None)),
             None
         );
         assert_eq!(parse_transform_update(&update), None);

@@ -1170,70 +1170,132 @@ impl ::core::fmt::Debug for ChatMessage {
             .finish()
     }
 }
-/// `MAPDATA_0688C5F2` (type 0x0688C5F2), server to client on the mapdata connection.
+/// `MAPDATA_BLOCK_CHANGE` (type 0x0F1C50FA), server to client on the mapdata connection.
 ///
-/// Placeholder: every S1 payload was dropped by redaction, so no field is known. Fields are treated as personal until a capture redacted with this set shows them.
-///
-/// Fields this schema does not name are treated as personal.
+/// The block change: sent to the editor too, 85 to 125 ms after its SetPlacement or ConfirmBlockDestruction (OBSERVED). A column re-sent after a change carries the same values in its WORLD_MAP_DATA field 3 (OBSERVED), so this is the incremental form of that override list.
 #[derive(Clone, PartialEq, Eq, Default)]
-pub struct Mapdata0688c5f2 {
+pub struct MapdataBlockChange {
+    /// Field 0: i32, optional.
+    ///
+    /// the chunk's minimum x in blocks, a multiple of 16; left out when 0 (OBSERVED)
+    pub chunk_x: ::core::option::Option<i32>,
+    /// Field 1: i32, optional.
+    ///
+    /// the chunk's minimum y, a multiple of 16; left out when 0 (OBSERVED)
+    pub chunk_y: ::core::option::Option<i32>,
+    /// Field 2: i32, optional.
+    ///
+    /// the chunk's minimum z, a multiple of 16; left out when 0 (OBSERVED)
+    pub chunk_z: ::core::option::Option<i32>,
+    /// Field 3: embedded `MAPDATA_CHUNK_OVERRIDES` (wire 23).
+    ///
+    /// the chunk's changed cells (OBSERVED: one cell in 222 of 223 kept copies)
+    pub overrides: MapdataChunkOverrides,
     /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
     pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
 }
-impl ::trove_codec::__gen::FieldSet for Mapdata0688c5f2 {
+impl ::trove_codec::__gen::FieldSet for MapdataBlockChange {
     fn from_source(
         __source: ::trove_codec::__gen::FieldSource<'_>,
         __budget: &mut ::trove_codec::__gen::FieldBudget,
     ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
+        const M: &str = "MAPDATA_BLOCK_CHANGE";
+        let mut chunk_x = ::core::option::Option::None;
+        let mut chunk_y = ::core::option::Option::None;
+        let mut chunk_z = ::core::option::Option::None;
+        let mut overrides = ::core::option::Option::None;
+        let __fields = __source.fields();
+        for __field in __fields {
+            match __field.num {
+                0 if chunk_x.is_none() => {
+                    chunk_x = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "chunk_x", __field)?,
+                    );
+                }
+                1 if chunk_y.is_none() => {
+                    chunk_y = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "chunk_y", __field)?,
+                    );
+                }
+                2 if chunk_z.is_none() => {
+                    chunk_z = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "chunk_z", __field)?,
+                    );
+                }
+                3 if overrides.is_none() => {
+                    overrides = ::core::option::Option::Some(
+                        ::trove_codec::__gen::embedded_from::<
+                            MapdataChunkOverrides,
+                        >(M, "overrides", &__field.value, __budget)?,
+                    );
+                }
+                _ => {}
+            }
+        }
         ::core::result::Result::Ok(Self {
-            unknown_fields: __source.into_unknown(&[]),
+            chunk_x,
+            chunk_y,
+            chunk_z,
+            overrides: ::trove_codec::__gen::required(M, "overrides", overrides)?,
+            unknown_fields: __source
+                .into_unknown(&[(0, false), (1, false), (2, false), (3, false)]),
         })
     }
     fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        self.unknown_fields.clone()
+        let mut __out = ::std::vec::Vec::with_capacity(4 + self.unknown_fields.len());
+        if let ::core::option::Option::Some(__value) = &self.chunk_x {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        0,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.chunk_y {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        1,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.chunk_z {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        2,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        let __value = &self.overrides;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    3,
+                    ::trove_codec::__gen::embedded_raw(__value),
+                ),
+            );
+        __out.extend(self.unknown_fields.iter().cloned());
+        __out
     }
 }
-impl ::trove_codec::__gen::Message for Mapdata0688c5f2 {
-    const NAME: &'static str = "MAPDATA_0688C5F2";
-    const TYPE_ID: u32 = 0x0688_C5F2;
-}
-impl ::core::fmt::Debug for Mapdata0688c5f2 {
-    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("Mapdata0688c5f2")
-            .field("unknown_fields", &self.unknown_fields)
-            .finish()
-    }
-}
-/// `MAPDATA_0F1C50FA` (type 0x0F1C50FA), server to client on the mapdata connection.
-///
-/// Placeholder: every S1 payload was dropped by redaction, so no field is known; INFERRED to hold a wire-31 list. Fields are treated as personal until a capture redacted with this set shows them.
-///
-/// Fields this schema does not name are treated as personal.
-#[derive(Clone, PartialEq, Eq, Default)]
-pub struct Mapdata0f1c50fa {
-    /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
-    pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
-}
-impl ::trove_codec::__gen::FieldSet for Mapdata0f1c50fa {
-    fn from_source(
-        __source: ::trove_codec::__gen::FieldSource<'_>,
-        __budget: &mut ::trove_codec::__gen::FieldBudget,
-    ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
-        ::core::result::Result::Ok(Self {
-            unknown_fields: __source.into_unknown(&[]),
-        })
-    }
-    fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        self.unknown_fields.clone()
-    }
-}
-impl ::trove_codec::__gen::Message for Mapdata0f1c50fa {
-    const NAME: &'static str = "MAPDATA_0F1C50FA";
+impl ::trove_codec::__gen::Message for MapdataBlockChange {
+    const NAME: &'static str = "MAPDATA_BLOCK_CHANGE";
     const TYPE_ID: u32 = 0x0F1C_50FA;
 }
-impl ::core::fmt::Debug for Mapdata0f1c50fa {
+impl ::core::fmt::Debug for MapdataBlockChange {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("Mapdata0f1c50fa")
+        f.debug_struct("MapdataBlockChange")
+            .field("chunk_x", &self.chunk_x)
+            .field("chunk_y", &self.chunk_y)
+            .field("chunk_z", &self.chunk_z)
+            .field("overrides", &self.overrides)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
     }
@@ -1431,6 +1493,336 @@ impl ::core::fmt::Debug for MapdataBlockDamage {
             .finish()
     }
 }
+/// `MAPDATA_CHUNK_OVERRIDES` (inner type 0x05451D5F), server to client, embedded as a wire-23 struct.
+///
+/// One chunk's cells that differ from the column's base, embedded as a wire-23 struct of type 0x05451D5F. Lists 0 to 3 run in parallel. Lists 1 and 2 fit the base cells' kind and data \>\> 16, and list 3 their light (docs/research/s9-map-columns.md); `!probe` and capture shot D4 of docs/showcase.md settle it.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct MapdataChunkOverrides {
+    /// Field 0: list (wire 31) of u32, optional.
+    ///
+    /// cell indices inside the 16-cube chunk, y * 256 + z * 16 + x (OBSERVED order)
+    pub cells: ::core::option::Option<::std::vec::Vec<u32>>,
+    /// Field 1: list (wire 31) of u32, optional.
+    ///
+    /// per cell; INFERRED: the cell's block kind, as the column's kind array (H-A)
+    pub kinds: ::core::option::Option<::std::vec::Vec<u32>>,
+    /// Field 2: list (wire 31) of u32, optional.
+    ///
+    /// per cell; INFERRED: the high 16 bits of the cell's data word (H-A)
+    pub data_high: ::core::option::Option<::std::vec::Vec<u32>>,
+    /// Field 3: list (wire 31) of u32, optional.
+    ///
+    /// per cell; INFERRED: its light, as the column's light array: 0 on every solid entry, 8 to 15 on 273 of 275 air entries (docs/research/s9-map-columns.md)
+    pub light: ::core::option::Option<::std::vec::Vec<u32>>,
+    /// Field 4: list (wire 31) of any wire (layout unknown), optional.
+    ///
+    /// empty in every block change; the only list present in 984 of 1,024 column overrides (OBSERVED)
+    pub unknown_4: ::core::option::Option<
+        ::std::vec::Vec<::trove_codec::__gen::RawValue>,
+    >,
+    /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
+    pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
+}
+impl ::trove_codec::__gen::FieldSet for MapdataChunkOverrides {
+    fn from_source(
+        __source: ::trove_codec::__gen::FieldSource<'_>,
+        __budget: &mut ::trove_codec::__gen::FieldBudget,
+    ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
+        const M: &str = "MAPDATA_CHUNK_OVERRIDES";
+        let mut cells = ::core::option::Option::None;
+        let mut kinds = ::core::option::Option::None;
+        let mut data_high = ::core::option::Option::None;
+        let mut light = ::core::option::Option::None;
+        let mut unknown_4 = ::core::option::Option::None;
+        let __fields = __source.fields();
+        for __field in __fields {
+            match __field.num {
+                0 if cells.is_none() => {
+                    cells = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "cells",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::int_from::<
+                                u32,
+                            >(M, "cells", __item),
+                        )?,
+                    );
+                }
+                1 if kinds.is_none() => {
+                    kinds = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "kinds",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::int_from::<
+                                u32,
+                            >(M, "kinds", __item),
+                        )?,
+                    );
+                }
+                2 if data_high.is_none() => {
+                    data_high = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "data_high",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::int_from::<
+                                u32,
+                            >(M, "data_high", __item),
+                        )?,
+                    );
+                }
+                3 if light.is_none() => {
+                    light = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "light",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::int_from::<
+                                u32,
+                            >(M, "light", __item),
+                        )?,
+                    );
+                }
+                4 if unknown_4.is_none() => {
+                    unknown_4 = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "unknown_4",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::core::result::Result::Ok(
+                                ::core::clone::Clone::clone(__item),
+                            ),
+                        )?,
+                    );
+                }
+                _ => {}
+            }
+        }
+        ::core::result::Result::Ok(Self {
+            cells,
+            kinds,
+            data_high,
+            light,
+            unknown_4,
+            unknown_fields: __source
+                .into_unknown(
+                    &[(0, false), (1, false), (2, false), (3, false), (4, false)],
+                ),
+        })
+    }
+    fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
+        let mut __out = ::std::vec::Vec::with_capacity(5 + self.unknown_fields.len());
+        if let ::core::option::Option::Some(__value) = &self.cells {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        0,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items
+                                    .push(
+                                        ::trove_codec::__gen::int_raw(
+                                            *__item,
+                                            ::core::option::Option::None,
+                                        ),
+                                    );
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.kinds {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        1,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items
+                                    .push(
+                                        ::trove_codec::__gen::int_raw(
+                                            *__item,
+                                            ::core::option::Option::None,
+                                        ),
+                                    );
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.data_high {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        2,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items
+                                    .push(
+                                        ::trove_codec::__gen::int_raw(
+                                            *__item,
+                                            ::core::option::Option::None,
+                                        ),
+                                    );
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.light {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        3,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items
+                                    .push(
+                                        ::trove_codec::__gen::int_raw(
+                                            *__item,
+                                            ::core::option::Option::None,
+                                        ),
+                                    );
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.unknown_4 {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        4,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items.push(::core::clone::Clone::clone(__item));
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        __out.extend(self.unknown_fields.iter().cloned());
+        __out
+    }
+}
+impl ::trove_codec::__gen::Message for MapdataChunkOverrides {
+    const NAME: &'static str = "MAPDATA_CHUNK_OVERRIDES";
+    const TYPE_ID: u32 = 0x0545_1D5F;
+}
+impl ::core::fmt::Debug for MapdataChunkOverrides {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("MapdataChunkOverrides")
+            .field("cells", &self.cells)
+            .field("kinds", &self.kinds)
+            .field("data_high", &self.data_high)
+            .field("light", &self.light)
+            .field("unknown_4", &self.unknown_4)
+            .field("unknown_fields", &self.unknown_fields)
+            .finish()
+    }
+}
+/// `MAPDATA_COLUMN_MANIFEST` (type 0x0688C5F2), server to client on the mapdata connection.
+///
+/// Once per map-data connection, before the first WORLD_MAP_DATA (OBSERVED).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct MapdataColumnManifest {
+    /// Field 0: list (wire 31) of embedded `MAPDATA_COLUMN_REF` (wire 23).
+    ///
+    /// one per column of the connection's first batch, in the order they follow (OBSERVED)
+    pub columns: ::std::vec::Vec<MapdataColumnRef>,
+    /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
+    pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
+}
+impl ::trove_codec::__gen::FieldSet for MapdataColumnManifest {
+    fn from_source(
+        __source: ::trove_codec::__gen::FieldSource<'_>,
+        __budget: &mut ::trove_codec::__gen::FieldBudget,
+    ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
+        const M: &str = "MAPDATA_COLUMN_MANIFEST";
+        let mut columns = ::core::option::Option::None;
+        let __fields = __source.fields();
+        for __field in __fields {
+            match __field.num {
+                0 if columns.is_none() => {
+                    columns = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "columns",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::embedded_from::<
+                                MapdataColumnRef,
+                            >(M, "columns", __item, __budget),
+                        )?,
+                    );
+                }
+                _ => {}
+            }
+        }
+        ::core::result::Result::Ok(Self {
+            columns: ::trove_codec::__gen::required(M, "columns", columns)?,
+            unknown_fields: __source.into_unknown(&[(0, false)]),
+        })
+    }
+    fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
+        let mut __out = ::std::vec::Vec::with_capacity(1 + self.unknown_fields.len());
+        let __value = &self.columns;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    0,
+                    ::trove_codec::__gen::RawValue::List({
+                        let mut __items = ::std::vec::Vec::with_capacity(__value.len());
+                        for __item in __value {
+                            __items.push(::trove_codec::__gen::embedded_raw(__item));
+                        }
+                        __items
+                    }),
+                ),
+            );
+        __out.extend(self.unknown_fields.iter().cloned());
+        __out
+    }
+}
+impl ::trove_codec::__gen::Message for MapdataColumnManifest {
+    const NAME: &'static str = "MAPDATA_COLUMN_MANIFEST";
+    const TYPE_ID: u32 = 0x0688_C5F2;
+}
+impl ::core::fmt::Debug for MapdataColumnManifest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("MapdataColumnManifest")
+            .field("columns", &self.columns)
+            .field("unknown_fields", &self.unknown_fields)
+            .finish()
+    }
+}
 /// `MAPDATA_COLUMN_NOTICE` (type 0x00292A4A), server to client on the mapdata connection.
 ///
 /// A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). INFERRED: a column notice, perhaps an unload (low).
@@ -1507,6 +1899,113 @@ impl ::core::fmt::Debug for MapdataColumnNotice {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("MapdataColumnNotice")
             .field("x", &self.x)
+            .field("z", &self.z)
+            .field("unknown_fields", &self.unknown_fields)
+            .finish()
+    }
+}
+/// `MAPDATA_COLUMN_REF` (inner type 0x07EFB5D8), server to client, embedded as a wire-23 struct.
+///
+/// An entry of MAPDATA_COLUMN_MANIFEST, embedded as a wire-23 struct of type 0x07EFB5D8.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct MapdataColumnRef {
+    /// Field 0: i32, optional.
+    ///
+    /// the column's x, a multiple of 16; left out when 0 (OBSERVED)
+    pub x: ::core::option::Option<i32>,
+    /// Field 1: i32, optional.
+    ///
+    /// never seen; INFERRED: a y that is always 0 and so left out
+    pub unknown_1: ::core::option::Option<i32>,
+    /// Field 2: i32, optional.
+    ///
+    /// the column's z, a multiple of 16; left out when 0 (OBSERVED)
+    pub z: ::core::option::Option<i32>,
+    /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
+    pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
+}
+impl ::trove_codec::__gen::FieldSet for MapdataColumnRef {
+    fn from_source(
+        __source: ::trove_codec::__gen::FieldSource<'_>,
+        __budget: &mut ::trove_codec::__gen::FieldBudget,
+    ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
+        const M: &str = "MAPDATA_COLUMN_REF";
+        let mut x = ::core::option::Option::None;
+        let mut unknown_1 = ::core::option::Option::None;
+        let mut z = ::core::option::Option::None;
+        let __fields = __source.fields();
+        for __field in __fields {
+            match __field.num {
+                0 if x.is_none() => {
+                    x = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "x", __field)?,
+                    );
+                }
+                1 if unknown_1.is_none() => {
+                    unknown_1 = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "unknown_1", __field)?,
+                    );
+                }
+                2 if z.is_none() => {
+                    z = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "z", __field)?,
+                    );
+                }
+                _ => {}
+            }
+        }
+        ::core::result::Result::Ok(Self {
+            x,
+            unknown_1,
+            z,
+            unknown_fields: __source.into_unknown(&[(0, false), (1, false), (2, false)]),
+        })
+    }
+    fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
+        let mut __out = ::std::vec::Vec::with_capacity(3 + self.unknown_fields.len());
+        if let ::core::option::Option::Some(__value) = &self.x {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        0,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.unknown_1 {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        1,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.z {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        2,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        __out.extend(self.unknown_fields.iter().cloned());
+        __out
+    }
+}
+impl ::trove_codec::__gen::Message for MapdataColumnRef {
+    const NAME: &'static str = "MAPDATA_COLUMN_REF";
+    const TYPE_ID: u32 = 0x07EF_B5D8;
+}
+impl ::core::fmt::Debug for MapdataColumnRef {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("MapdataColumnRef")
+            .field("x", &self.x)
+            .field("unknown_1", &self.unknown_1)
             .field("z", &self.z)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
@@ -5290,7 +5789,7 @@ impl ::core::fmt::Debug for WorldLoginFinished {
 }
 /// `WORLD_MAP_DATA` (type 0x0744D098), server to client on the mapdata connection.
 ///
-/// When it arrives P1 sends WORLD_READY on the world connection. S1: batches of 64 in one flag-0 frame (OBSERVED). A third of S1's copies were dropped by redaction; INFERRED: those carry a wire-31 list in a field not known yet.
+/// When it arrives P1 sends WORLD_READY on the world connection. S1: batches of 64 in one flag-0 frame (OBSERVED). A third of S1's copies were dropped by redaction because they carried field 3, a wire-31 list the codec could not read then.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct WorldMapData {
     /// Field 0: i32, optional.
@@ -5303,8 +5802,20 @@ pub struct WorldMapData {
     pub z: ::core::option::Option<i32>,
     /// Field 2: bytes.
     ///
-    /// a zlib column (78 5e or 78 9c) inflating to about 198 KB; its layout is UNKNOWN
+    /// a zlib column (78 5e or 78 9c) inflating to a `kiwid` container of 16 `kiwic` chunks, 198 to 330 KB: the column's base (docs/showcase.md, OBSERVED)
     pub column: ::trove_codec::__gen::Bytes,
+    /// Field 3: list (wire 31) of embedded `MAPDATA_CHUNK_OVERRIDES` (wire 23), optional.
+    ///
+    /// 16 structs, one per chunk bottom first, when some cell differs from the base (OBSERVED)
+    pub overrides: ::core::option::Option<::std::vec::Vec<MapdataChunkOverrides>>,
+    /// Field 4: u32, optional.
+    ///
+    /// 1 on the columns of a connection's first batch, absent on streamed ones (OBSERVED)
+    pub entry_column: ::core::option::Option<u32>,
+    /// Field 5: bool, optional.
+    ///
+    /// 1 when present (OBSERVED); meaning UNKNOWN
+    pub unknown_5: ::core::option::Option<bool>,
     /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
     pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
 }
@@ -5317,6 +5828,9 @@ impl ::trove_codec::__gen::FieldSet for WorldMapData {
         let mut x = ::core::option::Option::None;
         let mut z = ::core::option::Option::None;
         let mut column = ::core::option::Option::None;
+        let mut overrides = ::core::option::Option::None;
+        let mut entry_column = ::core::option::Option::None;
+        let mut unknown_5 = ::core::option::Option::None;
         let __fields = __source.fields();
         for __field in __fields {
             match __field.num {
@@ -5335,6 +5849,29 @@ impl ::trove_codec::__gen::FieldSet for WorldMapData {
                         ::trove_codec::__gen::bytes(M, "column", __field)?,
                     );
                 }
+                3 if overrides.is_none() => {
+                    overrides = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "overrides",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::embedded_from::<
+                                MapdataChunkOverrides,
+                            >(M, "overrides", __item, __budget),
+                        )?,
+                    );
+                }
+                4 if entry_column.is_none() => {
+                    entry_column = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<u32>(M, "entry_column", __field)?,
+                    );
+                }
+                5 if unknown_5.is_none() => {
+                    unknown_5 = ::core::option::Option::Some(
+                        ::trove_codec::__gen::boolean(M, "unknown_5", __field)?,
+                    );
+                }
                 _ => {}
             }
         }
@@ -5342,11 +5879,24 @@ impl ::trove_codec::__gen::FieldSet for WorldMapData {
             x,
             z,
             column: ::trove_codec::__gen::required(M, "column", column)?,
-            unknown_fields: __source.into_unknown(&[(0, false), (1, false), (2, false)]),
+            overrides,
+            entry_column,
+            unknown_5,
+            unknown_fields: __source
+                .into_unknown(
+                    &[
+                        (0, false),
+                        (1, false),
+                        (2, false),
+                        (3, false),
+                        (4, false),
+                        (5, false),
+                    ],
+                ),
         })
     }
     fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        let mut __out = ::std::vec::Vec::with_capacity(3 + self.unknown_fields.len());
+        let mut __out = ::std::vec::Vec::with_capacity(6 + self.unknown_fields.len());
         if let ::core::option::Option::Some(__value) = &self.x {
             __out
                 .push(
@@ -5369,6 +5919,36 @@ impl ::trove_codec::__gen::FieldSet for WorldMapData {
         }
         let __value = &self.column;
         __out.push(::trove_codec::__gen::shared_bytes_field(2, __value));
+        if let ::core::option::Option::Some(__value) = &self.overrides {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        3,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items.push(::trove_codec::__gen::embedded_raw(__item));
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.entry_column {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        4,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.unknown_5 {
+            __out.push(::trove_codec::__gen::bool_field(5, *__value));
+        }
         __out.extend(self.unknown_fields.iter().cloned());
         __out
     }
@@ -5383,6 +5963,9 @@ impl ::core::fmt::Debug for WorldMapData {
             .field("x", &self.x)
             .field("z", &self.z)
             .field("column", &self.column)
+            .field("overrides", &self.overrides)
+            .field("entry_column", &self.entry_column)
+            .field("unknown_5", &self.unknown_5)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
     }
@@ -6846,12 +7429,12 @@ pub enum AnyMessage {
     AuthSessionData(AuthSessionData),
     ///`CHAT_MESSAGE` (0x08380FE1).
     ChatMessage(ChatMessage),
-    ///`MAPDATA_0688C5F2` (0x0688C5F2).
-    Mapdata0688c5f2(Mapdata0688c5f2),
-    ///`MAPDATA_0F1C50FA` (0x0F1C50FA).
-    Mapdata0f1c50fa(Mapdata0f1c50fa),
+    ///`MAPDATA_BLOCK_CHANGE` (0x0F1C50FA).
+    MapdataBlockChange(MapdataBlockChange),
     ///`MAPDATA_BLOCK_DAMAGE` (0x04FC4D4C).
     MapdataBlockDamage(MapdataBlockDamage),
+    ///`MAPDATA_COLUMN_MANIFEST` (0x0688C5F2).
+    MapdataColumnManifest(MapdataColumnManifest),
     ///`MAPDATA_COLUMN_NOTICE` (0x00292A4A).
     MapdataColumnNotice(MapdataColumnNotice),
     ///`MAPDATA_PING` (0x0D5E6671).
@@ -6956,14 +7539,14 @@ impl AnyMessage {
             Self::ChatMessage(_) => {
                 <ChatMessage as ::trove_codec::__gen::Message>::TYPE_ID
             }
-            Self::Mapdata0688c5f2(_) => {
-                <Mapdata0688c5f2 as ::trove_codec::__gen::Message>::TYPE_ID
-            }
-            Self::Mapdata0f1c50fa(_) => {
-                <Mapdata0f1c50fa as ::trove_codec::__gen::Message>::TYPE_ID
+            Self::MapdataBlockChange(_) => {
+                <MapdataBlockChange as ::trove_codec::__gen::Message>::TYPE_ID
             }
             Self::MapdataBlockDamage(_) => {
                 <MapdataBlockDamage as ::trove_codec::__gen::Message>::TYPE_ID
+            }
+            Self::MapdataColumnManifest(_) => {
+                <MapdataColumnManifest as ::trove_codec::__gen::Message>::TYPE_ID
             }
             Self::MapdataColumnNotice(_) => {
                 <MapdataColumnNotice as ::trove_codec::__gen::Message>::TYPE_ID
@@ -7126,19 +7709,19 @@ impl AnyMessage {
                     <ChatMessage as ::trove_codec::__gen::Message>::NAME,
                 )
             }
-            Self::Mapdata0688c5f2(_) => {
+            Self::MapdataBlockChange(_) => {
                 ::core::option::Option::Some(
-                    <Mapdata0688c5f2 as ::trove_codec::__gen::Message>::NAME,
-                )
-            }
-            Self::Mapdata0f1c50fa(_) => {
-                ::core::option::Option::Some(
-                    <Mapdata0f1c50fa as ::trove_codec::__gen::Message>::NAME,
+                    <MapdataBlockChange as ::trove_codec::__gen::Message>::NAME,
                 )
             }
             Self::MapdataBlockDamage(_) => {
                 ::core::option::Option::Some(
                     <MapdataBlockDamage as ::trove_codec::__gen::Message>::NAME,
+                )
+            }
+            Self::MapdataColumnManifest(_) => {
+                ::core::option::Option::Some(
+                    <MapdataColumnManifest as ::trove_codec::__gen::Message>::NAME,
                 )
             }
             Self::MapdataColumnNotice(_) => {
@@ -7362,13 +7945,13 @@ impl AnyMessage {
                 ::trove_codec::__gen::Message::to_raw(message)
             }
             Self::ChatMessage(message) => ::trove_codec::__gen::Message::to_raw(message),
-            Self::Mapdata0688c5f2(message) => {
-                ::trove_codec::__gen::Message::to_raw(message)
-            }
-            Self::Mapdata0f1c50fa(message) => {
+            Self::MapdataBlockChange(message) => {
                 ::trove_codec::__gen::Message::to_raw(message)
             }
             Self::MapdataBlockDamage(message) => {
+                ::trove_codec::__gen::Message::to_raw(message)
+            }
+            Self::MapdataColumnManifest(message) => {
                 ::trove_codec::__gen::Message::to_raw(message)
             }
             Self::MapdataColumnNotice(message) => {
@@ -7518,19 +8101,19 @@ impl ::core::convert::From<ChatMessage> for AnyMessage {
         Self::ChatMessage(message)
     }
 }
-impl ::core::convert::From<Mapdata0688c5f2> for AnyMessage {
-    fn from(message: Mapdata0688c5f2) -> Self {
-        Self::Mapdata0688c5f2(message)
-    }
-}
-impl ::core::convert::From<Mapdata0f1c50fa> for AnyMessage {
-    fn from(message: Mapdata0f1c50fa) -> Self {
-        Self::Mapdata0f1c50fa(message)
+impl ::core::convert::From<MapdataBlockChange> for AnyMessage {
+    fn from(message: MapdataBlockChange) -> Self {
+        Self::MapdataBlockChange(message)
     }
 }
 impl ::core::convert::From<MapdataBlockDamage> for AnyMessage {
     fn from(message: MapdataBlockDamage) -> Self {
         Self::MapdataBlockDamage(message)
+    }
+}
+impl ::core::convert::From<MapdataColumnManifest> for AnyMessage {
+    fn from(message: MapdataColumnManifest) -> Self {
+        Self::MapdataColumnManifest(message)
     }
 }
 impl ::core::convert::From<MapdataColumnNotice> for AnyMessage {
@@ -7820,17 +8403,9 @@ pub fn decode_any_with(
                     )?,
                 )
             }
-            0x0688_C5F2 => {
-                AnyMessage::Mapdata0688c5f2(
-                    <Mapdata0688c5f2 as ::trove_codec::__gen::Message>::from_raw_with(
-                        raw,
-                        limits,
-                    )?,
-                )
-            }
             0x0F1C_50FA => {
-                AnyMessage::Mapdata0f1c50fa(
-                    <Mapdata0f1c50fa as ::trove_codec::__gen::Message>::from_raw_with(
+                AnyMessage::MapdataBlockChange(
+                    <MapdataBlockChange as ::trove_codec::__gen::Message>::from_raw_with(
                         raw,
                         limits,
                     )?,
@@ -7839,6 +8414,14 @@ pub fn decode_any_with(
             0x04FC_4D4C => {
                 AnyMessage::MapdataBlockDamage(
                     <MapdataBlockDamage as ::trove_codec::__gen::Message>::from_raw_with(
+                        raw,
+                        limits,
+                    )?,
+                )
+            }
+            0x0688_C5F2 => {
+                AnyMessage::MapdataColumnManifest(
+                    <MapdataColumnManifest as ::trove_codec::__gen::Message>::from_raw_with(
                         raw,
                         limits,
                     )?,
@@ -8248,17 +8831,9 @@ pub fn decode_any_owned(
                     )?,
                 )
             }
-            0x0688_C5F2 => {
-                AnyMessage::Mapdata0688c5f2(
-                    <Mapdata0688c5f2 as ::trove_codec::__gen::Message>::from_raw_owned(
-                        raw,
-                        limits,
-                    )?,
-                )
-            }
             0x0F1C_50FA => {
-                AnyMessage::Mapdata0f1c50fa(
-                    <Mapdata0f1c50fa as ::trove_codec::__gen::Message>::from_raw_owned(
+                AnyMessage::MapdataBlockChange(
+                    <MapdataBlockChange as ::trove_codec::__gen::Message>::from_raw_owned(
                         raw,
                         limits,
                     )?,
@@ -8267,6 +8842,14 @@ pub fn decode_any_owned(
             0x04FC_4D4C => {
                 AnyMessage::MapdataBlockDamage(
                     <MapdataBlockDamage as ::trove_codec::__gen::Message>::from_raw_owned(
+                        raw,
+                        limits,
+                    )?,
+                )
+            }
+            0x0688_C5F2 => {
+                AnyMessage::MapdataColumnManifest(
+                    <MapdataColumnManifest as ::trove_codec::__gen::Message>::from_raw_owned(
                         raw,
                         limits,
                     )?,
@@ -8608,9 +9191,9 @@ pub fn type_name(type_id: u32) -> ::core::option::Option<&'static str> {
         0x07C6_70F6 => ::core::option::Option::Some("AUTH_RESP2"),
         0x01FD_6BCC => ::core::option::Option::Some("AUTH_SESSION_DATA"),
         0x0838_0FE1 => ::core::option::Option::Some("CHAT_MESSAGE"),
-        0x0688_C5F2 => ::core::option::Option::Some("MAPDATA_0688C5F2"),
-        0x0F1C_50FA => ::core::option::Option::Some("MAPDATA_0F1C50FA"),
+        0x0F1C_50FA => ::core::option::Option::Some("MAPDATA_BLOCK_CHANGE"),
         0x04FC_4D4C => ::core::option::Option::Some("MAPDATA_BLOCK_DAMAGE"),
+        0x0688_C5F2 => ::core::option::Option::Some("MAPDATA_COLUMN_MANIFEST"),
         0x0029_2A4A => ::core::option::Option::Some("MAPDATA_COLUMN_NOTICE"),
         0x0D5E_6671 => ::core::option::Option::Some("MAPDATA_PING"),
         0x0804_2A46 => ::core::option::Option::Some("MAPDATA_PLANT_STAGE"),

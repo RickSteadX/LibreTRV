@@ -526,6 +526,9 @@ pub fn map_column(x: i32, z: i32) -> RawMessage {
         x: (x != 0).then_some(x),
         z: (z != 0).then_some(z),
         column: Bytes::from_static(&[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]),
+        overrides: None,
+        entry_column: None,
+        unknown_5: None,
         unknown_fields: Vec::new(),
     }
     .to_raw()

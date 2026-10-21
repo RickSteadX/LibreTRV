@@ -19,9 +19,10 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; other `ability_` items (dodge, block removal): nothing; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the block item and the block tool remembered for the RPCs; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
 //! | `EndOrQueueInteraction (counter, path)` | stops the teleport, or the swings, the counter names | `EndInteraction ()` |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection; other RPCs: nothing, the name logged once | nothing |
+//! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `FinishPing`, `FinishTeleport` | nothing | nothing |
 //!
 //! # Attacks
@@ -58,6 +59,7 @@
 //! player's clock is never contradicted; later players get the world's clock, as the official
 //! server gives one clock per world.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -70,6 +72,7 @@ use trove_store::WorldKind;
 use trove_world::SessionId;
 
 use super::Instance;
+use super::build::{self, BuildRequest};
 use super::host::{Delivery, Strike};
 use super::net_event::{self, Param};
 use crate::net::lock;
@@ -149,6 +152,17 @@ const HOMEWORLD_PATH: &[u8] = b"ability_homeworld";
 /// cancelled (OBSERVED, s7-net-events section 7.1, s8-combat section 8).
 const CLASS_ABILITY_PREFIX: &[u8] = b"abilities/";
 const ABILITY_ITEM_PREFIX: &[u8] = b"ability_";
+
+/// The block items, whose interactions place blocks (OBSERVED, s7-net-events section 7.1;
+/// `trove_world::BLOCK_ITEM_PREFIX`); other placeables are still cancelled.
+const BLOCK_ITEM_PREFIX: &[u8] = trove_world::BLOCK_ITEM_PREFIX.as_bytes();
+
+/// Most interactions whose held item a connection remembers for their block RPCs; ours (a client
+/// has one or two open).
+pub(crate) const MAX_HELD: usize = 8;
+
+/// The largest quick-slot mode (`KQuickSlotMode` Discovery, 3).
+const MAX_QUICK_SLOT_MODE: i64 = 3;
 
 // ----- the world clock ---------------------------------------------------------------------------
 
@@ -278,6 +292,10 @@ pub(super) struct Answer {
     pub(super) others: Vec<Relay>,
     /// Attacks for the world host to resolve.
     pub(super) strikes: Vec<Strike>,
+    /// Block edits for the world host to carry out.
+    pub(super) builds: Vec<BuildRequest>,
+    /// A new facing (yaw, radians) for the world host to keep.
+    pub(super) facing: Option<f32>,
 }
 
 impl Answer {
@@ -299,6 +317,8 @@ impl Answer {
         self.own.extend(other.own);
         self.others.extend(other.others);
         self.strikes.extend(other.strikes);
+        self.builds.extend(other.builds);
+        self.facing = other.facing.or(self.facing);
     }
 }
 
@@ -375,6 +395,20 @@ pub(super) struct Actions {
     in_flight: Arc<AtomicUsize>,
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
     dropped_relays: u64,
+    /// What the last [`MAX_HELD`] block and block-tool interactions hold, by counter, oldest
+    /// first.
+    held: VecDeque<(i64, Held)>,
+    /// The quick-slot mode from the last `SetMode` (0 adventure, 1 build).
+    mode: i64,
+}
+
+/// What an interaction holds, for its block RPCs (`crate::world::build`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Held {
+    /// A block item, by its prefab path.
+    Block(Bytes),
+    /// `ability_delete_block`, or a class ability (mining).
+    BlockTool,
 }
 
 impl Actions {
@@ -425,14 +459,16 @@ impl Actions {
             net_event::BEGIN_OR_QUEUE_INTERACTION => self.begin_interaction(context, params),
             net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(context, params),
             net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => Some(self.item_rpc(context, params)),
+            net_event::SET_MODE => self.set_mode(entity, params),
             // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
             _ => Some(Answer::default()),
         }
     }
 
     /// `SetInput`: its yaw, when it changed and [`FACING_INTERVAL`] has passed since the last one
-    /// relayed, goes to the others as `SetRotationLocal`. The client sends `SetInput` every 0.25 s
-    /// changed or not, so a yaw held back goes with the next one.
+    /// relayed, goes to the others as `SetRotationLocal`, and to the world host to keep for the
+    /// player's transform. The client sends `SetInput` every 0.25 s changed or not, so a yaw held
+    /// back goes with the next one.
     fn set_input(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let [_, Param::F32(yaw), ..] = params else {
             return None;
@@ -451,10 +487,12 @@ impl Actions {
             return Some(Answer::default());
         }
         self.facing = Some((yaw, context.now));
-        Some(Answer::for_others(
+        let mut answer = Answer::for_others(
             vec![protocol::rotation_local(context.entity, yaw)],
             Delivery::Lossy,
-        ))
+        );
+        answer.facing = Some(yaw);
+        Some(answer)
     }
 
     /// `EnableWingsMovement`: the player glides, conveyance kind 2, until the next
@@ -539,7 +577,7 @@ impl Actions {
                 )],
                 Delivery::Reliable,
             )],
-            strikes: Vec::new(),
+            ..Answer::default()
         }
     }
 
@@ -558,8 +596,51 @@ impl Actions {
         Some(Answer {
             own: vec![vec![update.clone()]],
             others: vec![(vec![update], Delivery::Reliable)],
-            strikes: Vec::new(),
+            ..Answer::default()
         })
+    }
+
+    /// `SetMode (int mode)`: the player switched its quick-slot mode (1 build, 0 adventure); the
+    /// player and the others get the quick-slot component with the mode (OBSERVED, s7-net-events
+    /// section 10; the 0x84 hide mask goes with the `HideEquipmentSlot` of the same frame).
+    fn set_mode(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
+        let mode = params.first()?.as_i64()?;
+        if !(0..=MAX_QUICK_SLOT_MODE).contains(&mode) {
+            return None;
+        }
+        self.mode = mode;
+        let update = protocol::build_mode_update(entity, mode);
+        Some(Answer {
+            own: vec![vec![update.clone()]],
+            others: vec![(vec![update], Delivery::Reliable)],
+            ..Answer::default()
+        })
+    }
+
+    /// The quick-slot mode the player last set (0 adventure, 1 build).
+    #[cfg(test)]
+    pub(super) fn mode(&self) -> i64 {
+        self.mode
+    }
+
+    /// Keeps what the interaction `counter` holds, for its item RPCs; the oldest of more than
+    /// [`MAX_HELD`] is forgotten.
+    fn hold(&mut self, counter: i64, held: Held) {
+        self.held.retain(|(kept, _)| *kept != counter);
+        if self.held.len() >= MAX_HELD {
+            self.held.pop_front();
+        }
+        self.held.push_back((counter, held));
+    }
+
+    /// What the interaction `counter` holds, if it is one of the last [`MAX_HELD`].
+    fn held(&self, counter: Option<i64>) -> Option<&Held> {
+        let counter = counter?;
+        self.held
+            .iter()
+            .rev()
+            .find(|(kept, _)| *kept == counter)
+            .map(|(_, held)| held)
     }
 
     fn set_hide_reason(&mut self, reason: i64, hidden: bool) {
@@ -597,7 +678,16 @@ impl Actions {
                 context.now + HOMEWORLD_CHANNEL,
                 Due::Teleport { counter, to },
             )
+        } else if path.starts_with(BLOCK_ITEM_PREFIX) && path.len() <= MAX_PATH {
+            // A block from the inventory: SetPlacement names where (crate::world::build).
+            self.hold(counter, Held::Block(path.clone()));
+            true
+        } else if path[..] == *net_event::DELETE_BLOCK_ITEM.as_bytes() {
+            self.hold(counter, Held::BlockTool);
+            true
         } else if path.starts_with(CLASS_ABILITY_PREFIX) && path.len() <= MAX_PATH {
+            // Mining abilities hit blocks as the block tool does (s7-action-content section 2.3).
+            self.hold(counter, Held::BlockTool);
             self.open_ability = Some((counter, context.now));
             if is_basic_attack(path) {
                 self.swings = Some(Swings {
@@ -674,6 +764,9 @@ impl Actions {
             }
             return Answer::default();
         }
+        if let Some(served) = self.build_rpc(rpc, counter.as_i64(), payload) {
+            return served;
+        }
         let name = String::from_utf8_lossy(rpc);
         if self.rpc_names.len() < MAX_RPC_NAMES
             && name.len() <= MAX_PATH
@@ -685,6 +778,51 @@ impl Actions {
             debug!(rpc = %name, "item RPC not served");
         }
         Answer::default()
+    }
+
+    /// The block RPCs (`crate::world::build`): `SetPlacement` of an interaction that holds a block
+    /// places it, `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the block tool or
+    /// a class ability wear and take blocks away, `SetTarget` gets nothing. `None` for another
+    /// RPC; an RPC of these whose interaction or payload does not fit is dropped (logged at
+    /// debug, without values).
+    fn build_rpc(&mut self, rpc: &[u8], counter: Option<i64>, payload: &[u8]) -> Option<Answer> {
+        let name = std::str::from_utf8(rpc).ok()?;
+        let held = self.held(counter);
+        let request = match name {
+            net_event::SET_PLACEMENT => match held {
+                Some(Held::Block(item)) => {
+                    build::placement_block(payload).map(|pos| BuildRequest::Place {
+                        pos,
+                        item: item.clone(),
+                    })
+                }
+                _ => None,
+            },
+            net_event::DAMAGE_BLOCKS => match held {
+                Some(Held::BlockTool) => build::damaged_blocks(payload)
+                    .map(|positions| BuildRequest::Damage { positions }),
+                _ => None,
+            },
+            net_event::CONFIRM_BLOCK_DESTRUCTION => match held {
+                Some(Held::BlockTool) => {
+                    build::target_block(payload).map(|pos| BuildRequest::Destroy { pos })
+                }
+                _ => None,
+            },
+            net_event::SET_TARGET => return Some(Answer::default()),
+            _ => return None,
+        };
+        let Some(request) = request else {
+            debug!(
+                rpc = name,
+                "block RPC without a fitting interaction or payload; dropped"
+            );
+            return Some(Answer::default());
+        };
+        Some(Answer {
+            builds: vec![request],
+            ..Answer::default()
+        })
     }
 
     /// Whether a shot at `now` counts: a class ability's interaction is open, and fewer than
@@ -782,10 +920,16 @@ impl Actions {
         frames
     }
 
-    /// Hands `relays` to the world host for the others in range of `session`'s player (module
-    /// docs).
-    pub(super) fn post(&mut self, shared: &Shared, session: SessionId, relays: Vec<Relay>) {
-        if relays.is_empty() {
+    /// Hands `relays` to the world host for the others in range of `session`'s player, and a new
+    /// `facing` to keep (module docs).
+    pub(super) fn post(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        relays: Vec<Relay>,
+        facing: Option<f32>,
+    ) {
+        if relays.is_empty() && facing.is_none() {
             return;
         }
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
@@ -794,6 +938,9 @@ impl Actions {
         };
         let posted = shared.store.post_world(move |_, world| {
             let _slot = slot;
+            if let Some(yaw) = facing {
+                world.face(session, yaw);
+            }
             world.relay(session, relays);
         });
         if !posted {
@@ -825,6 +972,33 @@ impl Actions {
         });
         if !posted {
             trace!("the world host is gone; strike dropped");
+        }
+    }
+
+    /// Hands `builds` to the world host for `session`'s player
+    /// ([`super::host::WorldHost::build`]), under the same bound as the relays.
+    pub(super) fn post_builds(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        builds: Vec<BuildRequest>,
+    ) {
+        if builds.is_empty() {
+            return;
+        }
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.dropped_relays += 1;
+            return;
+        };
+        let posted = shared.store.post_world(move |_, world| {
+            let _slot = slot;
+            let now = std::time::Instant::now();
+            for request in builds {
+                world.build(session, request, now);
+            }
+        });
+        if !posted {
+            trace!("the world host is gone; build request dropped");
         }
     }
 
@@ -990,7 +1164,7 @@ mod tests {
         );
         // Anything else is not read as one.
         let refused = [
-            protocol::transform_update(5, [0.0; 3], None),
+            protocol::transform_update(5, [0.0; 3], None, None),
             protocol::class_update(5, 7),
             protocol::ping_answer(5, 1.0, 2.0),
         ];
@@ -1523,6 +1697,134 @@ mod tests {
             .on(net_event::FINISH_TELEPORT, &[Param::Vec3f(HOME)])
             .unwrap();
         assert!(finish.own.is_empty() && finish.others.is_empty());
+    }
+
+    /// `ReceiveItemRPCFromClient (item, rpc, component, counter, payload·00)`.
+    fn item_rpc_params(rpc: &str, component: i64, counter: i64, payload: &[Param]) -> Vec<Param> {
+        let mut bytes = net_event::encode_params(payload);
+        bytes.push(0x00);
+        vec![
+            Param::Int64(4_242),
+            Param::Text(Bytes::from(rpc.to_owned())),
+            Param::Int(component),
+            Param::Int64(counter),
+            Param::Text(Bytes::from(bytes)),
+        ]
+    }
+
+    #[test]
+    fn block_items_and_the_block_tool_are_served_and_their_rpcs_become_build_requests() {
+        let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
+        let rpc = net_event::RECEIVE_ITEM_RPC_FROM_CLIENT;
+        let interaction = |counter: i64, path: &'static str| {
+            vec![Param::Int64(4_242), Param::Int64(counter), text(path)]
+        };
+        let block = "placeable/block/color/blue_01";
+        let mut f = Fixture::new();
+        // A block item and the block tool are not cancelled; another placeable still is.
+        for (counter, path) in [(1, block), (2, net_event::DELETE_BLOCK_ITEM)] {
+            let answer = f.on(begin, &interaction(counter, path)).unwrap();
+            assert!(answer.own.is_empty(), "{path}");
+            assert_eq!(answer.others.len(), 1, "{path}: only the begin is shown");
+        }
+        let answer = f
+            .on(begin, &interaction(3, "placeable/crafting/forge_basic"))
+            .unwrap();
+        assert_eq!(answer.own, own(protocol::cancel_interaction(ENTITY, 3)));
+
+        // SetPlacement of the block's interaction places the held block at its first vec3.
+        let placement = [
+            Param::Vec3([70, 91, -12]),
+            Param::Vec3([70, 91, -12]),
+            Param::Int(0),
+            Param::Int(0),
+        ];
+        let answer = f
+            .on(rpc, &item_rpc_params("SetPlacement", 50, 1, &placement))
+            .unwrap();
+        assert!(answer.own.is_empty() && answer.others.is_empty());
+        assert_eq!(
+            answer.builds,
+            [BuildRequest::Place {
+                pos: [70, 91, -12],
+                item: Bytes::from_static(block.as_bytes()),
+            }]
+        );
+        // The block tool's RPCs: damage, destruction, and the target, which needs nothing.
+        let hit = [Param::List(vec![
+            Param::Vec3([1, 2, 3]),
+            Param::Vec3([1, 3, 3]),
+        ])];
+        let answer = f
+            .on(rpc, &item_rpc_params("DamageBlocks", 69, 2, &hit))
+            .unwrap();
+        assert_eq!(
+            answer.builds,
+            [BuildRequest::Damage {
+                positions: vec![[1, 2, 3], [1, 3, 3]]
+            }]
+        );
+        let target = [Param::Vec3([1, 2, 3])];
+        let answer = f
+            .on(
+                rpc,
+                &item_rpc_params("ConfirmBlockDestruction", 69, 2, &target),
+            )
+            .unwrap();
+        assert_eq!(answer.builds, [BuildRequest::Destroy { pos: [1, 2, 3] }]);
+        let answer = f
+            .on(rpc, &item_rpc_params("SetTarget", 69, 2, &target))
+            .unwrap();
+        assert!(answer.builds.is_empty() && answer.own.is_empty());
+
+        // The RPCs of another interaction, or of an unknown one, place and break nothing.
+        for (name, counter, payload) in [
+            ("SetPlacement", 2, &placement[..]),
+            ("SetPlacement", 9, &placement[..]),
+            ("ConfirmBlockDestruction", 1, &target[..]),
+            ("DamageBlocks", 3, &hit[..]),
+            ("SetPlacement", 1, &target[..]),
+        ] {
+            let answer = f
+                .on(rpc, &item_rpc_params(name, 50, counter, payload))
+                .unwrap();
+            assert!(answer.builds.is_empty(), "{name} {counter}");
+        }
+
+        // Only the last MAX_HELD interactions are remembered.
+        for counter in 10..10 + MAX_HELD as i64 {
+            f.on(begin, &interaction(counter, block)).unwrap();
+        }
+        let answer = f
+            .on(rpc, &item_rpc_params("SetPlacement", 50, 1, &placement))
+            .unwrap();
+        assert!(answer.builds.is_empty(), "forgotten");
+        let answer = f
+            .on(rpc, &item_rpc_params("SetPlacement", 50, 10, &placement))
+            .unwrap();
+        assert_eq!(answer.builds.len(), 1);
+    }
+
+    #[test]
+    fn set_mode_is_answered_with_the_quick_slot_mode() {
+        let mut f = Fixture::new();
+        assert_eq!(f.actions.mode(), 0);
+        let answer = f.on(net_event::SET_MODE, &[Param::Int(1)]).unwrap();
+        let update = protocol::build_mode_update(ENTITY, 1);
+        assert_eq!(answer.own, own(update.clone()));
+        assert_eq!(answer.others, [(vec![update], Delivery::Reliable)]);
+        assert_eq!(f.actions.mode(), 1);
+        // `5e 03 10 02 1e`, OBSERVED.
+        let message = protocol::build_mode_update(ENTITY, 1);
+        let body = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        assert_eq!(hex(&body), "5e 03 10 02 1e");
+        let answer = f.on(net_event::SET_MODE, &[Param::Int(0)]).unwrap();
+        assert_eq!(answer.own, own(protocol::build_mode_update(ENTITY, 0)));
+        assert_eq!(f.actions.mode(), 0);
+        for params in [vec![Param::Int(4)], vec![Param::Int(-1)], Vec::new()] {
+            assert!(f.on(net_event::SET_MODE, &params).is_none(), "{params:?}");
+        }
+        assert!(net_event::ACTION_EVENTS.contains(&net_event::SET_MODE));
     }
 
     #[test]

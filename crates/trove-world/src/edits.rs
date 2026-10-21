@@ -148,6 +148,22 @@ impl EditLayer {
         true
     }
 
+    /// Takes the edit at `pos` away, so the generated terrain shows there again, and marks its
+    /// cell unsaved: the next flush writes the cell without it. No permit is needed, as for an
+    /// admin reset (module `guard`). Returns whether there was an edit.
+    pub(crate) fn remove(&mut self, pos: BlockPos) -> bool {
+        let (cell, index) = STORAGE_CELL.locate(pos);
+        let Some(edits) = self.cells.get_mut(&cell) else {
+            return false;
+        };
+        if edits.remove(&index).is_none() {
+            return false;
+        }
+        self.len -= 1;
+        self.dirty.insert(cell);
+        true
+    }
+
     /// Every edited position, sorted.
     pub(crate) fn positions(&self) -> Vec<BlockPos> {
         let mut positions = Vec::with_capacity(self.len);

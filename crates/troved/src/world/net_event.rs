@@ -493,6 +493,26 @@ pub const RECEIVE_ITEM_RPC_FROM_CLIENT: &str = "ReceiveItemRPCFromClient";
 /// The item RPC of a shot: `(vec3f origin, vec3f direction[, int])` in its payload (OBSERVED,
 /// s8-combat section 3.4).
 pub const SET_PROJECTILE_ORIGIN: &str = "SetProjectileOrigin";
+/// The item RPC of a block placed, `(vec3 block, vec3, int, int)` in its payload, on the item's
+/// placement component (OBSERVED, s7-net-events section 9.1; FACT layout,
+/// docs/research/wire-decode-server-features.md section 1.1).
+pub const SET_PLACEMENT: &str = "SetPlacement";
+/// The item RPC of blocks hit by the block tool, `(list[vec3])` in its payload (OBSERVED).
+pub const DAMAGE_BLOCKS: &str = "DamageBlocks";
+/// The item RPC of a block the block tool took away, `(vec3)` in its payload (OBSERVED).
+pub const CONFIRM_BLOCK_DESTRUCTION: &str = "ConfirmBlockDestruction";
+/// The item RPC of the block the block tool aims at, `(vec3)` in its payload; no answer
+/// (OBSERVED).
+pub const SET_TARGET: &str = "SetTarget";
+/// The item the player removes blocks with: its interaction carries `DamageBlocks`,
+/// `ConfirmBlockDestruction` and `SetTarget` (OBSERVED, s7-net-events section 7.1).
+pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";
+
+/// The quick-slot mode, `(int mode)`: 1 when the player enters build mode, 0 when it leaves
+/// (`KQuickSlotMode`: 0 Adventure, 1 Build, 2 PVP, 3 Discovery; OBSERVED, s7-net-events section 10).
+pub const SET_MODE: &str = "SetMode";
+/// Field 4 of `SetMode` and `SetQuickSlot`: the quick-slot component 0x5E.
+pub const QUICK_SLOT_COMPONENT_ID: u32 = 47;
 
 /// A jump, `(i64 jump counter)`, no field 4, sent with a `DisableWingsMovement` and relayed to
 /// the others under the same names (OBSERVED, s7-net-events section 6).
@@ -538,7 +558,7 @@ pub const TELEPORT_TO: &str = "TeleportTo";
 pub const FINISH_TELEPORT: &str = "FinishTeleport";
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
-pub const ACTION_EVENTS: [&str; 13] = [
+pub const ACTION_EVENTS: [&str; 14] = [
     PING,
     FINISH_PING,
     SET_INPUT,
@@ -552,6 +572,7 @@ pub const ACTION_EVENTS: [&str; 13] = [
     END_OR_QUEUE_INTERACTION,
     FINISH_TELEPORT,
     RECEIVE_ITEM_RPC_FROM_CLIENT,
+    SET_MODE,
 ];
 
 #[cfg(test)]

@@ -21,15 +21,16 @@ use trove_admin::results::{
     WorldSummary,
 };
 use trove_admin::{
-    Aabb, AccountAllowParams, AccountParams, AdminClient, AllowPendingParams, AuditTailParams,
-    ClientError, ImportApplyParams, ImportSkipParams, PuppetActParams, PuppetAddParams,
-    PuppetParams, Request, WorldCreateParams, WorldParams, WorldProtectParams, WorldResetParams,
-    WorldUnprotectParams,
+    Aabb, AccountAllowParams, AccountParams, AccountResetProfileParams, AdminClient,
+    AllowPendingParams, AuditTailParams, ClientError, ImportApplyParams, ImportSkipParams,
+    PuppetActParams, PuppetAddParams, PuppetParams, Request, WorldCreateParams, WorldParams,
+    WorldProtectParams, WorldPvpParams, WorldResetParams, WorldUnprotectParams,
 };
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, Command, ImportCommand, IncludeArg, PuppetCommand, WorldCommand,
+    AccountCommand, AuditCommand, Command, ImportCommand, IncludeArg, OnOff, PuppetCommand,
+    WorldCommand,
 };
 
 /// Success.
@@ -229,6 +230,19 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 display_name: name,
             })
         }
+        Command::Account(AccountCommand::ResetProfile { account, yes }) => {
+            if !yes {
+                return Err(Failure::Usage(format!(
+                    "account reset-profile wipes the characters, inventory, collections and owned \
+                     classes of account {account} (a snapshot is kept); re-run with --yes to \
+                     confirm"
+                )));
+            }
+            Request::AccountResetProfile(AccountResetProfileParams {
+                account,
+                confirm: true,
+            })
+        }
         Command::Import(ImportCommand::Status { account }) => {
             Request::ImportStatus(AccountParams { account })
         }
@@ -291,6 +305,10 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 confirm: true,
             })
         }
+        Command::World(WorldCommand::Pvp { world, state }) => Request::WorldPvp(WorldPvpParams {
+            world,
+            enabled: state == OnOff::On,
+        }),
         Command::World(WorldCommand::Protect {
             world,
             min,
@@ -448,6 +466,7 @@ fn print_result(
         Request::AccountPending => show(out, err, value, |out, list: &Vec<PendingLogin>| {
             render::pending(out, list)
         }),
+        Request::AccountResetProfile(_) => show(out, err, value, render::profile_reset),
         Request::ImportStatus(_)
         | Request::ImportArm(_)
         | Request::ImportCancel(_)
@@ -458,6 +477,7 @@ fn print_result(
         }),
         Request::WorldCreate(_) => show(out, err, value, render::world_created),
         Request::WorldReset(_) => show(out, err, value, render::world_reset),
+        Request::WorldPvp(_) => show(out, err, value, render::world_pvp),
         Request::WorldProtect(_) => show(out, err, value, render::area_added),
         Request::WorldUnprotect(_) => show(out, err, value, render::area_removed),
         Request::WorldAreas(_) => show(out, err, value, |out, list: &Vec<ProtectedArea>| {
@@ -556,6 +576,7 @@ mod tests {
                 seed: 7,
                 areas: 1,
                 players: 0,
+                pvp: false,
             },
             chunk_edits_removed: 12,
         };

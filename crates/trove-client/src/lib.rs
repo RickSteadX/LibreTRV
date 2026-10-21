@@ -80,7 +80,7 @@ pub use choices::{
 };
 pub use config::{ClientConfig, Limits, MAX_VERSION_LEN, Timeouts};
 pub use error::ClientError;
-pub use event::Event;
+pub use event::{CellChange, ColumnBlob, Event};
 pub use guard::{CheckedAddr, CheckedTarget, GuardError, Host};
 pub use identity::{IdentityError, TestIdentity, is_placeholder_email, placeholder_email};
 pub use names::type_name;

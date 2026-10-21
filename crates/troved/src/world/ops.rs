@@ -9,6 +9,7 @@
 //! use them through [`crate::RunningServer::world_ops`]. Players are named by local account id,
 //! worlds by local world id.
 
+use trove_codec::RawMessage;
 use trove_store::{AccountId, Store, WorldId};
 use trove_world::{
     Block, BlockPos, ClassId, CornerstonePlacement, CornerstoneRemoval, EditApplied, FlushReport,
@@ -16,7 +17,7 @@ use trove_world::{
 };
 
 use crate::store_actor::StoreHandle;
-use crate::world::host::WorldHost;
+use crate::world::host::{Delivery, WorldHost};
 
 /// Why a world operation did not happen.
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +77,21 @@ impl WorldOps {
                 .session_of_account(AccountId(account))
                 .ok_or(WorldOpError::NotInWorld(account))?;
             Ok(job(store, host, session)?)
+        })
+        .await
+    }
+
+    /// Sends `message` on the map-data connection of the player of `account`, after its entry's
+    /// map data and anything queued before it (for tests and tools, ahead of the world's own map
+    /// messages).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldOpError`] when the account has no player in a world.
+    pub async fn send_map(&self, account: i64, message: RawMessage) -> Result<(), WorldOpError> {
+        self.as_player(account, move |_, host, session| {
+            host.send_map(session, vec![message], Delivery::Reliable);
+            Ok(())
         })
         .await
     }

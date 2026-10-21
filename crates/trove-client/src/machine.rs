@@ -778,7 +778,11 @@ impl Machine {
             self.ack_ack = true;
         } else if id == msgs::WorldMapData::TYPE_ID {
             self.map_data_seen = true;
-            self.other(Conn::MapData, raw, bytes.len());
+            self.map_message(raw, bytes.len());
+        } else if id == msgs::MapdataColumnNotice::TYPE_ID
+            || id == msgs::MapdataBlockChange::TYPE_ID
+        {
+            self.map_message(raw, bytes.len());
         } else if id == msgs::MapdataPing::TYPE_ID {
             let answered = self.keepalive == KeepalivePolicy::Ping;
             if answered {
@@ -862,7 +866,12 @@ impl Machine {
                         is_self: false,
                     });
                 }
-                if let Some(class) = choices::update_active_class(components) {
+                // The player's own switch is reported once, by its reply's
+                // `OnClassChangeComplete`; the update of its own entity that comes with it is not
+                // a second change.
+                if let Some(class) = choices::update_active_class(components)
+                    && self.own_entity() != Some(entity_id)
+                {
                     events.push(Event::ClassChanged {
                         entity_id,
                         class: Some(class),
@@ -909,6 +918,18 @@ impl Machine {
     }
 
     /// Any other message: an event in game, a trace record (already made) during login.
+    /// A column, unload notice or block change in game as its event ([`choices::map_event`]);
+    /// one that does not parse as a plain message.
+    fn map_message(&mut self, raw: &RawMessage, len: usize) {
+        if !self.in_game() {
+            return;
+        }
+        match choices::map_event(raw) {
+            Some(event) => self.push_event(event),
+            None => self.other(Conn::MapData, raw, len),
+        }
+    }
+
     fn other(&mut self, conn: Conn, raw: &RawMessage, len: usize) {
         if !self.in_game() {
             return;
@@ -1877,6 +1898,68 @@ mod tests {
             vec![(Conn::MapData, SendFraming::Plain, ping)]
         );
         assert_eq!(m.pop_event(), Some(Event::MapDataPing { answered: true }));
+    }
+
+    #[test]
+    fn map_data_in_game_comes_out_as_map_events() {
+        let mut m = machine();
+        into_game(&mut m);
+        let _ = sent(&mut m);
+        while m.pop_event().is_some() {}
+        // A streamed column: x negative (zigzag), z left out as 0, no field 4.
+        feed(
+            &mut m,
+            Conn::MapData,
+            msgs::WorldMapData::TYPE_ID,
+            vec![
+                RawField::int(0, -32),
+                RawField::bytes(2, vec![0x78, 0x9c, 0x03, 0x00]),
+            ],
+        )
+        .expect("column");
+        match m.pop_event() {
+            Some(Event::MapColumn {
+                x: -32,
+                z: 0,
+                column,
+                overrides: false,
+                entry: false,
+            }) => assert_eq!(column.as_bytes(), [0x78, 0x9c, 0x03, 0x00]),
+            other => panic!("{other:?}"),
+        }
+        feed(
+            &mut m,
+            Conn::MapData,
+            msgs::MapdataColumnNotice::TYPE_ID,
+            vec![RawField::uint(0, 160), RawField::int(1, -32)],
+        )
+        .expect("notice");
+        assert_eq!(m.pop_event(), Some(Event::ColumnNotice { x: 160, z: -32 }));
+        let change = msgs::MapdataBlockChange {
+            chunk_x: Some(16),
+            chunk_y: Some(80),
+            chunk_z: None,
+            overrides: msgs::MapdataChunkOverrides {
+                cells: Some(vec![1878, 7]),
+                kinds: Some(vec![1, 0]),
+                data_high: Some(vec![1, 0]),
+                light: Some(vec![0, 15]),
+                unknown_4: Some(Vec::new()),
+                unknown_fields: Vec::new(),
+            },
+            unknown_fields: Vec::new(),
+        };
+        feed_raw(&mut m, Conn::MapData, change.to_raw()).expect("change");
+        let Some(Event::BlockChanged { chunk, cells }) = m.pop_event() else {
+            panic!("a block change");
+        };
+        assert_eq!(chunk, [16, 80, 0]);
+        assert_eq!(cells.len(), 2);
+        assert_eq!((cells[1].cell, cells[1].light), (7, 15));
+        // A column that does not parse is a plain message.
+        feed(&mut m, Conn::MapData, msgs::WorldMapData::TYPE_ID, vec![]).expect("empty");
+        assert!(matches!(m.pop_event(), Some(Event::Message { .. })));
+        assert!(sent(&mut m).is_empty(), "nothing is answered");
     }
 
     #[test]

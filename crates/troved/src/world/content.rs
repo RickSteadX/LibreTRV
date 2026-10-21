@@ -17,24 +17,62 @@
 //!
 //! [`SpawnTemplates`], from a file `trovecap spawn-templates` wrote, holds the mob births an
 //! admin's `!spawn` copies (through [`crate::ServerBuilder::spawn_templates`]).
+//!
+//! [`ProductBooks`], from a file `trovecap product-books` wrote, holds the store's class page
+//! (`crate::world::shop`, through [`crate::ServerBuilder::product_books`]); [`ClassTemplates`],
+//! from a file `trovecap class-templates` wrote, the ability bar a class switch sends (through
+//! [`crate::ServerBuilder::class_templates`]).
+//!
+//! The generic profile of docs/showcase.md (step P3) splits the captured entry in two:
+//! `trovecap profile-template` writes the shared hub entry without the own entity (format
+//! `troveps-world-entry/2`, read by [`CapturedEntryContent`]) and a scrubbed own entity
+//! ([`ProfileTemplate`]). [`AssembledEntryContent`] puts them together: every player gets the
+//! shared entry and an own entity rendered for it ([`ProfileTemplate::render_own`]) with its
+//! entity id, name, class, position and fresh ids for the abilities its ability bar embeds.
+//!
+//! The other players see a player through [`OtherView`] (docs/showcase.md, step P4): the same
+//! template in the form strangers' entities had in the captures, with the private components cut
+//! to the stubs `trovecap entity-census` found ([`ComponentStubs`]), and the player's name, class,
+//! position, facing, health and ability ids written in.
 
+mod assembled;
 mod captured;
+pub(crate) mod class_templates;
+mod others;
+pub(crate) mod products;
+mod profile;
 pub(crate) mod spawns;
 
 use std::fmt;
+use std::sync::Arc;
 
 use trove_codec::RawMessage;
 use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::typed::Message;
 use trove_store::{WorldKind, mask_glyph_id};
 
+pub use self::assembled::{AssembledEntryContent, AssembledError};
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
+pub use self::class_templates::{
+    ClassTemplate, ClassTemplates, ClassTemplatesError, ClassTemplatesSummary,
+};
+pub use self::others::{
+    ComponentStubs, ComponentStubsError, ComponentStubsSummary, OtherView, OtherViewError,
+    OtherViewSummary, STRANGER_FIELDS, STUBS_FORMAT,
+};
+pub use self::products::{
+    PAYMENT_METHODS, ProductBooks, ProductBooksError, ProductBooksSummary, empty_book,
+    purchase_granted,
+};
+pub use self::profile::{
+    OwnIds, PlayerProfile, ProfileTemplate, ProfileTemplateError, ProfileTemplateSummary,
+};
 pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 use crate::protocol;
 
 /// Everything troved knows about a player entering a world, for building entry messages.
-/// `Debug` masks the Glyph account id.
-#[derive(Clone, PartialEq, Eq)]
+/// `Debug` masks the Glyph account id and leaves the player's name out.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EntryContext {
     /// The world's local id.
@@ -55,6 +93,62 @@ pub struct EntryContext {
     pub entity_id: u64,
     /// Where the player appears, in block coordinates.
     pub spawn_point: [i32; 3],
+    /// The player as its own entity shows it (name, class, position), once it is in its world:
+    /// troved fills it in at `WORLD_READY`, before [`WorldEntryContent::player_loaded`]; `None`
+    /// before.
+    pub profile: Option<PlayerProfile>,
+    /// Fresh entity ids for the entities the own entity embeds (the abilities of its ability
+    /// bar), [`WorldEntryContent::embedded_entities`] of them, from troved's entity counter;
+    /// filled in with [`EntryContext::profile`].
+    pub embedded_ids: Vec<u64>,
+}
+
+impl EntryContext {
+    /// A context for an entry into world `world_id` (named `world_name`, of kind `world_kind`)
+    /// of the player of local account `account_id` and Glyph account `glyph_account_id`, with
+    /// entity id `entity_id`, appearing at `spawn_point`; no profile yet.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn new(
+        world_id: i64,
+        world_name: impl Into<String>,
+        world_kind: WorldKind,
+        account_id: i64,
+        glyph_account_id: u64,
+        entity_id: u64,
+        spawn_point: [i32; 3],
+    ) -> Self {
+        Self {
+            world_id,
+            wire_world_id: protocol::wire_world_id(world_id),
+            world_name: world_name.into(),
+            world_kind,
+            account_id,
+            glyph_account_id,
+            entity_id,
+            spawn_point,
+            profile: None,
+            embedded_ids: Vec::new(),
+        }
+    }
+
+    /// This context with the player's profile and the fresh ids of its own entity's embedded
+    /// entities.
+    #[must_use]
+    pub fn with_profile(mut self, profile: PlayerProfile, embedded_ids: Vec<u64>) -> Self {
+        self.profile = Some(profile);
+        self.embedded_ids = embedded_ids;
+        self
+    }
+
+    /// The ids of the player's own entity: its entity id and [`EntryContext::embedded_ids`].
+    #[must_use]
+    pub fn own_ids(&self) -> OwnIds {
+        OwnIds {
+            entity: self.entity_id,
+            embedded: self.embedded_ids.clone(),
+        }
+    }
 }
 
 impl fmt::Debug for EntryContext {
@@ -71,6 +165,8 @@ impl fmt::Debug for EntryContext {
             )
             .field("entity_id", &self.entity_id)
             .field("spawn_point", &self.spawn_point)
+            .field("profile", &self.profile)
+            .field("embedded_ids", &self.embedded_ids.len())
             .finish()
     }
 }
@@ -98,12 +194,49 @@ pub trait WorldEntryContent: Send + Sync + 'static {
         0
     }
 
+    /// The map columns [`WorldEntryContent::map_data`] sends, as their `WORLD_MAP_DATA` messages
+    /// in the order sent; empty when it sends none. Columns carry no per-player values, so these are
+    /// the messages every entry gets. Map streaming starts from them: they count as sent, and the
+    /// terrain beyond them copies their floor ([`crate::world::columns`]).
+    fn map_columns(&self) -> Vec<RawMessage> {
+        Vec::new()
+    }
+
     /// The health the entry gives the player, when its own entity holds one: the player's maximum
     /// (OBSERVED: the official regeneration stops at the entry's value,
     /// docs/research/s8-mob-attacks.md section 5). `None` when the content gives none.
     fn player_health(&self) -> Option<f64> {
         None
     }
+
+    /// How many fresh entity ids each entry's own entity needs besides the player's: the
+    /// entities it embeds, such as the abilities of its ability bar. troved hands them out from
+    /// its entity counter ([`EntryContext::embedded_ids`]). 0 by default.
+    fn embedded_entities(&self) -> usize {
+        0
+    }
+
+    /// The starter class's wire number ([`crate::world::classes`]), when the content's own
+    /// entity is a generic profile with one: classes are then owned, a new player owning only
+    /// this one ([`trove_world::RegistryOptions::starter_class`]). `None` by default: every
+    /// class is available.
+    fn starter_class(&self) -> Option<i64> {
+        None
+    }
+
+    /// How the other players see a player of this content in `WORLD_PLAYER_FULL_DATA`, when the
+    /// content has a generic profile to show ([`OtherView`]); `None` (the default) for troved's
+    /// minimal entity, transform and class only ([`crate::protocol::player_entity`]).
+    fn others_view(&self) -> Option<Arc<OtherView>> {
+        None
+    }
+}
+
+/// Synthetic generic-profile files for the tests of other modules: made-up bodies only.
+#[cfg(test)]
+pub(crate) mod testing {
+    pub(crate) use super::others::testing as stubs;
+    pub(crate) use super::profile::testing as profile;
 }
 
 /// The least the schema allows: empty `WORLD_MAP_DATA` and `WORLD_DATA` (both `fields: []` in
@@ -136,16 +269,15 @@ mod tests {
 
     #[test]
     fn minimal_content_has_the_messages_p1_waits_for() {
-        let entry = EntryContext {
-            world_id: 1,
-            wire_world_id: protocol::wire_world_id(1),
-            world_name: "hub".to_owned(),
-            world_kind: WorldKind::Hub,
-            account_id: 3,
-            glyph_account_id: 900_000_000_000_042,
-            entity_id: 77,
-            spawn_point: [0, 32, 0],
-        };
+        let entry = EntryContext::new(
+            1,
+            "hub",
+            WorldKind::Hub,
+            3,
+            900_000_000_000_042,
+            77,
+            [0, 32, 0],
+        );
         let content = MinimalEntryContent;
         assert_eq!(content.highest_entity_id(), 0);
         let ids = |messages: Vec<RawMessage>| -> Vec<u32> {
@@ -155,25 +287,42 @@ mod tests {
                 .collect()
         };
         assert_eq!(ids(content.map_data(&entry)), [wire::WorldMapData::TYPE_ID]);
+        assert!(
+            content.map_columns().is_empty(),
+            "the empty WORLD_MAP_DATA is no column"
+        );
         assert_eq!(ids(content.world_data(&entry)), [wire::WorldData::TYPE_ID]);
         let loaded = content.player_loaded(&entry);
         assert_eq!(protocol::parse_local_player_loaded(&loaded[0]), Some(77));
     }
 
     #[test]
-    fn debug_masks_the_glyph_account_id() {
-        let entry = EntryContext {
-            world_id: 1,
-            wire_world_id: protocol::wire_world_id(1),
-            world_name: "hub".to_owned(),
-            world_kind: WorldKind::Hub,
-            account_id: 3,
-            glyph_account_id: 900_000_000_000_042,
-            entity_id: 77,
-            spawn_point: [0, 32, 0],
-        };
+    fn debug_masks_the_glyph_account_id_and_leaves_the_name_out() {
+        let entry = EntryContext::new(
+            1,
+            "hub",
+            WorldKind::Hub,
+            3,
+            900_000_000_000_042,
+            77,
+            [0, 32, 0],
+        )
+        .with_profile(
+            PlayerProfile::new("Zqdebugmarker", 4, [1.5, 90.0, -2.5]),
+            vec![900, 901],
+        );
+        assert_eq!(entry.wire_world_id, protocol::wire_world_id(1));
+        assert_eq!(
+            entry.own_ids(),
+            OwnIds {
+                entity: 77,
+                embedded: vec![900, 901]
+            }
+        );
         let text = format!("{entry:?}");
         assert!(!text.contains("900000000000042"), "{text}");
+        assert!(!text.contains("Zqdebugmarker"), "{text}");
         assert!(text.contains("entity_id: 77"), "{text}");
+        assert!(text.contains("embedded_ids: 2"), "{text}");
     }
 }

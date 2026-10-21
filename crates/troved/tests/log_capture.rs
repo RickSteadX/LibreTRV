@@ -1,14 +1,18 @@
 //! A full login with distinctive marker values in the ticket, the email, the account id, the
-//! client constant, a chat channel name, chat lines (admin commands among them) and the tokens,
-//! logged at trace level in both formats
+//! client constant, a chat channel name, chat lines (admin commands among them), the tokens, and
+//! the generic profile's template (a string of a component it keeps) and the display name its own
+//! entity carries, a stranger's stub and a visible puppet's name, both of which the client gets in
+//! the puppet's full entity (docs/showcase.md, P4), then the profile's reset, logged at trace
+//! level in both formats
 //! without the redaction writer, plus the refusal paths that see the same markers (unknown
 //! account, wrong token, replayed map-data token, an oversized login frame). None of the markers
 //! may appear:
 //!
-//! - in any log line;
-//! - in the `Debug` output of the server, its world endpoints or its lifecycle notifications;
+//! - in any log line (the display name included);
+//! - in the `Debug` output of the server, its world endpoints or its lifecycle notifications (the
+//!   display name included);
 //! - in what the admin endpoint returns (`status`, `account.list`, `account.pending`,
-//!   `audit.tail`);
+//!   `audit.tail`, `puppet.add`, `puppet.list`; display names aside, which `account.list` shows);
 //! - in the database: neither in the raw bytes of its files (tokens as decimal text and as
 //!   little- and big-endian integers) nor in a dump of every table, where the Glyph account id
 //!   may appear in `accounts.glyph_account_id` only (trove-store looks accounts up by it, by
@@ -39,6 +43,18 @@ const SIGNATURE: &str = "SIGMARKERc2lnbmF0dXJlLW1hcmtlci1vbmx5LWZvci10ZXN0cw0K8v
 const NONCE: i64 = 1_987_654_321;
 const CHANNEL: &str = "Global_ChanMarkerQ5x#en";
 const CHAT: &str = "ChatMarkerK4v";
+/// A string of a component the profile template keeps; under the "zq.marker" family.
+const TEMPLATE_MARKER: &str = "zq.marker.template3";
+/// The display name, which the own entity carries (the admin may see it, the logs never).
+const NAME: &str = "Zqnamemarker4";
+/// A string of a stranger's stub, which the others' view of a player carries; under the
+/// "zq.marker" family.
+const STUB_MARKER: &str = "zq.marker.stub5";
+/// A second account, played by a visible puppet whose `puppet.add` name is a marker: the client
+/// is shown it in the puppet's full entity, and nothing else ever holds it.
+const GLYPH_B: u64 = 918_273_645_546_375;
+const NAME_B: &str = "Zqnamemarker6";
+const PUPPET_NAME: &str = "Zqpuppetmarker7";
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -133,14 +149,32 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         )
         .init();
 
+    // The generic profile, from synthetic files with the template marker.
+    let dir = tempfile::tempdir().unwrap();
+    let (shared, template) =
+        support::profile::write_pair(dir.path(), TEMPLATE_MARKER.as_bytes(), true);
+    let stubs = troved::world::content::ComponentStubs::load(&support::profile::write_stubs(
+        dir.path(),
+        STUB_MARKER.as_bytes(),
+    ))
+    .unwrap();
+    let content = troved::world::content::AssembledEntryContent::new(
+        Arc::new(troved::world::content::CapturedEntryContent::load(&shared).unwrap()),
+        Arc::new(troved::world::content::ProfileTemplate::load(&template).unwrap()),
+    )
+    .unwrap()
+    .with_stubs(&stubs)
+    .unwrap();
+
     // The account may give chat commands: a fresh store gives it local id 1.
     let mut harness = Harness::start_with(Options {
+        content: Some(Arc::new(content)),
         chat_accounts: vec![1],
         spawn_templates: Some(spawn_templates(&[troved::protocol::FAE])),
         ..Options::default()
     })
     .await;
-    assert_eq!(harness.allow_and_skip(GLYPH, "Marker").await, 1);
+    assert_eq!(harness.allow_and_skip(GLYPH, NAME).await, 1);
 
     // A ticket whose every distinctive value is a marker.
     let ticket = ticket(GLYPH, EMAIL);
@@ -238,7 +272,38 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     world
         .send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
-    world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
+    let loaded = world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
+    let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
+    for marker in [NAME, TEMPLATE_MARKER] {
+        assert!(
+            contains(own, marker.as_bytes()),
+            "{marker} not in the own entity"
+        );
+    }
+
+    // A visible puppet with a marker name: the client is shown its full entity, the name and a
+    // stranger's stub in it (docs/showcase.md, P4).
+    assert_eq!(harness.allow_and_skip(GLYPH_B, NAME_B).await, 2);
+    let added = harness
+        .admin()
+        .await
+        .call(&Request::PuppetAdd(trove_admin::PuppetAddParams {
+            account: trove_admin::AccountRef(trove_admin::AccountId(2)),
+            world: None,
+            name: Some(trove_admin::DisplayName::new(PUPPET_NAME).unwrap()),
+            visible: true,
+        }))
+        .await
+        .unwrap()
+        .to_string();
+    let full = world.expect(wire::WorldPlayerFullData::TYPE_ID).await;
+    let shown = support::profile::shown_entity(&full);
+    assert!(shown.parses);
+    assert_eq!(shown.name.as_deref(), Some(PUPPET_NAME));
+    let blob =
+        troved::protocol::read_zlib_unfinished(full.field(1).unwrap().value.as_bytes().unwrap())
+            .unwrap();
+    assert!(contains(&blob, STUB_MARKER.as_bytes()), "the stub");
 
     // Chat lines holding a marker: a plain line (not relayed), an unknown command and a name
     // `!spawn` does not know (both answered by system lines), then a command that works. Only the
@@ -287,7 +352,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
 
     // What the admin endpoint hands out, and Debug output of the server.
     let mut admin = harness.admin().await;
-    let mut admin_results = String::new();
+    let mut admin_results = added;
     for request in [
         Request::Status,
         Request::AccountList,
@@ -297,6 +362,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
             action_prefix: None,
         }),
         Request::WorldList,
+        Request::PuppetList,
     ] {
         let value = admin.call(&request).await.unwrap();
         admin_results.push_str(&value.to_string());
@@ -315,6 +381,18 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
 
     drop((world, as_conn));
     let _ = mapdata.closed().await;
+    // The profile's reset, once the player is gone: logged by account id and counts.
+    harness.wait_for_sessions(0).await;
+    let reset = admin
+        .call(&Request::AccountResetProfile(
+            trove_admin::AccountResetProfileParams {
+                account: trove_admin::AccountRef(trove_admin::AccountId(1)),
+                confirm: true,
+            },
+        ))
+        .await
+        .unwrap();
+    admin_results.push_str(&reset.to_string());
     harness.stop().await;
 
     let logs = captured.text();
@@ -333,6 +411,23 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         logs.contains("limits.max_login_frame"),
         "the oversized frame was refused"
     );
+    assert!(
+        logs.contains("profile reset by an admin"),
+        "the reset was logged"
+    );
+    assert!(
+        admin_results.contains(NAME),
+        "the admin results name the account"
+    );
+    assert!(
+        admin_results.contains(NAME_B),
+        "the admin results name the puppet's account"
+    );
+    for (what, text) in [("the log", &logs), ("Debug output", &debug_output)] {
+        for marker in [NAME, NAME_B, "Zqnamemarker", "namemarker4", "namemarker6"] {
+            assert!(!text.contains(marker), "{marker} reached {what}");
+        }
+    }
 
     let glyph = GLYPH.to_string();
     let token_values: Vec<i64> = [resp1, login_finished, NONCE]
@@ -361,6 +456,8 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         "chatmarkerk4v",
         "authTicket",
         "zq.marker",
+        PUPPET_NAME,
+        "Zqpuppetmarker",
     ]
     .into_iter()
     .chain(token_texts.iter().map(String::as_str))

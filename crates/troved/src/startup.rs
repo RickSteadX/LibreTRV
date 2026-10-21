@@ -14,12 +14,25 @@
 //! 4. Read the block palette and the class table the worlds need, from the install unless
 //!    `world.content` names the placeholder ([`crate::world::tables`]).
 //! 5. Read the captured world-entry content `world.entry_content` names, if any
-//!    ([`CapturedEntryContent`]); without it players get troved's minimal entry.
+//!    ([`CapturedEntryContent`]); without it players get troved's minimal entry. With
+//!    `world.profile_template`, read the template too ([`ProfileTemplate`]) and put the two
+//!    together ([`AssembledEntryContent`]); [`check_entry_exposure`] decides whether the pair (or
+//!    the entry alone) may be served on the configured listen addresses. With
+//!    `world.component_stubs`, read the stubs too ([`ComponentStubs`]): the other players' view of
+//!    each player takes them for the private components ([`crate::world::content::OtherView`]).
 //! 6. Read the spawn templates `world.spawn_templates` names, if any ([`SpawnTemplates`]); without
 //!    them an admin's `!spawn` answers that none are loaded.
+//! 7. Read the product books `world.product_books` names ([`ProductBooks`]) and the class
+//!    templates `world.class_templates` names ([`ClassTemplates`]), if any; without them the store
+//!    answers product lists with an empty book and a class switch gets its reply alone.
+//!
+//! With `world.map_stream`, the server reads the entry's map columns when it starts
+//! ([`crate::world::columns`]) and refuses to start when they cannot be streamed from;
+//! `check-config` reads them the same way and reports what it found.
 //!
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
-//! (it holds a player's profile) and the spawn templates are described by counts only.
+//! (it holds a player's profile), the profile template and the spawn templates are described by
+//! counts only.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -36,8 +49,11 @@ use trove_world::WorldContent;
 
 use crate::config::{Config, ContentSource};
 use crate::protocol;
+use crate::world::columns::HubColumns;
 use crate::world::content::{
-    CapturedEntryContent, CapturedError, SpawnTemplates, SpawnTemplatesError,
+    AssembledEntryContent, AssembledError, CapturedEntryContent, CapturedError, ClassTemplates,
+    ClassTemplatesError, ComponentStubs, ComponentStubsError, ProductBooks, ProductBooksError,
+    ProfileTemplate, ProfileTemplateError, SpawnTemplates, SpawnTemplatesError, WorldEntryContent,
 };
 use crate::world::tables;
 
@@ -69,8 +85,32 @@ pub struct Prepared {
     pub content: Arc<WorldContent>,
     /// The captured world-entry content, when `world.entry_content` names one.
     pub entry_content: Option<Arc<CapturedEntryContent>>,
+    /// The profile template, when `world.profile_template` names one.
+    pub profile_template: Option<Arc<ProfileTemplate>>,
+    /// The component stubs, when `world.component_stubs` names a file.
+    pub component_stubs: Option<Arc<ComponentStubs>>,
+    /// The entry content and the profile template together (with the stubs, when given), when
+    /// both are configured.
+    pub assembled: Option<Arc<AssembledEntryContent>>,
     /// The spawn templates, when `world.spawn_templates` names a file.
     pub spawn_templates: Option<Arc<SpawnTemplates>>,
+    /// The store's product books, when `world.product_books` names a file.
+    pub product_books: Option<Arc<ProductBooks>>,
+    /// The class templates, when `world.class_templates` names a file.
+    pub class_templates: Option<Arc<ClassTemplates>>,
+}
+
+impl Prepared {
+    /// What players get when they enter a world: the assembled entry when a profile template is
+    /// configured, else the captured entry; `None` for troved's minimal entry.
+    #[must_use]
+    pub fn world_entry(&self) -> Option<Arc<dyn WorldEntryContent>> {
+        match (&self.assembled, &self.entry_content) {
+            (Some(assembled), _) => Some(Arc::clone(assembled) as Arc<dyn WorldEntryContent>),
+            (None, Some(captured)) => Some(Arc::clone(captured) as Arc<dyn WorldEntryContent>),
+            (None, None) => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for Prepared {
@@ -83,7 +123,11 @@ impl std::fmt::Debug for Prepared {
             .field("classes", &self.content.classes.len())
             .field("blocks", &self.content.blocks.len())
             .field("entry_content", &self.entry_content)
+            .field("profile_template", &self.profile_template)
+            .field("component_stubs", &self.component_stubs)
             .field("spawn_templates", &self.spawn_templates)
+            .field("product_books", &self.product_books)
+            .field("class_templates", &self.class_templates)
             .finish()
     }
 }
@@ -150,11 +194,42 @@ pub enum StartupError {
     /// The world-entry content file could not be used.
     #[error("world.entry_content: {0}; remove the key to use the minimal entry")]
     EntryContent(#[source] CapturedError),
+    /// The profile template could not be used.
+    #[error(
+        "world.profile_template: {0}; write it again with trovecap profile-template, or remove \
+         the key"
+    )]
+    ProfileTemplate(#[source] ProfileTemplateError),
+    /// The component stub file could not be used.
+    #[error(
+        "world.component_stubs: {0}; write it again with trovecap entity-census, or remove the key"
+    )]
+    ComponentStubs(#[source] ComponentStubsError),
+    /// The entry content, the profile template and the listen addresses do not go together
+    /// ([`check_entry_exposure`]).
+    #[error("{key}: {reason}")]
+    EntryExposure {
+        /// The configuration key to change.
+        key: &'static str,
+        /// Why (fixed text and addresses).
+        reason: String,
+    },
     /// The spawn template file could not be used.
     #[error(
         "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
     )]
     SpawnTemplates(#[source] SpawnTemplatesError),
+    /// The product-book file could not be used.
+    #[error(
+        "world.product_books: {0}; write it again with trovecap product-books, or remove the key"
+    )]
+    ProductBooks(#[source] ProductBooksError),
+    /// The class-template file could not be used.
+    #[error(
+        "world.class_templates: {0}; write it again with trovecap class-templates, or remove the \
+         key"
+    )]
+    ClassTemplates(#[source] ClassTemplatesError),
     /// Neither the install nor the secrets directory gave key material matching the profile.
     #[error(
         "no framing key and IV match profile {build}: from the install: {install}; from \
@@ -417,6 +492,120 @@ pub fn load_entry_content(
         .transpose()
 }
 
+/// Step 5: the profile template `world.profile_template` names, if any.
+///
+/// # Errors
+///
+/// [`StartupError::ProfileTemplate`].
+pub fn load_profile_template(
+    config: &Config,
+) -> Result<Option<Arc<ProfileTemplate>>, StartupError> {
+    config
+        .world
+        .profile_template
+        .as_deref()
+        .map(|path| {
+            ProfileTemplate::load(path)
+                .map(Arc::new)
+                .map_err(StartupError::ProfileTemplate)
+        })
+        .transpose()
+}
+
+/// Step 5: the component stubs `world.component_stubs` names, if any.
+///
+/// # Errors
+///
+/// [`StartupError::ComponentStubs`].
+pub fn load_component_stubs(config: &Config) -> Result<Option<Arc<ComponentStubs>>, StartupError> {
+    config
+        .world
+        .component_stubs
+        .as_deref()
+        .map(|path| {
+            ComponentStubs::load(path)
+                .map(Arc::new)
+                .map_err(StartupError::ComponentStubs)
+        })
+        .transpose()
+}
+
+/// Step 5: whether the entry content and the profile template may be served on the configured
+/// listen addresses, and the two put together when both are there, the others' view cut to
+/// `stubs` when given.
+///
+/// - A `troveps-world-entry/1` file carries its owner's whole profile, which every player who
+///   enters gets: with a template it is refused, and without one every listen address must be on
+///   loopback (`config.rs` checks that before anything is read, with the same message).
+/// - A `troveps-world-entry/2` file has no own entity: it needs the template written beside it
+///   (their captured own entity ids must agree).
+/// - Other addresses than loopback need the `/2` file and a template whose meta record says
+///   `scrubbed: true`; a `--keep` variant keeps parts of the owner's profile.
+///
+/// # Errors
+///
+/// [`StartupError::EntryExposure`] naming the key to change.
+pub fn check_entry_exposure(
+    config: &Config,
+    captured: Option<&Arc<CapturedEntryContent>>,
+    template: Option<&Arc<ProfileTemplate>>,
+    stubs: Option<&ComponentStubs>,
+) -> Result<Option<Arc<AssembledEntryContent>>, StartupError> {
+    let refuse = |key, reason: String| StartupError::EntryExposure { key, reason };
+    let open = config.non_loopback_listen();
+    match (captured, template) {
+        (None, _) => Ok(None),
+        (Some(captured), None) => {
+            if captured.is_shared() {
+                return Err(refuse(
+                    "world.entry_content",
+                    "a troveps-world-entry/2 file has no own entity; set \
+                     world.profile_template to the template trovecap profile-template wrote \
+                     beside it"
+                        .to_owned(),
+                ));
+            }
+            if !open.is_empty() {
+                return Err(refuse(
+                    "world.entry_content",
+                    format!(
+                        "needs every listen address on loopback (not {}): the file holds its \
+                         owner's profile, which every player who enters gets",
+                        open.join(", ")
+                    ),
+                ));
+            }
+            Ok(None)
+        }
+        (Some(captured), Some(template)) => {
+            let key_of = |error: &AssembledError| match error {
+                AssembledError::NotShared => "world.entry_content",
+                AssembledError::Mismatch | AssembledError::Others(_) => "world.profile_template",
+            };
+            let mut assembled =
+                AssembledEntryContent::new(Arc::clone(captured), Arc::clone(template))
+                    .map_err(|error| refuse(key_of(&error), error.to_string()))?;
+            if let Some(stubs) = stubs {
+                assembled = assembled
+                    .with_stubs(stubs)
+                    .map_err(|error| refuse(key_of(&error), error.to_string()))?;
+            }
+            if !template.is_scrubbed() && !open.is_empty() {
+                return Err(refuse(
+                    "world.profile_template",
+                    format!(
+                        "needs every listen address on loopback (not {}): the template was \
+                         written with --keep (scrubbed: false) and keeps parts of its owner's \
+                         profile",
+                        open.join(", ")
+                    ),
+                ));
+            }
+            Ok(Some(Arc::new(assembled)))
+        }
+    }
+}
+
 /// Step 6: the spawn templates `world.spawn_templates` names, if any.
 ///
 /// # Errors
@@ -435,6 +624,42 @@ pub fn load_spawn_templates(config: &Config) -> Result<Option<Arc<SpawnTemplates
         .transpose()
 }
 
+/// Step 7: the product books `world.product_books` names, if any.
+///
+/// # Errors
+///
+/// [`StartupError::ProductBooks`].
+pub fn load_product_books(config: &Config) -> Result<Option<Arc<ProductBooks>>, StartupError> {
+    config
+        .world
+        .product_books
+        .as_deref()
+        .map(|path| {
+            ProductBooks::load(path)
+                .map(Arc::new)
+                .map_err(StartupError::ProductBooks)
+        })
+        .transpose()
+}
+
+/// Step 7: the class templates `world.class_templates` names, if any.
+///
+/// # Errors
+///
+/// [`StartupError::ClassTemplates`].
+pub fn load_class_templates(config: &Config) -> Result<Option<Arc<ClassTemplates>>, StartupError> {
+    config
+        .world
+        .class_templates
+        .as_deref()
+        .map(|path| {
+            ClassTemplates::load(path)
+                .map(Arc::new)
+                .map_err(StartupError::ClassTemplates)
+        })
+        .transpose()
+}
+
 /// The `!spawn` names whose template `templates` holds, and those whose it does not.
 fn mobs_with_templates(templates: &SpawnTemplates) -> (Vec<&'static str>, Vec<&'static str>) {
     let (with, without): (Vec<&protocol::Mob>, Vec<&protocol::Mob>) = protocol::mobs()
@@ -447,6 +672,32 @@ fn mobs_with_templates(templates: &SpawnTemplates) -> (Vec<&'static str>, Vec<&'
 /// What startup and `check-config` note about the modes of the entry content file and its
 /// directory: the file holds a player's profile.
 fn entry_content_mode_warnings(path: &Path) -> Vec<String> {
+    content_mode_warnings("world.entry_content", path, "it holds a player's profile")
+}
+
+/// What startup and `check-config` note about the modes of the profile template and its
+/// directory: the template is derived from a player's profile.
+fn profile_template_mode_warnings(path: &Path) -> Vec<String> {
+    content_mode_warnings(
+        "world.profile_template",
+        path,
+        "it holds data derived from a player's profile",
+    )
+}
+
+/// What startup and `check-config` note about the modes of the component stub file and its
+/// directory: the stubs come from private captures.
+fn component_stubs_mode_warnings(path: &Path) -> Vec<String> {
+    content_mode_warnings(
+        "world.component_stubs",
+        path,
+        "it holds component bodies of private captures",
+    )
+}
+
+/// The modes of a private content file (configuration key `key`) and its directory that group
+/// or others can use.
+fn content_mode_warnings(key: &str, path: &Path, holds: &str) -> Vec<String> {
     let mode = |path: &Path| {
         std::fs::metadata(path)
             .ok()
@@ -456,8 +707,8 @@ fn entry_content_mode_warnings(path: &Path) -> Vec<String> {
     let mut warnings = Vec::new();
     if let Some(mode) = mode(path) {
         warnings.push(format!(
-            "world.entry_content {}: mode {mode:03o}, group or others can read it, and it holds a \
-             player's profile (trovecap writes it 0600)",
+            "{key} {}: mode {mode:03o}, group or others can read it, and {holds} (trovecap \
+             writes it 0600)",
             path.display()
         ));
     }
@@ -467,8 +718,8 @@ fn entry_content_mode_warnings(path: &Path) -> Vec<String> {
     };
     if let Some(mode) = mode(dir) {
         warnings.push(format!(
-            "world.entry_content {}: its directory has mode {mode:03o}, group or others can open \
-             it (trovecap makes it 0700)",
+            "{key} {}: its directory has mode {mode:03o}, group or others can open it (trovecap \
+             makes it 0700)",
             path.display()
         ));
     }
@@ -519,6 +770,46 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         }
         _ => info!("world entry: troved's minimal content (no world.entry_content)"),
     }
+    let profile_template = load_profile_template(config)?;
+    if let (Some(template), Some(path)) = (&profile_template, &config.world.profile_template) {
+        info!(
+            file = %path.display(),
+            summary = %template.summary(),
+            "profile template loaded: every player's own entity is rendered from it"
+        );
+        if !template.is_scrubbed() {
+            warn!(
+                "the profile template is a --keep variant (scrubbed: false): it keeps parts of \
+                 its owner's profile, so troved serves it on loopback only"
+            );
+        }
+        for warning in profile_template_mode_warnings(path) {
+            warn!("{warning}");
+        }
+    }
+    let component_stubs = load_component_stubs(config)?;
+    if let (Some(stubs), Some(path)) = (&component_stubs, &config.world.component_stubs) {
+        info!(
+            file = %path.display(),
+            summary = %stubs.summary(),
+            "component stubs loaded: the other players' view of each player takes them"
+        );
+        for warning in component_stubs_mode_warnings(path) {
+            warn!("{warning}");
+        }
+    }
+    let assembled = check_entry_exposure(
+        config,
+        entry_content.as_ref(),
+        profile_template.as_ref(),
+        component_stubs.as_deref(),
+    )?;
+    if let Some(assembled) = &assembled {
+        info!(
+            summary = %assembled.others().summary(),
+            "the other players see each player through the generic profile"
+        );
+    }
     let spawn_templates = load_spawn_templates(config)?;
     if let (Some(templates), Some(path)) = (&spawn_templates, &config.world.spawn_templates) {
         let (with, without) = mobs_with_templates(templates);
@@ -530,6 +821,36 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             "spawn templates loaded"
         );
     }
+    let product_books = load_product_books(config)?;
+    if let (Some(books), Some(path)) = (&product_books, &config.world.product_books) {
+        info!(
+            file = %path.display(),
+            summary = %books.summary(),
+            "product books loaded"
+        );
+        for warning in content_mode_warnings(
+            "world.product_books",
+            path,
+            "it comes from a private capture",
+        ) {
+            warn!("{warning}");
+        }
+    }
+    let class_templates = load_class_templates(config)?;
+    if let (Some(templates), Some(path)) = (&class_templates, &config.world.class_templates) {
+        info!(
+            file = %path.display(),
+            summary = %templates.summary(),
+            "class templates loaded"
+        );
+        for warning in content_mode_warnings(
+            "world.class_templates",
+            path,
+            "it holds data derived from a player's captured updates",
+        ) {
+            warn!("{warning}");
+        }
+    }
     Ok(Prepared {
         fingerprint,
         profile,
@@ -537,7 +858,12 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         key_source,
         content,
         entry_content,
+        profile_template,
+        component_stubs,
+        assembled,
         spawn_templates,
+        product_books,
+        class_templates,
     })
 }
 
@@ -679,6 +1005,7 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         Err(error) => problem(&mut report, error.to_string()),
     }
 
+    let mut loaded_entry = None;
     match config.world.entry_content.as_deref() {
         None => {
             let _ = writeln!(
@@ -688,6 +1015,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         }
         Some(path) => match CapturedEntryContent::load(path) {
             Ok(captured) => {
+                let captured = Arc::new(captured);
+                loaded_entry = Some(Arc::clone(&captured));
                 let _ = writeln!(
                     report,
                     "world entry content {}: {}",
@@ -697,9 +1026,103 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                 for warning in entry_content_mode_warnings(path) {
                     let _ = writeln!(report, "warning: {warning}");
                 }
+                if config.world.map_stream {
+                    match HubColumns::from_entry(&captured.map_columns()) {
+                        Ok(columns) => {
+                            let _ = writeln!(
+                                report,
+                                "map streaming: on, radius {} blocks, unloading {}; {}",
+                                config.world.map_stream_radius,
+                                if config.world.map_unload { "on" } else { "off" },
+                                columns.summary()
+                            );
+                        }
+                        Err(error) => problem(&mut report, format!("world.map_stream: {error}")),
+                    }
+                }
             }
             Err(error) => problem(&mut report, StartupError::EntryContent(error).to_string()),
         },
+    }
+    let mut loaded_template = None;
+    match config.world.profile_template.as_deref() {
+        None => {
+            let _ = writeln!(
+                report,
+                "profile template: none (world.profile_template names no file; the entry is sent \
+                 as it is, and every class is available)"
+            );
+        }
+        Some(path) => match ProfileTemplate::load(path) {
+            Ok(template) => {
+                let _ = writeln!(
+                    report,
+                    "profile template {}: {}",
+                    path.display(),
+                    template.summary()
+                );
+                for warning in profile_template_mode_warnings(path) {
+                    let _ = writeln!(report, "warning: {warning}");
+                }
+                loaded_template = Some(Arc::new(template));
+            }
+            Err(error) => problem(
+                &mut report,
+                StartupError::ProfileTemplate(error).to_string(),
+            ),
+        },
+    }
+    let mut loaded_stubs = None;
+    match config.world.component_stubs.as_deref() {
+        None if config.world.profile_template.is_some() => {
+            let _ = writeln!(
+                report,
+                "component stubs: none (world.component_stubs names no file; the other players \
+                 see each player's whole template form)"
+            );
+        }
+        None => {}
+        Some(path) => match ComponentStubs::load(path) {
+            Ok(stubs) => {
+                let _ = writeln!(
+                    report,
+                    "component stubs {}: {}",
+                    path.display(),
+                    stubs.summary()
+                );
+                for warning in component_stubs_mode_warnings(path) {
+                    let _ = writeln!(report, "warning: {warning}");
+                }
+                loaded_stubs = Some(stubs);
+            }
+            Err(error) => problem(&mut report, StartupError::ComponentStubs(error).to_string()),
+        },
+    }
+    // Only when what is configured loaded: a file that did not load is reported above.
+    let entry_loaded = config.world.entry_content.is_none() || loaded_entry.is_some();
+    let template_loaded = config.world.profile_template.is_none() || loaded_template.is_some();
+    let stubs_loaded = config.world.component_stubs.is_none() || loaded_stubs.is_some();
+    if entry_loaded && template_loaded && stubs_loaded {
+        match check_entry_exposure(
+            &config,
+            loaded_entry.as_ref(),
+            loaded_template.as_ref(),
+            loaded_stubs.as_ref(),
+        ) {
+            Ok(Some(assembled)) => {
+                let _ = writeln!(
+                    report,
+                    "generic profile: on; every player's own entity is rendered from the \
+                     template, and a new player owns its starter class only"
+                );
+                let _ = writeln!(report, "other players: {}", assembled.others().summary());
+            }
+            Ok(None) => {}
+            Err(error) => problem(&mut report, error.to_string()),
+        }
+    }
+    if !config.world.map_stream {
+        let _ = writeln!(report, "map streaming: off (world.map_stream)");
     }
 
     match config.world.spawn_templates.as_deref() {
@@ -731,6 +1154,47 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                 );
             }
             Err(error) => problem(&mut report, StartupError::SpawnTemplates(error).to_string()),
+        },
+    }
+
+    match config.world.product_books.as_deref() {
+        None => {
+            let _ = writeln!(
+                report,
+                "product books: none (world.product_books names no file; product lists get an \
+                 empty book, purchases no answer)"
+            );
+        }
+        Some(path) => match ProductBooks::load(path) {
+            Ok(books) => {
+                let _ = writeln!(
+                    report,
+                    "product books {}: {}",
+                    path.display(),
+                    books.summary()
+                );
+            }
+            Err(error) => problem(&mut report, StartupError::ProductBooks(error).to_string()),
+        },
+    }
+    match config.world.class_templates.as_deref() {
+        None => {
+            let _ = writeln!(
+                report,
+                "class templates: none (world.class_templates names no file; a class switch gets \
+                 its reply alone)"
+            );
+        }
+        Some(path) => match ClassTemplates::load(path) {
+            Ok(templates) => {
+                let _ = writeln!(
+                    report,
+                    "class templates {}: {}",
+                    path.display(),
+                    templates.summary()
+                );
+            }
+            Err(error) => problem(&mut report, StartupError::ClassTemplates(error).to_string()),
         },
     }
 

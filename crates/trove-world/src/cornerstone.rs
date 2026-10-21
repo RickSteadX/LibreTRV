@@ -1,7 +1,8 @@
 //! Cornerstones: a player's own build volume.
 //!
 //! A cornerstone is placed at an anchor block; its volume is a box of
-//! [`CornerstoneGeometry::size`] blocks around the anchor (size and anchor offset INFERRED,
+//! [`CornerstoneGeometry::size`] blocks from the anchor (16 × 16 in x and z with the anchor at the
+//! minimum corner, FACT; the height and the layers below the anchor INFERRED,
 //! [`crate::provisional`]). Placement is refused when the volume leaves the world's bounds,
 //! touches a protected area or touches another player's cornerstone ([`crate::guard`]). Inside the
 //! volume only the owner can edit, and its edits are kept with the cornerstone, not with the world:

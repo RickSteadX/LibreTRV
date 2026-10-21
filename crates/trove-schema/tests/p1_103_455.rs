@@ -49,12 +49,55 @@ fn set_loads() {
     let catalog = catalog();
     let set = set(&catalog);
     assert_eq!(set.types().count(), 52);
-    assert_eq!(set.inner_types().count(), 16);
-    assert_eq!(set.messages().count(), 68);
+    assert_eq!(set.inner_types().count(), 18);
+    assert_eq!(set.messages().count(), 70);
     assert_eq!(
         catalog.profile(BUILD).map(|p| p.schema_set.as_str()),
         Some("p1-103-455")
     );
+}
+
+/// The map-data forms read from the s1b entry file (docs/showcase.md): column overrides, the block
+/// change and the manifest, all geometry, so redaction keeps them in clear.
+#[test]
+fn map_data_overrides_and_manifest() {
+    let catalog = catalog();
+    let set = set(&catalog);
+    let overrides = FieldKind::Struct {
+        message: Some("MAPDATA_CHUNK_OVERRIDES".into()),
+    };
+    assert_eq!(kind(set, "MAPDATA_BLOCK_CHANGE", "overrides"), &overrides);
+    assert_eq!(
+        kind(set, "WORLD_MAP_DATA", "overrides"),
+        &FieldKind::List {
+            items: Box::new(overrides)
+        }
+    );
+    assert_eq!(
+        kind(set, "MAPDATA_COLUMN_MANIFEST", "columns"),
+        &FieldKind::List {
+            items: Box::new(FieldKind::Struct {
+                message: Some("MAPDATA_COLUMN_REF".into())
+            })
+        }
+    );
+    assert_eq!(
+        kind(set, "MAPDATA_CHUNK_OVERRIDES", "unknown_4"),
+        &FieldKind::List {
+            items: Box::new(FieldKind::Any)
+        }
+    );
+    for name in [
+        "WORLD_MAP_DATA",
+        "MAPDATA_BLOCK_CHANGE",
+        "MAPDATA_CHUNK_OVERRIDES",
+        "MAPDATA_COLUMN_MANIFEST",
+        "MAPDATA_COLUMN_REF",
+    ] {
+        let def = set.message(name).expect(name);
+        assert!(!set.holds_sensitive(def), "{name}");
+        assert_eq!(def.unknown_fields_sensitive, Sensitivity::None, "{name}");
+    }
 }
 
 /// Top-level ids added, removed and renamed against p1-103-453, as `trovecap schemadiff` lists them.
@@ -398,12 +441,7 @@ fn privacy_marks() {
         [(BlobPart::EntityName, Sensitivity::Personal)]
     );
     // Layouts nobody has seen: whatever they carry is treated as personal.
-    for name in [
-        "MAPDATA_0F1C50FA",
-        "MAPDATA_0688C5F2",
-        "WORLD_004DBA16",
-        "WORLD_ZONE_STATE",
-    ] {
+    for name in ["WORLD_004DBA16", "WORLD_ZONE_STATE"] {
         let def = set.message(name).expect(name);
         assert!(def.fields.is_empty(), "{name}");
         assert_eq!(

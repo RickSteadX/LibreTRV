@@ -10,6 +10,17 @@
 //! | `!where` | the admin's world and position |
 //! | `!spawn <name> [count]` | brings 1 to [`MAX_SPAWN_COUNT`] mobs `name` of the mob table ([`protocol::mobs`]) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
 //! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
+//! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
+//! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, a data word of `hi << 16`, light `light` (each 0 to 65535), to test which override list carries what (hypothesis H-A, [`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
+//! | `!stamp <name> [0\|90\|180\|270]` | stamps the game's blueprint `name` (its file stem) into the admin's world as blocks, in front of the admin, turned by the given degrees or else with the admin's facing; every block goes through the world's guard, the stamp is stored like any edit and audited as the server, naming the account ([`crate::world::host::WorldHost::stamp`], [`crate::world::stamp`]) |
+//! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
+//! | `!blueprints <prefix>` | lists at most [`MAX_LISTED`] blueprint names that start with `prefix` |
+//!
+//! Blueprint names are ASCII letters, digits, `_`, `-` and `.`, at most [`MAX_BLUEPRINT_NAME`]
+//! long (the few stems with spaces or brackets cannot be named). The install's blueprints are
+//! indexed on the first `!stamp` or `!blueprints`, and each blueprint is read off the async
+//! runtime. The last stamp of each admin is kept in memory only: after a restart the stamped
+//! blocks stay and `!unstamp` has nothing to take back.
 //!
 //! A mob is a copy of a birth the official server sent, from the templates of
 //! `world.spawn_templates` ([`crate::SpawnTemplates`]); without them `!spawn` says that none are
@@ -21,14 +32,18 @@
 
 use std::collections::BTreeSet;
 
-use tracing::info;
+use tracing::{info, warn};
+use trove_content::kiwi::Cell;
 use trove_store::AccountId;
 
 use crate::net::{Conn, ConnError};
 use crate::protocol::{self, Mob};
 use crate::server::Shared;
 use crate::sessions::Session;
-use crate::world::host::{OBJECT_OFFSETS, ObjectIds, ObjectRefusal, Whereabouts};
+use crate::world::host::{
+    OBJECT_OFFSETS, ObjectIds, ObjectRefusal, PvpRefusal, StampRefusal, Stamped, Whereabouts,
+};
+use crate::world::stamp::{BlueprintError, MAX_STAMP_VOXELS, QuarterTurn};
 
 /// Most mobs one `!spawn` places: one per offset of [`OBJECT_OFFSETS`].
 pub(crate) const MAX_SPAWN_COUNT: usize = OBJECT_OFFSETS.len();
@@ -36,7 +51,23 @@ pub(crate) const MAX_SPAWN_COUNT: usize = OBJECT_OFFSETS.len();
 /// Longest mob name `!spawn` takes; ours.
 const MAX_NAME: usize = 32;
 
+/// Longest blueprint name or prefix `!stamp` and `!blueprints` take; ours (the install's longest
+/// stem has 67 characters).
+pub(crate) const MAX_BLUEPRINT_NAME: usize = 80;
+
+/// Most names one `!blueprints` lists; ours.
+pub(crate) const MAX_LISTED: usize = 10;
+
 const SPAWN_USAGE: &str = "Usage: !spawn <name> [count 1-5]; !help lists the names.";
+
+const PVP_USAGE: &str = "Usage: !pvp, !pvp on or !pvp off";
+
+const PROBE_USAGE: &str = "Usage: !probe <kind> <hi> <light>, each 0 to 65535";
+
+const STAMP_USAGE: &str =
+    "Usage: !stamp <blueprint> [0|90|180|270]; !blueprints <prefix> lists the names.";
+
+const BLUEPRINTS_USAGE: &str = "Usage: !blueprints <prefix>, for example !blueprints e_f_";
 
 /// The accounts whose `!` lines are commands (`admin.chat_accounts`).
 #[derive(Debug, Clone, Default)]
@@ -73,22 +104,50 @@ impl ChatAccounts {
 }
 
 /// A command troved carries out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     Help,
     Where,
-    Spawn { mob: &'static Mob, count: usize },
+    Spawn {
+        mob: &'static Mob,
+        count: usize,
+    },
     Despawn,
+    /// `!pvp`: report the switch (`None`) or set it.
+    Pvp(Option<bool>),
+    /// `!probe`: one cell's override lists, as H-A reads them.
+    Probe {
+        kind: u16,
+        hi: u16,
+        light: u16,
+    },
+    /// `!stamp`: the blueprint `name` (it passed [`blueprint_name`]), turned by `rotation` or
+    /// with the admin's facing.
+    Stamp {
+        name: String,
+        rotation: Option<QuarterTurn>,
+    },
+    /// `!unstamp`: the admin's last stamp taken back.
+    Unstamp,
+    /// `!blueprints`: names that start with `prefix` (it passed [`blueprint_name`]).
+    Blueprints {
+        prefix: String,
+    },
 }
 
 impl Command {
     /// The command's name, for logs.
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Help => "help",
             Self::Where => "where",
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
+            Self::Pvp(_) => "pvp",
+            Self::Probe { .. } => "probe",
+            Self::Stamp { .. } => "stamp",
+            Self::Unstamp => "unstamp",
+            Self::Blueprints { .. } => "blueprints",
         }
     }
 }
@@ -154,8 +213,97 @@ fn parse(text: &str) -> Option<Result<Command, CommandError>> {
         parse_spawn(&args)
     } else if is("despawn") {
         bare(Command::Despawn, "Usage: !despawn")
+    } else if is("pvp") {
+        parse_pvp(&args)
+    } else if is("probe") {
+        parse_probe(&args)
+    } else if is("stamp") {
+        parse_stamp(&args)
+    } else if is("unstamp") {
+        bare(Command::Unstamp, "Usage: !unstamp")
+    } else if is("blueprints") {
+        parse_blueprints(&args)
     } else {
         Err(CommandError::Unknown)
+    })
+}
+
+/// Whether `name` may name a blueprint, or start one's name (module docs).
+fn blueprint_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_BLUEPRINT_NAME
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+/// `!stamp <name> [0|90|180|270]`.
+fn parse_stamp(args: &[&str]) -> Result<Command, CommandError> {
+    let usage = || CommandError::Usage {
+        command: "stamp",
+        usage: STAMP_USAGE,
+    };
+    let (name, rotation) = match *args {
+        [name] => (name, None),
+        [name, degrees] => {
+            let rotation = degrees
+                .parse::<u32>()
+                .ok()
+                .and_then(QuarterTurn::from_degrees)
+                .ok_or_else(usage)?;
+            (name, Some(rotation))
+        }
+        _ => return Err(usage()),
+    };
+    if !blueprint_name(name) {
+        return Err(usage());
+    }
+    Ok(Command::Stamp {
+        name: name.to_owned(),
+        rotation,
+    })
+}
+
+/// `!blueprints <prefix>`.
+fn parse_blueprints(args: &[&str]) -> Result<Command, CommandError> {
+    match *args {
+        [prefix] if blueprint_name(prefix) => Ok(Command::Blueprints {
+            prefix: prefix.to_owned(),
+        }),
+        _ => Err(CommandError::Usage {
+            command: "blueprints",
+            usage: BLUEPRINTS_USAGE,
+        }),
+    }
+}
+
+/// `!pvp [on|off]`.
+fn parse_pvp(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] => Ok(Command::Pvp(None)),
+        [word] if word.eq_ignore_ascii_case("on") => Ok(Command::Pvp(Some(true))),
+        [word] if word.eq_ignore_ascii_case("off") => Ok(Command::Pvp(Some(false))),
+        _ => Err(CommandError::Usage {
+            command: "pvp",
+            usage: PVP_USAGE,
+        }),
+    }
+}
+
+/// `!probe <kind> <hi> <light>`.
+fn parse_probe(args: &[&str]) -> Result<Command, CommandError> {
+    let usage = || CommandError::Usage {
+        command: "probe",
+        usage: PROBE_USAGE,
+    };
+    let [kind, hi, light] = args else {
+        return Err(usage());
+    };
+    let number = |word: &str| word.parse::<u16>().map_err(|_| usage());
+    Ok(Command::Probe {
+        kind: number(kind)?,
+        hi: number(hi)?,
+        light: number(light)?,
     })
 }
 
@@ -212,13 +360,17 @@ fn names_line() -> String {
 
 fn help_text() -> String {
     format!(
-        "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn. {}",
+        "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn, \
+         !pvp [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
+         !unstamp, !blueprints <prefix>. {}",
         names_line()
     )
 }
 
 const NOT_IN_WORLD: &str = "You are not in a world.";
 const SHUTTING_DOWN: &str = "troved is shutting down.";
+const NO_BLUEPRINTS: &str = "No blueprints are loaded (troved reads them from the install).";
+const BLUEPRINTS_UNREADABLE: &str = "The blueprints cannot be read; see troved's log.";
 
 /// Carries out a command of `account`'s player.
 async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
@@ -236,6 +388,11 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
             }
         }
         Command::Spawn { mob, count } => spawn(shared, account, mob, count).await,
+        Command::Pvp(on) => pvp(shared, account, on).await,
+        Command::Probe { kind, hi, light } => probe(shared, account, kind, hi, light).await,
+        Command::Stamp { name, rotation } => stamp(shared, account, name, rotation).await,
+        Command::Unstamp => unstamp(shared, account).await,
+        Command::Blueprints { prefix } => list_blueprints(shared, prefix).await,
         Command::Despawn => {
             let removed = shared
                 .store
@@ -263,6 +420,222 @@ pub(crate) async fn run_line(shared: &Shared, account: AccountId, line: &str) ->
         Some(Ok(command)) => run(shared, account, command).await,
     };
     reply.text
+}
+
+/// `!pvp`: the switch of the admin's world, set when `on` is given (module docs).
+async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
+    let answered = shared
+        .store
+        .call_world(move |store, world| world.pvp_command(store, account, on))
+        .await;
+    match answered {
+        Ok(Ok((name, state))) => {
+            let state = if state { "on" } else { "off" };
+            let outcome = if on.is_some() { "switched" } else { "reported" };
+            Reply::new(outcome, format!("PvP is {state} in {name}."))
+        }
+        Ok(Err(PvpRefusal::NotInWorld)) => Reply::new("not in a world", NOT_IN_WORLD),
+        Ok(Err(PvpRefusal::Store(error))) => {
+            warn!(%error, "the PvP switch could not be stored");
+            Reply::new(
+                "not stored",
+                "The switch could not be stored; see troved's log.",
+            )
+        }
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
+/// `!probe`: one cell for the admin's client alone (module docs).
+async fn probe(shared: &Shared, account: AccountId, kind: u16, hi: u16, light: u16) -> Reply {
+    let cell = Cell {
+        kind,
+        data: u32::from(hi) << 16,
+        light,
+    };
+    let sent = shared
+        .store
+        .call_world(move |_, world| world.probe(account, cell))
+        .await;
+    match sent {
+        Ok(Some([x, y, z])) => Reply::new(
+            "sent",
+            format!(
+                "Probe at {x}, {y}, {z}: list 1 (kind) {kind}, list 2 (data >> 16) {hi}, \
+                 list 3 (light) {light}. Nothing is stored."
+            ),
+        ),
+        Ok(None) => Reply::new("not in a world", NOT_IN_WORLD),
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
+/// The answer to a blueprint that could not be had; the reason goes to the log, not the chat.
+fn blueprint_unavailable(name: &str, error: &BlueprintError) -> Reply {
+    match error {
+        BlueprintError::NotFound => Reply::new(
+            "unknown blueprint",
+            format!("No blueprint is called {name}; !blueprints <prefix> lists the names."),
+        ),
+        BlueprintError::Unavailable(reason) | BlueprintError::Undecodable(reason) => {
+            warn!(%reason, "a blueprint could not be read");
+            Reply::new("unreadable", BLUEPRINTS_UNREADABLE)
+        }
+    }
+}
+
+/// `!stamp`: the blueprint read off the async runtime, then stamped by the world host (module
+/// docs).
+async fn stamp(
+    shared: &Shared,
+    account: AccountId,
+    name: String,
+    rotation: Option<QuarterTurn>,
+) -> Reply {
+    let Some(blueprints) = shared.blueprints.clone() else {
+        return Reply::new("no blueprints", NO_BLUEPRINTS);
+    };
+    let wanted = name.clone();
+    let blueprint = match tokio::task::spawn_blocking(move || blueprints.load(&wanted)).await {
+        Ok(Ok(blueprint)) => blueprint,
+        Ok(Err(error)) => return blueprint_unavailable(&name, &error),
+        Err(error) => {
+            warn!(%error, "reading a blueprint failed");
+            return Reply::new("unreadable", BLUEPRINTS_UNREADABLE);
+        }
+    };
+    let stamped_name = name.clone();
+    let stamped = shared
+        .store
+        .call_world(move |store, world| {
+            world.stamp(store, account, &stamped_name, &blueprint, rotation)
+        })
+        .await;
+    match stamped {
+        Ok(Ok(stamped)) => Reply::new("stamped", stamped_text(&name, &stamped)),
+        Ok(Err(refusal)) => stamp_refused(&name, &refusal),
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
+fn stamped_text(name: &str, stamped: &Stamped) -> String {
+    let [x, y, z] = stamped.origin;
+    let mut text = format!(
+        "Stamped {name} at {x}, {y}, {z}, turned {}: {} blocks placed",
+        stamped.rotation.degrees(),
+        stamped.changed
+    );
+    for (count, what) in [
+        (stamped.unchanged, "already there"),
+        (
+            stamped.refused,
+            "refused (protected, outside the world or in a cornerstone)",
+        ),
+        (stamped.skipped, "anchors and markers left out"),
+        (stamped.unmapped, "without a matching block"),
+        (stamped.entities, "objects not placed yet"),
+    ] {
+        if count > 0 {
+            text.push_str(&format!(", {count} {what}"));
+        }
+    }
+    text.push_str(&format!(
+        "; shown to {} player(s). !unstamp takes it back.",
+        stamped.players
+    ));
+    text
+}
+
+fn stamp_refused(name: &str, refusal: &StampRefusal) -> Reply {
+    match refusal {
+        StampRefusal::NotInWorld => Reply::new("not in a world", NOT_IN_WORLD),
+        StampRefusal::Empty => {
+            Reply::new("empty blueprint", format!("{name} has no blocks to place."))
+        }
+        StampRefusal::TooLarge { voxels } => Reply::new(
+            "too large",
+            format!(
+                "{name} has {voxels} blocks, more than the {MAX_STAMP_VOXELS} one stamp places."
+            ),
+        ),
+        StampRefusal::OutOfRange => Reply::new(
+            "out of range",
+            "The stamp would lie outside the world's coordinates.",
+        ),
+        StampRefusal::NothingToTakeBack => {
+            Reply::new("nothing to take back", "You have no stamp to take back.")
+        }
+        StampRefusal::NotLoaded => Reply::new(
+            "world not loaded",
+            "The world of your last stamp is not loaded.",
+        ),
+        StampRefusal::World(error) => {
+            warn!(%error, "a stamp could not be carried out");
+            Reply::new(
+                "not stored",
+                "The stamp could not be carried out; see troved's log.",
+            )
+        }
+    }
+}
+
+/// `!unstamp`: the admin's last stamp taken back (module docs).
+async fn unstamp(shared: &Shared, account: AccountId) -> Reply {
+    let taken = shared
+        .store
+        .call_world(move |store, world| world.unstamp(store, account))
+        .await;
+    match taken {
+        Ok(Ok(unstamped)) => {
+            let mut text = format!(
+                "Took {} back: {} blocks restored",
+                unstamped.name, unstamped.restored
+            );
+            if unstamped.kept > 0 {
+                text.push_str(&format!(", {} changed since and kept", unstamped.kept));
+            }
+            if unstamped.refused > 0 {
+                text.push_str(&format!(
+                    ", {} not restored (protected or in a cornerstone now)",
+                    unstamped.refused
+                ));
+            }
+            text.push('.');
+            Reply::new("taken back", text)
+        }
+        Ok(Err(refusal)) => stamp_refused("", &refusal),
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
+/// `!blueprints`: at most [`MAX_LISTED`] names starting with `prefix`.
+async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
+    let Some(blueprints) = shared.blueprints.clone() else {
+        return Reply::new("no blueprints", NO_BLUEPRINTS);
+    };
+    let wanted = prefix.clone();
+    let listed = tokio::task::spawn_blocking(move || blueprints.names(&wanted, MAX_LISTED)).await;
+    match listed {
+        Ok(Ok((names, 0))) if names.is_empty() => {
+            Reply::new("none", format!("No blueprint name starts with {prefix}."))
+        }
+        Ok(Ok((names, total))) => {
+            let more = if total > names.len() {
+                "; type more of the name to see the rest"
+            } else {
+                ""
+            };
+            Reply::new(
+                "listed",
+                format!("{} ({} of {total}{more}).", names.join(", "), names.len()),
+            )
+        }
+        Ok(Err(error)) => blueprint_unavailable(&prefix, &error),
+        Err(error) => {
+            warn!(%error, "listing blueprints failed");
+            Reply::new("unreadable", BLUEPRINTS_UNREADABLE)
+        }
+    }
 }
 
 /// `!spawn`: the mob's template, fresh ids, the births, then the activations
@@ -381,6 +754,10 @@ mod tests {
     fn usage(command: &'static str) -> Option<Result<Command, CommandError>> {
         let usage = match command {
             "spawn" => SPAWN_USAGE,
+            "probe" => PROBE_USAGE,
+            "stamp" => STAMP_USAGE,
+            "blueprints" => BLUEPRINTS_USAGE,
+            "unstamp" => "Usage: !unstamp",
             "help" => "Usage: !help",
             "where" => "Usage: !where",
             _ => "Usage: !despawn",
@@ -485,9 +862,158 @@ mod tests {
     }
 
     #[test]
+    fn probe_takes_three_numbers() {
+        assert_eq!(
+            parse("!probe 2 1 0"),
+            Some(Ok(Command::Probe {
+                kind: 2,
+                hi: 1,
+                light: 0
+            }))
+        );
+        assert_eq!(
+            parse("!PROBE 24 65535 15"),
+            Some(Ok(Command::Probe {
+                kind: 24,
+                hi: 65_535,
+                light: 15
+            }))
+        );
+        for line in [
+            "!probe",
+            "!probe 1 2",
+            "!probe 1 2 3 4",
+            "!probe -1 0 0",
+            "!probe 1 65536 0",
+            "!probe a b c",
+        ] {
+            assert_eq!(parse(line), usage("probe"), "{line:?}");
+        }
+        assert_eq!(
+            Command::Probe {
+                kind: 0,
+                hi: 0,
+                light: 0
+            }
+            .name(),
+            "probe"
+        );
+    }
+
+    #[test]
+    fn stamp_takes_a_blueprint_name_and_a_quarter_turn() {
+        let stamp = |name: &str, rotation| {
+            Some(Ok(Command::Stamp {
+                name: name.to_owned(),
+                rotation,
+            }))
+        };
+        assert_eq!(parse("!stamp e_f_castle_01"), stamp("e_f_castle_01", None));
+        assert_eq!(
+            parse("!STAMP  E_F_Castle_01  90"),
+            stamp("E_F_Castle_01", Some(QuarterTurn::R90))
+        );
+        assert_eq!(
+            parse("!stamp v1.2-tower 270"),
+            stamp("v1.2-tower", Some(QuarterTurn::R270))
+        );
+        assert_eq!(parse("!stamp hut 0"), stamp("hut", Some(QuarterTurn::R0)));
+        assert_eq!(
+            parse("!stamp hut 180"),
+            stamp("hut", Some(QuarterTurn::R180))
+        );
+        let long = format!("!stamp {}", "a".repeat(MAX_BLUEPRINT_NAME + 1));
+        for line in [
+            "!stamp",
+            "!stamp hut 45",
+            "!stamp hut -90",
+            "!stamp hut 360",
+            "!stamp hut ninety",
+            "!stamp hut 90 1",
+            "!stamp ../hut",
+            "!stamp blue/prints",
+            "!stamp hüt",
+            long.as_str(),
+        ] {
+            assert_eq!(parse(line), usage("stamp"), "{line:?}");
+        }
+        assert_eq!(parse("!unstamp"), Some(Ok(Command::Unstamp)));
+        assert_eq!(parse("!unstamp now"), usage("unstamp"));
+        assert_eq!(
+            parse("!blueprints E_F_"),
+            Some(Ok(Command::Blueprints {
+                prefix: "E_F_".to_owned()
+            }))
+        );
+        for line in ["!blueprints", "!blueprints a b", "!blueprints a*"] {
+            assert_eq!(parse(line), usage("blueprints"), "{line:?}");
+        }
+        assert_eq!(
+            Command::Stamp {
+                name: String::new(),
+                rotation: None
+            }
+            .name(),
+            "stamp"
+        );
+        assert_eq!(Command::Unstamp.name(), "unstamp");
+        assert_eq!(
+            Command::Blueprints {
+                prefix: String::new()
+            }
+            .name(),
+            "blueprints"
+        );
+    }
+
+    #[test]
+    fn stamp_replies_name_what_happened() {
+        let stamped = Stamped {
+            origin: [100, 85, 66],
+            rotation: QuarterTurn::R90,
+            changed: 38_000,
+            unchanged: 0,
+            refused: 12,
+            skipped: 0,
+            unmapped: 0,
+            entities: 3,
+            players: 2,
+        };
+        assert_eq!(
+            stamped_text("e_f_castle_01", &stamped),
+            "Stamped e_f_castle_01 at 100, 85, 66, turned 90: 38000 blocks placed, 12 refused \
+             (protected, outside the world or in a cornerstone), 3 objects not placed yet; shown \
+             to 2 player(s). !unstamp takes it back."
+        );
+        let reply = stamp_refused("big", &StampRefusal::TooLarge { voxels: 70_000 });
+        assert_eq!(reply.outcome, "too large");
+        assert!(reply.text.contains("70000") && reply.text.contains("65536"));
+        let reply = blueprint_unavailable("nope", &BlueprintError::NotFound);
+        assert_eq!(
+            reply.text,
+            "No blueprint is called nope; !blueprints <prefix> lists the names."
+        );
+        let reply = blueprint_unavailable("x", &BlueprintError::Unavailable("secret".into()));
+        assert!(
+            !reply.text.contains("secret"),
+            "the reason stays in the log"
+        );
+    }
+
+    #[test]
     fn the_help_lists_every_command_and_name() {
         let help = help_text();
-        for word in ["!help", "!where", "!spawn <name> [count 1-5]", "!despawn"] {
+        for word in [
+            "!help",
+            "!where",
+            "!spawn <name> [count 1-5]",
+            "!despawn",
+            "!pvp [on|off]",
+            "!probe <kind> <hi> <light>",
+            "!stamp <blueprint> [0|90|180|270]",
+            "!unstamp",
+            "!blueprints <prefix>",
+        ] {
             assert!(help.contains(word), "{help}");
         }
         for mob in protocol::mobs() {
