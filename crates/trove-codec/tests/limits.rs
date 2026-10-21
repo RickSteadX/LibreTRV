@@ -270,6 +270,83 @@ fn typed_decoding_reports_each_limit() {
     );
 }
 
+/// The contents of structs (wire 23) and lists (wire 31) count against `max_fields` with the message
+/// that holds them, and their levels against `max_depth`, in every layer.
+#[test]
+fn struct_and_list_contents_count_against_the_limits() {
+    // {0: struct 2 {two fields}, 1: list [three items]}: two fields, seven slots, contents one level down.
+    let raw = message(
+        0xDEAD_BEEF,
+        vec![
+            RawField::embedded(0, message(2, ones(2))),
+            RawField::list(1, vec![RawValue::One; 3]),
+        ],
+    );
+    assert_eq!(raw.slots(), 7);
+    let encoded = raw.encode().expect("encodes");
+    assert_eq!(
+        RawMessage::parse_with(encoded.clone(), limits(7, 1, 1)).as_ref(),
+        Ok(&raw)
+    );
+    let body = |error| {
+        Err(Anomaly::Body {
+            offset: 0,
+            type_id: 0xDEAD_BEEF,
+            error,
+        })
+    };
+    assert_eq!(
+        RawMessage::parse_with(encoded.clone(), limits(6, 1, 1)),
+        body(FieldsError::TooManyFields { limit: 6 })
+    );
+    assert_eq!(
+        RawMessage::parse_with(encoded, limits(7, 0, 1)),
+        body(FieldsError::TooDeep { limit: 0 })
+    );
+
+    // Typed decoding holds the message to the same count.
+    assert_eq!(
+        decode_any_with(&raw, limits(6, 1, 1)),
+        Err(TypedError::TooManyFields {
+            type_id: 0xDEAD_BEEF,
+            limit: 6
+        })
+    );
+    assert!(decode_any_with(&raw, limits(7, 1, 1)).is_ok());
+
+    // Schema decoding keeps the whole fields that fit, and redaction drops the rest.
+    let decoded = decode_with(p1(), &raw, limits(5, 1, 1));
+    assert_eq!(decoded.unknown.len(), 1);
+    assert!(
+        decoded.anomalies.iter().any(|a| a
+            == "2 fields (7 with the contents of their structs and lists), more than the parse \
+                limit of 5: the fields after the first 1 are not decoded"),
+        "{:?}",
+        decoded.anomalies
+    );
+    let (clean, report) =
+        Redactor::apply_with_limits(p1(), &raw, &mut Pseudonyms::new(), limits(5, 1, 1));
+    assert_eq!(clean.fields, raw.fields[..1]);
+    // The list's tag, its count and three one-byte items.
+    assert_eq!(report.dropped_bytes, 5, "{report:?}");
+
+    // A struct below the depth limit is dropped by redaction and sealed by decoding.
+    let (clean, report) =
+        Redactor::apply_with_limits(p1(), &raw, &mut Pseudonyms::new(), limits(7, 0, 1));
+    assert!(clean.fields.is_empty(), "{clean:?}");
+    assert_eq!(report.dropped_bytes, raw.encoded_len() - 9, "{report:?}");
+    assert!(report.notes.iter().any(|n| n.contains("parse limit")));
+    let decoded = decode_with(p1(), &raw, limits(7, 0, 1));
+    assert!(
+        decoded
+            .anomalies
+            .iter()
+            .any(|a| a.contains("#0: struct not decoded")),
+        "{:?}",
+        decoded.anomalies
+    );
+}
+
 /// Owned decoding keeps the unknown fields in the message's own vector: no field is copied.
 #[test]
 fn owned_decoding_moves_unknown_fields() {

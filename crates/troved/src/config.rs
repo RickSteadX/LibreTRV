@@ -93,6 +93,16 @@ pub struct WorldConfig {
     /// Where the block palette and the class table come from.
     #[serde(default)]
     pub content: ContentSource,
+    /// A world-entry content file written by `trovecap world-entry`, replayed to every player
+    /// entering a world ([`crate::world::content::CapturedEntryContent`]); absent (the default),
+    /// troved sends its minimal entry ([`crate::MinimalEntryContent`]).
+    #[serde(default)]
+    pub entry_content: Option<PathBuf>,
+    /// A spawn template file written by `trovecap spawn-templates`, the mob births an admin's
+    /// `!spawn` copies ([`crate::SpawnTemplates`]); absent (the default), `!spawn` answers that no
+    /// templates are loaded.
+    #[serde(default)]
+    pub spawn_templates: Option<PathBuf>,
 }
 
 /// `store`.
@@ -122,6 +132,10 @@ pub struct AdminConfig {
     /// Group that may use the socket (`null` for none: root and troved's user only).
     #[serde(default = "default_admin_group")]
     pub group: Option<String>,
+    /// Local account ids (as `trovectl account list` shows them) whose chat lines starting with
+    /// `!` are admin commands (`!help` lists them); empty, the default, turns chat commands off.
+    #[serde(default)]
+    pub chat_accounts: Vec<i64>,
 }
 
 impl Default for AdminConfig {
@@ -129,6 +143,7 @@ impl Default for AdminConfig {
         Self {
             socket: default_admin_socket(),
             group: default_admin_group(),
+            chat_accounts: Vec::new(),
         }
     }
 }
@@ -285,7 +300,8 @@ pub struct TimeoutsConfig {
     /// connection counts as dead (`TCP_USER_TIMEOUT`, and the `SO_KEEPALIVE` probe timing).
     #[serde(default = "default_dead_peer")]
     pub dead_peer: u64,
-    /// Interval of the NET_KEEPALIVE messages troved sends on logged-in connections.
+    /// Interval of the NET_KEEPALIVE messages troved sends on the AS connection, the only one
+    /// they travel on.
     #[serde(default = "default_keepalive")]
     pub keepalive: u64,
     /// How long a world assignment waits for the client's world connection.
@@ -378,9 +394,9 @@ fn default_login_timeout() -> u64 {
     30
 }
 
-/// No client-silence limit: P1 never sends a keepalive and ignores the server's, yet stays
-/// connected to the official servers (docs/research/p1-message-layer.md section 4.9), so they
-/// evidently tolerate a silent client. Dead peers are found by `dead_peer` instead.
+/// No client-silence limit: the real client is never silent for long (S1,
+/// docs/research/s1-capture-results.md section 4.4), and a limit would only add a way to lose it.
+/// Dead peers are found by `dead_peer` instead.
 fn default_idle_timeout() -> u64 {
     0
 }
@@ -391,8 +407,10 @@ fn default_dead_peer() -> u64 {
     60
 }
 
+/// The official AS sends a keepalive every 2.0 s and the client answers each with a ping (S1,
+/// docs/research/s1-capture-results.md section 4.2).
 fn default_keepalive() -> u64 {
-    20
+    2
 }
 
 fn default_world_login_timeout() -> u64 {
@@ -538,6 +556,16 @@ impl Config {
                 "this build has no import relay; the list is ignored",
             );
         }
+        let address = &self.world.public_world_address;
+        if address.parse::<IpAddr>().is_err() {
+            warnings.push(
+                "world.public_world_address",
+                format!(
+                    "{address} is a host name: the client resolves it itself, so it must resolve \
+                     to this server on every player's machine (a hosts entry, dns/)"
+                ),
+            );
+        }
         if let Ok(ip) = self.world.public_world_address.parse::<IpAddr>() {
             let listened = self
                 .listen
@@ -664,6 +692,47 @@ impl Config {
         if let Err(message) = check_public_address(&world.public_world_address) {
             issues.push("world.public_world_address", message);
         }
+        if world
+            .entry_content
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.entry_content",
+                "must name a file written by trovecap world-entry, or be left out",
+            );
+        }
+        if world
+            .spawn_templates
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.spawn_templates",
+                "must name a file written by trovecap spawn-templates, or be left out",
+            );
+        }
+        // Every player who enters gets the file's profile as their own: it is for a test by the
+        // capture's owner, on this host.
+        let open: Vec<String> = self
+            .listen
+            .as_addrs
+            .iter()
+            .map(SocketAddr::ip)
+            .chain(self.listen.world.iter().copied())
+            .filter(|ip| !ip.is_loopback())
+            .map(|ip| ip.to_string())
+            .collect();
+        if world.entry_content.is_some() && !open.is_empty() {
+            issues.push(
+                "world.entry_content",
+                format!(
+                    "needs every listen address on loopback (not {}): the file holds its owner's \
+                     profile, which every player who enters gets",
+                    open.join(", ")
+                ),
+            );
+        }
     }
 
     fn check_store_admin(&self, issues: &mut Issues) {
@@ -687,6 +756,18 @@ impl Config {
                 "admin.group",
                 "must be a group name (or null for no admin group)",
             );
+        }
+        let mut seen = HashSet::new();
+        for (index, id) in self.admin.chat_accounts.iter().enumerate() {
+            let key = format!("admin.chat_accounts[{index}]");
+            if *id < 1 {
+                issues.push(
+                    key,
+                    "must be a local account id, 1 or more (`trovectl account list`, column ID)",
+                );
+            } else if !seen.insert(*id) {
+                issues.push(key, format!("account {id} is listed twice"));
+            }
         }
     }
 
@@ -870,6 +951,9 @@ world:
         assert_eq!(config.limits, LimitsConfig::default());
         assert_eq!(config.timeouts, TimeoutsConfig::default());
         assert!(config.relay.upstream_as.is_empty());
+        assert_eq!(config.world.entry_content, None);
+        assert!(config.admin.chat_accounts.is_empty(), "chat commands off");
+        assert_eq!(config.world.spawn_templates, None);
     }
 
     #[test]
@@ -893,8 +977,10 @@ world:
         assert_eq!(limits.max_client_frame, 1 << 20);
         assert_eq!(timeouts.idle, None, "no client-silence limit by default");
         assert_eq!(timeouts.dead_peer, Duration::from_secs(60));
-        assert_eq!(timeouts.keepalive, Duration::from_secs(20));
+        assert_eq!(timeouts.keepalive, Duration::from_secs(2));
         assert_eq!(config.world.content, ContentSource::Install);
+        assert_eq!(config.world.entry_content, None, "the minimal entry");
+        assert_eq!(config.world.spawn_templates, None, "no spawn templates");
     }
 
     #[test]
@@ -1015,6 +1101,15 @@ admin:
         let keys: Vec<String> = config.warnings().into_iter().map(|w| w.key).collect();
         assert_eq!(keys, ["relay.upstream_as", "world.public_world_address"]);
         assert!(parse(MINIMAL).unwrap().warnings().is_empty());
+        // A host name, such as a hosts-mapped trovegame.com name (S4's fallback), works if every
+        // player's machine resolves it to troved.
+        let named = MINIMAL.replace(
+            "public_world_address: 127.0.0.1",
+            "public_world_address: game.example.invalid",
+        );
+        let warnings = parse(&named).unwrap().warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("host name"), "{warnings:?}");
     }
 
     #[test]
@@ -1057,6 +1152,44 @@ admin:
     }
 
     #[test]
+    fn chat_accounts_are_local_account_ids() {
+        assert!(parse(MINIMAL).unwrap().admin.chat_accounts.is_empty());
+        let text = format!("{MINIMAL}admin:\n  chat_accounts: [1, 3]\n");
+        assert_eq!(parse(&text).unwrap().admin.chat_accounts, [1, 3]);
+        let text = format!("{MINIMAL}admin:\n  chat_accounts: [2, 0, -4, 2]\n");
+        assert_eq!(
+            issue_keys(&text),
+            [
+                "admin.chat_accounts[1]",
+                "admin.chat_accounts[2]",
+                "admin.chat_accounts[3]"
+            ]
+        );
+        // A label is not a local id.
+        let text = format!("{MINIMAL}admin:\n  chat_accounts: [Admin]\n");
+        assert!(matches!(parse(&text), Err(ConfigError::Parse { .. })));
+    }
+
+    #[test]
+    fn spawn_templates_name_a_file() {
+        let text = MINIMAL.replace(
+            "world:\n",
+            "world:\n  spawn_templates: /srv/troveps/content/s1.spawn-templates.jsonl\n",
+        );
+        assert_eq!(
+            parse(&text).unwrap().world.spawn_templates,
+            Some(PathBuf::from(
+                "/srv/troveps/content/s1.spawn-templates.jsonl"
+            ))
+        );
+        // Not tied to loopback: the file holds mob births, no player's data.
+        let lan = text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
+        assert!(parse(&lan).is_ok());
+        let text = MINIMAL.replace("world:\n", "world:\n  spawn_templates: ''\n");
+        assert_eq!(issue_keys(&text), ["world.spawn_templates"]);
+    }
+
+    #[test]
     fn world_content_names_its_source() {
         let text = MINIMAL.replace("world:\n", "world:\n  content: placeholder\n");
         assert_eq!(
@@ -1065,5 +1198,32 @@ admin:
         );
         let text = MINIMAL.replace("world:\n", "world:\n  content: archives\n");
         assert!(matches!(parse(&text), Err(ConfigError::Parse { .. })));
+    }
+
+    #[test]
+    fn world_entry_content_names_a_file() {
+        let text = MINIMAL.replace(
+            "world:\n",
+            "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n",
+        );
+        assert_eq!(
+            parse(&text).unwrap().world.entry_content,
+            Some(PathBuf::from("/srv/troveps/content/s1.world-entry.jsonl"))
+        );
+        let text = MINIMAL.replace("world:\n", "world:\n  entry_content: ''\n");
+        assert_eq!(issue_keys(&text), ["world.entry_content"]);
+        // Only on loopback: every player who enters would get the owner's profile.
+        let lan = "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n";
+        for (from, to) in [
+            ("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]"),
+            ("world: [127.0.0.1]", "world: [127.0.0.1, 0.0.0.0]"),
+        ] {
+            let text = MINIMAL.replace("world:\n", lan).replace(from, to);
+            assert_eq!(issue_keys(&text), ["world.entry_content"], "{to}");
+        }
+        let text = MINIMAL
+            .replace("world:\n", lan)
+            .replace("world: [127.0.0.1]", "world: [127.0.0.1, '::1']");
+        assert!(parse(&text).is_ok());
     }
 }

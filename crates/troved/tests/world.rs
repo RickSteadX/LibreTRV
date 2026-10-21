@@ -1,5 +1,6 @@
-//! The world role end to end: the AS, world and map-data flow to in game, two players seeing
-//! each other, token checks, keepalives and timeouts.
+//! The world role end to end: the AS, world and map-data flow to in game in the forms S1
+//! showed, two players seeing each other arrive, move and leave, class switches, token checks,
+//! liveness and timeouts.
 
 mod support;
 
@@ -7,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{Message, RawField, RawMessage};
 use troved::{EntryContext, Timeouts, WorldEntryContent, protocol};
 
@@ -25,7 +26,8 @@ async fn a_player_walks_from_the_as_into_the_hub() {
     let mut player = enter(&harness, glyph, EMAIL_A, -5).await;
     assert_eq!(player.assignment.port, harness.hub_port());
 
-    // Alone in the hub: nothing else arrives, and the connections stay up.
+    // Alone in the hub: nothing else arrives (no keepalive on the world connection), and the
+    // connections stay up.
     player.world.stays_open(Duration::from_millis(300)).await;
     harness.wait_for_sessions(1).await;
     let mut admin = harness.admin().await;
@@ -42,7 +44,240 @@ async fn a_player_walks_from_the_as_into_the_hub() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_players_see_each_other_spawn_and_move() {
+async fn the_as_login_follows_the_official_sequence() {
+    let harness = Harness::start().await;
+    let glyph = 900_000_000_000_220;
+    harness.allow_and_skip(glyph, "Sequence").await;
+    let session = as_login(&harness, glyph, EMAIL_A).await.ok().unwrap();
+    assert!(session.resp1 > 0);
+    assert!(session.followup >= protocol::RESP2_TOKEN_MIN);
+    // AUTH_RESP2 field 2 is one value per server, field 1 one per login.
+    let other = 900_000_000_000_221;
+    harness.allow_and_skip(other, "Other").await;
+    let second = as_login(&harness, other, EMAIL_B).await.ok().unwrap();
+    assert_eq!(second.resp2_constant, session.resp2_constant);
+    assert_ne!(second.followup, session.followup);
+
+    // The NET_NM groups in the official order, one frame each, all carrying field 0.
+    let inner: Vec<Vec<u32>> = session
+        .notices
+        .iter()
+        .map(|frame| {
+            frame
+                .iter()
+                .map(|message| wire::NetNm::from_raw(message).unwrap().inner_type)
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        inner,
+        [
+            vec![
+                wire::NmRequestName::TYPE_ID,
+                wire::NmLoginQueue::TYPE_ID,
+                wire::NmRecvLogin::TYPE_ID
+            ],
+            vec![wire::NmUsername::TYPE_ID, wire::NmAck::TYPE_ID],
+            vec![wire::NmAccountId::TYPE_ID],
+            vec![
+                wire::ChannelJoin::TYPE_ID,
+                wire::ChannelJoin::TYPE_ID,
+                wire::NmWorldInfo::TYPE_ID
+            ],
+        ]
+    );
+    let nms: Vec<wire::NetNm> = session
+        .notices
+        .iter()
+        .flatten()
+        .map(|message| wire::NetNm::from_raw(message).unwrap())
+        .collect();
+    assert!(nms.iter().all(|nm| nm.unknown_0.is_some()));
+    assert!(nms.iter().all(|nm| nm.unknown_0 == nms[0].unknown_0));
+    let inners: Vec<wire::NetNmInner> = nms.iter().map(|nm| nm.inner().unwrap()).collect();
+    match &inners[3] {
+        wire::NetNmInner::NmUsername(name) => assert_eq!(name.name.expose(), "Sequence"),
+        other => panic!("{other:?}"),
+    }
+    match &inners[5] {
+        wire::NetNmInner::NmAccountId(id) => assert_eq!(id.account_id, Some(glyph)),
+        other => panic!("{other:?}"),
+    }
+    let world_id = session.assignment.world_id;
+    assert!(world_id < 0, "negative, as the official world ids");
+    for (index, class) in [(6, "$Channel_World"), (7, "$Channel_Say")] {
+        match &inners[index] {
+            wire::NetNmInner::ChannelJoin(join) => {
+                assert_eq!(join.channel_name, format!("{class}#{world_id}"));
+                assert_eq!(join.channel_class.as_deref(), Some(class));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    match &inners[8] {
+        wire::NetNmInner::NmWorldInfo(info) => {
+            assert_eq!(
+                info.address,
+                format!("127.0.0.1:{}", harness.hub_port()),
+                "the configured IP literal"
+            );
+            assert_eq!(
+                (
+                    info.world_id,
+                    info.unknown_3.as_str(),
+                    info.world_kind,
+                    info.unknown_6,
+                    info.unknown_7
+                ),
+                (Some(world_id), "*", Some(10), Some(-1), Some(32))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let hub = &harness.server().worlds()[0];
+    assert_eq!(world_id, protocol::wire_world_id(hub.id));
+
+    // The client asks to join a global chat channel; the AS confirms it with its class key. Other
+    // session data is only logged.
+    let mut conn = session.conn;
+    conn.send(&session_data(wire::SdSetPresence {
+        unknown_0: Some(true),
+        unknown_fields: Vec::new(),
+    }))
+    .await;
+    conn.send(&session_data(wire::ChannelJoin {
+        channel_name: "Global_Example#en".to_owned(),
+        channel_class: None,
+        unknown_fields: Vec::new(),
+    }))
+    .await;
+    let confirmed = conn.expect(wire::NetNm::TYPE_ID).await;
+    match wire::NetNm::from_raw(&confirmed).unwrap().inner().unwrap() {
+        wire::NetNmInner::ChannelJoin(join) => {
+            assert_eq!(join.channel_name, "Global_Example#en");
+            assert_eq!(join.channel_class.as_deref(), Some("$Channel_Global"));
+        }
+        other => panic!("{other:?}"),
+    }
+    conn.stays_open(Duration::from_millis(200)).await;
+    drop(second);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_as_sends_keepalives_and_answers_pings_and_the_world_stays_quiet() {
+    let harness = Harness::start_with(Options {
+        timeouts: Timeouts {
+            keepalive: Duration::from_millis(200),
+            ..timeouts()
+        },
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_222;
+    harness.allow_and_skip(glyph, "Pinger").await;
+    let mut player = enter(&harness, glyph, EMAIL_A, 22).await;
+
+    // The AS sends keepalives; the client answers each with its clock, and the AS answers that
+    // with the clock plus 0.010 s.
+    let mut answers = Vec::new();
+    let mut clock = 100_000.0;
+    while answers.len() < 3 {
+        let message = match player.as_conn.read(TIMEOUT).await {
+            Some(Read::Message(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        match message.type_id {
+            wire::NetKeepalive::TYPE_ID => {
+                clock += 2.0;
+                let ping = wire::AuthPing {
+                    clock: trove_codec::F64Bits::from_f64(clock),
+                    unknown_fields: Vec::new(),
+                };
+                player.as_conn.send(&ping.to_raw()).await;
+            }
+            wire::AuthPing::TYPE_ID => {
+                let answer = wire::AuthPing::from_raw(&message).unwrap().clock.to_f64();
+                assert!(
+                    (answer - (clock + 0.010)).abs() < 1e-9,
+                    "{answer} for {clock}"
+                );
+                answers.push(answer);
+            }
+            other => panic!("unexpected 0x{other:08X}"),
+        }
+    }
+    // No keepalive on the world connection, whose client was silent all along.
+    player.world.stays_open(Duration::from_millis(500)).await;
+    harness.wait_for_players(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_map_data_connection_is_pinged_and_the_echo_timed() {
+    let harness = Harness::start_with(Options {
+        timeouts: Timeouts {
+            mapdata_first_ping: Duration::from_millis(300),
+            mapdata_ping: Duration::from_millis(100),
+            ..timeouts()
+        },
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_223;
+    harness.allow_and_skip(glyph, "Mapper").await;
+    let mut player = enter(&harness, glyph, EMAIL_A, 23).await;
+    // The first ping is empty; the client echoes each ping byte for byte.
+    let first = player.mapdata.expect(wire::MapdataPing::TYPE_ID).await;
+    assert_eq!(wire::MapdataPing::from_raw(&first).unwrap().seconds, None);
+    player.mapdata.send(&first).await;
+    // A later ping carries the round trip of the echoed one.
+    let timed = loop {
+        let ping = player.mapdata.expect(wire::MapdataPing::TYPE_ID).await;
+        player.mapdata.send(&ping).await;
+        if let Some(seconds) = wire::MapdataPing::from_raw(&ping).unwrap().seconds {
+            break seconds.to_f64();
+        }
+    };
+    assert!((0.0..5.0).contains(&timed), "{timed}");
+    assert_eq!(timed, f64::from(timed as f32), "exactly an f32");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_logout_notice_ends_the_session_cleanly() {
+    let harness = Harness::start().await;
+    let glyph = 900_000_000_000_224;
+    harness.allow_and_skip(glyph, "Leaver").await;
+    let watcher_glyph = 900_000_000_000_225;
+    harness.allow_and_skip(watcher_glyph, "Stayer").await;
+    let mut watcher = enter(&harness, watcher_glyph, EMAIL_B, 25).await;
+    let mut player = enter(&harness, glyph, EMAIL_A, 24).await;
+    expect_arrival(&mut watcher.world).await;
+    expect_arrival(&mut player.world).await;
+    harness.wait_for_sessions(2).await;
+
+    // {0: 2}: a log off to the menu. troved ends the session: its world and map-data
+    // connections close, and the others see the player leave.
+    player
+        .as_conn
+        .send(
+            &wire::AuthLogout {
+                reason: Some(2),
+                unknown_fields: Vec::new(),
+            }
+            .to_raw(),
+        )
+        .await;
+    assert!(player.world.closed().await.is_empty());
+    assert!(player.mapdata.closed().await.is_empty());
+    assert!(player.as_conn.closed().await.is_empty());
+    assert_eq!(expect_departure(&mut watcher.world).await, player.entity);
+    harness.wait_for_sessions(1).await;
+    // The account logs in again at once.
+    let again = as_login(&harness, glyph, EMAIL_A).await;
+    assert!(again.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_players_see_each_other_arrive_move_and_leave() {
     let harness = Harness::start().await;
     let (glyph_a, glyph_b) = (900_000_000_000_202, 900_000_000_000_203);
     harness.allow_and_skip(glyph_a, "Alpha").await;
@@ -52,19 +287,26 @@ async fn two_players_see_each_other_spawn_and_move() {
     let mut b = enter(&harness, glyph_b, EMAIL_B, 2).await;
     assert_ne!(a.entity, b.entity);
 
-    // B, entering second, is shown A; A is told about B. Each spawn is followed by the player's
-    // class, the default one for a fresh account.
-    assert_eq!(expect_spawn(&mut b.world).await, (a.entity, 0));
-    assert_eq!(expect_spawn(&mut a.world).await, (b.entity, 0));
-
-    // A moves in trove-client's layout: trove-world keeps the position, and B receives A's own
-    // fields, naming A.
-    let step = position_tick(a.entity, [3.5, 32.0, -1.25]);
-    a.world.send(&step).await;
-    let moved = b.world.expect(wire::WorldEntityPosition::TYPE_ID).await;
+    // B, entering second, is shown A; A is told about B. Both stand on the hub's spawn, with a
+    // fresh account's class, the adventurer (9 on the wire).
+    let hub_spawn = harness.server().worlds()[0].spawn;
+    let (seen, at, class) = expect_arrival(&mut b.world).await;
+    assert_eq!((seen, class), (a.entity, Some(9)));
     assert_eq!(
-        protocol::parse_relayed_movement(&moved),
-        Some((a.entity, step.fields.clone()))
+        at.map(|value| value.floor() as i32),
+        hub_spawn,
+        "on the spawn block"
+    );
+    assert_eq!(expect_arrival(&mut a.world).await.0, b.entity);
+
+    // A moves: A's MovementUpdate is confirmed with its own time, trove-world keeps the
+    // position, and B sees A's transform with A's velocity.
+    let to = [at[0] + 3.0, at[1], at[2] - 1.25];
+    a.world.send(&movement_update(a.entity, to, 1234.5)).await;
+    assert_eq!(expect_confirm(&mut a.world, a.entity).await, 1234.5);
+    assert_eq!(
+        expect_moved(&mut b.world).await,
+        (a.entity, to, Some([0.5, 0.0, -0.5]))
     );
     let players = harness
         .server()
@@ -78,43 +320,35 @@ async fn two_players_see_each_other_spawn_and_move() {
         .unwrap();
     assert_eq!(
         alpha.position,
-        troved::trove_world::Position::new(3.5, 32.0, -1.25)
+        troved::trove_world::Position::new(to[0], to[1], to[2])
     );
 
-    // Movement in another layout (the real client's, until S7b maps it) is relayed unread to
-    // the others, fields intact.
-    let position = RawMessage {
-        type_id: wire::WorldPositionUpdate::TYPE_ID,
-        fields: vec![
-            RawField::int(0, -12),
-            RawField::int(1, 70),
-            RawField::int(2, 33),
-        ],
-    };
-    let rotation = RawMessage {
-        type_id: wire::WorldRotationUpdate::TYPE_ID,
-        fields: vec![RawField::uint(0, 90)],
-    };
-    a.world.send(&position).await;
-    a.world.send(&rotation).await;
-    let moved = b.world.expect(wire::WorldEntityPosition::TYPE_ID).await;
-    assert_eq!(
-        protocol::parse_relayed_movement(&moved),
-        Some((a.entity, position.fields.clone()))
-    );
-    let turned = b.world.expect(wire::WorldRotationUpdate::TYPE_ID).await;
-    assert_eq!(
-        protocol::parse_relayed_movement(&turned),
-        Some((a.entity, rotation.fields.clone()))
-    );
+    // A MovementUpdate in another layout, and the refuted movement messages, reach no one and
+    // are not confirmed.
+    let odd = wire::WorldNetEvent {
+        entity_id: a.entity,
+        params: trove_codec::Blob::new("NetEventParams", vec![0x00, 0x02]),
+        event_name: "MovementUpdate".to_owned(),
+        event_constant: Some(28),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw();
+    a.world.send(&odd).await;
+    for type_id in [0x0D5E_6671, 0x0E0C_B65E] {
+        a.world
+            .send(&RawMessage {
+                type_id,
+                fields: vec![RawField::uint(0, a.entity), RawField::bytes(1, vec![0; 12])],
+            })
+            .await;
+    }
+    a.world.stays_open(Duration::from_millis(200)).await;
+    b.world.stays_open(Duration::from_millis(10)).await;
 
-    // B moves; A sees it, and B gets nothing back.
-    b.world.send(&position).await;
-    let moved = a.world.expect(wire::WorldEntityPosition::TYPE_ID).await;
-    assert_eq!(
-        protocol::parse_relayed_movement(&moved).unwrap().0,
-        b.entity
-    );
+    // B moves; A sees it, and B gets only its confirmation.
+    b.world.send(&movement_update(b.entity, to, 7.0)).await;
+    assert_eq!(expect_moved(&mut a.world).await.0, b.entity);
+    assert_eq!(expect_confirm(&mut b.world, b.entity).await, 7.0);
     b.world.stays_open(Duration::from_millis(200)).await;
 
     let mut admin = harness.admin().await;
@@ -123,53 +357,22 @@ async fn two_players_see_each_other_spawn_and_move() {
         .await
         .unwrap();
     assert_eq!(worlds[0].players, 2);
+
+    // A leaves: B is told with WORLD_PLAYER_REMOVED.
+    let gone = a.entity;
+    drop(a);
+    assert_eq!(expect_departure(&mut b.world).await, gone);
+    harness.wait_for_players(1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn oversized_movement_is_dropped_not_relayed() {
-    let harness = Harness::start().await;
-    let (glyph_a, glyph_b) = (900_000_000_000_214, 900_000_000_000_215);
-    harness.allow_and_skip(glyph_a, "Heavy").await;
-    harness.allow_and_skip(glyph_b, "Watcher").await;
-    let mut a = enter(&harness, glyph_a, EMAIL_A, 14).await;
-    let mut b = enter(&harness, glyph_b, EMAIL_B, 15).await;
-    expect_spawn(&mut a.world).await;
-    expect_spawn(&mut b.world).await;
-
-    // Real movement is tens of bytes; anything over the relay limit is dropped and counted.
-    for len in [protocol::MAX_RELAYED_MOVEMENT, 4096, 512 * 1024] {
-        let big = RawMessage {
-            type_id: wire::WorldPositionUpdate::TYPE_ID,
-            fields: vec![
-                RawField::uint(0, a.entity),
-                RawField::bytes(1, vec![0x5a; len]),
-            ],
-        };
-        assert!(protocol::movement_fields_len(&big.fields) > protocol::MAX_RELAYED_MOVEMENT);
-        a.world.send(&big).await;
-    }
-    // One that fits arrives, so the larger ones before it were not just slow.
-    let small = RawMessage {
-        type_id: wire::WorldRotationUpdate::TYPE_ID,
-        fields: vec![RawField::uint(0, a.entity), RawField::bytes(1, vec![1; 40])],
-    };
-    a.world.send(&small).await;
-    let relayed = b.world.expect(wire::WorldRotationUpdate::TYPE_ID).await;
-    assert_eq!(
-        protocol::parse_relayed_movement(&relayed),
-        Some((a.entity, small.fields.clone()))
-    );
-    b.world.stays_open(Duration::from_millis(200)).await;
-    harness.wait_for_players(2).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn wrong_and_replayed_tokens_are_refused() {
+async fn the_resp1_token_serves_every_world_login_of_the_session() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_204;
     harness.allow_and_skip(glyph, "Tokens").await;
     let session = as_login(&harness, glyph, EMAIL_A).await.ok().unwrap();
     let addr = SocketAddr::from(([127, 0, 0, 1], session.assignment.port));
+    let resp1 = session.resp1;
 
     // A wrong AUTH_RESP1 token: refused with status 00 00, then closed.
     let (mut conn, finished) = world_login_flow(addr, glyph, EMAIL_A, session.resp1 ^ 0x5a5a, 7)
@@ -191,36 +394,91 @@ async fn wrong_and_replayed_tokens_are_refused() {
     assert_eq!(refusal.status.as_deref(), Some(&[0u8, 0][..]));
     assert!(conn.closed().await.is_empty());
 
-    // The right token works once.
-    let world = world_login_flow(addr, glyph, EMAIL_A, session.resp1, 7)
+    // The right token works, and keeps working for a later world login of the session, as after
+    // a world change (S1): the new login replaces the first world connection.
+    let first = world_login_flow(addr, glyph, EMAIL_A, session.resp1, 7)
         .await
         .ok()
         .expect("the right token works");
-    let replay = world_login_flow(addr, glyph, EMAIL_A, session.resp1, 7).await;
-    let (mut replayed, _) = replay.err().expect("a replayed token is refused");
-    assert!(replayed.closed().await.is_empty());
+    let first_token = first.login_finished;
+    let mut first_conn = first.conn;
+    let second = world_login_flow(addr, glyph, EMAIL_A, session.resp1, 8)
+        .await
+        .ok()
+        .expect("the same token works again");
+    assert!(
+        first_conn.closed().await.is_empty(),
+        "the old world connection closes"
+    );
+    assert!(
+        mapdata_flow(addr, glyph, 7, first_token).await.is_err(),
+        "the replaced login's map-data token is gone"
+    );
 
     // Map data: wrong nonce, wrong token, then the right pair once.
-    let token = world.login_finished;
+    let token = second.login_finished;
     assert!(
-        mapdata_flow(addr, glyph, 8, token).await.is_err(),
+        mapdata_flow(addr, glyph, 7, token).await.is_err(),
         "wrong nonce"
     );
     assert!(
-        mapdata_flow(addr, glyph, 7, token ^ 1).await.is_err(),
+        mapdata_flow(addr, glyph, 8, token ^ 1).await.is_err(),
         "wrong token"
     );
-    let mapdata = mapdata_flow(addr, glyph, 7, token).await;
+    let mapdata = mapdata_flow(addr, glyph, 8, token).await;
     assert!(mapdata.is_ok(), "the right pair works");
     assert!(
-        mapdata_flow(addr, glyph, 7, token).await.is_err(),
+        mapdata_flow(addr, glyph, 8, token).await.is_err(),
         "a replayed map-data token is refused"
     );
-    drop((session, world, mapdata));
+    harness.wait_for_sessions(1).await;
+
+    // Once the session ends, so does the token.
+    drop((session, second, mapdata));
+    harness.wait_for_sessions(0).await;
+    assert!(
+        world_login_flow(addr, glyph, EMAIL_A, resp1, 9)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn keepalives_flow_and_silent_clients_are_dropped() {
+async fn unparseable_messages_after_login_are_skipped_not_counted() {
+    let harness = Harness::start_with(Options {
+        limits: troved::Limits {
+            max_anomalies: 2,
+            ..troved::Limits::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_226;
+    harness.allow_and_skip(glyph, "Garbled").await;
+    let mut player = enter(&harness, glyph, EMAIL_A, 26).await;
+    // Well-framed messages whose fields do not parse: a field of wire 4 (unknown payload), and
+    // one without its end marker. Before the login each would be an anomaly, and the limit is 2.
+    let unknown_wire = [0x07, 0, 0, 0, 0x5e, 0xb6, 0x0c, 0x0e, 0x04, 0x01, 0x0f];
+    let no_end = [0x06, 0, 0, 0, 0x5e, 0xb6, 0x0c, 0x0e, 0x03, 0x01];
+    for conn in [&mut player.as_conn, &mut player.world, &mut player.mapdata] {
+        for _ in 0..5 {
+            conn.send_payload(&unknown_wire).await.unwrap();
+            conn.send_payload(&no_end).await.unwrap();
+        }
+    }
+    player.as_conn.stays_open(Duration::from_millis(300)).await;
+    player.world.stays_open(Duration::from_millis(10)).await;
+    player.mapdata.stays_open(Duration::from_millis(10)).await;
+    harness.wait_for_players(1).await;
+    // Bytes that do not frame a message still count.
+    for _ in 0..3 {
+        let _ = player.world.send_payload(&[1, 2, 3]).await;
+    }
+    assert!(player.world.closed().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn silent_clients_are_dropped_when_an_idle_limit_is_set() {
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
             keepalive: Duration::from_millis(300),
@@ -235,35 +493,44 @@ async fn keepalives_flow_and_silent_clients_are_dropped() {
     harness.allow_and_skip(chatty_glyph, "Chatty").await;
     let mut quiet = enter(&harness, quiet_glyph, EMAIL_A, 3).await;
     let mut chatty = enter(&harness, chatty_glyph, EMAIL_B, 4).await;
-    expect_spawn(&mut quiet.world).await;
-    expect_spawn(&mut chatty.world).await;
+    expect_arrival(&mut quiet.world).await;
+    expect_arrival(&mut chatty.world).await;
 
-    // The chatty client answers keepalives with its own and stays; the quiet one is dropped
-    // once it has said nothing for the idle limit, keepalives from the server notwithstanding.
+    // The chatty client pings the AS after each keepalive and moves on the world connection, as
+    // the real client does, and stays; the quiet one is dropped once it has said nothing for the
+    // idle limit, keepalives from the server notwithstanding.
+    let entity = chatty.entity;
     let keep_talking = tokio::spawn(async move {
         let mut keepalives_seen = 0;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(3000);
         while tokio::time::Instant::now() < deadline {
-            match chatty.world.read(Duration::from_millis(400)).await {
+            match chatty.as_conn.read(Duration::from_millis(100)).await {
                 Some(Read::Message(message)) if message.type_id == wire::NetKeepalive::TYPE_ID => {
                     keepalives_seen += 1;
-                    chatty
-                        .world
-                        .send(&wire::NetKeepalive::default().to_raw())
-                        .await;
-                    chatty
-                        .as_conn
-                        .send(&wire::NetKeepalive::default().to_raw())
-                        .await;
+                    let ping = wire::AuthPing {
+                        clock: trove_codec::F64Bits::from_f64(1.0),
+                        unknown_fields: Vec::new(),
+                    };
+                    chatty.as_conn.send(&ping.to_raw()).await;
                 }
                 Some(Read::Message(_)) | None => {}
                 Some(Read::Closed) => panic!("the chatty client was dropped"),
             }
+            chatty
+                .world
+                .send(&movement_update(entity, [0.5, 32.0, 0.5], 1.0))
+                .await;
+            chatty.world.drain().await;
         }
         (chatty, keepalives_seen)
     });
     let started = tokio::time::Instant::now();
-    assert!(quiet.world.closed().await.is_empty());
+    let seen = quiet.world.closed().await;
+    assert!(
+        seen.iter()
+            .all(|message| message.type_id == wire::WorldEntityUpdate::TYPE_ID),
+        "only the chatty client's movement"
+    );
     assert!(started.elapsed() >= Duration::from_millis(1000));
     let (_chatty, keepalives_seen) = keep_talking.await.unwrap();
     assert!(keepalives_seen >= 3, "only {keepalives_seen} keepalives");
@@ -331,7 +598,6 @@ async fn the_map_data_token_dies_with_its_world_connection() {
 async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
     let harness = Harness::start_with(Options {
         timeouts: Timeouts {
-            keepalive: Duration::from_millis(300),
             // Also the send timeout: a client that takes no data for this long is dropped.
             idle: Some(Duration::from_secs(2)),
             ..timeouts()
@@ -351,16 +617,16 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
     let mut b = enter(&harness, glyph_b, EMAIL_B, 13).await;
     let mut c = enter(&harness, glyph_c, EMAIL_C, 16).await;
     for _ in 0..2 {
-        expect_spawn(&mut a.world).await;
+        expect_arrival(&mut a.world).await;
     }
-    expect_spawn(&mut b.world).await;
+    expect_arrival(&mut b.world).await;
     for _ in 0..2 {
-        expect_spawn(&mut c.world).await;
+        expect_arrival(&mut c.world).await;
     }
     harness.wait_for_players(3).await;
 
     // From here on B never reads (a frozen client, a laptop gone to sleep), but it keeps
-    // writing keepalives, so the idle limit never applies to it.
+    // writing, so the idle limit never applies to it.
     let keepalive = wire::NetKeepalive::default().to_raw();
     let b_writes = {
         let keepalive = keepalive.clone();
@@ -373,8 +639,8 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
             b
         })
     };
-    // C reads everything and answers keepalives; it counts A's movement as it arrives and keeps
-    // the longest wait between two relays.
+    // C reads everything and keeps talking; it counts A's movement as it arrives and keeps the
+    // longest wait between two updates.
     let relayed = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let stop = tokio_util::sync::CancellationToken::new();
     let c_reads = {
@@ -386,7 +652,7 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
             while !stop.is_cancelled() {
                 match c.world.read(Duration::from_millis(100)).await {
                     Some(Read::Message(message))
-                        if message.type_id == wire::WorldEntityPosition::TYPE_ID =>
+                        if message.type_id == wire::WorldEntityUpdate::TYPE_ID =>
                     {
                         relayed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if let Some(last) = last_relay {
@@ -406,24 +672,39 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
             (c, longest_gap)
         })
     };
-    // A moves without pause: small, valid ticks, far more than the socket buffers between troved
-    // and B can hold, while B's outbox drops what does not fit.
+    // A moves without pause: small, valid updates, far more than the socket buffers between
+    // troved and B can hold, while B's outbox drops what does not fit. A reads its
+    // confirmations as they come. The positions carry pseudo-random fractions: the world
+    // connection is compressed, and a steady stream of equal updates would shrink to almost
+    // nothing on the wire.
     let a_moves = {
         let (stop, keepalive) = (stop.clone(), keepalive.clone());
         let entity = a.entity;
         tokio::spawn(async move {
             let mut step = 0u32;
+            let mut noise = 0x9E37_79B9_u32;
+            let mut fraction = move || {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                (noise >> 8) as f32 / (1u32 << 24) as f32
+            };
             let mut answered = tokio::time::Instant::now();
             while !stop.is_cancelled() {
-                let x = (step % 64) as f32;
+                let x = (step % 64) as f32 + fraction();
+                let at = [x, 32.0 + fraction(), 0.5 + fraction()];
+                let velocity = [fraction() - 0.5, fraction() - 0.5, fraction() - 0.5];
                 if a.world
-                    .try_send(&position_tick(entity, [x, 32.0, 0.5]))
+                    .try_send(&movement_update_with(entity, at, velocity, f64::from(step)))
                     .await
                     .is_err()
                 {
                     panic!("the mover was dropped");
                 }
                 step += 1;
+                if step.is_multiple_of(16) {
+                    a.world.drain().await;
+                }
                 if answered.elapsed() > Duration::from_millis(300) {
                     a.as_conn.send(&keepalive).await;
                     answered = tokio::time::Instant::now();
@@ -463,15 +744,15 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hostile_net_events_are_ignored_and_a_valid_switch_still_works() {
+async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
     let harness = Harness::start().await;
     let (glyph_a, glyph_b) = (900_000_000_000_217, 900_000_000_000_218);
     let account_a = harness.allow_and_skip(glyph_a, "Prankster").await;
     harness.allow_and_skip(glyph_b, "Witness").await;
     let mut a = enter(&harness, glyph_a, EMAIL_A, 17).await;
     let mut b = enter(&harness, glyph_b, EMAIL_B, 18).await;
-    expect_spawn(&mut a.world).await;
-    expect_spawn(&mut b.world).await;
+    expect_arrival(&mut a.world).await;
+    expect_arrival(&mut b.world).await;
 
     let event = |name: &str, params: Vec<u8>| {
         wire::WorldNetEvent {
@@ -490,9 +771,11 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_still_works() {
         event("SetClass", vec![0x00, 0xff, 0xff]),
         event("SetClass", vec![0x16, 0xff, 0xff, 0xff, 0xff, 0x0f]),
         event("SetClass", vec![0x08, 0x02, b'h', b'i']),
-        // Numbers outside the class table.
+        // Numbers troved has no class for: out of the table, and a table position S1 did not
+        // show.
         set_class(a.entity, 20),
         set_class(a.entity, -7),
+        set_class(a.entity, 3),
         // Not in P1's form at all: no params field, no name, a very long name.
         RawMessage {
             type_id: wire::WorldNetEvent::TYPE_ID,
@@ -507,18 +790,22 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_still_works() {
     for message in &hostile {
         a.world.send(message).await;
     }
-    // None of them changed anything or told anyone: the next class B hears of is the valid one.
-    a.world.send(&set_class(a.entity, 3)).await;
-    assert_eq!(expect_class(&mut b.world).await, (a.entity, 3));
+    // None of them changed anything or was answered: the first answer A gets is to the valid
+    // switch, to icemage (6 in S1). B learns of it through an update of A's entity, never a
+    // SetClass, and of nothing before it.
+    a.world.send(&set_class(a.entity, 6)).await;
+    assert_eq!(expect_class_reply(&mut a.world, a.entity).await, 6);
+    assert_eq!(expect_class_update(&mut b.world).await, (a.entity, 6));
     let class = harness
         .server()
         .world_ops()
         .class_of(i64::try_from(account_a).unwrap())
         .await
         .unwrap();
-    assert_eq!((class.key.as_str(), class.wire), ("chloromancer", Some(3)));
+    assert_eq!((class.key.as_str(), class.wire), ("icemage", Some(6)));
+    b.world.stays_open(Duration::from_millis(200)).await;
     // And A is still connected and in its world.
-    a.world.stays_open(Duration::from_millis(200)).await;
+    a.world.stays_open(Duration::from_millis(10)).await;
     harness.wait_for_players(2).await;
 }
 
@@ -571,10 +858,10 @@ async fn entry_content_is_pluggable() {
         .send(&post_login_ack(glyph, 9, world.login_finished))
         .await;
     mapdata.expect(wire::WorldPostLoginAckAck::TYPE_ID).await;
-    let map = mapdata.expect(wire::WorldMapData::TYPE_ID).await;
-    assert_eq!(
-        map.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
-        b"map"
+    // The map data waits for the world connection's WORLD_DATA.
+    assert!(
+        mapdata.read(Duration::from_millis(300)).await.is_none(),
+        "map data before WORLD_DATA"
     );
 
     let mut conn = world.conn;
@@ -585,6 +872,11 @@ async fn entry_content_is_pluggable() {
     assert_eq!(
         data.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
         b"hub"
+    );
+    let map = mapdata.expect(wire::WorldMapData::TYPE_ID).await;
+    assert_eq!(
+        map.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
+        b"map"
     );
     conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     conn.expect(wire::WorldPlayerFullData::TYPE_ID).await;

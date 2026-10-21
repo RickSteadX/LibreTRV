@@ -1,5 +1,6 @@
-//! The login against the scripted fake server: the whole way, step by step, and with the
-//! variations P1 tolerates (packed and compressed server frames, `WORLD_READY` on the timer).
+//! The login against the scripted fake server: the whole way as the official server ran it in
+//! S1, step by step, and with the variations the client tolerates (packed and compressed server
+//! frames, `WORLD_READY` on the timer, IPv6 and host-name world addresses).
 
 mod support;
 
@@ -7,13 +8,14 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use support::{
-    ACCOUNT, CHANNEL, ENTITY, End, FakeServer, FrameSeen, LOGIN_TOKEN, RESP1_TOKEN, RESP2_LEAD,
-    ack, as_handshake, as_login, assert_minted_ticket, config, local_player_loaded, login_finished,
-    mapdata_ack, nm_assign, nm_with_texts, raw, resp1, resp2, serve_login, serve_login_with,
-    world_handshake, world_login_request,
+    ACCOUNT, ENTITY, End, FOLLOWUP_TOKEN, FakeServer, FrameSeen, HUB_KIND, LOGIN_TOKEN,
+    RESP1_TOKEN, SPAWN, WORLD_ID, as_handshake, as_login, assert_minted_ticket, assign, config,
+    entry_frame, joins, local_player_loaded, login_finished, mapdata_ack, nm, raw, resp1, resp2,
+    say_channel, serve_login, serve_login_with, world_channel, world_data, world_handshake,
+    world_info, world_info_for, world_login_request,
 };
-use trove_client::choices::msgs;
-use trove_client::{ClientConfig, Conn, FrameKind, Session, Stage, guard};
+use trove_client::choices::{self, msgs};
+use trove_client::{ClientConfig, ClientError, Conn, FrameKind, Session, Stage, guard};
 use trove_codec::{Message, RawField};
 use trove_frame::Flag;
 
@@ -24,63 +26,8 @@ async fn session_for(as_addr: SocketAddr, config: ClientConfig) -> Session {
     Session::new(target, support::test_keys(), config).expect("session")
 }
 
-/// A `NET_NM` assigning `world` whose body also carries `filler` text fields.
-fn crowded_nm(world: &str, filler: usize) -> trove_codec::RawMessage {
-    let channel = format!("$Channel_World#{CHANNEL}");
-    let mut texts = vec![world.to_owned(), channel];
-    texts.extend((0..filler).map(|i| format!("f{i}")));
-    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-    nm_with_texts(&texts)
-}
-
-/// The default parse limits admit server messages far beyond trove-codec's strict
-/// pre-authentication preset (64 fields). Here a world assignment holds a thousand fields in its
-/// body and a thousand nested ones. A limit refuses a message for its body's count; a nested
-/// sequence over the limit would only be read as text.
-#[tokio::test]
-async fn a_large_world_assignment_passes_the_default_limits() {
-    let server = FakeServer::bind().await;
-    let as_addr = server.as_addr();
-    let mut nm = crowded_nm(&server.world_addr().to_string(), 1000);
-    nm.fields
-        .extend((3..1003).map(|num| RawField::uint(num, 1)));
-    let script = tokio::spawn(async move {
-        let seen = serve_login_with(&server, &nm).await;
-        (server, seen)
-    });
-    let mut session = session_for(as_addr, config()).await;
-    session.login().await.expect("login");
-    assert_eq!(session.channel_id(), Some(CHANNEL));
-    drop(script.await.expect("server script"));
-}
-
-/// With limits too tight for the world assignment's body, the client reads the body as text, as P1
-/// reads whole segments, and still finds the address and channel.
-#[tokio::test]
-async fn a_world_assignment_over_the_nesting_budget_is_read_as_text() {
-    let server = FakeServer::bind().await;
-    let (as_addr, world_addr) = (server.as_addr(), server.world_addr());
-    let nm = crowded_nm(&world_addr.to_string(), 100);
-    let script = tokio::spawn(async move {
-        let seen = serve_login_with(&server, &nm).await;
-        (server, seen)
-    });
-    let mut config = config();
-    config.limits.max_fields_per_message = 16;
-    let mut session = session_for(as_addr, config).await;
-    session.login().await.expect("login");
-    assert_eq!(
-        session.world_address().map(ToString::to_string),
-        Some(world_addr.to_string())
-    );
-    assert_eq!(session.channel_id(), Some(CHANNEL));
-    drop(script.await.expect("server script"));
-}
-
-fn varint(value: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    trove_codec::wire::put_varint(&mut out, value);
-    out
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
 }
 
 #[tokio::test]
@@ -94,74 +41,94 @@ async fn login_reaches_in_game_with_a_full_trace() {
 
     let mut session = session_for(as_addr, config()).await;
     session.login().await.expect("login");
-    let (_server, seen) = script.await.expect("server script");
+    let (_server, mut seen) = script.await.expect("server script");
 
     assert!(session.is_in_game());
     assert_eq!(session.stage(), Stage::InGame);
     assert_eq!(session.own_entity_id(), Some(ENTITY));
-    assert_eq!(session.channel_id(), Some(CHANNEL));
+    assert_eq!(session.own_position(), Some(SPAWN));
+    assert_eq!(session.world_id(), Some(WORLD_ID));
+    assert_eq!(session.world_kind(), Some(HUB_KIND));
     assert_eq!(
         session.world_address().map(ToString::to_string),
         Some(world_addr.to_string())
     );
 
-    // The trace: every stage done, in order, with the messages of each.
+    // The trace: every stage done, in order, with the messages of each. The AS keeps talking
+    // while the world logs in, so later stages are compared on their own connections.
     let trace = session.trace();
     let stages: Vec<Stage> = trace.started().map(|r| r.stage).collect();
     assert_eq!(stages, Stage::LOGIN.to_vec());
     assert!(trace.stages.iter().all(|r| r.is_done()), "{trace:#?}");
-    let labels = |stage: Stage| {
+    let labels = |stage: Stage, conn: Conn| {
         let record = trace.stage(stage).expect("record");
-        (record.sent_labels(), record.received_labels())
+        let on = |records: &[trove_client::MessageRecord]| {
+            records
+                .iter()
+                .filter(|r| r.conn == conn)
+                .map(trove_client::MessageRecord::label)
+                .collect::<Vec<_>>()
+        };
+        (on(&record.sent), on(&record.received))
     };
-    let strings = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    assert_eq!(labels(Stage::AsConnect), (vec![], vec![]));
+    assert_eq!(labels(Stage::AsConnect, Conn::As), (vec![], vec![]));
     assert_eq!(
-        labels(Stage::AsHandshake),
+        labels(Stage::AsHandshake, Conn::As),
         (
             strings(&["AUTH_HANDSHAKE"]),
             strings(&["AUTH_HANDSHAKE_ACK"])
         )
     );
+    let (sent, received) = labels(Stage::AsLogin, Conn::As);
     assert_eq!(
-        labels(Stage::AsLogin),
-        (
-            strings(&["AUTH_LOGIN", "AUTH_SESSION_DATA"]),
-            strings(&["AUTH_RESP1", "AUTH_RESP2", "NET_NM"])
-        )
+        sent,
+        strings(&[
+            "AUTH_LOGIN",
+            "AUTH_SESSION_DATA",
+            "AUTH_SESSION_DATA",
+            "AUTH_SESSION_DATA",
+            "AUTH_SESSION_DATA"
+        ])
     );
+    let mut expected = strings(&["AUTH_RESP1", "AUTH_RESP2"]);
+    expected.extend(std::iter::repeat_n("NET_NM".to_owned(), 9));
+    assert_eq!(received, expected, "up to NM_WORLD_INFO");
     assert_eq!(
-        labels(Stage::WorldHandshake),
+        labels(Stage::WorldHandshake, Conn::World),
         (
             strings(&["WORLD_HANDSHAKE", "WORLD_HANDSHAKE_DONE"]),
             strings(&["WORLD_HANDSHAKE_ACK"])
         )
     );
     assert_eq!(
-        labels(Stage::WorldLogin),
+        labels(Stage::WorldLogin, Conn::World),
         (
-            strings(&["<empty frame>", "WORLD_LOGIN"]),
+            strings(&["WORLD_LOGIN"]),
             strings(&["WORLD_PRE_CHALLENGE", "WORLD_LOGIN_FINISHED"])
         )
     );
     assert_eq!(
-        labels(Stage::MapData),
+        labels(Stage::MapData, Conn::MapData),
         (
             strings(&["WORLD_POST_LOGIN_ACK"]),
             strings(&["WORLD_POST_LOGIN_ACK_ACK"])
         )
     );
     assert_eq!(
-        labels(Stage::JoinWorld).0,
+        labels(Stage::JoinWorld, Conn::World).0,
         strings(&["WORLD_CHANNEL_JOIN", "WORLD_CHANNEL_JOIN2", "WORLD_READY"])
     );
-    // WORLD_DATA and WORLD_MAP_DATA travel on different connections, so their order may vary.
-    let mut late: Vec<String> = labels(Stage::JoinWorld).1;
-    late.extend(labels(Stage::LoadPlayer).1);
-    late.sort();
+    let mut late: Vec<String> = labels(Stage::JoinWorld, Conn::World).1;
+    late.extend(labels(Stage::LoadPlayer, Conn::World).1);
     assert_eq!(
         late,
-        strings(&["WORLD_DATA", "WORLD_LOCAL_PLAYER_LOADED", "WORLD_MAP_DATA"])
+        strings(&[
+            "WORLD_DATA",
+            "WORLD_PERMISSION_STATE",
+            "WORLD_SERVICE_STATE",
+            "WORLD_SERVICE_STATE",
+            "WORLD_LOCAL_PLAYER_LOADED"
+        ])
     );
     let frames = |stage: Stage| -> Vec<FrameKind> {
         trace
@@ -174,12 +141,15 @@ async fn login_reaches_in_game_with_a_full_trace() {
     };
     assert_eq!(
         frames(Stage::AsLogin),
-        [FrameKind::LoginPair, FrameKind::RawPair]
+        [
+            FrameKind::LoginPair,
+            FrameKind::RawPair,
+            FrameKind::Plain,
+            FrameKind::Plain,
+            FrameKind::Plain
+        ]
     );
-    assert_eq!(
-        frames(Stage::WorldLogin),
-        [FrameKind::Empty, FrameKind::LoginPair]
-    );
+    assert_eq!(frames(Stage::WorldLogin), [FrameKind::LoginPair]);
     assert_eq!(
         trace.notes().count(),
         0,
@@ -189,7 +159,7 @@ async fn login_reaches_in_game_with_a_full_trace() {
     let json = serde_json::to_string(trace).expect("trace serializes");
     assert!(!json.contains("authTicket") && !json.contains(&ACCOUNT.to_string()));
 
-    // What the server saw: P1's frames, the minted ticket, and every echoed value.
+    // What the server saw: the real client's frames, the minted ticket, every echoed value.
     let as_seen = &seen.as_seen;
     assert_eq!(
         as_seen.login_frames,
@@ -208,11 +178,15 @@ async fn login_reaches_in_game_with_a_full_trace() {
     assert_eq!(
         seen.as_conn.zlib_header,
         Some([0x78, 0x01]),
-        "P1's zlib header"
+        "the official zlib header"
     );
     assert_eq!(seen.world.zlib_header, Some([0x78, 0x01]));
     assert_eq!(as_seen.login.account_id, ACCOUNT);
     assert_eq!(as_seen.login.unknown_4, 1);
+    assert_eq!(
+        as_seen.login.client_constant,
+        Some(choices::CLIENT_CONSTANT)
+    );
     assert_eq!(as_seen.login.signature.len(), 64);
     assert_minted_ticket(as_seen.login.ticket_xml.expose());
     assert_eq!(
@@ -229,13 +203,21 @@ async fn login_reaches_in_game_with_a_full_trace() {
         ],
         "the follow-up: an empty flag-1 lead, then the plain message"
     );
-    let followup = as_seen.followup.as_ref().expect("follow-up");
-    assert_eq!(followup.inner_type, Some(msgs::SdLoginFollowup::TYPE_ID));
-    let mut body = vec![0x03];
-    body.extend(varint(ACCOUNT));
-    body.extend(RESP2_LEAD);
-    body.extend([0x21, 0x0f]);
-    assert_eq!(followup.body.0.as_ref(), body.as_slice());
+    let followup = &as_seen.followup;
+    assert_eq!(followup.account_id, Some(ACCOUNT));
+    assert_eq!(followup.followup_token, Some(FOLLOWUP_TOKEN));
+    assert_eq!(followup.client_constant, as_seen.login.client_constant);
+    assert_eq!(followup.unknown_4, Some(true));
+    assert_eq!(as_seen.language, "en");
+    assert!(as_seen.global_channel.starts_with("Global_"));
+    assert_eq!(
+        session.chat_channels(),
+        [
+            world_channel(),
+            say_channel(),
+            as_seen.global_channel.clone()
+        ]
+    );
 
     assert_eq!(seen.world_hs.version, "STABLE-103-455");
     assert_eq!(seen.world_hs.account_id, ACCOUNT);
@@ -248,40 +230,61 @@ async fn login_reaches_in_game_with_a_full_trace() {
                 types: vec![]
             },
             FrameSeen {
-                flag: Flag::Plain,
-                types: vec![]
-            },
-            FrameSeen {
                 flag: Flag::Deflated,
                 types: vec![msgs::WorldLogin::TYPE_ID]
             },
         ],
-        "the empty pre-challenge reply, then the login pair"
+        "the login pair only: no empty frame answers the pre-challenge"
+    );
+    assert_eq!(
+        seen.world.frames[1..4],
+        [
+            FrameSeen {
+                flag: Flag::Plain,
+                types: vec![msgs::WorldHandshakeDone::TYPE_ID]
+            },
+            seen.world_login.frames[0].clone(),
+            seen.world_login.frames[1].clone(),
+        ],
+        "nothing between WORLD_HANDSHAKE_DONE and the login pair"
     );
     let world_login = &seen.world_login.login;
     assert_eq!(world_login.account_id, ACCOUNT);
     assert_eq!(world_login.resp1_token, RESP1_TOKEN as i64);
     assert_eq!(world_login.unknown_2, 1);
+    assert_eq!(world_login.client_constant, as_seen.login.client_constant);
     assert_eq!(world_login.ticket_xml, as_seen.login.ticket_xml);
     assert_eq!(world_login.signature, as_seen.login.signature);
     assert_eq!(seen.post_login_ack.account_id, ACCOUNT);
     assert_eq!(seen.post_login_ack.session_nonce, world_login.session_nonce);
     assert_eq!(seen.post_login_ack.login_finished_token, LOGIN_TOKEN as i64);
-    assert_eq!(seen.channel_join.channel_id, CHANNEL);
+    assert_eq!(seen.channel_join.channel_id, Some(WORLD_ID));
+    // The client said nothing else on the world connection, and nothing on map data.
+    seen.world.expect_nothing(Duration::from_millis(100)).await;
+    seen.mapdata.expect_nothing(Duration::from_millis(10)).await;
 
-    // A clean close: every connection ends with FIN, not a reset, and the server closes too.
+    // The close: the logout notice for a game exit, then every connection ends with FIN, not a
+    // reset, and the server closes too.
     let server_side = tokio::spawn(async move {
+        let notice = seen.as_conn.expect(msgs::AuthLogout::TYPE_ID).await;
         let mut ends = Vec::new();
         for mut conn in [seen.as_conn, seen.world, seen.mapdata] {
             ends.push(conn.wait_end(Duration::from_secs(5)).await);
             conn.close().await;
         }
-        ends
+        (notice, ends)
     });
     let summary = session.close().await;
     assert!(summary.clean);
     assert_eq!(summary.stage, Stage::InGame);
-    assert_eq!(server_side.await.expect("server side"), [End::Eof; 3]);
+    let (notice, ends) = server_side.await.expect("server side");
+    assert_eq!(notice.flag, Flag::Plain);
+    assert_eq!(
+        notice.bytes.as_ref(),
+        [0x06, 0, 0, 0, 0x8d, 0x77, 0xfa, 0x0d, 0x01, 0x0f],
+        "AUTH_LOGOUT {{0: 1}}, as at the game exit in S1"
+    );
+    assert_eq!(ends, [End::Eof; 3]);
 }
 
 #[tokio::test]
@@ -297,21 +300,15 @@ async fn step_by_step_sends_nothing_of_a_later_stage() {
         go_rx.await.expect("go");
         as_conn.expect_nothing(Duration::from_millis(150)).await;
         checked_tx.send(()).expect("client waits");
-        as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+        as_login(&mut as_conn, &assign(&server)).await;
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
-        world.send(&login_finished()).await;
+        world.send_deflated(&login_finished()).await;
         let mut mapdata = server.accept_world().await;
         mapdata_ack(&mut mapdata).await;
-        world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
-        world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
-        world.send(&raw(msgs::WorldData::TYPE_ID, vec![])).await;
-        mapdata
-            .send(&raw(msgs::WorldMapData::TYPE_ID, vec![]))
-            .await;
-        world.expect(msgs::WorldReady::TYPE_ID).await;
-        world.send(&local_player_loaded(ENTITY)).await;
+        joins(&mut world).await;
+        support::world_entry(&mut world, &mut mapdata).await;
         (server, as_conn, world, mapdata)
     });
 
@@ -342,7 +339,7 @@ async fn step_by_step_sends_nothing_of_a_later_stage() {
     assert_eq!(session.own_entity_id(), Some(ENTITY));
     assert!(matches!(
         session.step().await,
-        Err(trove_client::ClientError::WrongStage { .. })
+        Err(ClientError::WrongStage { .. })
     ));
     // Asking for a stage already reached is a no-op.
     session.advance_to(Stage::WorldLogin).await.expect("no-op");
@@ -361,24 +358,17 @@ async fn step_by_step_passes_a_stage_whose_facts_came_early() {
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+        as_login(&mut as_conn, &assign(&server)).await;
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
-        world.send(&login_finished()).await;
+        world.send_deflated(&login_finished()).await;
         let mut mapdata = server.accept_world().await;
         mapdata_ack(&mut mapdata).await;
-        world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
-        world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
+        joins(&mut world).await;
         // No map data: WORLD_READY goes out on the timer, after the player is known.
         world
-            .send_frame(
-                Flag::Plain,
-                &[
-                    raw(msgs::WorldData::TYPE_ID, vec![]),
-                    local_player_loaded(ENTITY),
-                ],
-            )
+            .send_frame(Flag::Deflated, &[world_data(), local_player_loaded(ENTITY)])
             .await;
         world.expect(msgs::WorldReady::TYPE_ID).await;
         (server, as_conn, world, mapdata)
@@ -412,20 +402,19 @@ async fn a_map_data_reset_after_its_ack_does_not_end_the_login() {
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+        as_login(&mut as_conn, &assign(&server)).await;
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
-        world.send(&login_finished()).await;
+        world.send_deflated(&login_finished()).await;
         let mut mapdata = server.accept_world().await;
         mapdata_ack(&mut mapdata).await;
         // The channel joins show that the client has read the ack-ack.
-        world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
-        world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
+        joins(&mut world).await;
         mapdata.reset();
-        world.send(&raw(msgs::WorldData::TYPE_ID, vec![])).await;
+        world.send_deflated(&world_data()).await;
         world.expect(msgs::WorldReady::TYPE_ID).await;
-        world.send(&local_player_loaded(ENTITY)).await;
+        world.send_frame(Flag::Deflated, &entry_frame(ENTITY)).await;
         (server, as_conn, world)
     });
 
@@ -446,21 +435,44 @@ async fn a_map_data_reset_after_its_ack_does_not_end_the_login() {
     session.close().await;
 }
 
-/// troved writes the world address as `format!("{address}:{port}")` in a field of its own
-/// (crates/troved/src/protocol.rs, `world_assignment`), so an IPv6 literal arrives without
-/// brackets. Regression: the client ignored it and timed out waiting for a world assignment.
+/// S1 showed only host names in `NM_WORLD_INFO` (login §3.1). The client resolves one through
+/// the guard, once, and connects to an address it allows.
 #[tokio::test]
-async fn an_unbracketed_ipv6_world_address_from_troved_works() {
+async fn a_host_name_world_address_is_resolved() {
+    let server = FakeServer::bind().await;
+    let as_addr = server.as_addr();
+    let world_port = server.world_addr().port();
+    let script = tokio::spawn(async move {
+        let assignment = world_info(&format!("localhost:{world_port}"));
+        let seen = serve_login_with(&server, &assignment).await;
+        (server, seen)
+    });
+    let mut session = session_for(as_addr, config()).await;
+    session.login().await.expect("login");
+    assert_eq!(
+        session.world_address().map(ToString::to_string),
+        Some(format!("localhost:{world_port}"))
+    );
+    let peer = session.peer(Conn::World).expect("a world peer");
+    assert!(peer.ip().is_loopback(), "{peer}");
+    assert_eq!(session.peer(Conn::MapData), Some(peer));
+    let _ = script.await.expect("server script");
+    session.close().await;
+}
+
+/// troved may write an IPv6 literal without brackets, as `format!("{address}:{port}")` does.
+#[tokio::test]
+async fn an_unbracketed_ipv6_world_address_works() {
     let Some(server) = FakeServer::bind_on("[::1]:0", support::test_keys()).await else {
         eprintln!(
-            "note: an_unbracketed_ipv6_world_address_from_troved_works: ::1 is not available here; skipping"
+            "note: an_unbracketed_ipv6_world_address_works: ::1 is not available here; skipping"
         );
         return;
     };
     let (as_addr, world_addr) = (server.as_addr(), server.world_addr());
     let script = tokio::spawn(async move {
-        let nm = nm_assign(&format!("::1:{}", server.world_addr().port()));
-        let seen = serve_login_with(&server, &nm).await;
+        let assignment = world_info(&format!("::1:{}", server.world_addr().port()));
+        let seen = serve_login_with(&server, &assignment).await;
         (server, seen)
     });
     let mut session = session_for(as_addr, config()).await;
@@ -475,6 +487,29 @@ async fn an_unbracketed_ipv6_world_address_from_troved_works() {
 }
 
 #[tokio::test]
+async fn ipv6_loopback_works_end_to_end() {
+    let Some(server) = FakeServer::bind_on("[::1]:0", support::test_keys()).await else {
+        eprintln!("note: ipv6_loopback_works_end_to_end: ::1 is not available here; skipping");
+        return;
+    };
+    let (as_addr, world_addr) = (server.as_addr(), server.world_addr());
+    let script = tokio::spawn(async move {
+        let seen = serve_login(&server).await;
+        (server, seen)
+    });
+    let mut session = session_for(as_addr, config()).await;
+    session.login().await.expect("login over ::1");
+    // NM_WORLD_INFO carried "[::1]:<port>"; the map-data connection went to the same peer.
+    assert_eq!(
+        session.world_address().map(ToString::to_string),
+        Some(world_addr.to_string())
+    );
+    assert_eq!(session.peer(Conn::MapData), Some(world_addr));
+    let _ = script.await.expect("server script");
+    session.close().await;
+}
+
+#[tokio::test]
 async fn packed_and_compressed_server_frames_are_read() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
@@ -482,18 +517,43 @@ async fn packed_and_compressed_server_frames_are_read() {
         let mut as_conn = server.accept_as().await;
         as_conn.expect(msgs::AuthHandshake::TYPE_ID).await;
         as_conn
-            .send_frame(Flag::Deflated, &[ack(msgs::AuthHandshakeAck::TYPE_ID)])
+            .send_deflated(&support::ack(msgs::AuthHandshakeAck::TYPE_ID))
             .await;
         as_conn.expect(msgs::AuthLogin::TYPE_ID).await;
-        // RESP1, RESP2 and the assignment in one compressed frame; RESP2 is not first, so P1's
-        // segment-offset copy would echo the wrong bytes, this client echoes RESP2's own.
-        let nm = nm_assign(&server.world_addr().to_string());
+        // RESP1, RESP2 and the whole NET_NM sequence in one compressed frame: the follow-ups
+        // still go out, each once, in the order their triggers arrived.
         as_conn
-            .send_frame(Flag::Deflated, &[resp1(), resp2(), nm])
+            .send_frame(
+                Flag::Deflated,
+                &[
+                    resp1(),
+                    resp2(),
+                    nm(msgs::NmRecvLogin {
+                        cluster_name: support::CLUSTER.to_owned(),
+                        unknown_fields: Vec::new(),
+                    }),
+                    nm(msgs::NmUsername {
+                        name: "player1".into(),
+                        unknown_1: None,
+                        unknown_fields: Vec::new(),
+                    }),
+                    assign(&server),
+                ],
+            )
             .await;
-        let followup = as_conn.expect(msgs::AuthSessionData::TYPE_ID).await;
-        let envelope = msgs::AuthSessionData::from_raw(&followup.raw).expect("typed");
-        assert_eq!(&envelope.body.0[5..15], RESP2_LEAD.as_slice());
+        let mut inners = Vec::new();
+        for _ in 0..4 {
+            inners.push(as_conn.expect_session_data().await.type_id());
+        }
+        assert_eq!(
+            inners,
+            [
+                msgs::SdLoginFollowup::TYPE_ID,
+                msgs::SdSetPresence::TYPE_ID,
+                msgs::SdSetLanguage::TYPE_ID,
+                msgs::ChannelJoin::TYPE_ID
+            ]
+        );
 
         let mut world = server.accept_world().await;
         world.expect(msgs::WorldHandshake::TYPE_ID).await;
@@ -501,14 +561,14 @@ async fn packed_and_compressed_server_frames_are_read() {
             .send_frame(
                 Flag::Deflated,
                 &[
-                    ack(msgs::WorldHandshakeAck::TYPE_ID),
-                    raw(msgs::WorldPreChallenge::TYPE_ID, vec![]),
+                    support::ack(msgs::WorldHandshakeAck::TYPE_ID),
+                    support::pre_challenge(),
                 ],
             )
             .await;
         world.expect(msgs::WorldHandshakeDone::TYPE_ID).await;
         world.expect(msgs::WorldLogin::TYPE_ID).await;
-        world.send_frame(Flag::Deflated, &[login_finished()]).await;
+        world.send_deflated(&login_finished()).await;
         let mut mapdata = server.accept_world().await;
         mapdata.expect(msgs::WorldPostLoginAck::TYPE_ID).await;
         mapdata
@@ -518,20 +578,15 @@ async fn packed_and_compressed_server_frames_are_read() {
                     raw(msgs::WorldPostLoginAckAck::TYPE_ID, vec![]),
                     raw(
                         msgs::WorldMapData::TYPE_ID,
-                        vec![RawField::bytes(0, vec![1u8; 5000])],
+                        vec![RawField::bytes(2, vec![1u8; 5000])],
                     ),
                 ],
             )
             .await;
-        world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
-        world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
-        world
-            .send_frame(Flag::Deflated, &[raw(msgs::WorldData::TYPE_ID, vec![])])
-            .await;
+        joins(&mut world).await;
+        world.send_deflated(&world_data()).await;
         world.expect(msgs::WorldReady::TYPE_ID).await;
-        world
-            .send_frame(Flag::Deflated, &[local_player_loaded(ENTITY)])
-            .await;
+        world.send_frame(Flag::Deflated, &entry_frame(ENTITY)).await;
         (server, as_conn, world, mapdata)
     });
 
@@ -554,30 +609,27 @@ async fn world_ready_goes_out_on_the_timer_without_map_data() {
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        // No channel number this time: the client joins channel 0, as P1.
-        let nm = nm_with_texts(&[&server.world_addr().to_string()]);
-        as_login(&mut as_conn, &nm).await;
+        // No world id this time: the client's channel join carries no field.
+        let assignment = world_info_for(&server.world_addr().to_string(), None);
+        as_login(&mut as_conn, &assignment).await;
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
-        world.send(&login_finished()).await;
+        world.send_deflated(&login_finished()).await;
         let mut mapdata = server.accept_world().await;
         mapdata_ack(&mut mapdata).await;
-        let join = world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
-        let typed = msgs::WorldChannelJoin::from_raw(&join.raw).expect("typed");
-        assert_eq!(typed.channel_id, 0);
-        assert_eq!(join.raw.fields[0].wire, 0, "channel 0 travels as wire 0");
-        world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
+        let join = joins(&mut world).await;
+        assert_eq!(join.channel_id, None, "0 is left out");
         // A player-loaded message before WORLD_DATA is dropped, as P1 does.
-        world.send(&local_player_loaded(5)).await;
-        world.send(&raw(msgs::WorldData::TYPE_ID, vec![])).await;
+        world.send_deflated(&local_player_loaded(5)).await;
+        world.send_deflated(&world_data()).await;
         let started = tokio::time::Instant::now();
         world.expect(msgs::WorldReady::TYPE_ID).await;
         assert!(
             started.elapsed() >= Duration::from_millis(80),
             "READY waited for the timer"
         );
-        world.send(&local_player_loaded(ENTITY)).await;
+        world.send_frame(Flag::Deflated, &entry_frame(ENTITY)).await;
         (server, as_conn, world, mapdata)
     });
 
@@ -590,12 +642,9 @@ async fn world_ready_goes_out_on_the_timer_without_map_data() {
         Some(ENTITY),
         "the early entity id was dropped"
     );
-    assert_eq!(session.channel_id(), None);
+    assert_eq!(session.world_id(), None);
     let notes: Vec<String> = session.trace().notes().map(|(_, n)| n.to_owned()).collect();
-    assert!(
-        notes.iter().any(|n| n.contains("$Channel_World#")),
-        "{notes:?}"
-    );
+    assert!(notes.iter().any(|n| n.contains("no world id")), "{notes:?}");
     assert!(
         notes
             .iter()
@@ -607,25 +656,100 @@ async fn world_ready_goes_out_on_the_timer_without_map_data() {
     session.close().await;
 }
 
+/// A late `AUTH_RESP2`, after other AS messages, still gets the follow-up, as soon as it comes.
 #[tokio::test]
-async fn ipv6_loopback_works_end_to_end() {
-    let Some(server) = FakeServer::bind_on("[::1]:0", support::test_keys()).await else {
-        eprintln!("note: ipv6_loopback_works_end_to_end: ::1 is not available here; skipping");
-        return;
-    };
-    let (as_addr, world_addr) = (server.as_addr(), server.world_addr());
+async fn a_late_resp2_still_gets_the_followup() {
+    let server = FakeServer::bind().await;
+    let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
-        let seen = serve_login(&server).await;
+        let mut as_conn = server.accept_as().await;
+        as_handshake(&mut as_conn).await;
+        as_conn.expect(msgs::AuthLogin::TYPE_ID).await;
+        as_conn.send(&resp1()).await;
+        as_conn
+            .send(&nm(msgs::NmLoginQueue {
+                unknown_0: Some(true),
+                unknown_2: Some(-1),
+                unknown_fields: Vec::new(),
+            }))
+            .await;
+        as_conn.expect_nothing(Duration::from_millis(100)).await;
+        as_conn.send(&resp2()).await;
+        let msgs::AuthSessionDataInner::SdLoginFollowup(followup) =
+            as_conn.expect_session_data().await
+        else {
+            panic!("server: expected the follow-up");
+        };
+        assert_eq!(followup.followup_token, Some(FOLLOWUP_TOKEN));
+        as_conn.send(&assign(&server)).await;
+        (server, as_conn)
+    });
+    let mut session = session_for(as_addr, config()).await;
+    session
+        .advance_to(Stage::AsLogin)
+        .await
+        .expect("the world assignment");
+    assert_eq!(session.world_id(), Some(WORLD_ID));
+    drop(script.await.expect("server script"));
+}
+
+/// The default parse limits admit server messages far beyond trove-codec's strict
+/// pre-authentication preset (64 fields): here a world assignment holds two thousand fields.
+#[tokio::test]
+async fn a_large_world_assignment_passes_the_default_limits() {
+    let server = FakeServer::bind().await;
+    let as_addr = server.as_addr();
+    let script = tokio::spawn(async move {
+        let info = msgs::NmWorldInfo {
+            address: server.world_addr().to_string(),
+            world_id: Some(WORLD_ID),
+            unknown_3: "*".to_owned(),
+            world_kind: Some(HUB_KIND),
+            unknown_6: Some(-1),
+            unknown_7: Some(32),
+            unknown_fields: (8..2008).map(|num| RawField::uint(num, 5)).collect(),
+        };
+        let seen = serve_login_with(&server, &nm(info)).await;
         (server, seen)
     });
     let mut session = session_for(as_addr, config()).await;
-    session.login().await.expect("login over ::1");
-    // The NM carried "[::1]:<port>"; the map-data connection went to the same peer.
-    assert_eq!(
-        session.world_address().map(ToString::to_string),
-        Some(world_addr.to_string())
+    session.login().await.expect("login");
+    assert_eq!(session.world_id(), Some(WORLD_ID));
+    drop(script.await.expect("server script"));
+}
+
+/// With limits too tight for the world assignment's inner body, the login ends with a limit
+/// error that names it.
+#[tokio::test]
+async fn a_world_assignment_over_the_field_limit_is_a_limit_error() {
+    let server = FakeServer::bind().await;
+    let as_addr = server.as_addr();
+    let script = tokio::spawn(async move {
+        let mut as_conn = server.accept_as().await;
+        as_handshake(&mut as_conn).await;
+        as_conn.expect(msgs::AuthLogin::TYPE_ID).await;
+        let info = msgs::NmWorldInfo {
+            address: server.world_addr().to_string(),
+            unknown_fields: (8..40).map(|num| RawField::uint(num, 5)).collect(),
+            ..Default::default()
+        };
+        as_conn.send(&nm(info)).await;
+        (server, as_conn)
+    });
+    let mut config = config();
+    config.limits.max_fields_per_message = 16;
+    let mut session = session_for(as_addr, config).await;
+    let error = session.login().await.expect_err("over the limit");
+    assert!(
+        matches!(
+            error,
+            ClientError::Limit {
+                conn: Conn::As,
+                what: "fields in one message",
+                limit: 16
+            }
+        ),
+        "{error}"
     );
-    assert_eq!(session.peer(trove_client::Conn::MapData), Some(world_addr));
-    let _ = script.await.expect("server script");
-    session.close().await;
+    drop(script.await.expect("server script"));
 }

@@ -22,7 +22,7 @@ use crate::decode::{DecodedMessage, DecodedValue, UnknownField};
 use crate::generated::p1_103_453 as p1;
 use crate::limits::{FieldBudget, ParseLimits, slots};
 use crate::raw::{
-    Anomaly, ExtWire, FieldsError, RawField, RawMessage, RawValue, Split, parse_fields,
+    Anomaly, F64Bits, FieldsError, RawField, RawMessage, RawValue, Split, parse_fields,
     parse_fields_with, scan_fields, scan_fields_with, split_messages, split_messages_with,
 };
 use crate::typed::{EnvelopePayload, FieldSet, Message, TypedError};
@@ -67,11 +67,14 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, usize) {
 
 // ------------------------------------------------------------------------------------- strategies
 
-/// A field tree: leaf values of every wire, and nested sequences.
+/// A field tree: leaf values of every wire, nested sequences (wire 6), structs (wire 23) and lists
+/// (wire 31).
 #[derive(Debug, Clone)]
 enum Tree {
     Leaf(RawValue),
     Nested(Vec<(u32, Tree)>),
+    Struct(u32, Vec<(u32, Tree)>),
+    List(Vec<Tree>),
 }
 
 fn leaf() -> impl Strategy<Value = RawValue> {
@@ -80,11 +83,8 @@ fn leaf() -> impl Strategy<Value = RawValue> {
         Just(RawValue::One),
         any::<i64>().prop_map(RawValue::Zigzag),
         any::<u64>().prop_map(RawValue::Varint),
+        any::<u64>().prop_map(|bits| RawValue::F64(F64Bits::from_bits(bits))),
         proptest::collection::vec(any::<u8>(), 0..12).prop_map(|b| RawValue::Bytes(Bytes::from(b))),
-        any::<u64>().prop_map(|payload| RawValue::Extended {
-            wire: ExtWire::EXT23,
-            payload,
-        }),
     ]
 }
 
@@ -92,7 +92,15 @@ fn tree() -> impl Strategy<Value = Tree> {
     leaf()
         .prop_map(Tree::Leaf)
         .prop_recursive(6, 96, 10, |inner| {
-            proptest::collection::vec((0u32..40, inner), 0..10).prop_map(Tree::Nested)
+            prop_oneof![
+                proptest::collection::vec((0u32..40, inner.clone()), 0..10).prop_map(Tree::Nested),
+                (
+                    any::<u32>(),
+                    proptest::collection::vec((0u32..40, inner.clone()), 0..6)
+                )
+                    .prop_map(|(type_id, fields)| Tree::Struct(type_id, fields)),
+                proptest::collection::vec(inner, 0..6).prop_map(Tree::List),
+            ]
         })
 }
 
@@ -104,11 +112,57 @@ fn top_level() -> impl Strategy<Value = Vec<(u32, Tree)>> {
 fn to_fields(nodes: &[(u32, Tree)]) -> Vec<RawField> {
     nodes
         .iter()
-        .map(|(num, node)| match node {
-            Tree::Leaf(value) => RawField::new(*num, value.clone()),
-            Tree::Nested(children) => RawField::nested(*num, &to_fields(children)),
-        })
+        .map(|(num, node)| RawField::new(*num, to_value(node)))
         .collect()
+}
+
+fn to_value(node: &Tree) -> RawValue {
+    match node {
+        Tree::Leaf(value) => value.clone(),
+        Tree::Nested(children) => {
+            RawValue::Bytes(Bytes::from(crate::raw::encode_fields(&to_fields(children))))
+        }
+        Tree::Struct(type_id, children) => RawValue::Struct(RawMessage {
+            type_id: *type_id,
+            fields: to_fields(children),
+        }),
+        Tree::List(items) => RawValue::List(items.iter().map(to_value).collect()),
+    }
+}
+
+/// Field slots of fields, the contents of their structs and lists included.
+fn slots(fields: &[RawField]) -> usize {
+    fields.iter().map(RawField::slots).sum()
+}
+
+/// Levels of structs and lists inside fields: 0 without any.
+fn levels(fields: &[RawField]) -> usize {
+    fields
+        .iter()
+        .map(|f| value_levels(&f.value))
+        .max()
+        .unwrap_or(0)
+}
+
+fn value_levels(value: &RawValue) -> usize {
+    match value {
+        RawValue::Struct(m) => 1 + levels(&m.fields),
+        RawValue::List(items) => 1 + items.iter().map(value_levels).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Whether every vector of fields or items holds exactly the slots it allocated.
+fn exact(fields: &[RawField]) -> bool {
+    fields.iter().all(|f| exact_value(&f.value))
+}
+
+fn exact_value(value: &RawValue) -> bool {
+    match value {
+        RawValue::Struct(m) => m.fields.capacity() == m.fields.len() && exact(&m.fields),
+        RawValue::List(items) => items.capacity() == items.len() && items.iter().all(exact_value),
+        _ => true,
+    }
 }
 
 /// Small limits, so that every one of them is hit often.
@@ -186,8 +240,8 @@ fn point() -> impl Strategy<Value = Vec<RawField>> {
 }
 
 /// An `EVERYTHING` message whose nested points carry extra fields, with extra top-level unknown fields
-/// (numbers 400 and up), plus how many fields typed decoding parses below the top level.
-fn everything() -> impl Strategy<Value = (RawMessage, usize)> {
+/// (numbers 400 and up), plus the slots typed decoding parses below the top level and the depth it needs.
+fn everything() -> impl Strategy<Value = (RawMessage, usize, usize)> {
     (
         point(),
         proptest::collection::vec(point(), 0..4),
@@ -199,10 +253,14 @@ fn everything() -> impl Strategy<Value = (RawMessage, usize)> {
                 .into_iter()
                 .filter(|f| f.num != 9 && f.num != 10)
                 .collect();
-            let mut nested = first.len();
+            // Each struct and list among the fixture's own fields needs a level, and the points one.
+            let mut depth = levels(&fields).max(1);
+            let mut nested = slots(&first);
+            depth = depth.max(1 + levels(&first));
             fields.push(RawField::nested(9, &first));
             for point in &repeated {
-                nested += point.len();
+                nested += slots(point);
+                depth = depth.max(1 + levels(point));
                 fields.push(RawField::nested(10, point));
             }
             fields.extend(to_fields(&extra));
@@ -212,6 +270,7 @@ fn everything() -> impl Strategy<Value = (RawMessage, usize)> {
                     fields,
                 },
                 nested,
+                depth,
             )
         })
 }
@@ -222,10 +281,7 @@ fn everything() -> impl Strategy<Value = (RawMessage, usize)> {
 fn is_limit_error(error: &TypedError) -> bool {
     match error {
         TypedError::TooManyFields { .. } => true,
-        TypedError::Nested { error, .. } => matches!(
-            error,
-            FieldsError::TooManyFields { .. } | FieldsError::TooDeep { .. }
-        ),
+        TypedError::Nested { error, .. } => error.is_limit(),
         TypedError::NestedField { inner, .. } => is_limit_error(inner),
         _ => false,
     }
@@ -258,24 +314,55 @@ fn below(value: &DecodedValue) -> usize {
             unknown: rest,
             ..
         } => fields.len() + fields.iter().map(|f| below(&f.value)).sum::<usize>() + unknown(rest),
-        DecodedValue::Inner(inner) => decoded_fields(inner),
+        DecodedValue::Inner(inner) | DecodedValue::Embedded(inner) => decoded_fields(inner),
         DecodedValue::Fields(fields) => unknown(fields),
+        DecodedValue::List(items) => items.len() + items.iter().map(below).sum::<usize>(),
         _ => 0,
     }
 }
 
-/// Walks every wire-6 value that parses as a field sequence, depth first, through `budget`, as a decoder
-/// that knows no schema would. Returns the deepest level parsed.
+/// Walks every wire-6 value that parses as a field sequence, and the contents of every struct and list,
+/// depth first, through `budget`, as a decoder that knows no schema would. Returns the deepest level
+/// reached.
 fn walk(fields: &[RawField], budget: &mut FieldBudget) -> usize {
     let mut deepest = budget.depth();
     for field in fields {
-        if let RawValue::Bytes(bytes) = &field.value
-            && let Ok(children) = budget.parse_nested(bytes)
-        {
-            deepest = deepest.max(budget.descend(|budget| walk(&children, budget)));
-        }
+        deepest = deepest.max(walk_value(&field.value, budget));
     }
     deepest
+}
+
+fn walk_value(value: &RawValue, budget: &mut FieldBudget) -> usize {
+    match value {
+        RawValue::Bytes(bytes) => match budget.parse_nested(bytes) {
+            Ok(children) => budget.descend(|budget| walk(&children, budget)),
+            Err(_) => budget.depth(),
+        },
+        RawValue::Struct(m) if budget.check_child_depth().is_ok() => {
+            budget.descend(|budget| walk(&m.fields, budget))
+        }
+        RawValue::List(items) if budget.check_child_depth().is_ok() => budget.descend(|budget| {
+            let mut deepest = budget.depth();
+            for item in items {
+                deepest = deepest.max(walk_value(item, budget));
+            }
+            deepest
+        }),
+        _ => budget.depth(),
+    }
+}
+
+/// The top-level fields whose slots fit `max_fields`, as the decoder and the redactor keep them.
+fn kept(fields: &[RawField], max_fields: usize) -> usize {
+    let mut total = 0usize;
+    fields
+        .iter()
+        .map(RawField::slots)
+        .take_while(|slots| {
+            total = total.saturating_add(*slots);
+            total <= max_fields
+        })
+        .sum()
 }
 
 // ------------------------------------------------------------------------------------- properties
@@ -294,9 +381,11 @@ proptest! {
         let mut held = 0;
         for item in &items {
             if let Ok(message) = &item.message {
-                prop_assert!(message.fields.len() <= limits.max_fields);
+                prop_assert!(message.slots() <= limits.max_fields);
+                prop_assert!(levels(&message.fields) <= limits.max_depth);
                 prop_assert_eq!(message.fields.capacity(), message.fields.len());
-                held += message.fields.len();
+                prop_assert!(exact(&message.fields));
+                held += message.slots();
             }
         }
         prop_assert_eq!(allocated, held, "slots of dropped or refused messages");
@@ -317,11 +406,24 @@ proptest! {
             prop_assert_eq!(&item.bytes, &expected.bytes);
             match (&expected.message, &item.message) {
                 (Ok(full), Ok(limited)) => prop_assert_eq!(full, limited),
-                (_, Err(Anomaly::Body { error: FieldsError::TooManyFields { limit }, .. })) => {
-                    prop_assert_eq!(*limit, limits.max_fields);
-                    // Over the limit: more fields parse before the end or the first error.
-                    let before = scan_fields(&expected.bytes.slice(8..)).fields.len();
-                    prop_assert!(before > limits.max_fields, "{} fields, limit {}", before, limits.max_fields);
+                (expected, Err(Anomaly::Body { error, .. })) if error.is_limit() => {
+                    // A limit was passed before the end or the first error: a message that parses
+                    // whole holds more slots or levels than the limits allow.
+                    match error {
+                        FieldsError::TooManyFields { limit } => {
+                            prop_assert_eq!(*limit, limits.max_fields);
+                            if let Ok(full) = expected {
+                                prop_assert!(full.slots() > limits.max_fields);
+                            }
+                        }
+                        FieldsError::TooDeep { limit } => {
+                            prop_assert_eq!(*limit, limits.max_depth);
+                            if let Ok(full) = expected {
+                                prop_assert!(levels(&full.fields) > limits.max_depth);
+                            }
+                        }
+                        other => prop_assert!(false, "{}", other),
+                    }
                 }
                 (expected, got) => prop_assert_eq!(expected, got),
             }
@@ -332,8 +434,8 @@ proptest! {
         prop_assert_eq!(items.len(), reference.len().min(limits.max_messages.saturating_add(1)));
     }
 
-    /// One flat sequence: never more than `max_fields` slots, exactly the fields kept, and the same
-    /// fields as without limits whenever they fit.
+    /// One flat sequence (level 0, its structs and lists below it): never more than `max_fields` slots,
+    /// exactly the slots kept, and the same fields as without limits whenever they fit.
     #[test]
     fn flat_sequences_allocate_within_the_limit(
         nodes in top_level(),
@@ -345,20 +447,26 @@ proptest! {
 
         let (scan, allocated) = counted(|| scan_fields_with(&bytes, limits));
         prop_assert!(allocated <= limits.max_fields);
-        prop_assert_eq!(allocated, scan.fields.len());
-        if full.fields.len() <= limits.max_fields {
-            prop_assert_eq!(&scan.fields, &full.fields);
+        prop_assert_eq!(allocated, slots(&scan.fields));
+        prop_assert!(exact(&scan.fields));
+        // The fields kept are those without limits, up to where a limit stopped the scan.
+        prop_assert!(scan.fields.len() <= full.fields.len());
+        prop_assert_eq!(&scan.fields[..], &full.fields[..scan.fields.len()]);
+        let fits = slots(&full.fields) <= limits.max_fields && levels(&full.fields) <= limits.max_depth;
+        if full.outcome.is_ok() && fits {
+            prop_assert_eq!(scan.fields.len(), full.fields.len());
+        }
+        if scan.fields.len() == full.fields.len() && scan.outcome == full.outcome {
             prop_assert_eq!(scan.consumed, full.consumed);
-            prop_assert_eq!(&scan.outcome, &full.outcome);
         } else {
-            prop_assert_eq!(&scan.fields[..], &full.fields[..limits.max_fields]);
-            prop_assert_eq!(scan.outcome, Err(FieldsError::TooManyFields { limit: limits.max_fields }));
+            prop_assert!(scan.outcome.as_ref().is_err_and(FieldsError::is_limit), "{:?}", scan.outcome);
         }
 
         let (parsed, allocated) = counted(|| parse_fields_with(&bytes, limits));
         match parsed {
             Ok(fields) => {
-                prop_assert_eq!(allocated, fields.len());
+                prop_assert_eq!(allocated, slots(&fields));
+                prop_assert!(exact(&fields));
                 prop_assert_eq!(Ok(fields), parse_fields(&bytes));
             }
             Err(_) => prop_assert_eq!(allocated, 0, "a refused sequence allocates nothing"),
@@ -370,15 +478,16 @@ proptest! {
     #[test]
     fn nested_parsing_stays_within_the_budget(nodes in top_level(), limits in limits()) {
         let fields = to_fields(&nodes);
+        let own = slots(&fields);
         let mut budget = FieldBudget::new(limits);
-        if budget.charge(fields.len()).is_err() {
-            prop_assert!(fields.len() > limits.max_fields);
+        if budget.charge(own).is_err() {
+            prop_assert!(own > limits.max_fields);
             prop_assert_eq!(budget.used(), 0);
             return Ok(());
         }
         let (deepest, allocated) = counted(|| walk(&fields, &mut budget));
-        prop_assert!(fields.len() + allocated <= limits.max_fields);
-        prop_assert_eq!(fields.len() + allocated, budget.used());
+        prop_assert!(own + allocated <= limits.max_fields);
+        prop_assert_eq!(own + allocated, budget.used());
         prop_assert!(deepest <= limits.max_depth);
         prop_assert_eq!(budget.depth(), 0);
     }
@@ -388,17 +497,17 @@ proptest! {
     /// limits; one that does not gives a limit error.
     #[test]
     fn typed_decoding_allocates_within_the_limits(
-        (raw, nested) in everything(),
+        (raw, nested, depth) in everything(),
         limits in limits(),
     ) {
         let unlimited = Everything::from_raw(&raw).expect("the fixture decodes");
-        let fits = raw.fields.len() + nested <= limits.max_fields && limits.max_depth >= 1;
+        let fits = raw.slots() + nested <= limits.max_fields && limits.max_depth >= depth;
 
         let (borrowed, allocated) = counted(|| Everything::from_raw_with(&raw, limits));
         prop_assert!(allocated <= limits.max_fields, "borrowed: {} slots", allocated);
         let (owned, allocated_owned) = counted(|| Everything::from_raw_owned(raw.clone(), limits));
         prop_assert!(
-            raw.fields.len() + allocated_owned <= limits.max_fields || allocated_owned == 0,
+            raw.slots() + allocated_owned <= limits.max_fields || allocated_owned == 0,
             "owned: {} slots", allocated_owned
         );
         prop_assert!(allocated_owned <= nested, "an owned top level is never copied");
@@ -435,7 +544,7 @@ proptest! {
             kind: Some(if known { 0x0000_0202 } else { 0x0000_0999 }),
             unknown_fields: Vec::new(),
         };
-        let fits = 2 + fields.len() <= limits.max_fields && limits.max_depth >= 1;
+        let fits = 2 + slots(&fields) <= limits.max_fields && limits.max_depth > levels(&fields);
         let (decoded, allocated) = counted(|| envelope.inner_with(limits));
         prop_assert!(2 + allocated <= limits.max_fields || allocated == 0);
         match decoded {
@@ -469,7 +578,7 @@ proptest! {
         let (with, allocated) = counted(|| p1::decode_any_with(&raw, limits));
         prop_assert!(allocated <= limits.max_fields);
         let (owned, allocated) = counted(|| p1::decode_any_owned(raw.clone(), limits));
-        prop_assert!(allocated <= limits.max_fields.saturating_sub(raw.fields.len()));
+        prop_assert!(allocated <= limits.max_fields.saturating_sub(raw.slots()));
         let unlimited = p1::decode_any(&raw);
         match (&with, &owned) {
             (Ok(with), Ok(owned)) => {
@@ -498,7 +607,7 @@ proptest! {
     /// than that. A decode no limit stopped (no anomaly names a parse limit) equals the unlimited one.
     #[test]
     fn schema_decoding_stays_within_the_limits(
-        (raw, _) in everything(),
+        (raw, _, _) in everything(),
         other in top_level(),
         limits in limits(),
     ) {
@@ -522,7 +631,7 @@ proptest! {
     /// reads below the top level fits in the room the kept top level leaves.
     #[test]
     fn learning_stays_within_the_limits(
-        (everything, _) in everything(),
+        (everything, _, _) in everything(),
         body in proptest::collection::vec((0u32..40, tree()), 0..30),
         extra in top_level(),
         limits in limits(),
@@ -539,7 +648,7 @@ proptest! {
             let mut pseudonyms = Pseudonyms::new();
             let ((), allocated) =
                 counted(|| Redactor::learn_with_limits(set, raw, &mut pseudonyms, limits));
-            let kept = raw.fields.len().min(limits.max_fields);
+            let kept = kept(&raw.fields, limits.max_fields);
             prop_assert!(kept + allocated <= limits.max_fields, "{} kept, {} slots", kept, allocated);
         }
     }
@@ -560,8 +669,8 @@ proptest! {
         let ((clean, report), allocated) =
             counted(|| Redactor::apply_with_limits(set, &raw, &mut pseudonyms, limits));
         prop_assert!(allocated <= limits.max_fields.saturating_mul(3), "{} slots", allocated);
-        prop_assert!(clean.fields.len() <= limits.max_fields);
-        if raw.fields.len() > limits.max_fields {
+        prop_assert!(clean.slots() <= limits.max_fields);
+        if raw.slots() > limits.max_fields {
             prop_assert!(report.dropped_bytes > 0);
         }
         if !report.notes.iter().any(|n| n.contains("parse limit")) {

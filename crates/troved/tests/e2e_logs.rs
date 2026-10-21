@@ -25,7 +25,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use trove_admin::Request;
 use trove_client::{Event, Movement, TestIdentity, Vec3};
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::ticket::{PLACEHOLDER_SIGNATURE, PLACEHOLDER_TOKEN};
 use trove_codec::{Message, RawMessage};
 
@@ -98,9 +98,8 @@ async fn logs_never_contain_secrets() {
     let mut session = login_with(tap.as_addr(), config_for(identity.clone())).await;
     for x in 0..3u8 {
         let step = Movement {
-            position: Vec3::new(f32::from(x), 64.0, 0.5),
-            rotation: Some(Vec3::new(0.0, 0.25, 0.0)),
-            velocity: None,
+            position: Vec3::new(60.0 + f32::from(x), 85.0, 64.5),
+            velocity: Vec3::new(1.0, 0.0, 0.0),
         };
         session.send_movement(&step).await.unwrap();
     }
@@ -131,10 +130,8 @@ async fn logs_never_contain_secrets() {
         &first(&tap, Leg::As, Dir::ToClient, wire::AuthResp1::TYPE_ID),
         0,
     );
-    let resp2 = token(
-        &first(&tap, Leg::As, Dir::ToClient, wire::AuthResp2::TYPE_ID),
-        1,
-    );
+    let resp2_message = first(&tap, Leg::As, Dir::ToClient, wire::AuthResp2::TYPE_ID);
+    let (resp2, resp2_constant) = (token(&resp2_message, 1), token(&resp2_message, 2));
     let world_login = first(&tap, Leg::World, Dir::ToServer, wire::WorldLogin::TYPE_ID);
     assert_eq!(token(&world_login, 1), resp1, "the client echoes the token");
     let nonce = token(&world_login, 5);
@@ -234,6 +231,7 @@ async fn logs_never_contain_secrets() {
     let tokens = [
         resp1,
         resp2,
+        resp2_constant,
         finished,
         nonce,
         refused_issued,

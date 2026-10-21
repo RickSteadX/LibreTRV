@@ -45,3 +45,58 @@ pub fn varint(value: u64) -> Vec<u8> {
     trove_codec::wire::put_varint(&mut out, value);
     out
 }
+
+/// A one-off schema set in a temporary directory: `types` and `inner` map names to ids (type id 1 for the
+/// first top-level type, 0x100 for the first inner type, and so on), `messages` is the body of
+/// `messages/all.yaml`.
+pub fn temp_set(
+    dir: &std::path::Path,
+    types: &[&str],
+    inner: &[&str],
+    messages: &str,
+) -> SchemaSet {
+    let set_dir = dir.join("temp");
+    std::fs::create_dir_all(set_dir.join("messages")).expect("mkdir");
+    let write = |name: &str, text: &str| std::fs::write(set_dir.join(name), text).expect("write");
+    let table = |names: &[&str], first: usize| -> String {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                format!(
+                    "{name}:\n  id: \"0x{:08X}\"\n  direction: s2c\n  connection: as\n  provenance: {{source: test}}\n",
+                    first + i
+                )
+            })
+            .collect()
+    };
+    write("schema.yaml", "name: temp\nstatus: provisional\n");
+    write("types.yaml", &table(types, 1));
+    write("inner_types.yaml", &table(inner, 0x100));
+    write("messages/all.yaml", messages);
+    SchemaSet::load(&set_dir).unwrap_or_else(|err| panic!("{err}"))
+}
+
+/// A set whose top-level `HOLDER` (type 1) holds a `CHAT` struct (inner type 0x100, embedded only) with a
+/// personal text, a list of them, a double, a struct marked personal whose type the set does not name, a
+/// list of account ids and a struct marked secret.
+pub fn struct_set(dir: &std::path::Path) -> SchemaSet {
+    temp_set(
+        dir,
+        &["HOLDER"],
+        &["CHAT"],
+        "HOLDER:
+  fields:
+    - {num: 0, name: chat, kind: struct, message: CHAT}
+    - {num: 1, name: entries, kind: list, items: {kind: struct, message: CHAT}, optional: true}
+    - {num: 2, name: clock, kind: f64, optional: true}
+    - {num: 3, name: private, kind: struct, sensitive: personal, optional: true}
+    - {num: 4, name: ids, kind: list, items: {kind: int, int: u64}, sensitive: account_id, optional: true}
+    - {num: 5, name: sealed, kind: struct, sensitive: secret, optional: true}
+CHAT:
+  fields:
+    - {num: 1, name: text, kind: string, sensitive: personal}
+    - {num: 4, name: channel, kind: int, int: u32, optional: true}
+",
+    )
+}

@@ -8,8 +8,9 @@
 //! Decoding takes its fields from a [`FieldSource`]. An owned source keeps the unknown fields in the
 //! vector they came in, without copying one: [`Message::from_raw_owned`], nested structs and envelope
 //! inner messages decode this way. A borrowed source ([`Message::from_raw`], [`Message::from_raw_with`])
-//! copies them into exactly as many slots. Nested sequences are parsed through a [`FieldBudget`], so
-//! [`ParseLimits`] bound a whole message, its nested levels included (see `crate::limits`).
+//! copies them into exactly as many slots, and so does an embedded struct (wire 23), whose fields stay in
+//! the message that holds it. Nested sequences are parsed through a [`FieldBudget`], so [`ParseLimits`]
+//! bound a whole message, its nested levels, structs and lists included (see `crate::limits`).
 
 use std::fmt;
 
@@ -126,17 +127,18 @@ pub trait Message: FieldSet {
         Self::from_raw_with(raw, ParseLimits::UNLIMITED)
     }
 
-    /// Decodes a raw message of this type within `limits`: its top-level fields and those of every nested
-    /// sequence decoded count against [`ParseLimits::max_fields`], nested sequences against
-    /// [`ParseLimits::max_depth`]. Unknown fields are copied (at most as many as the top level holds).
+    /// Decodes a raw message of this type within `limits`: its own field slots (top level, structs and
+    /// lists) and those of every nested sequence decoded count against [`ParseLimits::max_fields`], nested
+    /// sequences, structs and lists against [`ParseLimits::max_depth`]. Unknown fields are copied (at most
+    /// as many as the top level holds).
     ///
     /// # Errors
     ///
-    /// [`TypedError::TooManyFields`] when the message itself holds more fields than the limit, and the
-    /// errors of [`Message::from_raw`].
+    /// [`TypedError::TooManyFields`] when the message itself holds more field slots than the limit, and
+    /// the errors of [`Message::from_raw`].
     fn from_raw_with(raw: &RawMessage, limits: ParseLimits) -> Result<Self, TypedError> {
         check_type(Self::TYPE_ID, raw.type_id)?;
-        let mut budget = message_budget(raw.type_id, raw.fields.len(), limits)?;
+        let mut budget = message_budget(raw.type_id, raw.slots(), limits)?;
         Self::from_source(FieldSource::Borrowed(&raw.fields), &mut budget)
     }
 
@@ -148,7 +150,7 @@ pub trait Message: FieldSet {
     /// As [`Message::from_raw_with`].
     fn from_raw_owned(raw: RawMessage, limits: ParseLimits) -> Result<Self, TypedError> {
         check_type(Self::TYPE_ID, raw.type_id)?;
-        let mut budget = message_budget(raw.type_id, raw.fields.len(), limits)?;
+        let mut budget = message_budget(raw.type_id, raw.slots(), limits)?;
         Self::from_source(FieldSource::Owned(raw.fields), &mut budget)
     }
 
@@ -169,15 +171,15 @@ fn check_type(expected: u32, got: u32) -> Result<(), TypedError> {
     }
 }
 
-/// A budget for a message whose top level holds `fields` fields, those charged.
+/// A budget for a message that holds `slots` field slots, those charged.
 fn message_budget(
     type_id: u32,
-    fields: usize,
+    slots: usize,
     limits: ParseLimits,
 ) -> Result<FieldBudget, TypedError> {
     let mut budget = FieldBudget::new(limits);
     budget
-        .charge(fields)
+        .charge(slots)
         .map_err(|_| TypedError::TooManyFields {
             type_id,
             limit: limits.max_fields,
@@ -325,8 +327,9 @@ pub enum TypedError {
         /// The nested error.
         inner: Box<TypedError>,
     },
-    /// The message itself holds more fields than [`ParseLimits::max_fields`]; a nested sequence over the
-    /// limit is a [`TypedError::Nested`] holding [`FieldsError::TooManyFields`] instead.
+    /// The message itself holds more field slots than [`ParseLimits::max_fields`] (its fields and the
+    /// contents of their structs and lists); a nested sequence over the limit is a [`TypedError::Nested`]
+    /// holding [`FieldsError::TooManyFields`] instead.
     #[error("message 0x{type_id:08X} holds more fields than the parse limit of {limit}")]
     TooManyFields {
         /// Type id of the message.
@@ -344,9 +347,11 @@ pub mod rt {
     use bytes::Bytes;
     use trove_schema::{ForceWire, Sensitivity};
 
-    use super::{Blob, EnvelopePayload, FieldSet, FieldSource, TypedError, message_budget};
+    use super::{
+        Blob, EnvelopePayload, FieldSet, FieldSource, Message, TypedError, message_budget,
+    };
     use crate::limits::{FieldBudget, ParseLimits, field_vec};
-    use crate::raw::{RawField, RawMessage, RawValue, encode_fields};
+    use crate::raw::{F64Bits, RawField, RawMessage, RawValue, encode_fields};
     use crate::secret::Secret;
 
     /// Integer types a field can have.
@@ -385,12 +390,21 @@ pub mod rt {
         field: &'static str,
         raw: &RawField,
     ) -> Result<T, TypedError> {
-        let wide = match &raw.value {
+        int_from(message, field, &raw.value)
+    }
+
+    /// [`int`] for a value without its tag (a list item).
+    pub fn int_from<T: IntValue>(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<T, TypedError> {
+        let wide = match value {
             RawValue::Varint(v) if T::SIGNED && *v > i64::MAX as u64 => i128::from(*v as i64),
             other => other.as_int().ok_or(TypedError::WireMismatch {
                 message,
                 field,
-                wire: raw.value.wire(),
+                wire: value.wire(),
                 kind: "an integer",
             })?,
         };
@@ -407,7 +421,16 @@ pub mod rt {
         field: &'static str,
         raw: &RawField,
     ) -> Result<bool, TypedError> {
-        match raw.value.as_int() {
+        boolean_from(message, field, &raw.value)
+    }
+
+    /// [`boolean`] for a value without its tag.
+    pub fn boolean_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<bool, TypedError> {
+        match value.as_int() {
             Some(0) => Ok(false),
             Some(1) => Ok(true),
             Some(_) => Err(TypedError::OutOfRange {
@@ -418,7 +441,7 @@ pub mod rt {
             None => Err(TypedError::WireMismatch {
                 message,
                 field,
-                wire: raw.value.wire(),
+                wire: value.wire(),
                 kind: "a bool",
             }),
         }
@@ -430,15 +453,21 @@ pub mod rt {
         field: &'static str,
         raw: &RawField,
     ) -> Result<Bytes, TypedError> {
-        raw.value
-            .as_bytes()
-            .cloned()
-            .ok_or(TypedError::WireMismatch {
-                message,
-                field,
-                wire: raw.value.wire(),
-                kind: "a length-delimited value",
-            })
+        bytes_from(message, field, &raw.value)
+    }
+
+    /// [`bytes`] for a value without its tag.
+    pub fn bytes_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<Bytes, TypedError> {
+        value.as_bytes().cloned().ok_or(TypedError::WireMismatch {
+            message,
+            field,
+            wire: value.wire(),
+            kind: "a length-delimited value",
+        })
     }
 
     /// A wire-6 field as UTF-8 text.
@@ -447,7 +476,16 @@ pub mod rt {
         field: &'static str,
         raw: &RawField,
     ) -> Result<String, TypedError> {
-        let bytes = bytes(message, field, raw)?;
+        text_from(message, field, &raw.value)
+    }
+
+    /// [`text`] for a value without its tag.
+    pub fn text_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<String, TypedError> {
+        let bytes = bytes_from(message, field, value)?;
         String::from_utf8(bytes.to_vec()).map_err(|_| TypedError::InvalidUtf8 { message, field })
     }
 
@@ -457,7 +495,16 @@ pub mod rt {
         field: &'static str,
         raw: &RawField,
     ) -> Result<Secret<String>, TypedError> {
-        text(message, field, raw).map(Secret::new)
+        secret_text_from(message, field, &raw.value)
+    }
+
+    /// [`secret_text`] for a value without its tag.
+    pub fn secret_text_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<Secret<String>, TypedError> {
+        text_from(message, field, value).map(Secret::new)
     }
 
     /// A wire-6 field as secret bytes.
@@ -466,7 +513,16 @@ pub mod rt {
         field: &'static str,
         raw: &RawField,
     ) -> Result<Secret<Vec<u8>>, TypedError> {
-        bytes(message, field, raw).map(|b| Secret::new(b.to_vec()))
+        secret_bytes_from(message, field, &raw.value)
+    }
+
+    /// [`secret_bytes`] for a value without its tag.
+    pub fn secret_bytes_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<Secret<Vec<u8>>, TypedError> {
+        bytes_from(message, field, value).map(|b| Secret::new(b.to_vec()))
     }
 
     /// A wire-6 field as a blob.
@@ -476,7 +532,17 @@ pub mod rt {
         codec: &'static str,
         raw: &RawField,
     ) -> Result<Blob, TypedError> {
-        bytes(message, field, raw).map(|bytes| Blob { codec, bytes })
+        blob_from(message, field, codec, &raw.value)
+    }
+
+    /// [`blob`] for a value without its tag.
+    pub fn blob_from(
+        message: &'static str,
+        field: &'static str,
+        codec: &'static str,
+        value: &RawValue,
+    ) -> Result<Blob, TypedError> {
+        bytes_from(message, field, value).map(|bytes| Blob { codec, bytes })
     }
 
     /// A wire-6 field as an envelope payload (not parsed here).
@@ -496,10 +562,20 @@ pub mod rt {
         raw: &RawField,
         budget: &mut FieldBudget,
     ) -> Result<T, TypedError> {
-        let bytes = raw.value.as_bytes().ok_or(TypedError::WireMismatch {
+        nested_from(message, field, &raw.value, budget)
+    }
+
+    /// [`nested`] for a value without its tag.
+    pub fn nested_from<T: FieldSet>(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+        budget: &mut FieldBudget,
+    ) -> Result<T, TypedError> {
+        let bytes = value.as_bytes().ok_or(TypedError::WireMismatch {
             message,
             field,
-            wire: raw.value.wire(),
+            wire: value.wire(),
             kind: "a length-delimited value",
         })?;
         let fields = budget
@@ -518,34 +594,139 @@ pub mod rt {
             })
     }
 
+    /// A wire-5 value.
+    pub fn f64_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<F64Bits, TypedError> {
+        match value {
+            RawValue::F64(v) => Ok(*v),
+            other => Err(TypedError::WireMismatch {
+                message,
+                field,
+                wire: other.wire(),
+                kind: "an f64",
+            }),
+        }
+    }
+
+    /// A wire-23 value as the typed message `T`, whose type id it must carry. Its fields were charged
+    /// with the sequence that holds them; they are decoded one level below `budget`'s current one, and
+    /// its unknown fields are copied.
+    pub fn embedded_from<T: Message>(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+        budget: &mut FieldBudget,
+    ) -> Result<T, TypedError> {
+        let embedded = value.as_struct().ok_or(TypedError::WireMismatch {
+            message,
+            field,
+            wire: value.wire(),
+            kind: "an embedded struct",
+        })?;
+        let nested = |inner: TypedError| TypedError::NestedField {
+            message,
+            field,
+            inner: Box::new(inner),
+        };
+        if embedded.type_id != T::TYPE_ID {
+            return Err(nested(TypedError::WrongType {
+                expected: T::TYPE_ID,
+                got: embedded.type_id,
+            }));
+        }
+        budget
+            .check_child_depth()
+            .map_err(|error| TypedError::Nested {
+                message,
+                field,
+                error,
+            })?;
+        budget
+            .descend(|budget| T::from_source(FieldSource::Borrowed(&embedded.fields), budget))
+            .map_err(nested)
+    }
+
+    /// A wire-23 value of a type the schema does not name, kept as it came.
+    pub fn raw_struct_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<RawMessage, TypedError> {
+        value.as_struct().cloned().ok_or(TypedError::WireMismatch {
+            message,
+            field,
+            wire: value.wire(),
+            kind: "an embedded struct",
+        })
+    }
+
+    /// A wire-31 value, each item decoded by `item` one level below `budget`'s current one. The items
+    /// were charged with the sequence that holds the list.
+    pub fn list_from<T>(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+        budget: &mut FieldBudget,
+        mut item: impl FnMut(&RawValue, &mut FieldBudget) -> Result<T, TypedError>,
+    ) -> Result<Vec<T>, TypedError> {
+        let items = value.as_list().ok_or(TypedError::WireMismatch {
+            message,
+            field,
+            wire: value.wire(),
+            kind: "a list",
+        })?;
+        budget
+            .check_child_depth()
+            .map_err(|error| TypedError::Nested {
+                message,
+                field,
+                error,
+            })?;
+        budget.descend(|budget| {
+            let mut out = Vec::with_capacity(items.len());
+            for value in items {
+                out.push(item(value, budget)?);
+            }
+            Ok(out)
+        })
+    }
+
     /// An envelope's inner message, whose fields `budget` already charged at the level below the
     /// envelope's body: decoded one level deeper, its fields handed over.
     pub fn inner<T: FieldSet>(raw: RawMessage, budget: &mut FieldBudget) -> Result<T, TypedError> {
         budget.descend(|budget| T::from_source(FieldSource::Owned(raw.fields), budget))
     }
 
-    /// The budget of an envelope's inner message: the envelope's own `fields` charged first.
+    /// The budget of an envelope's inner message: the envelope's own `slots` charged first.
     pub fn envelope_budget(
         type_id: u32,
-        fields: usize,
+        slots: usize,
         limits: ParseLimits,
     ) -> Result<FieldBudget, TypedError> {
-        message_budget(type_id, fields, limits)
+        message_budget(type_id, slots, limits)
+    }
+
+    /// Field slots of fields kept as they came (unknown fields), structs and lists included.
+    pub fn slots(fields: &[RawField]) -> usize {
+        fields.iter().map(RawField::slots).sum()
     }
 
     /// A message of a type the schema set does not name, kept as it came, within `limits`.
     pub fn unknown_message(raw: RawMessage, limits: ParseLimits) -> Result<RawMessage, TypedError> {
-        message_budget(raw.type_id, raw.fields.len(), limits)?;
+        message_budget(raw.type_id, raw.slots(), limits)?;
         Ok(raw)
     }
 
-    /// A copy of a message of a type the schema set does not name, within `limits`; the copy takes
-    /// exactly as many slots as the message has fields.
+    /// A copy of a message of a type the schema set does not name, within `limits`; the copy's top
+    /// level takes exactly as many slots as the message has fields.
     pub fn copy_unknown_message(
         raw: &RawMessage,
         limits: ParseLimits,
     ) -> Result<RawMessage, TypedError> {
-        message_budget(raw.type_id, raw.fields.len(), limits)?;
+        message_budget(raw.type_id, raw.slots(), limits)?;
         let mut fields = field_vec(raw.fields.len());
         fields.extend(raw.fields.iter().cloned());
         Ok(RawMessage {
@@ -565,24 +746,38 @@ pub mod rt {
 
     /// An integer field, by the value rule or on a forced wire.
     pub fn int_field<T: IntValue>(num: u32, value: T, force: Option<ForceWire>) -> RawField {
+        RawField::new(num, int_raw(value, force))
+    }
+
+    /// An integer value, by the value rule or on a forced wire.
+    pub fn int_raw<T: IntValue>(value: T, force: Option<ForceWire>) -> RawValue {
         let wide = value.to_wide();
         let raw = match force {
             Some(force) => RawValue::forced(wide, force),
             None => None,
         };
         // Every u8..u64 and i8..i64 value fits the value rule.
-        let raw = raw.or_else(|| RawValue::from_int(wide)).unwrap_or_default();
-        RawField::new(num, raw)
+        raw.or_else(|| RawValue::from_int(wide)).unwrap_or_default()
     }
 
     /// A boolean field (wire 0 or 1).
     pub fn bool_field(num: u32, value: bool) -> RawField {
-        RawField::new(num, if value { RawValue::One } else { RawValue::Zero })
+        RawField::new(num, bool_raw(value))
+    }
+
+    /// A boolean value (wire 0 or 1).
+    pub fn bool_raw(value: bool) -> RawValue {
+        if value { RawValue::One } else { RawValue::Zero }
     }
 
     /// A wire-6 field holding a copy of `bytes`.
     pub fn bytes_field(num: u32, bytes: &[u8]) -> RawField {
-        RawField::bytes(num, Bytes::copy_from_slice(bytes))
+        RawField::new(num, bytes_raw(bytes))
+    }
+
+    /// A wire-6 value holding a copy of `bytes`.
+    pub fn bytes_raw(bytes: &[u8]) -> RawValue {
+        RawValue::Bytes(Bytes::copy_from_slice(bytes))
     }
 
     /// A wire-6 field sharing `bytes`.
@@ -590,9 +785,29 @@ pub mod rt {
         RawField::bytes(num, bytes.clone())
     }
 
+    /// A wire-6 value sharing `bytes`.
+    pub fn shared_bytes_raw(bytes: &Bytes) -> RawValue {
+        RawValue::Bytes(bytes.clone())
+    }
+
     /// A wire-6 field holding a nested struct.
     pub fn nested_field<T: FieldSet>(num: u32, value: &T) -> RawField {
-        RawField::bytes(num, encode_fields(&value.to_fields()))
+        RawField::new(num, nested_raw(value))
+    }
+
+    /// A wire-6 value holding a nested struct.
+    pub fn nested_raw<T: FieldSet>(value: &T) -> RawValue {
+        RawValue::Bytes(Bytes::from(encode_fields(&value.to_fields())))
+    }
+
+    /// A wire-23 value embedding a typed message.
+    pub fn embedded_raw<T: Message>(value: &T) -> RawValue {
+        RawValue::Struct(value.to_raw())
+    }
+
+    /// A wire-5 value.
+    pub fn f64_raw(value: F64Bits) -> RawValue {
+        RawValue::F64(value)
     }
 
     /// A field with a raw value of any wire.
@@ -602,6 +817,26 @@ pub mod rt {
 
     /// `Debug` adapter that prints a sensitive field as a placeholder.
     pub struct Masked<'a, T: ?Sized>(pub &'a T, pub Sensitivity);
+
+    /// `Debug` placeholder for a sensitive struct or list, whatever it holds: `<personal>`, ...
+    pub struct Hidden(pub Sensitivity);
+
+    impl fmt::Debug for Hidden {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            placeholder(self.0, None, f)
+        }
+    }
+
+    /// `Debug` placeholders for a repeated sensitive struct or list field: one [`Hidden`] per element.
+    pub struct HiddenEach(pub usize, pub Sensitivity);
+
+    impl fmt::Debug for HiddenEach {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_list()
+                .entries((0..self.0).map(|_| Hidden(self.1)))
+                .finish()
+        }
+    }
 
     /// Values that can print themselves masked.
     pub trait MaskedDebug {

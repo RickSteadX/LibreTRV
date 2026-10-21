@@ -1464,6 +1464,7 @@ name = "trove-client"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "flate2",
  "futures",
  "getrandom",
  "ipnet",
@@ -1484,6 +1485,7 @@ name = "trove-codec"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "flate2",
  "hex",
  "proptest",
  "roxmltree",

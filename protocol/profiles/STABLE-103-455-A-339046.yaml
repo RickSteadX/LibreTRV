@@ -3,18 +3,19 @@
 build: STABLE-103-455-A-339046
 manifest_version: STABLE-103-455-A-339046
 status: provisional
-schema_set: p1-103-453
+schema_set: p1-103-455
 executables:
   Trove_x64.exe: 01832de75604e77e83713acf8a6489947dd6064d2f190b6bcde1c9fdf7f56027
   xldr_Trove_GL_loader_x64.exe: d5ecfe3d9dff8a979b2dece390b0e0b2de6e76727f78ad6276ecf0c04ff71ebd
 version_check:
   value: STABLE-103-455
-  status: inferred
+  status: confirmed
   rule: >-
     the first three dash-separated parts of the manifest version, upper-cased: the exe formats {0}-{1}-{2}
     over toupper("stable"), 103 and 455 in a static initializer, and both handshake builders copy that string
-    (docs/research/s2-static-exe-check.md sections 3.2-3.4). That the serializer writes it as field 0 is
-    INFERRED until S2 decrypts a capture.
+    (docs/research/s2-static-exe-check.md sections 3.2-3.4). Confirmed by S2 on the S1 capture: all five
+    handshakes (2 AS, 3 world) carry STABLE-103-455 in upper case as field 0
+    (docs/research/s1-capture-results.md section 5, docs/research/s2b-s7a-login-anatomy.md section 3.3).
 framing:
   cipher: aes-128-cfb128
   padding: x923-16
@@ -31,31 +32,33 @@ framing:
     offset: "0x010DFEE0"
     len: 16
     sha256: 93a22d7bb9980e4de88b429434e5651d1096c9deaaa71070bdade60c82d1147e
-  status: inferred
+  status: confirmed
   notes: >-
     Key and IV occur once each, verbatim, in .rdata (IV directly after the key), referenced only by the
     routine at RVA 0x004e5770 that creates both cipher contexts with OpenSSL NID 421 (aes-128-cfb). An
-    optional RSA key exchange (settings KeyExchange, PublicKeyFile) could replace both at run time; INFERRED
-    off by default. Fixed IV at the start of each direction of each connection, X9.23 padding and
-    per-direction sync-flushed zlib come from P1 (docs/research/p1-frame-layer.md); S2 confirms on a capture.
+    optional RSA key exchange (settings KeyExchange, PublicKeyFile) could replace both at run time; it did
+    not run in S1. Fixed IV at the start of each direction of each connection, X9.23 padding and
+    per-direction sync-flushed zlib come from P1 (docs/research/p1-frame-layer.md). Confirmed by S2 on the S1
+    capture: the static key and IV decrypt all eight game connections in both directions with no frame
+    anomaly, each register carrying over for the whole connection, and both sides deflate at level 1
+    (78 01) with a sync flush per chunk (docs/research/s1-capture-results.md section 5).
     Key bytes are never stored in this repository: they are read from the user's install (or
     secrets/framing-p1.yaml) and checked against these digests.
 exe_registry:
   source: >-
     docs/research/s2-static-exe-check.md section 2.1 and appendix: every 'mov edx, <id>' before a call to the
     message base constructor at RVA 0x009f54a0 whose id also has a 'mov eax, <id>; ret' getter. Values are
-    little-endian hit counts in Trove_x64.exe. 11 of the unnamed ids are new since the 2022 exe
-    (STABLE-103-265): 0x029FA5CB, 0x03042353, 0x04146E59, 0x046464D1, 0x07549AF2, 0x08EA7306, 0x096A13A9,
-    0x09D7401F, 0x09E5C17B, 0x0A0BE1D6, 0x0E3C87FC.
+    little-endian hit counts in Trove_x64.exe. 11 of the ids are new since the 2022 exe (STABLE-103-265):
+    0x029FA5CB, 0x03042353, 0x04146E59, 0x046464D1, 0x07549AF2, 0x08EA7306, 0x096A13A9 (named
+    WORLD_PERMISSION_STATE since S1), 0x09D7401F, 0x09E5C17B, 0x0A0BE1D6, 0x0E3C87FC. The 25 ids that S1
+    showed and schema set p1-103-455 names are listed with their hit counts there, not here.
   total: 429
   unnamed:
     "0x00234EE2": 2
-    "0x00292A4A": 10
     "0x002AD578": 2
     "0x002DA2CF": 2
     "0x00427D2E": 10
     "0x00490D04": 2
-    "0x004DBA16": 10
     "0x00512E28": 2
     "0x005133EB": 10
     "0x0054A655": 2
@@ -70,9 +73,7 @@ exe_registry:
     "0x009D7CD9": 2
     "0x00A8F0A2": 2
     "0x00AB9DFD": 2
-    "0x00B1D821": 10
     "0x00E30E3E": 2
-    "0x00EDABB2": 10
     "0x00F62EA1": 2
     "0x00F93B76": 2
     "0x0100174E": 2
@@ -108,7 +109,6 @@ exe_registry:
     "0x029F27A1": 2
     "0x029FA5CB": 2
     "0x02A051AD": 2
-    "0x02A1978C": 10
     "0x02A3B474": 2
     "0x02A71F46": 2
     "0x02BA1AAF": 2
@@ -129,7 +129,6 @@ exe_registry:
     "0x0337F960": 2
     "0x033B1283": 2
     "0x034368F4": 2
-    "0x035C79B1": 10
     "0x036343F2": 2
     "0x037A5770": 2
     "0x037FE438": 10
@@ -165,8 +164,6 @@ exe_registry:
     "0x04D9CAC2": 2
     "0x04D9D25C": 2
     "0x04F22F49": 2
-    "0x04FC4D4C": 10
-    "0x04FD14B3": 12
     "0x04FD5CE6": 2
     "0x0504F8C4": 2
     "0x0510BD4E": 2
@@ -182,9 +179,7 @@ exe_registry:
     "0x0553F862": 2
     "0x055E704B": 2
     "0x058D6E34": 2
-    "0x059DBB6A": 12
     "0x05A23C01": 10
-    "0x05B7E25A": 2
     "0x05BDDC38": 2
     "0x05D03908": 2
     "0x05E470B1": 2
@@ -202,7 +197,6 @@ exe_registry:
     "0x067D5D77": 2
     "0x067EDE99": 2
     "0x067F7779": 2
-    "0x0688C5F2": 10
     "0x069C7371": 2
     "0x06B398A3": 2
     "0x06BA6BF6": 2
@@ -232,7 +226,6 @@ exe_registry:
     "0x07777B33": 2
     "0x077F15CB": 2
     "0x078514E3": 2
-    "0x0798C554": 2
     "0x079ECF9B": 14
     "0x07A87359": 2
     "0x07BADD32": 2
@@ -243,7 +236,6 @@ exe_registry:
     "0x07EFB5D8": 2
     "0x07F1474F": 2
     "0x07F50142": 2
-    "0x08042A46": 10
     "0x0808B746": 2
     "0x08171181": 2
     "0x081A09D8": 2
@@ -251,8 +243,6 @@ exe_registry:
     "0x082203E9": 2
     "0x083158C2": 2
     "0x0833EF95": 2
-    "0x0836B4C2": 10
-    "0x08380FE1": 16
     "0x08381B00": 2
     "0x083988FD": 2
     "0x083BF809": 2
@@ -262,11 +252,9 @@ exe_registry:
     "0x08658973": 2
     "0x0872065D": 2
     "0x0875207A": 2
-    "0x087837A2": 10
     "0x08887D78": 2
     "0x0892C239": 2
     "0x08967ACE": 2
-    "0x08A6C239": 10
     "0x08A78D2B": 2
     "0x08B992AC": 2
     "0x08DB5465": 2
@@ -283,16 +271,13 @@ exe_registry:
     "0x095D766F": 2
     "0x09607C4D": 2
     "0x0964710C": 10
-    "0x096A13A9": 10
     "0x09782BCB": 10
     "0x097E8013": 2
     "0x098CC47B": 2
     "0x099A44F8": 2
-    "0x09A490F1": 2
     "0x09B9B31B": 2
     "0x09BC5B25": 2
     "0x09CD1223": 2
-    "0x09CE8109": 10
     "0x09D0F6C6": 2
     "0x09D7401F": 2
     "0x09E5C17B": 2
@@ -311,7 +296,6 @@ exe_registry:
     "0x0A7CD2E9": 2
     "0x0A8CC3A2": 2
     "0x0AA0445D": 2
-    "0x0AA401B5": 10
     "0x0AAFCF80": 2
     "0x0AB74F24": 2
     "0x0AB84215": 2
@@ -346,7 +330,6 @@ exe_registry:
     "0x0C1A10A7": 10
     "0x0C3CB30A": 2
     "0x0C441005": 2
-    "0x0C4FBF93": 10
     "0x0C6967D1": 2
     "0x0C6C0FBA": 2
     "0x0C85D8D4": 2
@@ -363,7 +346,6 @@ exe_registry:
     "0x0CE76759": 2
     "0x0CF4FDDE": 2
     "0x0D132CFC": 2
-    "0x0D1CA89F": 12
     "0x0D2663B5": 2
     "0x0D2E84FB": 2
     "0x0D2ED39B": 2
@@ -406,13 +388,11 @@ exe_registry:
     "0x0E726801": 2
     "0x0E874785": 2
     "0x0EC6CFE5": 10
-    "0x0EC85F8C": 10
     "0x0EDBF7EB": 2
     "0x0EDC4622": 2
     "0x0EFD582C": 2
     "0x0F0C3ED4": 2
     "0x0F10B6B5": 2
-    "0x0F1C50FA": 10
     "0x0F1C9C9E": 2
     "0x0F33F03B": 2
     "0x0F4E5584": 2

@@ -9,9 +9,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use support::{
-    FakeServer, ServerConn, ack, as_handshake, as_login, config, login_finished, mapdata_ack,
-    nm_assign, nm_with_texts, quick_config, raw, resp1, resp2, world_handshake,
-    world_login_request,
+    FakeServer, ServerConn, ack, as_handshake, as_login, assign, config, joins, login_finished,
+    mapdata_ack, quick_config, raw, world_data, world_handshake, world_info, world_login_request,
 };
 use trove_client::choices::msgs;
 use trove_client::{ClientConfig, ClientError, Conn, Session, Stage, guard};
@@ -68,33 +67,17 @@ async fn version_rejected_by_a_handshake_ack_without_field_0() {
 }
 
 #[tokio::test]
-async fn version_rejected_by_auth_version_error() {
-    let server = FakeServer::bind().await;
-    let as_addr = server.as_addr();
-    let script = tokio::spawn(async move {
-        let mut conn = server.accept_as().await;
-        conn.expect(msgs::AuthHandshake::TYPE_ID).await;
-        conn.send(&raw(msgs::AuthVersionError::TYPE_ID, vec![]))
-            .await;
-        conn
-    });
-    let (error, _) = login_error(as_addr, config()).await;
-    assert!(error.to_string().contains("AUTH_VERSION_ERROR"), "{error}");
-    drop(script.await.expect("script"));
-}
-
-#[tokio::test]
 async fn version_rejected_by_the_world() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+        as_login(&mut as_conn, &assign(&server)).await;
         let mut world = server.accept_world().await;
         world.expect(msgs::WorldHandshake::TYPE_ID).await;
         world
-            .send(&raw(msgs::WorldHandshakeAck::TYPE_ID, vec![]))
+            .send_deflated(&raw(msgs::WorldHandshakeAck::TYPE_ID, vec![]))
             .await;
         (server, as_conn, world)
     });
@@ -139,12 +122,13 @@ async fn world_login_finished_with_status_00_00_is_a_refused_login() {
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+        as_login(&mut as_conn, &assign(&server)).await;
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
+        // P1's refusal form; the official one was never seen (login §12, item 1).
         world
-            .send(&raw(
+            .send_deflated(&raw(
                 msgs::WorldLoginFinished::TYPE_ID,
                 vec![RawField::bytes(0, vec![0u8, 0])],
             ))
@@ -189,7 +173,7 @@ async fn world_address_outside_the_allowed_ranges_is_refused_before_connecting()
         let script = tokio::spawn(async move {
             let mut as_conn = server.accept_as().await;
             as_handshake(&mut as_conn).await;
-            as_login(&mut as_conn, &nm_assign(&nm_text)).await;
+            as_login(&mut as_conn, &world_info(&nm_text)).await;
             (server, as_conn)
         });
         let (error, session) = login_error(as_addr, config()).await;
@@ -214,13 +198,56 @@ async fn world_address_with_an_invalid_port_is_a_protocol_error() {
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &nm_with_texts(&["127.0.0.1:0"])).await;
+        as_login(&mut as_conn, &world_info("127.0.0.1:0")).await;
         (server, as_conn)
     });
     let (error, _) = login_error(as_addr, config()).await;
     assert!(
         matches!(&error, ClientError::Protocol { conn: Conn::As, detail } if detail.contains("127.0.0.1:0")),
         "{error}"
+    );
+    drop(script.await.expect("script"));
+}
+
+/// A `NET_NM` whose inner body does not fit its type is noted and passed over, as P1 ignores
+/// what it cannot read; the login goes on with the next one.
+#[tokio::test]
+async fn a_net_nm_that_does_not_decode_is_noted_and_passed_over() {
+    let server = FakeServer::bind().await;
+    let as_addr = server.as_addr();
+    let script = tokio::spawn(async move {
+        let mut as_conn = server.accept_as().await;
+        as_handshake(&mut as_conn).await;
+        as_conn.expect(msgs::AuthLogin::TYPE_ID).await;
+        // NM_RECV_LOGIN's field 2 is a string; an integer there does not decode.
+        as_conn
+            .send(&raw(
+                msgs::NetNm::TYPE_ID,
+                vec![
+                    RawField::nested(1, &[RawField::uint(2, 5)]),
+                    RawField::new(
+                        2,
+                        trove_codec::RawValue::Varint(u64::from(msgs::NmRecvLogin::TYPE_ID)),
+                    ),
+                ],
+            ))
+            .await;
+        as_conn.send(&assign(&server)).await;
+        // No presence and no language: the NM_RECV_LOGIN did not count.
+        as_conn.expect_nothing(Duration::from_millis(150)).await;
+        (server, as_conn)
+    });
+    let mut session = session_for(as_addr, config()).await;
+    session
+        .advance_to(Stage::AsLogin)
+        .await
+        .expect("the world assignment");
+    let notes: Vec<String> = session.trace().notes().map(|(_, n)| n.to_owned()).collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("NET_NM that does not decode")),
+        "{notes:?}"
     );
     drop(script.await.expect("script"));
 }
@@ -250,7 +277,7 @@ async fn serve_until(server: &FakeServer, at: SilentAfter) -> Vec<ServerConn> {
         held.push(as_conn);
         return held;
     }
-    as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+    as_login(&mut as_conn, &assign(server)).await;
     held.push(as_conn);
     let mut world = server.accept_world().await;
     world_handshake(&mut world).await;
@@ -259,7 +286,7 @@ async fn serve_until(server: &FakeServer, at: SilentAfter) -> Vec<ServerConn> {
         return held;
     }
     world_login_request(&mut world).await;
-    world.send(&login_finished()).await;
+    world.send_deflated(&login_finished()).await;
     let mut mapdata = server.accept_world().await;
     if at == SilentAfter::PostLoginAck {
         mapdata.expect(msgs::WorldPostLoginAck::TYPE_ID).await;
@@ -267,13 +294,12 @@ async fn serve_until(server: &FakeServer, at: SilentAfter) -> Vec<ServerConn> {
         return held;
     }
     mapdata_ack(&mut mapdata).await;
-    world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
-    world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
+    joins(&mut world).await;
     if at == SilentAfter::Joins {
         held.extend([world, mapdata]);
         return held;
     }
-    world.send(&raw(msgs::WorldData::TYPE_ID, vec![])).await;
+    world.send_deflated(&world_data()).await;
     mapdata
         .send(&raw(msgs::WorldMapData::TYPE_ID, vec![]))
         .await;
@@ -290,7 +316,7 @@ async fn a_silent_server_times_out_in_every_stage() {
             Stage::AsHandshake,
             "AUTH_HANDSHAKE_ACK",
         ),
-        (SilentAfter::Login, Stage::AsLogin, "NET_NM"),
+        (SilentAfter::Login, Stage::AsLogin, "NM_WORLD_INFO"),
         (
             SilentAfter::WorldHandshake,
             Stage::WorldLogin,
@@ -301,11 +327,7 @@ async fn a_silent_server_times_out_in_every_stage() {
             Stage::MapData,
             "WORLD_POST_LOGIN_ACK_ACK",
         ),
-        (
-            SilentAfter::Joins,
-            Stage::JoinWorld,
-            "WORLD_DATA or WORLD_MAP_DATA",
-        ),
+        (SilentAfter::Joins, Stage::JoinWorld, "WORLD_DATA"),
         (
             SilentAfter::Ready,
             Stage::LoadPlayer,
@@ -349,7 +371,7 @@ async fn an_xc_challenge_on_the_world_connection_ends_the_login() {
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+        as_login(&mut as_conn, &assign(&server)).await;
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
@@ -408,11 +430,11 @@ async fn an_xc_challenge_on_the_mapdata_connection_ends_the_login() {
     let script = tokio::spawn(async move {
         let mut as_conn = server.accept_as().await;
         as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &nm_assign(&server.world_addr().to_string())).await;
+        as_login(&mut as_conn, &assign(&server)).await;
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
-        world.send(&login_finished()).await;
+        world.send_deflated(&login_finished()).await;
         let mut mapdata = server.accept_world().await;
         mapdata.expect(msgs::WorldPostLoginAck::TYPE_ID).await;
         mapdata
@@ -574,7 +596,7 @@ async fn frame_and_message_limits_hold() {
         let mut conn = server.accept_as().await;
         conn.expect(msgs::AuthHandshake::TYPE_ID).await;
         let big = raw(
-            msgs::AuthQueue::TYPE_ID,
+            msgs::NmLoginQueue::TYPE_ID,
             vec![RawField::bytes(0, vec![0u8; 4096])],
         );
         conn.send(&big).await;
@@ -625,7 +647,7 @@ async fn a_message_over_the_field_limit_is_a_limit_error() {
     let script = tokio::spawn(async move {
         let mut conn = server.accept_as().await;
         conn.expect(msgs::AuthHandshake::TYPE_ID).await;
-        let crowded = raw(msgs::AuthQueue::TYPE_ID, vec![RawField::uint(1, 7); 9]);
+        let crowded = raw(msgs::NmLoginQueue::TYPE_ID, vec![RawField::uint(1, 7); 9]);
         conn.send(&crowded).await;
         conn
     });
@@ -684,39 +706,4 @@ async fn the_as_address_itself_must_pass_the_guard() {
         error,
         ClientError::Guard(trove_client::GuardError::Malformed { .. })
     ));
-}
-
-#[tokio::test]
-async fn resp2_after_the_second_message_means_no_followup() {
-    // RESP2 third: P1 skips the follow-up and carries on; the trace says why it was skipped.
-    let server = FakeServer::bind().await;
-    let as_addr = server.as_addr();
-    let script = tokio::spawn(async move {
-        let mut as_conn = server.accept_as().await;
-        as_handshake(&mut as_conn).await;
-        as_conn.expect(msgs::AuthLogin::TYPE_ID).await;
-        as_conn.send(&resp1()).await;
-        as_conn.send(&raw(msgs::AuthQueue::TYPE_ID, vec![])).await;
-        as_conn.send(&resp2()).await;
-        as_conn.expect_nothing(Duration::from_millis(100)).await;
-        as_conn
-            .send(&nm_assign(&server.world_addr().to_string()))
-            .await;
-        let mut world = server.accept_world().await;
-        world_handshake(&mut world).await;
-        world_login_request(&mut world).await;
-        (server, as_conn, world)
-    });
-    let mut session = session_for(as_addr, quick_config(SHORT)).await;
-    let error = session
-        .advance_to(Stage::WorldLogin)
-        .await
-        .expect_err("the fake world never finishes the login");
-    assert!(error.is_timeout(), "{error}");
-    let notes: Vec<String> = session.trace().notes().map(|(_, n)| n.to_owned()).collect();
-    assert!(
-        notes.iter().any(|n| n.contains("no follow-up")),
-        "{notes:?}"
-    );
-    drop(script.await.expect("script"));
 }

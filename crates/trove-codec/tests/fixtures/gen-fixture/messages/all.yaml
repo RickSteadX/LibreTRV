@@ -1,5 +1,5 @@
 BOX:
-  envelope: {payload_field: 1, type_field: 2, inner: [BOX_A, BOX_B]}
+  envelope: {payload_field: 1, type_field: 2, inner: [BOX_A, BOX_B, EMPTY]}
   fields:
     - {num: 1, name: payload, kind: envelope_payload, optional: true}
     - {num: 2, name: kind, kind: int, int: u32, optional: true}
@@ -32,6 +32,17 @@ EVERYTHING:
     - {num: 13, name: whatever, kind: any}
     - {num: 14, name: mode, kind: int, int: u32, enum: mode}
     - {num: 15, name: type, kind: int, int: u32, optional: true, notes: "a Rust keyword: generated as r#type"}
+    - {num: 16, name: ratio, kind: f64}
+    - {num: 17, name: maybe_ratio, kind: f64, optional: true}
+    - {num: 18, name: tagged, kind: struct, message: TAGGED}
+    - {num: 19, name: opaque_struct, kind: struct, notes: "type not named: kept as a raw message"}
+    - {num: 20, name: numbers, kind: list, items: {kind: int, int: i32}}
+    - {num: 21, name: tagged_list, kind: list, items: {kind: struct, message: TAGGED}, optional: true}
+    - {num: 22, name: names, kind: list, items: {kind: string}, sensitive: personal}
+    - {num: 23, name: grid, kind: list, items: {kind: list, items: {kind: f64}}, repeated: true}
+    - {num: 24, name: point_list, kind: list, items: {kind: message, message: POINT}}
+    - {num: 25, name: private_tag, kind: struct, message: TAGGED, sensitive: personal, optional: true}
+    - {num: 26, name: private_tags, kind: struct, message: TAGGED, sensitive: personal, repeated: true}
     - {num: 300, name: big_num, kind: bool, optional: true, notes: "needs a two-byte tag"}
 POINT:
   fields:
@@ -40,3 +51,8 @@ POINT:
     - {num: 2, name: note, kind: string, optional: true}
     - {num: 3, name: field, kind: int, int: u8, optional: true, notes: "collides with the generated loop variable unless the generator is hygienic"}
     - {num: 4, name: fields, kind: string, optional: true, notes: "collides with the generated parameter unless the generator is hygienic"}
+TAGGED:
+  fields:
+    - {num: 0, name: name, kind: string, sensitive: personal}
+    - {num: 1, name: id, kind: int, int: u64, optional: true}
+    - {num: 2, name: score, kind: f64, optional: true}

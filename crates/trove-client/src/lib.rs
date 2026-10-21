@@ -1,10 +1,14 @@
 //! Headless protocol-level test client for our own server (troved).
 //!
-//! The client logs in the way the game client does, as far as prior art and static analysis tell
-//! (docs/07-test-client.md): the auth server (AS) handshake and login, the world assignment in
-//! `NET_NM`, the world handshake, login and channel join, and the post-login map-data
-//! connection, all over the frame layer of `trove-frame` (AES-128-CFB128, X9.23 padding,
-//! per-direction zlib). In game it sends movement, answers keepalives and hands out typed events.
+//! The client logs in the way the real client of build 103-455 did in the S1 capture
+//! (docs/research/s2b-s7a-login-anatomy.md): the auth server (AS) handshake and login, the
+//! session-data follow-ups, the world assignment in `NM_WORLD_INFO`, the world handshake, login
+//! and channel join, and the post-login map-data connection, all over the frame layer of
+//! `trove-frame` (AES-128-CFB128, X9.23 padding, per-direction zlib). In game it answers the AS
+//! keepalives with its clock ping and echoes the map-data pings, moves with `MovementUpdate`
+//! events, switches class, hands out typed events, and says goodbye with the logout notice.
+//! Because it mirrors the real client, a server that serves it is exercised the way the real
+//! client exercises it.
 //!
 //! # Safety promises
 //!
@@ -23,34 +27,35 @@
 //! - **Bounded work.** Frame size, inflated size, messages per frame, fields per message (nested
 //!   sequences included, counted before anything is allocated), nesting depth, messages before the
 //!   client is in game, trace records and queued events are all limited ([`Limits`]), and every
-//!   wait has a timeout ([`Timeouts`]). The parse limits are sized for real server traffic, whose
-//!   largest messages are still unknown (INFERRED, see [`choices::MAX_FIELDS_PER_MESSAGE`]).
+//!   wait has a timeout ([`Timeouts`]). The parse limits are sized for the server traffic S1
+//!   showed (INFERRED, see [`choices::MAX_FIELDS_PER_MESSAGE`]).
 //!
 //! # What is verified and what is not
 //!
-//! The frame layer and the message codec are tested against P1-derived vectors in their own
-//! crates. The login sequence itself is **not confirmed on the wire**: it follows prior-art client
-//! P1 (NepoOwen/trove-network-client, MIT; through `docs/research/p1-message-layer.md` and
-//! `docs/research/p1-frame-layer.md`) and is UNVERIFIED until spikes S2, S2b and S4 decrypt a real
-//! session. Choices the notes do not settle are INFERRED. All of them, with their sources, live in
-//! one module, [`choices`], so that the first capture changes one file:
+//! The frame layer and the message codec are tested in their own crates. The conversation follows
+//! one official session, S1 (docs/research/s1-capture-results.md), read through the `p1-103-455`
+//! schema set; where S1 is silent it follows prior-art client P1 (NepoOwen/trove-network-client,
+//! MIT; through `docs/research/p1-message-layer.md` and `docs/research/p1-frame-layer.md`). That
+//! the real client accepts a server answering this way is spike S4's question. Choices the
+//! sources do not settle are INFERRED. All of them, with their sources, live in one module,
+//! [`choices`], so that the next capture changes one file:
 //!
-//! - frame use per message: P1's lead frames and which logins go compressed;
-//! - where the world address and channel id are found in `NET_NM` (INFERRED rule);
-//! - what counts as a login refusal (INFERRED), version rejection, and the in-game condition;
-//! - keepalive answering (INFERRED: echo in game; P1 ignores them);
-//! - movement and entity layouts (INFERRED: no layout is known for the position and rotation
-//!   ticks);
-//! - net events: P1's `SetClass`, and troved's way of telling another player's class (INFERRED).
+//! - frame use per message: the lead frames and which logins go compressed;
+//! - the world assignment: the address form of `NM_WORLD_INFO` and the world id as the channel;
+//! - what counts as a refused login, a rejected version, and the in-game condition;
+//! - liveness: the clock ping answering the AS keepalives, the map-data ping echo;
+//! - movement and entity layouts: `MovementUpdate`, and the transform and class components of
+//!   entity updates;
+//! - net events: `SetClass` and its three replies.
 //!
 //! # Using it
 //!
 //! [`Session`] drives the login step by step ([`Session::advance_to`], [`Session::step`]) or as
 //! a whole ([`Session::login`]), keeping a [`Trace`] of every stage: messages sent and received
-//! per connection, with timings. In game, [`Session::poll_event`] answers keepalives and returns
-//! [`Event`]s, [`Session::send_movement`] sends position and rotation, and
+//! per connection, with timings. In game, [`Session::poll_event`] answers the server's liveness
+//! messages and returns [`Event`]s, [`Session::send_movement`] sends a `MovementUpdate`, and
 //! [`Session::send_net_event`] sends a named game event, such as [`Session::switch_class`]'s
-//! `SetClass`. The library takes the
+//! `SetClass`. [`Session::close`] sends the logout notice and closes. The library takes the
 //! frame layer's [`FramingKeys`] from the caller; `trove-hc` loads them from the install or a
 //! secrets directory.
 //!
@@ -60,6 +65,7 @@
 pub mod choices;
 mod config;
 mod conn;
+mod entity;
 mod error;
 mod event;
 pub mod guard;
@@ -69,7 +75,9 @@ mod names;
 mod session;
 mod trace;
 
-pub use choices::{KeepalivePolicy, Movement, NetEvent, NetParam, Vec3, WorldAddress};
+pub use choices::{
+    KeepalivePolicy, Logout, Movement, NetEvent, NetParam, Transform, Vec3, WorldAddress,
+};
 pub use config::{ClientConfig, Limits, MAX_VERSION_LEN, Timeouts};
 pub use error::ClientError;
 pub use event::Event;

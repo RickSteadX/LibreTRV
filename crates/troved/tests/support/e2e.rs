@@ -22,7 +22,7 @@ use trove_client::{
     ClientConfig, ClientError, KeepalivePolicy, Session, Stage, TestIdentity,
     Timeouts as ClientTimeouts,
 };
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::typed::Message;
 use trove_codec::{RawMessage, split_messages};
 use trove_frame::{Flag, FrameCodec, OutFrame, Role};
@@ -406,10 +406,10 @@ fn pass(
     for message in messages {
         let message = if leg == Leg::As
             && dir == Dir::ToClient
-            && let Some(assignment) = protocol::parse_world_assignment(&message)
+            && let Some(redirected) = redirect_world_info(&message, shared.world_port)
         {
             // The world and map-data connections come through the tap as well.
-            protocol::world_assignment("127.0.0.1", shared.world_port, assignment.channel)
+            redirected
         } else {
             message
         };
@@ -417,6 +417,17 @@ fn pass(
         message.encode_into(&mut payload).expect("encodes");
     }
     OutFrame::new(flag, payload)
+}
+
+/// A `NET_NM` carrying `NM_WORLD_INFO` with its address pointed at the tap's world port, the
+/// other fields kept; `None` for any other message.
+fn redirect_world_info(message: &RawMessage, port: u16) -> Option<RawMessage> {
+    let nm = wire::NetNm::from_raw(message).ok()?;
+    let wire::NetNmInner::NmWorldInfo(mut info) = nm.inner().ok()? else {
+        return None;
+    };
+    info.address = protocol::world_address("127.0.0.1", port);
+    Some(protocol::net_nm(nm.unknown_0.unwrap_or(0), info))
 }
 
 /// Waits until `check` holds for the tap's record, or panics after [`TIMEOUT`].

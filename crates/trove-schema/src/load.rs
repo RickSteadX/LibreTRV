@@ -11,13 +11,13 @@ use serde::de::DeserializeOwned;
 
 use crate::error::{Issues, LoadError};
 use crate::model::{
-    BlobDef, ConstValue, EnumDef, EnumValue, EnvelopeDef, Example, ExeRegistry, FieldDef,
+    BlobDef, BlobMark, ConstValue, EnumDef, EnumValue, EnvelopeDef, Example, ExeRegistry, FieldDef,
     FieldKind, ForceWire, Framing, IntType, KeyLocation, MessageDef, MessageRole, Profile,
     Provenance, SchemaSet, Sensitivity, SetMeta, TypeDef, TypeScope, UnnumberedField, VersionCheck,
 };
 use crate::yaml::{
-    BlobDoc, EnumDoc, EnumValueDoc, FieldDoc, KeyLocationDoc, KindDoc, MessageDoc, OrderedMap,
-    ProfileDoc, SetDoc, TypeDoc, UnnumberedDoc,
+    BlobDoc, EnumDoc, EnumValueDoc, FieldDoc, ItemsDoc, KeyLocationDoc, KindDoc, MessageDoc,
+    OrderedMap, ProfileDoc, SetDoc, TypeDoc, UnnumberedDoc,
 };
 
 /// Field name the generated code uses for unknown fields; schemas may not use it.
@@ -163,13 +163,27 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Kind attributes shared by numbered and unnumbered fields.
+/// Kind attributes shared by numbered and unnumbered fields and list items.
 struct KindAttrs<'a> {
     kind: KindDoc,
     int: Option<IntType>,
     message: Option<&'a str>,
     codec: Option<&'a str>,
     enum_name: Option<&'a str>,
+    items: Option<&'a ItemsDoc>,
+}
+
+impl<'a> KindAttrs<'a> {
+    fn of_items(doc: &'a ItemsDoc) -> Self {
+        Self {
+            kind: doc.kind,
+            int: doc.int,
+            message: doc.message.as_deref(),
+            codec: doc.codec.as_deref(),
+            enum_name: doc.enum_name.as_deref(),
+            items: doc.items.as_deref(),
+        }
+    }
 }
 
 fn build_kind(
@@ -186,9 +200,14 @@ fn build_kind(
     };
     let is = |k: KindDoc| attrs.kind == k;
     need(attrs.int.is_some(), "int", is(KindDoc::Int));
-    need(attrs.message.is_some(), "message", is(KindDoc::Message));
+    need(
+        attrs.message.is_some(),
+        "message",
+        is(KindDoc::Message) || is(KindDoc::Struct),
+    );
     need(attrs.codec.is_some(), "codec", is(KindDoc::Blob));
     need(attrs.enum_name.is_some(), "enum", is(KindDoc::Int));
+    need(attrs.items.is_some(), "items", is(KindDoc::List));
     if !extra.is_empty() {
         issues.push(
             file,
@@ -238,6 +257,25 @@ fn build_kind(
             }
         },
         KindDoc::EnvelopePayload => FieldKind::EnvelopePayload,
+        KindDoc::F64 => FieldKind::F64,
+        KindDoc::Struct => FieldKind::Struct {
+            message: attrs.message.map(str::to_owned),
+        },
+        KindDoc::List => {
+            let Some(items) = attrs.items else {
+                issues.push(file, key, "kind list needs `items: {kind: <KIND>, ...}`");
+                return None;
+            };
+            let key = format!("{key}.items");
+            let items = build_kind(&KindAttrs::of_items(items), file, &key, issues)?;
+            if items == FieldKind::EnvelopePayload {
+                issues.push(file, &key, "a list item cannot be an envelope payload");
+                return None;
+            }
+            FieldKind::List {
+                items: Box::new(items),
+            }
+        }
         KindDoc::Any => FieldKind::Any,
     };
     Some(kind)
@@ -267,7 +305,18 @@ fn build_const(
         }
         (FieldKind::Bool, Value::Bool(b)) => Some(ConstValue::Bool(*b)),
         (FieldKind::String, Value::String(s)) => Some(ConstValue::Str(s.clone())),
-        (FieldKind::Int { .. } | FieldKind::Bool | FieldKind::String, _) => {
+        (FieldKind::Bytes, Value::String(s)) => match decode_hex(s) {
+            Some(bytes) => Some(ConstValue::Bytes(bytes)),
+            None => {
+                issues.push(
+                    file,
+                    key,
+                    "a bytes const is hex text: pairs of hex digits, spaces allowed",
+                );
+                None
+            }
+        },
+        (FieldKind::Int { .. } | FieldKind::Bool | FieldKind::String | FieldKind::Bytes, _) => {
             issues.push(
                 file,
                 key,
@@ -282,14 +331,21 @@ fn build_const(
             issues.push(
                 file,
                 key,
-                "const is only supported on int, bool and string fields",
+                "const is only supported on int, bool, string and bytes fields",
             );
             None
         }
     }
 }
 
+/// Whether `kind` can carry `sensitive`. On a struct or a list the mark applies to every value inside, so
+/// a list takes the marks its items can carry. Under `personal` the redactor rewrites text and bytes only
+/// (integers only where they equal a known account id or token), so a list of integers, booleans or doubles
+/// cannot be personal; a struct can, for the text it holds.
 fn check_sensitivity(kind: &FieldKind, sensitive: Sensitivity) -> bool {
+    if let FieldKind::List { items } = kind {
+        return check_sensitivity(items, sensitive);
+    }
     match sensitive {
         Sensitivity::None => true,
         Sensitivity::Secret => matches!(
@@ -298,10 +354,14 @@ fn check_sensitivity(kind: &FieldKind, sensitive: Sensitivity) -> bool {
                 | FieldKind::Bytes
                 | FieldKind::Blob { .. }
                 | FieldKind::Int { .. }
+                | FieldKind::Struct { .. }
                 | FieldKind::Any
         ),
         Sensitivity::AccountId => matches!(kind, FieldKind::Int { .. } | FieldKind::String),
-        Sensitivity::Personal => matches!(kind, FieldKind::String | FieldKind::Bytes),
+        Sensitivity::Personal => matches!(
+            kind,
+            FieldKind::String | FieldKind::Bytes | FieldKind::Struct { .. }
+        ),
     }
 }
 
@@ -327,6 +387,7 @@ fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> O
         message: doc.message.as_deref(),
         codec: doc.codec.as_deref(),
         enum_name: doc.enum_name.as_deref(),
+        items: doc.items.as_ref(),
     };
     let kind = build_kind(&attrs, file, key, issues)?;
     if let Some(force) = doc.force_wire {
@@ -363,6 +424,13 @@ fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> O
             ),
         );
     }
+    if doc.free_text && (doc.sensitive != Sensitivity::Personal || kind != FieldKind::String) {
+        issues.push(
+            file,
+            key,
+            "free_text applies to string fields marked personal only",
+        );
+    }
     let const_value = match &doc.const_value {
         Some(value) => build_const(value, &kind, file, &format!("{key}.const"), issues),
         None => None,
@@ -379,6 +447,7 @@ fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> O
         repeated: doc.repeated,
         const_value,
         sensitive: doc.sensitive,
+        free_text: doc.free_text,
         notes: doc.notes.trim().to_owned(),
     })
 }
@@ -403,6 +472,7 @@ fn build_unnumbered(
         message: doc.message.as_deref(),
         codec: doc.codec.as_deref(),
         enum_name: None,
+        items: doc.items.as_ref(),
     };
     let kind = build_kind(&attrs, file, key, issues)?;
     Some(UnnumberedField {
@@ -535,6 +605,18 @@ fn build_message(
             if !seen.insert(inner) {
                 issues.push(file, &key, format!("inner type {inner} is listed twice"));
             }
+        }
+        // The generated envelope counts one budget slot per field of its own, and a struct or list holds
+        // more.
+        for field in fields
+            .iter()
+            .filter(|f| matches!(f.kind, FieldKind::Struct { .. } | FieldKind::List { .. }))
+        {
+            issues.push(
+                file,
+                format!("{name}.fields (num {})", field.num),
+                "an envelope cannot have struct or list fields of its own",
+            );
         }
     }
     for field in &fields {
@@ -698,12 +780,48 @@ fn build_blob(name: &str, doc: &BlobDoc, file: &Path, issues: &mut Issues) -> Op
         issues.push(file, name, "`wraps` and `transform` go together");
         return None;
     }
+    if doc.transform.is_some() && !doc.marks.is_empty() {
+        issues.push(
+            file,
+            format!("{name}.marks"),
+            "marks go on the layout a transform wraps, which this blob takes them from",
+        );
+        return None;
+    }
+    let mut marks = Vec::new();
+    for (index, mark) in doc.marks.iter().enumerate() {
+        if !matches!(mark.sensitive, Sensitivity::Personal | Sensitivity::Secret) {
+            issues.push(
+                file,
+                format!("{name}.marks[{index}]"),
+                format!(
+                    "a blob part is marked personal or secret (it is overwritten in place), not {}",
+                    mark.sensitive
+                ),
+            );
+            return None;
+        }
+        if doc.marks[..index].iter().any(|m| m.part == mark.part) {
+            issues.push(
+                file,
+                format!("{name}.marks[{index}]"),
+                format!("part {} is marked twice", mark.part),
+            );
+            return None;
+        }
+        marks.push(BlobMark {
+            part: mark.part,
+            sensitive: mark.sensitive,
+            notes: mark.notes.trim().to_owned(),
+        });
+    }
     Some(BlobDef {
         name: name.to_owned(),
         layout: doc.layout.trim().to_owned(),
         enum_name: doc.enum_name.clone(),
         wraps: doc.wraps.clone(),
         transform: doc.transform,
+        marks,
         notes: doc.notes.trim().to_owned(),
         cite: doc.cite.trim().to_owned(),
     })
@@ -788,6 +906,13 @@ pub(crate) fn load_set(dir: &Path) -> Result<SchemaSet, LoadError> {
             );
         }
     }
+    // Inner ids may repeat across envelopes; an embedded struct of such an id reads as the first by name.
+    let mut inner_by_id: BTreeMap<u32, String> = BTreeMap::new();
+    for def in types.values().filter(|t| t.scope == TypeScope::Inner) {
+        inner_by_id
+            .entry(def.id)
+            .or_insert_with(|| def.name.clone());
+    }
 
     // Messages.
     let mut messages: BTreeMap<String, MessageDef> = BTreeMap::new();
@@ -858,6 +983,7 @@ pub(crate) fn load_set(dir: &Path) -> Result<SchemaSet, LoadError> {
         blobs,
         enums,
         top_by_id,
+        inner_by_id,
     })
 }
 
@@ -870,8 +996,9 @@ fn cross_check(
     blob_file: &Path,
     issues: &mut Issues,
 ) {
-    // Field references.
+    // Field references, list items included.
     let mut referenced_structs: BTreeSet<String> = BTreeSet::new();
+    let mut embedded: BTreeSet<String> = BTreeSet::new();
     for msg in messages.values() {
         let kinds = msg
             .fields
@@ -882,12 +1009,22 @@ fn cross_check(
                     format!("{}.unnumbered_fields ({})", msg.name, f.name),
                     &f.kind,
                 )
-            }));
+            }))
+            .flat_map(|(key, kind)| kind.with_items().map(move |k| (key.clone(), k)));
         for (key, kind) in kinds {
             match kind {
                 FieldKind::Message { name } => {
                     if messages.contains_key(name) {
                         referenced_structs.insert(name.clone());
+                    } else {
+                        issues.push(&msg.file, &key, format!("unknown message `{name}`"));
+                    }
+                }
+                FieldKind::Struct {
+                    message: Some(name),
+                } => {
+                    if messages.contains_key(name) {
+                        embedded.insert(name.clone());
                     } else {
                         issues.push(&msg.file, &key, format!("unknown message `{name}`"));
                     }
@@ -915,7 +1052,10 @@ fn cross_check(
         msg.role = match types.get(&msg.name) {
             Some(def) if def.scope == TypeScope::TopLevel => MessageRole::TopLevel(def.id),
             Some(def) => MessageRole::Inner(def.id),
-            None if referenced_structs.contains(&msg.name) => MessageRole::Struct,
+            // A `struct` field naming a message without a type id is reported at the field, below.
+            None if referenced_structs.contains(&msg.name) || embedded.contains(&msg.name) => {
+                MessageRole::Struct
+            }
             None => {
                 issues.push(
                     &msg.file,
@@ -949,6 +1089,29 @@ fn cross_check(
             }
         }
     }
+    // An embedded struct carries its type id on the wire, so the message it names needs one.
+    for msg in messages.values() {
+        for field in &msg.fields {
+            for kind in field.kind.with_items() {
+                if let FieldKind::Struct {
+                    message: Some(name),
+                } = kind
+                    && messages
+                        .get(name)
+                        .is_some_and(|def| def.role == MessageRole::Struct)
+                {
+                    issues.push(
+                        &msg.file,
+                        format!("{}.fields (num {})", msg.name, field.num),
+                        format!(
+                            "kind struct embeds `{name}`, which has no type id; list it in types.yaml or \
+                             inner_types.yaml"
+                        ),
+                    );
+                }
+            }
+        }
+    }
     let type_file = |name: &str| type_files.get(name).cloned().unwrap_or_default();
     for def in types.values() {
         if !messages.contains_key(&def.name) {
@@ -963,15 +1126,15 @@ fn cross_check(
         }
     }
 
-    // Envelopes.
-    let mut carried: BTreeSet<&str> = BTreeSet::new();
+    // Envelopes. An envelope may carry a top-level type too, for an id that travels both ways.
+    let mut carried: BTreeSet<&str> = embedded.iter().map(String::as_str).collect();
     for msg in messages.values() {
         let Some(env) = &msg.envelope else { continue };
         let key = format!("{}.envelope.inner", msg.name);
         let mut ids: BTreeMap<u32, &str> = BTreeMap::new();
         for inner in &env.inner {
             match types.get(inner) {
-                Some(def) if def.scope == TypeScope::Inner => {
+                Some(def) => {
                     carried.insert(inner);
                     if let Some(other) = ids.insert(def.id, inner) {
                         issues.push(
@@ -981,11 +1144,6 @@ fn cross_check(
                         );
                     }
                 }
-                Some(_) => issues.push(
-                    &msg.file,
-                    &key,
-                    format!("{inner} is a top-level type; list it in inner_types.yaml instead"),
-                ),
                 None => issues.push(&msg.file, &key, format!("unknown inner type `{inner}`")),
             }
         }
@@ -995,12 +1153,13 @@ fn cross_check(
             issues.push(
                 &type_file(&def.name),
                 &def.name,
-                "inner type is not listed in any envelope's `inner`",
+                "inner type is not listed in any envelope's `inner`, and no `struct` field embeds it",
             );
         }
     }
 
-    // Struct cycles (a nested message containing itself cannot be generated as a plain struct).
+    // Struct cycles (a nested or embedded message containing itself cannot be generated as a plain
+    // struct).
     for start in messages.keys() {
         let mut stack: Vec<(&str, Vec<&str>)> = vec![(start.as_str(), vec![start.as_str()])];
         let mut visited: BTreeSet<&str> = BTreeSet::new();
@@ -1008,8 +1167,12 @@ fn cross_check(
             let Some(msg) = messages.get(name) else {
                 continue;
             };
-            for field in &msg.fields {
-                if let FieldKind::Message { name: next } = &field.kind {
+            for kind in msg.fields.iter().flat_map(|f| f.kind.with_items()) {
+                if let FieldKind::Message { name: next }
+                | FieldKind::Struct {
+                    message: Some(next),
+                } = kind
+                {
                     if next == start {
                         let mut cycle = path.clone();
                         cycle.push(next);

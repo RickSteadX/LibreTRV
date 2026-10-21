@@ -7,19 +7,39 @@
 //!   ([`crate::ticket::mint_local_ticket`]); other secret text (signatures) becomes a same-length run of `A`;
 //!   secret integers (session tokens) map to stable placeholders from 20000001;
 //! - account ids map to stable pseudonyms 10000001, 10000002, ... per distinct value;
-//! - personal text becomes `player<k>@example.invalid` (emails) or `player<k>`;
+//! - personal text becomes `player<k>@example.invalid` when the whole text is one email address
+//!   ([`is_email_address`]), otherwise `player<k>` (a chat line that holds an address, too);
 //! - envelope payloads and nested messages are redacted recursively with their own schema;
+//! - embedded structs (wire 23) are redacted with the schema of the type their field names, or else of the
+//!   type their id names ([`trove_schema::SchemaSet::embedded_message`]); list items (wire 31) with the
+//!   list's item kind. A mark on a struct or list field applies to every value inside it. Under `personal`
+//!   only text and bytes are rewritten (integers only where they equal a known account id or token, and
+//!   booleans and doubles stay); under `secret` or `account_id` a double becomes 0 and a boolean stays. A
+//!   struct whose type id is not the type its field names is laid out by its id, under the strongest mark
+//!   the named type carries ([`trove_schema::SchemaSet::strongest_sensitivity`]);
+//! - a blob whose layout marks parts of itself ([`crate::blob`], an entity's name inside a zlib blob, say)
+//!   has those parts learned and overwritten in place with the same length, and its transform redone; one
+//!   whose marked parts cannot be found is dropped;
 //! - as a second line of defence, every other wire-6 value is scanned for the original values seen so far
-//!   in the capture (marked values, plus a ticket's signature, `<token>` and `<ipAddress>`) and for
-//!   ticket-shaped text, which are overwritten in place with the same length, and integers equal to a known
-//!   account id or token are replaced too (also in fields marked personal, which only rewrite text).
+//!   in the capture (marked values, plus a ticket's signature, `<token>` and `<ipAddress>`; not text of
+//!   fewer than three distinct byte values, nor free text such as a short chat line that is not specific
+//!   enough, [`is_specific_free_text`]) and for ticket-shaped text, which are overwritten in place with
+//!   the same length, and integers equal to a known account id or token are replaced too (also in fields
+//!   marked personal, which only rewrite text).
+//!
+//! Unknown wire-6 values that parse as field sequences are read as such by both passes alike, so a marked
+//! value inside them (in an embedded struct whose id the schema set knows) is learned before anything is
+//! rewritten. A nested sequence that has to be re-encoded is checked against its own bytes: one that is not
+//! its canonical encoding would change bytes that nothing targeted, and [`RedactionReport::non_canonical`]
+//! counts it, so that a caller that must keep every other byte can drop the message.
 //!
 //! [`Pseudonyms`] is shared across a capture, so values stay consistent across messages and connections.
 //! [`Redactor::learn`] runs the first pass alone: a capture tool that learns from every message before
 //! rewriting any also scrubs values that appear unmarked before their marked occurrence.
 //! [`Redactor::apply_payload`] redacts a whole segment payload and drops what does not parse.
-//! Known limits: values inside zlib-compressed blobs are not scanned, and a sensitive value whose field the
-//! schema does not mark is only caught when the same value also appears in a marked field.
+//! Known limits: values inside zlib-compressed blobs are not scanned (only their marked parts are found),
+//! and a sensitive value whose field the schema does not mark is only caught when the same value also
+//! appears in a marked field.
 //!
 //! The `_with_limits` variants enforce [`ParseLimits`] (see `crate::limits`). Each pass over a message
 //! parses at most `max_fields` of its fields, down to `max_depth` levels. What lies beyond is dropped and
@@ -29,15 +49,20 @@
 //! if another message taught it. One message then costs at most three times `max_fields` field slots:
 //! the fields each pass parses and their rewritten copies.
 
+use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::hash::BuildHasher;
 
 use bytes::Bytes;
 use time::OffsetDateTime;
 use trove_schema::{FieldDef, FieldKind, ForceWire, IntType, MessageDef, SchemaSet, Sensitivity};
 use zeroize::Zeroize;
 
-use crate::limits::{FieldBudget, ParseLimits, field_vec};
-use crate::raw::{self, RawField, RawMessage, RawValue, encode_fields, split_messages_with};
+use crate::limits::{FieldBudget, ParseLimits, field_vec, value_vec};
+use crate::raw::{
+    self, F64Bits, RawField, RawMessage, RawValue, encode_fields, split_messages_with,
+};
 use crate::secret::Secret;
 use crate::ticket::{GlyphTicket, mint_local_ticket, scrub_candidates};
 
@@ -59,14 +84,23 @@ const MIN_SCANNED_NAME: usize = 4;
 const MIN_SCANNED_SECRET: usize = 16;
 /// Shortest ticket value (signature, `<token>`, `<ipAddress>`) searched for; `1.2.3.4` has 7 characters.
 const MIN_SCANNED_TICKET_VALUE: usize = 7;
+/// Fewest distinct byte values a name, email or secret needs to be searched for in unmarked text. One
+/// of fewer (four zero bytes in a binary field marked personal, say) matches runs in unrelated data, and
+/// leakscan's post-scan skips such values too. Account id digits are searched regardless.
+const MIN_SCANNED_DISTINCT: usize = 3;
+/// Shortest free text (a chat line) of one word searched for in unmarked text: a short line is often a
+/// common word that also occurs in asset paths and other protocol data.
+pub const MIN_SCANNED_FREE_TEXT: usize = 8;
 
-/// Nesting depth beyond which unknown nested sequences are only scanned, not parsed.
+/// Nesting depth beyond which nested sequences are only scanned, not parsed, and structs and lists are
+/// dropped. Every kind of nesting counts: nested sequences, envelope payloads, structs and lists.
 const MAX_DEPTH: usize = 8;
 
 /// Stable replacements for the sensitive values of one capture.
 ///
 /// Holds the original values (to keep replacements consistent and to scan for them); they are zeroed on
-/// drop and never shown: [`fmt::Debug`] prints counts only.
+/// drop and never shown: [`fmt::Debug`] prints counts only. Lookups go through indexes keyed by a keyed hash
+/// of the original, never the original itself, so learning many values stays linear.
 #[derive(Default)]
 pub struct Pseudonyms {
     accounts: Vec<(u64, u64)>,
@@ -75,6 +109,92 @@ pub struct Pseudonyms {
     names: Vec<(Secret<String>, String)>,
     /// Original byte strings to overwrite wherever they appear, with the fill byte to use.
     known: Vec<(Secret<Vec<u8>>, u8)>,
+    /// Positions in the lists above by hashed original.
+    index: Index,
+    /// `known` by the first two bytes of each entry; rebuilt after `known` changes.
+    prefixes: Option<PrefixIndex>,
+}
+
+/// The entries of [`Pseudonyms`]' `known` list by their first two bytes: a counting-sort table of
+/// 65,536 buckets. It reveals those bytes, so it is zeroed on drop like the originals.
+struct PrefixIndex {
+    /// Where each bucket starts in `ids`; one more entry than there are buckets.
+    starts: Vec<u32>,
+    /// Positions in `known`, by bucket.
+    ids: Vec<u32>,
+}
+
+impl PrefixIndex {
+    fn new(known: &[(Secret<Vec<u8>>, u8)]) -> Self {
+        let key = |needle: &[u8]| match needle {
+            [a, b, ..] => Some(usize::from(u16::from_be_bytes([*a, *b]))),
+            _ => None,
+        };
+        let mut starts = vec![0u32; 65_537];
+        for (needle, _) in known {
+            if let Some(k) = key(needle.expose()) {
+                starts[k + 1] += 1;
+            }
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut fill = starts.clone();
+        let mut ids = vec![0u32; starts[65_536] as usize];
+        for (at, (needle, _)) in known.iter().enumerate() {
+            if let Some(k) = key(needle.expose()) {
+                ids[fill[k] as usize] = at as u32;
+                fill[k] += 1;
+            }
+        }
+        fill.zeroize();
+        Self { starts, ids }
+    }
+
+    /// Positions of the entries that start with `a`, `b`.
+    fn get(&self, a: u8, b: u8) -> &[u32] {
+        let k = usize::from(u16::from_be_bytes([a, b]));
+        let (start, end) = (self.starts[k] as usize, self.starts[k + 1] as usize);
+        self.ids.get(start..end).unwrap_or_default()
+    }
+}
+
+impl Drop for PrefixIndex {
+    fn drop(&mut self) {
+        self.starts.zeroize();
+        self.ids.zeroize();
+    }
+}
+
+/// Hashed originals and their positions in the lists of [`Pseudonyms`].
+#[derive(Default)]
+struct Index {
+    hasher: RandomState,
+    accounts: HashMap<u64, Vec<usize>>,
+    tokens: HashMap<u64, Vec<usize>>,
+    emails: HashMap<u64, Vec<usize>>,
+    names: HashMap<u64, Vec<usize>>,
+    known: HashMap<u64, Vec<usize>>,
+}
+
+impl Index {
+    fn key<T: std::hash::Hash + ?Sized>(&self, value: &T) -> u64 {
+        self.hasher.hash_one(value)
+    }
+}
+
+/// The position in `list` of the entry equal to `original`, among those `index` holds under `key`.
+fn find<T>(
+    index: &HashMap<u64, Vec<usize>>,
+    key: u64,
+    list: &[T],
+    is: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    index
+        .get(&key)?
+        .iter()
+        .copied()
+        .find(|&at| list.get(at).is_some_and(&is))
 }
 
 impl Pseudonyms {
@@ -84,20 +204,48 @@ impl Pseudonyms {
     }
 
     fn remember_text(&mut self, text: &[u8], fill: u8, min_len: usize) {
-        if text.len() >= min_len && !self.known.iter().any(|(k, _)| k.expose() == text) {
-            self.known.push((Secret::new(text.to_vec()), fill));
-            // Longest first, so that a value containing another is overwritten whole.
-            self.known
-                .sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
+        if text.len() < min_len {
+            return;
+        }
+        let key = self.index.key(text);
+        if find(&self.index.known, key, &self.known, |(k, _)| {
+            k.expose() == text
+        })
+        .is_some()
+        {
+            return;
+        }
+        self.index
+            .known
+            .entry(key)
+            .or_default()
+            .push(self.known.len());
+        self.known.push((Secret::new(text.to_vec()), fill));
+        self.prefixes = None;
+    }
+
+    /// [`Self::remember_text`] for a name, email or secret, overwritten with `x`: skipped when the text
+    /// has fewer than [`MIN_SCANNED_DISTINCT`] distinct byte values.
+    fn remember_varied_text(&mut self, text: &[u8], min_len: usize) {
+        if distinct_bytes(text) >= MIN_SCANNED_DISTINCT {
+            self.remember_text(text, b'x', min_len);
         }
     }
 
     /// The pseudonym of an account id (assigned on first sight: 10000001, 10000002, ...).
     pub fn account_id(&mut self, original: u64) -> u64 {
-        if let Some((_, p)) = self.accounts.iter().find(|(o, _)| *o == original) {
-            return *p;
+        let key = self.index.key(&original);
+        if let Some(at) = find(&self.index.accounts, key, &self.accounts, |(o, _)| {
+            *o == original
+        }) {
+            return self.accounts[at].1;
         }
         let pseudonym = ACCOUNT_PSEUDONYM_BASE + self.accounts.len() as u64;
+        self.index
+            .accounts
+            .entry(key)
+            .or_default()
+            .push(self.accounts.len());
         self.accounts.push((original, pseudonym));
         let digits = original.to_string();
         self.remember_text(digits.as_bytes(), b'0', MIN_SCANNED_DIGITS);
@@ -106,41 +254,82 @@ impl Pseudonyms {
 
     /// The placeholder of a session token (assigned on first sight: 20000001, 20000002, ...).
     pub fn token(&mut self, original: i128) -> u64 {
-        if let Some((_, p)) = self.tokens.iter().find(|(o, _)| *o == original) {
-            return *p;
+        let key = self.index.key(&original);
+        if let Some(at) = find(&self.index.tokens, key, &self.tokens, |(o, _)| {
+            *o == original
+        }) {
+            return self.tokens[at].1;
         }
         let placeholder = TOKEN_PSEUDONYM_BASE + self.tokens.len() as u64;
+        self.index
+            .tokens
+            .entry(key)
+            .or_default()
+            .push(self.tokens.len());
         self.tokens.push((original, placeholder));
         placeholder
     }
 
     /// The pseudonym of an email: `player<k>@example.invalid`.
     pub fn email(&mut self, original: &str) -> String {
-        if let Some((_, p)) = self.emails.iter().find(|(o, _)| o.expose() == original) {
-            return p.clone();
+        let key = self.index.key(original);
+        if let Some(at) = find(&self.index.emails, key, &self.emails, |(o, _)| {
+            o.expose() == original
+        }) {
+            return self.emails[at].1.clone();
         }
         let pseudonym = format!("player{}@example.invalid", self.emails.len() + 1);
+        self.index
+            .emails
+            .entry(key)
+            .or_default()
+            .push(self.emails.len());
         self.emails
             .push((Secret::new(original.to_owned()), pseudonym.clone()));
-        self.remember_text(original.as_bytes(), b'x', 1);
+        self.remember_varied_text(original.as_bytes(), 1);
+        pseudonym
+    }
+
+    /// The `player<k>` pseudonym of a name or free text, assigned on first sight.
+    fn name_pseudonym(&mut self, original: &str) -> String {
+        let key = self.index.key(original);
+        if let Some(at) = find(&self.index.names, key, &self.names, |(o, _)| {
+            o.expose() == original
+        }) {
+            return self.names[at].1.clone();
+        }
+        let pseudonym = format!("player{}", self.names.len() + 1);
+        self.index
+            .names
+            .entry(key)
+            .or_default()
+            .push(self.names.len());
+        self.names
+            .push((Secret::new(original.to_owned()), pseudonym.clone()));
         pseudonym
     }
 
     /// The pseudonym of a player name or other personal text: `player<k>`.
     pub fn name(&mut self, original: &str) -> String {
-        if let Some((_, p)) = self.names.iter().find(|(o, _)| o.expose() == original) {
-            return p.clone();
+        let pseudonym = self.name_pseudonym(original);
+        // Also when the text came as free text first, which may not have been searched for.
+        self.remember_varied_text(original.as_bytes(), MIN_SCANNED_NAME);
+        pseudonym
+    }
+
+    /// The pseudonym of free personal text such as a chat line: `player<k>`, from the same series as
+    /// names. It is searched for elsewhere only when it is specific enough ([`is_specific_free_text`]).
+    pub fn free_text(&mut self, original: &str) -> String {
+        let pseudonym = self.name_pseudonym(original);
+        if is_specific_free_text(original) {
+            self.remember_varied_text(original.as_bytes(), MIN_SCANNED_NAME);
         }
-        let pseudonym = format!("player{}", self.names.len() + 1);
-        self.names
-            .push((Secret::new(original.to_owned()), pseudonym.clone()));
-        self.remember_text(original.as_bytes(), b'x', MIN_SCANNED_NAME);
         pseudonym
     }
 
     /// Registers a secret string (a signature, for instance) to be overwritten wherever it reappears.
     pub fn learn_secret_text(&mut self, original: &[u8]) {
-        self.remember_text(original, b'x', MIN_SCANNED_SECRET);
+        self.remember_varied_text(original, MIN_SCANNED_SECRET);
     }
 
     /// Replacement for an integer found in an unmarked field, if it equals a known account id or token.
@@ -149,13 +338,15 @@ impl Pseudonyms {
         if value.unsigned_abs() < MIN_SCANNED_INT.unsigned_abs() {
             return None;
         }
-        if let Some((_, p)) = self.accounts.iter().find(|(o, _)| i128::from(*o) == value) {
-            return Some(*p);
+        if let Ok(id) = u64::try_from(value) {
+            let key = self.index.key(&id);
+            if let Some(at) = find(&self.index.accounts, key, &self.accounts, |(o, _)| *o == id) {
+                return Some(self.accounts[at].1);
+            }
         }
-        self.tokens
-            .iter()
-            .find(|(o, _)| *o == value)
-            .map(|(_, p)| *p)
+        let key = self.index.key(&value);
+        find(&self.index.tokens, key, &self.tokens, |(o, _)| *o == value)
+            .map(|at| self.tokens[at].1)
     }
 
     /// Number of distinct account ids, tokens, emails and names seen.
@@ -194,6 +385,53 @@ impl fmt::Debug for Pseudonyms {
     }
 }
 
+/// Number of distinct byte values in `bytes`.
+fn distinct_bytes(bytes: &[u8]) -> usize {
+    let mut seen = [false; 256];
+    bytes.iter().for_each(|b| seen[usize::from(*b)] = true);
+    seen.iter().filter(|s| **s).count()
+}
+
+/// Whether `text`, trimmed, is one email address and nothing else: a local part, `@`, and a host name
+/// with a dot and a top-level label of two or more letters, without whitespace. Personal text that only
+/// holds an address among other words (a chat line) is not one.
+pub fn is_email_address(text: &str) -> bool {
+    let text = text.trim();
+    let Some((local, host)) = text.split_once('@') else {
+        return false;
+    };
+    let local_ok = !local.is_empty()
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._%+-".contains(&b));
+    let labels: Vec<&str> = host.split('.').collect();
+    let host_ok = labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && labels
+            .last()
+            .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()));
+    local_ok && host_ok
+}
+
+/// The words of `text` that are email addresses by themselves ([`is_email_address`]), split at
+/// whitespace and at `<>"'(),;`.
+pub fn email_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "<>\"'(),;".contains(c))
+        .filter(|word| is_email_address(word))
+}
+
+/// Whether free personal text (a chat line) is specific enough to be searched for in unmarked data: at
+/// least [`MIN_SCANNED_FREE_TEXT`] bytes, or more than one word. A shorter line is pseudonymised where it
+/// is marked but not searched for elsewhere, where it would mostly hit unrelated data.
+pub fn is_specific_free_text(text: &str) -> bool {
+    text.len() >= MIN_SCANNED_FREE_TEXT || text.split_whitespace().count() > 1
+}
+
 /// What one redaction did, without any value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedactionReport {
@@ -203,10 +441,14 @@ pub struct RedactionReport {
     pub tickets: usize,
     /// Known values overwritten in unmarked fields.
     pub scrubbed: usize,
-    /// Unparseable bytes dropped: tails of nested sequences that may hold sensitive fields, and (from
+    /// Unparseable bytes dropped: tails of nested sequences that may hold sensitive fields, structs and
+    /// lists nested deeper than the redactor walks, blobs whose marked parts were not found, and (from
     /// [`Redactor::apply_payload`]) payload bytes that do not form a well-formed message. With limits
     /// ([`Redactor::apply_with_limits`]), also what lies beyond them.
     pub dropped_bytes: usize,
+    /// Nested sequences re-encoded that were not their own canonical encoding (a non-minimal varint, say):
+    /// the rewritten message changed bytes that redaction did not target.
+    pub non_canonical: usize,
     /// Field paths and what was done there.
     pub notes: Vec<String>,
 }
@@ -251,7 +493,7 @@ impl Redactor {
         let path = def.map_or_else(|| format!("0x{:08X}", raw.type_id), |d| d.name.clone());
         // Learn first, so that values marked late in a message are also scrubbed from earlier fields.
         let fields = ctx.top_level(&raw.fields);
-        ctx.learn_fields(def, fields, 0);
+        ctx.learn_fields(def, fields, 0, Sensitivity::None);
         ctx.budget = FieldBudget::new(limits);
         let fields = ctx.top_level(&raw.fields);
         let dropped = raw.fields.get(fields.len()..).unwrap_or_default();
@@ -264,7 +506,7 @@ impl Redactor {
                 limits.max_fields
             ));
         }
-        let fields = ctx.rewrite_fields(def, fields, &path, 0);
+        let fields = ctx.rewrite_fields(def, fields, &path, 0, Sensitivity::None);
         let message = RawMessage {
             type_id: raw.type_id,
             fields,
@@ -305,7 +547,12 @@ impl Redactor {
             budget: FieldBudget::new(limits),
         };
         let fields = ctx.top_level(&raw.fields);
-        ctx.learn_fields(schema.message_by_id(raw.type_id), fields, 0);
+        ctx.learn_fields(
+            schema.message_by_id(raw.type_id),
+            fields,
+            0,
+            Sensitivity::None,
+        );
     }
 
     /// Redacts a whole segment payload (messages back to back, see [`crate::split_messages`]).
@@ -368,6 +615,7 @@ impl RedactionReport {
         self.tickets += other.tickets;
         self.scrubbed += other.scrubbed;
         self.dropped_bytes += other.dropped_bytes;
+        self.non_canonical += other.non_canonical;
         self.notes.extend(other.notes);
     }
 }
@@ -384,6 +632,38 @@ struct Ctx<'a, 'p> {
 /// meaning (and sensitivity), so it maps to the same definition.
 fn field_def<'d>(def: Option<&'d MessageDef>, raw: &RawField) -> Option<&'d FieldDef> {
     def.and_then(|d| d.field(raw.num))
+}
+
+/// The sensitivity a field is redacted with: its own mark, the sequence's mark for unknown fields, else
+/// `floor`, the mark of a struct or list that holds the sequence.
+fn field_class(def: Option<&MessageDef>, fd: Option<&FieldDef>, floor: Sensitivity) -> Sensitivity {
+    let own = match (fd, def) {
+        (Some(fd), _) => fd.sensitive,
+        (None, Some(def)) => def.unknown_fields_sensitive,
+        (None, None) => Sensitivity::None,
+    };
+    if own.is_sensitive() { own } else { floor }
+}
+
+/// Whether a kind holds a nested field sequence in a wire-6 value.
+fn is_nested_kind(kind: &FieldKind) -> bool {
+    matches!(kind, FieldKind::Message { .. } | FieldKind::EnvelopePayload)
+}
+
+/// The item kind of a list kind.
+fn list_items(kind: Option<&FieldKind>) -> Option<&FieldKind> {
+    match kind {
+        Some(FieldKind::List { items }) => Some(items),
+        _ => None,
+    }
+}
+
+/// The integer type of an integer kind.
+fn int_type(kind: Option<&FieldKind>) -> Option<IntType> {
+    match kind {
+        Some(FieldKind::Int { ty, .. }) => Some(*ty),
+        _ => None,
+    }
 }
 
 fn inner_type_id(def: &MessageDef, fields: &[RawField]) -> u32 {
@@ -413,6 +693,59 @@ fn nested_def<'s>(
     }
 }
 
+/// The definition of an embedded struct and the mark it is redacted under at least: the message its
+/// `struct` kind names when the type ids agree; else the type its id names in the schema set, under the
+/// strongest mark the named type carries (its fields could be the named type's).
+fn struct_def<'s>(
+    schema: &'s SchemaSet,
+    kind: Option<&FieldKind>,
+    embedded: &RawMessage,
+) -> (Option<&'s MessageDef>, Sensitivity) {
+    let named = match kind {
+        Some(FieldKind::Struct {
+            message: Some(name),
+        }) => schema.message(name),
+        _ => None,
+    };
+    match named {
+        Some(def) if def.type_id() == Some(embedded.type_id) => (Some(def), Sensitivity::None),
+        Some(def) => (
+            schema.embedded_message(embedded.type_id),
+            schema.strongest_sensitivity(def),
+        ),
+        None => (schema.embedded_message(embedded.type_id), Sensitivity::None),
+    }
+}
+
+/// The blob codec of a blob kind whose layout marks parts of itself.
+fn marked_codec<'k>(schema: &SchemaSet, kind: Option<&'k FieldKind>) -> Option<&'k str> {
+    match kind {
+        Some(FieldKind::Blob { codec }) if !schema.blob_marks(codec).is_empty() => Some(codec),
+        _ => None,
+    }
+}
+
+/// Whether an unknown wire-6 value at `depth` is read as a nested field sequence (both passes guess the
+/// same way, so that what the rewrite finds inside was learned first).
+fn guesses_sequence(bytes: &Bytes, depth: usize) -> bool {
+    depth < MAX_DEPTH && bytes.len() >= 2 && raw::is_sequence_where(bytes, |_, _| true)
+}
+
+/// Whether bytes re-encoded from `fields`, a parse of `bytes` that stopped after `consumed` bytes (the end
+/// marker included when it parsed whole), would differ from them.
+fn non_canonical(bytes: &[u8], fields: &[RawField], consumed: usize, whole: bool) -> bool {
+    let mut encoded = encode_fields(fields);
+    if !whole {
+        encoded.pop();
+    }
+    let original = if whole {
+        bytes
+    } else {
+        bytes.get(..consumed).unwrap_or(bytes)
+    };
+    encoded != original
+}
+
 /// Integer value of wires 0 to 3 (the raw value is the pseudonym key, so no signedness is applied).
 fn int_value(value: &RawValue) -> Option<i128> {
     value.as_int()
@@ -427,11 +760,22 @@ fn int_raw(value: u64, force: Option<ForceWire>) -> RawValue {
 }
 
 impl Ctx<'_, '_> {
-    /// The top-level fields that fit the pass's budget, charged.
+    /// The top-level fields whose slots (their own and those of their structs and lists) fit the pass's
+    /// budget, charged.
     fn top_level<'f>(&mut self, fields: &'f [RawField]) -> &'f [RawField] {
-        let keep = fields.len().min(self.budget.remaining());
-        // `keep` fits by construction.
-        let _ = self.budget.charge(keep);
+        let room = self.budget.remaining();
+        let mut keep = 0;
+        let mut slots = 0usize;
+        for field in fields {
+            let next = slots.saturating_add(field.slots());
+            if next > room {
+                break;
+            }
+            slots = next;
+            keep += 1;
+        }
+        // `slots` fits by construction.
+        let _ = self.budget.charge(slots);
         fields.get(..keep).unwrap_or_default()
     }
 
@@ -440,37 +784,131 @@ impl Ctx<'_, '_> {
         self.budget.scan_nested(bytes)
     }
 
+    /// Why the contents of a struct or list at `depth` may not be walked: below [`MAX_DEPTH`] or the
+    /// budget's depth limit. Their slots were charged with the sequence that holds them.
+    fn refuse_descent(&self, depth: usize) -> Option<String> {
+        if depth >= MAX_DEPTH {
+            return Some(format!("nested deeper than {MAX_DEPTH} levels"));
+        }
+        self.budget
+            .check_child_depth()
+            .err()
+            .map(|err| err.to_string())
+    }
+
     // ---------------------------------------------------------------- pass 1: learn the originals
 
-    fn learn_fields(&mut self, def: Option<&MessageDef>, fields: &[RawField], depth: usize) {
+    fn learn_fields(
+        &mut self,
+        def: Option<&MessageDef>,
+        fields: &[RawField],
+        depth: usize,
+        floor: Sensitivity,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
         for raw in fields {
             let fd = field_def(def, raw);
-            let class = match (fd, def) {
-                (Some(fd), _) => fd.sensitive,
-                (None, Some(def)) => def.unknown_fields_sensitive,
-                (None, None) => Sensitivity::None,
-            };
-            self.learn_value(class, &raw.value);
-            if let (Some(fd), Some(def)) = (fd, def)
-                && matches!(
-                    fd.kind,
-                    FieldKind::Message { .. } | FieldKind::EnvelopePayload
-                )
-                && let Some(bytes) = raw.value.as_bytes()
-            {
-                let nested = nested_def(self.schema, def, fd, fields);
-                let scan = self.scan_nested(bytes);
-                self.budget.enter();
-                self.learn_fields(nested, &scan.fields, depth + 1);
-                self.budget.leave();
+            let class = field_class(def, fd, floor);
+            match (fd, def, raw.value.as_bytes()) {
+                (Some(fd), Some(def), Some(bytes)) if is_nested_kind(&fd.kind) => {
+                    let nested = nested_def(self.schema, def, fd, fields);
+                    self.learn_nested(nested, bytes, depth, floor);
+                }
+                // An unknown field that reads as a nested sequence, as the rewrite reads it.
+                (None, _, Some(bytes))
+                    if class == Sensitivity::None && guesses_sequence(bytes, depth) =>
+                {
+                    self.learn_nested(None, bytes, depth, Sensitivity::None);
+                }
+                _ => self.learn_value(
+                    fd.map(|f| &f.kind),
+                    class,
+                    fd.is_some_and(|f| f.free_text),
+                    &raw.value,
+                    depth,
+                ),
             }
         }
     }
 
-    fn learn_value(&mut self, class: Sensitivity, value: &RawValue) {
+    /// Learns a nested field sequence laid out as `def`, one level below `depth`.
+    fn learn_nested(
+        &mut self,
+        def: Option<&MessageDef>,
+        bytes: &Bytes,
+        depth: usize,
+        floor: Sensitivity,
+    ) {
+        let scan = self.scan_nested(bytes);
+        self.budget.enter();
+        self.learn_fields(def, &scan.fields, depth + 1, floor);
+        self.budget.leave();
+    }
+
+    /// Learns a value of `kind` (`None` without a schema) marked `class`: a leaf, the marked parts of a
+    /// blob, or what a struct or list holds.
+    fn learn_value(
+        &mut self,
+        kind: Option<&FieldKind>,
+        class: Sensitivity,
+        free_text: bool,
+        value: &RawValue,
+        depth: usize,
+    ) {
+        match value {
+            RawValue::Struct(embedded) => {
+                if self.refuse_descent(depth).is_some() {
+                    return;
+                }
+                let (def, floor) = struct_def(self.schema, kind, embedded);
+                self.budget.enter();
+                self.learn_fields(def, &embedded.fields, depth + 1, class.strongest(floor));
+                self.budget.leave();
+            }
+            RawValue::List(items) => {
+                if self.refuse_descent(depth).is_some() {
+                    return;
+                }
+                let item_kind = list_items(kind);
+                self.budget.enter();
+                for item in items {
+                    match (item_kind, item.as_bytes()) {
+                        (Some(FieldKind::Message { name }), Some(bytes)) => {
+                            let nested = self.schema.message(name);
+                            self.learn_nested(nested, bytes, depth + 1, class);
+                        }
+                        // An item without a schema that reads as a nested sequence, as the rewrite
+                        // reads it.
+                        (None, Some(bytes))
+                            if class == Sensitivity::None && guesses_sequence(bytes, depth + 1) =>
+                        {
+                            self.learn_nested(None, bytes, depth + 1, Sensitivity::None);
+                        }
+                        _ => self.learn_value(item_kind, class, false, item, depth + 1),
+                    }
+                }
+                self.budget.leave();
+            }
+            leaf => {
+                if let (Some(codec), Some(bytes)) =
+                    (marked_codec(self.schema, kind), leaf.as_bytes())
+                    && let Ok(Some(found)) = crate::blob::marked_parts(self.schema, codec, bytes)
+                {
+                    for (_, part_class, part) in found.parts() {
+                        self.learn_part(part_class, part);
+                    }
+                }
+                // A boolean has no pseudonym: it stays as it is under any mark.
+                if kind != Some(&FieldKind::Bool) {
+                    self.learn_leaf(class, free_text, leaf);
+                }
+            }
+        }
+    }
+
+    fn learn_leaf(&mut self, class: Sensitivity, free_text: bool, value: &RawValue) {
         match class {
             Sensitivity::None => {}
             Sensitivity::AccountId => match value {
@@ -498,9 +936,8 @@ impl Ctx<'_, '_> {
                             self.pseudonyms.account_id(identity.account_id);
                             self.pseudonyms.email(identity.email.expose());
                             for value in scrub_candidates(text) {
-                                self.pseudonyms.remember_text(
+                                self.pseudonyms.remember_varied_text(
                                     value.expose().as_bytes(),
-                                    b'x',
                                     MIN_SCANNED_TICKET_VALUE,
                                 );
                             }
@@ -516,26 +953,51 @@ impl Ctx<'_, '_> {
             },
             Sensitivity::Personal => {
                 if let Some(text) = value.as_bytes().and_then(|b| std::str::from_utf8(b).ok()) {
-                    if text.contains('@') {
-                        self.pseudonyms.email(text);
-                    } else {
-                        self.pseudonyms.name(text);
-                    }
+                    self.personal_text(text, free_text);
                 }
             }
         }
     }
 
+    /// Learns a marked part of a blob, to be searched for elsewhere. The part itself is overwritten with
+    /// the same length, never with a pseudonym, so none is assigned.
+    fn learn_part(&mut self, class: Sensitivity, part: &[u8]) {
+        match class {
+            Sensitivity::Secret => self.pseudonyms.learn_secret_text(part),
+            Sensitivity::Personal => self.pseudonyms.remember_varied_text(part, MIN_SCANNED_NAME),
+            Sensitivity::AccountId | Sensitivity::None => {}
+        }
+    }
+
+    /// The pseudonym of personal text: an email pseudonym when the whole text is one address, else a
+    /// name's or free text's. Addresses inside a longer text are learned too, to be searched for alone.
+    fn personal_text(&mut self, text: &str, free_text: bool) -> String {
+        if is_email_address(text) {
+            return self.pseudonyms.email(text.trim());
+        }
+        for word in email_words(text) {
+            self.pseudonyms.remember_varied_text(word.as_bytes(), 1);
+        }
+        if free_text {
+            self.pseudonyms.free_text(text)
+        } else {
+            self.pseudonyms.name(text)
+        }
+    }
+
     // ---------------------------------------------------------------- pass 2: rewrite
 
+    /// Rewrites the fields of a sequence laid out as `def`, under `floor`, the mark of a struct or list
+    /// that holds it. A struct or list beyond the depth limits is dropped and reported.
     fn rewrite_fields(
         &mut self,
         def: Option<&MessageDef>,
         fields: &[RawField],
         path: &str,
         depth: usize,
+        floor: Sensitivity,
     ) -> Vec<RawField> {
-        // The rewritten copy takes exactly as many slots as the fields it replaces.
+        // The rewritten copy takes at most as many slots as the fields it replaces.
         let mut out = field_vec(fields.len());
         for raw in fields {
             let fd = field_def(def, raw);
@@ -543,45 +1005,196 @@ impl Ctx<'_, '_> {
                 "{path}.{}",
                 fd.map_or_else(|| format!("#{}", raw.num), |f| f.name.clone())
             );
-            let rewritten = match (fd, def) {
-                (Some(fd), _) if fd.sensitive != Sensitivity::None => {
-                    let ty = match &fd.kind {
-                        FieldKind::Int { ty, .. } => Some(*ty),
-                        _ => None,
-                    };
-                    self.rewrite_sensitive(fd.sensitive, fd.force_wire, ty, raw, &fpath)
+            let class = field_class(def, fd, floor);
+            let kind = fd.map(|f| &f.kind);
+            let rewritten = match (&raw.value, fd, def) {
+                (RawValue::Struct(_) | RawValue::List(_), _, _) => {
+                    self.rewrite_container(kind, class, &raw.value, &fpath, depth)
                 }
-                (Some(fd), Some(def)) => self.rewrite_known(def, fd, raw, fields, &fpath, depth),
-                (None, Some(def)) if def.unknown_fields_sensitive != Sensitivity::None => {
-                    self.rewrite_sensitive(def.unknown_fields_sensitive, None, None, raw, &fpath)
+                (RawValue::Bytes(bytes), Some(fd), Some(def)) if is_nested_kind(&fd.kind) => {
+                    let nested = nested_def(self.schema, def, fd, fields);
+                    Some(RawValue::Bytes(self.rewrite_nested(
+                        nested,
+                        bytes,
+                        &fpath,
+                        depth + 1,
+                        floor,
+                    )))
                 }
-                _ => self.rewrite_unmarked(raw, &fpath, depth),
+                _ if class.is_sensitive() => {
+                    Some(self.rewrite_sensitive(class, fd, kind, &raw.value, &fpath))
+                }
+                (RawValue::Bytes(bytes), Some(_), _)
+                    if marked_codec(self.schema, kind).is_some() =>
+                {
+                    self.rewrite_marked_blob(kind, bytes, &fpath)
+                }
+                // A field the schema names is not guessed at.
+                (_, Some(_), _) => {
+                    Some(self.rewrite_unmarked_value(&raw.value, &fpath, depth, false))
+                }
+                _ => Some(self.rewrite_unmarked_value(&raw.value, &fpath, depth, true)),
             };
-            out.push(rewritten);
+            match rewritten {
+                Some(value) => out.push(RawField::new(raw.num, value)),
+                None => self.report.dropped_bytes += raw.encoded_len(),
+            }
         }
         out
+    }
+
+    /// Rewrites what a struct or list holds, one level below `depth`. `None` when the contents lie
+    /// beyond [`MAX_DEPTH`] or the parse limits (reported; the caller counts the bytes): they may hold
+    /// values that only a rewrite replaces.
+    fn rewrite_container(
+        &mut self,
+        kind: Option<&FieldKind>,
+        class: Sensitivity,
+        value: &RawValue,
+        path: &str,
+        depth: usize,
+    ) -> Option<RawValue> {
+        if let Some(why) = self.refuse_descent(depth) {
+            let what = if value.as_list().is_some() {
+                "list"
+            } else {
+                "struct"
+            };
+            self.report
+                .notes
+                .push(format!("{path}: {what} dropped ({why})"));
+            return None;
+        }
+        self.budget.enter();
+        let rewritten = match value {
+            RawValue::Struct(embedded) => {
+                let (def, floor) = struct_def(self.schema, kind, embedded);
+                RawValue::Struct(RawMessage {
+                    type_id: embedded.type_id,
+                    fields: self.rewrite_fields(
+                        def,
+                        &embedded.fields,
+                        path,
+                        depth + 1,
+                        class.strongest(floor),
+                    ),
+                })
+            }
+            RawValue::List(items) => {
+                let item_kind = list_items(kind);
+                let mut out = value_vec(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let ipath = format!("{path}[{index}]");
+                    match self.rewrite_item(item_kind, class, item, &ipath, depth + 1) {
+                        Some(item) => out.push(item),
+                        // The item's one-byte tag and its payload.
+                        None => self.report.dropped_bytes += 1 + item.payload_len(),
+                    }
+                }
+                RawValue::List(out)
+            }
+            other => other.clone(),
+        };
+        self.budget.leave();
+        Some(rewritten)
+    }
+
+    /// Rewrites a list item of `kind` (`None` without a schema) under the list's mark `class`.
+    fn rewrite_item(
+        &mut self,
+        kind: Option<&FieldKind>,
+        class: Sensitivity,
+        item: &RawValue,
+        path: &str,
+        depth: usize,
+    ) -> Option<RawValue> {
+        match (item, kind) {
+            (RawValue::Struct(_) | RawValue::List(_), _) => {
+                self.rewrite_container(kind, class, item, path, depth)
+            }
+            (RawValue::Bytes(bytes), Some(FieldKind::Message { name })) => {
+                let nested = self.schema.message(name);
+                Some(RawValue::Bytes(self.rewrite_nested(
+                    nested,
+                    bytes,
+                    path,
+                    depth + 1,
+                    class,
+                )))
+            }
+            _ if class.is_sensitive() => {
+                Some(self.rewrite_sensitive(class, None, kind, item, path))
+            }
+            (RawValue::Bytes(bytes), _) if marked_codec(self.schema, kind).is_some() => {
+                self.rewrite_marked_blob(kind, bytes, path)
+            }
+            _ => Some(self.rewrite_unmarked_value(item, path, depth, kind.is_none())),
+        }
+    }
+
+    /// A blob whose layout marks parts of itself, with the parts overwritten in place, then scanned like
+    /// any unmarked value. `None` (reported) when the parts cannot be found or the blob not rebuilt.
+    fn rewrite_marked_blob(
+        &mut self,
+        kind: Option<&FieldKind>,
+        bytes: &Bytes,
+        path: &str,
+    ) -> Option<RawValue> {
+        let codec = marked_codec(self.schema, kind)?;
+        // Parts an earlier redaction overwrote already are left as they are: rebuilding them would
+        // change only the compressed bytes.
+        let rebuilt =
+            crate::blob::marked_parts(self.schema, codec, bytes).and_then(|found| match found {
+                Some(found) if found.non_empty() > 0 && !found.is_overwritten() => {
+                    let parts = found.non_empty();
+                    found.overwritten().map(|bytes| Some((bytes, parts)))
+                }
+                _ => Ok(None),
+            });
+        match rebuilt {
+            Ok(Some((clean, parts))) => {
+                self.report.replaced += parts;
+                let clean = RawValue::Bytes(Bytes::from(clean));
+                Some(self.rewrite_unmarked_value(&clean, path, 0, false))
+            }
+            Ok(None) => {
+                Some(self.rewrite_unmarked_value(&RawValue::Bytes(bytes.clone()), path, 0, false))
+            }
+            Err(err) => {
+                self.report
+                    .notes
+                    .push(format!("{path}: {codec} dropped ({err})"));
+                None
+            }
+        }
     }
 
     fn rewrite_sensitive(
         &mut self,
         class: Sensitivity,
-        force: Option<ForceWire>,
-        ty: Option<IntType>,
-        raw: &RawField,
+        fd: Option<&FieldDef>,
+        kind: Option<&FieldKind>,
+        raw: &RawValue,
         path: &str,
-    ) -> RawField {
+    ) -> RawValue {
         // Personal marks cover text (emails, names). An integer there is no personal text, but it may still
         // be a known account id or token, exactly as in an unmarked field.
-        if class == Sensitivity::Personal && raw.value.as_bytes().is_none() {
+        if class == Sensitivity::Personal && raw.as_bytes().is_none() {
             return self.rewrite_unmarked_value(raw, path, 0, false);
         }
+        // A boolean has no pseudonym, and a placeholder would not decode as one.
+        if kind == Some(&FieldKind::Bool) {
+            return raw.clone();
+        }
+        let force = fd.and_then(|f| f.force_wire);
+        let ty = int_type(kind);
         // A placeholder must fit the field's integer type, or the result would not decode.
         let fit = |value: u64| match ty {
             Some(ty) if !ty.contains(i128::from(value)) => u64::try_from(ty.max()).unwrap_or(0),
             _ => value,
         };
         self.report.replaced += 1;
-        let value = match (&raw.value, class) {
+        match (raw, class) {
             (RawValue::Bytes(b), Sensitivity::Secret) => {
                 RawValue::Bytes(self.replace_secret_text(b, path))
             }
@@ -597,19 +1210,14 @@ impl Ctx<'_, '_> {
                 }
             }
             (RawValue::Bytes(b), _) => match std::str::from_utf8(b) {
-                Ok(text) if text.contains('@') => {
-                    RawValue::Bytes(Bytes::from(self.pseudonyms.email(text)))
-                }
-                Ok(text) => RawValue::Bytes(Bytes::from(self.pseudonyms.name(text))),
+                Ok(text) => RawValue::Bytes(Bytes::from(
+                    self.personal_text(text, fd.is_some_and(|f| f.free_text)),
+                )),
                 Err(_) => RawValue::Bytes(Bytes::from(vec![b'x'; b.len()])),
             },
-            (RawValue::Extended { wire, payload }, _) => RawValue::Extended {
-                wire: *wire,
-                payload: match class {
-                    Sensitivity::AccountId => self.pseudonyms.account_id(*payload),
-                    _ => self.pseudonyms.token(i128::from(*payload)),
-                },
-            },
+            // A double under a secret or account-id mark (inside a marked struct or list) has no
+            // pseudonym; it becomes 0.
+            (RawValue::F64(_), _) => RawValue::F64(F64Bits::default()),
             (other, Sensitivity::AccountId) => match int_value(other) {
                 Some(v) => int_raw(fit(self.pseudonyms.account_id(v as u64)), force),
                 None => other.clone(),
@@ -620,8 +1228,7 @@ impl Ctx<'_, '_> {
             },
             // Personal integers returned above, and `Sensitivity::None` is never passed in.
             (other, _) => other.clone(),
-        };
-        RawField::new(raw.num, value)
+        }
     }
 
     fn replace_secret_text(&mut self, original: &Bytes, path: &str) -> Bytes {
@@ -645,65 +1252,25 @@ impl Ctx<'_, '_> {
         Bytes::from(vec![b'A'; original.len()])
     }
 
-    fn rewrite_known(
-        &mut self,
-        def: &MessageDef,
-        fd: &FieldDef,
-        raw: &RawField,
-        siblings: &[RawField],
-        path: &str,
-        depth: usize,
-    ) -> RawField {
-        match (&fd.kind, raw.value.as_bytes()) {
-            (FieldKind::Message { .. } | FieldKind::EnvelopePayload, Some(bytes)) => {
-                let nested = nested_def(self.schema, def, fd, siblings);
-                let rewritten = self.rewrite_nested(nested, bytes, path, depth + 1);
-                RawField::new(raw.num, RawValue::Bytes(rewritten))
-            }
-            _ => self.rewrite_unmarked_value(raw, path, depth, false),
-        }
-    }
-
-    fn rewrite_unmarked(&mut self, raw: &RawField, path: &str, depth: usize) -> RawField {
-        self.rewrite_unmarked_value(raw, path, depth, true)
-    }
-
-    /// Fields without a sensitivity mark: replace known integers, scan text, and (for unknown fields)
-    /// look inside values that parse as nested field sequences.
+    /// Values without a sensitivity mark: replace known integers, scan text, and (`guess_nested`, for
+    /// unknown fields) look inside values that parse as nested field sequences. Structs and lists never
+    /// come here; [`Ctx::rewrite_container`] walks them.
     fn rewrite_unmarked_value(
         &mut self,
-        raw: &RawField,
+        raw: &RawValue,
         path: &str,
         depth: usize,
         guess_nested: bool,
-    ) -> RawField {
-        match &raw.value {
+    ) -> RawValue {
+        match raw {
             RawValue::Bytes(bytes) => {
-                if guess_nested
-                    && depth < MAX_DEPTH
-                    && bytes.len() >= 2
-                    && raw::is_sequence_where(bytes, |_, _| true)
-                {
-                    let rewritten = self.rewrite_nested(None, bytes, path, depth + 1);
-                    return RawField::new(raw.num, RawValue::Bytes(rewritten));
+                if guess_nested && guesses_sequence(bytes, depth) {
+                    let rewritten =
+                        self.rewrite_nested(None, bytes, path, depth + 1, Sensitivity::None);
+                    return RawValue::Bytes(rewritten);
                 }
                 match self.scrub(bytes, path) {
-                    Some(scrubbed) => RawField::new(raw.num, RawValue::Bytes(scrubbed)),
-                    None => raw.clone(),
-                }
-            }
-            RawValue::Extended { wire, payload } => {
-                match self.pseudonyms.known_int(i128::from(*payload)) {
-                    Some(p) => {
-                        self.report.scrubbed += 1;
-                        RawField::new(
-                            raw.num,
-                            RawValue::Extended {
-                                wire: *wire,
-                                payload: p,
-                            },
-                        )
-                    }
+                    Some(scrubbed) => RawValue::Bytes(scrubbed),
                     None => raw.clone(),
                 }
             }
@@ -713,39 +1280,52 @@ impl Ctx<'_, '_> {
                     self.report
                         .notes
                         .push(format!("{path}: known identifier replaced"));
-                    RawField::new(raw.num, int_raw(p, None))
+                    int_raw(p, None)
                 }
-                None => raw.clone(),
+                None => other.clone(),
             },
         }
     }
 
-    /// Redacts a nested field sequence. When it does not parse, the parsed prefix is redacted and the rest
-    /// is dropped if the schema says the sequence holds sensitive fields, else kept after a scan. What the
-    /// parse limits stopped is always dropped. It parses, so it may hold integers a scan cannot see, such
-    /// as a known account id that a parse would have replaced.
+    /// Redacts a nested field sequence under `floor`. When it does not parse, the parsed prefix is
+    /// redacted and the rest is dropped if the schema says the sequence holds sensitive fields, or a mark
+    /// covers it, else kept after a scan. What the parse limits stopped is always dropped. It parses, so
+    /// it may hold integers a scan cannot see, such as a known account id that a parse would have replaced.
+    /// A sequence re-encoded although it is not its own canonical encoding is counted in
+    /// [`RedactionReport::non_canonical`].
     fn rewrite_nested(
         &mut self,
         def: Option<&MessageDef>,
         bytes: &Bytes,
         path: &str,
         depth: usize,
+        floor: Sensitivity,
     ) -> Bytes {
         if depth > MAX_DEPTH {
             return self.scrub(bytes, path).unwrap_or_else(|| bytes.clone());
         }
         let scan = self.scan_nested(bytes);
         self.budget.enter();
-        let fields = self.rewrite_fields(def, &scan.fields, path, depth);
+        let fields = self.rewrite_fields(def, &scan.fields, path, depth, floor);
         self.budget.leave();
+        let whole = scan.outcome.is_ok();
+        if (!whole || fields != scan.fields)
+            && non_canonical(bytes, &scan.fields, scan.consumed, whole)
+        {
+            self.report.non_canonical += 1;
+            self.report.notes.push(format!(
+                "{path}: nested sequence re-encoded, but it is not its own canonical encoding"
+            ));
+        }
         match scan.outcome {
             Ok(()) if fields == scan.fields => bytes.clone(),
             Ok(()) => Bytes::from(encode_fields(&fields)),
             Err(err) => {
                 let tail = bytes.slice(scan.consumed.min(bytes.len())..);
                 let beyond_limits = err.is_limit();
-                let drop_tail =
-                    beyond_limits || def.is_some_and(|d| self.schema.holds_sensitive(d));
+                let drop_tail = beyond_limits
+                    || floor.is_sensitive()
+                    || def.is_some_and(|d| self.schema.holds_sensitive(d));
                 if drop_tail {
                     let what = if beyond_limits {
                         "byte(s) beyond the parse limits"
@@ -768,47 +1348,47 @@ impl Ctx<'_, '_> {
     }
 
     /// Overwrites, with the same length, every known original value and every ticket-shaped region in
-    /// `bytes`. `None` when nothing matched.
+    /// `bytes`. Every occurrence is found in `bytes` as they were before any of them is overwritten, so a
+    /// value that overlaps another is overwritten whole. `None` when nothing matched.
     fn scrub(&mut self, bytes: &Bytes, path: &str) -> Option<Bytes> {
-        let mut out: Option<Vec<u8>> = None;
-        let mut hits = 0;
-        for (start, end) in ticket_regions(bytes) {
-            let buf = out.get_or_insert_with(|| bytes.to_vec());
-            if let Some(region) = buf.get_mut(start..end) {
-                region.fill(b'x');
-                hits += 1;
-            }
-        }
-        for (needle, fill) in &self.pseudonyms.known {
-            let needle = needle.expose();
-            if needle.is_empty() {
-                continue;
-            }
-            let current: &[u8] = out.as_deref().unwrap_or(bytes);
-            let positions: Vec<usize> = current
-                .windows(needle.len())
-                .enumerate()
-                .filter(|(_, w)| *w == needle.as_slice())
-                .map(|(i, _)| i)
-                .collect();
-            if positions.is_empty() {
-                continue;
-            }
-            let buf = out.get_or_insert_with(|| bytes.to_vec());
-            for position in positions {
-                if let Some(region) = buf.get_mut(position..position + needle.len()) {
-                    region.fill(*fill);
-                    hits += 1;
+        let mut spans: Vec<(usize, usize, u8)> = ticket_regions(bytes)
+            .into_iter()
+            .map(|(start, end)| (start, end, b'x'))
+            .collect();
+        if bytes.len() >= 2 && !self.pseudonyms.known.is_empty() {
+            let pseudonyms = &mut *self.pseudonyms;
+            let known = &pseudonyms.known;
+            // Built on first use after `known` changed.
+            let prefixes = pseudonyms
+                .prefixes
+                .get_or_insert_with(|| PrefixIndex::new(known));
+            for (at, pair) in bytes.windows(2).enumerate() {
+                for &index in prefixes.get(pair[0], pair[1]) {
+                    let Some((needle, fill)) = known.get(index as usize) else {
+                        continue;
+                    };
+                    let needle = needle.expose();
+                    if bytes.get(at..at + needle.len()) == Some(needle.as_slice()) {
+                        spans.push((at, at + needle.len(), *fill));
+                    }
                 }
             }
         }
-        if hits > 0 {
-            self.report.scrubbed += hits;
-            self.report.notes.push(format!(
-                "{path}: {hits} known value(s) overwritten in place"
-            ));
+        if spans.is_empty() {
+            return None;
         }
-        out.map(Bytes::from)
+        let mut out = bytes.to_vec();
+        for &(start, end, fill) in &spans {
+            if let Some(region) = out.get_mut(start..end) {
+                region.fill(fill);
+            }
+        }
+        let hits = spans.len();
+        self.report.scrubbed += hits;
+        self.report.notes.push(format!(
+            "{path}: {hits} known value(s) overwritten in place"
+        ));
+        Some(Bytes::from(out))
     }
 }
 

@@ -29,7 +29,7 @@ fn the_hub_is_created_once_with_its_protected_centre() {
     );
     let areas = t.store.worlds().protected_areas(t.hub).unwrap();
     assert_eq!(areas.len(), 1);
-    let (min, max) = provisional::HUB_PROTECTED_CENTRE;
+    let (min, max) = crate::common::HUB_CENTRE;
     assert_eq!((areas[0].bounds.min(), areas[0].bounds.max()), (min, max));
     assert_eq!(
         areas[0].label.as_deref(),
@@ -57,7 +57,7 @@ fn fresh_registry() -> trove_world::Registry {
     let content = crate::common::content();
     trove_world::Registry::new(
         content.clone(),
-        Box::new(trove_world::FlatWorlds::new(&content.blocks).unwrap()),
+        Box::new(crate::common::flat_worlds(&content.blocks)),
         crate::common::options(),
     )
 }
@@ -78,7 +78,7 @@ fn a_hub_created_without_its_centre_gets_it_once() {
     assert_eq!(registry.ensure_hub(&mut store).unwrap(), hub);
     let areas = store.worlds().protected_areas(hub).unwrap();
     assert_eq!(areas.len(), 1);
-    let (min, max) = provisional::HUB_PROTECTED_CENTRE;
+    let (min, max) = crate::common::HUB_CENTRE;
     assert_eq!((areas[0].bounds.min(), areas[0].bounds.max()), (min, max));
     assert_eq!(
         areas[0].label.as_deref(),
@@ -151,7 +151,7 @@ fn a_world_named_like_the_hub_must_be_a_hub() {
     let content = crate::common::content();
     let mut registry = trove_world::Registry::new(
         content.clone(),
-        Box::new(trove_world::FlatWorlds::new(&content.blocks).unwrap()),
+        Box::new(crate::common::flat_worlds(&content.blocks)),
         crate::common::options(),
     );
     assert!(matches!(

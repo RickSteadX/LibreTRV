@@ -2,15 +2,22 @@
 //!
 //! ```text
 //! trove-hc login --as <addr:port> --account-id <n> [--install DIR] [--protocol DIR]
-//!                [--secrets DIR] [--build BUILD] [--stay SECS] [--timeout SECS] [--json]
+//!                [--secrets DIR] [--build BUILD] [--stay SECS] [--timeout SECS]
+//!                [--logout exit|log-off] [--json]
 //! trove-hc walk  --as <addr:port> --account-id <n> [same options] [--side BLOCKS]
 //!                [--steps N] [--interval-ms MS] [--laps N]
-//! trove-hc class --as <addr:port> --account-id <n> [same options] --class N [--stay SECS]
+//! trove-hc class --as <addr:port> --account-id <n> [same options] --class N|NAME [--stay SECS]
 //! ```
 //!
-//! `class` sends `SetClass` with the class number as the game client numbers classes (P1's
-//! `int class, uint 0`; which number names which class is open until S7c, and troved maps it
-//! through its class table), then prints the other players' events.
+//! The client behaves as the real client did in the S1 capture (see `trove_client::choices`):
+//! it answers the AS keepalives with its clock ping and echoes the map-data pings while it
+//! waits, and every run ends with the logout notice, a game exit unless `--logout log-off`.
+//!
+//! `walk` starts where the server put the player (`WORLD_LOCAL_PLAYER_LOADED`) and sends one
+//! `MovementUpdate` per step, at the real client's 5 Hz by default. `class` sends `SetClass` with
+//! the class as the game client numbers classes on the wire (a number, or one of the names S1
+//! showed: knight 0, icemage 6, shadowhunter 7, adventurer 9, lunarlancer 11), then prints the
+//! server's replies and the other players' events.
 //!
 //! The `--as` address passes the destination guard of `trove_client::guard` before anything
 //! else happens: before the protocol catalog is read, before any key is loaded, before any
@@ -34,10 +41,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::time::Instant;
 use trove_client::{
-    CheckedTarget, ClientConfig, ClientError, Event, Movement, Session, TestIdentity, Vec3, guard,
+    CheckedTarget, ClientConfig, ClientError, Event, Logout, Movement, Session, TestIdentity, Vec3,
+    choices, guard,
 };
 
 use crate::keys::{KeyArgs, Loaded};
@@ -63,7 +71,7 @@ struct Cli {
 enum Command {
     /// Log in until in game and print the stage trace; optionally stay and print events.
     Login(LoginArgs),
-    /// Log in, walk a small square and print other players' events.
+    /// Log in, walk a small square with MovementUpdate events and print other players' events.
     Walk(WalkArgs),
     /// Log in, switch class (SetClass) and print other players' events.
     Class(ClassArgs),
@@ -96,9 +104,30 @@ struct Common {
     /// How long each login stage may wait for the server, in seconds.
     #[arg(long, value_name = "SECS", default_value_t = 15)]
     timeout: u64,
+    /// How the run ends: the logout notice of a game exit, or of a log off to the menu.
+    #[arg(long, value_enum, value_name = "HOW", default_value_t = LogoutArg::Exit)]
+    logout: LogoutArg,
     /// Print one JSON object per line.
     #[arg(long)]
     json: bool,
+}
+
+/// The logout notice a run ends with.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum LogoutArg {
+    /// `AUTH_LOGOUT {0: 1}`, as at the game exit.
+    Exit,
+    /// `AUTH_LOGOUT {0: 2}`, as at a log off to the menu.
+    LogOff,
+}
+
+impl From<LogoutArg> for Logout {
+    fn from(arg: LogoutArg) -> Self {
+        match arg {
+            LogoutArg::Exit => Self::Exit,
+            LogoutArg::LogOff => Self::LogOff,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -120,8 +149,8 @@ struct WalkArgs {
     /// Steps per side.
     #[arg(long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=1000))]
     steps: u32,
-    /// Milliseconds between steps.
-    #[arg(long, value_name = "MS", default_value_t = 250, value_parser = clap::value_parser!(u64).range(1..=60_000))]
+    /// Milliseconds between steps (the real client sends a MovementUpdate every 205 ms).
+    #[arg(long, value_name = "MS", default_value_t = 205, value_parser = clap::value_parser!(u64).range(1..=60_000))]
     interval_ms: u64,
     /// Laps around the square.
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1000))]
@@ -132,13 +161,24 @@ struct WalkArgs {
 struct ClassArgs {
     #[command(flatten)]
     common: Common,
-    /// The class number, as the game client sends it in SetClass (troved maps it through its
-    /// class table; 0 to 19 on build 103-455 until S7c shows the real numbering).
-    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    /// The class: its number as the game client sends it in SetClass, or one of the names whose
+    /// number S1 showed (knight, icemage, shadowhunter, adventurer, lunarlancer).
+    #[arg(long, value_name = "N|NAME", allow_negative_numbers = true, value_parser = parse_class)]
     class: i64,
     /// Stay in game this many seconds afterwards, answering keepalives and printing events.
     #[arg(long, value_name = "SECS", default_value_t = 1)]
     stay: u64,
+}
+
+/// A class number, or a class name S1 showed.
+fn parse_class(text: &str) -> Result<i64, String> {
+    if let Ok(number) = text.parse::<i64>() {
+        return Ok(number);
+    }
+    choices::class_number(text).ok_or_else(|| {
+        let known: Vec<&str> = choices::CLASS_NUMBERS.iter().map(|(_, n)| *n).collect();
+        format!("not a number or a known class name ({})", known.join(", "))
+    })
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -245,7 +285,7 @@ async fn run_login(
         .checked_add(Duration::from_secs(args.stay))
         .unwrap_or_else(Instant::now);
     let result = print_events_until(out, &mut session, deadline, |_| true).await;
-    finish(out, session, result).await
+    finish(out, session, args.common.logout, result).await
 }
 
 async fn run_walk(
@@ -257,7 +297,7 @@ async fn run_walk(
 ) -> Result<(), ()> {
     let mut session = logged_in(out, name, target, loaded, &args.common).await?;
     let result = walk(out, &mut session, args).await;
-    finish(out, session, result).await
+    finish(out, session, args.common.logout, result).await
 }
 
 async fn run_class(
@@ -277,57 +317,39 @@ async fn run_class(
         print_events_until(out, &mut session, deadline, |_| true).await
     }
     .await;
-    finish(out, session, result).await
+    finish(out, session, args.common.logout, result).await
 }
 
-/// Prints events until `deadline`, keeping the own position up to date. Returns the last own
-/// position seen.
+/// Prints the events `show` picks until `deadline`, answering the server's liveness messages on
+/// the way.
 async fn print_events_until(
     out: Out,
     session: &mut Session,
     deadline: Instant,
     mut show: impl FnMut(&Event) -> bool,
-) -> Result<Option<Vec3>, ClientError> {
-    let mut own = None;
+) -> Result<(), ClientError> {
     while let Some(event) = session.poll_event(deadline).await? {
-        match &event {
-            Event::EntitySpawned {
-                position: Some(position),
-                is_self: true,
-                ..
-            }
-            | Event::EntityMoved {
-                position,
-                is_self: true,
-                ..
-            } => own = Some(*position),
-            _ => {}
-        }
         if show(&event) {
             out.event(session.elapsed_ms(), &event);
         }
     }
-    Ok(own)
+    Ok(())
 }
 
-/// Walks `laps` times around a square of `side` blocks, starting where the server last placed
-/// the player (or at the origin), printing other players' events between steps.
-async fn walk(
-    out: Out,
-    session: &mut Session,
-    args: &WalkArgs,
-) -> Result<Option<Vec3>, ClientError> {
+/// Walks `laps` times around a square of `side` blocks, starting where the server placed the
+/// player (or at the origin), printing other players' events between steps.
+async fn walk(out: Out, session: &mut Session, args: &WalkArgs) -> Result<(), ClientError> {
     let others =
         |event: &Event| event.is_other_entity() || matches!(event, Event::Disconnected { .. });
-    // Events queued during the world load come first; they may hold the own spawn position.
-    let start = print_events_until(
+    // Events queued during the world load come first.
+    print_events_until(
         out,
         session,
         Instant::now() + Duration::from_millis(200),
         others,
     )
-    .await?
-    .unwrap_or_default();
+    .await?;
+    let start = session.own_position().unwrap_or_default();
     let interval = Duration::from_millis(args.interval_ms);
     let path = square(start, args.side, args.steps);
     let mut next = Instant::now();
@@ -339,8 +361,7 @@ async fn walk(
             let speed = args.side / args.steps as f32 / interval.as_secs_f32();
             let movement = Movement {
                 position: *position,
-                rotation: Some(Vec3::new(0.0, direction.z.atan2(direction.x), 0.0)),
-                velocity: Some(Vec3::new(direction.x * speed, 0.0, direction.z * speed)),
+                velocity: Vec3::new(direction.x * speed, 0.0, direction.z * speed),
             };
             session.send_movement(&movement).await?;
             step += 1;
@@ -388,10 +409,15 @@ fn square(start: Vec3, side: f32, steps: u32) -> Vec<(Vec3, Vec3)> {
     points
 }
 
-/// Closes the session and reports the outcome of the in-game part.
-async fn finish<T>(out: Out, session: Session, result: Result<T, ClientError>) -> Result<(), ()> {
+/// Ends the session with the logout notice and reports the outcome of the in-game part.
+async fn finish<T>(
+    out: Out,
+    session: Session,
+    logout: LogoutArg,
+    result: Result<T, ClientError>,
+) -> Result<(), ()> {
     let stage = session.stage();
-    let summary = session.close().await;
+    let summary = session.logout(logout.into()).await;
     match result {
         Ok(_) => {
             out.closed(&summary);
@@ -462,6 +488,39 @@ mod tests {
             panic!("class");
         };
         assert_eq!((args.class, args.stay), (-3, 1));
+        assert!(args.common.logout == LogoutArg::Exit);
+        let cli = Cli::try_parse_from([
+            "trove-hc",
+            "class",
+            "--as",
+            "127.0.0.1:6560",
+            "--account-id",
+            "1",
+            "--class",
+            "IceMage",
+            "--logout",
+            "log-off",
+        ])
+        .expect("parses");
+        let Command::Class(args) = cli.command else {
+            panic!("class");
+        };
+        assert_eq!(args.class, 6);
+        assert!(args.common.logout == LogoutArg::LogOff);
+        assert!(
+            Cli::try_parse_from([
+                "trove-hc",
+                "class",
+                "--as",
+                "x:1",
+                "--account-id",
+                "1",
+                "--class",
+                "dracolyte"
+            ])
+            .is_err(),
+            "a class whose number S1 did not show"
+        );
         assert!(
             Cli::try_parse_from(["trove-hc", "class", "--as", "x:1", "--account-id", "1"]).is_err(),
             "--class is required"

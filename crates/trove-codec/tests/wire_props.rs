@@ -1,5 +1,6 @@
-//! Property tests: wire primitives round-trip, and nothing in the raw, decode or redact layers panics on
-//! adversarial input.
+//! Property tests: wire primitives round-trip, field sequences mixing every wire (doubles, bytes, embedded
+//! structs and lists, nested in each other) re-encode byte for byte, and nothing in the raw, decode or
+//! redact layers panics on adversarial input.
 
 mod common;
 
@@ -8,26 +9,35 @@ use proptest::prelude::*;
 use trove_codec::bytes::Bytes;
 use trove_codec::wire::{self, Reader, Tag, Writer};
 use trove_codec::{
-    ExtWire, Pseudonyms, RawField, RawMessage, RawValue, Redactor, decode, parse_fields,
-    split_messages,
+    F64Bits, FieldsError, Pseudonyms, RawField, RawMessage, RawValue, Redactor, decode,
+    encode_fields, parse_fields, split_messages,
 };
 
 fn raw_value() -> impl Strategy<Value = RawValue> {
-    prop_oneof![
+    let leaf = prop_oneof![
         Just(RawValue::Zero),
         Just(RawValue::One),
         any::<i64>().prop_map(RawValue::Zigzag),
         any::<u64>().prop_map(RawValue::Varint),
+        any::<u64>().prop_map(|bits| RawValue::F64(F64Bits::from_bits(bits))),
         proptest::collection::vec(any::<u8>(), 0..40).prop_map(|b| RawValue::Bytes(Bytes::from(b))),
-        (prop_oneof![Just(4u8), Just(5u8), Just(23u8)], any::<u64>()).prop_map(
-            |(wire, payload)| {
-                RawValue::Extended {
-                    wire: ExtWire::new(wire).expect("parseable odd wire"),
-                    payload,
-                }
-            }
-        ),
-    ]
+    ];
+    leaf.prop_recursive(4, 48, 6, |inner| {
+        prop_oneof![
+            (
+                any::<u32>(),
+                proptest::collection::vec((any::<u32>(), inner.clone()), 0..6)
+            )
+                .prop_map(|(type_id, fields)| RawValue::Struct(RawMessage {
+                    type_id,
+                    fields: fields
+                        .into_iter()
+                        .map(|(num, value)| RawField::new(num, value))
+                        .collect(),
+                })),
+            proptest::collection::vec(inner, 0..6).prop_map(RawValue::List),
+        ]
+    })
 }
 
 fn raw_message() -> impl Strategy<Value = RawMessage> {
@@ -87,7 +97,7 @@ proptest! {
     }
 
     #[test]
-    fn tags_round_trip(field in any::<u32>(), wire in prop_oneof![0u8..=6, Just(7u8), Just(15u8), Just(23u8), Just(63u8)]) {
+    fn tags_round_trip(field in any::<u32>(), wire in prop_oneof![0u8..=6, Just(7u8), Just(15u8), Just(23u8), Just(31u8), Just(63u8)]) {
         let tag = Tag { field: u64::from(field), wire };
         let mut writer = Writer::new();
         writer.tag(tag).expect("encodable");
@@ -111,6 +121,36 @@ proptest! {
         let parsed = RawMessage::parse(bytes.clone()).map_err(|e| TestCaseError::fail(e.to_string()))?;
         prop_assert_eq!(&parsed, &message);
         prop_assert_eq!(parsed.encode().expect("re-encodes"), bytes);
+    }
+
+    /// Every strict prefix of a field sequence fails to parse, cleanly: the parse follows the whole
+    /// sequence's path until the bytes run out, inside a double, a struct or a list as anywhere else.
+    #[test]
+    fn truncated_sequences_fail_cleanly(
+        fields in proptest::collection::vec((any::<u32>(), raw_value()), 0..8),
+    ) {
+        let fields: Vec<RawField> = fields
+            .into_iter()
+            .map(|(num, value)| RawField::new(num, value))
+            .collect();
+        let bytes = encode_fields(&fields);
+        prop_assert_eq!(parse_fields(&Bytes::from(bytes.clone())), Ok(fields));
+        for len in 0..bytes.len() {
+            let prefix = Bytes::copy_from_slice(&bytes[..len]);
+            match parse_fields(&prefix) {
+                Ok(_) => prop_assert!(false, "a {}-byte prefix parses", len),
+                Err(err) => prop_assert!(
+                    matches!(
+                        err,
+                        FieldsError::Wire(_)
+                            | FieldsError::MissingEndMarker
+                            | FieldsError::ListOverrun { .. }
+                    ),
+                    "{}", err
+                ),
+            }
+            prop_assert!(trove_codec::scan_fields(&prefix).consumed <= len);
+        }
     }
 
     #[test]

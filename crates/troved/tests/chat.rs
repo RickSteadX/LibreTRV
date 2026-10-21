@@ -1,0 +1,353 @@
+//! Admin chat commands end to end: the `!` lines of an account in `admin.chat_accounts` are
+//! answered with system lines on its AS connection; `!spawn` brings mobs into being from spawn
+//! templates for every player of its world, with their activation updates, and for those who enter
+//! later; `!despawn` takes them away; the `!` lines of anyone else, or of everyone when the list is
+//! empty, change nothing. The templates are made up (tests/support), never captured bytes.
+
+mod support;
+
+use std::time::Duration;
+
+use trove_codec::Message;
+use troved::protocol::{self, FAE, SPIDER};
+
+use support::*;
+
+const EMAIL_A: &str = "admin.a@example.invalid";
+const EMAIL_B: &str = "player.b@example.invalid";
+const EMAIL_C: &str = "player.c@example.invalid";
+
+const ADMIN: u64 = 900_000_000_000_501;
+const WATCHER: u64 = 900_000_000_000_502;
+const LATER: u64 = 900_000_000_000_503;
+
+/// The admin's local account id: a fresh store gives the first account it allows id 1.
+const ADMIN_ACCOUNT: i64 = 1;
+
+async fn chat_harness(templates: &[&str]) -> Harness {
+    Harness::start_with(Options {
+        chat_accounts: vec![ADMIN_ACCOUNT],
+        spawn_templates: (!templates.is_empty()).then(|| spawn_templates(templates)),
+        ..Options::default()
+    })
+    .await
+}
+
+/// Sends `text` as a chat line on the AS and reads the system line that answers it.
+async fn command(conn: &mut Client, text: &str) -> String {
+    conn.send(&chat_line(text)).await;
+    expect_system_line(conn).await
+}
+
+/// Where a mob placed `offset` from a player at `at` stands: the block centre at the player's
+/// feet.
+fn placed(at: [f32; 3], offset: [f32; 3]) -> [f32; 3] {
+    [
+        (at[0] + offset[0]).floor() + 0.5,
+        at[1].round(),
+        (at[2] + offset[2]).floor() + 0.5,
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
+    let harness = chat_harness(&[FAE, SPIDER]).await;
+    assert_eq!(
+        harness.allow_and_skip(ADMIN, "Admin").await,
+        ADMIN_ACCOUNT as u64
+    );
+    harness.allow_and_skip(WATCHER, "Watcher").await;
+    harness.allow_and_skip(LATER, "Later").await;
+
+    // Logged in, not in a world yet.
+    let mut lobby = as_login(&harness, ADMIN, EMAIL_A).await.ok().unwrap();
+    assert_eq!(
+        command(&mut lobby.conn, "!where").await,
+        "You are not in a world."
+    );
+    assert_eq!(
+        command(&mut lobby.conn, "!spawn fae").await,
+        "You are not in a world."
+    );
+    drop(lobby);
+    harness.wait_for_sessions(0).await;
+
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let mut watcher = enter(&harness, WATCHER, EMAIL_B, 2).await;
+    let (_, admin_at, _) = expect_arrival(&mut watcher.world).await;
+    expect_arrival(&mut admin.world).await;
+
+    let help = command(&mut admin.as_conn, "!help").await;
+    assert_eq!(
+        help,
+        "Commands: !help, !where, !spawn <name> [count 1-5], !despawn. !spawn takes fae, spider, \
+         tortoise, tortoise_small, hoppet, howlug, trex."
+    );
+    let here = command(&mut admin.as_conn, "!where").await;
+    let world = harness.server().worlds()[0].id;
+    assert_eq!(
+        here,
+        format!(
+            "You are in hub (world {world}) at {:.1}, {:.1}, {:.1}; 2 player(s) and 0 spawned \
+             mob(s) here.",
+            admin_at[0], admin_at[1], admin_at[2]
+        )
+    );
+
+    // Two fae warriors beside the admin: both players see the births, then their activations.
+    assert_eq!(
+        command(&mut admin.as_conn, "!SPAWN Fae 2").await,
+        "Spawned 2 fae beside you, shown to 2 player(s) here."
+    );
+    let fae = expect_mobs(&mut watcher.world, 2).await;
+    assert_eq!(expect_mobs(&mut admin.world, 2).await, fae);
+    let entities: Vec<u64> = fae.iter().map(|(entity, _, _)| *entity).collect();
+    assert_eq!(expect_activations(&mut watcher.world, 2).await, entities);
+    assert_eq!(expect_activations(&mut admin.world, 2).await, entities);
+    assert!(fae.iter().all(|(_, path, _)| path == FAE));
+    assert_eq!(fae[0].2, placed(admin_at, [3.0, 0.0, 0.0]));
+    assert_eq!(fae[1].2, placed(admin_at, [3.0, 0.0, 2.0]));
+    // Each mob's ability entity takes the id after the mob's, as the official server numbered.
+    assert_eq!(entities[1], entities[0] + 2);
+    assert!(entities[0] > admin.entity && entities[0] > watcher.entity);
+
+    // A mob S1 never showed borrows a captured birth's overrides, under its own asset path.
+    assert_eq!(
+        command(&mut admin.as_conn, "!spawn tortoise").await,
+        "Spawned 1 tortoise beside you, shown to 2 player(s) here."
+    );
+    let tortoise = expect_mobs(&mut watcher.world, 1).await;
+    assert_eq!(tortoise[0].1, "npc/tortoise_giant");
+    assert_eq!(
+        expect_activations(&mut watcher.world, 1).await,
+        [tortoise[0].0]
+    );
+    expect_mobs(&mut admin.world, 1).await;
+    expect_activations(&mut admin.world, 1).await;
+    assert!(
+        command(&mut admin.as_conn, "!where")
+            .await
+            .ends_with("2 player(s) and 3 spawned mob(s) here.")
+    );
+
+    // A player who enters later gets the players present, then each birth with its activation.
+    let mut later = enter(&harness, LATER, EMAIL_C, 3).await;
+    let present = [
+        expect_arrival(&mut later.world).await.0,
+        expect_arrival(&mut later.world).await.0,
+    ];
+    assert!(present.contains(&admin.entity) && present.contains(&watcher.entity));
+    let mut replayed = Vec::new();
+    for _ in 0..3 {
+        let birth = expect_mobs(&mut later.world, 1).await.remove(0);
+        assert_eq!(expect_activations(&mut later.world, 1).await, [birth.0]);
+        replayed.push(birth);
+    }
+    assert_eq!(replayed[..2], fae[..]);
+    assert_eq!(replayed[2], tortoise[0]);
+    assert_eq!(expect_arrival(&mut admin.world).await.0, later.entity);
+    assert_eq!(expect_arrival(&mut watcher.world).await.0, later.entity);
+
+    // Unknown commands and bad arguments are answered and change nothing; a plain line gets no
+    // answer.
+    for (line, answer) in [
+        ("!fly", "Unknown command; !help lists them."),
+        (
+            "!spawn fae 9",
+            "Usage: !spawn <name> [count 1-5]; !help lists the names.",
+        ),
+        (
+            "!spawn nobody",
+            "Nothing is called nobody; !spawn takes fae, spider, tortoise, tortoise_small, \
+             hoppet, howlug, trex.",
+        ),
+        ("!where now", "Usage: !where"),
+    ] {
+        assert_eq!(command(&mut admin.as_conn, line).await, answer, "{line}");
+    }
+    admin.as_conn.send(&chat_line("hello")).await;
+    admin.as_conn.stays_open(Duration::from_millis(200)).await;
+    watcher.world.stays_open(Duration::from_millis(10)).await;
+
+    // !despawn: every player is told, and the next arrival gets none.
+    assert_eq!(
+        command(&mut admin.as_conn, "!despawn").await,
+        "Removed 3 spawned mob(s)."
+    );
+    let all: Vec<u64> = replayed.iter().map(|(entity, _, _)| *entity).collect();
+    for player in [&mut admin, &mut watcher, &mut later] {
+        assert_eq!(expect_despawns(&mut player.world, 3).await, all);
+    }
+    assert_eq!(
+        command(&mut admin.as_conn, "!despawn").await,
+        "No spawned mobs here."
+    );
+    drop(later);
+    for player in [&mut admin, &mut watcher] {
+        expect_departure(&mut player.world).await;
+    }
+    harness.wait_for_players(2).await;
+    let mut again = enter(&harness, LATER, EMAIL_C, 4).await;
+    expect_arrival(&mut again.world).await;
+    expect_arrival(&mut again.world).await;
+    again.world.stays_open(Duration::from_millis(200)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawning_needs_a_template_for_the_mob() {
+    // Only the spider's birth: the fae has no template, the tortoise borrows the spider's.
+    let harness = chat_harness(&[SPIDER]).await;
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    assert_eq!(
+        command(&mut admin.as_conn, "!spawn fae").await,
+        "No spawn template for fae is loaded."
+    );
+    admin.world.stays_open(Duration::from_millis(100)).await;
+    assert_eq!(
+        command(&mut admin.as_conn, "!spawn tortoise_small").await,
+        "Spawned 1 tortoise_small beside you, shown to 1 player(s) here."
+    );
+    let mob = expect_mobs(&mut admin.world, 1).await;
+    assert_eq!(mob[0].1, "npc/tortoise_small");
+    expect_activations(&mut admin.world, 1).await;
+
+    // Without any templates, `!spawn` says so and nothing reaches the world.
+    let bare = chat_harness(&[]).await;
+    bare.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&bare, ADMIN, EMAIL_A, 1).await;
+    assert_eq!(
+        command(&mut admin.as_conn, "!spawn spider").await,
+        "No spawn templates are loaded (world.spawn_templates)."
+    );
+    admin.world.stays_open(Duration::from_millis(100)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anyone_elses_commands_change_nothing() {
+    let harness = chat_harness(&[FAE]).await;
+    assert_eq!(
+        harness.allow_and_skip(ADMIN, "Admin").await,
+        ADMIN_ACCOUNT as u64
+    );
+    harness.allow_and_skip(WATCHER, "Watcher").await;
+    harness.allow_and_skip(LATER, "Later").await;
+
+    let mut player = enter(&harness, WATCHER, EMAIL_B, 2).await;
+    let mut other = enter(&harness, LATER, EMAIL_C, 3).await;
+    expect_arrival(&mut other.world).await;
+    expect_arrival(&mut player.world).await;
+
+    // The player is not in admin.chat_accounts: its `!` lines are chat like any other.
+    for line in ["!spawn fae 5", "!help", "!where", "!despawn", "!fly"] {
+        player.as_conn.send(&chat_line(line)).await;
+    }
+    player.as_conn.stays_open(Duration::from_millis(300)).await;
+    player.world.stays_open(Duration::from_millis(10)).await;
+    other.world.stays_open(Duration::from_millis(10)).await;
+
+    // Nothing was spawned: the admin entering now meets the two players and no mob, and its own
+    // `!where` counts none.
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    expect_arrival(&mut admin.world).await;
+    expect_arrival(&mut admin.world).await;
+    admin.world.stays_open(Duration::from_millis(200)).await;
+    assert!(
+        command(&mut admin.as_conn, "!where")
+            .await
+            .ends_with("3 player(s) and 0 spawned mob(s) here.")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_commands_are_off_by_default() {
+    let harness = Harness::start_with(Options {
+        spawn_templates: Some(spawn_templates(&[FAE])),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(
+        harness.allow_and_skip(ADMIN, "Admin").await,
+        ADMIN_ACCOUNT as u64
+    );
+    harness.allow_and_skip(WATCHER, "Watcher").await;
+    let mut first = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let mut watcher = enter(&harness, WATCHER, EMAIL_B, 2).await;
+    expect_arrival(&mut watcher.world).await;
+    expect_arrival(&mut first.world).await;
+    for line in ["!help", "!spawn fae", "!where"] {
+        first.as_conn.send(&chat_line(line)).await;
+    }
+    first.as_conn.stays_open(Duration::from_millis(300)).await;
+    first.world.stays_open(Duration::from_millis(10)).await;
+    watcher.world.stays_open(Duration::from_millis(10)).await;
+}
+
+/// The real template file, once: `TROVEPS_SPAWN_TEMPLATES=<file> cargo test --release -p troved
+/// --test chat -- --ignored`. Every `!spawn` name is spawned and its messages checked for form;
+/// only counts and sizes are printed, never bytes. Without the variable it does nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a template file written by trovecap spawn-templates (TROVEPS_SPAWN_TEMPLATES)"]
+async fn real_spawn_templates_give_well_formed_messages() {
+    let Some(path) = std::env::var_os("TROVEPS_SPAWN_TEMPLATES") else {
+        eprintln!("TROVEPS_SPAWN_TEMPLATES is not set; nothing to check");
+        return;
+    };
+    let templates = std::sync::Arc::new(
+        troved::SpawnTemplates::load(std::path::Path::new(&path)).expect("the template file loads"),
+    );
+    eprintln!("loaded: {}", templates.summary());
+    let harness = Harness::start_with(Options {
+        chat_accounts: vec![ADMIN_ACCOUNT],
+        spawn_templates: Some(templates),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    harness.allow_and_skip(WATCHER, "Watcher").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let mut watcher = enter(&harness, WATCHER, EMAIL_B, 2).await;
+    expect_arrival(&mut watcher.world).await;
+    expect_arrival(&mut admin.world).await;
+    let mut spawned = 0;
+    for mob in protocol::mobs() {
+        let reply = command(&mut admin.as_conn, &format!("!spawn {} 2", mob.name)).await;
+        if !reply.starts_with("Spawned") {
+            eprintln!("{}: {reply}", mob.name);
+            continue;
+        }
+        let mut sizes = Vec::new();
+        for _ in 0..2 {
+            let message = watcher
+                .world
+                .expect(protocol::messages::WorldSpawnEntity::TYPE_ID)
+                .await;
+            let shown = protocol::parse_object_spawn(&message).expect("a form-A spawn");
+            assert_eq!(shown.asset_path.as_deref(), Some(mob.asset_path));
+            assert!(shown.position.is_some(), "a transform with a position");
+            sizes.push((message.encoded_len(), shown.overrides));
+        }
+        // Whether the template had an activation shows on the wire: the next message.
+        let mut activations = 0;
+        while let Some(Read::Message(message)) =
+            watcher.world.read(Duration::from_millis(300)).await
+        {
+            let (_, len) = protocol::parse_object_activation(&message).expect("an activation");
+            activations += 1;
+            eprintln!("  activation: {} bytes", len);
+        }
+        let mut admin_seen = 0;
+        while let Some(Read::Message(_)) = admin.world.read(Duration::from_millis(50)).await {
+            admin_seen += 1;
+        }
+        eprintln!(
+            "{}: births {:?} (message bytes, override bytes), activations {activations}, admin \
+             got {admin_seen} messages",
+            mob.name, sizes
+        );
+        spawned += 1;
+    }
+    assert!(spawned > 0, "no mob name had a template");
+    let removed = command(&mut admin.as_conn, "!despawn").await;
+    eprintln!("{removed}");
+}

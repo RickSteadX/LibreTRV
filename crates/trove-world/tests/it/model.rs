@@ -27,7 +27,7 @@ const LO: [i32; 3] = [-6, 0, -6];
 const HI: [i32; 3] = [6, 6, 6];
 
 fn small_worlds(content: &WorldContent) -> FlatWorlds {
-    let mut worlds = FlatWorlds::new(&content.blocks).unwrap();
+    let mut worlds = crate::common::flat_worlds(&content.blocks);
     let mut terrain = FlatTerrain::hub(&content.blocks).unwrap();
     terrain.surface_y = 2;
     terrain.depth = 3;

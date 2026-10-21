@@ -11,7 +11,8 @@
 //! - normal form, `tag & 7` in `0..=6`: `wire = tag & 7`, `field = tag >> 3`;
 //! - extended form, `tag & 7 == 7`: `wire = tag & 0x3F`, `field = tag >> 6`.
 //!
-//! The byte `0x0F` (extended form, field 0, wire 15) ends a field sequence.
+//! The byte `0x0F` (extended form, field 0, wire 15) ends a field sequence. The payload of each wire is
+//! listed in [`wires`]; `crate::raw` parses them.
 
 use std::fmt;
 
@@ -24,7 +25,10 @@ pub const END_MARKER: u8 = 0x0F;
 /// The wire number of the end marker.
 pub const WIRE_END: u8 = 15;
 
-/// Wire numbers with a known payload shape.
+/// Wire numbers and their payloads (docs/research/s1-gameplay-messages.md section 8 for 5, 23 and 31).
+///
+/// Every other wire (4, and the extended wires 7, 39, 47, 55 and 63) has no known payload; parsing stops
+/// at it, since a wrong guess would desynchronize the rest of the sequence.
 pub mod wires {
     /// No payload; the value is 0.
     pub const ZERO: u8 = 0;
@@ -34,14 +38,18 @@ pub mod wires {
     pub const ZIGZAG: u8 = 2;
     /// Unsigned varint.
     pub const VARINT: u8 = 3;
-    /// Never seen; P1 guesses a varint payload.
+    /// Never seen, in P1 or in S1; its payload is unknown and parsing stops there.
     pub const UNKNOWN4: u8 = 4;
-    /// Never seen; P1 guesses a varint payload.
-    pub const UNKNOWN5: u8 = 5;
+    /// Exactly eight bytes, a little-endian IEEE-754 double (OBSERVED in S1).
+    pub const F64: u8 = 5;
     /// Varint length, then that many bytes.
     pub const BYTES: u8 = 6;
-    /// Extended wire that P1's comment says real SessionData bodies use; varint payload (UNVERIFIED).
-    pub const EXT23: u8 = 23;
+    /// Extended form: an embedded typed message, a varint type id and then that type's field sequence
+    /// closed by its own `0x0F`, with no length prefix (OBSERVED in S1).
+    pub const STRUCT: u8 = 23;
+    /// Extended form: a list, a varint count and then exactly that many tagged values, each with field
+    /// number 0, with no terminator (OBSERVED in S1).
+    pub const LIST: u8 = 31;
 }
 
 /// A malformed or truncated wire encoding.
@@ -220,6 +228,14 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(array))
     }
 
+    /// Reads eight bytes as a little-endian u64 (the bits of a wire-5 double).
+    pub fn read_u64_le(&mut self) -> Result<u64, WireError> {
+        let bytes = self.read_slice(8)?;
+        let mut array = [0u8; 8];
+        array.copy_from_slice(bytes);
+        Ok(u64::from_le_bytes(array))
+    }
+
     /// Reads an unsigned LEB128 varint of at most ten bytes. Non-minimal encodings are accepted.
     pub fn read_varint(&mut self) -> Result<u64, WireError> {
         let start = self.pos;
@@ -351,6 +367,12 @@ impl Writer {
         self
     }
 
+    /// Appends a little-endian u64.
+    pub fn u64_le(&mut self, value: u64) -> &mut Self {
+        self.buf.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
     /// Appends the end marker `0x0F`.
     pub fn end_marker(&mut self) -> &mut Self {
         self.buf.push(END_MARKER);
@@ -452,6 +474,19 @@ mod tests {
             .is_none()
         );
         assert!(Tag::from_raw(0x4f).is_end());
+    }
+
+    #[test]
+    fn fixed_width_reads() {
+        let bytes = 0.5f64.to_bits().to_le_bytes();
+        assert_eq!(Reader::new(&bytes).read_u64_le(), Ok(0.5f64.to_bits()));
+        assert_eq!(
+            Reader::new(&bytes[..7]).read_u64_le(),
+            Err(WireError::UnexpectedEof { offset: 0 })
+        );
+        let mut writer = Writer::new();
+        writer.u64_le(0.5f64.to_bits());
+        assert_eq!(writer.as_slice(), bytes);
     }
 
     #[test]

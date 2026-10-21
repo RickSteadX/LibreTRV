@@ -8,3 +8,9 @@ BOX_B:
   direction: s2c
   connection: as
   provenance: {source: synthetic}
+TAGGED:
+  id: "0x00000104"
+  direction: both
+  connection: world
+  provenance: {source: synthetic}
+  notes: "embedded only (wire 23), carried by no envelope"

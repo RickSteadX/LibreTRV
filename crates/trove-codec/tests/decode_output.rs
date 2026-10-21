@@ -2,14 +2,13 @@
 
 mod common;
 
-use common::{hex, p1, varint};
+use common::{hex, p1, struct_set, temp_set, varint};
 use trove_codec::generated::p1_103_453::{
     AuthLogin, AuthSessionData, SdSetUsername, WorldHandshake, WorldNetEvent,
 };
-use trove_codec::schema::SchemaSet;
 use trove_codec::{
-    Blob, DecodedValue, ExtWire, Message, Pseudonyms, RawField, RawMessage, RawValue, Redactor,
-    decode, mint_local_ticket,
+    Blob, DecodedValue, F64Bits, Message, ParseLimits, Pseudonyms, RawField, RawMessage, RawValue,
+    Redactor, decode, decode_with, mint_local_ticket,
 };
 
 const EMAIL: &str = "someone.real@example.com";
@@ -133,31 +132,6 @@ fn binary_values_with_an_at_byte_stay_visible() {
     assert!(!display.contains(EMAIL), "{display}");
 }
 
-/// A one-off schema set in a temporary directory: `types` and `inner` map names to ids (type id 1 for the
-/// first top-level type, and so on), `messages` is the body of `messages/all.yaml`.
-fn temp_set(dir: &std::path::Path, types: &[&str], inner: &[&str], messages: &str) -> SchemaSet {
-    let set_dir = dir.join("temp");
-    std::fs::create_dir_all(set_dir.join("messages")).expect("mkdir");
-    let write = |name: &str, text: &str| std::fs::write(set_dir.join(name), text).expect("write");
-    let table = |names: &[&str], first: usize| -> String {
-        names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                format!(
-                    "{name}:\n  id: \"0x{:08X}\"\n  direction: s2c\n  connection: as\n  provenance: {{source: test}}\n",
-                    first + i
-                )
-            })
-            .collect()
-    };
-    write("schema.yaml", "name: temp\nstatus: provisional\n");
-    write("types.yaml", &table(types, 1));
-    write("inner_types.yaml", &table(inner, 0x100));
-    write("messages/all.yaml", messages);
-    SchemaSet::load(&set_dir).unwrap_or_else(|err| panic!("{err}"))
-}
-
 /// A nested struct that does not parse must not show its bytes when the struct holds a sensitive field.
 #[test]
 fn unparseable_sensitive_structs_stay_hidden() {
@@ -279,15 +253,9 @@ fn anomalies_are_reported_not_fatal() {
     let raw = RawMessage {
         type_id: 0x0644_CC1E, // WORLD_HANDSHAKE
         fields: vec![
-            RawField::uint(0, 5),   // version as an integer: wire mismatch
-            RawField::text(1, "2"), // const "1" differs
-            RawField::new(
-                2,
-                RawValue::Extended {
-                    wire: ExtWire::EXT23,
-                    payload: 9,
-                },
-            ),
+            RawField::uint(0, 5),     // version as an integer: wire mismatch
+            RawField::text(1, "2"),   // const "1" differs
+            RawField::f64(2, 9.0),    // a double where an integer belongs
             RawField::text(0, "dup"), // repeat of a non-repeated field
         ],
     };
@@ -301,9 +269,8 @@ fn anomalies_are_reported_not_fatal() {
         all.contains("unknown_1: expected the constant \"1\""),
         "{all}"
     );
-    assert!(all.contains("unusual wire 23"), "{all}");
     assert!(
-        all.contains("account_id: wire 23 does not fit kind int"),
+        all.contains("account_id: wire 5 does not fit kind int"),
         "{all}"
     );
     assert!(all.contains("appears more than once"), "{all}");
@@ -338,4 +305,157 @@ fn blobs_and_json_values() {
     assert_eq!(json["fields"][0]["value"], 77);
     assert_eq!(json["fields"][1]["value"]["hex"], "00160200");
     assert_eq!(json["fields"][2]["value"], "SetClass");
+}
+
+/// Names and ids in the struct tests; none of them is real.
+const NAMES: [&str; 5] = ["hello secret world", "Mallory", "Trent", "Peggy", "Victor"];
+
+fn chat(text: &str, channel: Option<u64>) -> RawMessage {
+    let mut fields = vec![RawField::text(1, text)];
+    fields.extend(channel.map(|c| RawField::uint(4, c)));
+    RawMessage {
+        type_id: 0x100,
+        fields,
+    }
+}
+
+/// A `HOLDER` (see `common::struct_set`) with every kind filled, plus a CHAT and a list in unknown fields.
+fn holder() -> RawMessage {
+    RawMessage {
+        type_id: 1,
+        fields: vec![
+            RawField::embedded(0, chat(NAMES[0], Some(7))),
+            RawField::list(
+                1,
+                vec![
+                    RawValue::Struct(chat(NAMES[1], None)),
+                    RawValue::Struct(chat(NAMES[2], None)),
+                ],
+            ),
+            RawField::f64(2, 110_000.25),
+            RawField::embedded(
+                3,
+                RawMessage {
+                    type_id: 0x999,
+                    fields: vec![RawField::text(0, NAMES[3]), RawField::uint(1, 42)],
+                },
+            ),
+            RawField::list(4, vec![RawValue::Varint(ACCOUNT), RawValue::Varint(5)]),
+            RawField::embedded(9, chat(NAMES[4], None)),
+            RawField::list(
+                10,
+                vec![
+                    RawValue::Varint(3),
+                    RawValue::Bytes(trove_codec::bytes::Bytes::from_static(b"visible")),
+                ],
+            ),
+        ],
+    }
+}
+
+#[test]
+fn structs_lists_and_doubles_decode_with_their_marks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = struct_set(dir.path());
+    let raw = holder();
+    let decoded = decode(&set, &raw);
+    assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
+    let display = decoded.to_string();
+    for needle in [
+        "0 chat: embedded CHAT 0x00000100",
+        "    1 text: <personal 18 bytes>",
+        "    4 channel: 7",
+        "1 entries: list of 2",
+        "    [1]: embedded CHAT 0x00000100",
+        "      1 text: <personal 5 bytes>",
+        "2 clock: 110000.25",
+        // Marked personal: the struct keeps its shape, every value in it is sealed.
+        "3 private: embedded UNKNOWN 0x00000999",
+        "    0 ?(wire 6): <personal 5 bytes>",
+        "    1 ?(wire 3): <personal>",
+        "4 ids: list of 2",
+        "    [0]: <account_id>",
+        // Unknown fields: a struct is laid out by its type id, a list item by its look.
+        "9 ?(wire 23): embedded CHAT 0x00000100",
+        "    1 text: <personal 6 bytes>",
+        "10 ?(wire 31): list of 2",
+        "    [0]: 3 (wire 3)",
+        "    [1]: \"visible\"",
+    ] {
+        assert!(
+            display.contains(needle),
+            "missing {needle:?} in:\n{display}"
+        );
+    }
+    let json = decoded.to_json().to_string();
+    let debug = format!("{decoded:?}");
+    for text in [&display, &json, &debug] {
+        for name in NAMES {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+        assert!(!text.contains(&ACCOUNT.to_string()), "{text}");
+    }
+    assert!(json.contains(r#""value":110000.25"#), "{json}");
+    // Code that needs a value inside still gets it, explicitly.
+    match decoded.field("ids") {
+        Some(DecodedValue::List(items)) => match &items[0] {
+            DecodedValue::Sensitive(s) => assert_eq!(s.expose_int(), Some(i128::from(ACCOUNT))),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn struct_and_list_anomalies() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = struct_set(dir.path());
+    let raw = RawMessage {
+        type_id: 1,
+        fields: vec![
+            // Another type than the field names: laid out by its own id (none in this set).
+            RawField::embedded(0, RawMessage::empty(0x999)),
+            RawField::uint(2, 5),
+            RawField::f64(4, 1.0),
+        ],
+    };
+    let decoded = decode(&set, &raw);
+    let all = decoded.anomalies.join("\n");
+    for needle in [
+        "chat: embedded type 0x00000999 is not CHAT",
+        "clock: wire 3 does not fit kind f64",
+        "ids: wire 5 does not fit kind list",
+    ] {
+        assert!(all.contains(needle), "missing {needle:?} in {all}");
+    }
+    // Below the depth limit, a struct or list is sealed whole and the limit named.
+    let decoded = decode_with(
+        &set,
+        &holder(),
+        ParseLimits {
+            max_depth: 0,
+            ..ParseLimits::UNLIMITED
+        },
+    );
+    let all = decoded.anomalies.join("\n");
+    assert!(
+        all.contains("chat: struct not decoded: nested deeper than the parse limit of 0 level(s)"),
+        "{all}"
+    );
+    assert!(all.contains("entries: list not decoded"), "{all}");
+    let display = decoded.to_string();
+    assert!(display.contains("0 chat: <secret>"), "{display}");
+    for name in NAMES {
+        assert!(!display.contains(name), "{name}");
+    }
+    // A double that is no number in JSON.
+    let raw = RawMessage {
+        type_id: 1,
+        fields: vec![
+            RawField::embedded(0, chat("x", None)),
+            RawField::new(2, RawValue::F64(F64Bits::from_f64(f64::NEG_INFINITY))),
+        ],
+    };
+    let json = decode(&set, &raw).to_json().to_string();
+    assert!(json.contains(r#""value":"-inf""#), "{json}");
 }

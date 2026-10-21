@@ -7,11 +7,12 @@
 //!
 //! The crate knows no wire format and opens no socket. troved decodes client messages into calls
 //! on [`Registry`] and encodes the [`Outgoing`] events it gets back, each addressed to one
-//! [`SessionId`]. The messages involved are not mapped yet (S7b: chunks, spawn, movement ticks; S7c:
-//! block edits, cornerstones, class change, world change; docs/08-spikes.md), so the crate depends
-//! on neither trove-codec nor tokio and invents no message layout or type id. What it needs from
-//! the protocol it takes from the documents, each item marked with its source and INFERRED where
-//! the documents do not settle it, and every such choice lives in [`provisional`].
+//! [`SessionId`]; troved's `protocol` module holds the forms (the S1 capture shows players
+//! arriving, moving, leaving and switching class; block edits, cornerstones and world changes are
+//! still to be mapped, S7b and S7c in docs/08-spikes.md). The crate depends on neither trove-codec
+//! nor tokio and invents no message layout or type id. What it needs from the protocol it takes
+//! from the documents, each item marked with its source and INFERRED where the documents do not
+//! settle it, and every such choice lives in [`provisional`].
 //!
 //! Time is an input: [`Registry::flush_due`] takes `now`, so tests drive the clock.
 //!
@@ -22,9 +23,9 @@
 //!   this crate's install-backed test (docs/research/s6-content-census.md §4, §5.1).
 //! - Persistence goes through trove-store: worlds, protected areas, `chunk_edits`, cornerstone
 //!   revisions (the store keeps 20), `profile_meta.active_class_id` and the audit log.
-//! - Nothing about the world-side protocol is verified. The chunk geometry, block-id and
-//!   class-id numbering, rotation encoding, cornerstone volume and replication radius are
-//!   placeholders listed in [`provisional`].
+//! - The hub's spawn point is the official hub's (S1). The chunk edge of 16 blocks holds for x
+//!   and z (S1). The block-id numbering, the cornerstone volume and the replication radius are
+//!   placeholders, and the class ids and rotations are ours; [`provisional`] lists each.
 //!
 //! # Rules the crate enforces
 //!
@@ -95,7 +96,7 @@
 //!
 //! let events = registry.join_hub(&mut store, SessionId(1), PlayerSeed::new(alice))?;
 //! assert!(matches!(events[0].event, WorldEvent::Joined { .. }));
-//! let edit = registry.edit_block(SessionId(1), BlockPos::new(40, 32, 0), Block::Palette(BlockId(0)))?;
+//! let edit = registry.edit_block(SessionId(1), BlockPos::new(20, 85, 20), Block::Palette(BlockId(0)))?;
 //! assert!(edit.change.is_some());
 //!
 //! registry.flush_due(&mut store, Instant::now())?; // on a timer

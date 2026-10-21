@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 trove-schema.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 zeroize.workspace = true

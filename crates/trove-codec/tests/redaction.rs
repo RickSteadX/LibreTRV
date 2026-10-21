@@ -3,15 +3,15 @@
 
 mod common;
 
-use common::{contains, p1, varint};
+use common::{contains, p1, struct_set, varint};
 use trove_codec::generated::p1_103_453::{
     AuthHandshake, AuthLogin, AuthResp1, AuthSessionData, AuthSessionDataInner, NetNm, NmUsername,
     SdLoginFollowup, SdSetUsername, WorldHandshake, WorldLogin, WorldLoginFinished,
     WorldPostLoginAck, WorldReady,
 };
 use trove_codec::{
-    GlyphTicket, Message, Pseudonyms, RawField, RawMessage, RawValue, Redactor, decode,
-    split_messages, wire,
+    F64Bits, GlyphTicket, Message, Pseudonyms, RawField, RawMessage, RawValue, RedactionReport,
+    Redactor, decode, encode_fields, split_messages, wire,
 };
 
 // Fake but realistic-looking originals; none of them is a real account.
@@ -396,6 +396,35 @@ fn integers_in_personal_fields_are_still_scrubbed() {
     assert!(!contains(&bytes, b"Some Name"), "name survives");
 }
 
+/// A marked value of fewer than three byte values (four zero bytes in a binary field marked personal) is
+/// replaced where it is marked, but not searched for elsewhere: it would match runs in unrelated data.
+#[test]
+fn low_variety_marked_values_are_not_searched_elsewhere() {
+    let set = p1();
+    let mut pseudonyms = Pseudonyms::new();
+    let nm = NetNm::wrap(NmUsername {
+        unknown_fields: vec![
+            RawField::bytes(0, vec![0u8; 4]),
+            RawField::text(2, "Some Name"),
+        ],
+    })
+    .to_raw();
+    Redactor::learn(set, &nm, &mut pseudonyms);
+    assert_eq!(pseudonyms.counts().3, 2, "both values got a pseudonym");
+    let other = RawMessage {
+        type_id: 0x0C0F_1766,
+        fields: vec![RawField::bytes(1, b"Some Name \0\0\0\0\0\0 end".to_vec())],
+    };
+    let bytes = Redactor::apply(set, &other, &mut pseudonyms)
+        .encode()
+        .expect("encodes");
+    assert!(!contains(&bytes, b"Some Name"), "the name survives");
+    assert!(
+        contains(&bytes, b" \0\0\0\0\0\0 end"),
+        "the zero run was overwritten"
+    );
+}
+
 /// The ticket's own token, the client IP it records and its signature line identify the session or the
 /// player; they are scrubbed wherever they reappear.
 #[test]
@@ -499,13 +528,13 @@ fn negative_tokens_are_scrubbed_in_unmarked_fields() {
 }
 
 /// A payload walk redacts what parses and drops what does not: an AUTH_LOGIN with a field this codec
-/// cannot parse (wire 31) still holds the ticket, so none of it may reach the output.
+/// cannot parse (wire 39) still holds the ticket, so none of it may reach the output.
 #[test]
 fn payload_redaction_drops_unparseable_messages() {
     let set = p1();
     let mut broken = login().encode().expect("encodes");
     broken.pop(); // the end marker
-    broken.extend([0x1f, 0x00, 0x0f]); // field 0, wire 31 (payload unknown), then the end marker
+    broken.extend([0x27, 0x00, 0x0f]); // field 0, wire 39 (payload unknown), then the end marker
     let total = u32::try_from(broken.len() - 4).expect("small");
     broken[..4].copy_from_slice(&total.to_le_bytes());
 
@@ -537,4 +566,434 @@ fn payload_redaction_drops_unparseable_messages() {
         .map(|item| item.message.map(|m| m.type_id).expect("output parses"))
         .collect();
     assert_eq!(kept, [0x0609_C1E0, 0x01FD_6115]);
+}
+
+/// A `HOLDER` of `common::struct_set` with personal names in a struct, in a list of structs, in a struct
+/// marked personal and in an unknown field's struct; account ids in a marked list and unmarked in an
+/// unknown list and an unknown struct; a struct marked secret.
+fn holder() -> RawMessage {
+    let chat = |text: &str| RawMessage {
+        type_id: 0x100,
+        fields: vec![RawField::text(1, text), RawField::uint(4, 3)],
+    };
+    RawMessage {
+        type_id: 1,
+        fields: vec![
+            RawField::embedded(0, chat("Mallory Example")),
+            RawField::list(
+                1,
+                vec![
+                    RawValue::Struct(chat("Trent Example")),
+                    RawValue::Struct(chat("Mallory Example")),
+                ],
+            ),
+            RawField::f64(2, 0.527),
+            RawField::embedded(
+                3,
+                RawMessage {
+                    type_id: 0x999,
+                    fields: vec![RawField::text(0, "Peggy Example"), RawField::uint(1, 42)],
+                },
+            ),
+            RawField::list(4, vec![RawValue::Varint(ACCOUNT_ID)]),
+            RawField::embedded(
+                5,
+                RawMessage {
+                    type_id: 0x998,
+                    fields: vec![
+                        RawField::f64(0, 3.5),
+                        RawField::uint(1, RESP2_SECRET),
+                        RawField::text(2, "opaque secret text"),
+                    ],
+                },
+            ),
+            RawField::embedded(9, chat("Victor Example")),
+            RawField::list(10, vec![RawValue::Varint(ACCOUNT_ID), RawValue::One]),
+            RawField::embedded(
+                11,
+                RawMessage {
+                    type_id: 0x997,
+                    fields: vec![RawField::uint(0, ACCOUNT_ID)],
+                },
+            ),
+        ],
+    }
+}
+
+#[test]
+fn structs_and_lists_are_redacted_inside() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = struct_set(dir.path());
+    let raw = holder();
+    let mut pseudonyms = Pseudonyms::new();
+    Redactor::learn(&set, &raw, &mut pseudonyms);
+    let (clean, report) = Redactor::apply_with_report(&set, &raw, &mut pseudonyms);
+    let bytes = clean.encode().expect("encodes");
+    for name in ["Mallory", "Trent", "Peggy", "Victor", "opaque secret text"] {
+        assert!(!contains(&bytes, name.as_bytes()), "{name} survived");
+    }
+    assert!(
+        !contains(&bytes, &varint(ACCOUNT_ID)),
+        "account id survived"
+    );
+    assert!(!contains(&bytes, &varint(RESP2_SECRET)), "secret survived");
+    assert_eq!(report.dropped_bytes, 0, "{:?}", report.notes);
+
+    // The same name gets the same pseudonym in a struct and in a list of structs.
+    let text = |value: &RawValue| -> String {
+        let text = value.as_struct().expect("struct").fields[0]
+            .value
+            .as_bytes()
+            .expect("text");
+        String::from_utf8(text.to_vec()).expect("utf-8")
+    };
+    let field = |num: u32| &clean.field(num).expect("field").value;
+    let list = field(1).as_list().expect("list");
+    assert_eq!(text(field(0)), text(&list[1]));
+    assert_ne!(text(field(0)), text(&list[0]));
+    assert!(text(field(0)).starts_with("player"));
+    // The unmarked integer in a CHAT and the double outside any mark stay; under the secret mark the
+    // double is zeroed, the integer a placeholder and the text a same-length fill.
+    assert_eq!(
+        field(0).as_struct().expect("chat").fields[1],
+        RawField::uint(4, 3)
+    );
+    assert_eq!(field(2).as_f64(), Some(0.527));
+    let sealed = field(5).as_struct().expect("sealed");
+    assert_eq!(sealed.type_id, 0x998);
+    assert_eq!(sealed.fields[0].value, RawValue::F64(F64Bits::default()));
+    assert_eq!(
+        sealed.fields[1].value.as_int(),
+        Some(i128::from(trove_codec::redact::TOKEN_PSEUDONYM_BASE))
+    );
+    assert_eq!(sealed.fields[2], RawField::text(2, &"A".repeat(18)));
+    // The account id learned from the marked list is replaced unmarked, in a list and a struct.
+    let pseudonym = i128::from(trove_codec::redact::ACCOUNT_PSEUDONYM_BASE);
+    assert_eq!(
+        field(4).as_list().expect("ids")[0].as_int(),
+        Some(pseudonym)
+    );
+    assert_eq!(
+        field(10).as_list().expect("list")[0].as_int(),
+        Some(pseudonym)
+    );
+    assert_eq!(
+        field(11).as_struct().expect("struct").fields[0]
+            .value
+            .as_int(),
+        Some(pseudonym)
+    );
+    // The result still parses back to itself and decodes cleanly.
+    assert_eq!(RawMessage::parse(bytes).expect("parses"), clean);
+    let decoded = decode(&set, &clean);
+    assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
+}
+
+#[test]
+fn structs_and_lists_without_sensitive_values_are_unchanged() {
+    let raw = RawMessage {
+        type_id: 0x0123_4567,
+        fields: vec![
+            RawField::f64(0, -2.0),
+            RawField::embedded(
+                1,
+                RawMessage {
+                    type_id: 0x0C4F_BF93,
+                    fields: vec![RawField::text(0, "plain"), RawField::uint(1, 2)],
+                },
+            ),
+            RawField::list(
+                2,
+                vec![
+                    RawValue::List(vec![RawValue::Zero]),
+                    RawValue::Struct(RawMessage::empty(3)),
+                ],
+            ),
+        ],
+    };
+    let bytes = raw.encode().expect("encodes");
+    let (out, report) = Redactor::apply_payload(p1(), bytes.clone(), &mut Pseudonyms::new());
+    assert_eq!(out, bytes, "{:?}", report.notes);
+}
+
+/// Schema set p1-103-455, which marks chat text, chat senders and social-list entries.
+fn p455() -> &'static trove_codec::schema::SchemaSet {
+    common::catalog()
+        .schema_set("p1-103-455")
+        .expect("schema set p1-103-455")
+}
+
+const CHAT_MESSAGE: u32 = 0x0838_0FE1;
+const NET_NM: u32 = 0x0ADD_4D4E;
+
+/// A chat line laid out as CHAT_MESSAGE: line kind, sender, text and channel.
+fn chat_fields(sender: &str, text: &str, channel: &str) -> Vec<RawField> {
+    vec![
+        RawField::int(0, -256),
+        RawField::text(1, sender),
+        RawField::text(7, text),
+        RawField::text(9, channel),
+        RawField::new(10, RawValue::One),
+    ]
+}
+
+/// `fields` as the inner message `inner` of a NET_NM.
+fn net_nm(inner: u32, fields: &[RawField]) -> RawMessage {
+    RawMessage {
+        type_id: NET_NM,
+        fields: vec![
+            RawField::nested(1, fields),
+            RawField::uint(2, u64::from(inner)),
+        ],
+    }
+}
+
+/// Redacts `messages` the way a capture tool does: learn from every one, then apply to each.
+fn redact_all(
+    set: &trove_codec::schema::SchemaSet,
+    messages: &[RawMessage],
+) -> (Vec<RawMessage>, RedactionReport) {
+    let mut pseudonyms = Pseudonyms::new();
+    for raw in messages {
+        Redactor::learn(set, raw, &mut pseudonyms);
+    }
+    let mut total = RedactionReport::default();
+    let out = messages
+        .iter()
+        .map(|raw| {
+            let (clean, report) = Redactor::apply_with_report(set, raw, &mut pseudonyms);
+            total.replaced += report.replaced;
+            total.scrubbed += report.scrubbed;
+            total.dropped_bytes += report.dropped_bytes;
+            total.non_canonical += report.non_canonical;
+            clean
+        })
+        .collect();
+    (out, total)
+}
+
+fn all_bytes(messages: &[RawMessage]) -> Vec<u8> {
+    messages
+        .iter()
+        .flat_map(|m| m.encode().expect("encodes"))
+        .collect()
+}
+
+/// An unknown field that parses as a field sequence is read the same way by the learning pass as by the
+/// rewrite: a marked value in a struct inside it is learned first, so its unmarked copy in an earlier
+/// field is scrubbed too.
+#[test]
+fn marked_values_in_guessed_sequences_are_learned_first() {
+    let set = p455();
+    let line = RawMessage {
+        type_id: CHAT_MESSAGE,
+        fields: vec![
+            RawField::text(1, "zqsender77"),
+            RawField::text(7, "zq secret chat line"),
+            RawField::text(9, "#c"),
+        ],
+    };
+    let raw = RawMessage {
+        type_id: 0x7777_0001,
+        fields: vec![
+            RawField::text(0, "seen zqsender77 here"),
+            RawField::new(
+                1,
+                RawValue::Bytes(encode_fields(&[RawField::embedded(0, line)]).into()),
+            ),
+        ],
+    };
+    let mut pseudonyms = Pseudonyms::new();
+    Redactor::learn(set, &raw, &mut pseudonyms);
+    assert_eq!(pseudonyms.counts().3, 2, "{pseudonyms:?}");
+    let clean = Redactor::apply(set, &raw, &mut pseudonyms);
+    let bytes = clean.encode().expect("encodes");
+    for value in ["zqsender77", "zq secret chat line"] {
+        assert!(!contains(&bytes, value.as_bytes()), "{value} survived");
+    }
+}
+
+/// A boolean under a secret mark keeps its value (it has no pseudonym, and a placeholder would not
+/// decode); integers next to it become placeholders that fit their type.
+#[test]
+fn booleans_keep_their_value_under_secret_marks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = common::temp_set(
+        dir.path(),
+        &["TOP"],
+        &["FLAGS"],
+        "TOP:
+  fields:
+    - {num: 0, name: flags, kind: struct, message: FLAGS, sensitive: secret}
+FLAGS:
+  fields:
+    - {num: 0, name: on, kind: bool, optional: true}
+    - {num: 1, name: small, kind: int, int: u8, optional: true}
+",
+    );
+    let raw = RawMessage {
+        type_id: 1,
+        fields: vec![RawField::embedded(
+            0,
+            RawMessage {
+                type_id: 0x100,
+                fields: vec![RawField::new(0, RawValue::One), RawField::uint(1, 200)],
+            },
+        )],
+    };
+    let (out, _) = redact_all(&set, std::slice::from_ref(&raw));
+    let flags = out[0]
+        .field(0)
+        .and_then(|f| f.value.as_struct())
+        .expect("flags");
+    assert_eq!(flags.fields[0].value, RawValue::One);
+    assert_eq!(flags.fields[1].value.as_int(), Some(255));
+    let decoded = decode(&set, &out[0]);
+    assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
+}
+
+/// Personal text becomes an email pseudonym only when it is one address as a whole: a chat line with an
+/// `@` becomes `player<k>`, so no address-shaped text is left in the output (the next field's tag byte
+/// could otherwise run into its host name).
+#[test]
+fn chat_lines_with_an_at_sign_are_names() {
+    use trove_codec::redact::{email_words, is_email_address};
+    assert!(is_email_address("jane.player@example.com"));
+    assert!(is_email_address(" jane@mail.example.org "));
+    for text in [
+        "see you @ 9 tonight",
+        "mail jane@mail.test now",
+        "a@b",
+        "@x.org",
+        "a@b.c",
+    ] {
+        assert!(!is_email_address(text), "{text}");
+    }
+    assert_eq!(
+        email_words("mail <jane@mail.test>, or bob@x.org").collect::<Vec<_>>(),
+        ["jane@mail.test", "bob@x.org"]
+    );
+
+    let set = p455();
+    let raw = net_nm(
+        CHAT_MESSAGE,
+        &chat_fields("Zorbulax", "see you @ 9 tonight", "$Channel_Global"),
+    );
+    let (out, _) = redact_all(set, std::slice::from_ref(&raw));
+    let bytes = out[0].encode().expect("encodes");
+    for value in ["Zorbulax", "see you", "example.invalid"] {
+        assert!(!contains(&bytes, value.as_bytes()), "{value}");
+    }
+    assert!(contains(&bytes, b"$Channel_Global"));
+}
+
+/// Chat text is free text: replaced where it is marked, but searched for in unmarked data only when it is
+/// specific enough. A short line (often a common word) leaves asset paths alone; a longer one is scrubbed.
+#[test]
+fn short_chat_lines_are_not_searched_elsewhere() {
+    let set = p455();
+    let spawn = |num: u64, path: &str| RawMessage {
+        type_id: 0x0C31_A170, // WORLD_SPAWN_ENTITY
+        fields: vec![
+            RawField::uint(0, num),
+            RawField::new(1, RawValue::Bytes(path.as_bytes().to_vec().into())),
+            RawField::text(2, path),
+        ],
+    };
+    let messages = [
+        net_nm(CHAT_MESSAGE, &chat_fields("Zorbulax", "item", "#c")),
+        net_nm(
+            CHAT_MESSAGE,
+            &chat_fields("Zorbulax", "meet me at the portal", "#c"),
+        ),
+        spawn(1, "item/weapon/sword_1"),
+        spawn(2, "notes: meet me at the portal"),
+    ];
+    let (out, _) = redact_all(set, &messages);
+    assert_eq!(out[2], messages[2], "the short line hit an asset path");
+    let bytes = all_bytes(&out);
+    assert!(!contains(&bytes, b"meet me at the portal"));
+    assert!(!contains(&bytes, b"Zorbulax"));
+    // Where it is marked, the short line is replaced too.
+    let inner = trove_codec::parse_fields(
+        out[0]
+            .field(1)
+            .and_then(|f| f.value.as_bytes())
+            .expect("body"),
+    )
+    .expect("parses");
+    let text = inner.iter().find(|f| f.num == 7).expect("text");
+    assert!(
+        text.value
+            .as_bytes()
+            .is_some_and(|t| t.starts_with(b"player"))
+    );
+}
+
+/// A struct whose type id is not the type its field names keeps that type's marks as a floor: a social
+/// entry of an unknown type has its name and id replaced too, and decoding masks them.
+#[test]
+fn a_struct_of_another_type_keeps_the_named_types_marks() {
+    let set = p455();
+    let entry = |type_id: u32, name: &str, id: u64| {
+        RawValue::Struct(RawMessage {
+            type_id,
+            fields: vec![RawField::text(0, name), RawField::uint(1, id)],
+        })
+    };
+    let raw = net_nm(
+        0x09CE_8109, // NM_SOCIAL_LIST
+        &[RawField::list(
+            0,
+            vec![
+                entry(0x0C4F_BF93, "Friendy", 123_456_789),
+                entry(0x0C4F_BF94, "Hiddenname", 987_654_321),
+            ],
+        )],
+    );
+    let decoded = decode(set, &raw);
+    let shown = format!("{decoded} {}", decoded.to_json());
+    for value in ["Friendy", "Hiddenname", "123456789", "987654321"] {
+        assert!(!shown.contains(value), "{value} shown: {shown}");
+    }
+    assert!(
+        decoded
+            .anomalies
+            .iter()
+            .any(|a| a.contains("embedded type 0x0C4FBF94 is not SOCIAL_ENTRY")),
+        "{:?}",
+        decoded.anomalies
+    );
+    let (out, _) = redact_all(set, std::slice::from_ref(&raw));
+    let bytes = out[0].encode().expect("encodes");
+    for value in ["Friendy", "Hiddenname"] {
+        assert!(!contains(&bytes, value.as_bytes()), "{value}");
+    }
+    for id in [123_456_789, 987_654_321] {
+        assert!(!contains(&bytes, &varint(id)), "{id}");
+    }
+}
+
+/// A nested sequence the redactor must re-encode, but whose bytes are not their canonical encoding (a
+/// non-minimal varint), is counted: re-encoding it changes a byte nothing targeted.
+#[test]
+fn non_canonical_nested_sequences_are_counted() {
+    let set = p455();
+    let mut inner = vec![0x03, 0xff, 0x83, 0x00]; // field 0, wire 3: 511 in three bytes
+    inner.extend(encode_fields(
+        &chat_fields("Zorbulax", "hello there", "#c")[1..],
+    ));
+    let raw = RawMessage {
+        type_id: NET_NM,
+        fields: vec![
+            RawField::new(1, RawValue::Bytes(inner.into())),
+            RawField::uint(2, u64::from(CHAT_MESSAGE)),
+        ],
+    };
+    let (_, report) = redact_all(set, std::slice::from_ref(&raw));
+    assert_eq!(report.non_canonical, 1);
+    // The same line in its canonical form is rewritten without a count.
+    let canonical = net_nm(CHAT_MESSAGE, &chat_fields("Zorbulax", "hello there", "#c"));
+    let (_, report) = redact_all(set, std::slice::from_ref(&canonical));
+    assert_eq!(report.non_canonical, 0);
 }

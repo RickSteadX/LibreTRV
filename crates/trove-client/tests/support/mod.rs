@@ -1,10 +1,15 @@
 //! A scripted fake server for the integration tests.
 //!
-//! It plays the server side of the login as docs/research/p1-message-layer.md describes it
-//! (sections 3 and 4), built from `trove-frame` (`Role::Server`) and the generated messages of
-//! `trove-codec`. It listens on 127.0.0.1 port 0 only and uses arbitrary test keys, never the
-//! game's. Each step is a small async function, so a test can follow the standard script and
-//! deviate wherever its failure case needs to.
+//! It plays the server side of the conversation as the official server did in the S1 capture
+//! (docs/research/s2b-s7a-login-anatomy.md sections 1 to 5, docs/research/s1-gameplay-messages.md
+//! sections 3 to 5), built from `trove-frame` (`Role::Server`) and the generated messages of
+//! `trove-codec`'s `p1-103-455` set: the AS sends flag-0 frames only, the `NET_NM` sequence comes
+//! after the client's follow-up, world and map data send flag-1 frames except `WORLD_MAP_DATA` and
+//! `WORLD_PLAYER_FULL_DATA`, and there is no keepalive on world or map data. It never sends an
+//! anti-cheat challenge except where a test checks that the client refuses one. It listens on
+//! 127.0.0.1 port 0 only and uses arbitrary test keys, never the game's. Every value is fake. Each
+//! step is a small async function, so a test can follow the standard script and deviate wherever
+//! its case needs to.
 //!
 //! The server side checks what it receives as it goes (frames, flags, fields) and panics with a
 //! description when the client deviates; the test then fails when it joins the server task.
@@ -19,23 +24,39 @@ use futures::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::codec::{Encoder, Framed};
-use trove_client::choices::msgs;
-use trove_client::{ClientConfig, FramingKeys, TestIdentity, Timeouts};
+use trove_client::choices::{self, msgs};
+use trove_client::{ClientConfig, FramingKeys, NetEvent, NetParam, TestIdentity, Timeouts, Vec3};
 use trove_codec::{GlyphTicket, Message, RawField, RawMessage, RawValue, split_messages};
 use trove_frame::{Flag, FrameCodec, FrameError, OutFrame, Role};
 
 /// Account id used by the tests (an obviously fake value).
 pub const ACCOUNT: u64 = 12_345_678;
-/// Channel id the fake AS hands out.
-pub const CHANNEL: u64 = 123;
+/// The world id the fake AS assigns: negative, as the official ones.
+pub const WORLD_ID: i64 = -123;
+/// The world kind of the hub (login §3.1).
+pub const HUB_KIND: u32 = 10;
 /// Entity id the fake world hands out.
 pub const ENTITY: u64 = 4242;
+/// Where the fake world puts the player (the official hub spawn, game §3.4).
+pub const SPAWN: Vec3 = Vec3::new(63.5, 85.0, 64.5);
 /// `AUTH_RESP1` token.
 pub const RESP1_TOKEN: u64 = 777_000_111;
+/// `AUTH_RESP2` field 1, which the follow-up carries back.
+pub const FOLLOWUP_TOKEN: u64 = 55_000_123;
+/// `AUTH_RESP2` field 2, echoed nowhere.
+pub const RESP2_OTHER: u64 = 66_000_456;
 /// `WORLD_LOGIN_FINISHED` token.
 pub const LOGIN_TOKEN: u64 = 99_000_001;
-/// The 10 bytes `AUTH_RESP2` starts with after its header (two encoded fields, fake values).
-pub const RESP2_LEAD: [u8; 10] = [0x06, 0x05, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x0b, 0x2a, 0x13];
+/// `NET_NM` field 0: one value per AS connection.
+pub const NM_SESSION: u64 = 31_337;
+/// The cluster name of `NM_RECV_LOGIN`.
+pub const CLUSTER: &str = "cluster-test";
+/// The 20 constant bytes of `WORLD_PRE_CHALLENGE` field 0, identical in all three logins of S1
+/// and game-generic (login §5).
+pub const PRE_CHALLENGE: [u8; 20] = [
+    0x3e, 0x50, 0x00, 0x04, 0x00, 0x14, 0x02, 0x24, 0x0a, 0x34, 0x12, 0x44, 0x14, 0x08, 0xbe, 0x01,
+    0x00, 0x00, 0x08, 0x1e,
+];
 
 /// How long one server-side wait may take before the script panics.
 pub const SERVER_WAIT: Duration = Duration::from_secs(5);
@@ -185,6 +206,16 @@ impl ServerConn {
         got
     }
 
+    /// The next message, which must be `AUTH_SESSION_DATA` with an inner message the envelope
+    /// knows; returns the inner message.
+    pub async fn expect_session_data(&mut self) -> msgs::AuthSessionDataInner {
+        let got = self.expect(msgs::AuthSessionData::TYPE_ID).await;
+        msgs::AuthSessionData::from_raw(&got.raw)
+            .expect("server: typed session data")
+            .inner()
+            .expect("server: the session-data inner decodes")
+    }
+
     /// Asserts that no message arrives within `within`.
     pub async fn expect_nothing(&mut self, within: Duration) {
         if let Some(got) = self.next_message(within).await {
@@ -200,6 +231,13 @@ impl ServerConn {
     /// Sends one message in one plain frame.
     pub async fn send(&mut self, raw: &RawMessage) {
         self.send_frame(Flag::Plain, std::slice::from_ref(raw))
+            .await;
+    }
+
+    /// Sends one message in one compressed frame, as the official world and map-data
+    /// connections send nearly everything.
+    pub async fn send_deflated(&mut self, raw: &RawMessage) {
+        self.send_frame(Flag::Deflated, std::slice::from_ref(raw))
             .await;
     }
 
@@ -339,34 +377,16 @@ pub fn raw(type_id: u32, fields: Vec<RawField>) -> RawMessage {
     RawMessage { type_id, fields }
 }
 
-/// `NET_NM` with an inner body of text fields (an `NM_WORLD_INFO`-style envelope).
-pub fn nm_with_texts(texts: &[&str]) -> RawMessage {
-    let inner: Vec<RawField> = texts
-        .iter()
-        .enumerate()
-        .map(|(i, t)| RawField::text(i as u32, t))
-        .collect();
-    raw(
-        msgs::NetNm::TYPE_ID,
-        vec![
-            RawField::nested(1, &inner),
-            RawField::new(2, RawValue::Varint(u64::from(msgs::NmWorldInfo::TYPE_ID))),
-        ],
-    )
-}
+// ---------------------------------------------------------------------------------------------
+// Server messages in their observed forms
+// ---------------------------------------------------------------------------------------------
 
-/// The `NET_NM` that assigns `world` and the test channel.
-pub fn nm_assign(world: &str) -> RawMessage {
-    let channel = format!("$Channel_World#{CHANNEL}");
-    nm_with_texts(&[world, &channel])
-}
-
-/// An accepting handshake ack.
+/// An accepting handshake ack, `{0: 1}` as wire 1 (login §2.1, §5).
 pub fn ack(type_id: u32) -> RawMessage {
-    raw(type_id, vec![RawField::uint(0, 1)])
+    raw(type_id, vec![RawField::new(0, RawValue::One)])
 }
 
-/// `AUTH_RESP1` with the test token.
+/// `AUTH_RESP1 {0: token}`.
 pub fn resp1() -> RawMessage {
     raw(
         msgs::AuthResp1::TYPE_ID,
@@ -374,18 +394,308 @@ pub fn resp1() -> RawMessage {
     )
 }
 
-/// `AUTH_RESP2` whose first 10 body bytes are [`RESP2_LEAD`]: field 0 wire 6 with 5 bytes, field
-/// 1 = 42, field 2 = varint, then more.
+/// `AUTH_RESP2 {1: follow-up token, 2: another value}` (login §2.3).
 pub fn resp2() -> RawMessage {
+    msgs::AuthResp2 {
+        followup_token: Some(FOLLOWUP_TOKEN),
+        unknown_2: Some(RESP2_OTHER),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// `NET_NM {0: the AS session's number, 1: inner body, 2: inner type}` (login §2.4).
+pub fn nm(inner: impl Into<msgs::NetNmInner>) -> RawMessage {
+    let mut envelope = msgs::NetNm::wrap(inner);
+    envelope.unknown_0 = Some(NM_SESSION);
+    envelope.to_raw()
+}
+
+/// `NM_WORLD_INFO {1: address, 2: world id, 3: "*", 4: 10, 6: -1, 7: 32}` (login §3.1).
+pub fn world_info(address: &str) -> RawMessage {
+    world_info_for(address, Some(WORLD_ID))
+}
+
+/// [`world_info`] with a chosen world id.
+pub fn world_info_for(address: &str, world_id: Option<i64>) -> RawMessage {
+    nm(msgs::NmWorldInfo {
+        address: address.to_owned(),
+        world_id,
+        unknown_3: "*".to_owned(),
+        world_kind: Some(HUB_KIND),
+        unknown_6: Some(-1),
+        unknown_7: Some(32),
+        unknown_fields: Vec::new(),
+    })
+}
+
+/// The world assignment of `server`, its world listener as an IP literal.
+pub fn assign(server: &FakeServer) -> RawMessage {
+    world_info(&server.world_addr().to_string())
+}
+
+/// `NET_NM` `CHANNEL_JOIN {0: instance, 1: class key}`.
+pub fn channel_joined(instance: &str, class: &str) -> RawMessage {
+    nm(msgs::ChannelJoin {
+        channel_name: instance.to_owned(),
+        channel_class: Some(class.to_owned()),
+        unknown_fields: Vec::new(),
+    })
+}
+
+/// The world's chat channel of [`WORLD_ID`].
+pub fn world_channel() -> String {
+    format!("$Channel_World#{WORLD_ID}")
+}
+
+/// The say channel of [`WORLD_ID`].
+pub fn say_channel() -> String {
+    format!("$Channel_Say#{WORLD_ID}")
+}
+
+/// A system chat line, as the one each login gets (login §2.5).
+pub fn system_line() -> RawMessage {
+    nm(msgs::ChatMessage {
+        line_kind: Some(-65536),
+        sender_name: None,
+        unknown_4: None,
+        text: "$LS_MarkedOnline".into(),
+        channel: "#INFO".to_owned(),
+        unknown_10: None,
+        unknown_fields: Vec::new(),
+    })
+}
+
+/// A social list of one fake entry: a wire-31 list of wire-23 structs (game §8.2).
+pub fn social_list() -> RawMessage {
+    nm(msgs::NmSocialList {
+        entries: vec![msgs::SocialEntry {
+            name: "player2".into(),
+            id: Some(5),
+            unknown_7: Some(true),
+            unknown_8: Some(6),
+            unknown_fields: Vec::new(),
+        }],
+        unknown_fields: Vec::new(),
+    })
+}
+
+/// A `NET_KEEPALIVE`, empty.
+pub fn keepalive() -> RawMessage {
+    raw(msgs::NetKeepalive::TYPE_ID, vec![])
+}
+
+/// A map-data ping: empty first, then `{0: f64}` (capture §4.2).
+pub fn mapdata_ping(seconds: Option<f64>) -> RawMessage {
     raw(
-        msgs::AuthResp2::TYPE_ID,
-        vec![
-            RawField::bytes(0, vec![0xaa, 0xbb, 0xcc, 0xdd, 0xee]),
-            RawField::new(1, RawValue::Varint(42)),
-            RawField::new(2, RawValue::Varint(0x55)),
-        ],
+        msgs::MapdataPing::TYPE_ID,
+        seconds.map(|s| RawField::f64(0, s)).into_iter().collect(),
     )
 }
+
+/// The constant `WORLD_PRE_CHALLENGE`.
+pub fn pre_challenge() -> RawMessage {
+    msgs::WorldPreChallenge {
+        unknown_0: Bytes::from_static(&PRE_CHALLENGE),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// `WORLD_LOGIN_FINISHED {1: token}`, the official success form, without a status field.
+pub fn login_finished() -> RawMessage {
+    raw(
+        msgs::WorldLoginFinished::TYPE_ID,
+        vec![RawField::uint(1, LOGIN_TOKEN)],
+    )
+}
+
+/// `WORLD_DATA {0: world id, 1: a world object}`; the object is a fake one.
+pub fn world_data() -> RawMessage {
+    msgs::WorldData {
+        world_id: Some(WORLD_ID),
+        world: Bytes::from_static(&[0x00, 0x1e]),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// One `WORLD_MAP_DATA {0: x, 1: z, 2: column}` with an empty zlib stream as its column.
+pub fn map_column(x: i32, z: i32) -> RawMessage {
+    msgs::WorldMapData {
+        x: (x != 0).then_some(x),
+        z: (z != 0).then_some(z),
+        column: Bytes::from_static(&[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// A transform component (0x2E): position, velocity and rotation (game §3.2).
+pub fn transform_component(position: Vec3, velocity: Vec3) -> Vec<u8> {
+    let mut body = vec![0x0c, 0x34];
+    body.extend(position.to_le_bytes());
+    body.extend([0x1c, 0x34]);
+    body.extend(velocity.to_le_bytes());
+    body.extend([0x6c, 0x44]);
+    for value in [0.0f32, 0.0, 0.0, 1.0] {
+        body.extend(value.to_le_bytes());
+    }
+    body.push(0x1e);
+    component(0x2e, &body)
+}
+
+/// A class component (0x14) carrying only the active class in field 2 (game §12.3).
+pub fn class_component(class: i64) -> Vec<u8> {
+    let mut body = vec![0x22];
+    trove_codec::wire::put_varint(&mut body, trove_codec::wire::zigzag_encode(class));
+    body.push(0x1e);
+    component(0x14, &body)
+}
+
+fn component(kind: u64, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    trove_codec::wire::put_varint(&mut out, kind);
+    trove_codec::wire::put_varint(&mut out, body.len() as u64);
+    out.extend(body);
+    out
+}
+
+/// An entity container `[0x00][zigzag id][length][components]` with a transform at `position`
+/// (game §12.2): the layout of `WORLD_LOCAL_PLAYER_LOADED` field 2.
+pub fn entity_blob(entity: u64, position: Vec3) -> Vec<u8> {
+    let components = transform_component(position, Vec3::default());
+    let mut out = vec![0x00];
+    trove_codec::wire::put_varint(
+        &mut out,
+        trove_codec::wire::zigzag_encode(i64::try_from(entity).expect("small id")),
+    );
+    trove_codec::wire::put_varint(&mut out, components.len() as u64);
+    out.extend(components);
+    out
+}
+
+/// `WORLD_LOCAL_PLAYER_LOADED {0: entity (wire 3), 2: the entity at [`SPAWN`]}`.
+pub fn local_player_loaded(entity: u64) -> RawMessage {
+    msgs::WorldLocalPlayerLoaded {
+        entity_id: entity,
+        own_entity: Some(trove_codec::Blob::new(
+            "ReflectionBody",
+            entity_blob(entity, SPAWN),
+        )),
+        unknown_fields: vec![],
+    }
+    .to_raw()
+}
+
+/// The frame that ends the world entry in S1: the permission state, two world services and the
+/// local player, in that order (login §4.1 step 19).
+pub fn entry_frame(entity: u64) -> Vec<RawMessage> {
+    vec![
+        msgs::WorldPermissionState {
+            account_id: Some(ACCOUNT),
+            unknown_1: Some(3),
+            unknown_2: Some(3),
+            unknown_3: Some(3),
+            unknown_fields: Vec::new(),
+        }
+        .to_raw(),
+        msgs::WorldServiceState {
+            entity_id: Some(9),
+            entity: Bytes::from_static(&[0x36, 0x12, 0x00]),
+            service_name: Some("exampleservice".to_owned()),
+            unknown_fields: Vec::new(),
+        }
+        .to_raw(),
+        msgs::WorldServiceState {
+            entity_id: Some(10),
+            entity: Bytes::from_static(&[0x36, 0x14, 0x00]),
+            service_name: Some("otherservice".to_owned()),
+            unknown_fields: Vec::new(),
+        }
+        .to_raw(),
+        local_player_loaded(entity),
+    ]
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: components}`.
+pub fn entity_update(entity: u64, components: Vec<u8>) -> RawMessage {
+    msgs::WorldEntityUpdate {
+        entity_or_container_id: RawValue::Varint(entity),
+        state: Bytes::from(components),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// Another entity's transform, as the official server moves others (game §3.2).
+pub fn moved(entity: u64, position: Vec3, velocity: Vec3) -> RawMessage {
+    entity_update(entity, transform_component(position, velocity))
+}
+
+/// `data` as an unfinished zlib stream: header `78 01`, stored deflate blocks, the empty block of
+/// a sync flush, no end. Any inflater reads it; the official server's blocks are compressed.
+pub fn zlib_unfinished(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let mut stored = |chunk: &[u8]| {
+        let len = u16::try_from(chunk.len()).expect("a stored block");
+        out.push(0x00);
+        out.extend(len.to_le_bytes());
+        out.extend((!len).to_le_bytes());
+        out.extend(chunk);
+    };
+    for chunk in data.chunks(usize::from(u16::MAX)) {
+        stored(chunk);
+    }
+    stored(&[]);
+    out
+}
+
+/// `WORLD_PLAYER_FULL_DATA {0: entity, 1: zlib state}`: another player at `position`, its state
+/// an entity holding only its transform (game §5, §12.1).
+pub fn player_full_data(entity: u64, position: Vec3) -> RawMessage {
+    msgs::WorldPlayerFullData {
+        entity_id: Some(entity),
+        state: trove_codec::Blob::new(
+            "ZlibReflectionBody",
+            zlib_unfinished(&entity_blob(entity, position)),
+        ),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// `WORLD_PLAYER_REMOVED {0: entity}`.
+pub fn player_removed(entity: u64) -> RawMessage {
+    msgs::WorldPlayerRemoved {
+        entity_id: Some(entity),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// The server's three replies to a `SetClass` on `entity` (game §4.3).
+pub fn class_replies(entity: u64, class: i64) -> Vec<RawMessage> {
+    let reply = |name: &str, params| {
+        choices::net_event(
+            entity,
+            &NetEvent {
+                name: name.to_owned(),
+                params,
+                constant: Some(choices::SET_CLASS_CONSTANT),
+            },
+        )
+    };
+    vec![
+        reply(choices::PLAY_INIT_SOUND, vec![NetParam::Int(class)]),
+        reply(choices::ON_CLASS_CHANGE_COMPLETE, vec![]),
+        reply(choices::ON_SUBCLASS_CHANGE_COMPLETE, vec![NetParam::Int(0)]),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// The standard script
+// ---------------------------------------------------------------------------------------------
 
 /// What the server saw during the AS login.
 pub struct AsSeen {
@@ -393,10 +703,14 @@ pub struct AsSeen {
     pub login: msgs::AuthLogin,
     /// The frames that carried `AUTH_LOGIN` (lead and compressed frame).
     pub login_frames: Vec<FrameSeen>,
-    /// The follow-up's envelope, if one came.
-    pub followup: Option<msgs::AuthSessionData>,
+    /// The follow-up.
+    pub followup: msgs::SdLoginFollowup,
     /// The frames that carried the follow-up.
     pub followup_frames: Vec<FrameSeen>,
+    /// The language the client announced.
+    pub language: String,
+    /// The global channel the client asked for.
+    pub global_channel: String,
 }
 
 /// Server side of the AS handshake: expects `AUTH_HANDSHAKE` (version STABLE-103-455) and
@@ -410,31 +724,101 @@ pub async fn as_handshake(conn: &mut ServerConn) {
     conn.send(&ack(msgs::AuthHandshakeAck::TYPE_ID)).await;
 }
 
-/// Server side of the AS login up to the world assignment: expects `AUTH_LOGIN`, sends RESP1 and
-/// RESP2, expects the follow-up, sends `nm`.
-pub async fn as_login(conn: &mut ServerConn, nm: &RawMessage) -> AsSeen {
+/// Server side of the AS login up to the world assignment, in the order of login §1.1:
+/// `AUTH_LOGIN`, `AUTH_RESP1`, `AUTH_RESP2`, the follow-up, three `NET_NM`, the presence and the
+/// language, `NM_USERNAME` and its ack, the global channel request, the account id, then one frame
+/// with the world and say channels, `assignment` and a system chat line, then the social list and
+/// the confirmation of the global channel.
+pub async fn as_login(conn: &mut ServerConn, assignment: &RawMessage) -> AsSeen {
     let login = conn.expect(msgs::AuthLogin::TYPE_ID).await;
     let login_frames = conn.last_frames(2);
     let typed = msgs::AuthLogin::from_raw(&login.raw).expect("typed login");
     conn.send(&resp1()).await;
     conn.send(&resp2()).await;
-    let followup = conn.expect(msgs::AuthSessionData::TYPE_ID).await;
+    let msgs::AuthSessionDataInner::SdLoginFollowup(followup) = conn.expect_session_data().await
+    else {
+        panic!("server: expected SD_LOGIN_FOLLOWUP");
+    };
     let followup_frames = conn.last_frames(2);
-    let envelope = msgs::AuthSessionData::from_raw(&followup.raw).expect("typed follow-up");
-    conn.send(nm).await;
+    conn.send_frame(
+        Flag::Plain,
+        &[
+            nm(msgs::NmRequestName {
+                unknown_0: Some(3),
+                unknown_fields: Vec::new(),
+            }),
+            nm(msgs::NmLoginQueue {
+                unknown_0: Some(true),
+                unknown_2: Some(-1),
+                unknown_fields: Vec::new(),
+            }),
+            nm(msgs::NmRecvLogin {
+                cluster_name: CLUSTER.to_owned(),
+                unknown_fields: Vec::new(),
+            }),
+        ],
+    )
+    .await;
+    let msgs::AuthSessionDataInner::SdSetPresence(presence) = conn.expect_session_data().await
+    else {
+        panic!("server: expected SD_SET_PRESENCE");
+    };
+    assert_eq!(presence.unknown_0, Some(true));
+    let msgs::AuthSessionDataInner::SdSetLanguage(language) = conn.expect_session_data().await
+    else {
+        panic!("server: expected SD_SET_LANGUAGE");
+    };
+    conn.send_frame(
+        Flag::Plain,
+        &[
+            nm(msgs::NmUsername {
+                name: "player1".into(),
+                unknown_1: Some(77),
+                unknown_fields: Vec::new(),
+            }),
+            nm(msgs::NmAck {
+                unknown_fields: Vec::new(),
+            }),
+        ],
+    )
+    .await;
+    let msgs::AuthSessionDataInner::ChannelJoin(global) = conn.expect_session_data().await else {
+        panic!("server: expected the global CHANNEL_JOIN");
+    };
+    conn.send(&nm(msgs::NmAccountId {
+        account_id: Some(ACCOUNT),
+        unknown_fields: Vec::new(),
+    }))
+    .await;
+    conn.send_frame(
+        Flag::Plain,
+        &[
+            channel_joined(&world_channel(), "$Channel_World"),
+            channel_joined(&say_channel(), "$Channel_Say"),
+            assignment.clone(),
+            system_line(),
+        ],
+    )
+    .await;
+    conn.send(&social_list()).await;
+    conn.send(&channel_joined(&global.channel_name, "$Channel_Global"))
+        .await;
     AsSeen {
         login: typed,
         login_frames,
-        followup: Some(envelope),
+        followup,
         followup_frames,
+        language: language.language,
+        global_channel: global.channel_name,
     }
 }
 
-/// Server side of the world handshake.
+/// Server side of the world handshake; the ack goes in a flag-1 frame, as the official one.
 pub async fn world_handshake(conn: &mut ServerConn) -> msgs::WorldHandshake {
     let hs = conn.expect(msgs::WorldHandshake::TYPE_ID).await;
     let typed = msgs::WorldHandshake::from_raw(&hs.raw).expect("typed world handshake");
-    conn.send(&ack(msgs::WorldHandshakeAck::TYPE_ID)).await;
+    conn.send_deflated(&ack(msgs::WorldHandshakeAck::TYPE_ID))
+        .await;
     conn.expect(msgs::WorldHandshakeDone::TYPE_ID).await;
     typed
 }
@@ -443,41 +827,69 @@ pub async fn world_handshake(conn: &mut ServerConn) -> msgs::WorldHandshake {
 pub struct WorldLoginSeen {
     /// The decoded `WORLD_LOGIN`.
     pub login: msgs::WorldLogin,
-    /// The frames from the pre-challenge reply to the login (empty reply, lead, login).
+    /// The frames that carried it (lead and compressed frame).
     pub frames: Vec<FrameSeen>,
 }
 
-/// Server side of the world login: sends `WORLD_PRE_CHALLENGE`, expects the empty reply and
-/// `WORLD_LOGIN`. Does not answer it.
+/// Server side of the world login: sends `WORLD_PRE_CHALLENGE` and expects `WORLD_LOGIN`. Does not
+/// answer it.
 pub async fn world_login_request(conn: &mut ServerConn) -> WorldLoginSeen {
-    conn.send(&raw(msgs::WorldPreChallenge::TYPE_ID, vec![]))
-        .await;
+    conn.send_deflated(&pre_challenge()).await;
     let login = conn.expect(msgs::WorldLogin::TYPE_ID).await;
-    let frames = conn.last_frames(3);
+    let frames = conn.last_frames(2);
     WorldLoginSeen {
         login: msgs::WorldLogin::from_raw(&login.raw).expect("typed world login"),
         frames,
     }
 }
 
-/// `WORLD_LOGIN_FINISHED` with a success status and the test token.
-pub fn login_finished() -> RawMessage {
-    raw(
-        msgs::WorldLoginFinished::TYPE_ID,
-        vec![
-            RawField::bytes(0, vec![1u8, 0]),
-            RawField::uint(1, LOGIN_TOKEN),
-        ],
-    )
-}
-
-/// Server side of the map-data handshake: expects `WORLD_POST_LOGIN_ACK`, sends the ack-ack.
+/// Server side of the map-data handshake: expects `WORLD_POST_LOGIN_ACK`, sends the ack-ack
+/// `{0: 1}` in a flag-1 frame.
 pub async fn mapdata_ack(conn: &mut ServerConn) -> msgs::WorldPostLoginAck {
     let ack = conn.expect(msgs::WorldPostLoginAck::TYPE_ID).await;
     let typed = msgs::WorldPostLoginAck::from_raw(&ack.raw).expect("typed post-login ack");
-    conn.send(&raw(msgs::WorldPostLoginAckAck::TYPE_ID, vec![]))
-        .await;
+    conn.send_deflated(
+        &msgs::WorldPostLoginAckAck {
+            unknown_0: true,
+            unknown_fields: Vec::new(),
+        }
+        .to_raw(),
+    )
+    .await;
     typed
+}
+
+/// Server side of the channel joins; returns the joined channel.
+pub async fn joins(world: &mut ServerConn) -> msgs::WorldChannelJoin {
+    let join = world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
+    let typed = msgs::WorldChannelJoin::from_raw(&join.raw).expect("typed join");
+    let join2 = world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
+    assert_eq!(
+        msgs::WorldChannelJoin2::from_raw(&join2.raw)
+            .expect("typed join2")
+            .unknown_0,
+        192
+    );
+    typed
+}
+
+/// Server side of the world entry after the joins: `WORLD_DATA` (flag 1), a batch of map columns
+/// (flag 0), `WORLD_READY` from the client, then the entry frame with the local player (flag 1).
+pub async fn world_entry(world: &mut ServerConn, mapdata: &mut ServerConn) {
+    world.send_deflated(&world_data()).await;
+    mapdata
+        .send_frame(
+            Flag::Plain,
+            &[
+                map_column(0, 0),
+                map_column(16, 0),
+                map_column(0, -16),
+                map_column(16, -16),
+            ],
+        )
+        .await;
+    world.expect(msgs::WorldReady::TYPE_ID).await;
+    world.send_frame(Flag::Deflated, &entry_frame(ENTITY)).await;
 }
 
 /// The open connections and observations of a completed login.
@@ -500,45 +912,24 @@ pub struct LoggedIn {
     pub channel_join: msgs::WorldChannelJoin,
 }
 
-/// Plays the whole standard login (P1 order, msg §4) and returns the open connections.
+/// Plays the whole standard login and returns the open connections.
 pub async fn serve_login(server: &FakeServer) -> LoggedIn {
-    serve_login_with(server, &nm_assign(&server.world_addr().to_string())).await
+    serve_login_with(server, &assign(server)).await
 }
 
 /// [`serve_login`] with a chosen world assignment.
-pub async fn serve_login_with(server: &FakeServer, nm: &RawMessage) -> LoggedIn {
+pub async fn serve_login_with(server: &FakeServer, assignment: &RawMessage) -> LoggedIn {
     let mut as_conn = server.accept_as().await;
     as_handshake(&mut as_conn).await;
-    let as_seen = as_login(&mut as_conn, nm).await;
+    let as_seen = as_login(&mut as_conn, assignment).await;
     let mut world = server.accept_world().await;
     let world_hs = world_handshake(&mut world).await;
     let world_login = world_login_request(&mut world).await;
-    world.send(&login_finished()).await;
+    world.send_deflated(&login_finished()).await;
     let mut mapdata = server.accept_world().await;
     let post_login_ack = mapdata_ack(&mut mapdata).await;
-    let join = world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
-    let channel_join = msgs::WorldChannelJoin::from_raw(&join.raw).expect("typed join");
-    let join2 = world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
-    assert_eq!(
-        msgs::WorldChannelJoin2::from_raw(&join2.raw)
-            .expect("typed join2")
-            .unknown_0,
-        210
-    );
-    world
-        .send(&raw(
-            msgs::WorldData::TYPE_ID,
-            vec![RawField::bytes(0, vec![7u8; 64])],
-        ))
-        .await;
-    mapdata
-        .send(&raw(
-            msgs::WorldMapData::TYPE_ID,
-            vec![RawField::bytes(0, vec![9u8; 256])],
-        ))
-        .await;
-    world.expect(msgs::WorldReady::TYPE_ID).await;
-    world.send(&local_player_loaded(ENTITY)).await;
+    let channel_join = joins(&mut world).await;
+    world_entry(&mut world, &mut mapdata).await;
     LoggedIn {
         as_conn,
         world,
@@ -549,15 +940,6 @@ pub async fn serve_login_with(server: &FakeServer, nm: &RawMessage) -> LoggedIn 
         post_login_ack,
         channel_join,
     }
-}
-
-/// `WORLD_LOCAL_PLAYER_LOADED` naming `entity` (wire 3, as the generated type writes it).
-pub fn local_player_loaded(entity: u64) -> RawMessage {
-    msgs::WorldLocalPlayerLoaded {
-        entity_id: entity,
-        unknown_fields: vec![],
-    }
-    .to_raw()
 }
 
 /// Checks that the ticket in `login` is a minted one for the test account.

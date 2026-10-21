@@ -297,10 +297,10 @@ fn chunk_blocks_follow_the_configured_geometry() {
 #[test]
 fn chunk_geometry_is_a_parameter() {
     use std::sync::Arc;
-    use trove_world::{FlatWorlds, InstanceSetup, WorldSpec};
+    use trove_world::{InstanceSetup, WorldSpec};
 
     let content = crate::common::content();
-    let flat = FlatWorlds::new(&content.blocks).unwrap();
+    let flat = crate::common::flat_worlds(&content.blocks);
     let factory = move |spec: &WorldSpec<'_>| -> Result<InstanceSetup, WorldError> {
         let mut setup = trove_world::WorldFactory::setup(&flat, spec)?;
         setup.config.chunk = ChunkGeometry::new([10, 7, 3]).unwrap();

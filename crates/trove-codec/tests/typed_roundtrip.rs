@@ -12,7 +12,7 @@ use trove_codec::generated::p1_103_453::{
 use trove_codec::schema::{
     FieldDef, FieldKind, ForceWire, IntType, MessageDef, MessageRole, SchemaSet,
 };
-use trove_codec::{ExtWire, Message, RawField, RawMessage, RawValue, encode_fields};
+use trove_codec::{F64Bits, Message, RawField, RawMessage, RawValue, encode_fields};
 
 /// A small deterministic generator (xorshift64*) driven by a proptest seed.
 struct Rng(u64);
@@ -82,10 +82,7 @@ fn any_value(rng: &mut Rng) -> RawValue {
         2 => RawValue::Zigzag(rng.next() as i64),
         3 => RawValue::Varint(rng.next()),
         4 => RawValue::Bytes(bytes(rng)),
-        _ => RawValue::Extended {
-            wire: ExtWire::EXT23,
-            payload: rng.next(),
-        },
+        _ => RawValue::F64(F64Bits::from_bits(rng.next())),
     }
 }
 
@@ -97,8 +94,20 @@ fn field_value(
     fd: &FieldDef,
     depth: usize,
 ) -> RawValue {
-    match &fd.kind {
-        FieldKind::Int { ty, .. } => int_raw(int_value(rng, *ty), fd.force_wire),
+    kind_value(rng, set, msg, &fd.kind, fd.force_wire, depth)
+}
+
+/// A canonical value of `kind`: a field's, or a list item's.
+fn kind_value(
+    rng: &mut Rng,
+    set: &SchemaSet,
+    msg: &MessageDef,
+    kind: &FieldKind,
+    force: Option<ForceWire>,
+    depth: usize,
+) -> RawValue {
+    match kind {
+        FieldKind::Int { ty, .. } => int_raw(int_value(rng, *ty), force),
         FieldKind::Bool => {
             if rng.chance(50) {
                 RawValue::One
@@ -129,6 +138,22 @@ fn field_value(
                 depth + 1,
             ))))
         }
+        FieldKind::F64 => RawValue::F64(F64Bits::from_bits(rng.next())),
+        FieldKind::Struct { message } => match message.as_deref().and_then(|n| set.message(n)) {
+            Some(def) => RawValue::Struct(RawMessage {
+                type_id: def.type_id().expect("an embedded message has a type id"),
+                fields: fields_for(rng, set, def, depth + 1),
+            }),
+            None => RawValue::Struct(RawMessage {
+                type_id: rng.next() as u32,
+                fields: vec![RawField::new(rng.below(8) as u32, any_value(rng))],
+            }),
+        },
+        FieldKind::List { items } => RawValue::List(
+            (0..rng.below(4))
+                .map(|_| kind_value(rng, set, msg, items, None, depth + 1))
+                .collect(),
+        ),
         FieldKind::Any => any_value(rng),
     }
 }

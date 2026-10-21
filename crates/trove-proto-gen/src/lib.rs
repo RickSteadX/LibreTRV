@@ -1,17 +1,19 @@
 //! Generates Rust message codecs from the `protocol/` YAML schema sets.
 //!
 //! One module per schema set: a struct per message (typed fields, `Option` for optional, `Vec` for
-//! repeated, `Secret<String>` for secret and personal text, `Blob` for blobs, `unknown_fields` for the
-//! rest) implementing `trove_codec::FieldSet` and, for types with an id, `trove_codec::Message`. Each
+//! repeated, `Secret<String>` for secret and personal text, `Blob` for blobs, `F64Bits` for doubles,
+//! the embedded message's struct for a wire-23 `struct` field (`RawMessage` when the schema does not
+//! name its type), `Vec` of the item type for a wire-31 `list`, `unknown_fields` for the rest)
+//! implementing `trove_codec::FieldSet` and, for types with an id, `trove_codec::Message`. Each
 //! envelope gets an `Inner` enum with `inner` and `inner_with`; `AnyMessage` comes with `decode_any`,
 //! `decode_any_with` and `decode_any_owned`; enums get constants. Debug output masks sensitive fields.
 //! The output is deterministic (schema order is sorted by name) and formatted with prettyplease.
 //!
 //! Decoding (`FieldSet::from_source`) reads the fields a type names from a `trove_codec::FieldSource`.
 //! It hands the rest to `FieldSource::into_unknown` with the table of numbers the type names, so an
-//! owned source keeps its unknown fields without copying them. Nested structs and envelope inner
-//! messages are parsed through the caller's `trove_codec::FieldBudget`, which enforces
-//! `trove_codec::ParseLimits`.
+//! owned source keeps its unknown fields without copying them. Nested structs, embedded structs, list
+//! items and envelope inner messages are decoded through the caller's `trove_codec::FieldBudget`,
+//! which enforces `trove_codec::ParseLimits`.
 //!
 //! `cargo xtask gen-proto` writes the output to `crates/trove-codec/src/generated/`.
 
@@ -147,9 +149,27 @@ struct FieldGen {
     optional: bool,
     repeated: bool,
     sensitive: Sensitivity,
+    /// Whether a sensitive value prints as one placeholder (`Hidden`) rather than through `Masked`.
+    hidden: bool,
     /// Whether the decode code refers to the message-name constant `M`.
     uses_name: bool,
     doc: String,
+}
+
+/// What the generator needs to know about a value of one kind without its tag: a list item, or the
+/// value of a field of kind `f64`, `struct` or `list`.
+struct ValueGen {
+    /// The Rust type.
+    ty: TokenStream,
+    /// Decodes the value the given expression (a `&RawValue`) refers to, as a `Result`; `M` and
+    /// `__budget` are in scope.
+    decode: Box<dyn Fn(TokenStream) -> TokenStream>,
+    /// Encodes the Rust value the given expression refers to as a `RawValue`.
+    encode: Box<dyn Fn(TokenStream) -> TokenStream>,
+    /// The default value of a required field.
+    default: TokenStream,
+    /// Whether that default cannot come from `#[derive(Default)]`.
+    needs_manual_default: bool,
 }
 
 fn g() -> TokenStream {
@@ -391,20 +411,35 @@ impl Generator<'_> {
                 }
             }
             FieldKind::Bytes => {
+                let constant = match &fd.const_value {
+                    Some(ConstValue::Bytes(bytes)) => {
+                        needs_manual_default = true;
+                        Some(bytes.iter().map(|b| proc_macro2::Literal::u8_suffixed(*b)))
+                    }
+                    _ => None,
+                };
                 let g2 = g.clone();
                 if secret_text {
+                    let default = match constant {
+                        Some(bytes) => quote!(#g::Secret::new(::std::vec![#(#bytes),*])),
+                        None => quote!(::core::default::Default::default()),
+                    };
                     (
                         quote!(#g::Secret<::std::vec::Vec<u8>>),
                         quote!(#g::secret_bytes(M, #name, __field)?),
                         Box::new(move |v| quote!(#g2::bytes_field(#num, #v.expose()))),
-                        quote!(::core::default::Default::default()),
+                        default,
                     )
                 } else {
+                    let default = match constant {
+                        Some(bytes) => quote!(#g::Bytes::from_static(&[#(#bytes),*])),
+                        None => quote!(#g::Bytes::new()),
+                    };
                     (
                         quote!(#g::Bytes),
                         quote!(#g::bytes(M, #name, __field)?),
                         Box::new(move |v| quote!(#g2::shared_bytes_field(#num, #v))),
-                        quote!(#g::Bytes::new()),
+                        default,
                     )
                 }
             }
@@ -446,6 +481,23 @@ impl Generator<'_> {
                     quote!(#g::RawValue::Zero),
                 )
             }
+            FieldKind::F64 | FieldKind::Struct { .. } | FieldKind::List { .. } => {
+                let value = self.value(msg, &fd.name, &fd.kind, fd.sensitive)?;
+                needs_manual_default = value.needs_manual_default;
+                let decode = (value.decode)(quote!(&__field.value));
+                let decode = quote!(#decode?);
+                let encode_value = value.encode;
+                let g2 = g.clone();
+                (
+                    value.ty,
+                    decode,
+                    Box::new(move |v| {
+                        let raw = encode_value(v);
+                        quote!(#g2::RawField::new(#num, #raw))
+                    }),
+                    value.default,
+                )
+            }
         };
         if fd.optional || fd.repeated {
             needs_manual_default = false;
@@ -469,10 +521,13 @@ impl Generator<'_> {
         if let Some(c) = &fd.const_value {
             if fd.optional {
                 doc.push_str(&format!(
-                    " Prior art always sent {c} when it sent the field; the default leaves it out."
+                    " Constant {c} whenever the field is sent (the notes say where it was seen); the \
+                     default leaves it out."
                 ));
             } else {
-                doc.push_str(&format!(" Prior art always sent {c}, the default here."));
+                doc.push_str(&format!(
+                    " Constant {c} (the notes say where it was seen), the default here."
+                ));
             }
         }
         if !fd.notes.is_empty() {
@@ -480,6 +535,8 @@ impl Generator<'_> {
             doc.push_str(&doc_text(&fd.notes));
         }
         let uses_name = !matches!(fd.kind, FieldKind::Any) || !(fd.optional || fd.repeated);
+        // A sensitive struct or list prints one placeholder per value, whatever it holds.
+        let hidden = matches!(fd.kind, FieldKind::Struct { .. } | FieldKind::List { .. });
         Ok(FieldGen {
             ident,
             num: fd.num,
@@ -492,8 +549,165 @@ impl Generator<'_> {
             optional: fd.optional,
             repeated: fd.repeated,
             sensitive: fd.sensitive,
+            hidden,
             uses_name,
             doc,
+        })
+    }
+
+    /// The value-level code of `kind` for field `field` of `msg`, whose sensitivity is `sensitive`.
+    fn value(
+        &self,
+        msg: &MessageDef,
+        field: &str,
+        kind: &FieldKind,
+        sensitive: Sensitivity,
+    ) -> Result<ValueGen, GenError> {
+        let g = g();
+        let name = proc_macro2::Literal::string(field);
+        let secret_text = matches!(sensitive, Sensitivity::Secret | Sensitivity::Personal);
+        let value = |ty: TokenStream,
+                     decode: Box<dyn Fn(TokenStream) -> TokenStream>,
+                     encode: Box<dyn Fn(TokenStream) -> TokenStream>,
+                     default: TokenStream| ValueGen {
+            ty,
+            decode,
+            encode,
+            default,
+            needs_manual_default: false,
+        };
+        let (g1, g2) = (g.clone(), g.clone());
+        Ok(match kind {
+            FieldKind::Int { ty, .. } => {
+                let ty = format_ident!("{}", ty.as_str());
+                let ty2 = ty.clone();
+                value(
+                    quote!(#ty),
+                    Box::new(move |v| quote!(#g1::int_from::<#ty2>(M, #name, #v))),
+                    Box::new(move |v| quote!(#g2::int_raw(*#v, ::core::option::Option::None))),
+                    quote!(0),
+                )
+            }
+            FieldKind::Bool => value(
+                quote!(bool),
+                Box::new(move |v| quote!(#g1::boolean_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::bool_raw(*#v))),
+                quote!(false),
+            ),
+            FieldKind::String if secret_text => value(
+                quote!(#g::Secret<::std::string::String>),
+                Box::new(move |v| quote!(#g1::secret_text_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::bytes_raw(#v.expose().as_bytes()))),
+                quote!(::core::default::Default::default()),
+            ),
+            FieldKind::String => value(
+                quote!(::std::string::String),
+                Box::new(move |v| quote!(#g1::text_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::bytes_raw(#v.as_bytes()))),
+                quote!(::std::string::String::new()),
+            ),
+            FieldKind::Bytes if secret_text => value(
+                quote!(#g::Secret<::std::vec::Vec<u8>>),
+                Box::new(move |v| quote!(#g1::secret_bytes_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::bytes_raw(#v.expose()))),
+                quote!(::core::default::Default::default()),
+            ),
+            FieldKind::Bytes => value(
+                quote!(#g::Bytes),
+                Box::new(move |v| quote!(#g1::bytes_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::shared_bytes_raw(#v))),
+                quote!(#g::Bytes::new()),
+            ),
+            FieldKind::Message { name: nested } => {
+                let nested = Self::type_ident(nested);
+                value(
+                    quote!(#nested),
+                    Box::new(move |v| quote!(#g1::nested_from::<#nested>(M, #name, #v, __budget))),
+                    Box::new(move |v| quote!(#g2::nested_raw(#v))),
+                    quote!(::core::default::Default::default()),
+                )
+            }
+            FieldKind::Blob { codec } => {
+                let codec = codec.clone();
+                let codec2 = codec.clone();
+                ValueGen {
+                    needs_manual_default: true,
+                    ..value(
+                        quote!(#g::Blob),
+                        Box::new(move |v| quote!(#g1::blob_from(M, #name, #codec, #v))),
+                        Box::new(move |v| quote!(#g2::shared_bytes_raw(&#v.bytes))),
+                        quote!(#g::Blob::new(#codec2, #g::Bytes::new())),
+                    )
+                }
+            }
+            FieldKind::F64 => value(
+                quote!(#g::F64Bits),
+                Box::new(move |v| quote!(#g1::f64_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::f64_raw(*#v))),
+                quote!(#g::F64Bits::default()),
+            ),
+            FieldKind::Struct {
+                message: Some(embedded),
+            } => {
+                let embedded = Self::type_ident(embedded);
+                value(
+                    quote!(#embedded),
+                    Box::new(
+                        move |v| quote!(#g1::embedded_from::<#embedded>(M, #name, #v, __budget)),
+                    ),
+                    Box::new(move |v| quote!(#g2::embedded_raw(#v))),
+                    quote!(::core::default::Default::default()),
+                )
+            }
+            FieldKind::Struct { message: None } => ValueGen {
+                needs_manual_default: true,
+                ..value(
+                    quote!(#g::RawMessage),
+                    Box::new(move |v| quote!(#g1::raw_struct_from(M, #name, #v))),
+                    Box::new(
+                        move |v| quote!(#g2::RawValue::Struct(::core::clone::Clone::clone(#v))),
+                    ),
+                    quote!(#g::RawMessage::empty(0)),
+                )
+            },
+            FieldKind::List { items } => {
+                let item = self.value(msg, field, items, sensitive)?;
+                let item_ty = item.ty;
+                let decode_item = item.decode;
+                let encode_item = item.encode;
+                value(
+                    quote!(::std::vec::Vec<#item_ty>),
+                    Box::new(move |v| {
+                        let decode = decode_item(quote!(__item));
+                        quote!(#g1::list_from(M, #name, #v, __budget, |__item, __budget| #decode))
+                    }),
+                    Box::new(move |v| {
+                        let encode = encode_item(quote!(__item));
+                        quote! {
+                            #g2::RawValue::List({
+                                let mut __items = ::std::vec::Vec::with_capacity(#v.len());
+                                for __item in #v {
+                                    __items.push(#encode);
+                                }
+                                __items
+                            })
+                        }
+                    }),
+                    quote!(::std::vec::Vec::new()),
+                )
+            }
+            FieldKind::Any => value(
+                quote!(#g::RawValue),
+                Box::new(|v| quote!(::core::result::Result::Ok(::core::clone::Clone::clone(#v)))),
+                Box::new(|v| quote!(::core::clone::Clone::clone(#v))),
+                quote!(#g::RawValue::Zero),
+            ),
+            FieldKind::EnvelopePayload => {
+                return Err(self.err(format!(
+                    "{}.{field}: an envelope payload has no value-level form",
+                    msg.name
+                )));
+            }
         })
     }
 
@@ -506,11 +720,28 @@ impl Generator<'_> {
                 direction_text(t.direction),
                 connection_text(t.connection)
             ),
-            (MessageRole::Inner(id), Some(t)) => format!(
-                "`{}` (inner type 0x{id:08X}), {}, carried inside an envelope.",
-                msg.name,
-                direction_text(t.direction)
-            ),
+            (MessageRole::Inner(id), Some(t)) => {
+                let carried = self.set.messages().any(|m| {
+                    m.envelope
+                        .as_ref()
+                        .is_some_and(|env| env.inner.contains(&msg.name))
+                });
+                let embedded = self.set.messages().any(|m| {
+                    m.fields.iter().flat_map(|f| f.kind.with_items()).any(|kind| {
+                        matches!(kind, FieldKind::Struct { message: Some(name) } if *name == msg.name)
+                    })
+                });
+                let how = match (carried, embedded) {
+                    (true, true) => "carried inside an envelope and embedded as a wire-23 struct",
+                    (false, true) => "embedded as a wire-23 struct",
+                    _ => "carried inside an envelope",
+                };
+                format!(
+                    "`{}` (inner type 0x{id:08X}), {}, {how}.",
+                    msg.name,
+                    direction_text(t.direction)
+                )
+            }
             _ => format!("`{}`: nested field sequence.", msg.name),
         };
         if !msg.notes.is_empty() {
@@ -675,7 +906,15 @@ impl Generator<'_> {
                         Sensitivity::Personal => quote!(#g::Sensitivity::Personal),
                         _ => quote!(#g::Sensitivity::Secret),
                     };
-                    quote!(.field(#name, &#g::Masked(&self.#ident, #class)))
+                    if f.hidden && f.repeated {
+                        quote!(.field(#name, &#g::HiddenEach(self.#ident.len(), #class)))
+                    } else if f.hidden && f.optional {
+                        quote!(.field(#name, &self.#ident.as_ref().map(|_| #g::Hidden(#class))))
+                    } else if f.hidden {
+                        quote!(.field(#name, &#g::Hidden(#class)))
+                    } else {
+                        quote!(.field(#name, &#g::Masked(&self.#ident, #class)))
+                    }
                 }
             }
         });
@@ -832,7 +1071,8 @@ impl Generator<'_> {
         } else {
             quote!(__budget.parse_nested(&self.#payload.0))
         };
-        // The envelope's own fields, which count against the inner message's budget.
+        // The envelope's own field slots, which count against the inner message's budget: one per typed
+        // field, and the slots of the unknown fields (structs and lists hold more than one).
         let own_terms = msg
             .fields
             .iter()
@@ -847,7 +1087,7 @@ impl Generator<'_> {
                 })
             })
             .collect::<Result<Vec<_>, GenError>>()?;
-        let own_count = quote!(#(#own_terms +)* self.unknown_fields.len());
+        let own_count = quote!(#(#own_terms +)* #g::slots(&self.unknown_fields));
         let own_id = match msg.role {
             MessageRole::TopLevel(id) | MessageRole::Inner(id) => {
                 let id = hex_id(id);
@@ -1133,6 +1373,14 @@ fn describe_kind(kind: &FieldKind) -> String {
         FieldKind::Message { name } => format!("nested `{name}`"),
         FieldKind::Blob { codec } => format!("blob `{codec}`"),
         FieldKind::EnvelopePayload => "envelope payload".to_owned(),
+        FieldKind::F64 => "f64 (wire 5)".to_owned(),
+        FieldKind::Struct {
+            message: Some(name),
+        } => format!("embedded `{name}` (wire 23)"),
+        FieldKind::Struct { message: None } => {
+            "embedded struct (wire 23) of a type the schema does not name".to_owned()
+        }
+        FieldKind::List { items } => format!("list (wire 31) of {}", describe_kind(items)),
         FieldKind::Any => "any wire (layout unknown)".to_owned(),
     }
 }

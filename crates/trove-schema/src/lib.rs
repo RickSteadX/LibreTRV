@@ -26,11 +26,11 @@ mod yaml;
 pub use catalog::Catalog;
 pub use error::{Issue, LoadError};
 pub use model::{
-    BlobDef, BlobTransform, Cipher, Compression, Confidence, Connection, ConstValue, Direction,
-    EnumDef, EnumValue, EnvelopeDef, Example, ExeRegistry, FieldDef, FieldKind, ForceWire, Framing,
-    IntType, KeyLocation, KeySource, MessageDef, MessageRole, Padding, Profile, Provenance,
-    SchemaSet, Sensitivity, SetMeta, Status, TypeDef, TypeScope, UnnumberedField, VersionCheck,
-    derive_version_check,
+    BlobDef, BlobMark, BlobPart, BlobTransform, Cipher, Compression, Confidence, Connection,
+    ConstValue, Direction, EnumDef, EnumValue, EnvelopeDef, Example, ExeRegistry, FieldDef,
+    FieldKind, ForceWire, Framing, IntType, KeyLocation, KeySource, MessageDef, MessageRole,
+    Padding, Profile, Provenance, SchemaSet, Sensitivity, SetMeta, Status, TypeDef, TypeScope,
+    UnnumberedField, VersionCheck, derive_version_check,
 };
 
 /// Formats a type id the way the YAML spells it: `0x` and eight upper-case hex digits.

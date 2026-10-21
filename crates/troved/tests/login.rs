@@ -12,7 +12,7 @@ use trove_admin::{
     AccountParams, AccountRef, AdminError, AllowPendingParams, DisplayName, ImportSkipParams,
     ImportState, PendingToken, Request,
 };
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{Message, RawMessage};
 
 use support::*;
@@ -42,7 +42,8 @@ async fn a_wrong_version_gets_a_refusing_ack_and_the_connection_closes() {
     assert!(!as_handshake(&mut conn, "STABLE-103-453").await);
     assert!(conn.closed().await.is_empty());
 
-    // Case and surrounding whitespace do not matter (p1-message-layer.md section 4.8).
+    // Case and surrounding whitespace do not matter (S1 shows the exact upper-case string; folding
+    // it costs the real client nothing).
     let mut conn = Client::connect(harness.as_addr()).await;
     assert!(as_handshake(&mut conn, " stable-103-455 ").await);
 }
@@ -99,11 +100,14 @@ async fn unknown_then_pending_then_allowed_then_import_needed_then_skipped_then_
         .await
         .unwrap_or_else(|_| panic!("the skipped account logs in"));
     assert!(session.resp1 > 0);
-    assert!(session.token2 >= protocol_resp2_min());
+    assert!(session.followup >= protocol_resp2_min());
     assert_eq!(session.assignment.address, "127.0.0.1");
     assert_eq!(session.assignment.port, harness.hub_port());
     let hub = &harness.server().worlds()[0];
-    assert_eq!(session.assignment.channel, u64::try_from(hub.id).unwrap());
+    assert_eq!(
+        session.assignment.world_id,
+        troved::protocol::wire_world_id(hub.id)
+    );
 
     // A second skip is refused by the state machine.
     let error = admin
@@ -276,6 +280,26 @@ async fn the_login_phase_has_a_deadline() {
     let mut halfway = Client::connect(harness.as_addr()).await;
     assert!(as_handshake(&mut halfway, VERSION).await);
     assert!(halfway.closed().await.is_empty());
+
+    // So does a login whose follow-up never comes: the AS answers with AUTH_RESP1 and
+    // AUTH_RESP2, then waits for it, as the official AS does, and assigns no world.
+    let glyph = 900_000_000_000_107;
+    harness.allow_and_skip(glyph, "Mute").await;
+    let mut mute = Client::connect(harness.as_addr()).await;
+    assert!(as_handshake(&mut mute, VERSION).await);
+    mute.send_login(&auth_login(glyph, &ticket(glyph, EMAIL)))
+        .await;
+    let answered: Vec<u32> = mute
+        .closed()
+        .await
+        .iter()
+        .map(|message| message.type_id)
+        .collect();
+    assert_eq!(
+        answered,
+        [wire::AuthResp1::TYPE_ID, wire::AuthResp2::TYPE_ID]
+    );
+    harness.wait_for_sessions(0).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

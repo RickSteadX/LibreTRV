@@ -5,94 +5,102 @@
 
 //! Every protocol behaviour this client relies on, in one place, each with its source.
 //!
-//! Nothing here is confirmed on the wire yet. The knowledge comes from one prior-art client (P1,
-//! which targets build 103-453) and static analysis of the 103-455 exe, through these notes:
+//! The client mirrors what the real client of build 103-455 did in the S1 capture (session
+//! `20261019T153155Z_s1`), so that a server it logs in to is exercised the way the real client
+//! exercises it. Where S1 is silent, the prior-art client P1 (build 103-453) and static analysis
+//! fill in. The sources, through these notes:
 //!
-//! - "msg §N": `docs/research/p1-message-layer.md` section N;
-//! - "frame §N": `docs/research/p1-frame-layer.md` section N;
+//! - "login §N": `docs/research/s2b-s7a-login-anatomy.md` section N (S1);
+//! - "game §N": `docs/research/s1-gameplay-messages.md` section N (S1);
+//! - "capture §N": `docs/research/s1-capture-results.md` section N (S1);
+//! - "msg §N": `docs/research/p1-message-layer.md` section N (P1);
+//! - "frame §N": `docs/research/p1-frame-layer.md` section N (P1);
 //! - "ticket §N": `docs/research/glyph-ticket-and-handoff.md` section N.
 //!
-//! Each item names its source. INFERRED marks a choice the notes do not settle; the reason is given
-//! next to it. Spikes S2 (frame layer), S2b (AS login and NM anatomy), S4 (never-challenged client)
-//! and S7a (login message set) will confirm or correct these. When they do, this module is what
-//! changes; the state machine in `machine.rs` only asks the questions answered here.
-//! `docs/flows.md` walks through the whole conversation with troved, both sides.
+//! Each item names its source. OBSERVED marks what S1 showed, INFERRED a choice the sources do not
+//! settle, with the reason next to it. Spike S4 (the real client against troved) checks the server
+//! side of the same conversation. The state machine in `machine.rs` only asks the questions
+//! answered here. `docs/flows.md` walks through the whole conversation with troved, both sides.
 //!
-//! Summary of what the client does, following P1 unless marked:
+//! Summary of what the client does:
 //!
 //! | Step | Behaviour | Source |
 //! |---|---|---|
-//! | AS | `AUTH_HANDSHAKE {0: version, 1: "1", 2: 1}`, one flag-0 frame | msg §3.1, §4.4 |
-//! | AS | accept the version when `AUTH_HANDSHAKE_ACK` has any field 0 | msg §3.1 |
-//! | AS | `AUTH_LOGIN {0: ticket XML, 1: signature, 2: account id (wire 3), 4: 1}`, compressed, after an empty flag-0 lead | msg §3.1, §4.4 |
-//! | any | compressed frames use zlib level 1 (header `78 01`), as P1's deflater | frame §4 |
-//! | AS | `AUTH_RESP1` field 0, as it stood when the world address arrived, is echoed in `WORLD_LOGIN` field 1 (0 when absent) | msg §3.1 |
-//! | AS | the 10 bytes after `AUTH_RESP2`'s header are echoed in `SD_LOGIN_FOLLOWUP`, sent after the second message following the login, after an empty flag-1 lead | msg §3.1, §1.8, §4.4 |
-//! | AS | the world address `host:port` and `$Channel_World#<n>` are found in `NET_NM` text | msg §4.5, INFERRED (see [`scan_nm`]) |
-//! | world | `WORLD_HANDSHAKE {0: version, 1: "1", 2: account id, 3: email, 4: 1}`; on an accepting ack `WORLD_HANDSHAKE_DONE` | msg §3.2 |
-//! | world | each `WORLD_PRE_CHALLENGE` gets an empty flag-0 frame; the first also `WORLD_LOGIN` (compressed, empty flag-0 lead) | msg §3.2, frame §2 |
-//! | world | `WORLD_LOGIN_FINISHED` field 0 = `00 00` refuses the login; field 1 is the map-data token | msg §3.2 |
-//! | mapdata | connect to the world socket's peer IP and port; `WORLD_POST_LOGIN_ACK {0: account id, 1: nonce, 2: token}` | msg §3.3, §4.6 |
-//! | world | on `WORLD_POST_LOGIN_ACK_ACK`: `WORLD_CHANNEL_JOIN {0: channel}` and `WORLD_CHANNEL_JOIN2 {0: 210}` | msg §3.2 |
-//! | world | `WORLD_READY` once, on `WORLD_MAP_DATA` or 1.5 s after the first `WORLD_DATA` | msg §3.2, §3.3 |
-//! | world | `WORLD_LOCAL_PLAYER_LOADED` field 0 (wire 3, non-zero) is the own entity; dropped before the first `WORLD_DATA` | msg §3.2 |
+//! | AS | `AUTH_HANDSHAKE {0: version, 1: "1", 2: 1}`, one flag-0 frame | login §2.1 |
+//! | AS | accept the version when `AUTH_HANDSHAKE_ACK` has any field 0 (S1: `{0: 1}`) | msg §3.1, login §2.1 |
+//! | AS | `AUTH_LOGIN {0: ticket XML, 1: signature, 2: account id (wire 3), 3: client constant, 4: 1}` as a login pair | login §2.2 |
+//! | any | compressed frames use zlib level 1 (header `78 01`) | login §8 |
+//! | AS | `AUTH_RESP1` field 0, as it stood when the world assignment arrived, is `WORLD_LOGIN` field 1 | msg §3.1, login §7 |
+//! | AS | on `AUTH_RESP2 {1, 2}`: `SD_LOGIN_FOLLOWUP {0: account id, 1: RESP2 field 1, 2: client constant, 4: 1}` as a raw pair | login §2.3 |
+//! | AS | on `NM_RECV_LOGIN`: `SD_SET_PRESENCE {0: 1}` and `SD_SET_LANGUAGE`; on `NM_USERNAME`: the global `CHANNEL_JOIN`; one flag-0 frame each | login §1.1, §2.6 |
+//! | AS | the world assignment is `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 4: world kind}`; the host is an IP literal or a host name, both through the guard | login §3.1 (see [`world_assignment`]) |
+//! | AS | the chat channels `NET_NM` joins and leaves are kept, in order | login §3.2 |
+//! | AS | each `NET_KEEPALIVE` gets the clock ping `AUTH_PING {0: f64}`; the server's answer is taken | login §3.5 (see [`KeepalivePolicy`]) |
+//! | AS | a later, different world assignment is reported, not followed | INFERRED (see [`world_assignment`]) |
+//! | AS | the logout notice `AUTH_LOGOUT {0: 1}` (exit) or `{0: 2}` (log off) before the connections close | login §3.4 (see [`Logout`]) |
+//! | world | `WORLD_HANDSHAKE {0: version, 1: "1", 2: account id, 3: email, 4: 1}`; on an accepting ack `WORLD_HANDSHAKE_DONE` | login §5 |
+//! | world | the first `WORLD_PRE_CHALLENGE` is answered with `WORLD_LOGIN {0, 1: token, 2: 1, 4: client constant, 5: nonce, 6, 7}` as a login pair, no empty frame | login §4.1, §5 |
+//! | world | `WORLD_LOGIN_FINISHED` field 0 = `00 00` refuses the login (P1, not seen in S1); field 1 is the map-data token | msg §3.2, login §5 |
+//! | mapdata | connect to the world socket's peer IP and port; `WORLD_POST_LOGIN_ACK {0: account id, 1: nonce, 2: token}` | login §5 |
+//! | mapdata | each map-data ping (0x0D5E6671) is echoed byte for byte | capture §4.2 |
+//! | world | on `WORLD_POST_LOGIN_ACK_ACK`: `WORLD_CHANNEL_JOIN {0: world id}` and `WORLD_CHANNEL_JOIN2 {0: 192}` | login §3.2, §5 |
+//! | world | `WORLD_READY` once, when the first `WORLD_DATA` and the first `WORLD_MAP_DATA` are both in, or 1.5 s after that `WORLD_DATA` | login §4.1; msg §3.2 for the timer |
+//! | world | `WORLD_LOCAL_PLAYER_LOADED` field 0 (wire 3, non-zero) is the own entity, field 2 its whole state with the own position | game §3.4, §12 |
 //! | world | in game once `WORLD_READY` went out and the own entity is known | INFERRED (see [`IN_GAME_NEEDS_LOCAL_PLAYER`]) |
-//! | AS | `AUTH_VERSION_ERROR` or `AUTH_VERSION_REJECTED` means the version was rejected | INFERRED (see [`is_version_rejection`]) |
-//! | AS | the AS closing after `AUTH_LOGIN` without a world address is a refused login | INFERRED (see [`AS_CLOSE_BEFORE_ASSIGNMENT_IS_REFUSAL`]) |
-//! | AS | a later, different world address is reported, not followed | INFERRED (see [`scan_nm`]) |
+//! | world, mapdata | no keepalive is expected or answered there | capture §4.2 |
 //! | any | `WORLD_XC_CHALLENGE` ends the session: our server never challenges | docs/03 §2.5, task brief |
-//! | any | `NET_KEEPALIVE` is echoed while in game | INFERRED (see [`KeepalivePolicy`]) |
-//! | world | movement: `WORLD_POSITION_UPDATE` and `WORLD_ROTATION_UPDATE` layouts | INFERRED (see [`position_update`]) |
-//! | world | entity events: spawn, position and rotation layouts as far as P1's comments go | INFERRED (see [`parse_spawn`]) |
-//! | world | another player's movement also as troved relays it: mover in field 0, the mover's own fields nested in field 1 | INFERRED, troved's PROVISIONAL form (see [`parse_entity_position`]) |
-//! | AS | a `NET_NM` value that is exactly `host:port` may hold an unbracketed IPv6 literal or a single-label name (troved writes `[ipv6]:port` and any configured name) | INFERRED (see [`scan_nm`]) |
-//! | any | a server message is parsed within 2^20 fields, its nested sequences included, and 8 nested levels; a body over the field limit ends the session with a limit error, and a nested sequence that does not fit is read as bytes | INFERRED (see [`MAX_FIELDS_PER_MESSAGE`]) |
-//! | world | `WORLD_NET_EVENT {0: own entity id, 1: params, 2: name, 4: constant}`, one flag-0 frame; the params a `NetEventParams` blob; `SetClass` is `(int class, uint 0)` with constant 10 | msg §3.2, §1.11 (see [`net_event`]) |
-//! | world | another player's class change: a `SetClass` net event naming that player, as troved tells it | INFERRED, troved's form (see [`class_change`]) |
+//! | world | movement: the `MovementUpdate` net event (position, velocity, clock, interval), field 4 = 28 | game §3.1 (see [`NetEvent::movement_update`]) |
+//! | world | class switch: `SetClass (int class, uint 0)`, field 4 = 10; the replies `PlayInitSound`, `OnClassChangeComplete`, `OnSubclassChangeComplete` | game §4 (see [`class_reply`]) |
+//! | world | non-player entities arrive by `WORLD_SPAWN_ENTITY` and leave by `WORLD_ENTITY_POSITION`; players arrive by `WORLD_PLAYER_FULL_DATA`, their entity zlib-compressed in it, and leave by `WORLD_PLAYER_REMOVED` | game §5, §12.1 (see [`player_position`]) |
+//! | world | others move through `WORLD_ENTITY_UPDATE` component 0x2E; another player's class is its component 0x14 field 2 | game §3.2, §12.3 (see [`update_transform`], [`update_active_class`]) |
+//! | world | net event parameters of kinds 0, 1, 3 to 9 and 11, kind 11 a list of tagged parameters | game §3.3, s7-net-events §3.1 (see [`parse_net_event_params`]) |
+//! | any | a server message is parsed within 2^20 fields, nested ones included, and 8 nested levels; a body over the field limit ends the session with a limit error | INFERRED (see [`MAX_FIELDS_PER_MESSAGE`]) |
+//!
+//! Integers go out by trove-codec's value rule, except that the client leaves out fields whose
+//! value is 0, as the official encoders do (game §8.3).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use bytes::Bytes;
 use serde::Serialize;
-use trove_codec::wire::{Reader, Tag, Writer, wires};
-use trove_codec::{FieldBudget, Message, ParseLimits, RawField, RawMessage, RawValue};
+use trove_codec::wire::Reader;
+use trove_codec::{Message, ParseLimits, RawField, RawMessage, RawValue};
 use trove_frame::Flag;
 use zeroize::Zeroize;
 
 use crate::config::Limits;
+use crate::entity::{Scalar, entity_components, find_component, inflate_unfinished, scalar_fields};
 use crate::guard::{Host, is_host_name};
 use crate::identity::TestIdentity;
 use crate::trace::{Conn, FrameKind};
 
-/// The generated message types of the schema set this client speaks (`protocol/schemas/p1-103-453`).
+/// The generated message types of the schema set this client speaks (`protocol/schemas/p1-103-455`).
 /// A new schema set means a new `use` here.
-pub use trove_codec::generated::p1_103_453 as msgs;
+pub use trove_codec::generated::p1_103_455 as msgs;
 
 // ---------------------------------------------------------------------------------------------
 // Parse limits
 // ---------------------------------------------------------------------------------------------
 
-/// Most fields one server message may hold, its nested sequences included: the default of
-/// [`Limits::max_fields_per_message`], trove-codec's `ParseLimits::max_fields`.
+/// Most fields one server message may hold, its nested sequences, structs and lists included: the
+/// default of [`Limits::max_fields_per_message`], trove-codec's `ParseLimits::max_fields`.
 ///
-/// INFERRED, sized for real traffic whose largest messages nobody has seen. P1 never decodes
-/// `WORLD_DATA` or `WORLD_MAP_DATA` (msg §3.2, §3.3), so their size and shape stay open until the
-/// first capture is read (docs/flows.md section 6). 2^20 fields cost at most 48 MiB of parse
-/// memory for one message, the order of the 32 MiB inflated payload one frame may carry. An
-/// unbounded parse of such a payload could take 1.5 GiB. A message whose body holds more fields
-/// ends the session with a limit error that names the limit, which [`Limits`] can raise. A nested
-/// sequence that does not fit in what the body leaves is not parsed. [`scan_nm_with`] then reads it
-/// as bytes; [`parse_entity_position_with`] and [`parse_rotation_with`] skip it, and the message
-/// becomes a plain [`crate::Event::Message`]. trove-codec's
-/// strict pre-authentication preset (`ParseLimits::PRE_AUTH`) is meant for troved's side of a
-/// login and would refuse ordinary server traffic, so this client uses it nowhere.
+/// INFERRED, sized for real traffic. The largest messages S1 showed are single byte fields
+/// (`WORLD_LOCAL_PLAYER_LOADED` field 2, about 500 KB; a `WORLD_MAP_DATA` column), and the largest
+/// field lists are envelope inners such as the social list (login §2.5). 2^20 fields cost at most
+/// 48 MiB of parse memory for one message, the order of the 32 MiB inflated payload one frame may
+/// carry; an unbounded parse of such a payload could take 1.5 GiB. A message, or a `NET_NM` inner
+/// body, holding more fields ends the session with a limit error that names the limit, which
+/// [`Limits`] can raise. trove-codec's strict pre-authentication preset (`ParseLimits::PRE_AUTH`)
+/// is meant for troved's side of a login and would refuse ordinary server traffic, so this client
+/// uses it nowhere.
 pub const MAX_FIELDS_PER_MESSAGE: usize = 1 << 20;
 
-/// Most levels of nested field sequences read below a server message's body: the default of
-/// [`Limits::max_nesting_depth`], trove-codec's `ParseLimits::max_depth`. INFERRED: the deepest this
-/// client reads is the `NET_NM` field walk of [`scan_nm`] ([`MAX_NM_DEPTH`] levels); the rest is
-/// headroom.
+/// Most levels of nested field sequences, structs and lists read below a server message's body:
+/// the default of [`Limits::max_nesting_depth`], trove-codec's `ParseLimits::max_depth`. INFERRED:
+/// the deepest this client reads is a `NET_NM` inner body, one level down; the rest is headroom for
+/// the wire-23 structs and wire-31 lists inside it (game §8.2).
 pub const MAX_NESTING_DEPTH: usize = 8;
 
 /// The parse limits of the readers below when they are called without any: those of the default
@@ -102,19 +110,12 @@ pub fn default_parse_limits() -> ParseLimits {
     Limits::default().parse_limits()
 }
 
-/// The field budget of one message, its top level charged; `None` when the top level alone is over
-/// the limit (splitting under the same limits refuses such a message).
-fn message_budget(msg: &RawMessage, limits: ParseLimits) -> Option<FieldBudget> {
-    let mut budget = FieldBudget::new(limits);
-    budget.charge(msg.fields.len()).ok()?;
-    Some(budget)
-}
-
 // ---------------------------------------------------------------------------------------------
 // Frames of outgoing messages
 // ---------------------------------------------------------------------------------------------
 
-/// How one outgoing message is put into frames (frame §2, msg §4.4).
+/// How one outgoing message is put into frames (frame §2, msg §4.4; login §8 shows the real
+/// client using the same three builders).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SendFraming {
     /// One flag-0 frame (P1 `build_game`).
@@ -125,8 +126,6 @@ pub enum SendFraming {
     /// A 16-byte empty flag-1 lead frame, then the message in a flag-0 frame (P1
     /// `build_login_raw`).
     RawPair,
-    /// One 16-byte flag-0 frame holding only padding, no message.
-    Empty,
 }
 
 impl SendFraming {
@@ -137,7 +136,6 @@ impl SendFraming {
             Self::Plain => &[(Flag::Plain, true)],
             Self::LoginPair => &[(Flag::Plain, false), (Flag::Deflated, true)],
             Self::RawPair => &[(Flag::Deflated, false), (Flag::Plain, true)],
-            Self::Empty => &[(Flag::Plain, false)],
         }
     }
 
@@ -148,7 +146,6 @@ impl SendFraming {
             Self::Plain => FrameKind::Plain,
             Self::LoginPair => FrameKind::LoginPair,
             Self::RawPair => FrameKind::RawPair,
-            Self::Empty => FrameKind::Empty,
         }
     }
 }
@@ -162,91 +159,95 @@ pub enum Outgoing {
     AuthLogin,
     /// `AUTH_SESSION_DATA` carrying `SD_LOGIN_FOLLOWUP`.
     LoginFollowup,
+    /// `AUTH_SESSION_DATA` carrying anything else: presence, language, the global channel join.
+    SessionData,
+    /// `AUTH_PING`, the answer to a keepalive.
+    AuthPing,
+    /// `AUTH_LOGOUT`.
+    Logout,
     /// `WORLD_HANDSHAKE`.
     WorldHandshake,
     /// `WORLD_HANDSHAKE_DONE`.
     WorldHandshakeDone,
-    /// The empty frame that answers `WORLD_PRE_CHALLENGE`.
-    PreChallengeReply,
     /// `WORLD_LOGIN`.
     WorldLogin,
     /// `WORLD_POST_LOGIN_ACK` (map-data connection).
     PostLoginAck,
+    /// The echo of a `MAPDATA_PING`.
+    MapDataPingEcho,
     /// `WORLD_CHANNEL_JOIN`.
     ChannelJoin,
     /// `WORLD_CHANNEL_JOIN2`.
     ChannelJoin2,
     /// `WORLD_READY`.
     WorldReady,
-    /// `WORLD_POSITION_UPDATE`.
-    PositionUpdate,
-    /// `WORLD_ROTATION_UPDATE`.
-    RotationUpdate,
-    /// `NET_KEEPALIVE`, echoed.
-    KeepaliveEcho,
     /// `WORLD_NET_EVENT`.
     NetEvent,
 }
 
 /// How each outgoing message is framed.
 ///
-/// P1's three builders (msg §4.4, frame §2): the two logins as a login pair, the login follow-up
-/// (and the XC response, which this client never sends) as a raw pair, the pre-challenge reply as
-/// one empty frame, everything else as one flag-0 frame. Movement updates and keepalive echoes
-/// are not sent by P1; one flag-0 frame like its other messages is INFERRED.
+/// OBSERVED (login §8): login pairs for the logins, a raw pair for the follow-up (and for the first
+/// XC response, which this client never sends), one flag-0 frame for everything else. There is no
+/// empty frame before `WORLD_LOGIN`, which P1 sends.
 #[must_use]
 pub const fn framing(out: Outgoing) -> SendFraming {
     match out {
         Outgoing::AuthLogin | Outgoing::WorldLogin => SendFraming::LoginPair,
         Outgoing::LoginFollowup => SendFraming::RawPair,
-        Outgoing::PreChallengeReply => SendFraming::Empty,
         Outgoing::AuthHandshake
+        | Outgoing::SessionData
+        | Outgoing::AuthPing
+        | Outgoing::Logout
         | Outgoing::WorldHandshake
         | Outgoing::WorldHandshakeDone
         | Outgoing::PostLoginAck
+        | Outgoing::MapDataPingEcho
         | Outgoing::ChannelJoin
         | Outgoing::ChannelJoin2
         | Outgoing::WorldReady
-        | Outgoing::PositionUpdate
-        | Outgoing::RotationUpdate
-        | Outgoing::KeepaliveEcho
         | Outgoing::NetEvent => SendFraming::Plain,
     }
 }
 
-/// zlib level of the client's compressed frames. P1's own deflater writes the header `78 01`, the
-/// header of level 1 (frame §4); the real client's level is unknown until S2 reads one. Our
-/// servers inflate any level.
+/// zlib level of the client's compressed frames: both directions of S1 deflate at level 1, header
+/// `78 01` (login §8), as P1's deflater does (frame §4). Our servers inflate any level.
 pub const DEFLATE_LEVEL: u32 = 1;
 
-/// The connection each outgoing message goes on (msg §2.1, §3). `None` for the keepalive echo,
-/// which goes back on the connection the keepalive came on.
+/// The connection each outgoing message goes on (msg §2.1, §3; login §1 to §5).
 #[must_use]
-pub const fn connection(out: Outgoing) -> Option<Conn> {
+pub const fn connection(out: Outgoing) -> Conn {
     match out {
-        Outgoing::AuthHandshake | Outgoing::AuthLogin | Outgoing::LoginFollowup => Some(Conn::As),
-        Outgoing::PostLoginAck => Some(Conn::MapData),
+        Outgoing::AuthHandshake
+        | Outgoing::AuthLogin
+        | Outgoing::LoginFollowup
+        | Outgoing::SessionData
+        | Outgoing::AuthPing
+        | Outgoing::Logout => Conn::As,
+        Outgoing::PostLoginAck | Outgoing::MapDataPingEcho => Conn::MapData,
         Outgoing::WorldHandshake
         | Outgoing::WorldHandshakeDone
-        | Outgoing::PreChallengeReply
         | Outgoing::WorldLogin
         | Outgoing::ChannelJoin
         | Outgoing::ChannelJoin2
         | Outgoing::WorldReady
-        | Outgoing::PositionUpdate
-        | Outgoing::RotationUpdate
-        | Outgoing::NetEvent => Some(Conn::World),
-        Outgoing::KeepaliveEcho => None,
+        | Outgoing::NetEvent => Conn::World,
     }
 }
 
+/// The value of an integer field as the official encoders write it: `None`, so the field is left
+/// out, when it is 0 (game §8.3).
+fn nonzero<T: Default + PartialEq>(value: T) -> Option<T> {
+    (value != T::default()).then_some(value)
+}
+
 // ---------------------------------------------------------------------------------------------
-// Handshakes and rejections
+// Handshakes
 // ---------------------------------------------------------------------------------------------
 
-/// `AUTH_HANDSHAKE`. The version string is the profile's `version_check.value` (H11: the first
-/// three parts of the manifest version, upper-cased; INFERRED until S2b). Fields 1 and 2 are P1's
-/// constants `"1"` and `1` (msg §3.1).
+/// `AUTH_HANDSHAKE`. The version string is the profile's `version_check.value`; all five
+/// handshakes of S1 sent `STABLE-103-455` (H11, login §3.3). Fields 1 and 2 are the constants `"1"`
+/// and `1`, byte-identical to the schema example in S1 (login §2.1).
 #[must_use]
 pub fn auth_handshake(version: &str) -> RawMessage {
     msgs::AuthHandshake {
@@ -257,42 +258,48 @@ pub fn auth_handshake(version: &str) -> RawMessage {
 }
 
 /// Whether a handshake ack accepts the version: P1 only checks that some field 0 is present,
-/// whatever its wire (msg §3.1 for the AS, §3.2 for the world). Without it P1 logs
-/// `VersionRejected` and gives up.
+/// whatever its wire (msg §3.1 for the AS, §3.2 for the world). Both official acks were `{0: 1}`
+/// (login §2.1, §5). How the official server refuses a version was never seen (login §12, item 1),
+/// so a missing field 0, P1's reading, is the only rejection this client knows.
+/// `AUTH_VERSION_ERROR`, which P1 names, turned out to be the client's logout notice (login §3.4).
 #[must_use]
 pub fn handshake_accepted(ack: &RawMessage) -> bool {
     ack.fields.iter().any(|f| f.num == 0)
-}
-
-/// Whether a message on the AS connection means "version rejected" by its type alone.
-///
-/// INFERRED: P1 names `AUTH_VERSION_ERROR` and `AUTH_VERSION_REJECTED` but never handles them
-/// (msg §2.1); their names are the only evidence, and S2b item 2 decides what a rejection looks
-/// like. A missing field 0 in the ack is the rejection P1 knows.
-#[must_use]
-pub fn is_version_rejection(type_id: u32) -> bool {
-    type_id == msgs::AuthVersionError::TYPE_ID || type_id == msgs::AuthVersionRejected::TYPE_ID
 }
 
 // ---------------------------------------------------------------------------------------------
 // AS login
 // ---------------------------------------------------------------------------------------------
 
-/// `AUTH_LOGIN` with the minted ticket (msg §3.1, ticket §6.1). The account id always travels as
-/// wire 3 (P1 writes tag `0x13`; the schema's `force_wire: varint`). Fields 0 and 1 are secrets.
+/// `AUTH_LOGIN` field 3, `SD_LOGIN_FOLLOWUP` field 2 and `WORLD_LOGIN` field 4: one client-side
+/// value, the same in all five logins of S1 (login §2.2, §7). Its meaning is UNKNOWN, and the real
+/// value is a secret that never appears here: this is a fake value of our own. A server must not
+/// tie it to anything (login §11).
+pub const CLIENT_CONSTANT: u64 = 0x7E57_C0DE;
+
+/// `AUTH_LOGIN {0: ticket XML, 1: signature, 2: account id, 3: client constant, 4: 1}` with the
+/// minted ticket (login §2.2, ticket §6.1). The account id always travels as wire 3 (the schema's
+/// `force_wire: varint`). Fields 0, 1 and 3 are secrets.
 #[must_use]
 pub fn auth_login(identity: &TestIdentity) -> RawMessage {
     msgs::AuthLogin {
         ticket_xml: identity.ticket().xml().clone(),
         signature: identity.ticket().signature().clone(),
         account_id: identity.account_id(),
+        client_constant: nonzero(CLIENT_CONSTANT),
         ..Default::default()
     }
     .to_raw()
 }
 
+/// An integer field's value, any integer wire.
+fn int_value(field: &RawField) -> Option<i128> {
+    field.value.as_int()
+}
+
 /// `AUTH_RESP1`'s token: the first field 0 as an integer of any integer wire (P1 keeps the first
-/// field 0; msg §3.1). `None` when absent or not an integer (P1 would use 0).
+/// field 0; msg §3.1). `None` when absent or not an integer (P1 would use 0). S1: one new token per
+/// AS login, reused by every world login of the session (login §7).
 #[must_use]
 pub fn resp1_token(resp1: &RawMessage) -> Option<i64> {
     let field = resp1.fields.iter().find(|f| f.num == 0)?;
@@ -306,55 +313,76 @@ pub fn resp1_token(resp1: &RawMessage) -> Option<i64> {
     }
 }
 
-/// How many bytes of `AUTH_RESP2` the follow-up echoes (msg §3.1).
-pub const RESP2_ECHO_LEN: usize = 10;
-
-/// The bytes `SD_LOGIN_FOLLOWUP` echoes: the first 10 bytes after `AUTH_RESP2`'s 8-byte header.
-///
-/// P1 copies segment payload bytes 8..18 when the payload has at least 18 bytes, which is right
-/// only when `AUTH_RESP2` opens its segment (msg §3.1). This client takes the bytes relative to
-/// the message itself, which is what P1's offset means when the message is first (INFERRED to be
-/// the intent; the same bytes whenever the server keeps `AUTH_RESP2` first, as frame §8 asks).
-/// `None` when the message has fewer than 18 bytes, like P1's length check.
+/// `AUTH_RESP2` field 1, the per-login value the follow-up carries back (login §2.3), as an
+/// unsigned integer of any integer wire. `None` when absent, negative or not an integer; the
+/// follow-up then leaves its field 1 out. Field 2 is echoed nowhere (login §7).
 #[must_use]
-pub fn resp2_echo(resp2_bytes: &[u8]) -> Option<[u8; RESP2_ECHO_LEN]> {
-    resp2_bytes.get(8..8 + RESP2_ECHO_LEN)?.try_into().ok()
+pub fn followup_token(resp2: &RawMessage) -> Option<u64> {
+    let field = resp2.fields.iter().find(|f| f.num == 1)?;
+    u64::try_from(int_value(field)?).ok()
 }
 
-/// The follow-up goes out right after the second server message that follows the login, if
-/// `AUTH_RESP2` arrived by then; otherwise never on that connection (msg §3.1, P1's
-/// `segments_since_login_`, which counts messages).
-pub const FOLLOWUP_AFTER_MESSAGES: u32 = 2;
-
-/// `AUTH_SESSION_DATA` carrying `SD_LOGIN_FOLLOWUP`: inner body
-/// `03 <account id varint> <10 echoed bytes> 21 0f`, inner type `0x0B2BFF4C` (msg §1.8, §3.1).
-///
-/// P1 hard-codes the inner length as 17, which is only right for a 4-byte account id varint; this
-/// client writes the real length (the same bytes for such ids, a well-formed message otherwise).
-/// The echoed bytes are written raw, between field 0 and field 4, as P1 does, so the typed
-/// `SdLoginFollowup` (which would reorder them) is not used.
+/// `AUTH_SESSION_DATA {1: SD_LOGIN_FOLLOWUP, 2: its type}`, the follow-up the real client sends 6
+/// to 31 ms after `AUTH_RESP2`: `{0: account id (wire 3), 1: AUTH_RESP2 field 1, 2: the client
+/// constant, 4: 1}`, re-encoded rather than copied (login §2.3). P1 copies 10 raw bytes of
+/// `AUTH_RESP2` instead, which the real client does not.
 #[must_use]
-pub fn login_followup(account_id: u64, echo: &[u8; RESP2_ECHO_LEN]) -> RawMessage {
-    let mut body = Writer::with_capacity(32);
-    if let Some(w) = body.tag(Tag {
-        field: 0,
-        wire: wires::VARINT,
-    }) {
-        w.varint(account_id);
-    }
-    body.bytes(echo);
-    if let Some(w) = body.tag(Tag {
-        field: 4,
-        wire: wires::ONE,
-    }) {
-        w.end_marker();
-    }
-    msgs::AuthSessionData {
-        unknown_0: None,
-        body: trove_codec::EnvelopePayload(Bytes::from(body.into_vec())),
-        inner_type: Some(msgs::SdLoginFollowup::TYPE_ID),
+pub fn login_followup(account_id: u64, followup_token: Option<u64>) -> RawMessage {
+    let mut followup = msgs::SdLoginFollowup {
+        account_id: Some(account_id),
+        followup_token: followup_token.and_then(nonzero),
+        client_constant: nonzero(CLIENT_CONSTANT),
+        unknown_4: Some(true),
         unknown_fields: Vec::new(),
+    };
+    let raw = msgs::AuthSessionData::wrap(followup.clone()).to_raw();
+    // The token is a session value: scrub the copies this function made.
+    if let Some(token) = followup.followup_token.as_mut() {
+        token.zeroize();
     }
+    raw
+}
+
+/// The language code the client announces in `SD_SET_LANGUAGE` and puts into its global channel
+/// (login §2.6: a two-letter code). INFERRED: any code works for our server; English is ours.
+pub const LANGUAGE: &str = "en";
+
+/// The global chat channel the client asks to join, `Global_<name>#<language>` (login §2.6, §3.2).
+/// The real name part is not reproduced; `Test` is a placeholder of our own.
+pub const GLOBAL_CHANNEL: &str = "Global_Test#en";
+
+/// `AUTH_SESSION_DATA` carrying `SD_SET_PRESENCE {0: 1}`, which the real client sends 6 to 20 ms
+/// after `NM_RECV_LOGIN` (login §1.1, §2.6; INFERRED to mean "online").
+#[must_use]
+pub fn set_presence() -> RawMessage {
+    msgs::AuthSessionData::wrap(msgs::SdSetPresence {
+        unknown_0: Some(true),
+        unknown_fields: Vec::new(),
+    })
+    .to_raw()
+}
+
+/// `AUTH_SESSION_DATA` carrying `SD_SET_LANGUAGE {0: language}`, right after the presence (login
+/// §1.1).
+#[must_use]
+pub fn set_language(language: &str) -> RawMessage {
+    msgs::AuthSessionData::wrap(msgs::SdSetLanguage {
+        language: language.to_owned(),
+        unknown_fields: Vec::new(),
+    })
+    .to_raw()
+}
+
+/// `AUTH_SESSION_DATA` carrying `CHANNEL_JOIN {0: channel}`, the request to join the global chat
+/// channel, sent after `NM_USERNAME` (login §1.1, §2.6). The server confirms it with a `NET_NM`
+/// `CHANNEL_JOIN` 0.2 to 0.3 s later; the client does not wait for that.
+#[must_use]
+pub fn global_channel_join(channel: &str) -> RawMessage {
+    msgs::AuthSessionData::wrap(msgs::ChannelJoin {
+        channel_name: channel.to_owned(),
+        channel_class: None,
+        unknown_fields: Vec::new(),
+    })
     .to_raw()
 }
 
@@ -362,13 +390,7 @@ pub fn login_followup(account_id: u64, echo: &[u8; RESP2_ECHO_LEN]) -> RawMessag
 // World assignment (NET_NM)
 // ---------------------------------------------------------------------------------------------
 
-/// The literal before the channel id (msg §4.5).
-pub const CHANNEL_MARKER: &[u8] = b"$Channel_World#";
-
-/// How deep [`scan_nm`] descends into nested field sequences.
-pub const MAX_NM_DEPTH: usize = 4;
-
-/// A world server address taken from `NET_NM`.
+/// A world server address taken from `NM_WORLD_INFO`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct WorldAddress {
     /// IP literal or host name.
@@ -383,182 +405,87 @@ impl std::fmt::Display for WorldAddress {
     }
 }
 
-/// What one `NET_NM` message says about the world assignment.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NmScan {
-    /// The first world address found.
-    pub address: Option<WorldAddress>,
-    /// A `host:port` whose port is 0 or above 65535 (P1 exits on it; msg §4.5), cut to 96 bytes.
-    pub bad_address: Option<String>,
-    /// The channel id after `$Channel_World#`, if any and non-zero.
-    pub channel_id: Option<u64>,
+/// What `NM_WORLD_INFO` assigns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldAssignment {
+    /// Where the world server is.
+    pub address: WorldAddress,
+    /// The world id, field 2: negative in S1, and also the channel (login §3.2). `None` when the
+    /// field is absent, which the official encoders write for 0.
+    pub world_id: Option<i64>,
+    /// The world kind, field 4: 10 for the hub and 12 for an adventure world in S1 (INFERRED
+    /// meaning).
+    pub world_kind: Option<u32>,
 }
 
-/// Finds the world address and the channel id in a `NET_NM` message.
-///
-/// P1 never reads them from a field: after its login it scans the whole plaintext of every AS
-/// segment for `<host>.trovegame.com` or `.triongames.com` followed by `:<port>`, and for
-/// `$Channel_World#<digits>` (msg §4.5). Which message, field and form carry them on the real
-/// server is open (S2b item 7), and our troved chooses its own form (an IP literal is "simpler",
-/// msg §4.5).
-///
-/// INFERRED rule for this client, so that both a P1-style host name and an IP literal work:
-///
-/// - only `NET_NM` messages on the AS connection, after `AUTH_LOGIN` went out, are scanned (the
-///   task brief: "the world address the server sends in its NM message");
-/// - every wire-6 value of the message is visited; one that parses as a nested field sequence is
-///   descended into (up to [`MAX_NM_DEPTH`] levels, within the parse limits), any other is scanned
-///   as bytes;
-/// - a token is a run of the bytes `A-Z a-z 0-9 . - : [ ]`; a token of the form `a.b.c.d:port`,
-///   `[ipv6]:port`, or `name:port` (a host name with at least one dot, or `localhost`) is an
-///   address; the first one wins, as P1 takes the first suffix it finds;
-/// - a value that is one token as a whole (an address in a field of its own) may also be
-///   `ipv6:port` without brackets or `name:port` with a single-label name, the port being the
-///   digits after the last `:` as in P1: troved writes `<address>:<port>` in a field of its own
-///   (`crates/troved/src/protocol.rs`, `world_assignment`, PROVISIONAL there), with an IPv6
-///   literal in brackets, and its configuration accepts single-label host names; the unbracketed
-///   IPv6 form is still read. Inside running text these two forms are too easy to hit by
-///   accident, so the rule above stays strict there;
-/// - `$Channel_World#<digits>` gives the channel id; 0 is ignored (P1 never stores 0).
-///
-/// Scanning leaf values rather than whole messages keeps a length prefix that happens to be a
-/// printable byte from gluing onto the host name.
-///
-/// A later `NET_NM` naming a different address makes P1 open a new world connection (msg §4.1;
-/// world changes are driven from the AS socket, INFERRED there too). This client reports it as
-/// [`crate::Event::WorldReassigned`] and stays where it is: world changes (R2) are not part of
-/// the test client yet (INFERRED choice).
-#[must_use]
-pub fn scan_nm(nm: &RawMessage) -> NmScan {
-    scan_nm_with(nm, default_parse_limits())
-}
+/// Longest address text quoted in an error.
+const MAX_QUOTED_ADDRESS: usize = 96;
 
-/// [`scan_nm`] within `limits`: the message's nested sequences are parsed through one field budget,
-/// so the walk allocates at most `limits.max_fields` fields, top level included, and goes no deeper
-/// than `limits.max_depth` (nor [`MAX_NM_DEPTH`]) levels. A value the budget refuses is scanned as
-/// bytes, like one that does not parse.
-#[must_use]
-pub fn scan_nm_with(nm: &RawMessage, limits: ParseLimits) -> NmScan {
-    let mut scan = NmScan::default();
-    // A top level over the limit is only scanned as bytes, never descended into.
-    let mut budget = message_budget(nm, limits).unwrap_or_else(|| {
-        FieldBudget::new(ParseLimits {
-            max_depth: 0,
-            ..limits
-        })
-    });
-    visit(&nm.fields, &mut budget, &mut scan);
-    scan
-}
-
-fn visit(fields: &[RawField], budget: &mut FieldBudget, scan: &mut NmScan) {
-    for field in fields {
-        let RawValue::Bytes(bytes) = &field.value else {
-            continue;
-        };
-        if budget.depth() < MAX_NM_DEPTH
-            && let Ok(inner) = budget.parse_nested(bytes)
-        {
-            budget.descend(|budget| visit(&inner, budget, scan));
-            continue;
-        }
-        scan_leaf(bytes, scan);
+/// Reads the world assignment of `NM_WORLD_INFO` (login §3.1):
+/// `{1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1, 7: 32}`. Fields 3, 6 and 7 are
+/// not used.
+///
+/// The address is one string, the port the digits after the last `:`. S1 only showed
+/// `trovegame.com` host names, which the client resolves through DNS. INFERRED, so that troved can
+/// hand out what it has: the host may also be an IPv4 literal, an IPv6 literal with or without
+/// brackets, or a single-label name. Every address goes through the destination guard before any
+/// connection, and a host name is resolved once.
+///
+/// A later `NM_WORLD_INFO` naming another address is a world change on the official server
+/// (login §6). This client reports it as [`crate::Event::WorldReassigned`] and stays where it is:
+/// world changes are not part of the test client yet (INFERRED choice).
+///
+/// # Errors
+///
+/// The address text, cut to 96 characters, when it is not `<host>:<port>` with a port from 1 to
+/// 65535.
+pub fn world_assignment(info: &msgs::NmWorldInfo) -> Result<WorldAssignment, String> {
+    let text = info.address.trim();
+    match parse_address(text) {
+        Some(address) => Ok(WorldAssignment {
+            address,
+            world_id: info.world_id.and_then(nonzero),
+            world_kind: info.world_kind,
+        }),
+        None => Err(text.chars().take(MAX_QUOTED_ADDRESS).collect()),
     }
 }
 
-fn scan_leaf(bytes: &[u8], scan: &mut NmScan) {
-    if scan.channel_id.is_none()
-        && let Some(id) = find_channel_id(bytes)
-    {
-        scan.channel_id = Some(id);
-    }
-    if scan.address.is_some() || scan.bad_address.is_some() {
-        return;
-    }
-    let is_token_byte =
-        |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']');
-    // The whole value is one token: an address in a field of its own (see `scan_nm`).
-    let whole_value = bytes.iter().all(is_token_byte);
-    for token in bytes.split(|b| !is_token_byte(b)) {
-        let Ok(token) = std::str::from_utf8(token) else {
-            continue;
-        };
-        match parse_address_token(token, whole_value) {
-            Some(Ok(address)) => {
-                scan.address = Some(address);
-                return;
-            }
-            Some(Err(())) => {
-                scan.bad_address = Some(token.chars().take(96).collect());
-                return;
-            }
-            None => {}
-        }
-    }
-}
-
-/// The first `$Channel_World#<digits>` in `bytes`, if its number is non-zero and fits a u64.
-fn find_channel_id(bytes: &[u8]) -> Option<u64> {
-    let mut rest = bytes;
-    while let Some(pos) = rest
-        .windows(CHANNEL_MARKER.len())
-        .position(|w| w == CHANNEL_MARKER)
-    {
-        let after = rest.get(pos + CHANNEL_MARKER.len()..).unwrap_or_default();
-        let digits = after.iter().take_while(|b| b.is_ascii_digit()).count();
-        if let Some(number) = after.get(..digits)
-            && let Ok(text) = std::str::from_utf8(number)
-            && let Ok(id) = text.parse::<u64>()
-            && id != 0
-        {
-            return Some(id);
-        }
-        rest = after;
-    }
-    None
-}
-
-/// `Some(Ok)` for an address token, `Some(Err)` for an address-shaped token with a bad port,
-/// `None` for anything else. `whole_value` also admits an unbracketed IPv6 literal and a
-/// single-label host name (see [`scan_nm`]).
-fn parse_address_token(token: &str, whole_value: bool) -> Option<Result<WorldAddress, ()>> {
-    if token.starts_with('[') {
-        let addr: SocketAddr = token.parse().ok()?;
-        return Some(if addr.port() == 0 {
-            Err(())
-        } else {
-            Ok(WorldAddress {
-                host: Host::Ip(addr.ip()),
-                port: addr.port(),
-            })
+/// `<host>:<port>` with an IPv4 literal, an IPv6 literal (bracketed or not) or a host name, and a
+/// port from 1 to 65535.
+fn parse_address(text: &str) -> Option<WorldAddress> {
+    if let Ok(addr) = text.parse::<SocketAddr>() {
+        return (addr.port() != 0).then(|| WorldAddress {
+            host: Host::Ip(addr.ip()),
+            port: addr.port(),
         });
     }
-    let (host, port) = token.rsplit_once(':')?;
-    if port.is_empty() || port.len() > 6 || !port.bytes().all(|b| b.is_ascii_digit()) {
+    let (host, port) = text.rsplit_once(':')?;
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    let port = port.parse::<u16>().ok().filter(|&port| port != 0)?;
     let host = if let Ok(v4) = host.parse::<Ipv4Addr>() {
         Host::Ip(IpAddr::V4(v4))
-    } else if let (true, Ok(v6)) = (whole_value, host.parse::<Ipv6Addr>()) {
+    } else if let Ok(v6) = host.parse::<Ipv6Addr>() {
         Host::Ip(IpAddr::V6(v6))
-    } else if is_host_name(host)
-        && (whole_value || host.contains('.') || host.eq_ignore_ascii_case("localhost"))
-    {
+    } else if is_host_name(host) {
         Host::Name(host.to_owned())
     } else {
         return None;
     };
-    Some(match port.parse::<u16>() {
-        Ok(port) if port != 0 => Ok(WorldAddress { host, port }),
-        _ => Err(()),
-    })
+    Some(WorldAddress { host, port })
 }
+
+/// Most chat channels kept (ours): S1 shows three at a time, the world, say and global channels.
+pub const MAX_CHAT_CHANNELS: usize = 16;
 
 // ---------------------------------------------------------------------------------------------
 // World connection
 // ---------------------------------------------------------------------------------------------
 
-/// `WORLD_HANDSHAKE {0: version, 1: "1", 2: account id, 3: email, 4: 1}` (msg §3.2).
+/// `WORLD_HANDSHAKE {0: version, 1: "1", 2: account id, 3: email, 4: 1}` (msg §3.2; login §5
+/// confirms it).
 #[must_use]
 pub fn world_handshake(version: &str, identity: &TestIdentity) -> RawMessage {
     msgs::WorldHandshake {
@@ -570,7 +497,7 @@ pub fn world_handshake(version: &str, identity: &TestIdentity) -> RawMessage {
     .to_raw()
 }
 
-/// `WORLD_HANDSHAKE_DONE`, empty (msg §3.2).
+/// `WORLD_HANDSHAKE_DONE`, empty (msg §3.2, login §5).
 #[must_use]
 pub fn world_handshake_done() -> RawMessage {
     msgs::WorldHandshakeDone::default().to_raw()
@@ -578,7 +505,8 @@ pub fn world_handshake_done() -> RawMessage {
 
 /// A fresh session nonce for `WORLD_LOGIN` field 5 and `WORLD_POST_LOGIN_ACK` field 1: a random
 /// 32-bit value read as signed, so negative values travel as zigzag (msg §3.2; P1 draws it from
-/// `mt19937`). Falls back to a clock-derived value if the OS random source fails.
+/// `mt19937`; S1 shows a new one per world login, login §7). Falls back to a clock-derived value
+/// if the OS random source fails.
 #[must_use]
 pub fn session_nonce() -> i32 {
     match getrandom::u32() {
@@ -592,14 +520,15 @@ pub fn session_nonce() -> i32 {
     }
 }
 
-/// `WORLD_LOGIN {0: account id, 1: AUTH_RESP1 token, 2: 1, 5: nonce, 6: signature, 7: ticket
-/// XML}` (msg §3.2, ticket §6.2). Integers by the value rule, as P1's `put_int_field`.
+/// `WORLD_LOGIN {0: account id, 1: AUTH_RESP1 token, 2: 1, 4: client constant, 5: nonce, 6:
+/// signature, 7: ticket XML}` (login §5, ticket §6.2). Field 4 is new against P1.
 #[must_use]
 pub fn world_login(identity: &TestIdentity, resp1_token: i64, nonce: i32) -> RawMessage {
     let mut message = msgs::WorldLogin {
         account_id: identity.account_id(),
         resp1_token,
-        session_nonce: nonce,
+        client_constant: nonzero(CLIENT_CONSTANT),
+        session_nonce: i64::from(nonce),
         signature: identity.ticket().signature().clone(),
         ticket_xml: identity.ticket().xml().clone(),
         ..Default::default()
@@ -611,13 +540,15 @@ pub fn world_login(identity: &TestIdentity, resp1_token: i64, nonce: i32) -> Raw
     raw
 }
 
-/// The outcome of `WORLD_LOGIN_FINISHED` (msg §3.2).
+/// The outcome of `WORLD_LOGIN_FINISHED` (msg §3.2, login §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginFinished {
-    /// Field 0 is exactly `00 00` on wire 6: P1 treats this as a failed login.
+    /// Field 0 is exactly `00 00` on wire 6: P1 treats this as a failed login. The official
+    /// failure form was not seen in S1.
     Refused,
-    /// Anything else, including a missing field 0. The token is the last field 1 of any integer
-    /// wire, 0 when absent (P1 keeps the last match and defaults to 0).
+    /// Anything else, including a missing field 0, the official success form `{1: token}`. The
+    /// token is the last field 1 of any integer wire, 0 when absent (P1 keeps the last match and
+    /// defaults to 0).
     Accepted {
         /// The token for `WORLD_POST_LOGIN_ACK` field 2.
         token: i64,
@@ -649,13 +580,13 @@ pub fn login_finished(msg: &RawMessage) -> LoginFinished {
     LoginFinished::Accepted { token }
 }
 
-/// `WORLD_POST_LOGIN_ACK {0: account id, 1: nonce, 2: login-finished token}`, the first and only
-/// message on the map-data connection (msg §3.3, §4.6).
+/// `WORLD_POST_LOGIN_ACK {0: account id, 1: nonce, 2: login-finished token}`, the first message
+/// on the map-data connection (msg §3.3, §4.6; login §5 confirms it).
 #[must_use]
 pub fn post_login_ack(account_id: u64, nonce: i32, token: i64) -> RawMessage {
     let mut message = msgs::WorldPostLoginAck {
         account_id,
-        session_nonce: nonce,
+        session_nonce: i64::from(nonce),
         login_finished_token: token,
         unknown_fields: Vec::new(),
     };
@@ -666,41 +597,53 @@ pub fn post_login_ack(account_id: u64, nonce: i32, token: i64) -> RawMessage {
 }
 
 /// The map-data connection goes to the world socket's numeric peer address and the same port
-/// (msg §3.2, frame §7; P1 `conn_.peer_ip()`).
+/// (msg §3.2, frame §7; login §4.1: the real client did so 3 to 26 ms after
+/// `WORLD_LOGIN_FINISHED`).
 #[must_use]
 pub fn mapdata_target(world_peer: SocketAddr) -> SocketAddr {
     world_peer
 }
 
-/// `WORLD_CHANNEL_JOIN {0: channel id}`; P1 sends 0 (as wire 0) when it never saw a
-/// `$Channel_World#` number (msg §3.2).
+/// `WORLD_CHANNEL_JOIN {0: world id}`: the world id of `NM_WORLD_INFO` field 2, negative and
+/// zigzag in S1 (login §3.2). A world id of 0 leaves the field out, as the official encoders do.
 #[must_use]
-pub fn channel_join(channel_id: u64) -> RawMessage {
+pub fn channel_join(world_id: i64) -> RawMessage {
     msgs::WorldChannelJoin {
-        channel_id,
+        channel_id: nonzero(world_id),
         unknown_fields: Vec::new(),
     }
     .to_raw()
 }
 
-/// `WORLD_CHANNEL_JOIN2 {0: 210}` (msg §3.2; P1's constant, meaning unknown).
+/// The constant of `WORLD_CHANNEL_JOIN2`: 192 in all three joins of S1 (login §3.2), where P1
+/// sends 210. Its meaning is UNKNOWN.
+pub const CHANNEL_JOIN2_CONSTANT: u32 = 192;
+
+/// `WORLD_CHANNEL_JOIN2 {0: 192}`, right after `WORLD_CHANNEL_JOIN` (login §5).
 #[must_use]
 pub fn channel_join2() -> RawMessage {
-    msgs::WorldChannelJoin2::default().to_raw()
+    msgs::WorldChannelJoin2 {
+        unknown_0: CHANNEL_JOIN2_CONSTANT,
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
 }
 
-/// `WORLD_READY`, empty, at most once per world connection (msg §3.2).
+/// `WORLD_READY`, empty, at most once per world connection (msg §3.2, login §5).
 #[must_use]
 pub fn world_ready() -> RawMessage {
     msgs::WorldReady::default().to_raw()
 }
 
 /// P1 sends `WORLD_READY` this long after the first `WORLD_DATA` unless `WORLD_MAP_DATA` made it
-/// go out first (msg §3.2). The default of [`crate::ClientConfig::ready_delay`].
+/// go out first (msg §3.2). The default of [`crate::ClientConfig::ready_delay`]. S1: the real
+/// client always waited for `WORLD_DATA` and then the first map batch, 1.2 to 2.0 s after
+/// `WORLD_DATA` (login §4.1); the timer only matters for a server that sends no map data. Unlike
+/// P1, which answers map data alone, this client never sends `WORLD_READY` before `WORLD_DATA`.
 pub const READY_DELAY: Duration = Duration::from_millis(1500);
 
 /// The own entity id from `WORLD_LOCAL_PLAYER_LOADED`: the last field 0 on wire 3, if non-zero
-/// (P1 reads only wire 3 and ignores 0; msg §3.2).
+/// (P1 reads only wire 3 and ignores 0; msg §3.2). S1: wire 3 in all three logins (game §10).
 #[must_use]
 pub fn local_player_entity(msg: &RawMessage) -> Option<u64> {
     msg.fields
@@ -713,9 +656,18 @@ pub fn local_player_entity(msg: &RawMessage) -> Option<u64> {
         .filter(|&id| id != 0)
 }
 
+/// The own position from `WORLD_LOCAL_PLAYER_LOADED` field 2, the player's whole entity: the
+/// position of its transform component (game §3.4, §12.3). The real client learns where it is
+/// from this, not from a spawn. `None` when the field is absent or holds no readable transform.
+#[must_use]
+pub fn local_player_position(msg: &RawMessage) -> Option<Vec3> {
+    let entity = msg.field(2)?.value.as_bytes()?;
+    entity_transform(entity)?.position
+}
+
 /// Whether a world message is game content P1 hands to its API handler, which exists only from
 /// the first `WORLD_DATA` on; earlier ones are dropped (msg §3.2). This client drops them too
-/// and notes it in the trace.
+/// and notes it in the trace. S1's server sent none of them before `WORLD_DATA` (login §4.1).
 #[must_use]
 pub fn needs_world_data_first(type_id: u32) -> bool {
     [
@@ -730,52 +682,117 @@ pub fn needs_world_data_first(type_id: u32) -> bool {
 
 /// The client is in game once `WORLD_READY` went out and `WORLD_LOCAL_PLAYER_LOADED` named the
 /// own entity. INFERRED: P1 calls itself loaded when `WORLD_READY` goes out (msg §3.2, the
-/// `LoadPlayer` status) but needs the entity id as the actor of everything it sends afterwards,
-/// and a movement test needs it too.
+/// `LoadPlayer` status) but needs the entity id as the actor of everything it sends afterwards.
+/// S1 is consistent: `WORLD_LOCAL_PLAYER_LOADED` came after `WORLD_READY` in all three logins, and
+/// the client's first net event followed it (login §4.1).
 pub const IN_GAME_NEEDS_LOCAL_PLAYER: bool = true;
 
 // ---------------------------------------------------------------------------------------------
-// Anti-cheat, keepalives, refusals
+// Anti-cheat, liveness, logout, refusals
 // ---------------------------------------------------------------------------------------------
 
 /// `WORLD_XC_CHALLENGE` ends the session with a clear error, on whichever connection it comes.
-/// P1 answers challenges with an anti-cheat response it computes; our server never issues one
-/// (docs/03-investigation-answers.md §2.5), so a challenge means the client is not talking to
-/// our troved.
+/// The official server challenges every world connection (login §5); our server never does
+/// (docs/03-investigation-answers.md §2.5), so a challenge means the client is not talking to our
+/// troved. This client never answers or emulates one.
 #[must_use]
 pub fn is_xc_challenge(type_id: u32) -> bool {
     type_id == msgs::WorldXcChallenge::TYPE_ID
 }
 
-/// What the client does with `NET_KEEPALIVE`.
+/// What the client does with the server's liveness messages.
 ///
-/// P1 ignores keepalives and never sends one (msg §4.9); whether the real client answers them is
-/// unknown (S2b item 10). INFERRED default: while in game, echo each one on the connection it
-/// came on, with the same fields, as one flag-0 frame, so a server that measures liveness sees an
-/// answer and one that does not can ignore it. During login keepalives are only recorded.
+/// OBSERVED (login §3.5, capture §4.2): the official server sends `NET_KEEPALIVE {}` on the AS only,
+/// every 2.0 s, and the real client answers each one within 4 to 53 ms with the clock ping
+/// `AUTH_PING {0: f64}`, never with a keepalive; the server answers that ping about 110 ms later.
+/// On map data the server pings with `MAPDATA_PING` (0x0D5E6671) every 0.527 s and the client
+/// echoes each ping byte for byte. The world connection has neither: its liveness is the client's
+/// net events. A keepalive on the world or map-data connection is reported and not answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeepalivePolicy {
-    /// Echo each keepalive while in game.
+    /// Answer as the real client does: a clock ping for each AS keepalive, an echo for each
+    /// map-data ping, from the login on.
     #[default]
-    Echo,
-    /// Ignore them, as P1 does.
+    Ping,
+    /// Answer nothing, as P1 does (msg §4.9).
     Ignore,
 }
 
-/// The echo of a keepalive: the same type and fields.
+/// `AUTH_PING {0: clock}`, the answer to an AS keepalive: the client's clock in seconds as a wire-5
+/// f64 (login §3.5). The real client's clock read about 110,000 s in S1 and its origin is UNKNOWN;
+/// this client counts from the session's start ([`clock_seconds`]), and a server must not depend on
+/// the value.
 #[must_use]
-pub fn keepalive_echo(keepalive: &RawMessage) -> RawMessage {
-    RawMessage {
-        type_id: msgs::NetKeepalive::TYPE_ID,
-        fields: keepalive.fields.clone(),
+pub fn auth_ping(clock: f64) -> RawMessage {
+    msgs::AuthPing {
+        clock: clock.into(),
+        unknown_fields: Vec::new(),
     }
+    .to_raw()
+}
+
+/// The clock of [`auth_ping`] and of `MovementUpdate`: seconds since `since`.
+#[must_use]
+pub fn clock_seconds(elapsed: Duration) -> f64 {
+    elapsed.as_secs_f64()
+}
+
+/// The clock an `AUTH_PING` carries: the server's answer repeats the client's value plus about
+/// 0.010 s (login §3.5). `None` when field 0 is absent or not a wire-5 f64.
+#[must_use]
+pub fn ping_clock(msg: &RawMessage) -> Option<f64> {
+    msg.field(0)?.value.as_f64()
+}
+
+/// The echo of a map-data ping: the same type and fields, so the same bytes, since trove-codec
+/// re-encodes a parsed message exactly (capture §4.2: the client echoes each ping byte for byte,
+/// the first empty, later ones `{0: f64}`).
+#[must_use]
+pub fn mapdata_ping_echo(ping: &RawMessage) -> RawMessage {
+    ping.clone()
+}
+
+/// How the client says goodbye: the logout notice `AUTH_LOGOUT {0: reason}`, its last message on
+/// the AS (login §3.4). Within 0.3 s the real client then closes the world, map-data and AS
+/// connections; nothing is sent on world or map data first. S1 shows one sample of each reason,
+/// so their reading is INFERRED.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Logout {
+    /// Quitting the game: `{0: 1}`.
+    Exit,
+    /// Logging off to the menu: `{0: 2}`.
+    LogOff,
+}
+
+impl Logout {
+    /// The reason field.
+    #[must_use]
+    pub fn reason(self) -> u32 {
+        match self {
+            Self::Exit => 1,
+            Self::LogOff => 2,
+        }
+    }
+}
+
+/// `AUTH_LOGOUT {0: reason}` (login §3.4: `06 00 00 00 8d 77 fa 0d 01 0f` at the exit,
+/// `07 00 00 00 8d 77 fa 0d 03 02 0f` at the log off).
+#[must_use]
+pub fn logout(how: Logout) -> RawMessage {
+    msgs::AuthLogout {
+        reason: nonzero(how.reason()),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
 }
 
 /// INFERRED login refusal: P1 knows no explicit "login refused" message on the AS connection; it
 /// moves on to the next AS host when the connection ends before a world address arrived (msg
-/// §4.1). This client reports such a close as a refused login. A `WORLD_LOGIN_FINISHED` with
-/// status `00 00` is the refusal on the world connection (msg §3.2).
+/// §4.1). S1 shows no refusal at all (login §12, item 1). This client reports such a close as a
+/// refused login. A `WORLD_LOGIN_FINISHED` with status `00 00` is the refusal on the world
+/// connection (msg §3.2).
 pub const AS_CLOSE_BEFORE_ASSIGNMENT_IS_REFUSAL: bool = true;
 
 // ---------------------------------------------------------------------------------------------
@@ -787,7 +804,7 @@ pub const AS_CLOSE_BEFORE_ASSIGNMENT_IS_REFUSAL: bool = true;
 pub struct Vec3 {
     /// X.
     pub x: f32,
-    /// Y (up, as in Trove's block coordinates; INFERRED).
+    /// Y, up (game §7).
     pub y: f32,
     /// Z.
     pub z: f32,
@@ -819,114 +836,116 @@ impl Vec3 {
         (bytes.len() == 12).then_some(())?;
         Some(Self::new(f(0)?, f(4)?, f(8)?))
     }
+
+    fn from_array([x, y, z]: [f32; 3]) -> Self {
+        Self::new(x, y, z)
+    }
 }
 
-/// One movement step: a position, and optionally a rotation and a velocity.
+/// One movement step: where the player is and how fast it moves, in blocks and blocks per second
+/// (game §3.1, §7). The real client sends no facing with it (game §13, item 5).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct Movement {
     /// Where the player is.
     pub position: Vec3,
-    /// Euler angles in radians: x pitch, y yaw, z roll (INFERRED, see [`rotation_update`]).
-    pub rotation: Option<Vec3>,
-    /// Velocity in blocks per second (INFERRED).
+    /// Its velocity.
+    pub velocity: Vec3,
+}
+
+/// The event that carries the player's movement (game §3.1).
+pub const MOVEMENT_UPDATE: &str = "MovementUpdate";
+
+/// Field 4 of `MovementUpdate` (game §3.1) and of the server's `Confirm`.
+pub const MOVEMENT_UPDATE_CONSTANT: u32 = 28;
+
+/// The interval of the real client's `MovementUpdate`: every 0.205 s (median), about 5 Hz, moving
+/// or not (game §3.1). This client sends one per [`crate::Session::send_movement`] call; `trove-hc
+/// walk` calls it at this interval while it walks.
+pub const MOVEMENT_INTERVAL: Duration = Duration::from_millis(205);
+
+/// The position, velocity and rotation of an entity's transform component, as far as present.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct Transform {
+    /// Field 0, `f32[3]`.
+    pub position: Option<Vec3>,
+    /// Field 1, `f32[3]`, blocks per second.
     pub velocity: Option<Vec3>,
+    /// Field 6, a unit quaternion `f32[4]` in wire order (the component order is UNKNOWN).
+    pub rotation: Option<[f32; 4]>,
 }
 
-/// `WORLD_POSITION_UPDATE` as this client sends it.
-///
-/// P1 only names the type, "high-frequency position tick", sent and received (msg §5); no layout
-/// is known, and S7b maps it. INFERRED layout, chosen to match the hints for the related
-/// `WORLD_ENTITY_POSITION` ("entity id + x/y/z") and to use the only vector encoding the protocol
-/// is known to have (NetEventParams `vec3f`, msg §1.11):
-///
-/// - field 0: the own entity id (integer, value rule);
-/// - field 1: the position as wire 6, 12 bytes, three `f32` little-endian (x, y, z).
-#[must_use]
-pub fn position_update(entity_id: u64, position: Vec3) -> RawMessage {
-    RawMessage {
-        type_id: msgs::WorldPositionUpdate::TYPE_ID,
-        fields: vec![
-            RawField::uint(0, entity_id),
-            RawField::bytes(1, Bytes::copy_from_slice(&position.to_le_bytes())),
-        ],
+/// The component type of an entity's transform (game §3.2, §12.3; p4 §4.5 counts it among the
+/// most common prefab components).
+pub const TRANSFORM_COMPONENT: u64 = 0x2E;
+
+/// The component type of a player's per-class data, whose field 2 is the active class (game §4.3,
+/// §12.3).
+pub const CLASS_COMPONENT: u64 = 0x14;
+
+/// Reads a transform component body: `{0: position f32[3], 1: velocity f32[3], 3: f32, 4: f32, 5:
+/// uint, 6: rotation f32[4]}` (game §3.2, §12.3). A position-only update is 32 bytes and a
+/// rotation-only one 34 to 36 (OBSERVED), so every part is optional. `None` when none is present.
+fn transform_of(body: &[u8]) -> Option<Transform> {
+    let mut transform = Transform::default();
+    for (field, value) in scalar_fields(body) {
+        match field {
+            0 => transform.position = value.f32s::<3>().map(Vec3::from_array),
+            1 => transform.velocity = value.f32s::<3>().map(Vec3::from_array),
+            6 => transform.rotation = value.f32s::<4>(),
+            _ => {}
+        }
     }
+    (transform != Transform::default()).then_some(transform)
 }
 
-/// `WORLD_ROTATION_UPDATE` as this client sends it.
-///
-/// P1: "high-frequency rotation/velocity tick", sent and received (msg §5); no layout is known.
-/// INFERRED layout, parallel to [`position_update`]:
-///
-/// - field 0: the own entity id;
-/// - field 1: the rotation as `vec3f` (pitch, yaw, roll in radians);
-/// - field 2: the velocity as `vec3f`, when given.
+/// The transform of an entity container (`WORLD_LOCAL_PLAYER_LOADED` field 2, a spawn's blob):
+/// `[kind][zigzag id][uleb length][components]` (game §5, §12.2). Spawn blobs of kind 0x2E and
+/// 0x56 use another layout (game §5) and yield `None`, as does any other blob that does not frame.
 #[must_use]
-pub fn rotation_update(entity_id: u64, rotation: Vec3, velocity: Option<Vec3>) -> RawMessage {
-    let mut fields = vec![
-        RawField::uint(0, entity_id),
-        RawField::bytes(1, Bytes::copy_from_slice(&rotation.to_le_bytes())),
-    ];
-    if let Some(velocity) = velocity {
-        fields.push(RawField::bytes(
-            2,
-            Bytes::copy_from_slice(&velocity.to_le_bytes()),
-        ));
-    }
-    RawMessage {
-        type_id: msgs::WorldRotationUpdate::TYPE_ID,
-        fields,
-    }
+pub fn entity_transform(entity: &[u8]) -> Option<Transform> {
+    transform_of(find_component(
+        entity_components(entity)?,
+        TRANSFORM_COMPONENT,
+    )?)
+}
+
+/// The transform in `WORLD_ENTITY_UPDATE` field 1, a run of components (game §3.2). The official
+/// server moves other entities this way, and never names the receiving client's own entity in one.
+#[must_use]
+pub fn update_transform(components: &[u8]) -> Option<Transform> {
+    transform_of(find_component(components, TRANSFORM_COMPONENT)?)
+}
+
+/// The active class in `WORLD_ENTITY_UPDATE` field 1: field 2 of component 0x14, a zigzag integer
+/// (game §12.3, `active_class_id = unzig(0x14.f2)`). The official server tells the other players
+/// about a class switch only through this update (game §4.3).
+///
+/// INFERRED and partial: the entity reader stops at the first vector or map (see `entity.rs`), and
+/// the full component holds vectors in fields 0 and 1 before field 2, so this reads field 2 only
+/// when nothing of that kind comes first, as in an update that carries the class alone.
+#[must_use]
+pub fn update_active_class(components: &[u8]) -> Option<i64> {
+    let body = find_component(components, CLASS_COMPONENT)?;
+    scalar_fields(body).find_map(|(field, value)| match (field, value) {
+        (2, Scalar::Int(class)) => Some(class),
+        _ => None,
+    })
 }
 
 /// An integer field as a non-negative id.
-fn int_field(msg: &RawMessage, num: u32) -> Option<u64> {
-    let field = msg.field(num)?;
-    match field.value {
-        RawValue::Zero => Some(0),
-        RawValue::One => Some(1),
-        RawValue::Varint(v) => Some(v),
-        RawValue::Zigzag(v) => u64::try_from(v).ok(),
-        _ => None,
+fn id_field(msg: &RawMessage, num: u32) -> Option<u64> {
+    u64::try_from(int_value(msg.field(num)?)?).ok()
+}
+
+/// An integer field as an `i32`; an absent field is 0, as the official encoders leave 0 out.
+fn coordinate(msg: &RawMessage, num: u32) -> Option<i32> {
+    match msg.field(num) {
+        Some(field) => i32::try_from(int_value(field)?).ok(),
+        None => Some(0),
     }
 }
 
-/// A number from an integer wire or a 4- or 8-byte little-endian float (INFERRED: P1's comments
-/// give x/y/z fields without wires).
-fn number_field(msg: &RawMessage, num: u32) -> Option<f32> {
-    let field = msg.field(num)?;
-    match &field.value {
-        RawValue::Zero => Some(0.0),
-        RawValue::One => Some(1.0),
-        RawValue::Varint(v) => Some(*v as f32),
-        RawValue::Zigzag(v) => Some(*v as f32),
-        RawValue::Bytes(b) if b.len() == 4 => {
-            Some(f32::from_le_bytes(<[u8; 4]>::try_from(&b[..]).ok()?))
-        }
-        RawValue::Bytes(b) if b.len() == 8 => {
-            Some(f64::from_le_bytes(<[u8; 8]>::try_from(&b[..]).ok()?) as f32)
-        }
-        _ => None,
-    }
-}
-
-/// A vector carried as one `vec3f` field, or as three number fields from `num`.
-fn vec3_at(msg: &RawMessage, num: u32) -> Option<Vec3> {
-    if let Some(RawField {
-        value: RawValue::Bytes(b),
-        ..
-    }) = msg.field(num)
-        && let Some(v) = Vec3::from_le_bytes(b)
-    {
-        return Some(v);
-    }
-    Some(Vec3::new(
-        number_field(msg, num)?,
-        number_field(msg, num + 1)?,
-        number_field(msg, num + 2)?,
-    ))
-}
-
-/// Longest type name or event name kept from a received message.
+/// Longest type name, asset path or event name kept from a received message.
 pub const MAX_NAME_LEN: usize = 128;
 
 fn short_text(msg: &RawMessage, num: u32) -> Option<String> {
@@ -940,89 +959,69 @@ fn short_text(msg: &RawMessage, num: u32) -> Option<String> {
 /// What a `WORLD_SPAWN_ENTITY` says, as far as it can be read.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SpawnInfo {
-    /// The entity id: field 0, else field 1, as an integer (INFERRED; P1 does not say where it
-    /// is).
+    /// Field 0, the entity id.
     pub entity_id: Option<u64>,
-    /// Field 2, "type name" (P1 comment, msg §3.2).
-    pub type_name: Option<String>,
-    /// Fields 3 to 5, "x/y/z" (P1 comment), when all three read as numbers.
+    /// Field 2, an asset path, present on about a fifth of the spawns and never `"Player"`
+    /// (game §5).
+    pub asset_path: Option<String>,
+    /// The position of the transform in the entity blob, field 1 (game §5: the exact position is
+    /// there; fields 3 to 5 only hold the 16-block cell).
     pub position: Option<Vec3>,
 }
 
-/// Reads `WORLD_SPAWN_ENTITY` leniently: what does not parse stays `None`.
+/// Reads `WORLD_SPAWN_ENTITY` leniently: what does not parse stays `None`. Spawns bring non-player
+/// entities only; players arrive by `WORLD_PLAYER_FULL_DATA` (game §5).
 #[must_use]
 pub fn parse_spawn(msg: &RawMessage) -> SpawnInfo {
     SpawnInfo {
-        entity_id: int_field(msg, 0).or_else(|| int_field(msg, 1)),
-        type_name: short_text(msg, 2),
-        position: vec3_at(msg, 3),
+        entity_id: id_field(msg, 0),
+        asset_path: short_text(msg, 2),
+        position: msg
+            .field(1)
+            .and_then(|f| f.value.as_bytes())
+            .and_then(|blob| entity_transform(blob)?.position),
     }
 }
 
-/// The fields of a wire-6 value that holds a nested field sequence, as a message of the same
-/// type, parsed within the message's parse limits.
-fn nested_fields(msg: &RawMessage, num: u32, limits: ParseLimits) -> Option<RawMessage> {
-    let RawValue::Bytes(bytes) = &msg.field(num)?.value else {
-        return None;
-    };
-    let mut budget = message_budget(msg, limits)?;
-    Some(RawMessage {
-        type_id: msg.type_id,
-        fields: budget.parse_nested(bytes).ok()?,
-    })
-}
-
-/// Reads a position from `WORLD_POSITION_UPDATE` or `WORLD_ENTITY_POSITION`: entity id in field
-/// 0 and the position as a `vec3f` in field 1 or as numbers in fields 1 to 3 (INFERRED, the
-/// layout this client sends and P1's "entity id + x/y/z").
-///
-/// Also read (INFERRED): troved's relay form, where field 1 nests the mover's own fields, laid
-/// out as [`position_update`] writes them (`crates/troved/src/protocol.rs`, `relay_position`,
-/// PROVISIONAL there). The entity is then the outer field 0, the mover troved names.
+/// `WORLD_ENTITY_POSITION {0: entity id, 1 to 3: the 16-aligned cell, each left out when 0}`:
+/// the last message about a non-player entity, INFERRED to mean "it left this client's view"
+/// (game §5). `(entity, cell)`.
 #[must_use]
-pub fn parse_entity_position(msg: &RawMessage) -> Option<(u64, Vec3)> {
-    parse_entity_position_with(msg, default_parse_limits())
+pub fn entity_left(msg: &RawMessage) -> Option<(u64, [i32; 3])> {
+    let entity = id_field(msg, 0)?;
+    Some((
+        entity,
+        [
+            coordinate(msg, 1)?,
+            coordinate(msg, 2)?,
+            coordinate(msg, 3)?,
+        ],
+    ))
 }
 
-/// [`parse_entity_position`] within `limits`: the nested relay form is parsed only when it fits.
+/// The entity of `WORLD_PLAYER_FULL_DATA` (another player arrived) or `WORLD_PLAYER_REMOVED` (it
+/// left): field 0 (game §5).
 #[must_use]
-pub fn parse_entity_position_with(msg: &RawMessage, limits: ParseLimits) -> Option<(u64, Vec3)> {
-    let entity = int_field(msg, 0)?;
-    let position = vec3_at(msg, 1).or_else(|| vec3_at(&nested_fields(msg, 1, limits)?, 1))?;
-    Some((entity, position))
+pub fn player_entity(msg: &RawMessage) -> Option<u64> {
+    id_field(msg, 0)
 }
 
-/// Reads `WORLD_ROTATION_UPDATE`: entity id, rotation and optional velocity, as this client
-/// sends them (INFERRED), or nested in field 1 as troved relays them
-/// (`crates/troved/src/protocol.rs`, `relay_rotation`; see [`parse_entity_position`]).
+/// Where another player is when it arrives: `WORLD_PLAYER_FULL_DATA` field 1 holds its entity in
+/// an unfinished zlib stream (`78 01`, sync-flushed, never finished), with the layout of
+/// `WORLD_LOCAL_PLAYER_LOADED` field 2 (game §5, §12.1); the position is its transform's. The
+/// stream is inflated within `max_inflated` bytes ([`Limits::max_inflated_len`]); the official
+/// entities are about 500 KB. `None` when it does not inflate within that or holds no readable
+/// transform.
 #[must_use]
-pub fn parse_rotation(msg: &RawMessage) -> Option<(u64, Vec3, Option<Vec3>)> {
-    parse_rotation_with(msg, default_parse_limits())
+pub fn player_position(msg: &RawMessage, max_inflated: usize) -> Option<Vec3> {
+    let stream = msg.field(1)?.value.as_bytes()?;
+    entity_transform(&inflate_unfinished(stream, max_inflated)?)?.position
 }
 
-/// [`parse_rotation`] within `limits`: the nested relay form is parsed only when it fits.
+/// `WORLD_ENTITY_UPDATE {0: entity id, 1: components}` (game §3.2).
 #[must_use]
-pub fn parse_rotation_with(
-    msg: &RawMessage,
-    limits: ParseLimits,
-) -> Option<(u64, Vec3, Option<Vec3>)> {
-    let entity = int_field(msg, 0)?;
-    let (rotation, velocity) =
-        rotation_fields(msg).or_else(|| rotation_fields(&nested_fields(msg, 1, limits)?))?;
-    Some((entity, rotation, velocity))
-}
-
-/// Rotation in field 1 and optional velocity in field 2, both as `vec3f`.
-fn rotation_fields(msg: &RawMessage) -> Option<(Vec3, Option<Vec3>)> {
-    let RawValue::Bytes(rot) = &msg.field(1)?.value else {
-        return None;
-    };
-    let rotation = Vec3::from_le_bytes(rot)?;
-    let velocity = match msg.field(2).map(|f| &f.value) {
-        Some(RawValue::Bytes(b)) => Vec3::from_le_bytes(b),
-        _ => None,
-    };
-    Some((rotation, velocity))
+pub fn entity_update(msg: &RawMessage) -> Option<(u64, &Bytes)> {
+    Some((id_field(msg, 0)?, msg.field(1)?.value.as_bytes()?))
 }
 
 /// What a `WORLD_NET_EVENT` says (msg §3.2): actor in field 0, params blob in field 1, name in
@@ -1041,7 +1040,7 @@ pub struct NetEventInfo {
 #[must_use]
 pub fn parse_net_event(msg: &RawMessage) -> NetEventInfo {
     NetEventInfo {
-        entity_id: int_field(msg, 0),
+        entity_id: id_field(msg, 0),
         name: short_text(msg, 2),
         params_len: msg
             .field(1)
@@ -1054,16 +1053,60 @@ pub fn parse_net_event(msg: &RawMessage) -> NetEventInfo {
 // Net events
 // ---------------------------------------------------------------------------------------------
 
-/// The event that switches the player's class (P1's hotkeys, msg §3.2).
+/// The event that switches the player's class (msg §3.2; game §4.1 confirms it).
 pub const SET_CLASS: &str = "SetClass";
 
-/// Field 4 of `SetClass`, "from real captures" according to P1 (msg §3.2).
+/// Field 4 of `SetClass` and of the server's three replies (msg §3.2, game §4.3).
 pub const SET_CLASS_CONSTANT: u32 = 10;
+
+/// The server's first reply to `SetClass`, `(int class)`, on the switcher's own entity (game §4.3).
+pub const PLAY_INIT_SOUND: &str = "PlayInitSound";
+
+/// The server's second reply to `SetClass`, without parameters (game §4.3).
+pub const ON_CLASS_CHANGE_COMPLETE: &str = "OnClassChangeComplete";
+
+/// The server's third reply to `SetClass`, `(int 0)`, or -1 after a class coin (game §4.3).
+pub const ON_SUBCLASS_CHANGE_COMPLETE: &str = "OnSubclassChangeComplete";
+
+/// The class numbers S1 showed, as the client sends them in `SetClass` (game §4.2). They are not
+/// positions in the class table. There are 18 wire classes (INFERRED from the profile's per-class
+/// vectors); the other 13 numbers are UNKNOWN, and 0 rests on one source.
+pub const CLASS_NUMBERS: &[(i64, &str)] = &[
+    (0, "knight"),
+    (6, "icemage"),
+    (7, "shadowhunter"),
+    (9, "adventurer"),
+    (11, "lunarlancer"),
+];
+
+/// The class name of a wire number, where S1 showed it.
+#[must_use]
+pub fn class_name(class: i64) -> Option<&'static str> {
+    CLASS_NUMBERS
+        .iter()
+        .find(|(number, _)| *number == class)
+        .map(|(_, name)| *name)
+}
+
+/// The wire number of a class name, where S1 showed it (case-insensitive).
+#[must_use]
+pub fn class_number(name: &str) -> Option<i64> {
+    CLASS_NUMBERS
+        .iter()
+        .find(|(_, known)| known.eq_ignore_ascii_case(name))
+        .map(|(number, _)| *number)
+}
 
 /// Most parameters read from a received event; more makes it unreadable (ours).
 pub const MAX_NET_EVENT_PARAMS: usize = 64;
 
-/// One parameter of a `NetEventParams` blob, by kind (msg §1.11, `blobs.yaml`).
+/// Most parameters read from a received event counting those inside lists (ours).
+pub const MAX_NET_EVENT_PARAMS_IN_ALL: usize = 4096;
+
+/// Deepest nesting of lists read from a received event, a list at the top being depth 1 (ours).
+pub const MAX_NET_EVENT_LIST_DEPTH: usize = 8;
+
+/// One parameter of a `NetEventParams` blob, by kind (msg §1.11, `blobs.yaml`, game §3.3).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum NetParam {
@@ -1083,6 +1126,12 @@ pub enum NetParam {
     Vec3f(Vec3),
     /// Kind 8: three zigzag varints.
     Vec3([i64; 3]),
+    /// Kind 9: a unit quaternion, four `f32` little-endian (game §3.3: every `SetRotationLocal`).
+    Quaternion([f32; 4]),
+    /// Kind 11: a list, the count as a tagged kind-1 parameter (`02 <n>`), then that many tagged
+    /// parameters of any kind (docs/research/s7-net-events.md section 3.1: `Deconstruct`,
+    /// `DamageBlocks`).
+    List(Vec<NetParam>),
 }
 
 impl NetParam {
@@ -1096,6 +1145,8 @@ impl NetParam {
             Self::F64(_) => 6,
             Self::Vec3f(_) => 7,
             Self::Vec3(_) => 8,
+            Self::Quaternion(_) => 9,
+            Self::List(_) => 11,
         }
     }
 
@@ -1118,13 +1169,14 @@ pub struct NetEvent {
     pub name: String,
     /// The parameters, in order.
     pub params: Vec<NetParam>,
-    /// Field 4, the per-name constant P1 sends; omitted when `None`.
+    /// Field 4, the per-name constant; omitted when `None`.
     pub constant: Option<u32>,
 }
 
 impl NetEvent {
-    /// `SetClass` with P1's parameters `(int class, uint 0)` and constant 10 (msg §3.2). Which
-    /// class a number names is unknown until S7c; troved maps it through its class table.
+    /// `SetClass` with the parameters `(int class, uint 0)` and constant 10 (msg §3.2, game §4.1:
+    /// the second parameter was always 0). The class is the wire number of [`CLASS_NUMBERS`], not a
+    /// table position.
     #[must_use]
     pub fn set_class(class: i64) -> Self {
         Self {
@@ -1133,13 +1185,31 @@ impl NetEvent {
             constant: Some(SET_CLASS_CONSTANT),
         }
     }
+
+    /// `MovementUpdate (vec3f position, vec3f velocity, f64 clock, f32 interval)` with constant 28,
+    /// 40 bytes of parameters (game §3.1). The clock is the one of [`auth_ping`], the interval the
+    /// seconds since the previous `MovementUpdate`. The server answers the mover with `Confirm`,
+    /// which repeats the clock.
+    #[must_use]
+    pub fn movement_update(step: &Movement, clock: f64, interval: f32) -> Self {
+        Self {
+            name: MOVEMENT_UPDATE.to_owned(),
+            params: vec![
+                NetParam::Vec3f(step.position),
+                NetParam::Vec3f(step.velocity),
+                NetParam::F64(clock),
+                NetParam::F32(interval),
+            ],
+            constant: Some(MOVEMENT_UPDATE_CONSTANT),
+        }
+    }
 }
 
 /// Writes a `NetEventParams` blob: `[kind as zigzag varint][value]` pairs, no count, no
 /// terminator (msg §1.11). An empty list gives an empty blob, as P1's encoder writes it.
 #[must_use]
 pub fn net_event_params(params: &[NetParam]) -> Vec<u8> {
-    let mut out = Writer::with_capacity(4 * params.len());
+    let mut out = trove_codec::wire::Writer::with_capacity(4 * params.len());
     for param in params {
         out.zigzag(param.kind());
         match param {
@@ -1169,49 +1239,94 @@ pub fn net_event_params(params: &[NetParam]) -> Vec<u8> {
                     out.zigzag(*value);
                 }
             }
+            NetParam::Quaternion(values) => {
+                for value in values {
+                    out.bytes(&value.to_le_bytes());
+                }
+            }
+            NetParam::List(items) => {
+                // The count as a tagged kind-1 parameter, then the entries.
+                out.bytes(&net_event_params(&[NetParam::Uint(items.len() as u64)]));
+                out.bytes(&net_event_params(items));
+            }
         }
     }
     out.into_vec()
 }
 
-/// Reads a `NetEventParams` blob leniently: `None` for a kind this client does not read (2, 9,
-/// 10, 11, 12 and up, negative), a cut-short value, or more than [`MAX_NET_EVENT_PARAMS`]
-/// parameters. Never panics.
+/// Reads a `NetEventParams` blob leniently: `None` for a kind this client does not read (2, 10, 12
+/// and up, negative), a cut-short value, a list that is malformed, longer than its blob could hold
+/// or nested deeper than [`MAX_NET_EVENT_LIST_DEPTH`], or more than [`MAX_NET_EVENT_PARAMS`]
+/// parameters ([`MAX_NET_EVENT_PARAMS_IN_ALL`] counting those in lists). Never panics. S1's and
+/// s1b's 337,318 net events use kinds 0, 1, 3 to 9 and 11 only, kind 11 a list (game §3.3,
+/// s7-net-events §3.1).
 #[must_use]
 pub fn parse_net_event_params(blob: &[u8]) -> Option<Vec<NetParam>> {
     let mut reader = Reader::new(blob);
+    let mut budget = MAX_NET_EVENT_PARAMS_IN_ALL;
     let mut params = Vec::new();
     while !reader.is_empty() {
         if params.len() >= MAX_NET_EVENT_PARAMS {
             return None;
         }
-        let param = match reader.read_zigzag().ok()? {
-            0 => NetParam::Int(reader.read_zigzag().ok()?),
-            1 => NetParam::Uint(reader.read_varint().ok()?),
-            3 => NetParam::Int64(i64::from_le_bytes(fixed(&mut reader, 8)?.try_into().ok()?)),
-            4 => {
-                let range = reader.read_length_delimited().ok()?;
-                let bytes = blob.get(range)?;
-                NetParam::Text(
-                    String::from_utf8_lossy(bytes)
-                        .chars()
-                        .take(MAX_NAME_LEN)
-                        .collect(),
-                )
-            }
-            5 => NetParam::F32(f32::from_le_bytes(fixed(&mut reader, 4)?.try_into().ok()?)),
-            6 => NetParam::F64(f64::from_le_bytes(fixed(&mut reader, 8)?.try_into().ok()?)),
-            7 => NetParam::Vec3f(Vec3::from_le_bytes(fixed(&mut reader, 12)?)?),
-            8 => NetParam::Vec3([
-                reader.read_zigzag().ok()?,
-                reader.read_zigzag().ok()?,
-                reader.read_zigzag().ok()?,
-            ]),
-            _ => return None,
-        };
-        params.push(param);
+        params.push(net_event_param(&mut reader, blob, 0, &mut budget)?);
     }
     Some(params)
+}
+
+/// One tagged parameter, `depth` lists deep, taking one of `budget`.
+fn net_event_param(
+    reader: &mut Reader<'_>,
+    blob: &[u8],
+    depth: usize,
+    budget: &mut usize,
+) -> Option<NetParam> {
+    *budget = budget.checked_sub(1)?;
+    let param = match reader.read_zigzag().ok()? {
+        0 => NetParam::Int(reader.read_zigzag().ok()?),
+        1 => NetParam::Uint(reader.read_varint().ok()?),
+        3 => NetParam::Int64(i64::from_le_bytes(fixed(reader, 8)?.try_into().ok()?)),
+        4 => {
+            let range = reader.read_length_delimited().ok()?;
+            let bytes = blob.get(range)?;
+            NetParam::Text(
+                String::from_utf8_lossy(bytes)
+                    .chars()
+                    .take(MAX_NAME_LEN)
+                    .collect(),
+            )
+        }
+        5 => NetParam::F32(f32::from_le_bytes(fixed(reader, 4)?.try_into().ok()?)),
+        6 => NetParam::F64(f64::from_le_bytes(fixed(reader, 8)?.try_into().ok()?)),
+        7 => NetParam::Vec3f(Vec3::from_le_bytes(fixed(reader, 12)?)?),
+        8 => NetParam::Vec3(zigzag3(reader)?),
+        9 => {
+            let bytes = fixed(reader, 16)?;
+            let mut values = [0f32; 4];
+            for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *value = f32::from_le_bytes(*chunk);
+            }
+            NetParam::Quaternion(values)
+        }
+        11 if depth < MAX_NET_EVENT_LIST_DEPTH => {
+            // The count is a tagged kind-1 parameter; each entry takes at least two bytes, so a
+            // count the blob or the budget cannot hold is refused before allocating.
+            if reader.read_zigzag().ok()? != 1 {
+                return None;
+            }
+            let count = usize::try_from(reader.read_varint().ok()?).ok()?;
+            if count > reader.remaining() / 2 || count > *budget {
+                return None;
+            }
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(net_event_param(reader, blob, depth + 1, budget)?);
+            }
+            NetParam::List(items)
+        }
+        _ => return None,
+    };
+    Some(param)
 }
 
 /// `len` bytes of a parameter, or `None` when the blob ends first.
@@ -1219,8 +1334,16 @@ fn fixed<'a>(reader: &mut Reader<'a>, len: usize) -> Option<&'a [u8]> {
     reader.read_slice(len).ok()
 }
 
-/// `WORLD_NET_EVENT {0: actor, 1: params, 2: name, 4: constant}` as P1 builds it (msg §3.2):
-/// integers by the value rule, the params blob always present (empty for none).
+fn zigzag3(reader: &mut Reader<'_>) -> Option<[i64; 3]> {
+    Some([
+        reader.read_zigzag().ok()?,
+        reader.read_zigzag().ok()?,
+        reader.read_zigzag().ok()?,
+    ])
+}
+
+/// `WORLD_NET_EVENT {0: actor, 1: params, 2: name, 4: constant}` (msg §3.2, game §3.1): integers
+/// by the value rule, the params blob always present (empty for none).
 #[must_use]
 pub fn net_event(actor: u64, event: &NetEvent) -> RawMessage {
     msgs::WorldNetEvent {
@@ -1233,23 +1356,44 @@ pub fn net_event(actor: u64, event: &NetEvent) -> RawMessage {
     .to_raw()
 }
 
-/// Another player's class change: a `SetClass` net event naming that player, with an integer
-/// first parameter. `(actor, class number)`.
-///
-/// INFERRED: no source shows how the official server tells a client that another player
-/// switched class. troved sends the event the switching client sent, with the switching player as
-/// the actor (`crates/troved/src/protocol.rs`, `set_class_event`), after a player's spawn as well.
+/// One of the server's replies to `SetClass` (game §4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClassReply {
+    /// `PlayInitSound(int class)`: the new class.
+    InitSound {
+        /// The class number.
+        class: i64,
+    },
+    /// `OnClassChangeComplete()`: the switch is done.
+    ChangeComplete,
+    /// `OnSubclassChangeComplete(int)`.
+    SubclassComplete,
+}
+
+/// A reply to `SetClass`, with its actor: OBSERVED, 90 to 160 ms after each `SetClass` the server
+/// sends `PlayInitSound(int class)`, `OnClassChangeComplete()` and `OnSubclassChangeComplete(int 0)`
+/// on the switcher's own entity, all with field 4 = 10, to the switcher only (game §4.3).
+/// `PlayInitSound` counts only with an integer first parameter.
 #[must_use]
-pub fn class_change(msg: &RawMessage) -> Option<(u64, i64)> {
-    if msg.type_id != msgs::WorldNetEvent::TYPE_ID || short_text(msg, 2)? != SET_CLASS {
+pub fn class_reply(msg: &RawMessage) -> Option<(u64, ClassReply)> {
+    if msg.type_id != msgs::WorldNetEvent::TYPE_ID {
         return None;
     }
-    let actor = int_field(msg, 0)?;
-    let RawValue::Bytes(blob) = &msg.field(1)?.value else {
-        return None;
+    let name = short_text(msg, 2)?;
+    let actor = id_field(msg, 0)?;
+    let reply = match name.as_str() {
+        PLAY_INIT_SOUND => {
+            let RawValue::Bytes(blob) = &msg.field(1)?.value else {
+                return None;
+            };
+            let class = parse_net_event_params(blob)?.first()?.as_i64()?;
+            ClassReply::InitSound { class }
+        }
+        ON_CLASS_CHANGE_COMPLETE => ClassReply::ChangeComplete,
+        ON_SUBCLASS_CHANGE_COMPLETE => ClassReply::SubclassComplete,
+        _ => return None,
     };
-    let class = parse_net_event_params(blob)?.first()?.as_i64()?;
-    Some((actor, class))
+    Some((actor, reply))
 }
 
 #[cfg(test)]
@@ -1264,32 +1408,42 @@ mod tests {
             .collect()
     }
 
-    fn nm(fields: Vec<RawField>) -> RawMessage {
-        RawMessage {
-            type_id: msgs::NetNm::TYPE_ID,
-            fields,
+    fn f32s(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    /// A transform component (0x2E) with a position and a rotation, framed as a component.
+    fn transform_component(position: Vec3) -> Vec<u8> {
+        let mut body = vec![0x0c, 0x34];
+        body.extend(position.to_le_bytes());
+        body.extend([0x6c, 0x44]);
+        body.extend(f32s(&[0.0, 0.0, 0.0, 1.0]));
+        body.push(0x1e);
+        let mut out = vec![0x2e, u8::try_from(body.len()).expect("short")];
+        out.extend(body);
+        out
+    }
+
+    fn world_info(address: &str, world_id: Option<i64>) -> msgs::NmWorldInfo {
+        msgs::NmWorldInfo {
+            address: address.to_owned(),
+            world_id,
+            unknown_3: "*".to_owned(),
+            world_kind: Some(10),
+            unknown_6: Some(-1),
+            unknown_7: Some(32),
+            unknown_fields: Vec::new(),
         }
     }
 
-    fn nm_with_text(texts: &[&str]) -> RawMessage {
-        let inner: Vec<RawField> = texts
-            .iter()
-            .enumerate()
-            .map(|(i, t)| RawField::text(i as u32, t))
-            .collect();
-        nm(vec![
-            RawField::nested(1, &inner),
-            RawField::new(2, RawValue::Varint(u64::from(msgs::NmWorldInfo::TYPE_ID))),
-        ])
-    }
-
     #[test]
-    fn framing_follows_p1_builders() {
+    fn framing_follows_the_real_clients_builders() {
         assert_eq!(framing(Outgoing::AuthLogin), SendFraming::LoginPair);
         assert_eq!(framing(Outgoing::WorldLogin), SendFraming::LoginPair);
         assert_eq!(framing(Outgoing::LoginFollowup), SendFraming::RawPair);
-        assert_eq!(framing(Outgoing::PreChallengeReply), SendFraming::Empty);
-        assert_eq!(framing(Outgoing::AuthHandshake), SendFraming::Plain);
+        assert_eq!(framing(Outgoing::SessionData), SendFraming::Plain);
+        assert_eq!(framing(Outgoing::AuthPing), SendFraming::Plain);
+        assert_eq!(framing(Outgoing::Logout), SendFraming::Plain);
         assert_eq!(
             SendFraming::LoginPair.frames(),
             &[(Flag::Plain, false), (Flag::Deflated, true)]
@@ -1298,13 +1452,15 @@ mod tests {
             SendFraming::RawPair.frames(),
             &[(Flag::Deflated, false), (Flag::Plain, true)]
         );
-        assert_eq!(connection(Outgoing::PostLoginAck), Some(Conn::MapData));
-        assert_eq!(connection(Outgoing::LoginFollowup), Some(Conn::As));
-        assert_eq!(connection(Outgoing::KeepaliveEcho), None);
+        assert_eq!(connection(Outgoing::PostLoginAck), Conn::MapData);
+        assert_eq!(connection(Outgoing::MapDataPingEcho), Conn::MapData);
+        assert_eq!(connection(Outgoing::AuthPing), Conn::As);
+        assert_eq!(connection(Outgoing::Logout), Conn::As);
+        assert_eq!(connection(Outgoing::NetEvent), Conn::World);
     }
 
     #[test]
-    fn handshake_matches_the_schema_example() {
+    fn handshake_matches_the_observed_bytes() {
         let bytes = auth_handshake("STABLE-103-455").encode().expect("encodes");
         assert_eq!(
             bytes,
@@ -1314,42 +1470,166 @@ mod tests {
         );
         let ack = RawMessage {
             type_id: msgs::AuthHandshakeAck::TYPE_ID,
-            fields: vec![RawField::text(0, "anything")],
+            fields: vec![RawField::uint(0, 1)],
         };
+        assert_eq!(
+            ack.encode().expect("encodes"),
+            hex("06 00 00 00 93 58 91 0b 01 0f"),
+            "the official ack"
+        );
         assert!(handshake_accepted(&ack));
         assert!(!handshake_accepted(&RawMessage::empty(
             msgs::AuthHandshakeAck::TYPE_ID
         )));
-        assert!(is_version_rejection(0x0DFA_778D));
-        assert!(!is_version_rejection(msgs::AuthHandshakeAck::TYPE_ID));
     }
 
     #[test]
-    fn followup_matches_p1_bytes() {
-        // The schema example (messages/as.yaml): fake account 12345678, echo bytes aa.
-        let bytes = login_followup(12_345_678, &[0xaa; RESP2_ECHO_LEN])
-            .encode()
-            .expect("encodes");
+    fn the_login_and_its_followup_carry_the_client_constant() {
+        let id = TestIdentity::new(12_345_678).expect("identity");
+        let login = msgs::AuthLogin::from_raw(&auth_login(&id)).expect("typed");
+        assert_eq!(login.account_id, 12_345_678);
+        assert_eq!(login.client_constant, Some(CLIENT_CONSTANT));
+        assert_eq!(login.unknown_4, 1);
+        assert_eq!(login.ticket_xml.expose(), id.ticket().xml().expose());
+        let nums: Vec<u32> = auth_login(&id).fields.iter().map(|f| f.num).collect();
+        assert_eq!(nums, [0, 1, 2, 3, 4]);
         assert_eq!(
-            bytes,
-            hex(
-                "1d 00 00 00 cc 6b fd 01 0e 11 03 ce c2 f1 05 aa aa aa aa aa aa aa aa aa aa 21 0f 13 cc fe af 59 0f"
-            )
+            auth_login(&id).field(2).map(|f| f.wire),
+            Some(3),
+            "tag 0x13"
         );
-        // A 5-byte account id varint gets the right inner length (P1 would write 17).
-        let long = login_followup(1 << 30, &[0; RESP2_ECHO_LEN]);
-        let RawValue::Bytes(body) = &long.fields[0].value else {
-            panic!("body is wire 6")
+
+        let resp2 = msgs::AuthResp2 {
+            followup_token: Some(77),
+            unknown_2: Some(99),
+            unknown_fields: Vec::new(),
+        }
+        .to_raw();
+        assert_eq!(
+            resp2.encode().expect("encodes"),
+            hex("09 00 00 00 f6 70 c6 07 0b 4d 13 63 0f"),
+            "the schema example"
+        );
+        assert_eq!(followup_token(&resp2), Some(77));
+        let envelope =
+            msgs::AuthSessionData::from_raw(&login_followup(12_345_678, followup_token(&resp2)))
+                .expect("typed");
+        assert_eq!(envelope.unknown_0, None, "no field 0 (login §2.4)");
+        let msgs::AuthSessionDataInner::SdLoginFollowup(followup) =
+            envelope.inner().expect("inner")
+        else {
+            panic!("a login follow-up");
         };
-        assert_eq!(body.len(), 1 + 5 + RESP2_ECHO_LEN + 2);
+        assert_eq!(followup.account_id, Some(12_345_678));
+        assert_eq!(followup.followup_token, Some(77));
+        assert_eq!(followup.client_constant, Some(CLIENT_CONSTANT));
+        assert_eq!(followup.unknown_4, Some(true));
+        // Without a token the field is left out; a negative one is not a token.
+        let bare = login_followup(1, None);
+        let msgs::AuthSessionDataInner::SdLoginFollowup(followup) =
+            msgs::AuthSessionData::from_raw(&bare)
+                .expect("typed")
+                .inner()
+                .expect("inner")
+        else {
+            panic!("a login follow-up");
+        };
+        assert_eq!(followup.followup_token, None);
+        let negative = RawMessage {
+            type_id: msgs::AuthResp2::TYPE_ID,
+            fields: vec![RawField::int(1, -4)],
+        };
+        assert_eq!(followup_token(&negative), None);
     }
 
     #[test]
-    fn resp2_echo_is_relative_to_the_message() {
-        let mut resp2 = vec![0x0e, 0, 0, 0, 0xf6, 0x70, 0xc6, 0x07];
-        resp2.extend(1..=10u8);
-        assert_eq!(resp2_echo(&resp2), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
-        assert_eq!(resp2_echo(&resp2[..17]), None);
+    fn session_data_follow_ups_are_the_observed_inners() {
+        for (message, inner_type) in [
+            (set_presence(), msgs::SdSetPresence::TYPE_ID),
+            (set_language(LANGUAGE), msgs::SdSetLanguage::TYPE_ID),
+            (
+                global_channel_join(GLOBAL_CHANNEL),
+                msgs::ChannelJoin::TYPE_ID,
+            ),
+        ] {
+            let envelope = msgs::AuthSessionData::from_raw(&message).expect("typed");
+            assert_eq!(envelope.inner_type, Some(inner_type));
+            match envelope.inner().expect("inner") {
+                msgs::AuthSessionDataInner::SdSetPresence(presence) => {
+                    assert_eq!(presence.unknown_0, Some(true));
+                }
+                msgs::AuthSessionDataInner::SdSetLanguage(language) => {
+                    assert_eq!(language.language, "en");
+                }
+                msgs::AuthSessionDataInner::ChannelJoin(join) => {
+                    assert!(join.channel_name.starts_with("Global_"));
+                    assert!(join.channel_name.ends_with("#en"));
+                    assert_eq!(join.channel_class, None, "the class key is the server's");
+                }
+                other => panic!("unexpected {:?}", other.type_id()),
+            }
+        }
+    }
+
+    #[test]
+    fn world_info_assigns_literals_and_names() {
+        // The schema example, with a host name as S1 showed.
+        let assignment =
+            world_assignment(&world_info("game.example.invalid:37000", Some(-123))).expect("ok");
+        assert_eq!(assignment.address.to_string(), "game.example.invalid:37000");
+        assert_eq!(assignment.world_id, Some(-123));
+        assert_eq!(assignment.world_kind, Some(10));
+        for (text, expected) in [
+            ("127.0.0.1:37001", "127.0.0.1:37001"),
+            ("localhost:4000", "localhost:4000"),
+            ("troveps:6560", "troveps:6560"),
+            ("[::1]:37001", "[::1]:37001"),
+            ("::1:37001", "[::1]:37001"),
+            ("fd00::5:4000", "[fd00::5]:4000"),
+            (" 10.0.0.7:37001 ", "10.0.0.7:37001"),
+        ] {
+            let assignment = world_assignment(&world_info(text, None)).expect(text);
+            assert_eq!(assignment.address.to_string(), expected, "{text}");
+            assert_eq!(assignment.world_id, None);
+        }
+        for text in [
+            "",
+            "10.0.0.1",
+            "10.0.0.1:0",
+            "host.example:70000",
+            "host.example:",
+            "under_score:80",
+            "a word:80",
+            "[::1]:0",
+        ] {
+            assert!(
+                world_assignment(&world_info(text, Some(5))).is_err(),
+                "{text}"
+            );
+        }
+        let long = format!("{}:1", "x".repeat(300));
+        let error = world_assignment(&world_info(&long, None)).expect_err("too long a name");
+        assert_eq!(error.chars().count(), MAX_QUOTED_ADDRESS);
+        // A world id of 0 is no world id, as the official encoders leave 0 out.
+        let assignment = world_assignment(&world_info("127.0.0.1:1", Some(0))).expect("ok");
+        assert_eq!(assignment.world_id, None);
+    }
+
+    #[test]
+    fn the_world_info_of_the_schema_example_decodes_through_net_nm() {
+        let bytes = hex(
+            "37 00 00 00 4e 4d dd 0a 03 07 0e 29 0e 1a 67 61 6d 65 2e 65 78 61 6d 70 6c 65 2e 69 6e 76 61 6c 69 64 \
+             3a 33 37 30 30 30 12 f5 01 1e 01 2a 23 0a 32 01 3b 20 0f 13 fb a7 e4 55 0f",
+        );
+        let raw = RawMessage::parse(bytes).expect("parses");
+        let nm = msgs::NetNm::from_raw(&raw).expect("typed");
+        assert_eq!(nm.unknown_0, Some(7));
+        let msgs::NetNmInner::NmWorldInfo(info) = nm.inner().expect("inner") else {
+            panic!("NM_WORLD_INFO");
+        };
+        let assignment = world_assignment(&info).expect("assignment");
+        assert_eq!(assignment.address.to_string(), "game.example.invalid:37000");
+        assert_eq!(assignment.world_id, Some(-123));
     }
 
     #[test]
@@ -1376,6 +1656,11 @@ mod tests {
             LoginFinished::Refused
         );
         assert_eq!(
+            login_finished(&finished(vec![RawField::uint(1, 7)])),
+            LoginFinished::Accepted { token: 7 },
+            "the official success form"
+        );
+        assert_eq!(
             login_finished(&finished(vec![
                 RawField::bytes(0, vec![0u8, 1]),
                 RawField::int(1, 7),
@@ -1390,7 +1675,7 @@ mod tests {
     }
 
     #[test]
-    fn local_player_needs_wire_3_and_non_zero() {
+    fn the_local_player_names_its_entity_and_its_position() {
         let msg = |value| RawMessage {
             type_id: msgs::WorldLocalPlayerLoaded::TYPE_ID,
             fields: vec![RawField::new(0, value)],
@@ -1401,435 +1686,183 @@ mod tests {
         );
         assert_eq!(local_player_entity(&msg(RawValue::Varint(0))), None);
         assert_eq!(local_player_entity(&msg(RawValue::One)), None);
-        // The generated type forces wire 3, so a server built on it is understood.
+        assert_eq!(local_player_position(&msg(RawValue::Varint(4242))), None);
+
+        let position = Vec3::new(63.5, 85.0, 64.5);
+        let components = transform_component(position);
+        let mut entity = vec![
+            0x00,
+            0xa4,
+            0x42,
+            u8::try_from(components.len()).expect("short"),
+        ];
+        entity.extend(&components);
         let typed = msgs::WorldLocalPlayerLoaded {
-            entity_id: 1,
+            entity_id: 4242,
+            own_entity: Some(trove_codec::Blob::new("ReflectionBody", entity.clone())),
             unknown_fields: vec![],
         }
         .to_raw();
-        assert_eq!(local_player_entity(&typed), Some(1));
+        assert_eq!(local_player_entity(&typed), Some(4242));
+        assert_eq!(local_player_position(&typed), Some(position));
+        assert_eq!(
+            entity_transform(&entity).and_then(|t| t.rotation),
+            Some([0.0, 0.0, 0.0, 1.0])
+        );
     }
 
     #[test]
-    fn nm_scan_finds_literals_names_and_channels() {
-        let scan = scan_nm(&nm_with_text(&["127.0.0.1:37001", "$Channel_World#123"]));
-        assert_eq!(
-            scan.address,
-            Some(WorldAddress {
-                host: Host::Ip("127.0.0.1".parse().expect("ip")),
-                port: 37001
-            })
-        );
-        assert_eq!(scan.channel_id, Some(123));
-
-        let scan = scan_nm(&nm_with_text(&[
-            "world ams-c12-b01.ams.triongames.com:37001 ready",
-        ]));
-        assert_eq!(
-            scan.address.map(|a| a.to_string()),
-            Some("ams-c12-b01.ams.triongames.com:37001".to_owned())
-        );
-
-        let scan = scan_nm(&nm_with_text(&["[fd00::5]:4000"]));
-        assert_eq!(
-            scan.address.map(|a| a.to_string()),
-            Some("[fd00::5]:4000".to_owned())
-        );
-
-        let scan = scan_nm(&nm_with_text(&["localhost:4000"]));
-        assert!(scan.address.is_some());
-
-        // Not addresses: times, version strings, bare words with a port in running text.
-        let scan = scan_nm(&nm_with_text(&[
-            "12:30:45",
-            "STABLE-103-455",
-            "a word:80 in text",
-            "1.2.3:4",
-        ]));
-        assert_eq!(scan, NmScan::default());
-
-        // Port 0 or above 65535 is a bad address (P1 exits on it).
-        let scan = scan_nm(&nm_with_text(&["10.0.0.1:0"]));
-        assert_eq!(scan.bad_address.as_deref(), Some("10.0.0.1:0"));
-        let scan = scan_nm(&nm_with_text(&["host.example:70000"]));
-        assert!(scan.bad_address.is_some());
-
-        // Channel 0 is never stored; the first non-zero one in a value wins.
-        let scan = scan_nm(&nm_with_text(&["$Channel_World#0 $Channel_World#77"]));
-        assert_eq!(scan.channel_id, Some(77));
-    }
-
-    #[test]
-    fn nm_values_that_are_exactly_host_and_port_take_any_ip_or_host_name() {
-        // troved writes `<address>:<port>` into a field of its own
-        // (crates/troved/src/protocol.rs, `world_assignment`), IPv6 literals in brackets, and
-        // its configuration accepts single-label host names; unbracketed IPv6 is read too.
-        for (text, expected) in [
-            ("::1:37001", "[::1]:37001"),
-            ("fd00::5:4000", "[fd00::5]:4000"),
-            ("::ffff:10.0.0.1:4000", "[::ffff:10.0.0.1]:4000"),
-            ("troveps:6560", "troveps:6560"),
-            ("10.0.0.7:37001", "10.0.0.7:37001"),
-            ("[fd00::5]:4000", "[fd00::5]:4000"),
-        ] {
-            let scan = scan_nm(&nm_with_text(&[text]));
-            assert_eq!(
-                scan.address.map(|a| a.to_string()).as_deref(),
-                Some(expected),
-                "{text}"
-            );
+    fn spawns_removals_and_players_read_the_observed_fields() {
+        let position = Vec3::new(20.5, 85.0, -3.5);
+        let components = transform_component(position);
+        let mut blob = vec![
+            0x4e,
+            0x92,
+            0x01,
+            u8::try_from(components.len()).expect("short"),
+        ];
+        blob.extend(&components);
+        let spawn = msgs::WorldSpawnEntity {
+            entity_id: Some(73),
+            entity: Bytes::from(blob),
+            asset_path: Some("example/asset".to_owned()),
+            cell_x: Some(16),
+            cell_y: Some(80),
+            cell_z: Some(-16),
+            ..Default::default()
         }
-        let scan = scan_nm(&nm_with_text(&["::1:0"]));
-        assert_eq!(scan.bad_address.as_deref(), Some("::1:0"));
-        let scan = scan_nm(&nm_with_text(&["troveps:70000"]));
-        assert!(scan.bad_address.is_some());
-        // Inside running text the strict rule stays: no single labels, no bare IPv6.
-        for text in ["see word:80 here", "at ::1:37001 now", "12:30:45"] {
-            assert_eq!(scan_nm(&nm_with_text(&[text])), NmScan::default(), "{text}");
-        }
-    }
-
-    #[test]
-    fn nm_scan_does_not_glue_length_bytes() {
-        // A 49-byte host string has the printable length byte '1' (0x31) in front of it.
-        let host = "abcdefghijklmnopqrstuvwxyz0123.triongames.com:37001";
-        assert_eq!(host.len(), 51);
-        let host49 = &host[2..];
-        assert_eq!(host49.len(), 49);
-        let scan = scan_nm(&nm_with_text(&[host49]));
-        assert_eq!(scan.address.map(|a| a.to_string()), Some(host49.to_owned()));
-    }
-
-    #[test]
-    fn nm_scan_is_bounded_and_total() {
-        // Deep nesting stops at the depth limit without panicking.
-        let mut fields = vec![RawField::text(0, "10.0.0.2:5000")];
-        for _ in 0..20 {
-            fields = vec![RawField::nested(1, &fields)];
-        }
-        let _ = scan_nm(&nm(fields));
-        // Binary junk yields nothing.
-        let junk: Vec<u8> = (0..=255u8).collect();
+        .to_raw();
         assert_eq!(
-            scan_nm(&nm(vec![RawField::bytes(1, junk)])),
-            NmScan::default()
+            parse_spawn(&spawn),
+            SpawnInfo {
+                entity_id: Some(73),
+                asset_path: Some("example/asset".to_owned()),
+                position: Some(position),
+            }
         );
-    }
-
-    #[test]
-    fn nm_scan_within_the_parse_limits_reads_what_does_not_fit_as_text() {
-        let nm = nm_with_text(&[
-            "10.0.0.2:5000",
-            "$Channel_World#12",
-            "filler",
-            "more filler",
-        ]);
-        let full = scan_nm(&nm);
-        assert_eq!(
-            full.address.as_ref().map(ToString::to_string).as_deref(),
-            Some("10.0.0.2:5000")
-        );
-        // The body holds four fields: with room for the top level only, or no nesting at all, it is
-        // scanned as bytes, which still finds both (as P1 finds them in raw segments).
-        for limits in [
-            ParseLimits {
-                max_fields: 5,
-                ..default_parse_limits()
-            },
-            ParseLimits {
-                max_depth: 0,
-                ..default_parse_limits()
-            },
-        ] {
-            assert_eq!(scan_nm_with(&nm, limits), full, "{limits:?}");
-        }
-        // A top level over the limit is scanned as bytes too, never descended into.
-        let limits = ParseLimits {
-            max_fields: 1,
-            ..default_parse_limits()
-        };
-        assert_eq!(scan_nm_with(&nm, limits), full);
-    }
-
-    #[test]
-    fn nm_scan_does_not_descend_into_a_sequence_the_limits_refuse() {
-        // A 58-byte value has the length byte ':' (0x3a) in front of it. Parsed as a nested field
-        // it is an address; read as bytes, the ':' glues onto it and it is none.
-        let address = "abcdefghijklmnopqrstuvwxyz0123456789abcd.example.com:37001";
-        assert_eq!(address.len(), 58);
-        let nm = nm_with_text(&[address]);
-        assert_eq!(
-            scan_nm(&nm).address.map(|a| a.to_string()).as_deref(),
-            Some(address)
-        );
-        // The top level holds two fields: no room for the nested one, then no nesting at all.
-        for limits in [
-            ParseLimits {
-                max_fields: 2,
-                ..default_parse_limits()
-            },
-            ParseLimits {
-                max_depth: 0,
-                ..default_parse_limits()
-            },
-        ] {
-            assert_eq!(scan_nm_with(&nm, limits).address, None, "{limits:?}");
-        }
-        assert_eq!(
-            scan_nm_with(
-                &nm,
-                ParseLimits {
-                    max_fields: 3,
-                    max_depth: 1,
-                    ..default_parse_limits()
-                }
-            )
-            .address
-            .map(|a| a.to_string())
-            .as_deref(),
-            Some(address)
-        );
-    }
-
-    #[test]
-    fn the_default_parse_limits_admit_large_nested_messages() {
-        // Far beyond trove-codec's strict pre-authentication preset (64 fields, 4 levels).
-        let mut inner: Vec<RawField> = (0..2000).map(|i| RawField::uint(i + 2, 5)).collect();
-        inner.insert(0, RawField::text(0, "10.0.0.2:5000"));
-        let mut fields = vec![RawField::nested(1, &inner)];
-        for _ in 0..3 {
-            fields = vec![RawField::nested(1, &fields)];
-        }
-        assert_eq!(
-            scan_nm(&nm(fields))
-                .address
-                .map(|a| a.to_string())
-                .as_deref(),
-            Some("10.0.0.2:5000")
-        );
-        assert!(default_parse_limits().max_fields > 2004);
-        assert!(default_parse_limits().max_depth >= MAX_NM_DEPTH);
-    }
-
-    #[test]
-    fn nested_movement_is_read_only_within_the_parse_limits() {
-        let pos = Vec3::new(3.5, 64.0, -1.25);
-        let msg = RawMessage {
-            type_id: msgs::WorldEntityPosition::TYPE_ID,
-            fields: vec![
-                RawField::uint(0, 77),
-                RawField::nested(1, &position_update(77, pos).fields),
-            ],
-        };
-        assert_eq!(
-            parse_entity_position_with(&msg, default_parse_limits()),
-            Some((77, pos))
-        );
-        let flat = ParseLimits {
-            max_depth: 0,
-            ..default_parse_limits()
-        };
-        assert_eq!(parse_entity_position_with(&msg, flat), None);
-        // Two top-level fields and two nested ones: three fields do not fit.
-        let tight = ParseLimits {
-            max_fields: 3,
-            ..default_parse_limits()
-        };
-        assert_eq!(parse_entity_position_with(&msg, tight), None);
-        let enough = ParseLimits {
-            max_fields: 4,
-            ..default_parse_limits()
-        };
-        assert_eq!(parse_entity_position_with(&msg, enough), Some((77, pos)));
-
-        let rot = Vec3::new(0.0, 1.5, 0.0);
-        let msg = RawMessage {
-            type_id: msgs::WorldRotationUpdate::TYPE_ID,
-            fields: vec![
-                RawField::uint(0, 77),
-                RawField::nested(1, &rotation_update(77, rot, None).fields),
-            ],
-        };
-        assert_eq!(
-            parse_rotation_with(&msg, default_parse_limits()),
-            Some((77, rot, None))
-        );
-        assert_eq!(parse_rotation_with(&msg, flat), None);
-    }
-
-    #[test]
-    fn movement_round_trips() {
-        let pos = Vec3::new(1.5, -2.0, 300.25);
-        let msg = position_update(4242, pos);
-        let parsed = RawMessage::parse(msg.encode().expect("encodes")).expect("parses");
-        assert_eq!(parse_entity_position(&parsed), Some((4242, pos)));
-
-        let rot = Vec3::new(0.0, 1.25, 0.0);
-        let vel = Vec3::new(4.0, 0.0, 0.0);
-        let msg = rotation_update(4242, rot, Some(vel));
-        let parsed = RawMessage::parse(msg.encode().expect("encodes")).expect("parses");
-        assert_eq!(parse_rotation(&parsed), Some((4242, rot, Some(vel))));
-
-        // WORLD_ENTITY_POSITION with three integer fields also reads.
-        let msg = RawMessage {
-            type_id: msgs::WorldEntityPosition::TYPE_ID,
-            fields: vec![
-                RawField::uint(0, 7),
-                RawField::int(1, -3),
-                RawField::uint(2, 64),
-                RawField::uint(3, 9),
-            ],
-        };
-        assert_eq!(
-            parse_entity_position(&msg),
-            Some((7, Vec3::new(-3.0, 64.0, 9.0)))
-        );
-    }
-
-    #[test]
-    fn movement_relayed_in_a_nested_sequence_reads() {
-        // troved's relay form (crates/troved/src/protocol.rs, `relay_position` and
-        // `relay_rotation`): the mover in field 0, the mover's own fields nested in field 1.
-        let relayed = |type_id: u32, sent: RawMessage| {
-            let message = RawMessage {
-                type_id,
-                fields: vec![RawField::uint(0, 77), RawField::nested(1, &sent.fields)],
-            };
-            RawMessage::parse(message.encode().expect("encodes")).expect("parses")
-        };
-        let pos = Vec3::new(3.5, 64.0, -1.25);
-        let msg = relayed(msgs::WorldEntityPosition::TYPE_ID, position_update(77, pos));
-        assert_eq!(parse_entity_position(&msg), Some((77, pos)));
-        let rot = Vec3::new(0.0, 1.5, 0.0);
-        for velocity in [None, Some(Vec3::new(4.0, 0.0, 0.0))] {
-            let msg = relayed(
-                msgs::WorldRotationUpdate::TYPE_ID,
-                rotation_update(77, rot, velocity),
-            );
-            assert_eq!(parse_rotation(&msg), Some((77, rot, velocity)));
-        }
-        // A nested sequence without a vector is still no movement.
-        let msg = relayed(
-            msgs::WorldEntityPosition::TYPE_ID,
-            RawMessage {
-                type_id: 0,
-                fields: vec![RawField::uint(0, 5)],
-            },
-        );
-        assert_eq!(parse_entity_position(&msg), None);
-        assert_eq!(parse_rotation(&msg), None);
-    }
-
-    #[test]
-    fn spawn_and_net_event_read_leniently() {
-        let msg = RawMessage {
-            type_id: msgs::WorldSpawnEntity::TYPE_ID,
-            fields: vec![
-                RawField::uint(0, 99),
-                RawField::text(2, "player"),
-                RawField::bytes(3, 1.0f32.to_le_bytes().to_vec()),
-                RawField::uint(4, 2),
-                RawField::int(5, -3),
-            ],
-        };
-        let spawn = parse_spawn(&msg);
-        assert_eq!(spawn.entity_id, Some(99));
-        assert_eq!(spawn.type_name.as_deref(), Some("player"));
-        assert_eq!(spawn.position, Some(Vec3::new(1.0, 2.0, -3.0)));
         assert_eq!(parse_spawn(&RawMessage::empty(0)), SpawnInfo::default());
 
-        let event = msgs::WorldNetEvent {
-            entity_id: 5,
-            params: trove_codec::Blob::new("NetEventParams", vec![0u8, 0x16, 2, 0]),
-            event_name: "SetClass".to_owned(),
-            event_constant: Some(10),
+        let left = msgs::WorldEntityPosition {
+            entity_id: Some(73),
+            cell_x: Some(16),
+            cell_y: None,
+            cell_z: Some(-16),
+            unknown_fields: vec![],
+        }
+        .to_raw();
+        assert_eq!(entity_left(&left), Some((73, [16, 0, -16])));
+
+        let arrived = msgs::WorldPlayerFullData {
+            entity_id: Some(88),
+            state: trove_codec::Blob::new("ZlibReflectionBody", vec![0x78, 0x01]),
+            unknown_fields: vec![],
+        }
+        .to_raw();
+        assert_eq!(player_entity(&arrived), Some(88));
+        assert_eq!(player_position(&arrived, 1 << 20), None);
+        // The entity of a player, compressed as the official server does it.
+        let mut entity = vec![
+            0x00,
+            0xb0,
+            0x01,
+            u8::try_from(components.len()).expect("short"),
+        ];
+        entity.extend(&components);
+        let mut deflater = flate2::Compress::new(flate2::Compression::fast(), true);
+        let mut stream = Vec::with_capacity(entity.len() + 64);
+        deflater
+            .compress_vec(&entity, &mut stream, flate2::FlushCompress::Sync)
+            .expect("compresses");
+        let arrived = msgs::WorldPlayerFullData {
+            entity_id: Some(88),
+            state: trove_codec::Blob::new("ZlibReflectionBody", stream),
+            unknown_fields: vec![],
+        }
+        .to_raw();
+        assert_eq!(player_position(&arrived, 1 << 20), Some(position));
+        assert_eq!(player_position(&arrived, 16), None, "over the bound");
+        let removed = msgs::WorldPlayerRemoved {
+            entity_id: Some(88),
             unknown_fields: vec![],
         }
         .to_raw();
         assert_eq!(
-            parse_net_event(&event),
-            NetEventInfo {
-                entity_id: Some(5),
-                name: Some("SetClass".to_owned()),
-                params_len: 4
-            }
+            removed.encode().expect("encodes"),
+            hex("07 00 00 00 b5 01 a4 0a 03 58 0f")
+        );
+        assert_eq!(player_entity(&removed), Some(88));
+    }
+
+    #[test]
+    fn entity_updates_carry_transforms_and_the_active_class() {
+        let position = Vec3::new(1.0, 2.0, 3.0);
+        let mut components = vec![0x14, 0x03, 0x22, 0x0e, 0x1e];
+        components.extend(transform_component(position));
+        let update = msgs::WorldEntityUpdate {
+            entity_or_container_id: RawValue::Varint(88),
+            state: Bytes::from(components.clone()),
+            unknown_fields: vec![],
+        }
+        .to_raw();
+        let (entity, blob) = entity_update(&update).expect("an update");
+        assert_eq!(entity, 88);
+        let transform = update_transform(blob).expect("a transform");
+        assert_eq!(transform.position, Some(position));
+        assert_eq!(transform.velocity, None);
+        assert_eq!(update_active_class(blob), Some(7));
+        // A class component whose vectors come first is not read (see `update_active_class`).
+        let full = [0x14, 0x06, 0x0e, 0x00, 0x00, 0x22, 0x0e, 0x1e];
+        assert_eq!(update_active_class(&full), None);
+        assert_eq!(update_transform(&full), None);
+    }
+
+    #[test]
+    fn the_liveness_messages_are_the_observed_ones() {
+        let ping = auth_ping(1.5);
+        assert_eq!(
+            ping.encode().expect("encodes"),
+            hex("0e 00 00 00 5e b6 0c 0e 05 00 00 00 00 00 00 f8 3f 0f"),
+            "the schema example"
+        );
+        assert_eq!(ping_clock(&ping), Some(1.5));
+        assert_eq!(
+            ping_clock(&RawMessage::empty(msgs::AuthPing::TYPE_ID)),
+            None
+        );
+        let first = RawMessage::parse(hex("05 00 00 00 71 66 5e 0d 0f")).expect("parses");
+        let later = RawMessage::parse(hex("0e 00 00 00 71 66 5e 0d 05 00 00 00 00 00 00 d0 3f 0f"))
+            .expect("parses");
+        for ping in [first, later] {
+            let echo = mapdata_ping_echo(&ping);
+            assert_eq!(
+                echo.encode().expect("encodes"),
+                ping.encode().expect("encodes")
+            );
+        }
+        assert_eq!(
+            logout(Logout::Exit).encode().expect("encodes"),
+            hex("06 00 00 00 8d 77 fa 0d 01 0f")
+        );
+        assert_eq!(
+            logout(Logout::LogOff).encode().expect("encodes"),
+            hex("07 00 00 00 8d 77 fa 0d 03 02 0f")
         );
     }
 
     #[test]
-    fn set_class_is_p1s_event_and_reads_back() {
-        let message = net_event(4242, &NetEvent::set_class(11));
-        let typed = msgs::WorldNetEvent::from_raw(&message).expect("typed");
-        assert_eq!(typed.entity_id, 4242);
-        assert_eq!(typed.event_name, SET_CLASS);
-        assert_eq!(typed.event_constant, Some(SET_CLASS_CONSTANT));
-        // msg §1.11: SetClass with (int 11, uint 0) carries 00 16 02 00.
-        assert_eq!(typed.params.bytes.as_ref(), [0x00, 0x16, 0x02, 0x00]);
-        assert_eq!(class_change(&message), Some((4242, 11)));
-        let parsed = RawMessage::parse(message.encode().expect("encodes")).expect("parses");
-        assert_eq!(class_change(&parsed), Some((4242, 11)));
-        // Other events, other first parameters, broken blobs: no class change.
-        let other = NetEvent {
-            name: "SetMode".to_owned(),
-            params: vec![NetParam::Int(1)],
-            constant: Some(47),
-        };
-        assert_eq!(class_change(&net_event(1, &other)), None);
-        let text_first = NetEvent {
-            params: vec![NetParam::Text("x".to_owned())],
-            ..NetEvent::set_class(0)
-        };
-        assert_eq!(class_change(&net_event(1, &text_first)), None);
-        let mut broken = net_event(1, &NetEvent::set_class(3));
-        broken.fields[1] = RawField::bytes(1, vec![0x04, 0, 0]);
-        assert_eq!(class_change(&broken), None);
-    }
-
-    #[test]
-    fn net_event_params_round_trip_and_refuse_junk() {
-        let params = vec![
-            NetParam::Int(-5),
-            NetParam::Uint(1 << 40),
-            NetParam::Int64(i64::MIN),
-            NetParam::Text("a name".to_owned()),
-            NetParam::F32(1.5),
-            NetParam::F64(-2.25),
-            NetParam::Vec3f(Vec3::new(1.0, -2.0, 3.5)),
-            NetParam::Vec3([-1, 0, i64::MAX]),
-        ];
-        let blob = net_event_params(&params);
-        assert_eq!(parse_net_event_params(&blob), Some(params));
-        assert_eq!(parse_net_event_params(&[]), Some(Vec::new()));
-        for junk in [
-            &[0x04u8, 0][..],
-            &[0x01, 0],
-            &[0x16, 1, 0, 0, 0],
-            &[0x06, 1, 2],
-        ] {
-            assert_eq!(parse_net_event_params(junk), None, "{junk:?}");
-        }
-        let many = net_event_params(&vec![NetParam::Uint(0); MAX_NET_EVENT_PARAMS + 1]);
-        assert_eq!(parse_net_event_params(&many), None);
-        for a in 0..=255u8 {
-            for b in [0u8, 0x7f, 0x80, 0xff] {
-                let _ = parse_net_event_params(&[a, b, a, b, 0x80]);
-            }
-        }
-    }
-
-    #[test]
-    fn world_messages_encode_like_the_schema_examples() {
+    fn world_messages_encode_like_the_observed_bytes() {
         assert_eq!(
-            channel_join(123).encode().expect("encodes"),
-            hex("07 00 00 00 77 ae 99 0f 03 7b 0f")
+            channel_join(-81498).encode().expect("encodes"),
+            hex("09 00 00 00 77 ae 99 0f 02 b3 f9 09 0f")
         );
         assert_eq!(
             channel_join(0).encode().expect("encodes"),
-            hex("06 00 00 00 77 ae 99 0f 00 0f")
+            hex("05 00 00 00 77 ae 99 0f 0f"),
+            "0 is left out"
         );
         assert_eq!(
             channel_join2().encode().expect("encodes"),
-            hex("08 00 00 00 ac 02 7f 0e 03 d2 01 0f")
+            hex("08 00 00 00 ac 02 7f 0e 03 c0 01 0f")
         );
         assert_eq!(
             world_ready().encode().expect("encodes"),
@@ -1848,23 +1881,196 @@ mod tests {
     }
 
     #[test]
-    fn logins_carry_the_minted_ticket() {
+    fn the_world_login_carries_the_minted_ticket_and_the_constant() {
         let id = TestIdentity::new(12_345_678).expect("identity");
-        let login = msgs::AuthLogin::from_raw(&auth_login(&id)).expect("typed");
-        assert_eq!(login.account_id, 12_345_678);
-        assert_eq!(login.ticket_xml.expose(), id.ticket().xml().expose());
-        assert_eq!(
-            auth_login(&id).field(2).map(|f| f.wire),
-            Some(3),
-            "tag 0x13"
-        );
         let world = msgs::WorldLogin::from_raw(&world_login(&id, -4, 77)).expect("typed");
         assert_eq!(world.resp1_token, -4);
         assert_eq!(world.session_nonce, 77);
         assert_eq!(world.unknown_2, 1);
+        assert_eq!(world.client_constant, Some(CLIENT_CONSTANT));
         assert_eq!(world.signature.expose(), id.ticket().signature().expose());
+        let nums: Vec<u32> = world_login(&id, -4, 77)
+            .fields
+            .iter()
+            .map(|f| f.num)
+            .collect();
+        assert_eq!(nums, [0, 1, 2, 4, 5, 6, 7]);
         let hs = msgs::WorldHandshake::from_raw(&world_handshake("V", &id)).expect("typed");
         assert_eq!(hs.email.expose(), id.email().expose());
         assert_eq!((hs.unknown_1.as_str(), hs.unknown_4), ("1", 1));
+    }
+
+    #[test]
+    fn set_class_and_its_replies() {
+        let message = net_event(4242, &NetEvent::set_class(11));
+        let typed = msgs::WorldNetEvent::from_raw(&message).expect("typed");
+        assert_eq!(typed.entity_id, 4242);
+        assert_eq!(typed.event_name, SET_CLASS);
+        assert_eq!(typed.event_constant, Some(SET_CLASS_CONSTANT));
+        // msg §1.11: SetClass with (int 11, uint 0) carries 00 16 02 00.
+        assert_eq!(typed.params.bytes.as_ref(), [0x00, 0x16, 0x02, 0x00]);
+        assert_eq!(class_reply(&message), None, "a request, not a reply");
+
+        let reply = |name: &str, params: Vec<NetParam>| {
+            net_event(
+                4242,
+                &NetEvent {
+                    name: name.to_owned(),
+                    params,
+                    constant: Some(SET_CLASS_CONSTANT),
+                },
+            )
+        };
+        assert_eq!(
+            class_reply(&reply(PLAY_INIT_SOUND, vec![NetParam::Int(7)])),
+            Some((4242, ClassReply::InitSound { class: 7 }))
+        );
+        assert_eq!(
+            class_reply(&reply(ON_CLASS_CHANGE_COMPLETE, vec![])),
+            Some((4242, ClassReply::ChangeComplete))
+        );
+        assert_eq!(
+            class_reply(&reply(ON_SUBCLASS_CHANGE_COMPLETE, vec![NetParam::Int(-1)])),
+            Some((4242, ClassReply::SubclassComplete))
+        );
+        assert_eq!(
+            class_reply(&reply(
+                PLAY_INIT_SOUND,
+                vec![NetParam::Text("x".to_owned())]
+            )),
+            None
+        );
+        assert_eq!(class_name(6), Some("icemage"));
+        assert_eq!(class_number("LunarLancer"), Some(11));
+        assert_eq!(class_number("dracolyte"), None, "not shown by S1");
+    }
+
+    #[test]
+    fn movement_update_is_the_observed_event() {
+        let step = Movement {
+            position: Vec3::new(61.5, 85.001, 64.5),
+            velocity: Vec3::new(0.0, 0.0, 4.0),
+        };
+        let event = NetEvent::movement_update(&step, 123.25, 0.205);
+        // An entity id of three varint bytes, as the real client's.
+        let message = net_event(70_000, &event);
+        let typed = msgs::WorldNetEvent::from_raw(&message).expect("typed");
+        assert_eq!(typed.event_name, MOVEMENT_UPDATE);
+        assert_eq!(typed.event_constant, Some(28));
+        assert_eq!(typed.params.bytes.len(), 40, "40 bytes of parameters");
+        assert_eq!(message.encoded_len(), 73, "73 B, as game §3.1 measured");
+        assert_eq!(
+            parse_net_event_params(&typed.params.bytes),
+            Some(event.params)
+        );
+    }
+
+    #[test]
+    fn net_event_params_round_trip_and_refuse_junk() {
+        let params = vec![
+            NetParam::Int(-5),
+            NetParam::Uint(1 << 40),
+            NetParam::Int64(i64::MIN),
+            NetParam::Text("a name".to_owned()),
+            NetParam::F32(1.5),
+            NetParam::F64(-2.25),
+            NetParam::Vec3f(Vec3::new(1.0, -2.0, 3.5)),
+            NetParam::Vec3([-1, 0, i64::MAX]),
+            NetParam::Quaternion([0.0, 0.6, 0.0, 0.8]),
+            NetParam::List(vec![NetParam::Vec3([1, 2, 3]), NetParam::Vec3([-4, 5, -6])]),
+            NetParam::List(vec![
+                NetParam::List(vec![NetParam::Int(1)]),
+                NetParam::List(vec![]),
+            ]),
+        ];
+        let blob = net_event_params(&params);
+        assert_eq!(parse_net_event_params(&blob), Some(params));
+        assert_eq!(parse_net_event_params(&[]), Some(Vec::new()));
+        // The quaternion of game §3.3 starts with 0x12.
+        assert_eq!(net_event_params(&[NetParam::Quaternion([0.0; 4])])[0], 0x12);
+        // s7-net-events §3.1: Deconstruct's (list[int], list[int], i64) and DamageBlocks'
+        // (list[vec3]), each list's count a tagged kind-1 parameter.
+        let mut deconstruct = hex("16 02 01 00 0a 16 02 01 00 06 06");
+        deconstruct.extend(70_000i64.to_le_bytes());
+        assert_eq!(
+            parse_net_event_params(&deconstruct),
+            Some(vec![
+                NetParam::List(vec![NetParam::Int(5)]),
+                NetParam::List(vec![NetParam::Int(3)]),
+                NetParam::Int64(70_000),
+            ])
+        );
+        let damage = hex("16 02 01 10 80 01 a0 01 81 01");
+        let read = parse_net_event_params(&damage).expect("a list");
+        assert_eq!(
+            read,
+            vec![NetParam::List(vec![NetParam::Vec3([64, 80, -65])])]
+        );
+        assert_eq!(net_event_params(&read), damage);
+        let mut nested = NetParam::Int(0);
+        for _ in 0..=MAX_NET_EVENT_LIST_DEPTH {
+            nested = NetParam::List(vec![nested]);
+        }
+        let deep = [0x16u8, 0x02, 0x01].repeat(100_000);
+        // An empty list reads; its count is 0.
+        assert_eq!(
+            parse_net_event_params(&[0x16, 0x02, 0x00, 0x00, 0x00]),
+            Some(vec![NetParam::List(vec![]), NetParam::Int(0)])
+        );
+        for junk in [
+            &[0x04u8, 0][..],
+            &[0x01, 0],
+            &[0x14, 0],
+            &[0x06, 1, 2],
+            &[0x12, 0, 0, 0],
+            &[0x16, 0xff, 0x01, 0, 0, 0],
+            // The old vec3-array reading's bare varint count.
+            &[0x16, 0x01, 0x10, 0, 0, 0],
+            &[0x16, 0x02, 0x05, 0x00, 0x00],
+            &net_event_params(&[nested]),
+            &deep,
+        ] {
+            assert_eq!(parse_net_event_params(junk), None, "{junk:?}");
+        }
+        let over = NetParam::List(vec![NetParam::Uint(0); MAX_NET_EVENT_PARAMS_IN_ALL]);
+        assert_eq!(parse_net_event_params(&net_event_params(&[over])), None);
+        let many = net_event_params(&vec![NetParam::Uint(0); MAX_NET_EVENT_PARAMS + 1]);
+        assert_eq!(parse_net_event_params(&many), None);
+        for a in 0..=255u8 {
+            for b in [0u8, 0x7f, 0x80, 0xff] {
+                let _ = parse_net_event_params(&[a, b, a, b, 0x80]);
+            }
+        }
+    }
+
+    #[test]
+    fn net_events_read_leniently() {
+        let event = msgs::WorldNetEvent {
+            entity_id: 5,
+            params: trove_codec::Blob::new("NetEventParams", vec![0u8, 0x16, 2, 0]),
+            event_name: "SetClass".to_owned(),
+            event_constant: Some(10),
+            unknown_fields: vec![],
+        }
+        .to_raw();
+        assert_eq!(
+            parse_net_event(&event),
+            NetEventInfo {
+                entity_id: Some(5),
+                name: Some("SetClass".to_owned()),
+                params_len: 4
+            }
+        );
+        assert_eq!(
+            parse_net_event(&RawMessage::empty(0)),
+            NetEventInfo::default()
+        );
+    }
+
+    #[test]
+    fn the_default_parse_limits_are_far_above_the_pre_auth_preset() {
+        assert!(default_parse_limits().max_fields >= MAX_FIELDS_PER_MESSAGE);
+        assert!(default_parse_limits().max_depth >= 1);
+        assert!(default_parse_limits().max_fields > ParseLimits::PRE_AUTH.max_fields * 1000);
     }
 }

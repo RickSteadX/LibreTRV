@@ -28,9 +28,11 @@ world:
   # keep deploy/nftables/troved.nft in sync.
   port_base: 37001
   port_count: 99
-  # Address handed to clients in the world assignment (the NM reply). Every player must reach it,
-  # including the client on this host, so use the LAN or WireGuard address rather than 127.0.0.1
-  # once a second machine plays. Literal IP versus hostname is settled by spike S2b.
+  # Address handed to clients in the world assignment (NM_WORLD_INFO, "<address>:<port>"). Every
+  # player must reach it, including the client on this host, so use the LAN or WireGuard address
+  # rather than 127.0.0.1 once a second machine plays. The official server sends a trovegame.com
+  # host name; whether the real client takes an IP literal is spike S4's question. If it does not,
+  # use a trovegame.com name that the hosts block (dns/) points at this address.
   public_world_address: 10.0.1.12
   # Where the block palette and the class table of the worlds come from: `install` reads them from
   # install.path (read-only; troved refuses to start if it cannot). `placeholder` is a built-in
@@ -38,6 +40,24 @@ world:
   # on an install without archives; never for play, since blocks saved under it name placeholder
   # paths that a real palette does not have.
   content: install
+  # A world-entry content file that `trovecap world-entry` cut from a redacted capture (spike S4's
+  # second try, docs/runbooks/S4-real-client.md). troved then replays that entry, as the official
+  # server sent it, to every player entering a world, with the player's own entity id, world id
+  # and Glyph account id put in; player entity ids start above every id the file uses. Left out
+  # (the default), troved sends its minimal entry. The file holds the captured player's whole
+  # profile, which every entering player receives as their own: use it only for a test by the
+  # capture's owner alone, keep it readable by troved's user only (trovecap writes it 0600 into a
+  # 0700 directory), and delete it after the test. troved refuses the key unless every `listen`
+  # address is loopback, and warns when the file or its directory is open to group or others.
+  # `troved check-config` loads it and prints its counts.
+  # entry_content: /var/lib/troved/s1.world-entry.jsonl
+  # A spawn template file that `trovecap spawn-templates` cut from a redacted capture: the mob
+  # births an admin's `!spawn` copies (admin.chat_accounts), one per mob asset path. Left out (the
+  # default), `!spawn` answers that no templates are loaded. The file holds bytes of a private
+  # capture: keep it readable by troved's user only (trovecap writes it 0600 into a 0700
+  # directory) and never put it in a repository. `troved check-config` loads it and prints its
+  # counts and the `!spawn` names it covers.
+  # spawn_templates: /var/lib/troved/s1.spawn-templates.jsonl
 
 store:
   # SQLite database (WAL). Lives in troved's StateDirectory.
@@ -48,6 +68,15 @@ admin:
   # the troved user always may. trovectl finds it at this path or via TROVED_ADMIN_SOCK.
   socket: /run/troved/admin.sock
   group: troved-admin
+  # Local account ids (the ID column of `trovectl account list`, never a Glyph id) whose in-game
+  # chat lines starting with "!" are admin commands: !help, !where, !spawn <name> [count] (which
+  # needs world.spawn_templates) and !despawn. troved answers each with a system line in that
+  # player's chat. Lines of any other
+  # account, "!" lines included, are not relayed, as all chat. Empty, the default, turns chat
+  # commands off. troved logs the command names and outcomes, never chat text, and warns at
+  # startup about a listed account the store does not hold or does not allow.
+  chat_accounts: []
+  # chat_accounts: [1]
 
 access:
   # Source networks allowed to open AS and world connections. Checked by troved in addition to
@@ -73,8 +102,8 @@ relay:
 
 protocol:
   # Protocol profiles and schemas: the repo's protocol/ directory, installed outside /home
-  # (deploy/INSTALL.md). A client build is matched to a profile by manifest version + exe sha256;
-  # troved refuses to start when no profile matches both.
+  # (deploy/INSTALL.md). A client build is matched to a profile by manifest version, whose exe
+  # sha256 must match; a build without a profile gets the newest one, with a warning.
   profiles_dir: /usr/local/share/troveps/protocol/profiles
   schemas_dir: /usr/local/share/troveps/protocol/schemas
   # Fallback key material (the repo's secrets/, never committed). troved reads the framing key
@@ -121,24 +150,24 @@ timeouts:
   # login finished; map data: acknowledgement received). Slower connections are closed.
   login: 30
   # Seconds a client may stay silent before its connection counts as lost; 0, the default, never
-  # drops a client for silence. P1 never sends a keepalive and ignores the server's
-  # (docs/research/p1-message-layer.md §4.9), yet stays connected to the official servers, and it
-  # ends its whole run when the AS connection closes: dropping a silent client would end its
-  # session. Dead peers are found by dead_peer below instead. Set this only to drop clients that
-  # say nothing (S2b item 10 shows whether the real client sends keepalives). It is also how long
-  # troved waits for a client that has stopped reading to take data before it closes the
-  # connection (60 s when this is 0).
+  # drops a client for silence. The real client is never silent for long (it answers every AS
+  # keepalive and sends 5 movement updates a second in game), and it ends its whole run when the
+  # AS connection closes: dropping it for silence would end its session. Dead peers are found by
+  # dead_peer below instead. It is also how long troved waits for a client that has stopped
+  # reading to take data before it closes the connection (60 s when this is 0).
   idle: 0
   # Seconds after which a peer that has vanished (power loss, a dropped link) counts as dead: data
   # troved sent that its TCP stack has not acknowledged for this long ends the connection
   # (TCP_USER_TIMEOUT), and TCP keepalive probes start after half of it without traffic (at most
-  # 32767 s, the kernel's limit). troved writes a keepalive on every logged-in connection, so a
-  # dead peer is found within about keepalive + dead_peer seconds, while a live but silent client
-  # stays. A client whose game was closed or killed is not a dead peer: its sockets close at once.
+  # 32767 s, the kernel's limit). troved writes keepalives on the AS connection and pings on map
+  # data, so a dead peer is found within about dead_peer seconds there, and through the probes on a
+  # quiet world connection, while a live but silent client stays. A client whose game was closed
+  # or killed is not a dead peer: its sockets close at once.
   dead_peer: 60
-  # Seconds between the NET_KEEPALIVE messages troved sends on every logged-in connection; must
+  # Seconds between the NET_KEEPALIVE messages troved sends on the AS connection, the only one
+  # they travel on; the client answers each with a ping. The official AS sends one every 2 s. Must
   # stay below 60.
-  keepalive: 20
+  keepalive: 2
   # Seconds a world assignment waits for the client's world connection; the session (and its AS
   # connection) ends when none arrives.
   world_login: 60

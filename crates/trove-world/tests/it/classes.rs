@@ -6,9 +6,7 @@ use serde_json::json;
 use trove_content::Install;
 use trove_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
 use trove_store::{ProfileMeta, Store};
-use trove_world::{
-    BlockKey, ClassId, FlatWorlds, SessionId, WorldContent, WorldError, WorldEvent, voxels,
-};
+use trove_world::{BlockKey, ClassId, SessionId, WorldContent, WorldError, WorldEvent, voxels};
 
 use crate::common::{CLASS_STEMS, Harness, install_root, joined_entity, to};
 
@@ -144,7 +142,7 @@ fn every_class_of_the_install_is_switchable() {
     );
 
     // The default worlds pick their blocks from the real palette.
-    let flat = FlatWorlds::new(&content.blocks).unwrap();
+    let flat = crate::common::flat_worlds(&content.blocks);
     let ground = content.blocks.get(flat.hub.terrain.ground).unwrap();
     assert!(
         ground.key.path.starts_with("placeable/block/textured/"),

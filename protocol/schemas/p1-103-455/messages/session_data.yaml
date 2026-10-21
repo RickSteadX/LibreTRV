@@ -1,0 +1,130 @@
+# Inner messages carried in AUTH_SESSION_DATA (client to server).
+# One message per key, sorted by name; fields in ascending number. Example values are fake.
+# S1 means the golden 20261019T153155Z_s1 of STABLE-103-455-A-339046; OBSERVED notes come from it. The
+# official encoders omit zero integers, so every integer field this set adds or changes is optional, except a
+# constant its sender always wrote; fields kept from p1-103-453 keep their own rule (S1 never showed them zero).
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+SD_ATLAS_JOIN:
+  fields:
+    - num: 0
+      name: unknown_0
+      kind: int
+      int: i32
+      optional: true
+      notes: "-3 (zigzag) in S1; meaning UNKNOWN"
+    - num: 1
+      name: account_id
+      kind: int
+      int: u64
+      optional: true
+      sensitive: account_id
+      notes: "the account id (OBSERVED: equal to AUTH_LOGIN field 2)"
+    - num: 8
+      name: unknown_8
+      kind: int
+      int: i32
+      optional: true
+      notes: "-1 (zigzag) in S1; meaning UNKNOWN"
+    - num: 9
+      name: unknown_9
+      kind: bytes
+      notes: "4 bytes in S1; meaning UNKNOWN"
+    - num: 10
+      name: unknown_10
+      kind: bool
+      optional: true
+      notes: "1 (wire 1) in S1"
+  notes: >-
+    The client's request to change world, sent once in S1 at the portal (OBSERVED). P1's atlas example (a
+    Windows-only hotkey) sends {0: 0x00FFFFFFFFFFFFFF, 1: 0, 3: 15, 4: 15, 5: "geode_vug", 10: 1, 17: 1};
+    none of those constants held, so this entry keeps only the fields S1 shows.
+  cite: >-
+    P1/src/api/hotkeys.cpp:56-60; S1: docs/research/s2b-s7a-login-anatomy.md section 6
+
+SD_JOIN_WORLD:
+  fields:
+    - num: 0
+      name: unknown_0
+      kind: int
+      int: u32
+      const: 4
+      notes: "constant 4; meaning unknown"
+    - num: 2
+      name: world_id
+      kind: int
+      int: i64
+      notes: >-
+        64-bit world id; signed, since S1 shows only negative world ids (INFERRED; this message was not seen)
+  notes: >-
+    P1 comment: join world id via the auth server, not the world server. Not seen in S1, where a world change
+    used SD_ATLAS_JOIN.
+  cite: "P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126"
+
+SD_LOGIN_FOLLOWUP:
+  fields:
+    - num: 0
+      name: account_id
+      kind: int
+      int: u64
+      optional: true
+      force_wire: varint
+      sensitive: account_id
+      notes: "tag byte 0x03 in P1"
+    - num: 1
+      name: followup_token
+      kind: int
+      int: u64
+      optional: true
+      sensitive: secret
+      notes: "AUTH_RESP2 field 1, re-encoded (OBSERVED)"
+    - num: 2
+      name: client_constant
+      kind: int
+      int: u64
+      optional: true
+      sensitive: secret
+      notes: "AUTH_LOGIN field 3 (OBSERVED)"
+    - num: 4
+      name: unknown_4
+      kind: bool
+      optional: true
+      notes: "1 (wire 1), tag byte 0x21"
+  unknown_fields_sensitive: secret
+  notes: >-
+    The official client sends numbered fields 0, 1, 2 and 4 (OBSERVED in S1), 6 to 31 ms after AUTH_RESP2. P1
+    instead copies 10 raw bytes of AUTH_RESP2 between fields 0 and 4 and hard-codes the body length as 17.
+    Fields this entry does not name are still treated as a session secret.
+  cite: >-
+    P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:129-139; S1:
+    docs/research/s2b-s7a-login-anatomy.md section 2.3
+
+SD_SEND_CHAT:
+  fields:
+    - num: 0
+      name: chat
+      kind: struct
+      message: CHAT_MESSAGE
+      notes: >-
+        the line, a wire-23 CHAT_MESSAGE with fields 7, 9 and 10 (OBSERVED); CHAT_MESSAGE's own marks cover
+        the text, and the channel (field 9) stays in clear
+  notes: "The client sends a chat line; the server echoes it as a NET_NM CHAT_MESSAGE (OBSERVED)."
+  cite: "S1: docs/research/s2b-s7a-login-anatomy.md section 2.6, docs/research/s1-gameplay-messages.md section 8.2"
+
+SD_SET_LANGUAGE:
+  fields:
+    - num: 0
+      name: language
+      kind: string
+      notes: "a two-letter language code"
+  cite: "S1: docs/research/s2b-s7a-login-anatomy.md section 2.6"
+
+SD_SET_PRESENCE:
+  fields:
+    - num: 0
+      name: unknown_0
+      kind: bool
+      optional: true
+      notes: "1 (wire 1) in both logins (OBSERVED)"
+  notes: "INFERRED: \"set presence online\", since the server's $LS_MarkedOnline line follows (low)."
+  cite: "S1: docs/research/s2b-s7a-login-anatomy.md section 2.6"

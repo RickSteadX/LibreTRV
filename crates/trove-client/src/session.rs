@@ -2,8 +2,8 @@
 //!
 //! A session only does I/O while one of its methods runs. During login the step methods drive
 //! it; in game, [`Session::poll_event`] and [`Session::next_event`] read every connection, answer
-//! keepalives and hand out events, and [`Session::send_movement`] sends. Poll regularly while in
-//! game, or the server's keepalives wait.
+//! the AS keepalives and the map-data pings and hand out events, and [`Session::send_movement`]
+//! sends. Poll regularly while in game, or the server's keepalives wait for their answers.
 //!
 //! Cancel safety: `poll_event`, `next_event` and `send_movement` can be dropped at any await
 //! point (inside `tokio::select!`, under a timeout) without losing a received message, an event
@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use trove_codec::{Anomaly, FieldsError, split_messages_with};
 use trove_frame::{FrameConfig, FrameError, FramingKeys, Segment, Strictness};
 
-use crate::choices::{self, Movement, NetEvent, WorldAddress};
+use crate::choices::{self, Logout, Movement, NetEvent, Vec3, WorldAddress};
 use crate::config::{ClientConfig, Limits, Timeouts};
 use crate::conn::Connection;
 use crate::error::ClientError;
@@ -174,16 +174,37 @@ impl Session {
         self.machine.own_entity()
     }
 
-    /// The world address the auth server assigned.
+    /// Where the player is: the position in `WORLD_LOCAL_PLAYER_LOADED`, then the last one it
+    /// sent with [`Session::send_movement`].
+    #[must_use]
+    pub fn own_position(&self) -> Option<Vec3> {
+        self.machine.own_position()
+    }
+
+    /// The world address the auth server assigned (`NM_WORLD_INFO` field 1).
     #[must_use]
     pub fn world_address(&self) -> Option<&WorldAddress> {
         self.machine.world_address()
     }
 
-    /// The channel id from `$Channel_World#<n>`, if one arrived.
+    /// The world id the auth server assigned (`NM_WORLD_INFO` field 2), which the client joins
+    /// as its channel in `WORLD_CHANNEL_JOIN`. Negative on the official server.
     #[must_use]
-    pub fn channel_id(&self) -> Option<u64> {
-        self.machine.channel_id()
+    pub fn world_id(&self) -> Option<i64> {
+        self.machine.world_id()
+    }
+
+    /// The world kind the auth server assigned (`NM_WORLD_INFO` field 4: 10 for the hub, 12 for an
+    /// adventure world on the official server).
+    #[must_use]
+    pub fn world_kind(&self) -> Option<u32> {
+        self.machine.world_kind()
+    }
+
+    /// The chat channels the auth server joined the client to, in order, without those it left.
+    #[must_use]
+    pub fn chat_channels(&self) -> &[String] {
+        self.machine.chat_channels()
     }
 
     /// The checked auth-server destination.
@@ -325,7 +346,8 @@ impl Session {
 
     // ----- in game -----------------------------------------------------------------------------
 
-    /// The next event, or `None` when `deadline` passes first. Answers keepalives on the way.
+    /// The next event, or `None` when `deadline` passes first. Answers keepalives and map-data
+    /// pings on the way.
     ///
     /// # Errors
     ///
@@ -397,8 +419,8 @@ impl Session {
             })
     }
 
-    /// Waits up to `timeout` for an event matching `wanted`, answering keepalives and skipping
-    /// other events on the way.
+    /// Waits up to `timeout` for an event matching `wanted`, answering keepalives and map-data
+    /// pings and skipping other events on the way.
     ///
     /// # Errors
     ///
@@ -425,8 +447,10 @@ impl Session {
         }
     }
 
-    /// Sends one movement step: `WORLD_POSITION_UPDATE`, and `WORLD_ROTATION_UPDATE` when a
-    /// rotation is given (layouts in [`crate::choices`], INFERRED).
+    /// Sends one movement step: the `MovementUpdate` net event with the position, the velocity,
+    /// the client's clock and the time since the previous step
+    /// ([`NetEvent::movement_update`]). The real client sends one about every 0.2 s
+    /// ([`choices::MOVEMENT_INTERVAL`]); the official server answers each with a `Confirm` event.
     ///
     /// # Errors
     ///
@@ -470,8 +494,10 @@ impl Session {
         result
     }
 
-    /// Switches the player's class: `SetClass` with `(int class, uint 0)` ([`NetEvent::set_class`]).
-    /// The server answers nothing to the sender (troved tells the other players).
+    /// Switches the player's class: `SetClass` with `(int class, uint 0)` ([`NetEvent::set_class`]),
+    /// the class as its wire number ([`choices::CLASS_NUMBERS`]). The official server answers the
+    /// switcher with `PlayInitSound`, `OnClassChangeComplete` and `OnSubclassChangeComplete`, which
+    /// the client hands out as [`Event::ClassChanged`] on its own entity.
     ///
     /// # Errors
     ///
@@ -480,11 +506,28 @@ impl Session {
         self.send_net_event(&NetEvent::set_class(class)).await
     }
 
-    /// Closes every connection: queued frames are written, then each socket is shut down (FIN)
-    /// and drained until the server closes its side, all within one close timeout. The protocol
-    /// has no goodbye message (frame §7); a server that does not close its side after the FIN
-    /// makes the summary say `clean: false`.
-    pub async fn close(mut self) -> CloseSummary {
+    /// Ends the session as the real client does when the game exits: the logout notice
+    /// `AUTH_LOGOUT {0: 1}`, then [`Session::abandon`]. See [`Session::logout`].
+    pub async fn close(self) -> CloseSummary {
+        self.logout(Logout::Exit).await
+    }
+
+    /// Ends the session with the logout notice `AUTH_LOGOUT {0: reason}` on the AS, then closes
+    /// every connection as [`Session::abandon`] does. The real client sends nothing on the world
+    /// or map-data connection first (docs/research/s2b-s7a-login-anatomy.md section 3.4). The
+    /// notice goes out only when the AS connection is open and `AUTH_LOGIN` went out on it.
+    pub async fn logout(mut self, how: Logout) -> CloseSummary {
+        if self.machine.queue_logout(how, Instant::now()) {
+            tracing::debug!(?how, "logout notice queued");
+        }
+        self.abandon().await
+    }
+
+    /// Closes every connection without a logout notice: queued frames are written, then each
+    /// socket is shut down (FIN) and drained until the server closes its side, all within one
+    /// close timeout. A server that does not close its side after the FIN makes the summary say
+    /// `clean: false`.
+    pub async fn abandon(mut self) -> CloseSummary {
         let stage = self.machine.current();
         let _ = self.seal_outgoing();
         let budget = self.timeouts.close;

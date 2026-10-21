@@ -1,0 +1,1350 @@
+//! The game actions: what troved answers when a player acts in game, and what it shows the other
+//! players of it (docs/research/s7-net-events.md sections 5 to 8, ranked in section 15;
+//! docs/research/s7-action-content.md for the game data behind them).
+//!
+//! The game connection (`crate::world::game`) hands every client event of
+//! [`net_event::ACTION_EVENTS`] to [`Actions::on_event`] and sends what comes back: the player's
+//! frames at once, the others' through the world host ([`super::host::WorldHost::relay`]), which
+//! delivers them to the players within trove-world's interest radius. Answers due later (a
+//! cooldown, a teleport, the world clock) come from [`Actions::due`] at [`Actions::next_due`].
+//!
+//! | Client event | To the player | To the others in range |
+//! |---|---|---|
+//! | `Ping (f64 time, f64 0)` | `Ping (time, world clock)` at once | nothing |
+//! | (in game, every `timeouts.world_time_sync`, 60 s) | `ReceiveWorldTimeSynchronization (world clock)` on entity 12 | nothing |
+//! | `SetInput (f32, f32 yaw, int keys, f32, f32)` | nothing | `SetRotationLocal (quaternion about y)` when the yaw changed, at most every [`FACING_INTERVAL`] |
+//! | `BeginJumpWithId (n)` | nothing | `DisableWingsMovement` and `BeginJumpWithId (n)` in one frame |
+//! | `EndJumpWithId (n)` | nothing | `EndJumpWithId (n)` |
+//! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 and the mask |
+//! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
+//! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
+//! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
+//! | `EndOrQueueInteraction (counter, path)` | stops the teleport the counter waits for | `EndInteraction ()` |
+//! | `FinishPing`, `FinishTeleport` | nothing | nothing |
+//!
+//! The forms, who gets them and the delays are OBSERVED in S1 and s1b (s7-net-events). INFERRED
+//! here: answering at once where the official server took about 100 ms, the echoed ping time, the
+//! quaternion of a yaw, the cancel as a refusal the client does not hang on, and which subjects
+//! troved serves. Not sent although the official server does: the 0x50, 0x102, 0x0E and 0x194
+//! deltas of a conveyance, `ReceiveEffectRPC` after a jump, the landing of a glide (the server
+//! resets 0xA2 on landing; troved waits for the next `DisableWingsMovement`), store pages and item
+//! RPCs (s7-net-events section 15, items 4 and 6).
+//!
+//! The actor field of a client event is not trusted: the connection knows its player. Parameters
+//! are never logged. Relays run on the store thread: a connection has at most
+//! [`RELAYS_IN_FLIGHT`] waiting there and drops the rest, counting them, as it does movement
+//! ([`super::host::TICKS_IN_FLIGHT`]).
+//!
+//! # The world clock
+//!
+//! `MovementUpdate`'s f64, which `Confirm` repeats, is the world clock in seconds, and the server
+//! sends it again every 60 s; the official entry carries its starting value, in a message that is
+//! UNKNOWN (s7-net-events section 5.2). [`WorldClock`] keeps one per instance. It runs from
+//! troved's start. When a player enters an empty world, the clock continues instead from that
+//! client's first `MovementUpdate`, which shows the clock its entry gave it ("the first
+//! `MovementUpdate`'s f64, plus the elapsed time", s7-net-events section 15 item 2), so the first
+//! player's clock is never contradicted; later players get the world's clock, as the official
+//! server gives one clock per world.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use tokio::time::Instant;
+use tracing::{debug, trace};
+use trove_codec::RawMessage;
+use trove_store::WorldKind;
+use trove_world::SessionId;
+
+use super::Instance;
+use super::host::Delivery;
+use super::net_event::{self, Param};
+use crate::net::lock;
+use crate::protocol;
+use crate::server::Shared;
+
+/// How long after a conveyance's `BeginOrQueueInteraction` its `CooldownComplete` goes out: 0.6 s
+/// (OBSERVED 0.46 to 0.65 s after 34 of 34 mount, magrider and wings uses; s7-net-events section
+/// 8).
+pub(crate) const COOLDOWN_AFTER_USE: Duration = Duration::from_millis(600);
+
+/// How long `ability_homeworld` channels before its `TeleportTo`: 2.1 s (OBSERVED 2.115 and
+/// 2.128 s; the ability's data says 2.0 s; s7-net-events section 7.3, s7-action-content section
+/// 3.2).
+pub(crate) const HOMEWORLD_CHANNEL: Duration = Duration::from_millis(2100);
+
+/// Shortest time between two facings relayed for one player: 0.25 s, the official cadence
+/// (OBSERVED median, s7-net-events section 5.3).
+pub(crate) const FACING_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Most relays of one connection waiting for the store thread; ours, as
+/// [`super::host::TICKS_IN_FLIGHT`] for movement.
+pub(crate) const RELAYS_IN_FLIGHT: usize = 32;
+
+/// Most answers one connection keeps waiting (cooldowns, teleports); more are not scheduled. Ours:
+/// the official client has a use or two in flight.
+pub(crate) const MAX_TIMERS: usize = 16;
+
+/// Longest item path troved repeats in a `CooldownComplete`; a longer one is not taken for a
+/// conveyance. Ours: prefab paths are tens of bytes.
+pub(crate) const MAX_PATH: usize = 256;
+
+/// Largest `HideEquipmentSlot` reason taken. The reasons are bits of the hide mask (OBSERVED 1 and
+/// 8); ours.
+pub(crate) const MAX_HIDE_REASON: i64 = 1 << 30;
+
+/// Largest world clock troved takes from a client, in seconds (about 31 years); ours. The official
+/// worlds' clocks were minutes to an hour (s7-net-events section 5.2).
+pub(crate) const MAX_WORLD_CLOCK: f64 = 1e9;
+
+/// Path prefixes of the conveyance items, whose use `SetClientMounted` serves (OBSERVED: mounts,
+/// magriders and wings, s7-net-events sections 7.1 and 8).
+const CONVEYANCE_PATHS: [&[u8]; 3] = [
+    b"collections/mount/",
+    b"collections/magrider/",
+    b"collections/wings/",
+];
+
+/// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
+/// section 7.1; its form, section 7.3).
+const HOMEWORLD_PATH: &[u8] = b"ability_homeworld";
+
+// ----- the world clock ---------------------------------------------------------------------------
+
+/// One world's clock (module docs), shared by the game connections of its instance.
+#[derive(Debug)]
+pub(crate) struct WorldClock {
+    state: Mutex<ClockState>,
+}
+
+#[derive(Debug)]
+struct ClockState {
+    /// When the clock read `base`.
+    origin: std::time::Instant,
+    base: f64,
+    /// A client's clock set it since the world was last empty.
+    anchored: bool,
+    /// Players in the world, counted by their game connections.
+    present: usize,
+}
+
+impl WorldClock {
+    /// A clock that read 0 at `start`, troved's start.
+    pub(crate) fn new(start: std::time::Instant) -> Self {
+        Self {
+            state: Mutex::new(ClockState {
+                origin: start,
+                base: 0.0,
+                anchored: false,
+                present: 0,
+            }),
+        }
+    }
+
+    /// The world's seconds now.
+    pub(crate) fn now(&self) -> f64 {
+        self.at(std::time::Instant::now())
+    }
+
+    fn at(&self, at: std::time::Instant) -> f64 {
+        let state = lock(&self.state);
+        state.base + at.saturating_duration_since(state.origin).as_secs_f64()
+    }
+
+    /// A player entered the world.
+    pub(crate) fn entered(&self) {
+        let mut state = lock(&self.state);
+        state.present = state.present.saturating_add(1);
+    }
+
+    /// A player left the world; once it is empty, the next client's clock sets the world's again.
+    pub(crate) fn left(&self) {
+        let mut state = lock(&self.state);
+        state.present = state.present.saturating_sub(1);
+        if state.present == 0 {
+            state.anchored = false;
+        }
+    }
+
+    /// A client's `MovementUpdate` clock: it sets the world clock when none did since the world was
+    /// last empty, and it is a plausible value (0 to [`MAX_WORLD_CLOCK`]).
+    pub(crate) fn observe(&self, client: f64) {
+        if self.observe_at(client, std::time::Instant::now()) {
+            debug!("the world clock continues from the first player's");
+        }
+    }
+
+    fn observe_at(&self, client: f64, at: std::time::Instant) -> bool {
+        let mut state = lock(&self.state);
+        if state.anchored || state.present == 0 || !(0.0..=MAX_WORLD_CLOCK).contains(&client) {
+            return false;
+        }
+        state.origin = at;
+        state.base = client;
+        state.anchored = true;
+        true
+    }
+}
+
+// ----- one connection's actions ------------------------------------------------------------------
+
+/// A conveyance as the server last told it: its kind ([`protocol::ON_FOOT`] for none) and, for the
+/// others, its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ride {
+    kind: i64,
+    slot: Option<i64>,
+}
+
+impl Ride {
+    const ON_FOOT: Self = Self {
+        kind: protocol::ON_FOOT,
+        slot: None,
+    };
+}
+
+impl Default for Ride {
+    fn default() -> Self {
+        Self::ON_FOOT
+    }
+}
+
+/// An answer due later.
+#[derive(Debug)]
+enum Due {
+    /// The `CooldownComplete` of a conveyance's use.
+    Cooldown(Bytes),
+    /// The `TeleportTo` at the end of the homeworld channel, unless the interaction `counter`
+    /// ends first.
+    Teleport { counter: i64, to: [f32; 3] },
+}
+
+#[derive(Debug)]
+struct Timer {
+    at: Instant,
+    due: Due,
+}
+
+/// A frame for the others in range, and how the outboxes take it.
+pub(super) type Relay = (Vec<RawMessage>, Delivery);
+
+/// What one client event gets.
+#[derive(Debug, Default)]
+pub(super) struct Answer {
+    /// Frames for the player, in order.
+    pub(super) own: Vec<Vec<RawMessage>>,
+    /// Frames for the other players in range, in order.
+    pub(super) others: Vec<Relay>,
+}
+
+impl Answer {
+    fn for_player(message: RawMessage) -> Self {
+        Self {
+            own: vec![vec![message]],
+            others: Vec::new(),
+        }
+    }
+
+    fn for_others(frame: Vec<RawMessage>, delivery: Delivery) -> Self {
+        Self {
+            own: Vec::new(),
+            others: vec![(frame, delivery)],
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.own.extend(other.own);
+        self.others.extend(other.others);
+    }
+}
+
+/// What the handlers know of the player and its world.
+pub(super) struct Context<'a> {
+    /// The player's entity id.
+    pub(super) entity: u64,
+    /// Its world's clock.
+    pub(super) clock: &'a WorldClock,
+    /// Where `ability_homeworld` sends the player: the hub's spawn, `None` outside a hub (a recall
+    /// from another world is a world change, which troved does not carry out).
+    pub(super) home: Option<[f32; 3]>,
+    /// When the event is handled.
+    pub(super) now: Instant,
+}
+
+impl<'a> Context<'a> {
+    pub(super) fn new(instance: &'a Instance, entity: u64, now: Instant) -> Self {
+        // The spawn block's centre at its floor, where trove-world puts players: (63.5, 85, 64.5)
+        // in the hub, against the official (63.5, 85.1, 64.5).
+        let home = (instance.world.kind == WorldKind::Hub).then(|| {
+            let [x, y, z] = instance.spawn.map(f64::from);
+            [(x + 0.5) as f32, y as f32, (z + 0.5) as f32]
+        });
+        Self {
+            entity,
+            clock: &instance.clock,
+            home,
+            now,
+        }
+    }
+}
+
+/// The game actions of one world connection (module docs).
+#[derive(Debug, Default)]
+pub(super) struct Actions {
+    /// The conveyance the player rides, as last told.
+    ride: Ride,
+    /// What it rode before it started gliding, while it glides.
+    before_glide: Option<Ride>,
+    /// The `HideEquipmentSlot` reasons in force, ORed: the equipment component's hide mask.
+    hide_mask: i64,
+    /// Answers due later, at most [`MAX_TIMERS`].
+    timers: Vec<Timer>,
+    /// When the next time synchronization is due, and the interval, once in game.
+    sync: Option<(Instant, Duration)>,
+    /// The yaw last relayed, and when.
+    facing: Option<(f32, Instant)>,
+    /// Relays waiting for the store thread.
+    in_flight: Arc<AtomicUsize>,
+    /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
+    dropped_relays: u64,
+}
+
+impl Actions {
+    /// The player entered its world at `now`: time synchronizations follow every `period`.
+    pub(super) fn entered(&mut self, now: Instant, period: Duration) {
+        self.sync = Some((now + period, period));
+    }
+
+    /// Answers a client event of [`net_event::ACTION_EVENTS`] (module docs); `None` when its
+    /// parameters are not in the event's layout, and it is then ignored.
+    pub(super) fn on_event(
+        &mut self,
+        context: &Context<'_>,
+        name: &str,
+        params: &[Param],
+    ) -> Option<Answer> {
+        let entity = context.entity;
+        match name {
+            net_event::PING => {
+                let [Param::F64(time), ..] = params else {
+                    return None;
+                };
+                Some(Answer::for_player(protocol::ping_answer(
+                    entity,
+                    *time,
+                    context.clock.now(),
+                )))
+            }
+            net_event::SET_INPUT => self.set_input(context, params),
+            net_event::BEGIN_JUMP_WITH_ID => {
+                let jump = params.first()?.as_i64()?;
+                Some(Answer::for_others(
+                    protocol::jump_begin_relay(entity, jump),
+                    Delivery::Lossy,
+                ))
+            }
+            net_event::END_JUMP_WITH_ID => {
+                let jump = params.first()?.as_i64()?;
+                Some(Answer::for_others(
+                    vec![protocol::jump_end_relay(entity, jump)],
+                    Delivery::Lossy,
+                ))
+            }
+            net_event::ENABLE_WINGS_MOVEMENT => Some(self.enable_wings(entity)),
+            net_event::DISABLE_WINGS_MOVEMENT => Some(self.disable_wings(entity)),
+            net_event::SET_CLIENT_MOUNTED => self.set_client_mounted(entity, params),
+            net_event::HIDE_EQUIPMENT_SLOT => self.hide_equipment_slot(entity, params),
+            net_event::BEGIN_OR_QUEUE_INTERACTION => self.begin_interaction(context, params),
+            net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(entity, params),
+            // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
+            _ => Some(Answer::default()),
+        }
+    }
+
+    /// `SetInput`: its yaw, when it changed and [`FACING_INTERVAL`] has passed since the last one
+    /// relayed, goes to the others as `SetRotationLocal`. The client sends `SetInput` every 0.25 s
+    /// changed or not, so a yaw held back goes with the next one.
+    fn set_input(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
+        let [_, Param::F32(yaw), ..] = params else {
+            return None;
+        };
+        let yaw = *yaw;
+        if !yaw.is_finite() {
+            return None;
+        }
+        let relay = match self.facing {
+            Some((last, _)) if last.to_bits() == yaw.to_bits() => false,
+            Some((_, at)) => context.now.saturating_duration_since(at) >= FACING_INTERVAL,
+            None => true,
+        };
+        if !relay {
+            return Some(Answer::default());
+        }
+        self.facing = Some((yaw, context.now));
+        Some(Answer::for_others(
+            vec![protocol::rotation_local(context.entity, yaw)],
+            Delivery::Lossy,
+        ))
+    }
+
+    /// `EnableWingsMovement`: the player glides, conveyance kind 2, until the next
+    /// `DisableWingsMovement` (s7-net-events section 15 item 1).
+    fn enable_wings(&mut self, entity: u64) -> Answer {
+        if self.before_glide.is_none() {
+            self.before_glide = Some(self.ride);
+        }
+        let mut answer = Answer::for_others(
+            vec![protocol::wings_movement(entity, true)],
+            Delivery::Lossy,
+        );
+        answer.extend(self.ride_on(
+            entity,
+            Ride {
+                kind: protocol::WINGS_KIND,
+                slot: Some(protocol::WINGS_SLOT),
+            },
+        ));
+        answer
+    }
+
+    /// `DisableWingsMovement`: while gliding, the conveyance before the glide comes back; otherwise
+    /// a jump begins, whose relay carries this event.
+    fn disable_wings(&mut self, entity: u64) -> Answer {
+        let Some(before) = self.before_glide.take() else {
+            return Answer::default();
+        };
+        let mut answer = Answer::for_others(
+            vec![protocol::wings_movement(entity, false)],
+            Delivery::Lossy,
+        );
+        answer.extend(self.ride_on(entity, before));
+        answer
+    }
+
+    /// `SetClientMounted (uint state, int slot)`: state 0 dismounts, any other mounts the
+    /// conveyance of `slot`; reason 1 of the hide mask follows (OBSERVED: the client sends
+    /// `HideEquipmentSlot (0, 2, 1)` with every mount).
+    fn set_client_mounted(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
+        let [state, slot, ..] = params else {
+            return None;
+        };
+        let (state, slot) = (state.as_i64()?, slot.as_i64()?);
+        let ride = if state == 0 {
+            Ride::ON_FOOT
+        } else {
+            let Some(kind) = protocol::conveyance_kind(slot) else {
+                debug!(
+                    slot,
+                    "SetClientMounted names a slot troved knows no conveyance for; ignored"
+                );
+                return Some(Answer::default());
+            };
+            Ride {
+                kind,
+                slot: Some(slot),
+            }
+        };
+        self.before_glide = None;
+        self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, state != 0);
+        Some(self.ride_on(entity, ride))
+    }
+
+    /// The player rides `ride` now: the conveyance and the hide mask to the player, without the
+    /// slot, and to the others, with it.
+    fn ride_on(&mut self, entity: u64, ride: Ride) -> Answer {
+        self.ride = ride;
+        Answer {
+            own: vec![vec![protocol::conveyance_update(
+                entity,
+                ride.kind,
+                None,
+                self.hide_mask,
+            )]],
+            others: vec![(
+                vec![protocol::conveyance_update(
+                    entity,
+                    ride.kind,
+                    ride.slot,
+                    self.hide_mask,
+                )],
+                Delivery::Reliable,
+            )],
+        }
+    }
+
+    /// `HideEquipmentSlot (int 0, uint hide, int reason)`: the reason's bit of the hide mask is set
+    /// (hide not 0; OBSERVED 2) or cleared, and the mask goes to the player and the others.
+    fn hide_equipment_slot(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
+        let [_, hide, reason, ..] = params else {
+            return None;
+        };
+        let (hide, reason) = (hide.as_i64()?, reason.as_i64()?);
+        if !(1..=MAX_HIDE_REASON).contains(&reason) || reason.count_ones() != 1 {
+            return None;
+        }
+        self.set_hide_reason(reason, hide != 0);
+        let update = protocol::hide_mask_update(entity, self.hide_mask);
+        Some(Answer {
+            own: vec![vec![update.clone()]],
+            others: vec![(vec![update], Delivery::Reliable)],
+        })
+    }
+
+    fn set_hide_reason(&mut self, reason: i64, hidden: bool) {
+        if hidden {
+            self.hide_mask |= reason;
+        } else {
+            self.hide_mask &= !reason;
+        }
+    }
+
+    /// `BeginOrQueueInteraction (i64 subject, i64 counter, string path)`: the others see it begin;
+    /// troved serves conveyances and the recall to the hub, and cancels everything else (module
+    /// docs).
+    fn begin_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
+        let [subject, counter, Param::Text(path), ..] = params else {
+            return None;
+        };
+        let (subject, counter) = (subject.as_i64()?, counter.as_i64()?);
+        let entity = context.entity;
+        let mut answer = Answer::for_others(
+            vec![protocol::begin_interaction(entity, subject)],
+            Delivery::Lossy,
+        );
+        let served = if is_conveyance(path) {
+            // SetClientMounted, in the same frame, does the mounting.
+            self.schedule(
+                context.now + COOLDOWN_AFTER_USE,
+                Due::Cooldown(path.clone()),
+            );
+            true
+        } else if path[..] == *HOMEWORLD_PATH
+            && let Some(to) = context.home
+        {
+            self.schedule(
+                context.now + HOMEWORLD_CHANNEL,
+                Due::Teleport { counter, to },
+            )
+        } else {
+            false
+        };
+        if !served {
+            let cancel = protocol::cancel_interaction(entity, counter);
+            answer.own.push(vec![cancel.clone()]);
+            answer.others.push((vec![cancel], Delivery::Lossy));
+        }
+        Some(answer)
+    }
+
+    /// `EndOrQueueInteraction (i64 counter, string path)`: a teleport waiting for the end of the
+    /// channel `counter` names is called off, and the others see the interaction end.
+    fn end_interaction(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
+        let counter = params.first()?.as_i64()?;
+        self.timers.retain(
+            |timer| !matches!(timer.due, Due::Teleport { counter: waiting, .. } if waiting == counter),
+        );
+        Some(Answer::for_others(
+            vec![protocol::end_interaction(entity)],
+            Delivery::Lossy,
+        ))
+    }
+
+    /// Keeps `due` for `at`; `false` when [`MAX_TIMERS`] are waiting.
+    fn schedule(&mut self, at: Instant, due: Due) -> bool {
+        if self.timers.len() >= MAX_TIMERS {
+            debug!("too many answers waiting on this connection; one is not scheduled");
+            return false;
+        }
+        self.timers.push(Timer { at, due });
+        true
+    }
+
+    /// When the next answer is due, if any.
+    pub(super) fn next_due(&self) -> Option<Instant> {
+        let sync = self.sync.map(|(at, _)| at);
+        self.timers.iter().map(|timer| timer.at).chain(sync).min()
+    }
+
+    /// The player's frames due by `context.now`, in the order they fell due.
+    pub(super) fn due(&mut self, context: &Context<'_>) -> Vec<Vec<RawMessage>> {
+        let now = context.now;
+        self.timers.sort_by_key(|timer| timer.at);
+        let ready = self
+            .timers
+            .iter()
+            .take_while(|timer| timer.at <= now)
+            .count();
+        let mut frames: Vec<Vec<RawMessage>> = self
+            .timers
+            .drain(..ready)
+            .map(|timer| match timer.due {
+                Due::Cooldown(path) => vec![protocol::cooldown_complete(context.entity, path)],
+                Due::Teleport { to, .. } => vec![protocol::teleport_to(context.entity, to)],
+            })
+            .collect();
+        if let Some((at, period)) = self.sync
+            && at <= now
+        {
+            frames.push(vec![protocol::world_time_sync(context.clock.now())]);
+            let next = at + period;
+            self.sync = Some((if next > now { next } else { now + period }, period));
+        }
+        frames
+    }
+
+    /// Hands `relays` to the world host for the others in range of `session`'s player (module
+    /// docs).
+    pub(super) fn post(&mut self, shared: &Shared, session: SessionId, relays: Vec<Relay>) {
+        if relays.is_empty() {
+            return;
+        }
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.dropped_relays += 1;
+            return;
+        };
+        let posted = shared.store.post_world(move |_, world| {
+            let _slot = slot;
+            world.relay(session, relays);
+        });
+        if !posted {
+            trace!("the world host is gone; relay dropped");
+        }
+    }
+
+    /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
+    pub(super) fn dropped_relays(&self) -> u64 {
+        self.dropped_relays
+    }
+}
+
+/// Whether `path` names a conveyance item (mount, magrider, wings).
+fn is_conveyance(path: &[u8]) -> bool {
+    path.len() <= MAX_PATH
+        && CONVEYANCE_PATHS
+            .iter()
+            .any(|prefix| path.len() > prefix.len() && path.starts_with(prefix))
+}
+
+/// One of a connection's [`RELAYS_IN_FLIGHT`], held until its relay ran.
+struct RelaySlot(Arc<AtomicUsize>);
+
+impl RelaySlot {
+    fn take(in_flight: &Arc<AtomicUsize>) -> Option<Self> {
+        if in_flight.fetch_add(1, Ordering::AcqRel) >= RELAYS_IN_FLIGHT {
+            in_flight.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self(Arc::clone(in_flight)))
+    }
+}
+
+impl Drop for RelaySlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trove_codec::generated::p1_103_455 as wire;
+    use trove_codec::typed::Message;
+
+    use super::*;
+
+    /// A three-byte entity id, as the real client's, for the official sizes.
+    const ENTITY: u64 = 70_000;
+
+    /// Where the hub's recall sends the player.
+    const HOME: [f32; 3] = [63.5, 85.0, 64.5];
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// `(actor, name, field 4, params bytes)` of a server net event, the actor checked to travel
+    /// as a wire-3 varint.
+    fn event(message: &RawMessage) -> (u64, String, Option<u32>, Vec<u8>) {
+        assert_eq!(message.field(0).unwrap().wire, 3, "the actor as wire 3");
+        let event = wire::WorldNetEvent::from_raw(message).unwrap();
+        (
+            event.entity_id,
+            event.event_name,
+            event.event_constant,
+            event.params.bytes.to_vec(),
+        )
+    }
+
+    /// Kind-6 parameters, `0c <f64>` each.
+    fn f64s(values: &[f64]) -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| {
+                let mut tagged = vec![0x0c];
+                tagged.extend(value.to_le_bytes());
+                tagged
+            })
+            .collect()
+    }
+
+    fn text(value: &'static str) -> Param {
+        Param::Text(Bytes::from_static(value.as_bytes()))
+    }
+
+    fn own(message: RawMessage) -> Vec<Vec<RawMessage>> {
+        vec![vec![message]]
+    }
+
+    #[test]
+    fn the_ping_answer_and_the_time_sync_have_the_official_forms() {
+        // s7-net-events section 5.1: {0: own, 1: 0c <t_client> 0c <t_server>, 2: "Ping", 4: 84},
+        // 41 B.
+        let ping = protocol::ping_answer(ENTITY, 12.5, 100.25);
+        assert_eq!(ping.encoded_len(), 41);
+        assert_eq!(
+            event(&ping),
+            (ENTITY, "Ping".to_owned(), Some(84), f64s(&[12.5, 100.25]))
+        );
+        // Section 5.2: {0: 12, 1: 0c <seconds>, 2: "ReceiveWorldTimeSynchronization", 4: 359},
+        // 58 B.
+        let sync = protocol::world_time_sync(2640.03);
+        assert_eq!(sync.encoded_len(), 58);
+        assert_eq!(
+            event(&sync),
+            (
+                12,
+                "ReceiveWorldTimeSynchronization".to_owned(),
+                Some(359),
+                f64s(&[2640.03])
+            )
+        );
+    }
+
+    #[test]
+    fn the_conveyance_and_hide_mask_components_are_the_official_bytes() {
+        // s7-net-events sections 8 and 15 item 1: 0xA2 `[10 <zz slot>] 20 <zz kind> 1e`.
+        let a2 = |kind, slot| hex(&protocol::conveyance_component(kind, slot));
+        assert_eq!(a2(0, None), "a2 01 03 20 00 1e", "mount, own");
+        assert_eq!(a2(0, Some(12)), "a2 01 05 10 18 20 00 1e", "mount, others");
+        assert_eq!(a2(1, Some(22)), "a2 01 05 10 2c 20 02 1e", "magrider");
+        assert_eq!(a2(2, Some(13)), "a2 01 05 10 1a 20 04 1e", "wings");
+        assert_eq!(a2(-1, None), "a2 01 03 20 01 1e", "on foot");
+        // 0x84 `be 02 d0 06 04 <zz mask> 08 1e`: 1 conveyance, 8 build mode, 9 both.
+        let mask = |mask| hex(&protocol::hide_mask_component(mask));
+        assert_eq!(mask(1), "84 01 08 be 02 d0 06 04 02 08 1e");
+        assert_eq!(mask(8), "84 01 08 be 02 d0 06 04 10 08 1e");
+        assert_eq!(mask(9), "84 01 08 be 02 d0 06 04 12 08 1e");
+        assert_eq!(mask(0), "84 01 08 be 02 d0 06 04 00 08 1e");
+
+        // The update carries 0xA2, then 0x84, and reads back.
+        let update = protocol::conveyance_update(ENTITY, 0, Some(12), 1);
+        assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
+        assert_eq!(update.field(0).unwrap().wire, 3);
+        assert_eq!(
+            hex(update.field(1).unwrap().value.as_bytes().unwrap()),
+            "a2 01 05 10 18 20 00 1e 84 01 08 be 02 d0 06 04 02 08 1e"
+        );
+        let round = RawMessage::parse(update.encode().unwrap()).unwrap();
+        assert_eq!(
+            protocol::parse_action_update(&round),
+            Some(protocol::ActionUpdate {
+                entity: ENTITY,
+                conveyance: Some((0, Some(12))),
+                hide_mask: Some(1),
+            })
+        );
+        assert_eq!(
+            protocol::parse_action_update(&protocol::hide_mask_update(5, 9)),
+            Some(protocol::ActionUpdate {
+                entity: 5,
+                conveyance: None,
+                hide_mask: Some(9),
+            })
+        );
+        // Anything else is not read as one.
+        let refused = [
+            protocol::transform_update(5, [0.0; 3], None),
+            protocol::class_update(5, 7),
+            protocol::ping_answer(5, 1.0, 2.0),
+        ];
+        for message in &refused {
+            assert_eq!(protocol::parse_action_update(message), None);
+        }
+        let odd = |components: &[u8]| RawMessage {
+            type_id: wire::WorldEntityUpdate::TYPE_ID,
+            fields: vec![
+                trove_codec::RawField::uint(0, 5),
+                trove_codec::RawField::bytes(1, components.to_vec()),
+            ],
+        };
+        for bytes in [
+            &[0xa2, 0x01, 0x03, 0x30, 0x00, 0x1e][..],
+            &[0xa2, 0x01, 0x02, 0x20, 0x00],
+            &[0x84, 0x01, 0x05, 0xbe, 0x02, 0xd0, 0x06, 0x04],
+            &[0xa2, 0x01, 0x03, 0x20, 0x00, 0x1e, 0xff],
+        ] {
+            assert_eq!(
+                protocol::parse_action_update(&odd(bytes)),
+                None,
+                "{bytes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_relayed_events_have_the_official_forms() {
+        // s7-net-events sections 6, 7 and 15: the sizes with a three-byte id, field 4 left out
+        // for the events on the entity itself.
+        let mut counter = vec![0x06];
+        counter.extend(9i64.to_le_bytes());
+        let cancel = protocol::cancel_interaction(ENTITY, 9);
+        assert_eq!(cancel.encoded_len(), 46);
+        assert!(cancel.field(4).is_none());
+        assert_eq!(
+            event(&cancel),
+            (
+                ENTITY,
+                "CancelInteractionRPC".to_owned(),
+                None,
+                counter.clone()
+            )
+        );
+        let begin = protocol::begin_interaction(ENTITY, 9);
+        assert_eq!(begin.encoded_len(), 42);
+        assert_eq!(
+            event(&begin),
+            (ENTITY, "BeginInteraction".to_owned(), None, counter.clone())
+        );
+        let end = protocol::end_interaction(ENTITY);
+        assert_eq!(end.encoded_len(), 31);
+        assert_eq!(
+            event(&end),
+            (ENTITY, "EndInteraction".to_owned(), None, Vec::new())
+        );
+
+        let jump = protocol::jump_begin_relay(ENTITY, 9);
+        let sizes: Vec<usize> = jump.iter().map(RawMessage::encoded_len).collect();
+        assert_eq!(sizes, [40, 41]);
+        assert_eq!(
+            event(&jump[0]),
+            (
+                ENTITY,
+                "DisableWingsMovement".to_owned(),
+                Some(294),
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            event(&jump[1]),
+            (ENTITY, "BeginJumpWithId".to_owned(), None, counter.clone())
+        );
+        let ended = protocol::jump_end_relay(ENTITY, 9);
+        assert_eq!(ended.encoded_len(), 39);
+        assert_eq!(
+            event(&ended),
+            (ENTITY, "EndJumpWithId".to_owned(), None, counter)
+        );
+        let glide = protocol::wings_movement(ENTITY, true);
+        assert_eq!(glide.encoded_len(), 39);
+        assert_eq!(
+            event(&glide),
+            (
+                ENTITY,
+                "EnableWingsMovement".to_owned(),
+                Some(294),
+                Vec::new()
+            )
+        );
+
+        // TeleportTo: `0e <x y z> 0a 00000000`, 45 B, no field 4 (section 7.3).
+        let teleport = protocol::teleport_to(ENTITY, HOME);
+        assert_eq!(teleport.encoded_len(), 45);
+        let mut position = vec![0x0e];
+        for value in HOME {
+            position.extend(value.to_le_bytes());
+        }
+        position.extend([0x0a, 0, 0, 0, 0]);
+        assert_eq!(
+            event(&teleport),
+            (ENTITY, "TeleportTo".to_owned(), None, position)
+        );
+
+        // CooldownComplete: `08 <len> <path> 08 00 08 00`, field 4 = 137 (section 15 item 1).
+        let path = Bytes::from_static(b"collections/mount/x");
+        let (actor, name, component, params) = event(&protocol::cooldown_complete(ENTITY, path));
+        assert_eq!(
+            (actor, name.as_str(), component),
+            (ENTITY, "CooldownComplete", Some(137))
+        );
+        let mut expected = vec![0x08, 19];
+        expected.extend(b"collections/mount/x");
+        expected.extend([0x08, 0x00, 0x08, 0x00]);
+        assert_eq!(params, expected);
+    }
+
+    #[test]
+    fn the_facing_travels_as_a_quaternion_about_y() {
+        // s7-net-events section 5.3: x and z are 0, and 2·atan2(qy, qw) is the yaw.
+        for yaw in [0.0f32, 1.0, -2.5, std::f32::consts::PI, 21.01] {
+            let [x, y, z, w] = protocol::yaw_quaternion(yaw);
+            assert_eq!((x, z), (0.0, 0.0));
+            assert!((y * y + w * w - 1.0).abs() < 1e-6, "a unit quaternion");
+            let turn = std::f32::consts::TAU;
+            let diff = (2.0 * y.atan2(w) - yaw).rem_euclid(turn);
+            assert!(diff < 1e-4 || turn - diff < 1e-4, "{yaw}");
+        }
+        let (actor, name, component, params) = event(&protocol::rotation_local(ENTITY, 1.0));
+        assert_eq!(
+            (actor, name.as_str(), component),
+            (ENTITY, "SetRotationLocal", Some(23))
+        );
+        assert_eq!(params[0], 0x12, "kind 9");
+        assert_eq!(
+            net_event::parse_params(&params).unwrap(),
+            [Param::Quat(protocol::yaw_quaternion(1.0))]
+        );
+    }
+
+    /// One connection's actions in the hub, with its world's clock and a clock of its own.
+    struct Fixture {
+        actions: Actions,
+        clock: WorldClock,
+        now: Instant,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                actions: Actions::default(),
+                clock: WorldClock::new(std::time::Instant::now()),
+                now: Instant::now(),
+            }
+        }
+
+        /// The event in a world whose recall goes `home`.
+        fn on_in(
+            &mut self,
+            home: Option<[f32; 3]>,
+            name: &str,
+            params: &[Param],
+        ) -> Option<Answer> {
+            let context = Context {
+                entity: ENTITY,
+                clock: &self.clock,
+                home,
+                now: self.now,
+            };
+            self.actions.on_event(&context, name, params)
+        }
+
+        /// The event in the hub.
+        fn on(&mut self, name: &str, params: &[Param]) -> Option<Answer> {
+            self.on_in(Some(HOME), name, params)
+        }
+
+        fn due(&mut self) -> Vec<Vec<RawMessage>> {
+            let context = Context {
+                entity: ENTITY,
+                clock: &self.clock,
+                home: Some(HOME),
+                now: self.now,
+            };
+            self.actions.due(&context)
+        }
+
+        fn later(&mut self, millis: u64) {
+            self.now += Duration::from_millis(millis);
+        }
+    }
+
+    fn mount(state: u64, slot: i64) -> Vec<Param> {
+        vec![Param::Uint(state), Param::Int(slot)]
+    }
+
+    #[test]
+    fn pings_are_answered_with_the_world_clock() {
+        let mut f = Fixture::new();
+        let answer = f
+            .on(net_event::PING, &[Param::F64(1234.5), Param::F64(0.0)])
+            .unwrap();
+        assert!(answer.others.is_empty());
+        let [frame] = &answer.own[..] else {
+            panic!("one frame: {answer:?}");
+        };
+        let (_, name, _, params) = event(&frame[0]);
+        assert_eq!(name, "Ping");
+        let params = net_event::parse_params(&params).unwrap();
+        let [Param::F64(client), Param::F64(world)] = params[..] else {
+            panic!("{params:?}");
+        };
+        assert_eq!(client, 1234.5, "the client's time, echoed");
+        assert!((0.0..5.0).contains(&world), "the world clock: {world}");
+        // Other layouts are not answered; FinishPing needs no answer.
+        assert!(f.on(net_event::PING, &[Param::F32(1.0)]).is_none());
+        assert!(f.on(net_event::PING, &[]).is_none());
+        let finish = f
+            .on(net_event::FINISH_PING, &[Param::F64(1.0), Param::F64(2.0)])
+            .unwrap();
+        assert!(finish.own.is_empty() && finish.others.is_empty());
+    }
+
+    #[test]
+    fn the_world_time_is_sent_every_period_once_in_game() {
+        let mut f = Fixture::new();
+        assert_eq!(f.actions.next_due(), None, "not before the entry");
+        let start = f.now;
+        f.actions.entered(start, Duration::from_secs(60));
+        assert_eq!(f.actions.next_due(), Some(start + Duration::from_secs(60)));
+        f.later(59_000);
+        assert!(f.due().is_empty());
+        f.later(1_000);
+        let frames = f.due();
+        assert_eq!(frames.len(), 1);
+        let (actor, name, component, _) = event(&frames[0][0]);
+        assert_eq!(
+            (actor, name.as_str(), component),
+            (12, "ReceiveWorldTimeSynchronization", Some(359))
+        );
+        assert_eq!(f.actions.next_due(), Some(start + Duration::from_secs(120)));
+        // A connection that fell far behind sends one, not a burst.
+        f.later(300_000);
+        assert_eq!(f.due().len(), 1);
+        assert_eq!(f.actions.next_due(), Some(f.now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn the_facing_is_relayed_when_it_changes_at_most_every_quarter_second() {
+        let input = |yaw: f32| {
+            vec![
+                Param::F32(0.0),
+                Param::F32(yaw),
+                Param::Int(1),
+                Param::F32(1.0),
+                Param::F32(0.0),
+            ]
+        };
+        // The yaw relayed, if any.
+        let relayed = |answer: Answer| -> Option<f32> {
+            assert!(answer.own.is_empty(), "nothing to the player");
+            let (frame, delivery) = answer.others.first()?;
+            assert_eq!(*delivery, Delivery::Lossy);
+            let (_, name, _, params) = event(&frame[0]);
+            assert_eq!(name, "SetRotationLocal");
+            let [Param::Quat([_, y, _, w])] = net_event::parse_params(&params).unwrap()[..] else {
+                panic!("a quaternion");
+            };
+            Some(2.0 * y.atan2(w))
+        };
+        let mut f = Fixture::new();
+        let first = relayed(f.on(net_event::SET_INPUT, &input(1.0)).unwrap()).unwrap();
+        assert!((first - 1.0).abs() < 1e-5);
+        // Unchanged: nothing, however late.
+        f.later(1_000);
+        assert_eq!(
+            relayed(f.on(net_event::SET_INPUT, &input(1.0)).unwrap()),
+            None
+        );
+        // Changed too soon after the last relay: held back for the next SetInput.
+        f.later(100);
+        let turned = f.on(net_event::SET_INPUT, &input(2.0)).unwrap();
+        assert!(relayed(turned).is_some(), "1.1 s after the last relay");
+        f.later(100);
+        assert_eq!(
+            relayed(f.on(net_event::SET_INPUT, &input(3.0)).unwrap()),
+            None
+        );
+        f.later(150);
+        let held = relayed(f.on(net_event::SET_INPUT, &input(3.0)).unwrap()).unwrap();
+        assert!((held - 3.0).abs() < 1e-5);
+        // A yaw that is not finite, or another layout, is not read.
+        assert!(f.on(net_event::SET_INPUT, &input(f32::NAN)).is_none());
+        assert!(f.on(net_event::SET_INPUT, &[Param::F32(1.0)]).is_none());
+    }
+
+    #[test]
+    fn jumps_are_relayed_with_the_jumpers_counter_and_nothing_goes_back() {
+        let mut f = Fixture::new();
+        // A jump: DisableWingsMovement and BeginJumpWithId come together. The first, while not
+        // gliding, answers nothing; the second carries both to the others in one frame.
+        let disable = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
+        assert!(disable.own.is_empty() && disable.others.is_empty());
+        let begin = f
+            .on(net_event::BEGIN_JUMP_WITH_ID, &[Param::Int64(3)])
+            .unwrap();
+        assert!(begin.own.is_empty());
+        assert_eq!(
+            begin.others,
+            [(protocol::jump_begin_relay(ENTITY, 3), Delivery::Lossy)]
+        );
+        let end = f
+            .on(net_event::END_JUMP_WITH_ID, &[Param::Int64(3)])
+            .unwrap();
+        assert!(end.own.is_empty());
+        assert_eq!(
+            end.others,
+            [(vec![protocol::jump_end_relay(ENTITY, 3)], Delivery::Lossy)]
+        );
+        assert!(f.on(net_event::BEGIN_JUMP_WITH_ID, &[text("x")]).is_none());
+        assert!(f.on(net_event::END_JUMP_WITH_ID, &[]).is_none());
+    }
+
+    #[test]
+    fn mounting_gliding_and_dismounting_follow_the_conveyance_component() {
+        let mut f = Fixture::new();
+        let update = |kind, slot, mask| protocol::conveyance_update(ENTITY, kind, slot, mask);
+        // A mount (slot 12): kind 0 and the hide mask with reason 1; the slot to the others only.
+        let mounted = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)).unwrap();
+        assert_eq!(mounted.own, own(update(0, None, 1)));
+        assert_eq!(
+            mounted.others,
+            [(vec![update(0, Some(12), 1)], Delivery::Reliable)]
+        );
+        // Gliding: kind 2, slot 13; the others see the wing event first.
+        let glide = f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+        assert_eq!(glide.own, own(update(2, None, 1)));
+        assert_eq!(
+            glide.others,
+            [
+                (
+                    vec![protocol::wings_movement(ENTITY, true)],
+                    Delivery::Lossy
+                ),
+                (vec![update(2, Some(13), 1)], Delivery::Reliable),
+            ]
+        );
+        // Enabled twice, the glide still ends on the mount.
+        f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+        let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
+        assert_eq!(landed.own, own(update(0, None, 1)));
+        assert_eq!(
+            landed.others,
+            [
+                (
+                    vec![protocol::wings_movement(ENTITY, false)],
+                    Delivery::Lossy
+                ),
+                (vec![update(0, Some(12), 1)], Delivery::Reliable),
+            ]
+        );
+        // Dismounting: on foot, reason 1 cleared, no slot.
+        let off = f.on(net_event::SET_CLIENT_MOUNTED, &mount(0, 12)).unwrap();
+        assert_eq!(off.own, own(update(-1, None, 0)));
+        assert_eq!(
+            off.others,
+            [(vec![update(-1, None, 0)], Delivery::Reliable)]
+        );
+        // A glide on foot ends on foot.
+        f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+        let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
+        assert_eq!(landed.own, own(update(-1, None, 0)));
+        // The magrider (slot 22) is kind 1; a slot S1 did not show changes nothing.
+        let cart = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 22)).unwrap();
+        assert_eq!(cart.own, own(update(1, None, 1)));
+        let unknown = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 99)).unwrap();
+        assert!(unknown.own.is_empty() && unknown.others.is_empty());
+        assert!(
+            f.on(net_event::SET_CLIENT_MOUNTED, &[Param::Uint(2)])
+                .is_none()
+        );
+        assert!(
+            f.on(net_event::SET_CLIENT_MOUNTED, &[Param::Uint(2), text("12")])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_hide_mask_is_the_or_of_the_active_reasons() {
+        let hide =
+            |hidden: u64, reason: i64| vec![Param::Int(0), Param::Uint(hidden), Param::Int(reason)];
+        let mask_of = |answer: Answer| {
+            assert_eq!(answer.others.len(), 1);
+            assert_eq!(answer.others[0].1, Delivery::Reliable);
+            assert_eq!(answer.own[0], answer.others[0].0, "the same to all");
+            protocol::parse_action_update(&answer.own[0][0])
+                .unwrap()
+                .hide_mask
+                .unwrap()
+        };
+        let mut f = Fixture::new();
+        // Build mode (8), then a mount (1): 9; build mode left: 1.
+        let built = f.on(net_event::HIDE_EQUIPMENT_SLOT, &hide(2, 8)).unwrap();
+        assert_eq!(mask_of(built), 8);
+        let mounted = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)).unwrap();
+        let shown = protocol::parse_action_update(&mounted.own[0][0]).unwrap();
+        assert_eq!(shown.hide_mask, Some(9));
+        let again = f.on(net_event::HIDE_EQUIPMENT_SLOT, &hide(2, 1)).unwrap();
+        assert_eq!(mask_of(again), 9);
+        let left = f.on(net_event::HIDE_EQUIPMENT_SLOT, &hide(0, 8)).unwrap();
+        assert_eq!(mask_of(left), 1);
+        // A reason that is not a single bit is not read.
+        for reason in [0, 3, -8, 1 << 31] {
+            assert!(
+                f.on(net_event::HIDE_EQUIPMENT_SLOT, &hide(2, reason))
+                    .is_none()
+            );
+        }
+        assert!(
+            f.on(net_event::HIDE_EQUIPMENT_SLOT, &[Param::Int(0)])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn interactions_are_served_or_cancelled_and_shown_to_the_others() {
+        let interaction = |subject: i64, counter: i64, path: &'static str| {
+            vec![Param::Int64(subject), Param::Int64(counter), text(path)]
+        };
+        let begun = |subject| {
+            (
+                vec![protocol::begin_interaction(ENTITY, subject)],
+                Delivery::Lossy,
+            )
+        };
+        let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
+
+        // A world entity (empty path) or an ability: cancelled at once, to the player and the
+        // others.
+        let mut f = Fixture::new();
+        for (counter, path) in [(1, ""), (2, "abilities/knight/basic_attack")] {
+            let answer = f.on(begin, &interaction(500, counter, path)).unwrap();
+            let cancel = protocol::cancel_interaction(ENTITY, counter);
+            assert_eq!(answer.own, own(cancel.clone()));
+            assert_eq!(answer.others, [begun(500), (vec![cancel], Delivery::Lossy)]);
+        }
+        assert_eq!(f.actions.next_due(), None);
+        // Its end is shown to the others.
+        let end = f
+            .on(
+                net_event::END_OR_QUEUE_INTERACTION,
+                &[Param::Int64(2), text("")],
+            )
+            .unwrap();
+        assert!(end.own.is_empty());
+        assert_eq!(
+            end.others,
+            [(vec![protocol::end_interaction(ENTITY)], Delivery::Lossy)]
+        );
+
+        // A mount: no cancel, its CooldownComplete 0.6 s later.
+        let mut f = Fixture::new();
+        let path = "collections/mount/x";
+        let answer = f.on(begin, &interaction(77, 3, path)).unwrap();
+        assert!(answer.own.is_empty());
+        assert_eq!(answer.others, [begun(77)]);
+        assert_eq!(f.actions.next_due(), Some(f.now + COOLDOWN_AFTER_USE));
+        f.later(599);
+        assert!(f.due().is_empty());
+        f.later(1);
+        let cooldown = protocol::cooldown_complete(ENTITY, Bytes::from_static(path.as_bytes()));
+        assert_eq!(f.due(), own(cooldown));
+        assert_eq!(f.actions.next_due(), None);
+        // A bare prefix, another collection, or a path too long is no conveyance.
+        for path in ["collections/mount/", "collections/pet/x"] {
+            let answer = f.on(begin, &interaction(77, 4, path)).unwrap();
+            assert_eq!(answer.own.len(), 1, "{path}: cancelled");
+        }
+        let long = format!("collections/wings/{}", "x".repeat(MAX_PATH));
+        let params = [
+            Param::Int64(77),
+            Param::Int64(5),
+            Param::Text(Bytes::from(long)),
+        ];
+        assert_eq!(f.on(begin, &params).unwrap().own.len(), 1, "cancelled");
+
+        // The recall to the hub: TeleportTo the spawn 2.1 s later.
+        let mut f = Fixture::new();
+        let answer = f
+            .on(begin, &interaction(88, 6, "ability_homeworld"))
+            .unwrap();
+        assert!(answer.own.is_empty());
+        assert_eq!(answer.others, [begun(88)]);
+        f.later(2_099);
+        assert!(f.due().is_empty());
+        f.later(1);
+        assert_eq!(f.due(), own(protocol::teleport_to(ENTITY, HOME)));
+        // Released before the end of the channel: no teleport.
+        f.on(begin, &interaction(88, 7, "ability_homeworld"))
+            .unwrap();
+        f.later(88);
+        let release = [Param::Int64(7), text("ability_homeworld")];
+        f.on(net_event::END_OR_QUEUE_INTERACTION, &release).unwrap();
+        assert_eq!(f.actions.next_due(), None);
+        // Outside a hub it is cancelled.
+        let answer = f
+            .on_in(None, begin, &interaction(88, 8, "ability_homeworld"))
+            .unwrap();
+        assert_eq!(answer.own, own(protocol::cancel_interaction(ENTITY, 8)));
+
+        // Too many uses waiting: the recall is cancelled instead.
+        let mut f = Fixture::new();
+        for counter in 0..MAX_TIMERS {
+            let wings = interaction(1, counter as i64, "collections/wings/x");
+            f.on(begin, &wings).unwrap();
+        }
+        let answer = f
+            .on(begin, &interaction(88, 99, "ability_homeworld"))
+            .unwrap();
+        assert_eq!(answer.own, own(protocol::cancel_interaction(ENTITY, 99)));
+        // Other layouts are not read.
+        assert!(f.on(begin, &[Param::Int64(1), Param::Int64(2)]).is_none());
+        assert!(
+            f.on(net_event::END_OR_QUEUE_INTERACTION, &[text("x")])
+                .is_none()
+        );
+        // FinishTeleport needs no answer.
+        let finish = f
+            .on(net_event::FINISH_TELEPORT, &[Param::Vec3f(HOME)])
+            .unwrap();
+        assert!(finish.own.is_empty() && finish.others.is_empty());
+    }
+
+    #[test]
+    fn the_world_clock_continues_the_first_players_clock() {
+        let start = std::time::Instant::now();
+        let clock = WorldClock::new(start);
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        // From troved's start.
+        assert!((clock.at(at(10.0)) - 10.0).abs() < 1e-9);
+        // Nobody in the world: a client's clock is not taken.
+        assert!(!clock.observe_at(2640.0, at(10.0)));
+        // The first player's first MovementUpdate sets it, if plausible; later ones do not.
+        clock.entered();
+        assert!(!clock.observe_at(f64::NAN, at(11.0)));
+        assert!(!clock.observe_at(-1.0, at(11.0)));
+        assert!(!clock.observe_at(MAX_WORLD_CLOCK * 2.0, at(11.0)));
+        assert!(clock.observe_at(2640.0, at(12.0)));
+        assert!((clock.at(at(13.5)) - 2641.5).abs() < 1e-9);
+        clock.entered();
+        assert!(!clock.observe_at(5.0, at(14.0)), "a second player");
+        assert!((clock.at(at(14.0)) - 2642.0).abs() < 1e-9);
+        // Once the world is empty, the next player's clock sets it again.
+        clock.left();
+        assert!(!clock.observe_at(5.0, at(15.0)), "a player is still there");
+        clock.left();
+        assert!(
+            (clock.at(at(20.0)) - 2648.0).abs() < 1e-9,
+            "it keeps running"
+        );
+        clock.entered();
+        assert!(clock.observe_at(240.0, at(21.0)));
+        assert!((clock.at(at(22.0)) - 241.0).abs() < 1e-9);
+        assert!(clock.now() > 0.0);
+    }
+
+    #[test]
+    fn relays_in_flight_are_bounded_per_connection() {
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let held: Vec<RelaySlot> = (0..RELAYS_IN_FLIGHT)
+            .map(|_| RelaySlot::take(&in_flight).unwrap())
+            .collect();
+        assert!(RelaySlot::take(&in_flight).is_none());
+        drop(held);
+        assert_eq!(in_flight.load(Ordering::Acquire), 0);
+        assert!(RelaySlot::take(&in_flight).is_some());
+    }
+}

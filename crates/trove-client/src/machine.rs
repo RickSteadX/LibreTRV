@@ -14,13 +14,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::time::Instant;
-use trove_codec::{Message, RawMessage, RawValue, Secret};
+use trove_codec::{FieldsError, Message, RawMessage, RawValue, Secret, TypedError};
 use trove_frame::Flag;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::choices::{
-    self, FOLLOWUP_AFTER_MESSAGES, IN_GAME_NEEDS_LOCAL_PLAYER, KeepalivePolicy, LoginFinished,
-    Movement, NetEvent, Outgoing, SendFraming, WorldAddress, msgs,
+    self, ClassReply, IN_GAME_NEEDS_LOCAL_PLAYER, KeepalivePolicy, LoginFinished, Logout, Movement,
+    NetEvent, Outgoing, SendFraming, Vec3, WorldAddress, WorldAssignment, msgs,
 };
 use crate::config::{ClientConfig, Limits};
 use crate::error::ClientError;
@@ -29,11 +29,11 @@ use crate::identity::TestIdentity;
 use crate::names::type_name;
 use crate::trace::{Conn, FrameKind, MessageRecord, Stage, Trace};
 
-/// A message (or empty frame) to seal on a connection.
+/// A message to seal on a connection.
 pub(crate) struct OutMsg {
     pub conn: Conn,
     pub framing: SendFraming,
-    /// The encoded message, zeroed when dropped; empty for [`SendFraming::Empty`].
+    /// The encoded message, zeroed when dropped.
     pub payload: Zeroizing<Vec<u8>>,
 }
 
@@ -42,7 +42,7 @@ pub(crate) struct OutMsg {
 pub(crate) enum Connect {
     /// The AS connection, to the checked target the session was created with.
     As,
-    /// The world connection, to the address from `NET_NM` (checked by the guard first).
+    /// The world connection, to the address from `NM_WORLD_INFO` (checked by the guard first).
     World(WorldAddress),
     /// The map-data connection, to the world connection's peer address.
     MapData,
@@ -70,13 +70,23 @@ pub(crate) struct Machine {
     hs_sent: bool,
     hs_accepted: bool,
     login_sent: bool,
-    msgs_after_login: u32,
     resp1: Option<Secret<i64>>,
-    resp2_echo: Option<Secret<Vec<u8>>>,
-    /// The `AUTH_RESP1` token as it stood when the world address arrived (P1 copies it then).
+    /// `AUTH_RESP2` arrived, so the follow-up is due.
+    resp2_seen: bool,
+    /// `AUTH_RESP2` field 1, which the follow-up carries back.
+    followup_token: Option<Secret<u64>>,
+    followup_sent: bool,
+    /// `NM_RECV_LOGIN` arrived, so the presence and the language are due.
+    recv_login_seen: bool,
+    presence_sent: bool,
+    /// `NM_USERNAME` arrived, so the global channel join is due.
+    username_seen: bool,
+    channel_request_sent: bool,
+    /// The `AUTH_RESP1` token as it stood when the world assignment arrived (P1 copies it then).
     world_token: Option<Secret<i64>>,
-    world_addr: Option<WorldAddress>,
-    channel_id: Option<u64>,
+    assignment: Option<WorldAssignment>,
+    /// The chat channels the server joined, in order, without the ones it left.
+    chat_channels: Vec<String>,
 
     // World connection.
     world_requested: bool,
@@ -84,8 +94,7 @@ pub(crate) struct Machine {
     whs_sent: bool,
     whs_accepted: bool,
     done_sent: bool,
-    pre_seen: u32,
-    pre_answered: u32,
+    pre_seen: bool,
     wlogin_sent: bool,
     nonce: Secret<i32>,
     login_token: Option<Secret<i64>>,
@@ -95,6 +104,11 @@ pub(crate) struct Machine {
     joins_sent: bool,
     ready_sent: bool,
     entity: Option<u64>,
+    /// Where the player is: from `WORLD_LOCAL_PLAYER_LOADED`, then from its own movement.
+    position: Option<Vec3>,
+    last_movement: Option<Instant>,
+    /// The class of a `PlayInitSound`, with its actor, until `OnClassChangeComplete` follows.
+    pending_class: Option<(u64, i64)>,
 
     // Map-data connection.
     mapdata_requested: bool,
@@ -130,19 +144,23 @@ impl Machine {
             hs_sent: false,
             hs_accepted: false,
             login_sent: false,
-            msgs_after_login: 0,
             resp1: None,
-            resp2_echo: None,
+            resp2_seen: false,
+            followup_token: None,
+            followup_sent: false,
+            recv_login_seen: false,
+            presence_sent: false,
+            username_seen: false,
+            channel_request_sent: false,
             world_token: None,
-            world_addr: None,
-            channel_id: None,
+            assignment: None,
+            chat_channels: Vec::new(),
             world_requested: false,
             world_up: false,
             whs_sent: false,
             whs_accepted: false,
             done_sent: false,
-            pre_seen: 0,
-            pre_answered: 0,
+            pre_seen: false,
             wlogin_sent: false,
             nonce: Secret::new(choices::session_nonce()),
             login_token: None,
@@ -152,6 +170,9 @@ impl Machine {
             joins_sent: false,
             ready_sent: false,
             entity: None,
+            position: None,
+            last_movement: None,
+            pending_class: None,
             mapdata_requested: false,
             mapdata_up: false,
             pla_sent: false,
@@ -192,12 +213,24 @@ impl Machine {
         self.entity
     }
 
-    pub(crate) fn world_address(&self) -> Option<&WorldAddress> {
-        self.world_addr.as_ref()
+    pub(crate) fn own_position(&self) -> Option<Vec3> {
+        self.position
     }
 
-    pub(crate) fn channel_id(&self) -> Option<u64> {
-        self.channel_id
+    pub(crate) fn world_address(&self) -> Option<&WorldAddress> {
+        self.assignment.as_ref().map(|a| &a.address)
+    }
+
+    pub(crate) fn world_id(&self) -> Option<i64> {
+        self.assignment.as_ref().and_then(|a| a.world_id)
+    }
+
+    pub(crate) fn world_kind(&self) -> Option<u32> {
+        self.assignment.as_ref().and_then(|a| a.world_kind)
+    }
+
+    pub(crate) fn chat_channels(&self) -> &[String] {
+        &self.chat_channels
     }
 
     pub(crate) fn started(&self) -> Instant {
@@ -218,7 +251,7 @@ impl Machine {
         match stage {
             Stage::AsConnect => self.as_up || self.hs_sent,
             Stage::AsHandshake => self.hs_accepted,
-            Stage::AsLogin => self.world_addr.is_some(),
+            Stage::AsLogin => self.assignment.is_some(),
             Stage::WorldConnect => self.world_up || self.whs_sent,
             Stage::WorldHandshake => self.done_sent,
             Stage::WorldLogin => self.login_token.is_some(),
@@ -236,17 +269,15 @@ impl Machine {
         match self.current {
             Stage::AsConnect => "the TCP connection to the auth server",
             Stage::AsHandshake => "AUTH_HANDSHAKE_ACK",
-            Stage::AsLogin => "a world assignment (host:port in NET_NM)",
+            Stage::AsLogin => "a world assignment (NM_WORLD_INFO in NET_NM)",
             Stage::WorldConnect => "the TCP connection to the world server",
             Stage::WorldHandshake => "WORLD_HANDSHAKE_ACK",
             Stage::WorldLogin if !self.wlogin_sent => "WORLD_PRE_CHALLENGE",
             Stage::WorldLogin => "WORLD_LOGIN_FINISHED",
             Stage::MapData if !self.mapdata_up => "the map-data TCP connection",
             Stage::MapData => "WORLD_POST_LOGIN_ACK_ACK",
-            Stage::JoinWorld if self.world_data_seen && !self.ready_due => {
-                "the WORLD_READY delay after WORLD_DATA"
-            }
-            Stage::JoinWorld => "WORLD_DATA or WORLD_MAP_DATA",
+            Stage::JoinWorld if !self.world_data_seen => "WORLD_DATA",
+            Stage::JoinWorld => "WORLD_MAP_DATA or the WORLD_READY delay after WORLD_DATA",
             Stage::LoadPlayer => "WORLD_LOCAL_PLAYER_LOADED",
             Stage::InGame => "an event",
         }
@@ -357,19 +388,10 @@ impl Machine {
             }
             self.record_received(conn, raw.type_id, bytes.len(), flag, now);
         }
-        // P1 counts every AS message after its login was sent, the one that triggered the login
-        // excluded (msg §3.1).
-        let counts_for_followup = conn == Conn::As && self.login_sent;
         match conn {
             Conn::As => self.on_as(raw, bytes, now)?,
             Conn::World => self.on_world(raw, bytes, now)?,
             Conn::MapData => self.on_mapdata(raw, bytes, now)?,
-        }
-        if counts_for_followup && self.msgs_after_login < FOLLOWUP_AFTER_MESSAGES {
-            self.msgs_after_login += 1;
-            if self.msgs_after_login == FOLLOWUP_AFTER_MESSAGES {
-                self.followup(now);
-            }
         }
         self.progress(now);
         Ok(())
@@ -423,7 +445,7 @@ impl Machine {
             Conn::As
                 if choices::AS_CLOSE_BEFORE_ASSIGNMENT_IS_REFUSAL
                     && self.login_sent
-                    && self.world_addr.is_none() =>
+                    && self.assignment.is_none() =>
             {
                 Err(ClientError::LoginRefused {
                     conn,
@@ -435,41 +457,31 @@ impl Machine {
                 stage: self.current,
             }),
         };
+        if conn == Conn::As {
+            self.as_up = false;
+        }
         self.progress(now);
         result
     }
 
-    /// Queues one movement step (in game only).
+    /// Queues one `MovementUpdate` (in game only).
     pub(crate) fn queue_movement(
         &mut self,
         step: &Movement,
         now: Instant,
     ) -> Result<(), ClientError> {
-        if self.ended {
-            return Err(ClientError::Ended);
-        }
-        if !self.in_game() {
-            return Err(ClientError::WrongStage {
-                stage: self.current,
-                what: "movement is sent in game only",
+        let entity = self.in_game_entity("movement is sent in game only")?;
+        // The interval is the time since the previous MovementUpdate; the first one gets the
+        // nominal interval (INFERRED: S1 does not show what the real client's first one carries).
+        let interval = self
+            .last_movement
+            .map_or(choices::MOVEMENT_INTERVAL, |last| {
+                now.saturating_duration_since(last)
             });
-        }
-        let entity = self.entity.ok_or(ClientError::WrongStage {
-            stage: self.current,
-            what: "the player's entity id is not known",
-        })?;
-        self.send(
-            Outgoing::PositionUpdate,
-            choices::position_update(entity, step.position),
-            now,
-        );
-        if let Some(rotation) = step.rotation {
-            self.send(
-                Outgoing::RotationUpdate,
-                choices::rotation_update(entity, rotation, step.velocity),
-                now,
-            );
-        }
+        self.last_movement = Some(now);
+        let event = NetEvent::movement_update(step, self.clock(now), interval.as_secs_f32());
+        self.send(Outgoing::NetEvent, choices::net_event(entity, &event), now);
+        self.position = Some(step.position);
         Ok(())
     }
 
@@ -479,37 +491,51 @@ impl Machine {
         event: &NetEvent,
         now: Instant,
     ) -> Result<(), ClientError> {
+        let entity = self.in_game_entity("net events are sent in game only")?;
+        self.send(Outgoing::NetEvent, choices::net_event(entity, event), now);
+        Ok(())
+    }
+
+    /// Queues the logout notice, when there is an AS connection whose login went out. Returns
+    /// whether it was queued.
+    pub(crate) fn queue_logout(&mut self, how: Logout, now: Instant) -> bool {
+        if !(self.as_up && self.login_sent) {
+            return false;
+        }
+        self.send(Outgoing::Logout, choices::logout(how), now);
+        true
+    }
+
+    /// The own entity, or why nothing can be sent as it.
+    fn in_game_entity(&self, what: &'static str) -> Result<u64, ClientError> {
         if self.ended {
             return Err(ClientError::Ended);
         }
         if !self.in_game() {
             return Err(ClientError::WrongStage {
                 stage: self.current,
-                what: "net events are sent in game only",
+                what,
             });
         }
-        let entity = self.entity.ok_or(ClientError::WrongStage {
+        self.entity.ok_or(ClientError::WrongStage {
             stage: self.current,
             what: "the player's entity id is not known",
-        })?;
-        self.send(Outgoing::NetEvent, choices::net_event(entity, event), now);
-        Ok(())
+        })
+    }
+
+    /// The client's clock, as `AUTH_PING` and `MovementUpdate` carry it.
+    fn clock(&self, now: Instant) -> f64 {
+        choices::clock_seconds(now.saturating_duration_since(self.started))
     }
 
     // ----- per-connection handlers ---------------------------------------------------------------
 
     fn on_as(&mut self, raw: &RawMessage, bytes: &Bytes, now: Instant) -> Result<(), ClientError> {
         let id = raw.type_id;
-        // P1 only sees challenges on the world and map-data connections (msg §2.1); one on the AS
+        // The official server challenges on world connections only (login §5); one on the AS
         // connection is just as foreign to troved, so it ends the session too.
         if choices::is_xc_challenge(id) {
             return Err(ClientError::XcChallenge { conn: Conn::As });
-        }
-        if choices::is_version_rejection(id) {
-            return Err(ClientError::VersionRejected {
-                conn: Conn::As,
-                detail: type_name(id).unwrap_or("version rejection message"),
-            });
         }
         if id == msgs::AuthHandshakeAck::TYPE_ID {
             if self.hs_accepted {
@@ -531,16 +557,28 @@ impl Machine {
                 None => self.note("AUTH_RESP1 without an integer field 0 was ignored"),
             }
         } else if id == msgs::AuthResp2::TYPE_ID {
-            match choices::resp2_echo(bytes) {
-                Some(echo) => self.resp2_echo = Some(Secret::new(echo.to_vec())),
-                None => self.note("AUTH_RESP2 is shorter than 18 bytes: nothing to echo"),
+            if self.resp2_seen {
+                self.note("a second AUTH_RESP2 was ignored");
+            } else {
+                self.resp2_seen = true;
+                self.followup_token = choices::followup_token(raw).map(Secret::new);
+                if self.followup_token.is_none() {
+                    self.note(
+                        "AUTH_RESP2 without an unsigned field 1: the follow-up leaves it out",
+                    );
+                }
             }
         } else if id == msgs::NetNm::TYPE_ID {
             self.on_nm(raw, bytes.len())?;
         } else if id == msgs::NetKeepalive::TYPE_ID {
-            self.on_keepalive(Conn::As, raw, now);
+            self.on_keepalive(Conn::As, now);
+        } else if id == msgs::AuthPing::TYPE_ID {
+            if self.in_game() {
+                self.push_event(Event::PingAnswered {
+                    clock: choices::ping_clock(raw),
+                });
+            }
         } else {
-            // AUTH_QUEUE and AUTH_USER_ACK_REQ only show in the trace, as P1 only logs them.
             self.other(Conn::As, raw, bytes.len());
         }
         Ok(())
@@ -548,48 +586,96 @@ impl Machine {
 
     fn on_nm(&mut self, raw: &RawMessage, len: usize) -> Result<(), ClientError> {
         if !self.login_sent {
-            self.note("NET_NM before AUTH_LOGIN was not scanned (P1 scans after its login)");
+            self.note("NET_NM before AUTH_LOGIN was ignored");
             return Ok(());
         }
-        let scan = choices::scan_nm_with(raw, self.limits.parse_limits());
-        if let Some(channel) = scan.channel_id {
-            self.channel_id = Some(channel);
-        }
-        if let Some(bad) = scan.bad_address {
-            if self.world_addr.is_none() {
-                return Err(ClientError::Protocol {
+        let limits = self.limits.parse_limits();
+        let inner = msgs::NetNm::from_raw_with(raw, limits).and_then(|nm| nm.inner_with(limits));
+        match inner {
+            Ok(inner) => self.on_nm_inner(inner)?,
+            Err(TypedError::TooManyFields { .. })
+            | Err(TypedError::Nested {
+                error: FieldsError::TooManyFields { .. },
+                ..
+            }) => {
+                return Err(ClientError::Limit {
                     conn: Conn::As,
-                    detail: format!("NET_NM names the world address {bad}, whose port is invalid"),
+                    what: "fields in one message",
+                    limit: u64::try_from(limits.max_fields).unwrap_or(u64::MAX),
                 });
             }
-            self.note(format!(
-                "a later NET_NM names {bad}, whose port is invalid; ignored"
-            ));
-        }
-        if let Some(address) = scan.address {
-            match &self.world_addr {
-                None => {
-                    // P1 hands the token to the world connection when it finds the address, so
-                    // an AUTH_RESP1 arriving later does not count (msg §3.1).
-                    self.world_token = self.resp1.clone();
-                    if self.world_token.is_none() {
-                        self.note(
-                            "no AUTH_RESP1 before the world address: WORLD_LOGIN carries token 0, as P1",
-                        );
-                    }
-                    self.world_addr = Some(address);
-                }
-                Some(current) if *current == address => {}
-                Some(_) if self.in_game() => self.push_event(Event::WorldReassigned {
-                    address: address.to_string(),
-                }),
-                Some(_) => self.note(format!(
-                    "a later NET_NM names another world address ({address}); not followed"
-                )),
-            }
+            Err(error) => self.note(format!(
+                "a NET_NM that does not decode was ignored ({error})"
+            )),
         }
         if self.in_game() {
             self.other(Conn::As, raw, len);
+        }
+        Ok(())
+    }
+
+    fn on_nm_inner(&mut self, inner: msgs::NetNmInner) -> Result<(), ClientError> {
+        match inner {
+            msgs::NetNmInner::NmRecvLogin(_) => self.recv_login_seen = true,
+            // The account's name is personal: it is neither kept nor shown.
+            msgs::NetNmInner::NmUsername(_) => self.username_seen = true,
+            msgs::NetNmInner::ChannelJoin(join) => {
+                if !self.chat_channels.contains(&join.channel_name) {
+                    if self.chat_channels.len() < choices::MAX_CHAT_CHANNELS {
+                        self.chat_channels.push(join.channel_name);
+                    } else {
+                        self.note("a chat channel past the channel limit was not kept");
+                    }
+                }
+            }
+            msgs::NetNmInner::NmChannelLeft(left) => {
+                self.chat_channels
+                    .retain(|channel| *channel != left.channel_name);
+            }
+            msgs::NetNmInner::NmWorldInfo(info) => self.on_world_info(&info)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn on_world_info(&mut self, info: &msgs::NmWorldInfo) -> Result<(), ClientError> {
+        let assignment = match choices::world_assignment(info) {
+            Ok(assignment) => assignment,
+            Err(text) if self.assignment.is_none() => {
+                return Err(ClientError::Protocol {
+                    conn: Conn::As,
+                    detail: format!(
+                        "NM_WORLD_INFO names the world address {text:?}, which is not <host>:<port> with a port from 1 to 65535"
+                    ),
+                });
+            }
+            Err(text) => {
+                self.note(format!(
+                    "a later NM_WORLD_INFO names the world address {text:?}, which is not <host>:<port>; ignored"
+                ));
+                return Ok(());
+            }
+        };
+        match &self.assignment {
+            None => {
+                // P1 hands the token to the world connection when it finds the address, so an
+                // AUTH_RESP1 arriving later does not count (msg §3.1).
+                self.world_token = self.resp1.clone();
+                if self.world_token.is_none() {
+                    self.note(
+                        "no AUTH_RESP1 before the world assignment: WORLD_LOGIN carries token 0, as P1",
+                    );
+                }
+                self.assignment = Some(assignment);
+            }
+            Some(current) if current.address == assignment.address => {}
+            Some(_) if self.in_game() => self.push_event(Event::WorldReassigned {
+                address: assignment.address.to_string(),
+            }),
+            Some(_) => self.note(format!(
+                "a later NM_WORLD_INFO names another world address ({}); not followed",
+                assignment.address
+            )),
         }
         Ok(())
     }
@@ -623,7 +709,10 @@ impl Machine {
                 });
             }
         } else if id == msgs::WorldPreChallenge::TYPE_ID {
-            self.pre_seen = self.pre_seen.saturating_add(1);
+            if self.pre_seen {
+                self.note("a second WORLD_PRE_CHALLENGE was ignored");
+            }
+            self.pre_seen = true;
         } else if id == msgs::WorldLoginFinished::TYPE_ID {
             if self.login_token.is_some() {
                 self.note("a second WORLD_LOGIN_FINISHED was ignored");
@@ -651,14 +740,19 @@ impl Machine {
             self.other(Conn::World, raw, bytes.len());
         } else if id == msgs::WorldLocalPlayerLoaded::TYPE_ID {
             match choices::local_player_entity(raw) {
-                Some(entity) => self.entity = Some(entity),
+                Some(entity) => {
+                    self.entity = Some(entity);
+                    if let Some(position) = choices::local_player_position(raw) {
+                        self.position = Some(position);
+                    }
+                }
                 None => self.note(
                     "WORLD_LOCAL_PLAYER_LOADED without a non-zero wire-3 field 0 was ignored, as P1 does",
                 ),
             }
             self.other(Conn::World, raw, bytes.len());
         } else if id == msgs::NetKeepalive::TYPE_ID {
-            self.on_keepalive(Conn::World, raw, now);
+            self.on_keepalive(Conn::World, now);
         } else {
             self.content(Conn::World, raw, bytes.len());
         }
@@ -685,28 +779,37 @@ impl Machine {
         } else if id == msgs::WorldMapData::TYPE_ID {
             self.map_data_seen = true;
             self.other(Conn::MapData, raw, bytes.len());
+        } else if id == msgs::MapdataPing::TYPE_ID {
+            let answered = self.keepalive == KeepalivePolicy::Ping;
+            if answered {
+                self.send(
+                    Outgoing::MapDataPingEcho,
+                    choices::mapdata_ping_echo(raw),
+                    now,
+                );
+            }
+            if self.in_game() {
+                self.push_event(Event::MapDataPing { answered });
+            }
         } else if id == msgs::NetKeepalive::TYPE_ID {
-            self.on_keepalive(Conn::MapData, raw, now);
+            self.on_keepalive(Conn::MapData, now);
         } else {
             self.other(Conn::MapData, raw, bytes.len());
         }
         Ok(())
     }
 
-    fn on_keepalive(&mut self, conn: Conn, raw: &RawMessage, now: Instant) {
-        if !self.in_game() {
-            return;
-        }
-        let answered = self.keepalive == KeepalivePolicy::Echo;
+    /// A keepalive: on the AS the clock ping answers it, from the login on, as the real client
+    /// does (login §3.5); on the other connections it is only reported.
+    fn on_keepalive(&mut self, conn: Conn, now: Instant) {
+        let answered = conn == Conn::As && self.keepalive == KeepalivePolicy::Ping;
         if answered {
-            self.send_on(
-                conn,
-                Outgoing::KeepaliveEcho,
-                choices::keepalive_echo(raw),
-                now,
-            );
+            let clock = self.clock(now);
+            self.send(Outgoing::AuthPing, choices::auth_ping(clock), now);
         }
-        self.push_event(Event::Keepalive { conn, answered });
+        if self.in_game() {
+            self.push_event(Event::Keepalive { conn, answered });
+        }
     }
 
     /// World content: entity events from the first `WORLD_DATA` on (P1 hands these to its API
@@ -716,56 +819,92 @@ impl Machine {
             return;
         }
         let id = raw.type_id;
-        let event = if id == msgs::WorldSpawnEntity::TYPE_ID {
+        let mut events = Vec::new();
+        if id == msgs::WorldSpawnEntity::TYPE_ID {
             let spawn = choices::parse_spawn(raw);
-            Some(Event::EntitySpawned {
+            events.push(Event::EntitySpawned {
                 entity_id: spawn.entity_id,
-                type_name: spawn.type_name,
+                asset_path: spawn.asset_path,
                 position: spawn.position,
                 is_self: false,
-            })
-        } else if id == msgs::WorldPositionUpdate::TYPE_ID
-            || id == msgs::WorldEntityPosition::TYPE_ID
-        {
-            choices::parse_entity_position_with(raw, self.limits.parse_limits()).map(
-                |(entity_id, position)| Event::EntityMoved {
+            });
+        } else if id == msgs::WorldEntityPosition::TYPE_ID {
+            if let Some((entity_id, cell)) = choices::entity_left(raw) {
+                events.push(Event::EntityLeft {
                     entity_id,
-                    position,
-                    via: type_name(id).unwrap_or("WORLD_POSITION_UPDATE"),
+                    cell,
                     is_self: false,
-                },
-            )
-        } else if id == msgs::WorldRotationUpdate::TYPE_ID {
-            choices::parse_rotation_with(raw, self.limits.parse_limits()).map(
-                |(entity_id, rotation, velocity)| Event::EntityRotated {
+                });
+            }
+        } else if id == msgs::WorldPlayerFullData::TYPE_ID {
+            if let Some(entity_id) = choices::player_entity(raw) {
+                events.push(Event::PlayerArrived {
                     entity_id,
-                    rotation,
-                    velocity,
+                    position: choices::player_position(raw, self.limits.max_inflated_len),
                     is_self: false,
-                },
-            )
-        } else if id == msgs::WorldNetEvent::TYPE_ID {
-            match choices::class_change(raw) {
-                Some((entity_id, class)) => Some(Event::ClassChanged {
+                });
+            }
+        } else if id == msgs::WorldPlayerRemoved::TYPE_ID {
+            if let Some(entity_id) = choices::player_entity(raw) {
+                events.push(Event::PlayerLeft {
                     entity_id,
-                    class,
                     is_self: false,
-                }),
-                None => {
-                    let info = choices::parse_net_event(raw);
-                    Some(Event::NetEvent {
-                        entity_id: info.entity_id,
-                        name: info.name,
-                        params_len: info.params_len,
-                    })
+                });
+            }
+        } else if id == msgs::WorldEntityUpdate::TYPE_ID {
+            if let Some((entity_id, components)) = choices::entity_update(raw) {
+                if let Some(transform) = choices::update_transform(components) {
+                    events.push(Event::EntityMoved {
+                        entity_id,
+                        position: transform.position,
+                        velocity: transform.velocity,
+                        rotation: transform.rotation,
+                        is_self: false,
+                    });
+                }
+                if let Some(class) = choices::update_active_class(components) {
+                    events.push(Event::ClassChanged {
+                        entity_id,
+                        class: Some(class),
+                        is_self: false,
+                    });
                 }
             }
-        } else {
-            None
-        };
-        match event {
-            Some(event) => self.push_event(event),
-            None => self.other(conn, raw, len),
+        } else if id == msgs::WorldNetEvent::TYPE_ID {
+            events.push(self.net_event(raw));
+        }
+        if events.is_empty() {
+            self.other(conn, raw, len);
+        }
+        for event in events {
+            self.push_event(event);
+        }
+    }
+
+    /// A net event from the server: the end of a class switch, or a generic event.
+    fn net_event(&mut self, raw: &RawMessage) -> Event {
+        match choices::class_reply(raw) {
+            Some((actor, ClassReply::InitSound { class })) => {
+                self.pending_class = Some((actor, class));
+            }
+            Some((actor, ClassReply::ChangeComplete)) => {
+                let class = self
+                    .pending_class
+                    .take_if(|(pending, _)| *pending == actor)
+                    .map(|(_, class)| class);
+                return Event::ClassChanged {
+                    entity_id: actor,
+                    class,
+                    is_self: false,
+                };
+            }
+            Some((_, ClassReply::SubclassComplete)) | None => {}
+        }
+        let info = choices::parse_net_event(raw);
+        Event::NetEvent {
+            entity_id: info.entity_id,
+            name: info.name,
+            params_len: info.params_len,
         }
     }
 
@@ -800,23 +939,6 @@ impl Machine {
 
     // ----- sending -----------------------------------------------------------------------------
 
-    /// The session-data follow-up, due after the second message following the login (msg §3.1).
-    fn followup(&mut self, now: Instant) {
-        let echo = self.resp2_echo.as_ref().and_then(|echo| {
-            <[u8; choices::RESP2_ECHO_LEN]>::try_from(echo.expose().as_slice()).ok()
-        });
-        match echo {
-            Some(mut echo) => {
-                let message = choices::login_followup(self.identity.account_id(), &echo);
-                echo.zeroize();
-                self.send(Outgoing::LoginFollowup, message, now);
-            }
-            None => self.note(
-                "no AUTH_RESP2 among the first two messages after AUTH_LOGIN: no follow-up, as P1",
-            ),
-        }
-    }
-
     /// Moves the stage marker past reached stages, sends whatever the facts make due (so each
     /// send is recorded in the stage it belongs to), then moves the marker again.
     fn progress(&mut self, now: Instant) {
@@ -836,9 +958,26 @@ impl Machine {
             let message = choices::auth_login(&self.identity);
             self.send(Outgoing::AuthLogin, message, now);
         }
+        if allowed >= Stage::AsLogin && self.login_sent && self.resp2_seen && !self.followup_sent {
+            self.followup_sent = true;
+            let token = self.followup_token.as_ref().map(|t| *t.expose());
+            let message = choices::login_followup(self.identity.account_id(), token);
+            self.send(Outgoing::LoginFollowup, message, now);
+        }
+        if allowed >= Stage::AsLogin && self.recv_login_seen && !self.presence_sent {
+            self.presence_sent = true;
+            self.send(Outgoing::SessionData, choices::set_presence(), now);
+            let message = choices::set_language(choices::LANGUAGE);
+            self.send(Outgoing::SessionData, message, now);
+        }
+        if allowed >= Stage::AsLogin && self.username_seen && !self.channel_request_sent {
+            self.channel_request_sent = true;
+            let message = choices::global_channel_join(choices::GLOBAL_CHANNEL);
+            self.send(Outgoing::SessionData, message, now);
+        }
         if allowed >= Stage::WorldConnect
             && !self.world_requested
-            && let Some(address) = self.world_addr.clone()
+            && let Some(address) = self.world_address().cloned()
         {
             self.world_requested = true;
             self.actions.push_back(Connect::World(address));
@@ -856,17 +995,11 @@ impl Machine {
                 now,
             );
         }
-        if allowed >= Stage::WorldLogin && self.done_sent {
-            while self.pre_answered < self.pre_seen {
-                self.pre_answered += 1;
-                self.send_empty(Outgoing::PreChallengeReply, now);
-                if !self.wlogin_sent {
-                    self.wlogin_sent = true;
-                    let token = self.world_token.as_ref().map_or(0, |t| *t.expose());
-                    let message = choices::world_login(&self.identity, token, *self.nonce.expose());
-                    self.send(Outgoing::WorldLogin, message, now);
-                }
-            }
+        if allowed >= Stage::WorldLogin && self.done_sent && self.pre_seen && !self.wlogin_sent {
+            self.wlogin_sent = true;
+            let token = self.world_token.as_ref().map_or(0, |t| *t.expose());
+            let message = choices::world_login(&self.identity, token, *self.nonce.expose());
+            self.send(Outgoing::WorldLogin, message, now);
         }
         if allowed >= Stage::MapData && self.login_token.is_some() && !self.mapdata_requested {
             self.mapdata_requested = true;
@@ -881,21 +1014,22 @@ impl Machine {
         }
         if allowed >= Stage::JoinWorld && self.ack_ack && !self.joins_sent {
             self.joins_sent = true;
-            let channel = match self.channel_id {
-                Some(channel) => channel,
+            let world_id = match self.world_id() {
+                Some(world_id) => world_id,
                 None => {
-                    self.note(
-                        "no $Channel_World# number seen: WORLD_CHANNEL_JOIN carries 0, as P1",
-                    );
+                    self.note("NM_WORLD_INFO named no world id: WORLD_CHANNEL_JOIN carries none");
                     0
                 }
             };
-            self.send(Outgoing::ChannelJoin, choices::channel_join(channel), now);
+            self.send(Outgoing::ChannelJoin, choices::channel_join(world_id), now);
             self.send(Outgoing::ChannelJoin2, choices::channel_join2(), now);
         }
+        // WORLD_READY needs WORLD_DATA, then map data or the timer it started: in S1 it always
+        // followed both (login §4.1).
         if allowed >= Stage::JoinWorld
             && self.joins_sent
             && !self.ready_sent
+            && self.world_data_seen
             && (self.map_data_seen || self.ready_due)
         {
             self.ready_sent = true;
@@ -935,17 +1069,10 @@ impl Machine {
         }
     }
 
-    /// Queues `message` on the connection [`choices::connection`] names for it.
-    fn send(&mut self, out: Outgoing, message: RawMessage, now: Instant) {
-        match choices::connection(out) {
-            Some(conn) => self.send_on(conn, out, message, now),
-            None => self.note("an outgoing message without a connection was dropped"),
-        }
-    }
-
     /// Encodes `message` into a zeroed-on-drop buffer, scrubs the intermediate copy and queues it
-    /// on `conn`.
-    fn send_on(&mut self, conn: Conn, out: Outgoing, message: RawMessage, now: Instant) {
+    /// on the connection [`choices::connection`] names for it.
+    fn send(&mut self, out: Outgoing, message: RawMessage, now: Instant) {
+        let conn = choices::connection(out);
         let framing = choices::framing(out);
         let type_id = message.type_id;
         let Some(payload) = encode_scrubbed(message) else {
@@ -955,24 +1082,11 @@ impl Machine {
             ));
             return;
         };
-        self.record_sent(conn, Some(type_id), payload.len(), framing.kind(), now);
+        self.record_sent(conn, type_id, payload.len(), framing.kind(), now);
         self.sends.push_back(OutMsg {
             conn,
             framing,
             payload,
-        });
-    }
-
-    fn send_empty(&mut self, out: Outgoing, now: Instant) {
-        let Some(conn) = choices::connection(out) else {
-            return;
-        };
-        let framing = choices::framing(out);
-        self.record_sent(conn, None, 0, framing.kind(), now);
-        self.sends.push_back(OutMsg {
-            conn,
-            framing,
-            payload: Zeroizing::new(Vec::new()),
         });
     }
 
@@ -985,7 +1099,7 @@ impl Machine {
     fn record_sent(
         &mut self,
         conn: Conn,
-        type_id: Option<u32>,
+        type_id: u32,
         len: usize,
         frame: FrameKind,
         now: Instant,
@@ -997,7 +1111,7 @@ impl Machine {
             conn,
             at_ms: self.ms(now),
             type_id,
-            name: type_id.and_then(type_name),
+            name: type_name(type_id),
             len,
             frame,
         };
@@ -1016,7 +1130,7 @@ impl Machine {
         let record = MessageRecord {
             conn,
             at_ms: self.ms(now),
-            type_id: Some(type_id),
+            type_id,
             name: type_name(type_id),
             len,
             frame: match flag {
@@ -1089,36 +1203,63 @@ mod tests {
         m.message(conn, Flag::Plain, &raw, &bytes, Instant::now())
     }
 
+    fn feed_raw(m: &mut Machine, conn: Conn, raw: RawMessage) -> Result<(), ClientError> {
+        let bytes = Bytes::from(raw.encode().expect("encodes"));
+        m.message(conn, Flag::Plain, &raw, &bytes, Instant::now())
+    }
+
     /// Drains the queued sends as `(conn, framing, type id)`.
-    fn sent(m: &mut Machine) -> Vec<(Conn, SendFraming, Option<u32>)> {
+    fn sent(m: &mut Machine) -> Vec<(Conn, SendFraming, u32)> {
+        sent_messages(m)
+            .into_iter()
+            .map(|(conn, framing, raw)| (conn, framing, raw.type_id))
+            .collect()
+    }
+
+    fn sent_messages(m: &mut Machine) -> Vec<(Conn, SendFraming, RawMessage)> {
         std::iter::from_fn(|| m.take_send())
             .map(|out| {
-                let type_id = (!out.payload.is_empty()).then(|| {
-                    RawMessage::parse(out.payload.to_vec())
-                        .expect("our own messages parse")
-                        .type_id
-                });
-                (out.conn, out.framing, type_id)
+                let raw = RawMessage::parse(out.payload.to_vec()).expect("our own messages parse");
+                (out.conn, out.framing, raw)
             })
             .collect()
     }
 
-    fn nm_assigning(address: &str, channel: u64) -> Vec<RawField> {
-        let inner = vec![
-            RawField::text(0, address),
-            RawField::text(1, &format!("$Channel_World#{channel}")),
-        ];
-        vec![
-            RawField::nested(1, &inner),
-            RawField::new(2, RawValue::Varint(u64::from(msgs::NmWorldInfo::TYPE_ID))),
-        ]
+    fn nm(inner: impl Into<msgs::NetNmInner>) -> RawMessage {
+        let mut envelope = msgs::NetNm::wrap(inner);
+        envelope.unknown_0 = Some(7);
+        envelope.to_raw()
     }
 
-    fn resp2_fields() -> Vec<RawField> {
-        vec![RawField::bytes(0, vec![0xaa; 7]), RawField::uint(1, 5)]
+    fn world_info(address: &str) -> RawMessage {
+        nm(msgs::NmWorldInfo {
+            address: address.to_owned(),
+            world_id: Some(-81),
+            unknown_3: "*".to_owned(),
+            world_kind: Some(10),
+            unknown_6: Some(-1),
+            unknown_7: Some(32),
+            unknown_fields: Vec::new(),
+        })
     }
 
-    /// Runs the AS part up to the world assignment.
+    fn resp2() -> RawMessage {
+        msgs::AuthResp2 {
+            followup_token: Some(5),
+            unknown_2: Some(6),
+            unknown_fields: Vec::new(),
+        }
+        .to_raw()
+    }
+
+    fn session_data_inner(raw: &RawMessage) -> u32 {
+        msgs::AuthSessionData::from_raw(raw)
+            .expect("typed")
+            .inner_type
+            .expect("inner type")
+    }
+
+    /// Runs the AS part up to the world assignment, in the order of login §1.1.
     fn through_as(m: &mut Machine) {
         let now = Instant::now();
         m.allow(Stage::InGame, now);
@@ -1126,11 +1267,7 @@ mod tests {
         m.connected(Conn::As, now);
         assert_eq!(
             sent(m),
-            vec![(
-                Conn::As,
-                SendFraming::Plain,
-                Some(msgs::AuthHandshake::TYPE_ID)
-            )]
+            vec![(Conn::As, SendFraming::Plain, msgs::AuthHandshake::TYPE_ID)]
         );
         feed(
             m,
@@ -1141,11 +1278,7 @@ mod tests {
         .expect("ack");
         assert_eq!(
             sent(m),
-            vec![(
-                Conn::As,
-                SendFraming::LoginPair,
-                Some(msgs::AuthLogin::TYPE_ID)
-            )]
+            vec![(Conn::As, SendFraming::LoginPair, msgs::AuthLogin::TYPE_ID)]
         );
         feed(
             m,
@@ -1155,23 +1288,93 @@ mod tests {
         )
         .expect("resp1");
         assert!(sent(m).is_empty());
-        feed(m, Conn::As, msgs::AuthResp2::TYPE_ID, resp2_fields()).expect("resp2");
+        feed_raw(m, Conn::As, resp2()).expect("resp2");
+        let followup = sent_messages(m);
+        assert_eq!(followup.len(), 1, "the follow-up goes out on AUTH_RESP2");
         assert_eq!(
-            sent(m),
-            vec![(
-                Conn::As,
-                SendFraming::RawPair,
-                Some(msgs::AuthSessionData::TYPE_ID)
-            )],
-            "the follow-up goes out after the second message"
+            (followup[0].0, followup[0].1),
+            (Conn::As, SendFraming::RawPair)
         );
-        feed(
+        assert_eq!(
+            session_data_inner(&followup[0].2),
+            msgs::SdLoginFollowup::TYPE_ID
+        );
+
+        feed_raw(
             m,
             Conn::As,
-            msgs::NetNm::TYPE_ID,
-            nm_assigning("127.0.0.1:37001", 123),
+            nm(msgs::NmRequestName {
+                unknown_0: Some(3),
+                unknown_fields: Vec::new(),
+            }),
         )
-        .expect("nm");
+        .expect("request name");
+        feed_raw(
+            m,
+            Conn::As,
+            nm(msgs::NmLoginQueue {
+                unknown_0: Some(true),
+                unknown_2: Some(-1),
+                unknown_fields: Vec::new(),
+            }),
+        )
+        .expect("queue");
+        assert!(sent(m).is_empty());
+        feed_raw(
+            m,
+            Conn::As,
+            nm(msgs::NmRecvLogin {
+                cluster_name: "cluster-a".to_owned(),
+                unknown_fields: Vec::new(),
+            }),
+        )
+        .expect("recv login");
+        let inners: Vec<u32> = sent_messages(m)
+            .iter()
+            .map(|(conn, framing, raw)| {
+                assert_eq!((*conn, *framing), (Conn::As, SendFraming::Plain));
+                session_data_inner(raw)
+            })
+            .collect();
+        assert_eq!(
+            inners,
+            [msgs::SdSetPresence::TYPE_ID, msgs::SdSetLanguage::TYPE_ID]
+        );
+        feed_raw(
+            m,
+            Conn::As,
+            nm(msgs::NmUsername {
+                name: "player1".into(),
+                unknown_1: Some(77),
+                unknown_fields: Vec::new(),
+            }),
+        )
+        .expect("username");
+        let join = sent_messages(m);
+        assert_eq!(join.len(), 1);
+        assert_eq!(session_data_inner(&join[0].2), msgs::ChannelJoin::TYPE_ID);
+        feed_raw(
+            m,
+            Conn::As,
+            nm(msgs::NmAck {
+                unknown_fields: Vec::new(),
+            }),
+        )
+        .expect("ack");
+        for channel in ["$Channel_World#-81", "$Channel_Say#-81"] {
+            feed_raw(
+                m,
+                Conn::As,
+                nm(msgs::ChannelJoin {
+                    channel_name: channel.to_owned(),
+                    channel_class: Some(channel[..channel.len() - 4].to_owned()),
+                    unknown_fields: Vec::new(),
+                }),
+            )
+            .expect("channel");
+        }
+        feed_raw(m, Conn::As, world_info("127.0.0.1:37001")).expect("world info");
+        assert!(sent(m).is_empty());
         assert_eq!(m.current(), Stage::WorldConnect);
         assert_eq!(
             m.take_action(),
@@ -1179,6 +1382,15 @@ mod tests {
                 host: Host::Ip("127.0.0.1".parse().expect("ip")),
                 port: 37001
             }))
+        );
+        assert_eq!(m.world_id(), Some(-81));
+        assert_eq!(m.world_kind(), Some(10));
+        assert_eq!(
+            m.chat_channels(),
+            [
+                "$Channel_World#-81".to_owned(),
+                "$Channel_Say#-81".to_owned()
+            ]
         );
     }
 
@@ -1190,14 +1402,14 @@ mod tests {
             vec![(
                 Conn::World,
                 SendFraming::Plain,
-                Some(msgs::WorldHandshake::TYPE_ID)
+                msgs::WorldHandshake::TYPE_ID
             )]
         );
         feed(
             m,
             Conn::World,
             msgs::WorldHandshakeAck::TYPE_ID,
-            vec![RawField::uint(0, 1)],
+            vec![RawField::new(0, RawValue::One)],
         )
         .expect("ack");
         assert_eq!(
@@ -1205,26 +1417,30 @@ mod tests {
             vec![(
                 Conn::World,
                 SendFraming::Plain,
-                Some(msgs::WorldHandshakeDone::TYPE_ID)
+                msgs::WorldHandshakeDone::TYPE_ID
             )]
         );
-        feed(m, Conn::World, msgs::WorldPreChallenge::TYPE_ID, vec![]).expect("pre");
+        feed(
+            m,
+            Conn::World,
+            msgs::WorldPreChallenge::TYPE_ID,
+            vec![RawField::bytes(0, vec![0x1e; 20])],
+        )
+        .expect("pre");
         assert_eq!(
             sent(m),
-            vec![
-                (Conn::World, SendFraming::Empty, None),
-                (
-                    Conn::World,
-                    SendFraming::LoginPair,
-                    Some(msgs::WorldLogin::TYPE_ID)
-                ),
-            ]
+            vec![(
+                Conn::World,
+                SendFraming::LoginPair,
+                msgs::WorldLogin::TYPE_ID
+            )],
+            "the login pair only, no empty frame"
         );
         feed(
             m,
             Conn::World,
             msgs::WorldLoginFinished::TYPE_ID,
-            vec![RawField::bytes(0, vec![1u8, 0]), RawField::uint(1, 99)],
+            vec![RawField::uint(1, 99)],
         )
         .expect("finished");
         assert_eq!(m.take_action(), Some(Connect::MapData));
@@ -1238,32 +1454,29 @@ mod tests {
             vec![(
                 Conn::MapData,
                 SendFraming::Plain,
-                Some(msgs::WorldPostLoginAck::TYPE_ID)
+                msgs::WorldPostLoginAck::TYPE_ID
             )]
         );
         feed(
             m,
             Conn::MapData,
             msgs::WorldPostLoginAckAck::TYPE_ID,
-            vec![],
+            vec![RawField::new(0, RawValue::One)],
         )
         .expect("ack ack");
-        assert_eq!(
-            sent(m),
-            vec![
-                (
-                    Conn::World,
-                    SendFraming::Plain,
-                    Some(msgs::WorldChannelJoin::TYPE_ID)
-                ),
-                (
-                    Conn::World,
-                    SendFraming::Plain,
-                    Some(msgs::WorldChannelJoin2::TYPE_ID)
-                ),
-            ]
-        );
-        feed(m, Conn::World, msgs::WorldData::TYPE_ID, vec![]).expect("world data");
+        let joins = sent_messages(m);
+        assert_eq!(joins.len(), 2);
+        let join = msgs::WorldChannelJoin::from_raw(&joins[0].2).expect("typed join");
+        assert_eq!(join.channel_id, Some(-81), "the world id");
+        let join2 = msgs::WorldChannelJoin2::from_raw(&joins[1].2).expect("typed join2");
+        assert_eq!(join2.unknown_0, 192);
+        feed(
+            m,
+            Conn::World,
+            msgs::WorldData::TYPE_ID,
+            vec![RawField::int(0, -81), RawField::bytes(1, vec![0u8; 8])],
+        )
+        .expect("world data");
         assert!(
             sent(m).is_empty(),
             "WORLD_READY waits for map data or the timer"
@@ -1271,11 +1484,7 @@ mod tests {
         feed(m, Conn::MapData, msgs::WorldMapData::TYPE_ID, vec![]).expect("map data");
         assert_eq!(
             sent(m),
-            vec![(
-                Conn::World,
-                SendFraming::Plain,
-                Some(msgs::WorldReady::TYPE_ID)
-            )]
+            vec![(Conn::World, SendFraming::Plain, msgs::WorldReady::TYPE_ID)]
         );
         assert_eq!(m.current(), Stage::LoadPlayer);
         feed(
@@ -1290,10 +1499,9 @@ mod tests {
     }
 
     #[test]
-    fn full_login_follows_p1() {
+    fn full_login_follows_the_real_client() {
         let mut m = machine();
         into_game(&mut m);
-        assert_eq!(m.channel_id(), Some(123));
         // Every stage was started and finished, in order.
         let stages: Vec<Stage> = m.trace().started().map(|r| r.stage).collect();
         assert_eq!(stages, Stage::LOGIN.to_vec());
@@ -1301,16 +1509,16 @@ mod tests {
         let login = m.trace().stage(Stage::AsLogin).expect("record");
         assert_eq!(
             login.sent_labels(),
-            vec!["AUTH_LOGIN".to_owned(), "AUTH_SESSION_DATA".to_owned()]
-        );
-        assert_eq!(
-            login.received_labels(),
-            vec![
-                "AUTH_RESP1".to_owned(),
-                "AUTH_RESP2".to_owned(),
-                "NET_NM".to_owned()
+            [
+                "AUTH_LOGIN",
+                "AUTH_SESSION_DATA",
+                "AUTH_SESSION_DATA",
+                "AUTH_SESSION_DATA",
+                "AUTH_SESSION_DATA"
             ]
         );
+        assert_eq!(login.received_labels()[..2], ["AUTH_RESP1", "AUTH_RESP2"]);
+        assert_eq!(login.received.len(), 10);
         assert_eq!(
             m.trace().notes().count(),
             0,
@@ -1342,16 +1550,12 @@ mod tests {
         m.allow(Stage::AsLogin, now);
         assert_eq!(
             sent(&mut m),
-            vec![(
-                Conn::As,
-                SendFraming::LoginPair,
-                Some(msgs::AuthLogin::TYPE_ID)
-            )]
+            vec![(Conn::As, SendFraming::LoginPair, msgs::AuthLogin::TYPE_ID)]
         );
     }
 
     #[test]
-    fn version_rejections() {
+    fn version_rejection_and_a_stray_logout_notice() {
         let mut m = machine();
         m.allow(Stage::InGame, Instant::now());
         m.connected(Conn::As, Instant::now());
@@ -1362,16 +1566,16 @@ mod tests {
             "{err}"
         );
 
+        // P1's AUTH_VERSION_ERROR is the client's logout notice (login §3.4): no rejection.
         let mut m = machine();
         m.allow(Stage::InGame, Instant::now());
         m.connected(Conn::As, Instant::now());
-        let err =
-            feed(&mut m, Conn::As, msgs::AuthVersionError::TYPE_ID, vec![]).expect_err("rejected");
-        assert!(err.to_string().contains("AUTH_VERSION_ERROR"), "{err}");
+        feed(&mut m, Conn::As, msgs::AuthLogout::TYPE_ID, vec![]).expect("not an error");
+        assert_eq!(m.current(), Stage::AsHandshake);
     }
 
     #[test]
-    fn followup_is_skipped_when_resp2_comes_third() {
+    fn the_followup_waits_for_resp2_and_omits_a_missing_token() {
         let mut m = machine();
         let now = Instant::now();
         m.allow(Stage::InGame, now);
@@ -1391,14 +1595,28 @@ mod tests {
             vec![RawField::uint(0, 7)],
         )
         .expect("resp1");
-        feed(&mut m, Conn::As, msgs::AuthQueue::TYPE_ID, vec![]).expect("queue");
-        feed(&mut m, Conn::As, msgs::AuthResp2::TYPE_ID, resp2_fields()).expect("resp2");
-        assert!(sent(&mut m).is_empty());
-        assert!(m.trace().notes().any(|(_, n)| n.contains("no follow-up")));
+        feed_raw(&mut m, Conn::As, nm(msgs::NmLoginQueue::default())).expect("queue");
+        assert!(sent(&mut m).is_empty(), "no follow-up before AUTH_RESP2");
+        feed(&mut m, Conn::As, msgs::AuthResp2::TYPE_ID, vec![]).expect("resp2");
+        let followup = sent_messages(&mut m);
+        let envelope = msgs::AuthSessionData::from_raw(&followup[0].2).expect("typed");
+        let msgs::AuthSessionDataInner::SdLoginFollowup(inner) = envelope.inner().expect("inner")
+        else {
+            panic!("a follow-up");
+        };
+        assert_eq!(inner.followup_token, None);
+        assert_eq!(inner.client_constant, Some(choices::CLIENT_CONSTANT));
+        assert!(
+            m.trace()
+                .notes()
+                .any(|(_, n)| n.contains("without an unsigned field 1"))
+        );
+        feed(&mut m, Conn::As, msgs::AuthResp2::TYPE_ID, vec![]).expect("again");
+        assert!(sent(&mut m).is_empty(), "one follow-up per login");
     }
 
     #[test]
-    fn resp1_after_the_world_address_is_not_used() {
+    fn resp1_after_the_world_assignment_is_not_used() {
         let mut m = machine();
         let now = Instant::now();
         m.allow(Stage::InGame, now);
@@ -1410,13 +1628,7 @@ mod tests {
             vec![RawField::uint(0, 1)],
         )
         .expect("ack");
-        feed(
-            &mut m,
-            Conn::As,
-            msgs::NetNm::TYPE_ID,
-            nm_assigning("127.0.0.1:37001", 5),
-        )
-        .expect("nm");
+        feed_raw(&mut m, Conn::As, world_info("127.0.0.1:37001")).expect("nm");
         // Too late: P1 copied the token (none yet) when it found the address.
         feed(
             &mut m,
@@ -1440,9 +1652,9 @@ mod tests {
             vec![],
         )
         .expect("pre");
-        let login = std::iter::from_fn(|| m.take_send())
-            .filter(|out| !out.payload.is_empty())
-            .map(|out| RawMessage::parse(out.payload.to_vec()).expect("parses"))
+        let login = sent_messages(&mut m)
+            .into_iter()
+            .map(|(_, _, raw)| raw)
             .find(|raw| raw.type_id == msgs::WorldLogin::TYPE_ID)
             .expect("WORLD_LOGIN went out");
         let typed = msgs::WorldLogin::from_raw(&login).expect("typed");
@@ -1451,6 +1663,26 @@ mod tests {
             m.trace()
                 .notes()
                 .any(|(_, n)| n.contains("no AUTH_RESP1 before"))
+        );
+    }
+
+    #[test]
+    fn a_world_assignment_that_is_no_address_is_a_protocol_error() {
+        let mut m = machine();
+        let now = Instant::now();
+        m.allow(Stage::InGame, now);
+        m.connected(Conn::As, now);
+        feed(
+            &mut m,
+            Conn::As,
+            msgs::AuthHandshakeAck::TYPE_ID,
+            vec![RawField::uint(0, 1)],
+        )
+        .expect("ack");
+        let err = feed_raw(&mut m, Conn::As, world_info("127.0.0.1:0")).expect_err("bad port");
+        assert!(
+            matches!(&err, ClientError::Protocol { conn: Conn::As, detail } if detail.contains("127.0.0.1:0")),
+            "{err}"
         );
     }
 
@@ -1511,6 +1743,7 @@ mod tests {
         let mut m = machine();
         through_as(&mut m);
         m.connected(Conn::World, Instant::now());
+        let _ = sent(&mut m);
         let err = feed(
             &mut m,
             Conn::World,
@@ -1522,6 +1755,7 @@ mod tests {
             err,
             ClientError::XcChallenge { conn: Conn::World }
         ));
+        assert!(sent(&mut m).is_empty(), "nothing answers a challenge");
     }
 
     #[test]
@@ -1555,11 +1789,7 @@ mod tests {
         m.timer(due);
         assert_eq!(
             sent(&mut m),
-            vec![(
-                Conn::World,
-                SendFraming::Plain,
-                Some(msgs::WorldReady::TYPE_ID)
-            )]
+            vec![(Conn::World, SendFraming::Plain, msgs::WorldReady::TYPE_ID)]
         );
         assert_eq!(m.timer_deadline(), None);
         feed(
@@ -1573,35 +1803,145 @@ mod tests {
     }
 
     #[test]
-    fn in_game_events_keepalives_and_movement() {
+    fn ready_waits_for_world_data_even_after_map_data() {
+        // S1's client sent WORLD_READY only once it had WORLD_DATA and a map batch (login §4.1).
         let mut m = machine();
-        into_game(&mut m);
-        feed(&mut m, Conn::World, msgs::NetKeepalive::TYPE_ID, vec![]).expect("keepalive");
+        through_world_login(&mut m);
+        m.connected(Conn::MapData, Instant::now());
+        feed(
+            &mut m,
+            Conn::MapData,
+            msgs::WorldPostLoginAckAck::TYPE_ID,
+            vec![],
+        )
+        .expect("ack ack");
+        let _ = sent(&mut m);
+        feed(&mut m, Conn::MapData, msgs::WorldMapData::TYPE_ID, vec![]).expect("map data");
+        assert!(sent(&mut m).is_empty(), "no WORLD_READY before WORLD_DATA");
+        assert_eq!(m.waiting_for(), "WORLD_DATA");
+        feed(&mut m, Conn::World, msgs::WorldData::TYPE_ID, vec![]).expect("world data");
         assert_eq!(
             sent(&mut m),
-            vec![(
-                Conn::World,
-                SendFraming::Plain,
-                Some(msgs::NetKeepalive::TYPE_ID)
-            )]
+            vec![(Conn::World, SendFraming::Plain, msgs::WorldReady::TYPE_ID)]
         );
+    }
+
+    #[test]
+    fn liveness_is_answered_on_the_as_and_map_data_only() {
+        let mut m = machine();
+        into_game(&mut m);
+        feed(&mut m, Conn::As, msgs::NetKeepalive::TYPE_ID, vec![]).expect("keepalive");
+        let ping = sent_messages(&mut m);
+        assert_eq!(ping.len(), 1);
+        assert_eq!((ping[0].0, ping[0].1), (Conn::As, SendFraming::Plain));
+        let clock = choices::ping_clock(&ping[0].2).expect("a clock");
+        assert!(clock >= 0.0);
+        assert_eq!(
+            m.pop_event(),
+            Some(Event::Keepalive {
+                conn: Conn::As,
+                answered: true
+            })
+        );
+        feed_raw(&mut m, Conn::As, choices::auth_ping(clock + 0.01)).expect("answer");
+        assert_eq!(
+            m.pop_event(),
+            Some(Event::PingAnswered {
+                clock: Some(clock + 0.01)
+            })
+        );
+        assert!(
+            sent(&mut m).is_empty(),
+            "the server's answer is not answered"
+        );
+
+        // On the world connection a keepalive is only reported.
+        feed(&mut m, Conn::World, msgs::NetKeepalive::TYPE_ID, vec![]).expect("keepalive");
+        assert!(sent(&mut m).is_empty());
         assert_eq!(
             m.pop_event(),
             Some(Event::Keepalive {
                 conn: Conn::World,
-                answered: true
+                answered: false
             })
         );
+
+        // The map-data ping is echoed byte for byte.
+        let ping = RawMessage {
+            type_id: msgs::MapdataPing::TYPE_ID,
+            fields: vec![RawField::f64(0, 0.25)],
+        };
+        feed_raw(&mut m, Conn::MapData, ping.clone()).expect("ping");
+        assert_eq!(
+            sent_messages(&mut m),
+            vec![(Conn::MapData, SendFraming::Plain, ping)]
+        );
+        assert_eq!(m.pop_event(), Some(Event::MapDataPing { answered: true }));
+    }
+
+    #[test]
+    fn keepalives_during_the_login_are_answered_too() {
+        let mut m = machine();
+        m.allow(Stage::InGame, Instant::now());
+        m.connected(Conn::As, Instant::now());
+        let _ = sent(&mut m);
+        feed(&mut m, Conn::As, msgs::NetKeepalive::TYPE_ID, vec![]).expect("keepalive");
+        assert_eq!(
+            sent(&mut m),
+            vec![(Conn::As, SendFraming::Plain, msgs::AuthPing::TYPE_ID)]
+        );
+        assert_eq!(m.pop_event(), None, "events are for in game");
+
+        let identity = TestIdentity::new(ACCOUNT).expect("identity");
+        let mut config = ClientConfig::new(identity, "STABLE-103-455");
+        config.keepalive = KeepalivePolicy::Ignore;
+        let mut m = Machine::new(&config, Instant::now());
+        m.allow(Stage::InGame, Instant::now());
+        m.connected(Conn::As, Instant::now());
+        let _ = sent(&mut m);
+        feed(&mut m, Conn::As, msgs::NetKeepalive::TYPE_ID, vec![]).expect("keepalive");
+        assert!(sent(&mut m).is_empty());
+    }
+
+    #[test]
+    fn in_game_events_and_movement() {
+        let mut m = machine();
+        into_game(&mut m);
+        feed_raw(
+            &mut m,
+            Conn::World,
+            msgs::WorldPlayerFullData {
+                entity_id: Some(77),
+                state: trove_codec::Blob::new("ZlibReflectionBody", vec![0x78, 0x01]),
+                unknown_fields: vec![],
+            }
+            .to_raw(),
+        )
+        .expect("arrival");
+        let event = m.pop_event().expect("event");
+        assert_eq!(
+            event,
+            Event::PlayerArrived {
+                entity_id: 77,
+                position: None,
+                is_self: false
+            }
+        );
+        assert!(event.is_other_entity());
         feed(
             &mut m,
             Conn::World,
-            msgs::WorldSpawnEntity::TYPE_ID,
-            vec![RawField::uint(0, 77), RawField::text(2, "player")],
+            msgs::WorldPlayerRemoved::TYPE_ID,
+            vec![RawField::uint(0, 77)],
         )
-        .expect("spawn");
-        let event = m.pop_event().expect("event");
-        assert!(event.is_other_entity());
-        assert_eq!(event.entity_id(), Some(77));
+        .expect("removal");
+        assert_eq!(
+            m.pop_event(),
+            Some(Event::PlayerLeft {
+                entity_id: 77,
+                is_self: false
+            })
+        );
         feed(&mut m, Conn::World, 0x0BAD_F00D, vec![]).expect("unknown");
         assert!(matches!(
             m.pop_event(),
@@ -1610,42 +1950,38 @@ mod tests {
                 ..
             })
         ));
-        // Own movement comes back flagged as the player's own.
-        let (raw, bytes) = (
-            choices::position_update(4242, choices::Vec3::new(1.0, 2.0, 3.0)),
-            Bytes::new(),
-        );
-        m.message(Conn::World, Flag::Plain, &raw, &bytes, Instant::now())
-            .expect("echo");
-        assert!(matches!(
-            m.pop_event(),
-            Some(Event::EntityMoved { is_self: true, .. })
-        ));
 
-        m.queue_movement(
-            &Movement {
-                position: choices::Vec3::new(1.0, 2.0, 3.0),
-                rotation: Some(choices::Vec3::default()),
-                velocity: None,
-            },
-            Instant::now(),
-        )
-        .expect("queued");
-        assert_eq!(
-            sent(&mut m),
-            vec![
-                (
-                    Conn::World,
-                    SendFraming::Plain,
-                    Some(msgs::WorldPositionUpdate::TYPE_ID)
-                ),
-                (
-                    Conn::World,
-                    SendFraming::Plain,
-                    Some(msgs::WorldRotationUpdate::TYPE_ID)
-                ),
-            ]
-        );
+        let start = Instant::now();
+        let step = Movement {
+            position: choices::Vec3::new(1.0, 2.0, 3.0),
+            velocity: choices::Vec3::new(4.0, 0.0, 0.0),
+        };
+        m.queue_movement(&step, start).expect("queued");
+        m.queue_movement(&step, start + Duration::from_millis(200))
+            .expect("queued");
+        let moves = sent_messages(&mut m);
+        assert_eq!(moves.len(), 2);
+        let params: Vec<Vec<choices::NetParam>> = moves
+            .iter()
+            .map(|(conn, framing, raw)| {
+                assert_eq!((*conn, *framing), (Conn::World, SendFraming::Plain));
+                let event = msgs::WorldNetEvent::from_raw(raw).expect("typed");
+                assert_eq!(event.entity_id, 4242);
+                assert_eq!(event.event_name, "MovementUpdate");
+                assert_eq!(event.event_constant, Some(28));
+                choices::parse_net_event_params(&event.params.bytes).expect("params")
+            })
+            .collect();
+        assert_eq!(params[0][0], choices::NetParam::Vec3f(step.position));
+        assert_eq!(params[0][1], choices::NetParam::Vec3f(step.velocity));
+        let (choices::NetParam::F64(first), choices::NetParam::F64(second)) =
+            (&params[0][2], &params[1][2])
+        else {
+            panic!("clocks");
+        };
+        assert!((second - first - 0.2).abs() < 1e-6, "{first} {second}");
+        assert_eq!(params[1][3], choices::NetParam::F32(0.2));
+        assert_eq!(m.own_position(), Some(step.position));
 
         m.closed(Conn::World, "closed by the server", Instant::now())
             .expect("event");
@@ -1662,6 +1998,73 @@ mod tests {
             m.queue_movement(&Movement::default(), Instant::now()),
             Err(ClientError::Ended)
         ));
+    }
+
+    #[test]
+    fn the_class_switch_ends_with_its_replies() {
+        let mut m = machine();
+        into_game(&mut m);
+        m.queue_net_event(&NetEvent::set_class(6), Instant::now())
+            .expect("queued");
+        assert_eq!(
+            sent(&mut m),
+            vec![(
+                Conn::World,
+                SendFraming::Plain,
+                msgs::WorldNetEvent::TYPE_ID
+            )]
+        );
+        let reply = |name: &str, params| {
+            choices::net_event(
+                4242,
+                &NetEvent {
+                    name: name.to_owned(),
+                    params,
+                    constant: Some(10),
+                },
+            )
+        };
+        feed_raw(
+            &mut m,
+            Conn::World,
+            reply("PlayInitSound", vec![choices::NetParam::Int(6)]),
+        )
+        .expect("sound");
+        feed_raw(&mut m, Conn::World, reply("OnClassChangeComplete", vec![])).expect("done");
+        feed_raw(
+            &mut m,
+            Conn::World,
+            reply("OnSubclassChangeComplete", vec![choices::NetParam::Int(0)]),
+        )
+        .expect("subclass");
+        let events: Vec<Event> = std::iter::from_fn(|| m.pop_event()).collect();
+        assert_eq!(events.len(), 3);
+        assert!(
+            matches!(&events[0], Event::NetEvent { name: Some(name), .. } if name == "PlayInitSound")
+        );
+        assert_eq!(
+            events[1],
+            Event::ClassChanged {
+                entity_id: 4242,
+                class: Some(6),
+                is_self: true
+            }
+        );
+        assert!(
+            matches!(&events[2], Event::NetEvent { name: Some(name), .. } if name == "OnSubclassChangeComplete")
+        );
+    }
+
+    #[test]
+    fn a_logout_needs_an_as_login() {
+        let mut m = machine();
+        assert!(!m.queue_logout(Logout::Exit, Instant::now()));
+        into_game(&mut m);
+        assert!(m.queue_logout(Logout::LogOff, Instant::now()));
+        let notice = sent_messages(&mut m);
+        assert_eq!(notice.len(), 1);
+        assert_eq!((notice[0].0, notice[0].1), (Conn::As, SendFraming::Plain));
+        assert_eq!(notice[0].2, choices::logout(Logout::LogOff));
     }
 
     #[test]

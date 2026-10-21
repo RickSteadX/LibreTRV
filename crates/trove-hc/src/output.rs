@@ -8,7 +8,9 @@ use std::fmt::{Arguments, Display};
 use std::io::Write;
 
 use serde_json::{Value, json};
-use trove_client::{CheckedTarget, CloseSummary, Event, Movement, Session, Stage, StageRecord};
+use trove_client::{
+    CheckedTarget, CloseSummary, Event, Movement, Session, Stage, StageRecord, choices,
+};
 use trove_schema::Profile;
 
 use crate::keys::KeySource;
@@ -139,20 +141,31 @@ impl Out {
                 "kind": "in_game",
                 "elapsed_ms": session.elapsed_ms(),
                 "entity_id": session.own_entity_id(),
+                "position": session.own_position(),
                 "world": world,
-                "channel_id": session.channel_id(),
+                "world_id": session.world_id(),
+                "world_kind": session.world_kind(),
+                "chat_channels": session.chat_channels(),
             }));
         } else {
             outln!(
-                "in game after {} ms as entity {} (world {}, channel {})",
+                "in game after {} ms as entity {} at {} (world {}, id {}, kind {}, {} chat channels)",
                 session.elapsed_ms(),
                 session
                     .own_entity_id()
                     .map_or_else(|| "?".to_owned(), |e| e.to_string()),
+                session.own_position().map_or_else(
+                    || "an unknown position".to_owned(),
+                    |p| format!("({:.2}, {:.2}, {:.2})", p.x, p.y, p.z)
+                ),
                 world.as_deref().unwrap_or("?"),
                 session
-                    .channel_id()
-                    .map_or_else(|| "none".to_owned(), |c| c.to_string()),
+                    .world_id()
+                    .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+                session
+                    .world_kind()
+                    .map_or_else(|| "none".to_owned(), |kind| kind.to_string()),
+                session.chat_channels().len(),
             );
         }
     }
@@ -186,10 +199,14 @@ impl Out {
 
     /// A class switch that went out (`SetClass`).
     pub fn class_sent(&self, at_ms: u64, class: i64) {
+        let name = choices::class_name(class);
         if self.json {
-            self.line(&json!({ "kind": "class", "at_ms": at_ms, "class": class }));
+            self.line(&json!({ "kind": "class", "at_ms": at_ms, "class": class, "name": name }));
         } else {
-            outln!("[{at_ms:>7} ms] SetClass {class} sent");
+            outln!(
+                "[{at_ms:>7} ms] SetClass {class} ({}) sent",
+                name.unwrap_or("a number S1 did not show")
+            );
         }
     }
 

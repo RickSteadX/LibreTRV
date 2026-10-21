@@ -869,10 +869,9 @@ impl Registry {
             .move_player(session, position, rotation)
     }
 
-    /// A player turned on the spot. P1 names separate position and rotation updates
-    /// (`WORLD_POSITION_UPDATE`, `WORLD_ROTATION_UPDATE`; docs/research/p1-message-layer.md, type
-    /// table), so troved may get either alone; this is [`Registry::move_player`] at the player's
-    /// current position.
+    /// A player turned on the spot: [`Registry::move_player`] at the player's current position, for
+    /// a host that learns a facing on its own (the real client's `MovementUpdate` carries none;
+    /// docs/research/s1-gameplay-messages.md section 3.1).
     pub fn rotate_player(
         &mut self,
         session: SessionId,

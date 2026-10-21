@@ -46,17 +46,18 @@ pub enum Stage {
     /// `AUTH_HANDSHAKE` until an accepting `AUTH_HANDSHAKE_ACK`.
     AsHandshake,
     /// `AUTH_LOGIN` until a world assignment arrives in `NET_NM` (with `AUTH_RESP1`,
-    /// `AUTH_RESP2` and the session-data follow-up on the way).
+    /// `AUTH_RESP2`, the session-data follow-ups and the other `NET_NM` on the way).
     AsLogin,
     /// TCP connect to the assigned world address (through the guard).
     WorldConnect,
     /// `WORLD_HANDSHAKE` until `WORLD_HANDSHAKE_DONE` went out.
     WorldHandshake,
-    /// `WORLD_PRE_CHALLENGE`, the empty reply and `WORLD_LOGIN`, until `WORLD_LOGIN_FINISHED`.
+    /// `WORLD_PRE_CHALLENGE` and `WORLD_LOGIN`, until `WORLD_LOGIN_FINISHED`.
     WorldLogin,
     /// The map-data connection: `WORLD_POST_LOGIN_ACK` until `WORLD_POST_LOGIN_ACK_ACK`.
     MapData,
-    /// The channel joins, then `WORLD_DATA` or `WORLD_MAP_DATA`, until `WORLD_READY` went out.
+    /// The channel joins, then `WORLD_DATA` and `WORLD_MAP_DATA` (or the ready delay), until
+    /// `WORLD_READY` went out.
     JoinWorld,
     /// Until `WORLD_LOCAL_PLAYER_LOADED` names the player's own entity.
     LoadPlayer,
@@ -129,43 +130,37 @@ pub enum FrameKind {
     LoginPair,
     /// A 16-byte empty flag-1 lead frame, then a flag-0 frame (P1's raw pair).
     RawPair,
-    /// A 16-byte frame holding only padding, no message.
-    Empty,
 }
 
-/// One message (or empty frame) in a stage record.
+/// One message in a stage record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MessageRecord {
     /// The connection.
     pub conn: Conn,
     /// Milliseconds since the session started.
     pub at_ms: u64,
-    /// The type id; `None` for an empty frame.
+    /// The type id.
     #[serde(serialize_with = "hex_id")]
-    pub type_id: Option<u32>,
-    /// The schema name; `None` for an unknown type and for an empty frame.
+    pub type_id: u32,
+    /// The schema name; `None` for an unknown type.
     pub name: Option<&'static str>,
-    /// Message length in bytes (header included); 0 for an empty frame.
+    /// Message length in bytes (header included).
     pub len: usize,
     /// How it travelled.
     pub frame: FrameKind,
 }
 
-fn hex_id<S: Serializer>(id: &Option<u32>, s: S) -> Result<S::Ok, S::Error> {
-    match id {
-        Some(id) => s.serialize_str(&format!("0x{id:08X}")),
-        None => s.serialize_none(),
-    }
+fn hex_id<S: Serializer>(id: &u32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&format!("0x{id:08X}"))
 }
 
 impl MessageRecord {
     /// The name, or the hex type id for an unknown type.
     #[must_use]
     pub fn label(&self) -> String {
-        match (self.name, self.type_id) {
-            (Some(name), _) => name.to_owned(),
-            (None, Some(id)) => format!("0x{id:08X}"),
-            (None, None) => "<empty frame>".to_owned(),
+        match self.name {
+            Some(name) => name.to_owned(),
+            None => format!("0x{:08X}", self.type_id),
         }
     }
 }
@@ -179,13 +174,13 @@ pub struct StageRecord {
     pub started_ms: Option<u64>,
     /// When it was reached (or failed).
     pub finished_ms: Option<u64>,
-    /// Messages and frames sent during the stage.
+    /// Messages sent during the stage.
     pub sent: Vec<MessageRecord>,
     /// Messages received during the stage.
     pub received: Vec<MessageRecord>,
     /// Records left out because the stage hit its record limit.
     pub omitted: u64,
-    /// Observations: deviations from P1's expectations, skipped steps, dropped messages.
+    /// Observations: deviations from the observed conversation, skipped steps, dropped messages.
     pub notes: Vec<String>,
     /// The error that ended the stage, if one did.
     pub error: Option<String>,
@@ -291,7 +286,7 @@ mod tests {
         let record = MessageRecord {
             conn: Conn::MapData,
             at_ms: 5,
-            type_id: Some(0x05DC_5CBF),
+            type_id: 0x05DC_5CBF,
             name: Some("WORLD_POST_LOGIN_ACK"),
             len: 18,
             frame: FrameKind::Plain,
@@ -301,14 +296,12 @@ mod tests {
             json,
             r#"{"conn":"mapdata","at_ms":5,"type_id":"0x05DC5CBF","name":"WORLD_POST_LOGIN_ACK","len":18,"frame":"plain"}"#
         );
-        let empty = MessageRecord {
-            type_id: None,
+        let unknown = MessageRecord {
+            type_id: 0x0BAD_F00D,
             name: None,
-            len: 0,
-            frame: FrameKind::Empty,
             ..record
         };
-        assert_eq!(empty.label(), "<empty frame>");
+        assert_eq!(unknown.label(), "0x0BADF00D");
         let mut stage = StageRecord::new(Stage::WorldLogin);
         stage.started_ms = Some(3);
         stage.finished_ms = Some(10);

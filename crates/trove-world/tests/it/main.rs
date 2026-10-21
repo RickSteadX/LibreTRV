@@ -6,6 +6,7 @@ mod classes;
 mod common;
 mod cornerstones;
 mod edits;
+mod hub_layout;
 mod model;
 mod persistence;
 mod presence;

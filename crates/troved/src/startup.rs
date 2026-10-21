@@ -2,16 +2,24 @@
 //!
 //! 1. Fingerprint the install (`manifest.txt` version and the sha256 of `Trove_x64.exe`,
 //!    trove-content).
-//! 2. Load the protocol profiles and schema sets (trove-schema) and select the profile matching
-//!    both the manifest version and the exe digest; without one troved refuses to start and
-//!    says how to add a profile (protocol/README.md, "Migrating after a client patch").
+//! 2. Load the protocol profiles and schema sets (trove-schema) and select the profile of the
+//!    manifest version; troved refuses to start when that profile lists another exe digest. A
+//!    build without a profile (a client patch) gets the newest profile, with the version check
+//!    derived from its manifest version, and a warning that says how to add a profile
+//!    (protocol/README.md, "Migrating after a client patch").
 //! 3. Read the framing key and IV from the install at the profile's offsets, both digests
-//!    checked (trove_codec::load_framing_keys). Only if that fails, try the `*.yaml` key files
-//!    in `protocol.secrets_dir` and keep the first whose digests match the profile.
+//!    checked (trove_codec::load_framing_keys). If the bytes moved, find them in the install by
+//!    their digests (trove_codec::find_framing_keys). Only if that fails too, try the `*.yaml`
+//!    key files in `protocol.secrets_dir` and keep the first whose digests match the profile.
 //! 4. Read the block palette and the class table the worlds need, from the install unless
 //!    `world.content` names the placeholder ([`crate::world::tables`]).
+//! 5. Read the captured world-entry content `world.entry_content` names, if any
+//!    ([`CapturedEntryContent`]); without it players get troved's minimal entry.
+//! 6. Read the spawn templates `world.spawn_templates` names, if any ([`SpawnTemplates`]); without
+//!    them an admin's `!spawn` answers that none are loaded.
 //!
-//! Nothing here prints or logs key bytes, ticket data or account identifiers.
+//! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
+//! (it holds a player's profile) and the spawn templates are described by counts only.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -20,13 +28,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tracing::{info, warn};
+use trove_codec::FoundOffsets;
 use trove_content::BuildFingerprint;
 use trove_frame::FramingKeys;
-use trove_schema::{Catalog, Profile, SchemaSet};
+use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use trove_world::WorldContent;
 
 use crate::config::{Config, ContentSource};
 use crate::protocol;
+use crate::world::content::{
+    CapturedEntryContent, CapturedError, SpawnTemplates, SpawnTemplatesError,
+};
 use crate::world::tables;
 
 /// The executable whose digest selects the profile.
@@ -37,6 +49,8 @@ const EXE: &str = "Trove_x64.exe";
 pub enum KeySource {
     /// Read from the install at the profile's offsets.
     Install,
+    /// Found in the install by the profile's digests, at these offsets: the profile's are stale.
+    InstallSearch(FoundOffsets),
     /// Read from this key file in `protocol.secrets_dir`.
     SecretsFile(PathBuf),
 }
@@ -53,6 +67,10 @@ pub struct Prepared {
     pub key_source: KeySource,
     /// The block palette and the class table of the worlds.
     pub content: Arc<WorldContent>,
+    /// The captured world-entry content, when `world.entry_content` names one.
+    pub entry_content: Option<Arc<CapturedEntryContent>>,
+    /// The spawn templates, when `world.spawn_templates` names a file.
+    pub spawn_templates: Option<Arc<SpawnTemplates>>,
 }
 
 impl std::fmt::Debug for Prepared {
@@ -64,6 +82,8 @@ impl std::fmt::Debug for Prepared {
             .field("key_source", &self.key_source)
             .field("classes", &self.content.classes.len())
             .field("blocks", &self.content.blocks.len())
+            .field("entry_content", &self.entry_content)
+            .field("spawn_templates", &self.spawn_templates)
             .finish()
     }
 }
@@ -83,18 +103,9 @@ pub enum StartupError {
     /// The protocol files could not be loaded.
     #[error("protocol files: {0}")]
     Protocol(String),
-    /// No profile describes the install's build.
-    #[error(
-        "no protocol profile for build {manifest_version} (Trove_x64.exe sha256 {exe_sha256}) in \
-         {}; the client was probably patched: add protocol/profiles/{manifest_version}.yaml as \
-         protocol/README.md (\"Migrating after a client patch\") describes, install it and restart",
-        profiles_dir.display()
-    )]
+    /// There is no protocol profile at all.
+    #[error("no protocol profile in {}", profiles_dir.display())]
     NoProfile {
-        /// The install's manifest version.
-        manifest_version: String,
-        /// The install's exe digest.
-        exe_sha256: String,
         /// Where profiles were looked for.
         profiles_dir: PathBuf,
     },
@@ -136,6 +147,14 @@ pub enum StartupError {
         /// Why it failed.
         error: String,
     },
+    /// The world-entry content file could not be used.
+    #[error("world.entry_content: {0}; remove the key to use the minimal entry")]
+    EntryContent(#[source] CapturedError),
+    /// The spawn template file could not be used.
+    #[error(
+        "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
+    )]
+    SpawnTemplates(#[source] SpawnTemplatesError),
     /// Neither the install nor the secrets directory gave key material matching the profile.
     #[error(
         "no framing key and IV match profile {build}: from the install: {install}; from \
@@ -203,8 +222,10 @@ fn load_profiles(config: &Config) -> Result<(Vec<Profile>, Option<Catalog>), Sta
     Ok((profiles, None))
 }
 
-/// Selects the profile matching both the manifest version and the exe digest, and checks that
-/// its schema set loads and is the one this build implements.
+/// Selects the profile of the install's manifest version, which must list the install's exe
+/// digest, else the newest profile with its version check derived from the manifest version (a
+/// patch that keeps the protocol needs no new profile; the key and IV are found by their
+/// digests), and checks that its schema set loads and is the one this build implements.
 ///
 /// # Errors
 ///
@@ -216,33 +237,49 @@ pub fn select_profile(
 ) -> Result<Profile, StartupError> {
     let (profiles, catalog) = load_profiles(config)?;
     let digest = fingerprint.exe_sha256.to_string();
-    let Some(profile) = profiles
+    let profile = match profiles
         .iter()
         .find(|profile| profile.manifest_version == fingerprint.manifest_version)
-    else {
-        return Err(StartupError::NoProfile {
-            manifest_version: fingerprint.manifest_version.clone(),
-            exe_sha256: digest,
-            profiles_dir: config.protocol.profiles_dir.clone(),
-        });
-    };
-    match profile.executables.get(EXE) {
-        Some(expected) if expected.eq_ignore_ascii_case(&digest) => {}
-        Some(expected) => {
-            return Err(StartupError::ExeMismatch {
-                build: profile.build.clone(),
-                expected: expected.clone(),
-                found: digest,
-            });
+    {
+        Some(profile) => {
+            match profile.executables.get(EXE) {
+                Some(expected) if expected.eq_ignore_ascii_case(&digest) => {}
+                expected => {
+                    return Err(StartupError::ExeMismatch {
+                        build: profile.build.clone(),
+                        expected: expected.map_or_else(
+                            || format!("(none: the profile lists no {EXE})"),
+                            Clone::clone,
+                        ),
+                        found: digest,
+                    });
+                }
+            }
+            profile.clone()
         }
         None => {
-            return Err(StartupError::ExeMismatch {
-                build: profile.build.clone(),
-                expected: format!("(none: the profile lists no {EXE})"),
-                found: digest,
-            });
+            let newest = profiles
+                .iter()
+                .max_by_key(|profile| build_numbers(&profile.manifest_version))
+                .ok_or_else(|| StartupError::NoProfile {
+                    profiles_dir: config.protocol.profiles_dir.clone(),
+                })?;
+            let mut profile = newest.clone();
+            if let Some(value) = derive_version_check(&fingerprint.manifest_version) {
+                profile.version_check.value = value;
+                profile.version_check.status = Confidence::Inferred;
+            }
+            warn!(
+                build = %fingerprint.manifest_version,
+                profile = %profile.build,
+                version_check = %profile.version_check.value,
+                "no protocol profile for this build (a client patch?); using the newest profile \
+                 with the version check derived from the manifest version; add a profile as \
+                 protocol/README.md (\"Migrating after a client patch\") describes"
+            );
+            profile
         }
-    }
+    };
     if profile.schema_set != protocol::SCHEMA_SET {
         return Err(StartupError::SchemaSet {
             build: profile.build.clone(),
@@ -253,7 +290,16 @@ pub fn select_profile(
         SchemaSet::load(config.protocol.schemas_dir.join(&profile.schema_set))
             .map_err(|error| StartupError::Protocol(error.to_string()))?;
     }
-    Ok(profile.clone())
+    Ok(profile)
+}
+
+/// The numbers of a manifest version, in order (`STABLE-103-457-A-339204` gives 103, 457,
+/// 339204), for picking the newest profile.
+fn build_numbers(manifest_version: &str) -> Vec<u64> {
+    manifest_version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|part| part.parse().ok())
+        .collect()
 }
 
 /// Reads the framing key and IV: from the install at the profile's offsets, else from the
@@ -266,7 +312,7 @@ pub fn load_keys(
     config: &Config,
     profile: &Profile,
 ) -> Result<(FramingKeys, KeySource), StartupError> {
-    let install_error = match trove_codec::load_framing_keys(profile, &config.install.path) {
+    let at_offsets = match trove_codec::load_framing_keys(profile, &config.install.path) {
         Ok(material) => {
             return Ok((
                 FramingKeys::new(material.key, material.iv),
@@ -274,6 +320,22 @@ pub fn load_keys(
             ));
         }
         Err(error) => error.to_string(),
+    };
+    let install_error = match trove_codec::find_framing_keys(profile, &config.install.path) {
+        Ok((material, at)) => {
+            warn!(
+                profile = %profile.build,
+                key_offset = format_args!("0x{:X}", at.key),
+                iv_offset = format_args!("0x{:X}", at.iv),
+                "the framing key and IV are not at the profile's offsets; found them by their \
+                 digests elsewhere in the install (update the profile's offsets)"
+            );
+            return Ok((
+                FramingKeys::new(material.key, material.iv),
+                KeySource::InstallSearch(at),
+            ));
+        }
+        Err(error) => format!("{at_offsets}; searched by digest: {error}"),
     };
     warn!(
         error = %install_error,
@@ -335,7 +397,85 @@ pub fn load_world_content(config: &Config) -> Result<Arc<WorldContent>, StartupE
     })
 }
 
-/// Steps 1 to 4 of the module docs.
+/// Step 5: the captured world-entry content `world.entry_content` names, if any.
+///
+/// # Errors
+///
+/// [`StartupError::EntryContent`].
+pub fn load_entry_content(
+    config: &Config,
+) -> Result<Option<Arc<CapturedEntryContent>>, StartupError> {
+    config
+        .world
+        .entry_content
+        .as_deref()
+        .map(|path| {
+            CapturedEntryContent::load(path)
+                .map(Arc::new)
+                .map_err(StartupError::EntryContent)
+        })
+        .transpose()
+}
+
+/// Step 6: the spawn templates `world.spawn_templates` names, if any.
+///
+/// # Errors
+///
+/// [`StartupError::SpawnTemplates`].
+pub fn load_spawn_templates(config: &Config) -> Result<Option<Arc<SpawnTemplates>>, StartupError> {
+    config
+        .world
+        .spawn_templates
+        .as_deref()
+        .map(|path| {
+            SpawnTemplates::load(path)
+                .map(Arc::new)
+                .map_err(StartupError::SpawnTemplates)
+        })
+        .transpose()
+}
+
+/// The `!spawn` names whose template `templates` holds, and those whose it does not.
+fn mobs_with_templates(templates: &SpawnTemplates) -> (Vec<&'static str>, Vec<&'static str>) {
+    let (with, without): (Vec<&protocol::Mob>, Vec<&protocol::Mob>) = protocol::mobs()
+        .iter()
+        .partition(|mob| mob.templates.iter().any(|path| templates.contains(path)));
+    let names = |mobs: Vec<&protocol::Mob>| mobs.into_iter().map(|mob| mob.name).collect();
+    (names(with), names(without))
+}
+
+/// What startup and `check-config` note about the modes of the entry content file and its
+/// directory: the file holds a player's profile.
+fn entry_content_mode_warnings(path: &Path) -> Vec<String> {
+    let mode = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| meta.permissions().mode() & 0o777)
+            .filter(|mode| mode & 0o077 != 0)
+    };
+    let mut warnings = Vec::new();
+    if let Some(mode) = mode(path) {
+        warnings.push(format!(
+            "world.entry_content {}: mode {mode:03o}, group or others can read it, and it holds a \
+             player's profile (trovecap writes it 0600)",
+            path.display()
+        ));
+    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if let Some(mode) = mode(dir) {
+        warnings.push(format!(
+            "world.entry_content {}: its directory has mode {mode:03o}, group or others can open \
+             it (trovecap makes it 0700)",
+            path.display()
+        ));
+    }
+    warnings
+}
+
+/// Steps 1 to 5 of the module docs.
 ///
 /// # Errors
 ///
@@ -365,12 +505,39 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         blocks = content.blocks.len(),
         "world content loaded"
     );
+    let entry_content = load_entry_content(config)?;
+    match (&entry_content, &config.world.entry_content) {
+        (Some(captured), Some(path)) => {
+            info!(
+                file = %path.display(),
+                summary = %captured.summary(),
+                "captured world-entry content loaded"
+            );
+            for warning in entry_content_mode_warnings(path) {
+                warn!("{warning}");
+            }
+        }
+        _ => info!("world entry: troved's minimal content (no world.entry_content)"),
+    }
+    let spawn_templates = load_spawn_templates(config)?;
+    if let (Some(templates), Some(path)) = (&spawn_templates, &config.world.spawn_templates) {
+        let (with, without) = mobs_with_templates(templates);
+        info!(
+            file = %path.display(),
+            summary = %templates.summary(),
+            mobs = %with.join(", "),
+            without = %without.join(", "),
+            "spawn templates loaded"
+        );
+    }
     Ok(Prepared {
         fingerprint,
         profile,
         keys,
         key_source,
         content,
+        entry_content,
+        spawn_templates,
     })
 }
 
@@ -453,6 +620,14 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                         profile.version_check.value,
                         profile.version_check.status
                     );
+                    if profile.manifest_version != fingerprint.manifest_version {
+                        let _ = writeln!(
+                            report,
+                            "warning: no profile for build {}; using the newest, {}, with the \
+                             version check derived from the manifest version",
+                            fingerprint.manifest_version, profile.build
+                        );
+                    }
                     match load_keys(&config, &profile) {
                         Err(error) => problem(&mut report, error.to_string()),
                         Ok((_keys, KeySource::Install)) => {
@@ -460,6 +635,15 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                                 report,
                                 "framing key and IV: read from the install at the profile's \
                                  offsets; both digests match"
+                            );
+                        }
+                        Ok((_keys, KeySource::InstallSearch(at))) => {
+                            let _ = writeln!(
+                                report,
+                                "framing key and IV: found in the install by their digests at \
+                                 0x{:X} and 0x{:X}, not at the profile's offsets; both digests \
+                                 match",
+                                at.key, at.iv
                             );
                         }
                         Ok((_keys, KeySource::SecretsFile(file))) => {
@@ -495,6 +679,61 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         Err(error) => problem(&mut report, error.to_string()),
     }
 
+    match config.world.entry_content.as_deref() {
+        None => {
+            let _ = writeln!(
+                report,
+                "world entry content: minimal (built in; world.entry_content names no file)"
+            );
+        }
+        Some(path) => match CapturedEntryContent::load(path) {
+            Ok(captured) => {
+                let _ = writeln!(
+                    report,
+                    "world entry content {}: {}",
+                    path.display(),
+                    captured.summary()
+                );
+                for warning in entry_content_mode_warnings(path) {
+                    let _ = writeln!(report, "warning: {warning}");
+                }
+            }
+            Err(error) => problem(&mut report, StartupError::EntryContent(error).to_string()),
+        },
+    }
+
+    match config.world.spawn_templates.as_deref() {
+        None => {
+            let _ = writeln!(
+                report,
+                "spawn templates: none (world.spawn_templates names no file; !spawn answers that \
+                 none are loaded)"
+            );
+        }
+        Some(path) => match SpawnTemplates::load(path) {
+            Ok(templates) => {
+                let (with, without) = mobs_with_templates(&templates);
+                let _ = writeln!(
+                    report,
+                    "spawn templates {}: {}; !spawn names with a template: {}; without: {}",
+                    path.display(),
+                    templates.summary(),
+                    if with.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        with.join(", ")
+                    },
+                    if without.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        without.join(", ")
+                    }
+                );
+            }
+            Err(error) => problem(&mut report, StartupError::SpawnTemplates(error).to_string()),
+        },
+    }
+
     match check_store_path(&config.store.db_path) {
         Ok(text) => {
             let _ = writeln!(report, "store {}: {text}", config.store.db_path.display());
@@ -528,6 +767,22 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
             Err(error) => problem(&mut report, format!("admin.group: /etc/group: {error}")),
         },
     }
+    if config.admin.chat_accounts.is_empty() {
+        let _ = writeln!(report, "chat commands: off (admin.chat_accounts is empty)");
+    } else {
+        let ids: Vec<String> = config
+            .admin
+            .chat_accounts
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let _ = writeln!(
+            report,
+            "chat commands: on for local accounts {} (each must be allowed; `trovectl account \
+             list` shows the ids)",
+            ids.join(", ")
+        );
+    }
 
     let as_addrs: Vec<String> = config
         .listen
@@ -560,8 +815,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     let _ = writeln!(
         report,
         "limits: {} connections per address, client frames up to {} bytes ({} before login), {} \
-         anomalies, {} pending logins; timeouts: login {} s, idle {}, dead peer {} s, keepalive \
-         {} s, world login {} s",
+         anomalies, {} pending logins; timeouts: login {} s, idle {}, dead peer {} s, AS \
+         keepalive {} s, world login {} s",
         config.limits.connections_per_ip,
         config.limits.max_client_frame,
         config.limits.max_login_frame,
@@ -620,5 +875,26 @@ mod tests {
         );
         assert!(check_store_path(dir.path()).is_err());
         assert!(check_store_path(&dir.path().join("no/such/dir/troved.db")).is_err());
+    }
+
+    #[test]
+    fn entry_content_mode_warnings_name_open_files_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.path().join("entry.jsonl");
+        std::fs::write(&file, b"").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(entry_content_mode_warnings(&file).is_empty());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let warnings = entry_content_mode_warnings(&file);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("mode 640"), "{warnings:?}");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let warnings = entry_content_mode_warnings(&file);
+        assert_eq!(warnings.len(), 2);
+        assert!(
+            warnings[1].contains("directory has mode 755"),
+            "{warnings:?}"
+        );
     }
 }

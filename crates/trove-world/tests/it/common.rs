@@ -62,8 +62,26 @@ pub const STONE: Block = Block::Palette(BlockId(3));
 /// A block id the fixture palette does not have.
 pub const UNKNOWN: Block = Block::Palette(BlockId(8));
 
-/// Top layer of the flat ground (provisional default).
+/// Top layer of the flat ground in the layout these tests use ([`flat_worlds`]): the hub's and the
+/// adventure worlds' alike.
 pub const SURFACE: i32 = trove_world::provisional::FLAT_SURFACE_Y;
+
+/// The hub's protected centre in the layout these tests use: the plaza around the origin.
+pub const HUB_CENTRE: ([i32; 3], [i32; 3]) = ([-16, 0, -16], [16, 255, 16]);
+
+/// The default factory with the hub moved to the layout these tests are written for: its plaza,
+/// spawn and protected centre around the origin, on ground whose top layer is [`SURFACE`]. The
+/// default hub sits at the official hub's spawn instead (`provisional::HUB_SPAWN_COLUMN`, checked
+/// in the terrain module's own tests and in `hub_layout`); the behaviour tested here does not
+/// depend on where the plaza is.
+pub fn flat_worlds(blocks: &BlockCatalog) -> FlatWorlds {
+    let mut worlds = FlatWorlds::new(blocks).unwrap();
+    worlds.hub.terrain.centre = [0, 0];
+    worlds.hub.terrain.surface_y = SURFACE;
+    let (min, max) = HUB_CENTRE;
+    worlds.hub.initial_protection[0].bounds = trove_store::Aabb::from_corners(min, max);
+    worlds
+}
 
 pub fn admin() -> Actor {
     Actor::Admin {
@@ -135,7 +153,7 @@ impl Harness {
 
     pub fn with_store(store: Store) -> Self {
         let content = content();
-        let factory = FlatWorlds::new(&content.blocks).unwrap();
+        let factory = flat_worlds(&content.blocks);
         Self::with_factory(store, content, Box::new(factory))
     }
 

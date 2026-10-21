@@ -88,6 +88,8 @@ pub enum BoxInner {
     BoxA(BoxA),
     ///`BOX_B` (0x00000202).
     BoxB(BoxB),
+    ///`EMPTY` (0x00000103).
+    Empty(Empty),
     /// An inner type this schema set does not list for the envelope (its id and parsed fields).
     Unknown(::trove_codec::__gen::RawMessage),
 }
@@ -97,6 +99,7 @@ impl BoxInner {
         match self {
             Self::BoxA(_) => <BoxA as ::trove_codec::__gen::Message>::TYPE_ID,
             Self::BoxB(_) => <BoxB as ::trove_codec::__gen::Message>::TYPE_ID,
+            Self::Empty(_) => <Empty as ::trove_codec::__gen::Message>::TYPE_ID,
             Self::Unknown(raw) => raw.type_id,
         }
     }
@@ -105,6 +108,7 @@ impl BoxInner {
         match self {
             Self::BoxA(message) => ::trove_codec::__gen::Message::to_raw(message),
             Self::BoxB(message) => ::trove_codec::__gen::Message::to_raw(message),
+            Self::Empty(message) => ::trove_codec::__gen::Message::to_raw(message),
             Self::Unknown(raw) => raw.clone(),
         }
     }
@@ -117,6 +121,11 @@ impl ::core::convert::From<BoxA> for BoxInner {
 impl ::core::convert::From<BoxB> for BoxInner {
     fn from(message: BoxB) -> Self {
         Self::BoxB(message)
+    }
+}
+impl ::core::convert::From<Empty> for BoxInner {
+    fn from(message: Empty) -> Self {
+        Self::Empty(message)
     }
 }
 impl Box {
@@ -138,7 +147,7 @@ impl Box {
         let mut __budget = ::trove_codec::__gen::envelope_budget(
             0x0000_0102,
             usize::from(self.payload.is_some()) + usize::from(self.kind.is_some())
-                + self.unknown_fields.len(),
+                + ::trove_codec::__gen::slots(&self.unknown_fields),
             limits,
         )?;
         let fields = match &self.payload {
@@ -166,6 +175,11 @@ impl Box {
                 0x0000_0202 => {
                     BoxInner::BoxB(
                         ::trove_codec::__gen::inner::<BoxB>(raw, &mut __budget)?,
+                    )
+                }
+                0x0000_0103 => {
+                    BoxInner::Empty(
+                        ::trove_codec::__gen::inner::<Empty>(raw, &mut __budget)?,
                     )
                 }
                 _ => BoxInner::Unknown(raw),
@@ -302,13 +316,13 @@ impl ::core::fmt::Debug for Empty {
 /// `EVERYTHING` (type 0x00000101), both directions on the world connection.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Everything {
-    /// Field 0: u8. Prior art always sent 7, the default here.
+    /// Field 0: u8. Constant 7 (the notes say where it was seen), the default here.
     pub count: u8,
-    /// Field 1: i16. Prior art always sent -3, the default here.
+    /// Field 1: i16. Constant -3 (the notes say where it was seen), the default here.
     pub delta: i16,
-    /// Field 2: bool. Prior art always sent true, the default here.
+    /// Field 2: bool. Constant true (the notes say where it was seen), the default here.
     pub flag: bool,
-    /// Field 3: string. Prior art always sent "hi", the default here.
+    /// Field 3: string. Constant "hi" (the notes say where it was seen), the default here.
     pub label: ::std::string::String,
     /// Field 4: blob `Opaque`.
     pub blob_data: ::trove_codec::__gen::Blob,
@@ -336,6 +350,32 @@ pub struct Everything {
     ///
     /// a Rust keyword: generated as r#type
     pub r#type: ::core::option::Option<u32>,
+    /// Field 16: f64 (wire 5).
+    pub ratio: ::trove_codec::__gen::F64Bits,
+    /// Field 17: f64 (wire 5), optional.
+    pub maybe_ratio: ::core::option::Option<::trove_codec::__gen::F64Bits>,
+    /// Field 18: embedded `TAGGED` (wire 23).
+    pub tagged: Tagged,
+    /// Field 19: embedded struct (wire 23) of a type the schema does not name.
+    ///
+    /// type not named: kept as a raw message
+    pub opaque_struct: ::trove_codec::__gen::RawMessage,
+    /// Field 20: list (wire 31) of i32.
+    pub numbers: ::std::vec::Vec<i32>,
+    /// Field 21: list (wire 31) of embedded `TAGGED` (wire 23), optional.
+    pub tagged_list: ::core::option::Option<::std::vec::Vec<Tagged>>,
+    /// Field 22: list (wire 31) of string, personal (masked in Debug).
+    pub names: ::std::vec::Vec<::trove_codec::__gen::Secret<::std::string::String>>,
+    /// Field 23: list (wire 31) of list (wire 31) of f64 (wire 5), repeated.
+    pub grid: ::std::vec::Vec<
+        ::std::vec::Vec<::std::vec::Vec<::trove_codec::__gen::F64Bits>>,
+    >,
+    /// Field 24: list (wire 31) of nested `POINT`.
+    pub point_list: ::std::vec::Vec<Point>,
+    /// Field 25: embedded `TAGGED` (wire 23), optional, personal (masked in Debug).
+    pub private_tag: ::core::option::Option<Tagged>,
+    /// Field 26: embedded `TAGGED` (wire 23), repeated, personal (masked in Debug).
+    pub private_tags: ::std::vec::Vec<Tagged>,
     /// Field 300: bool, optional.
     ///
     /// needs a two-byte tag
@@ -365,6 +405,17 @@ impl ::trove_codec::__gen::FieldSet for Everything {
         let mut whatever = ::core::option::Option::None;
         let mut mode = ::core::option::Option::None;
         let mut r#type = ::core::option::Option::None;
+        let mut ratio = ::core::option::Option::None;
+        let mut maybe_ratio = ::core::option::Option::None;
+        let mut tagged = ::core::option::Option::None;
+        let mut opaque_struct = ::core::option::Option::None;
+        let mut numbers = ::core::option::Option::None;
+        let mut tagged_list = ::core::option::Option::None;
+        let mut names = ::core::option::Option::None;
+        let mut grid = ::std::vec::Vec::new();
+        let mut point_list = ::core::option::Option::None;
+        let mut private_tag = ::core::option::Option::None;
+        let mut private_tags = ::std::vec::Vec::new();
         let mut big_num = ::core::option::Option::None;
         let __fields = __source.fields();
         for __field in __fields {
@@ -448,6 +499,122 @@ impl ::trove_codec::__gen::FieldSet for Everything {
                         ::trove_codec::__gen::int::<u32>(M, "type", __field)?,
                     );
                 }
+                16 if ratio.is_none() => {
+                    ratio = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f64_from(M, "ratio", &__field.value)?,
+                    );
+                }
+                17 if maybe_ratio.is_none() => {
+                    maybe_ratio = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f64_from(M, "maybe_ratio", &__field.value)?,
+                    );
+                }
+                18 if tagged.is_none() => {
+                    tagged = ::core::option::Option::Some(
+                        ::trove_codec::__gen::embedded_from::<
+                            Tagged,
+                        >(M, "tagged", &__field.value, __budget)?,
+                    );
+                }
+                19 if opaque_struct.is_none() => {
+                    opaque_struct = ::core::option::Option::Some(
+                        ::trove_codec::__gen::raw_struct_from(
+                            M,
+                            "opaque_struct",
+                            &__field.value,
+                        )?,
+                    );
+                }
+                20 if numbers.is_none() => {
+                    numbers = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "numbers",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::int_from::<
+                                i32,
+                            >(M, "numbers", __item),
+                        )?,
+                    );
+                }
+                21 if tagged_list.is_none() => {
+                    tagged_list = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "tagged_list",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::embedded_from::<
+                                Tagged,
+                            >(M, "tagged_list", __item, __budget),
+                        )?,
+                    );
+                }
+                22 if names.is_none() => {
+                    names = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "names",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::secret_text_from(
+                                M,
+                                "names",
+                                __item,
+                            ),
+                        )?,
+                    );
+                }
+                23 => {
+                    grid.push(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "grid",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::list_from(
+                                M,
+                                "grid",
+                                __item,
+                                __budget,
+                                |__item, __budget| ::trove_codec::__gen::f64_from(
+                                    M,
+                                    "grid",
+                                    __item,
+                                ),
+                            ),
+                        )?,
+                    )
+                }
+                24 if point_list.is_none() => {
+                    point_list = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "point_list",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::nested_from::<
+                                Point,
+                            >(M, "point_list", __item, __budget),
+                        )?,
+                    );
+                }
+                25 if private_tag.is_none() => {
+                    private_tag = ::core::option::Option::Some(
+                        ::trove_codec::__gen::embedded_from::<
+                            Tagged,
+                        >(M, "private_tag", &__field.value, __budget)?,
+                    );
+                }
+                26 => {
+                    private_tags
+                        .push(
+                            ::trove_codec::__gen::embedded_from::<
+                                Tagged,
+                            >(M, "private_tags", &__field.value, __budget)?,
+                        )
+                }
                 300 if big_num.is_none() => {
                     big_num = ::core::option::Option::Some(
                         ::trove_codec::__gen::boolean(M, "big_num", __field)?,
@@ -473,6 +640,21 @@ impl ::trove_codec::__gen::FieldSet for Everything {
             whatever: ::trove_codec::__gen::required(M, "whatever", whatever)?,
             mode: ::trove_codec::__gen::required(M, "mode", mode)?,
             r#type,
+            ratio: ::trove_codec::__gen::required(M, "ratio", ratio)?,
+            maybe_ratio,
+            tagged: ::trove_codec::__gen::required(M, "tagged", tagged)?,
+            opaque_struct: ::trove_codec::__gen::required(
+                M,
+                "opaque_struct",
+                opaque_struct,
+            )?,
+            numbers: ::trove_codec::__gen::required(M, "numbers", numbers)?,
+            tagged_list,
+            names: ::trove_codec::__gen::required(M, "names", names)?,
+            grid,
+            point_list: ::trove_codec::__gen::required(M, "point_list", point_list)?,
+            private_tag,
+            private_tags,
             big_num,
             unknown_fields: __source
                 .into_unknown(
@@ -493,13 +675,24 @@ impl ::trove_codec::__gen::FieldSet for Everything {
                         (13, false),
                         (14, false),
                         (15, false),
+                        (16, false),
+                        (17, false),
+                        (18, false),
+                        (19, false),
+                        (20, false),
+                        (21, false),
+                        (22, false),
+                        (23, true),
+                        (24, false),
+                        (25, false),
+                        (26, true),
                         (300, false),
                     ],
                 ),
         })
     }
     fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        let mut __out = ::std::vec::Vec::with_capacity(17 + self.unknown_fields.len());
+        let mut __out = ::std::vec::Vec::with_capacity(28 + self.unknown_fields.len());
         let __value = &self.count;
         __out
             .push(
@@ -580,6 +773,155 @@ impl ::trove_codec::__gen::FieldSet for Everything {
                     ),
                 );
         }
+        let __value = &self.ratio;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    16,
+                    ::trove_codec::__gen::f64_raw(*__value),
+                ),
+            );
+        if let ::core::option::Option::Some(__value) = &self.maybe_ratio {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        17,
+                        ::trove_codec::__gen::f64_raw(*__value),
+                    ),
+                );
+        }
+        let __value = &self.tagged;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    18,
+                    ::trove_codec::__gen::embedded_raw(__value),
+                ),
+            );
+        let __value = &self.opaque_struct;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    19,
+                    ::trove_codec::__gen::RawValue::Struct(
+                        ::core::clone::Clone::clone(__value),
+                    ),
+                ),
+            );
+        let __value = &self.numbers;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    20,
+                    ::trove_codec::__gen::RawValue::List({
+                        let mut __items = ::std::vec::Vec::with_capacity(__value.len());
+                        for __item in __value {
+                            __items
+                                .push(
+                                    ::trove_codec::__gen::int_raw(
+                                        *__item,
+                                        ::core::option::Option::None,
+                                    ),
+                                );
+                        }
+                        __items
+                    }),
+                ),
+            );
+        if let ::core::option::Option::Some(__value) = &self.tagged_list {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        21,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items.push(::trove_codec::__gen::embedded_raw(__item));
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        let __value = &self.names;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    22,
+                    ::trove_codec::__gen::RawValue::List({
+                        let mut __items = ::std::vec::Vec::with_capacity(__value.len());
+                        for __item in __value {
+                            __items
+                                .push(
+                                    ::trove_codec::__gen::bytes_raw(__item.expose().as_bytes()),
+                                );
+                        }
+                        __items
+                    }),
+                ),
+            );
+        for __value in &self.grid {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        23,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items
+                                    .push(
+                                        ::trove_codec::__gen::RawValue::List({
+                                            let mut __items = ::std::vec::Vec::with_capacity(
+                                                __item.len(),
+                                            );
+                                            for __item in __item {
+                                                __items.push(::trove_codec::__gen::f64_raw(*__item));
+                                            }
+                                            __items
+                                        }),
+                                    );
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        let __value = &self.point_list;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    24,
+                    ::trove_codec::__gen::RawValue::List({
+                        let mut __items = ::std::vec::Vec::with_capacity(__value.len());
+                        for __item in __value {
+                            __items.push(::trove_codec::__gen::nested_raw(__item));
+                        }
+                        __items
+                    }),
+                ),
+            );
+        if let ::core::option::Option::Some(__value) = &self.private_tag {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        25,
+                        ::trove_codec::__gen::embedded_raw(__value),
+                    ),
+                );
+        }
+        for __value in &self.private_tags {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        26,
+                        ::trove_codec::__gen::embedded_raw(__value),
+                    ),
+                );
+        }
         if let ::core::option::Option::Some(__value) = &self.big_num {
             __out.push(::trove_codec::__gen::bool_field(300, *__value));
         }
@@ -614,6 +956,17 @@ impl ::core::default::Default for Everything {
             whatever: ::trove_codec::__gen::RawValue::Zero,
             mode: 0,
             r#type: ::core::option::Option::None,
+            ratio: ::trove_codec::__gen::F64Bits::default(),
+            maybe_ratio: ::core::option::Option::None,
+            tagged: ::core::default::Default::default(),
+            opaque_struct: ::trove_codec::__gen::RawMessage::empty(0),
+            numbers: ::std::vec::Vec::new(),
+            tagged_list: ::core::option::Option::None,
+            names: ::std::vec::Vec::new(),
+            grid: ::std::vec::Vec::new(),
+            point_list: ::std::vec::Vec::new(),
+            private_tag: ::core::option::Option::None,
+            private_tags: ::std::vec::Vec::new(),
             big_num: ::core::option::Option::None,
             unknown_fields: ::std::vec::Vec::new(),
         }
@@ -656,6 +1009,36 @@ impl ::core::fmt::Debug for Everything {
             .field("whatever", &self.whatever)
             .field("mode", &self.mode)
             .field("type", &self.r#type)
+            .field("ratio", &self.ratio)
+            .field("maybe_ratio", &self.maybe_ratio)
+            .field("tagged", &self.tagged)
+            .field("opaque_struct", &self.opaque_struct)
+            .field("numbers", &self.numbers)
+            .field("tagged_list", &self.tagged_list)
+            .field(
+                "names",
+                &::trove_codec::__gen::Hidden(
+                    ::trove_codec::__gen::Sensitivity::Personal,
+                ),
+            )
+            .field("grid", &self.grid)
+            .field("point_list", &self.point_list)
+            .field(
+                "private_tag",
+                &self
+                    .private_tag
+                    .as_ref()
+                    .map(|_| ::trove_codec::__gen::Hidden(
+                        ::trove_codec::__gen::Sensitivity::Personal,
+                    )),
+            )
+            .field(
+                "private_tags",
+                &::trove_codec::__gen::HiddenEach(
+                    self.private_tags.len(),
+                    ::trove_codec::__gen::Sensitivity::Personal,
+                ),
+            )
             .field("big_num", &self.big_num)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
@@ -783,6 +1166,102 @@ impl ::core::fmt::Debug for Point {
             .field("note", &self.note)
             .field("field", &self.field)
             .field("fields", &self.fields)
+            .field("unknown_fields", &self.unknown_fields)
+            .finish()
+    }
+}
+/// `TAGGED` (inner type 0x00000104), both directions, embedded as a wire-23 struct.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Tagged {
+    /// Field 0: string, personal (masked in Debug).
+    pub name: ::trove_codec::__gen::Secret<::std::string::String>,
+    /// Field 1: u64, optional.
+    pub id: ::core::option::Option<u64>,
+    /// Field 2: f64 (wire 5), optional.
+    pub score: ::core::option::Option<::trove_codec::__gen::F64Bits>,
+    /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
+    pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
+}
+impl ::trove_codec::__gen::FieldSet for Tagged {
+    fn from_source(
+        __source: ::trove_codec::__gen::FieldSource<'_>,
+        __budget: &mut ::trove_codec::__gen::FieldBudget,
+    ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
+        const M: &str = "TAGGED";
+        let mut name = ::core::option::Option::None;
+        let mut id = ::core::option::Option::None;
+        let mut score = ::core::option::Option::None;
+        let __fields = __source.fields();
+        for __field in __fields {
+            match __field.num {
+                0 if name.is_none() => {
+                    name = ::core::option::Option::Some(
+                        ::trove_codec::__gen::secret_text(M, "name", __field)?,
+                    );
+                }
+                1 if id.is_none() => {
+                    id = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<u64>(M, "id", __field)?,
+                    );
+                }
+                2 if score.is_none() => {
+                    score = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f64_from(M, "score", &__field.value)?,
+                    );
+                }
+                _ => {}
+            }
+        }
+        ::core::result::Result::Ok(Self {
+            name: ::trove_codec::__gen::required(M, "name", name)?,
+            id,
+            score,
+            unknown_fields: __source.into_unknown(&[(0, false), (1, false), (2, false)]),
+        })
+    }
+    fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
+        let mut __out = ::std::vec::Vec::with_capacity(3 + self.unknown_fields.len());
+        let __value = &self.name;
+        __out.push(::trove_codec::__gen::bytes_field(0, __value.expose().as_bytes()));
+        if let ::core::option::Option::Some(__value) = &self.id {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        1,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.score {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        2,
+                        ::trove_codec::__gen::f64_raw(*__value),
+                    ),
+                );
+        }
+        __out.extend(self.unknown_fields.iter().cloned());
+        __out
+    }
+}
+impl ::trove_codec::__gen::Message for Tagged {
+    const NAME: &'static str = "TAGGED";
+    const TYPE_ID: u32 = 0x0000_0104;
+}
+impl ::core::fmt::Debug for Tagged {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("Tagged")
+            .field(
+                "name",
+                &::trove_codec::__gen::Masked(
+                    &self.name,
+                    ::trove_codec::__gen::Sensitivity::Personal,
+                ),
+            )
+            .field("id", &self.id)
+            .field("score", &self.score)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
     }

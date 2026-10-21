@@ -253,7 +253,7 @@ fn blocks_missing_from_the_palette_fall_back_to_the_terrain() {
         trove_world::BlockCatalog::from_palette(&palette).unwrap(),
         crate::common::content().classes.clone(),
     ));
-    let flat = trove_world::FlatWorlds::new(&patched.blocks).unwrap();
+    let flat = crate::common::flat_worlds(&patched.blocks);
     let t = Harness::with_factory(Store::open(&path).unwrap(), patched.clone(), Box::new(flat));
     // red_01 moved from index 1 to the second-to-last position and is still found by path.
     let red_now = patched.blocks.ids_of_path("placeable/block/color/red_01")[0];
@@ -284,7 +284,7 @@ fn unreadable_edit_rows_stop_the_world_from_loading() {
     let content = content();
     let mut registry = trove_world::Registry::new(
         content.clone(),
-        Box::new(trove_world::FlatWorlds::new(&content.blocks).unwrap()),
+        Box::new(crate::common::flat_worlds(&content.blocks)),
         crate::common::options(),
     );
     match registry.ensure_hub(&mut store) {

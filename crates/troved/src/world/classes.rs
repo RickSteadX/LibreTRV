@@ -1,18 +1,19 @@
 //! How the client numbers classes on the wire, mapped to trove-world's [`ClassId`]s: one table,
 //! replaceable in one place.
 //!
-//! `SetClass` carries an integer class (P1's hotkeys send `int class, uint 0`, example value 11;
-//! docs/research/p1-message-layer.md section 3.2), but nothing local says which class a number
-//! names; spike S7c reads it from a capture. trove-world numbers its catalog by position in the
-//! class table sorted by file stem (`trove_world::ClassCatalog`, INFERRED there as well).
+//! `SetClass` carries an integer class (P1's hotkeys send `int class, uint 0`;
+//! docs/research/p1-message-layer.md section 3.2). The numbers are not positions in the class
+//! table: S1 showed 0 knight, 6 icemage, 7 shadowhunter, 9 adventurer and 11 lunarlancer, out of
+//! INFERRED 18 wire classes (docs/research/s1-gameplay-messages.md section 4.2). trove-world numbers
+//! its catalog by position in the class table sorted by file stem (`trove_world::ClassCatalog`),
+//! so this table translates.
 //!
-//! INFERRED until S7c: [`ClassNumbering::table_positions`], wire number `n` names the class at
-//! position `n` of that table (0 is `adventurer` on build 103-455, 19 `tombraiser`), and back.
-//! When a capture shows the real numbering, either build this table from the observed pairs with
-//! [`ClassNumbering::from_stems`] and hand it to [`crate::ServerBuilder::class_numbering`], or
-//! build trove-world's catalog with `ClassCatalog::with_ids` so its ids are the wire numbers and
-//! keep [`ClassNumbering::table_positions`]. A number the table does not name is refused: troved
-//! leaves the class as it is and logs the refusal.
+//! The default is [`ClassNumbering::observed`], the five pairs S1 showed. A number it does not
+//! name is refused: troved leaves the class as it is and logs the number, so a session with the
+//! real client fills in the other 13. Add them to [`OBSERVED_CLASS_NUMBERS`], or build a table
+//! with [`ClassNumbering::from_stems`] and hand it to [`crate::ServerBuilder::class_numbering`].
+//! [`ClassNumbering::table_positions`], wire number `n` for the class at position `n`, is the
+//! refuted earlier guess, kept for tests that need every class to have a number.
 
 use std::collections::BTreeMap;
 
@@ -35,6 +36,16 @@ pub enum ClassNumberingError {
     NotInCatalog(ClassId),
 }
 
+/// The `(wire number, class file stem)` pairs S1 showed (OBSERVED, s1-gameplay-messages section
+/// 4.2: the ability folders of the client's own entity after each switch; 0 from one source only).
+pub const OBSERVED_CLASS_NUMBERS: [(i64, &str); 5] = [
+    (0, "knight"),
+    (6, "icemage"),
+    (7, "shadowhunter"),
+    (9, "adventurer"),
+    (11, "lunarlancer"),
+];
+
 /// Wire class numbers and trove-world classes, both ways.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassNumbering {
@@ -43,7 +54,24 @@ pub struct ClassNumbering {
 }
 
 impl ClassNumbering {
-    /// The INFERRED numbering (module docs): every class of `catalog` under its own id.
+    /// The numbers S1 showed ([`OBSERVED_CLASS_NUMBERS`]) for the classes `catalog` has; the
+    /// others have no wire number.
+    #[must_use]
+    pub fn observed(catalog: &ClassCatalog) -> Self {
+        let mut numbering = Self {
+            to_class: BTreeMap::new(),
+            to_wire: BTreeMap::new(),
+        };
+        for (wire, stem) in OBSERVED_CLASS_NUMBERS {
+            if let Some(entry) = catalog.by_key(stem) {
+                numbering.to_class.insert(wire, entry.id);
+                numbering.to_wire.insert(entry.id, wire);
+            }
+        }
+        numbering
+    }
+
+    /// The refuted numbering (module docs): every class of `catalog` under its own id.
     #[must_use]
     pub fn table_positions(catalog: &ClassCatalog) -> Self {
         let pairs: Vec<(i64, ClassId)> = catalog
@@ -158,6 +186,47 @@ mod tests {
             assert_eq!(numbering.class(out_of_range), None, "{out_of_range}");
         }
         assert!(numbering.check(&catalog).is_ok());
+    }
+
+    #[test]
+    fn the_observed_numbers_name_the_classes_s1_showed() {
+        let catalog = catalog();
+        let numbering = ClassNumbering::observed(&catalog);
+        // Of S1's five classes the test catalog has the knight only.
+        let knight = catalog.by_key("knight").unwrap().id;
+        assert_eq!(numbering.len(), 1);
+        assert_eq!(numbering.class(0), Some(knight));
+        assert_eq!(numbering.wire(knight), Some(0));
+        assert_eq!(numbering.class(2), None, "not a table position");
+        assert!(numbering.check(&catalog).is_ok());
+        // The full table of build 103-455.
+        let stems = [
+            "adventurer",
+            "icemage",
+            "knight",
+            "lunarlancer",
+            "shadowhunter",
+            "bard",
+        ];
+        let classes: Vec<ClassInfo> = stems
+            .into_iter()
+            .map(|stem| ClassInfo {
+                id: stem.to_owned(),
+                display_key: None,
+                display_name: None,
+                is_variant: false,
+            })
+            .collect();
+        let catalog = ClassCatalog::from_classes(&classes).unwrap();
+        let numbering = ClassNumbering::observed(&catalog);
+        for (wire, stem) in OBSERVED_CLASS_NUMBERS {
+            assert_eq!(
+                numbering.class(wire),
+                catalog.by_key(stem).map(|entry| entry.id),
+                "{stem}"
+            );
+        }
+        assert_eq!(numbering.wire(catalog.by_key("bard").unwrap().id), None);
     }
 
     #[test]

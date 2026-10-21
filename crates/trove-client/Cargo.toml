@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 trove-codec.workspace = true
 trove-frame.workspace = true
+flate2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true

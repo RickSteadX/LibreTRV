@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
-use trove_codec::FramingKeyMaterial;
+use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::{FoundOffsets, FramingKeyMaterial, Message, RawField, RawMessage};
 use troved::Config;
 use troved::startup::{self, KeySource, StartupError};
 
@@ -90,7 +91,7 @@ impl Fixture {
             "build: {BUILD}
 manifest_version: {BUILD}
 status: provisional
-schema_set: p1-103-453
+schema_set: {schema_set}
 executables:
   Trove_x64.exe: {exe}
 version_check:
@@ -115,6 +116,7 @@ framing:
     sha256: {iv}
   status: inferred
 ",
+            schema_set = troved::protocol::SCHEMA_SET,
             exe = sha256_hex(&self.live.join("Trove_x64.exe")),
             key = material.key_sha256(),
             iv = material.iv_sha256(),
@@ -202,7 +204,7 @@ fn profiles_and_schemas_may_live_apart() {
     assert_eq!(profile.build, BUILD);
 
     // A profile naming a schema set that is not there is refused.
-    std::fs::remove_dir_all(apart.join("schm/p1-103-453")).unwrap();
+    std::fs::remove_dir_all(apart.join("schm").join(troved::protocol::SCHEMA_SET)).unwrap();
     assert!(matches!(
         startup::select_profile(&config, &fingerprint),
         Err(StartupError::Protocol(_))
@@ -210,30 +212,40 @@ fn profiles_and_schemas_may_live_apart() {
 }
 
 #[test]
-fn a_patched_client_is_refused_with_advice() {
+fn a_patched_client_gets_the_newest_profile() {
     let fixture = Fixture::new();
-    // Another manifest version: no profile.
+    // Another manifest version: no profile names it, so the newest serves, with the version
+    // check derived from the manifest version.
     std::fs::write(
         fixture.live.join("manifest.txt"),
         "version STABLE-9-10-A-2\n",
     )
     .unwrap();
-    let error = startup::prepare(&fixture.config()).unwrap_err();
-    assert!(matches!(error, StartupError::NoProfile { .. }), "{error}");
-    let message = error.to_string();
-    assert!(message.contains("STABLE-9-10-A-2"), "{message}");
-    assert!(
-        message.contains("Migrating after a client patch"),
-        "{message}"
+    let prepared = startup::prepare(&fixture.config()).unwrap();
+    assert_eq!(prepared.profile.build, BUILD);
+    assert_eq!(prepared.profile.version_check.value, "STABLE-9-10");
+    assert_eq!(prepared.key_source, KeySource::Install);
+
+    // A different exe whose key and IV moved: no digest check, and the key and IV are found.
+    let mut exe: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 251) as u8).collect();
+    exe[0x203..0x213].copy_from_slice(&KEY);
+    exe[0x213..0x223].copy_from_slice(&IV);
+    std::fs::write(fixture.live.join("Trove_x64.exe"), &exe).unwrap();
+    let prepared = startup::prepare(&fixture.config()).unwrap();
+    assert_eq!(
+        prepared.key_source,
+        KeySource::InstallSearch(FoundOffsets {
+            key: 0x203,
+            iv: 0x213
+        })
     );
 
-    // Same manifest version, different exe: the digest check refuses it.
+    // The profile's own manifest version with another exe: the digest check refuses it.
     std::fs::write(
         fixture.live.join("manifest.txt"),
         format!("version {BUILD}\n"),
     )
     .unwrap();
-    std::fs::write(fixture.live.join("Trove_x64.exe"), b"something else").unwrap();
     let error = startup::prepare(&fixture.config()).unwrap_err();
     assert!(matches!(error, StartupError::ExeMismatch { .. }), "{error}");
 }
@@ -241,8 +253,14 @@ fn a_patched_client_is_refused_with_advice() {
 #[test]
 fn keys_fall_back_to_a_matching_secrets_file() {
     let fixture = Fixture::new();
-    // The profile points the key at the wrong bytes, so the install read fails its digest.
-    fixture.write_profile(0x80);
+    // A patched build whose exe holds no key: neither the profile's offsets nor a search find it.
+    std::fs::write(
+        fixture.live.join("manifest.txt"),
+        "version STABLE-9-10-A-2\n",
+    )
+    .unwrap();
+    let exe: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(fixture.live.join("Trove_x64.exe"), &exe).unwrap();
     let error = startup::prepare(&fixture.config()).unwrap_err();
     let message = error.to_string();
     assert!(matches!(error, StartupError::Keys { .. }), "{message}");
@@ -286,6 +304,10 @@ fn check_config_prints_a_summary_and_its_verdict() {
     assert!(stdout.contains(&format!("build {BUILD}")), "{stdout}");
     assert!(stdout.contains("both digests match"), "{stdout}");
     assert!(stdout.contains("will be created"), "{stdout}");
+    assert!(
+        stdout.contains("chat commands: off (admin.chat_accounts is empty)"),
+        "{stdout}"
+    );
     assert!(stdout.ends_with("result: ok\n"), "{stdout}");
     assert!(
         !stdout.contains("fake-key") && !stdout.contains("66616b65"),
@@ -296,7 +318,81 @@ fn check_config_prints_a_summary_and_its_verdict() {
         "check-config writes nothing"
     );
 
-    // A broken profile and a broken key are both reported, with a non-zero exit.
+    // Chat commands for two accounts.
+    let chat = fixture.dir.path().join("chat.yaml");
+    std::fs::write(
+        &chat,
+        fixture.config_text().replace(
+            "  group: null\n",
+            "  group: null\n  chat_accounts: [4, 1]\n",
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_troved"))
+        .args(["check-config", "--config"])
+        .arg(&chat)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("chat commands: on for local accounts 4, 1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("spawn templates: none (world.spawn_templates names no file"),
+        "{stdout}"
+    );
+
+    // Spawn templates: the fae's birth, which every mob but the spider may borrow; then a file
+    // that is not one.
+    let templates = fixture.dir.path().join("mobs.jsonl");
+    write_spawn_templates(&templates);
+    let with_templates = fixture.dir.path().join("mobs.yaml");
+    std::fs::write(
+        &with_templates,
+        fixture.config_text().replace(
+            "  content: placeholder\n",
+            &format!(
+                "  content: placeholder\n  spawn_templates: {}\n",
+                templates.display()
+            ),
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_troved"))
+        .args(["check-config", "--config"])
+        .arg(&with_templates)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "spawn templates {}: 1 templates (1 from a hub, 0 with an activation update, 0 \
+             hostile)",
+            templates.display()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "!spawn names with a template: fae, tortoise, tortoise_small, hoppet, howlug, trex; \
+             without: spider"
+        ),
+        "{stdout}"
+    );
+    std::fs::write(&templates, "{}\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_troved"))
+        .args(["check-config", "--config"])
+        .arg(&with_templates)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("error: world.spawn_templates:"), "{stdout}");
+
+    // An exe the profile does not list is reported, with a non-zero exit.
     std::fs::write(fixture.live.join("Trove_x64.exe"), b"patched").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_troved"))
         .args(["--config"])
@@ -327,6 +423,174 @@ fn check_config_prints_a_summary_and_its_verdict() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1));
     assert!(stdout.contains("world.public_world_address"), "{stdout}");
+}
+
+/// Standard base64 with padding, as trovecap writes it.
+fn b64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut word = [0u8; 3];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let n = u32::from(word[0]) << 16 | u32::from(word[1]) << 8 | u32::from(word[2]);
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// A synthetic spawn template file: one made-up birth of the fae (a transform and a home block,
+/// no abilities, no activation), never captured bytes.
+fn write_spawn_templates(path: &Path) {
+    let mut transform = vec![0x2e, 0x0f, 0x0c, 0x34];
+    transform.extend([0u8; 12]);
+    transform.push(0x1e);
+    let home = [0x56, 0x07, 0xfc, 0x01, 0x30, 0x00, 0x00, 0x00, 0x1e];
+    let overrides = [transform, home.to_vec()].concat();
+    std::fs::write(
+        path,
+        format!(
+            "{{\"type\":\"meta\",\"format\":\"troveps-spawn-templates/1\"}}\n\
+             {{\"type\":\"template\",\"asset_path\":\"npc/fae_shadow_mwarrior\",\
+             \"world_kind\":10,\"abilities\":[],\"components\":[46,86],\"overrides\":\"{}\"}}\n\
+             {{\"type\":\"end\",\"templates\":1}}\n",
+            b64(&overrides)
+        ),
+    )
+    .unwrap();
+}
+
+/// A synthetic world-entry content file: `WORLD_DATA` and the own entity 4242.
+fn write_entry_content(path: &Path, complete_file: bool) {
+    let line = |phase: &str, message: RawMessage, subst: &str| {
+        format!(
+            r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}","subst":[{subst}]}}"#,
+            message.type_id,
+            b64(&message.encode().unwrap())
+        )
+    };
+    let mut lines = vec![
+        r#"{"type":"meta","format":"troveps-world-entry/1","own_entity":4242,"complete":false,"missing":[{"type_id":"0x0744D098","count":3}]}"#.to_owned(),
+        line(
+            "world_data",
+            RawMessage {
+                type_id: wire::WorldData::TYPE_ID,
+                fields: vec![RawField::int(0, -81_000)],
+            },
+            r#"{"field":0,"kind":"world"}"#,
+        ),
+        line(
+            "player_loaded",
+            RawMessage {
+                type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
+                fields: vec![RawField::uint(0, 4242)],
+            },
+            r#"{"field":0,"kind":"entity"}"#,
+        ),
+    ];
+    if complete_file {
+        lines.push(r#"{"type":"end","messages":2}"#.to_owned());
+    }
+    std::fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn captured_entry_content_is_loaded_and_reported_by_counts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    // Where trovecap puts it: a 0600 file in a 0700 directory.
+    let content_dir = fixture.dir.path().join("content");
+    std::fs::create_dir(&content_dir).unwrap();
+    std::fs::set_permissions(&content_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let content = content_dir.join("entry.world-entry.jsonl");
+    write_entry_content(&content, true);
+    std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let with_content = |text: String| {
+        text.replace(
+            "  content: placeholder\n",
+            &format!(
+                "  content: placeholder\n  entry_content: {}\n",
+                content.display()
+            ),
+        )
+    };
+
+    // Without the key: the minimal entry.
+    assert!(
+        startup::prepare(&fixture.config())
+            .unwrap()
+            .entry_content
+            .is_none()
+    );
+
+    let config = Config::parse(&with_content(fixture.config_text()), "fixture.yaml").unwrap();
+    let prepared = startup::prepare(&config).unwrap();
+    let captured = prepared.entry_content.as_ref().expect("entry content");
+    let summary = captured.summary();
+    assert_eq!((summary.world_data, summary.player_loaded), (1, 1));
+    assert_eq!(captured.max_entity_id(), 4242);
+    assert!(format!("{prepared:?}").contains("CapturedEntryContent"));
+
+    let path = fixture.dir.path().join("content.yaml");
+    std::fs::write(&path, with_content(fixture.config_text())).unwrap();
+    let check = |path: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_troved"))
+            .args(["check-config", "--config"])
+            .arg(path)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let (code, stdout) = check(&path);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "world entry content {}: 2 messages (0 map data, 1 world data, 1 after WORLD_READY)",
+            content.display()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("incomplete, 3 dropped by redaction"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("warning: world.entry_content"), "{stdout}");
+    // A file others can read, in a directory they can open, is accepted with two warnings: it
+    // holds a player's profile.
+    std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&content_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, stdout) = check(&path);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(
+        stdout.matches("warning: world.entry_content").count(),
+        2,
+        "{stdout}"
+    );
+
+    // A file trovecap did not finish is refused, at startup and by check-config.
+    write_entry_content(&content, false);
+    let error = startup::prepare(&config).unwrap_err();
+    assert!(matches!(error, StartupError::EntryContent(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.starts_with("world.entry_content: "), "{message}");
+    assert!(message.contains("no end record"), "{message}");
+    let (code, stdout) = check(&path);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stdout.contains("error: world.entry_content: "), "{stdout}");
+
+    // The minimal entry is reported when the key is absent.
+    let (code, stdout) = check(&fixture.config_file());
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains("world entry content: minimal"), "{stdout}");
 }
 
 #[test]

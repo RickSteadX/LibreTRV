@@ -238,16 +238,31 @@ fn unknown_inner_ids() {
         "WRAP.envelope.inner: unknown inner type `INNER_B`",
     );
 
+    // An envelope may carry a top-level type; INNER_A, carried by none and embedded by no struct, is then
+    // left over.
     let messages = MESSAGES.replace("inner: [INNER_A]", "inner: [PING]");
     let issues = problems(&Files {
         messages: &messages,
         ..GOOD
     });
-    assert_issue(&issues, "all.yaml", "PING is a top-level type");
     assert_issue(
         &issues,
         "inner_types.yaml",
-        "INNER_A: inner type is not listed in any envelope",
+        "INNER_A: inner type is not listed in any envelope's `inner`, and no `struct` field embeds it",
+    );
+    assert!(!issues.iter().any(|i| i.contains("PING")), "{issues:?}");
+    let messages = MESSAGES.replace("inner: [INNER_A]", "inner: [INNER_A, PING]");
+    let catalog = load(&Files {
+        messages: &messages,
+        ..GOOD
+    })
+    .unwrap_or_else(|err| panic!("{err}"));
+    let set = catalog.schema_set("mini").expect("mini");
+    let wrap = set.message("WRAP").and_then(|m| m.envelope.as_ref());
+    assert_eq!(
+        wrap.and_then(|env| set.inner_message(env, 1))
+            .map(|m| m.name.as_str()),
+        Some("PING")
     );
 
     let inner = format!(
@@ -456,4 +471,278 @@ fn manifest_versions_are_unique() {
         "TEST-1-2-B-4.yaml",
         "manifest_version: is also the manifest version of TEST-1-2-A-3",
     );
+}
+
+/// CHAT (inner type 0x20, carried by no envelope) and fields of the new kinds on PING.
+fn struct_files(fields: &str, chat: &str) -> (String, String) {
+    let inner = format!(
+        "{INNER}CHAT:\n  id: \"0x00000020\"\n  direction: s2c\n  connection: as\n  provenance: {{source: t}}\n"
+    );
+    let messages = format!("{MESSAGES}CHAT:\n  fields:\n{chat}").replace(
+        "    - {num: 1, name: who, kind: message, message: PERSON}\n",
+        &format!("    - {{num: 1, name: who, kind: message, message: PERSON}}\n{fields}"),
+    );
+    (inner, messages)
+}
+
+const CHAT: &str = "    - {num: 1, name: text, kind: string, sensitive: personal}\n";
+
+#[test]
+fn doubles_structs_and_lists_load() {
+    use trove_schema::{FieldKind, IntType, Sensitivity};
+
+    let (inner, messages) = struct_files(
+        "    - {num: 2, name: clock, kind: f64, optional: true}
+    - {num: 3, name: chat, kind: struct, message: CHAT}
+    - {num: 4, name: anything, kind: struct, sensitive: personal}
+    - {num: 5, name: chats, kind: list, items: {kind: struct, message: CHAT}, repeated: true}
+    - {num: 6, name: grid, kind: list, items: {kind: list, items: {kind: int, int: i32}}}
+    - {num: 7, name: ids, kind: list, items: {kind: int, int: u64}, sensitive: account_id}
+    - {num: 8, name: wrapped, kind: struct, message: WRAP, optional: true}
+",
+        CHAT,
+    );
+    let catalog = load(&Files {
+        inner: &inner,
+        messages: &messages,
+        ..GOOD
+    })
+    .unwrap_or_else(|err| panic!("{err}"));
+    let set = catalog.schema_set("mini").expect("mini");
+    let ping = set.message("PING").expect("PING");
+    let kind = |num: u32| &ping.field(num).expect("field").kind;
+    assert_eq!(kind(2), &FieldKind::F64);
+    assert_eq!(
+        kind(3),
+        &FieldKind::Struct {
+            message: Some("CHAT".into())
+        }
+    );
+    assert_eq!(kind(4), &FieldKind::Struct { message: None });
+    assert_eq!(
+        kind(6),
+        &FieldKind::List {
+            items: Box::new(FieldKind::List {
+                items: Box::new(FieldKind::Int {
+                    ty: IntType::I32,
+                    enum_name: None
+                })
+            })
+        }
+    );
+    assert_eq!(kind(5).with_items().count(), 2);
+    assert_eq!(
+        [kind(2), kind(3), kind(6)].map(FieldKind::wire),
+        [Some(5), Some(23), Some(31)]
+    );
+    assert_eq!(
+        ping.field(7).map(|f| f.sensitive),
+        Some(Sensitivity::AccountId)
+    );
+    // An inner type embedded only is valid, and a struct of its id reads as it.
+    assert_eq!(
+        set.embedded_message(0x20).map(|m| m.name.as_str()),
+        Some("CHAT")
+    );
+    assert_eq!(
+        set.embedded_message(2).map(|m| m.name.as_str()),
+        Some("WRAP")
+    );
+    assert!(set.embedded_message(0x99).is_none());
+    assert!(set.holds_sensitive(set.message("PING").expect("PING")));
+}
+
+/// An envelope counts one budget slot per field of its own, so it takes no struct or list field.
+#[test]
+fn envelopes_take_no_struct_or_list_fields() {
+    for field in [
+        "    - {num: 3, name: tags, kind: list, items: {kind: int, int: u32}}\n",
+        "    - {num: 3, name: tag, kind: struct, optional: true}\n",
+    ] {
+        let messages = MESSAGES.replace(
+            "    - {num: 2, name: inner_type, kind: int, int: u32}\n",
+            &format!("    - {{num: 2, name: inner_type, kind: int, int: u32}}\n{field}"),
+        );
+        let issues = problems(&Files {
+            messages: &messages,
+            ..GOOD
+        });
+        assert_issue(
+            &issues,
+            "all.yaml",
+            "WRAP.fields (num 3): an envelope cannot have struct or list fields of its own",
+        );
+    }
+}
+
+/// Marks on blob parts: personal or secret, on the layout a transform wraps, once per part.
+#[test]
+fn blob_marks() {
+    use trove_schema::{BlobPart, Sensitivity};
+
+    let load_blobs = |blobs: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let messages = MESSAGES.replace(
+            "    - {num: 1, name: who, kind: message, message: PERSON}\n",
+            "    - {num: 1, name: who, kind: message, message: PERSON}\n    - {num: 2, name: state, kind: blob, codec: Packed, optional: true}\n",
+        );
+        write(
+            dir.path(),
+            &Files {
+                messages: &messages,
+                ..GOOD
+            },
+        );
+        fs::write(dir.path().join("schemas/mini/blobs.yaml"), blobs).expect("write");
+        Catalog::load(dir.path())
+    };
+    let good = "Entity:\n  layout: an entity\n  marks:\n    - {part: entity_name, sensitive: personal}\n\
+                Packed:\n  layout: zlib\n  wraps: Entity\n  transform: zlib\n";
+    let catalog = load_blobs(good).unwrap_or_else(|err| panic!("{err}"));
+    let set = catalog.schema_set("mini").expect("mini");
+    let marks = set.blob_marks("Packed");
+    assert_eq!(marks.len(), 1);
+    assert_eq!(
+        (marks[0].part, marks[0].sensitive),
+        (BlobPart::EntityName, Sensitivity::Personal)
+    );
+    assert!(set.holds_sensitive(set.message("PING").expect("PING")));
+    for (blobs, needle) in [
+        (
+            good.replace("sensitive: personal", "sensitive: account_id"),
+            "a blob part is marked personal or secret",
+        ),
+        (
+            good.replace(
+                "transform: zlib\n",
+                "transform: zlib\n  marks: [{part: entity_name, sensitive: secret}]\n",
+            ),
+            "marks go on the layout a transform wraps",
+        ),
+        (
+            good.replace(
+                "    - {part: entity_name, sensitive: personal}\n",
+                "    - {part: entity_name, sensitive: personal}\n    - {part: entity_name, sensitive: secret}\n",
+            ),
+            "part entity_name is marked twice",
+        ),
+        (
+            good.replace("part: entity_name", "part: nickname"),
+            "unknown variant `nickname`",
+        ),
+    ] {
+        match load_blobs(&blobs) {
+            Ok(_) => panic!("expected {needle:?}"),
+            Err(err) => {
+                let issues: Vec<String> = err.issues().iter().map(ToString::to_string).collect();
+                assert_issue(&issues, "blobs.yaml", needle);
+            }
+        }
+    }
+}
+
+#[test]
+fn struct_and_list_errors() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "    - {num: 2, name: bad, kind: list}\n",
+            CHAT,
+            "kind list needs `items",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: string, items: {kind: int, int: u8}}\n",
+            CHAT,
+            "attribute(s) items do not apply to kind",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: envelope_payload}}\n",
+            CHAT,
+            "a list item cannot be an envelope payload",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: int}}\n",
+            CHAT,
+            "PING.fields[2].items: kind int needs",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: struct, message: PERSON}\n",
+            CHAT,
+            "kind struct embeds `PERSON`, which has no type id",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: struct, message: NOBODY}\n",
+            CHAT,
+            "unknown message `NOBODY`",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: message, message: NOBODY}}\n",
+            CHAT,
+            "unknown message `NOBODY`",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: f64, sensitive: secret}\n",
+            CHAT,
+            "sensitive: secret does not apply to kind f64",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: struct}, sensitive: account_id}\n",
+            CHAT,
+            "sensitive: account_id does not apply to kind list",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: f64, const: 1}\n",
+            CHAT,
+            "const is only supported on int, bool, string and bytes fields",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: bytes, const: \"0g\"}\n",
+            CHAT,
+            "a bytes const is hex text",
+        ),
+        // The redactor rewrites text under a personal mark, and keeps booleans and doubles under any.
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: int, int: u8}, sensitive: personal}\n",
+            CHAT,
+            "sensitive: personal does not apply to kind list",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: bool}, sensitive: secret}\n",
+            CHAT,
+            "sensitive: secret does not apply to kind list",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: string, free_text: true}\n",
+            CHAT,
+            "free_text applies to string fields marked personal only",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: bytes, sensitive: personal, free_text: true}\n",
+            CHAT,
+            "free_text applies to string fields marked personal only",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: int, int: u8}, force_wire: varint}\n",
+            CHAT,
+            "force_wire only applies to int fields",
+        ),
+        (
+            "    - {num: 2, name: bad, kind: list, items: {kind: int, int: u8, codec: X}}\n",
+            CHAT,
+            "attribute(s) codec do not apply to kind",
+        ),
+        (
+            "",
+            "    - {num: 0, name: again, kind: list, items: {kind: struct, message: CHAT}}\n",
+            "nested messages form a cycle: CHAT -> CHAT",
+        ),
+    ];
+    for (fields, chat, needle) in cases {
+        let (inner, messages) = struct_files(fields, chat);
+        let issues = problems(&Files {
+            inner: &inner,
+            messages: &messages,
+            ..GOOD
+        });
+        assert_issue(&issues, "all.yaml", needle);
+    }
 }

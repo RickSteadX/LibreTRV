@@ -1,5 +1,6 @@
 //! The trove-hc binary: the guard runs first, keys load the way troved loads them, and `login`,
-//! `walk` and `class` work end to end against the scripted fake server of trove-client's tests.
+//! `walk` and `class` work end to end against the scripted fake server of trove-client's tests,
+//! which plays the official server's side as the S1 capture shows it.
 //!
 //! Every connection goes to 127.0.0.1. Refusal tests use official and reserved addresses that
 //! the guard refuses before any socket exists. Tests that need the real key material (the
@@ -11,13 +12,16 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::Duration;
 
 use serde_json::Value;
-use support::{ENTITY, FakeServer, serve_login};
-use trove_client::choices::msgs;
+use support::{
+    ENTITY, FakeServer, SPAWN, WORLD_ID, class_component, class_replies, entity_update, keepalive,
+    player_full_data, serve_login,
+};
+use trove_client::choices::{self, msgs};
+use trove_client::{NetParam, Vec3};
 use trove_codec::{FramingKeyMaterial, Message};
-use trove_frame::FramingKeys;
+use trove_frame::{Flag, FramingKeys};
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -75,15 +79,15 @@ fn test_dirs(key: [u8; 16], iv: [u8; 16], file_key: [u8; 16]) -> TestDirs {
     let root = tempfile::tempdir().expect("tempdir");
     let protocol = root.path().join("protocol");
     copy_dir(
-        &workspace().join("protocol/schemas/p1-103-453"),
-        &protocol.join("schemas/p1-103-453"),
+        &workspace().join("protocol/schemas/p1-103-455"),
+        &protocol.join("schemas/p1-103-455"),
     );
     let material = FramingKeyMaterial::new(key, iv);
     let profile = format!(
         "build: TEST-1-2-A-3\n\
          manifest_version: TEST-1-2-A-3\n\
          status: provisional\n\
-         schema_set: p1-103-453\n\
+         schema_set: p1-103-455\n\
          executables:\n  Trove_x64.exe: {exe}\n\
          version_check:\n  value: STABLE-103-455\n  status: inferred\n  rule: test profile\n\
          framing:\n  cipher: aes-128-cfb128\n  padding: x923-16\n  compression: zlib-per-direction-sync-flush\n\
@@ -247,17 +251,13 @@ async fn login_prints_the_trace_as_json_lines() {
     let as_addr = server.as_addr().to_string();
     let script = tokio::spawn(async move {
         let mut seen = serve_login(&server).await;
-        // While the client stays: another player appears, and a keepalive must be answered.
-        seen.world
-            .send(&support::raw(
-                msgs::WorldSpawnEntity::TYPE_ID,
-                vec![trove_codec::RawField::uint(0, 77)],
-            ))
-            .await;
-        seen.world
-            .send(&support::raw(msgs::NetKeepalive::TYPE_ID, vec![]))
-            .await;
-        seen.world.expect(msgs::NetKeepalive::TYPE_ID).await;
+        // While the client stays: another player arrives, and an AS keepalive must get the
+        // clock ping. The run ends with the logout notice of a game exit.
+        seen.world.send(&player_full_data(77, SPAWN)).await;
+        seen.as_conn.send(&keepalive()).await;
+        seen.as_conn.expect(msgs::AuthPing::TYPE_ID).await;
+        let notice = seen.as_conn.expect(msgs::AuthLogout::TYPE_ID).await;
+        assert_eq!(notice.raw, choices::logout(trove_client::Logout::Exit));
         (server, seen)
     });
     let output = trove_hc(&[
@@ -311,11 +311,15 @@ async fn login_prints_the_trace_as_json_lines() {
         .find(|l| l["kind"] == "in_game")
         .expect("in_game line");
     assert_eq!(in_game["entity_id"], ENTITY);
+    assert_eq!(in_game["world_id"], WORLD_ID);
+    assert_eq!(in_game["position"]["y"], 85.0);
     let events: Vec<&Value> = lines.iter().filter(|l| l["kind"] == "event").collect();
     assert!(
         events
             .iter()
-            .any(|e| e["event"]["event"] == "entity_spawned"),
+            .any(|e| e["event"]["event"] == "player_arrived"
+                && e["event"]["entity_id"] == 77
+                && e["event"]["position"]["x"] == 63.5),
         "{events:?}"
     );
     assert!(
@@ -379,18 +383,14 @@ async fn walk_sends_a_square_and_prints_its_steps() {
         let mut seen = serve_login(&server).await;
         let mut positions = Vec::new();
         while positions.len() < 4 {
-            let got = seen
-                .world
-                .next_message(Duration::from_secs(5))
-                .await
-                .expect("movement");
-            match got.raw.type_id {
-                id if id == msgs::WorldPositionUpdate::TYPE_ID => positions.push(
-                    trove_client::choices::parse_entity_position(&got.raw).expect("position"),
-                ),
-                id if id == msgs::WorldRotationUpdate::TYPE_ID => {}
-                other => panic!("unexpected {}", support::name(other)),
-            }
+            let got = seen.world.expect(msgs::WorldNetEvent::TYPE_ID).await;
+            let event = msgs::WorldNetEvent::from_raw(&got.raw).expect("typed");
+            assert_eq!(event.event_name, "MovementUpdate");
+            let params = choices::parse_net_event_params(&event.params.bytes).expect("params");
+            let Some(NetParam::Vec3f(position)) = params.first() else {
+                panic!("a position first: {params:?}");
+            };
+            positions.push((event.entity_id, *position));
         }
         (server, seen, positions)
     });
@@ -423,8 +423,13 @@ async fn walk_sends_a_square_and_prints_its_steps() {
     let moved = lines.iter().filter(|l| l["kind"] == "moved").count();
     assert_eq!(moved, 4);
     let (_server, _seen, positions) = script.await.expect("server script");
-    let corners: Vec<(f32, f32)> = positions.iter().map(|(_, p)| (p.x, p.z)).collect();
-    assert_eq!(corners, [(2.0, 0.0), (2.0, 2.0), (0.0, 2.0), (0.0, 0.0)]);
+    // The walk starts where the server put the player.
+    let corners: Vec<Vec3> = positions.iter().map(|(_, p)| *p).collect();
+    let at = |dx: f32, dz: f32| Vec3::new(SPAWN.x + dx, SPAWN.y, SPAWN.z + dz);
+    assert_eq!(
+        corners,
+        [at(2.0, 0.0), at(2.0, 2.0), at(0.0, 2.0), at(0.0, 0.0)]
+    );
     assert!(positions.iter().all(|(entity, _)| *entity == ENTITY));
 }
 
@@ -437,12 +442,13 @@ async fn class_sends_set_class_and_prints_the_others_events() {
     let script = tokio::spawn(async move {
         let mut seen = serve_login(&server).await;
         let sent = seen.world.expect(msgs::WorldNetEvent::TYPE_ID).await;
-        // Another player's class, as troved tells it.
+        // The official replies to the switcher, then another player's class in its entity
+        // update, the only way the official server tells the others.
         seen.world
-            .send(&trove_client::choices::net_event(
-                77,
-                &trove_client::NetEvent::set_class(4),
-            ))
+            .send_frame(Flag::Deflated, &class_replies(ENTITY, 11))
+            .await;
+        seen.world
+            .send_deflated(&entity_update(77, class_component(4)))
             .await;
         (server, seen, sent)
     });
@@ -457,7 +463,7 @@ async fn class_sends_set_class_and_prints_the_others_events() {
         "--secrets",
         &arg(&dirs.secrets),
         "--class",
-        "11",
+        "lunarlancer",
         "--stay",
         "1",
         "--json",
@@ -470,9 +476,14 @@ async fn class_sends_set_class_and_prints_the_others_events() {
         String::from_utf8_lossy(&output.stderr)
     );
     let (_server, _seen, sent) = script.await.expect("server script");
+    let event = msgs::WorldNetEvent::from_raw(&sent.raw).expect("typed");
     assert_eq!(
-        trove_client::choices::class_change(&sent.raw),
-        Some((ENTITY, 11))
+        (event.entity_id, event.event_name.as_str()),
+        (ENTITY, "SetClass")
+    );
+    assert_eq!(
+        choices::parse_net_event_params(&event.params.bytes),
+        Some(vec![NetParam::Int(11), NetParam::Uint(0)])
     );
     let lines = json_lines(&output);
     let class = lines
@@ -480,12 +491,19 @@ async fn class_sends_set_class_and_prints_the_others_events() {
         .find(|l| l["kind"] == "class")
         .expect("a class line");
     assert_eq!(class["class"], 11);
-    let other = lines
+    assert_eq!(class["name"], "lunarlancer");
+    let changes: Vec<&Value> = lines
         .iter()
-        .find(|l| l["kind"] == "event" && l["event"]["event"] == "class_changed")
-        .expect("the other player's class");
-    assert_eq!(other["event"]["entity_id"], 77);
-    assert_eq!(other["event"]["class"], 4);
+        .filter(|l| l["kind"] == "event" && l["event"]["event"] == "class_changed")
+        .map(|l| &l["event"])
+        .collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(changes[0]["entity_id"], ENTITY);
+    assert_eq!(changes[0]["class"], 11);
+    assert_eq!(changes[0]["is_self"], true);
+    assert_eq!(changes[1]["entity_id"], 77);
+    assert_eq!(changes[1]["class"], 4);
+    assert_eq!(changes[1]["is_self"], false);
     assert_eq!(kinds(&lines).last().map(String::as_str), Some("closed"));
 }
 

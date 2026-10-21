@@ -22,18 +22,20 @@ use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info, warn};
 use trove_admin::AccessPolicy;
 use trove_frame::FramingKeys;
-use trove_store::{Actor, ImportKind, ImportState, Store, StoreError, WorldKind};
+use trove_store::{AccountId, Actor, ImportKind, ImportState, Store, StoreError, WorldKind};
 use trove_world::{WorldContent, WorldError};
 
 use crate::admin::Backend;
+use crate::chat::ChatAccounts;
 use crate::config::Config;
 use crate::net::{Acl, ConnLimiter, ConnPermit, ConnSettings, lock, peer_ip, tune_socket};
 use crate::notify::{NoopNotifier, Notifier};
 use crate::pending::PendingLogins;
 use crate::sessions::Registry;
 use crate::store_actor::{StoreActor, StoreHandle};
+use crate::token::Token;
 use crate::world::classes::ClassNumbering;
-use crate::world::content::{MinimalEntryContent, WorldEntryContent};
+use crate::world::content::{MinimalEntryContent, SpawnTemplates, WorldEntryContent};
 use crate::world::host::WorldHost;
 use crate::world::ops::WorldOps;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
@@ -73,24 +75,34 @@ impl Default for Limits {
 /// P1 gives up on a connection after 60 s without data (p1-message-layer.md section 4.9).
 pub(crate) const SEND_TIMEOUT_WITHOUT_IDLE: Duration = Duration::from_secs(60);
 
-/// Timeouts and the keepalive cadence (`timeouts` in `troved.yaml`).
+/// Timeouts and the keepalive and ping cadences (`timeouts` in `troved.yaml`; the map-data ping
+/// and world time timings are not configurable there).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// From connect until the handshake and login are done.
     pub login: Duration,
     /// Client silence after which a connection counts as lost; `None`, the default, disables
-    /// the check: P1 never sends a keepalive and ignores the server's, yet stays connected to the
-    /// official servers (docs/research/p1-message-layer.md section 4.9), so a silent client is
-    /// expected. It is also the send timeout: a send the client takes none of for this long (it
+    /// the check. The real client is never silent for long (S1: at most 6.3 s on the AS, 2.2 s on
+    /// world; docs/research/s1-capture-results.md section 4.4), but a limit would only add a way to
+    /// lose it. It is also the send timeout: a send the client takes none of for this long (it
     /// stopped reading) closes the connection; with `None`, 60 s.
     pub idle: Option<Duration>,
     /// How dead peers are found instead (crate::net, `tune_socket`): data troved sent that the
     /// peer's TCP stack leaves unacknowledged this long ends the connection (`TCP_USER_TIMEOUT`),
-    /// and `SO_KEEPALIVE` probes start after half of it without traffic. troved's keepalives keep
-    /// data in flight on every logged-in connection.
+    /// and `SO_KEEPALIVE` probes start after half of it without traffic. troved's keepalives and
+    /// map-data pings keep data in flight on the AS and map-data connections.
     pub dead_peer: Duration,
-    /// Interval of troved's NET_KEEPALIVE messages on logged-in connections.
+    /// Interval of troved's `NET_KEEPALIVE` messages on the AS connection, the only one the
+    /// official server sends them on: 2 s (OBSERVED, s1-capture-results section 4.2).
     pub keepalive: Duration,
+    /// When the first map-data ping goes out after `WORLD_POST_LOGIN_ACK`
+    /// ([`crate::protocol::MAPDATA_FIRST_PING`]).
+    pub mapdata_first_ping: Duration,
+    /// Interval of the map-data pings ([`crate::protocol::MAPDATA_PING_PERIOD`]).
+    pub mapdata_ping: Duration,
+    /// Interval of `ReceiveWorldTimeSynchronization` on each world connection in game, the first
+    /// one interval after the entry ([`crate::protocol::WORLD_TIME_SYNC_PERIOD`]).
+    pub world_time_sync: Duration,
     /// How long a world assignment waits for the world connection.
     pub world_login: Duration,
     /// How long shutdown waits for connections to close.
@@ -103,7 +115,10 @@ impl Default for Timeouts {
             login: Duration::from_secs(30),
             idle: None,
             dead_peer: Duration::from_secs(60),
-            keepalive: Duration::from_secs(20),
+            keepalive: Duration::from_secs(2),
+            mapdata_first_ping: crate::protocol::MAPDATA_FIRST_PING,
+            mapdata_ping: crate::protocol::MAPDATA_PING_PERIOD,
+            world_time_sync: crate::protocol::WORLD_TIME_SYNC_PERIOD,
             world_login: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(10),
         }
@@ -185,8 +200,8 @@ struct AdminSocket {
 /// Defaults suit tests: listeners on `127.0.0.1` with OS-assigned ports (world `port_base` 0),
 /// the world assignment pointing at `127.0.0.1`, loopback-only access, no admin socket,
 /// [`MinimalEntryContent`], [`NoopNotifier`], the placeholder world content
-/// ([`crate::world::tables::placeholder`]) and the INFERRED class numbering
-/// ([`ClassNumbering::table_positions`]). A store is required.
+/// ([`crate::world::tables::placeholder`]), the class numbers S1 showed
+/// ([`ClassNumbering::observed`]), no chat commands and no spawn templates. A store is required.
 pub struct ServerBuilder {
     keys: FramingKeys,
     version_check: String,
@@ -206,6 +221,8 @@ pub struct ServerBuilder {
     notifier: Arc<dyn Notifier>,
     world_content: Option<Arc<WorldContent>>,
     class_numbering: Option<ClassNumbering>,
+    chat_accounts: Vec<AccountId>,
+    spawn_templates: Option<Arc<SpawnTemplates>>,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -224,6 +241,8 @@ impl std::fmt::Debug for ServerBuilder {
             .field("admin_policy", &self.admin_policy)
             .field("limits", &self.limits)
             .field("timeouts", &self.timeouts)
+            .field("chat_accounts", &self.chat_accounts)
+            .field("spawn_templates", &self.spawn_templates)
             .finish_non_exhaustive()
     }
 }
@@ -254,11 +273,14 @@ impl ServerBuilder {
             notifier: Arc::new(NoopNotifier),
             world_content: None,
             class_numbering: None,
+            chat_accounts: Vec::new(),
+            spawn_templates: None,
         }
     }
 
     /// A builder for `config`: listeners, world ports, access, admin socket (its group resolved
-    /// in `/etc/group`), store path, limits and timeouts.
+    /// in `/etc/group`), the accounts that may give chat commands, store path, limits and
+    /// timeouts.
     ///
     /// # Errors
     ///
@@ -285,6 +307,14 @@ impl ServerBuilder {
             .public_world_address(config.world.public_world_address.clone())
             .allowed_cidrs(config.access.allowed_cidrs.clone())
             .admin_socket(&config.admin.socket, group)
+            .chat_accounts(
+                config
+                    .admin
+                    .chat_accounts
+                    .iter()
+                    .map(|&id| AccountId(id))
+                    .collect(),
+            )
             .limits(limits)
             .timeouts(timeouts);
         builder.build_profile = build_profile;
@@ -367,6 +397,23 @@ impl ServerBuilder {
         self
     }
 
+    /// The local accounts whose chat lines starting with `!` are admin commands
+    /// (`admin.chat_accounts`: `!help`, `!where`, `!spawn`, `!despawn`); empty, the default,
+    /// turns chat commands off.
+    #[must_use]
+    pub fn chat_accounts(mut self, accounts: Vec<AccountId>) -> Self {
+        self.chat_accounts = accounts;
+        self
+    }
+
+    /// The mob births an admin's `!spawn` copies (the binary reads them from
+    /// `world.spawn_templates`); without them `!spawn` answers that none are loaded.
+    #[must_use]
+    pub fn spawn_templates(mut self, templates: Arc<SpawnTemplates>) -> Self {
+        self.spawn_templates = Some(templates);
+        self
+    }
+
     /// Connection-safety limits.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> Self {
@@ -381,7 +428,8 @@ impl ServerBuilder {
         self
     }
 
-    /// What the server sends while a player enters a world.
+    /// What the server sends while a player enters a world. Player entity ids start above its
+    /// [`WorldEntryContent::highest_entity_id`].
     #[must_use]
     pub fn entry_content(mut self, content: Arc<dyn WorldEntryContent>) -> Self {
         self.content = content;
@@ -404,7 +452,7 @@ impl ServerBuilder {
     }
 
     /// How the client's class numbers map to the class table (crate::world::classes); by default
-    /// the INFERRED [`ClassNumbering::table_positions`] of the world content.
+    /// the numbers S1 showed, [`ClassNumbering::observed`], for the world content's classes.
     #[must_use]
     pub fn class_numbering(mut self, numbering: ClassNumbering) -> Self {
         self.class_numbering = Some(numbering);
@@ -437,6 +485,8 @@ impl ServerBuilder {
         let timeouts = &self.timeouts;
         if timeouts.login.is_zero()
             || timeouts.keepalive.is_zero()
+            || timeouts.mapdata_ping.is_zero()
+            || timeouts.world_time_sync.is_zero()
             || timeouts.world_login.is_zero()
             || timeouts.dead_peer.is_zero()
             || timeouts.idle.is_some_and(|idle| idle.is_zero())
@@ -485,7 +535,7 @@ impl ServerBuilder {
         let classes = self
             .class_numbering
             .clone()
-            .unwrap_or_else(|| ClassNumbering::table_positions(&content.classes));
+            .unwrap_or_else(|| ClassNumbering::observed(&content.classes));
         let worlds = store
             .start_worlds(move |store| WorldHost::start(store, content, classes))
             .await
@@ -495,6 +545,15 @@ impl ServerBuilder {
                 worlds: worlds.len(),
                 ports: self.world_port_count,
             });
+        }
+        let chat_accounts = ChatAccounts::new(self.chat_accounts.iter().copied());
+        if !chat_accounts.is_empty() {
+            report_chat_accounts(&store, &chat_accounts).await;
+            if self.spawn_templates.is_none() {
+                info!(
+                    "no spawn templates (world.spawn_templates): !spawn answers that none are loaded"
+                );
+            }
         }
 
         notifier.status("starting: binding listeners");
@@ -539,6 +598,8 @@ impl ServerBuilder {
         }
 
         let daemon_uid = trove_admin::access::current_euid().unwrap_or(u32::MAX);
+        let resp2_constant = Token::positive_i63()
+            .map_err(|error| StartError::Invalid(format!("no session value: {error}")))?;
         let shared = Arc::new(Shared {
             conn: ConnSettings {
                 keys: self.keys.clone(),
@@ -549,6 +610,7 @@ impl ServerBuilder {
             },
             version_check: self.version_check.clone(),
             build_profile: self.build_profile.clone(),
+            resp2_constant,
             store,
             registry: Registry::new(Arc::clone(&notifier)),
             pending: PendingLogins::new(self.limits.pending_logins),
@@ -556,6 +618,8 @@ impl ServerBuilder {
             acl: Acl::new(self.allowed_cidrs.clone()),
             limiter: ConnLimiter::new(self.limits.connections_per_ip),
             timeouts: self.timeouts,
+            chat_accounts,
+            spawn_templates: self.spawn_templates.clone(),
             content: Arc::clone(&self.content),
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
@@ -565,7 +629,7 @@ impl ServerBuilder {
             started: Instant::now(),
             daemon_uid,
             next_conn: AtomicU64::new(1),
-            next_entity: AtomicU64::new(1),
+            next_entity: AtomicU64::new(self.content.highest_entity_id().saturating_add(1)),
         });
 
         let mut as_addrs = Vec::with_capacity(as_listeners.len());
@@ -671,6 +735,35 @@ fn prepare_store(store: &mut Store) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Logs who may give chat commands, and warns about each listed account the store does not hold
+/// or does not allow (a typo in `admin.chat_accounts`, or an account denied since).
+async fn report_chat_accounts(store: &StoreHandle, accounts: &ChatAccounts) {
+    let ids: Vec<AccountId> = accounts.ids().collect();
+    let list = ids
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    info!(accounts = %list, "chat commands are on for these local accounts (admin.chat_accounts)");
+    let unusable = store
+        .call(move |store| {
+            ids.into_iter()
+                .filter(
+                    |&id| !matches!(store.accounts().get(id), Ok(Some(account)) if account.allowed),
+                )
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+    for account in unusable {
+        warn!(
+            %account,
+            "admin.chat_accounts lists an account the store does not hold or does not allow; \
+             `trovectl account list` shows the local ids"
+        );
+    }
+}
+
 /// Runs the admin endpoint and watches it: when it stops while troved is not shutting down,
 /// the failure is logged and troved shuts down (module docs).
 async fn watch_admin(
@@ -698,6 +791,8 @@ pub(crate) struct Shared {
     pub(crate) conn: ConnSettings,
     pub(crate) version_check: String,
     pub(crate) build_profile: Option<String>,
+    /// `AUTH_RESP2` field 2, one value per process ([`crate::protocol::auth_resp2`]).
+    pub(crate) resp2_constant: Token,
     pub(crate) store: StoreHandle,
     pub(crate) registry: Registry,
     pub(crate) pending: PendingLogins,
@@ -705,6 +800,10 @@ pub(crate) struct Shared {
     pub(crate) acl: Acl,
     pub(crate) limiter: ConnLimiter,
     pub(crate) timeouts: Timeouts,
+    /// The accounts whose `!` chat lines are commands (`crate::chat`).
+    pub(crate) chat_accounts: ChatAccounts,
+    /// The mob births `!spawn` copies.
+    pub(crate) spawn_templates: Option<Arc<SpawnTemplates>>,
     pub(crate) content: Arc<dyn WorldEntryContent>,
     pub(crate) notifier: Arc<dyn Notifier>,
     pub(crate) tracker: TaskTracker,
@@ -725,7 +824,9 @@ impl Shared {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// A fresh entity id, unique across instances and never 0 (P1 ignores entity 0).
+    /// A fresh entity id, unique across instances, never 0 (P1 ignores entity 0) and above every
+    /// id the entry content gives entities of its own
+    /// ([`WorldEntryContent::highest_entity_id`]).
     pub(crate) fn next_entity_id(&self) -> u64 {
         self.next_entity.fetch_add(1, Ordering::Relaxed)
     }

@@ -441,10 +441,10 @@ fn an_unreadable_save_refuses_placement() {
 #[test]
 fn worlds_without_cornerstones_refuse_them() {
     use std::sync::Arc;
-    use trove_world::{FlatWorlds, InstanceSetup, WorldSpec};
+    use trove_world::{InstanceSetup, WorldSpec};
 
     let content = crate::common::content();
-    let flat = FlatWorlds::new(&content.blocks).unwrap();
+    let flat = crate::common::flat_worlds(&content.blocks);
     let factory = move |spec: &WorldSpec<'_>| -> Result<InstanceSetup, WorldError> {
         let mut setup = trove_world::WorldFactory::setup(&flat, spec)?;
         setup.config.cornerstones = None;

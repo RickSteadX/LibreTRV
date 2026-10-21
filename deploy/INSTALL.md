@@ -153,7 +153,7 @@ dns/README.md explains how Proton picks up `/etc/hosts` and how to check every n
 ## 10. Updates and game patches
 
 - New troved build: rebuild, `sudo install` the binaries again, `sudo systemctl restart troved`.
-- After a Steam patch, run `sudo troved check-config --config /etc/troved/troved.yaml`. troved matches the client build to a protocol profile by manifest version and exe hash (docs/06) and refuses to start without one; the message says how to add the profile.
+- After a Steam patch, run `sudo troved check-config --config /etc/troved/troved.yaml`. troved matches the client build to a protocol profile by manifest version and exe hash (docs/06). Without a profile for the manifest version it uses the newest profile and warns; the warning says how to add the profile. If the patch moved the key and IV, troved finds them by their digests and warns too.
 - Updated protocol files: copy `protocol/` to `/usr/local/share/troveps/protocol` again and restart.
 
 ## Optional: an automatic backstop for raw captures

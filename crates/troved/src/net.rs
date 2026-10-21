@@ -17,20 +17,24 @@
 //! - Parsing: messages are split and decoded within [`crate::protocol::PRE_AUTH_LIMITS`] until
 //!   the connection has logged in and [`crate::protocol::IN_GAME_LIMITS`] afterwards
 //!   (trove-codec's parse limits: fields per message, nesting depth, messages per frame, each
-//!   counted before anything is allocated). A message over the field limit and the rest of a frame
-//!   past the message limit count as anomalies. Anomalies are logged by kind and offset, never
-//!   with numbers read from the payload.
+//!   counted before anything is allocated). A message over the field or nesting limit and the
+//!   rest of a frame past the message limit count as anomalies. Before the login so does a
+//!   message whose fields do not parse; after it, such a message is skipped and only counted for
+//!   the log (`Conn::log_unparsed`): the real client sends messages a codec may not read (S1 showed
+//!   a whole type of AS pings, docs/research/s2b-s7a-login-anatomy.md section 3.5), and nothing of
+//!   them is kept. Anomalies are logged by kind and offset, never with numbers read from the
+//!   payload.
 //! - Sends: a send that cannot finish within the connection's send timeout (`timeouts.idle`)
 //!   fails, and the caller closes the connection. A client that stops reading would otherwise
 //!   hold its connection task inside the send, where neither the idle limit nor a session end
 //!   nor shutdown can reach it.
 //! - Dead peers: [`tune_socket`] sets `SO_KEEPALIVE` and `TCP_USER_TIMEOUT` on every accepted
-//!   socket from `timeouts.dead_peer`. troved writes a keepalive on every logged-in connection at
-//!   its own cadence, so a peer that vanished (power loss, a dropped link) leaves that data
-//!   unacknowledged and the kernel ends the connection after the dead-peer time; the probes cover
-//!   a connection troved has nothing to write on. A live client that says nothing (P1
-//!   never sends a keepalive; docs/research/p1-message-layer.md section 4.9) acknowledges at the
-//!   TCP level and stays connected.
+//!   socket from `timeouts.dead_peer`. troved writes on the AS (keepalives every 2 s) and map data
+//!   (pings every 0.527 s) at its own cadence, so a peer that vanished (power loss, a dropped
+//!   link) leaves that data unacknowledged and the kernel ends the connection after the dead-peer
+//!   time; the probes cover a connection troved has nothing to write on, such as a quiet world
+//!   connection. A live client that says nothing acknowledges at the TCP level and stays
+//!   connected.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -47,10 +51,10 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant;
 use tokio_util::codec::{Decoder, FramedRead, FramedWrite};
-use tracing::{debug, trace};
+use tracing::{debug, info, trace};
 use trove_codec::{Anomaly, FieldsError, ParseLimits, RawMessage, split_messages_with};
 use trove_frame::{
-    Direction, FrameConfig, FrameDecoder, FrameEncoder, FrameError, FramingKeys, HEADER_LEN,
+    Direction, Flag, FrameConfig, FrameDecoder, FrameEncoder, FrameError, FramingKeys, HEADER_LEN,
     OutFrame, RecvDirection, Segment, SendDirection, Strictness,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -381,8 +385,14 @@ pub(crate) struct Conn {
     payload_limit: usize,
     /// How messages are parsed: [`crate::protocol::PRE_AUTH_LIMITS`] until [`Conn::logged_in`].
     parse_limits: ParseLimits,
+    /// Whether [`Conn::logged_in`] was called.
+    logged_in: bool,
+    /// Messages skipped after the login because their fields do not parse.
+    unparsed: u64,
     max_client_frame: u32,
     send_timeout: Duration,
+    /// The flag of every frame sent: plain until [`Conn::deflate_sends`].
+    send_flag: Flag,
 }
 
 impl Conn {
@@ -410,14 +420,19 @@ impl Conn {
             last_payloads: Vec::new(),
             payload_limit: usize::try_from(login_frame).unwrap_or(usize::MAX),
             parse_limits: crate::protocol::PRE_AUTH_LIMITS,
+            logged_in: false,
+            unparsed: 0,
             max_client_frame: settings.max_client_frame,
             send_timeout: settings.send_timeout,
+            send_flag: Flag::Plain,
         }
     }
 
     /// The connection has logged in: from now on frames up to `limits.max_client_frame` are
-    /// read, and messages parsed within [`crate::protocol::IN_GAME_LIMITS`].
+    /// read, messages parsed within [`crate::protocol::IN_GAME_LIMITS`], and a message whose
+    /// fields do not parse is skipped rather than counted as an anomaly (module docs).
     pub(crate) fn logged_in(&mut self) {
+        self.logged_in = true;
         self.payload_limit = usize::try_from(self.max_client_frame).unwrap_or(usize::MAX);
         self.parse_limits = crate::protocol::IN_GAME_LIMITS;
         self.reader
@@ -433,6 +448,17 @@ impl Conn {
     /// When the last frame arrived (or the connection opened).
     pub(crate) fn last_rx(&self) -> Instant {
         self.last_rx
+    }
+
+    /// Logs how many messages were skipped as unparseable, when there were any; called where a
+    /// logged-in connection ends.
+    pub(crate) fn log_unparsed(&self) {
+        if self.unparsed > 0 {
+            info!(
+                skipped = self.unparsed,
+                "messages whose fields do not parse were skipped on this connection"
+            );
+        }
     }
 
     /// The next message. Frames that carry no message (empty leads, padding-only frames) are
@@ -475,6 +501,17 @@ impl Conn {
             for split in walk.by_ref() {
                 match split.message {
                     Ok(message) => self.inbox.push_back(message),
+                    Err(anomaly) if self.logged_in && is_unparsed_body(&anomaly) => {
+                        self.unparsed = self.unparsed.saturating_add(1);
+                        if self.unparsed == 1 {
+                            debug!(
+                                anomaly = %anomaly_kind(&anomaly),
+                                "a message whose fields do not parse was skipped (counted from here on)"
+                            );
+                        } else {
+                            trace!(anomaly = %anomaly_kind(&anomaly), "message skipped");
+                        }
+                    }
                     Err(anomaly) => {
                         debug!(anomaly = %anomaly_kind(&anomaly), "malformed message");
                         self.note_anomalies(1)?;
@@ -517,9 +554,25 @@ impl Conn {
         }
     }
 
-    /// Sends one message in its own flag-0 frame, within the send timeout.
+    /// From now on, sends every frame compressed (flag 1), as the official world server does from
+    /// its `WORLD_HANDSHAKE_ACK` on (docs/research/s2b-s7a-login-anatomy.md section 4.1, step 2).
+    pub(crate) fn deflate_sends(&mut self) {
+        self.send_flag = Flag::Deflated;
+    }
+
+    /// Sends one message in its own frame, within the send timeout.
     pub(crate) async fn send(&mut self, message: &RawMessage) -> Result<(), ConnError> {
-        let frame = frame(message)?;
+        let frame = frame_of(std::slice::from_ref(message), self.send_flag)?;
+        match tokio::time::timeout(self.send_timeout, self.writer.send(frame)).await {
+            Ok(sent) => Ok(sent?),
+            Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
+        }
+    }
+
+    /// Sends several messages in one frame, within the send timeout: how the official AS
+    /// sends messages it queued together (docs/research/s2b-s7a-login-anatomy.md section 8).
+    pub(crate) async fn send_frame(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
+        let frame = frame_of(messages, self.send_flag)?;
         match tokio::time::timeout(self.send_timeout, self.writer.send(frame)).await {
             Ok(sent) => Ok(sent?),
             Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
@@ -529,10 +582,13 @@ impl Conn {
     /// Sends several messages, one frame each, with a single flush, all within the send
     /// timeout.
     pub(crate) async fn send_all(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
+        let flag = self.send_flag;
         let writer = &mut self.writer;
         let sent = tokio::time::timeout(self.send_timeout, async move {
             for message in messages {
-                writer.feed(frame(message)?).await?;
+                writer
+                    .feed(frame_of(std::slice::from_ref(message), flag)?)
+                    .await?;
             }
             writer.flush().await?;
             Ok::<(), ConnError>(())
@@ -556,12 +612,25 @@ fn wipe(buffer: Bytes) {
     }
 }
 
-/// One flag-0 frame holding `message`. The encoded bytes are wiped when the frame is dropped,
-/// since server messages carry session tokens.
-fn frame(message: &RawMessage) -> Result<OutFrame, ConnError> {
-    let mut encoded = Zeroizing::new(Vec::with_capacity(message.encoded_len()));
-    message.encode_into(&mut encoded)?;
-    Ok(OutFrame::plain(Bytes::from_owner(WipedBytes(encoded))))
+/// Whether an anomaly is a well-framed message whose fields do not parse, as opposed to one over
+/// the parse limits or bytes that do not frame a message.
+fn is_unparsed_body(anomaly: &Anomaly) -> bool {
+    matches!(
+        anomaly,
+        Anomaly::Body { error, .. }
+            if !matches!(error, FieldsError::TooManyFields { .. } | FieldsError::TooDeep { .. })
+    )
+}
+
+/// One frame with `flag` holding `messages`. The encoded bytes are wiped when the frame is
+/// dropped, since server messages carry session tokens.
+fn frame_of(messages: &[RawMessage], flag: Flag) -> Result<OutFrame, ConnError> {
+    let len = messages.iter().map(RawMessage::encoded_len).sum();
+    let mut encoded = Zeroizing::new(Vec::with_capacity(len));
+    for message in messages {
+        message.encode_into(&mut encoded)?;
+    }
+    Ok(OutFrame::new(flag, Bytes::from_owner(WipedBytes(encoded))))
 }
 
 /// A byte buffer that is zeroed when the last `Bytes` referencing it is dropped.
@@ -765,6 +834,27 @@ mod tests {
             }
         }
         assert!(described[3].contains("more than 64 fields"));
+    }
+
+    #[test]
+    fn only_messages_whose_fields_do_not_parse_count_as_unparsed() {
+        let body = |error| Anomaly::Body {
+            offset: 0,
+            type_id: 1,
+            error,
+        };
+        assert!(is_unparsed_body(&body(FieldsError::MissingEndMarker)));
+        assert!(is_unparsed_body(&body(FieldsError::UnknownWire {
+            offset: 0,
+            field: 0,
+            wire: 4
+        })));
+        assert!(!is_unparsed_body(&body(FieldsError::TooManyFields {
+            limit: 64
+        })));
+        assert!(!is_unparsed_body(&body(FieldsError::TooDeep { limit: 4 })));
+        assert!(!is_unparsed_body(&Anomaly::ZeroTotal { offset: 0 }));
+        assert!(!is_unparsed_body(&Anomaly::Trailing { offset: 0, len: 3 }));
     }
 
     #[test]

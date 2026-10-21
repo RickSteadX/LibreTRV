@@ -12,53 +12,69 @@ fn hex_id<S: Serializer>(id: &u32, s: S) -> Result<S::Ok, S::Error> {
 /// Something the server sent, read as far as the client understands it.
 ///
 /// Entity events carry `is_self`, true when the entity is the player's own (from
-/// `WORLD_LOCAL_PLAYER_LOADED`), so that "another player spawned or moved" is
-/// `!is_self`. Layouts are lenient guesses where the protocol notes have none; see
-/// [`crate::choices`].
+/// `WORLD_LOCAL_PLAYER_LOADED`), so that "another player arrived or moved" is `!is_self`. The
+/// layouts are those of the S1 capture; see [`crate::choices`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Event {
-    /// `WORLD_SPAWN_ENTITY`.
+    /// `WORLD_SPAWN_ENTITY`: a non-player entity came into view.
     EntitySpawned {
         /// The entity, when it could be read.
         entity_id: Option<u64>,
-        /// The type name (field 2), cut to 128 characters.
-        type_name: Option<String>,
-        /// The position (fields 3 to 5), when all three read as numbers.
+        /// The asset path (field 2), cut to 128 characters.
+        asset_path: Option<String>,
+        /// The position of the transform in its entity blob, when it could be read.
         position: Option<Vec3>,
         /// Whether this is the player's own entity.
         is_self: bool,
     },
-    /// `WORLD_POSITION_UPDATE` or `WORLD_ENTITY_POSITION`.
+    /// `WORLD_ENTITY_POSITION`: a non-player entity left this client's view (INFERRED meaning).
+    EntityLeft {
+        /// The entity.
+        entity_id: u64,
+        /// The 16-block cell it was in.
+        cell: [i32; 3],
+        /// Whether this is the player's own entity.
+        is_self: bool,
+    },
+    /// `WORLD_PLAYER_FULL_DATA`: another player arrived.
+    PlayerArrived {
+        /// The player's entity.
+        entity_id: u64,
+        /// Where it is, when its entity could be read.
+        position: Option<Vec3>,
+        /// Whether this is the player's own entity.
+        is_self: bool,
+    },
+    /// `WORLD_PLAYER_REMOVED`: a player left.
+    PlayerLeft {
+        /// The player's entity.
+        entity_id: u64,
+        /// Whether this is the player's own entity.
+        is_self: bool,
+    },
+    /// `WORLD_ENTITY_UPDATE` with a transform component: an entity moved or turned.
     EntityMoved {
         /// The entity.
         entity_id: u64,
-        /// Where it is.
-        position: Vec3,
-        /// The message it came in.
-        via: &'static str,
-        /// Whether this is the player's own entity.
-        is_self: bool,
-    },
-    /// `WORLD_ROTATION_UPDATE`.
-    EntityRotated {
-        /// The entity.
-        entity_id: u64,
-        /// Its rotation (pitch, yaw, roll in radians; INFERRED layout).
-        rotation: Vec3,
-        /// Its velocity, if sent.
+        /// Where it is, when the update says.
+        position: Option<Vec3>,
+        /// Its velocity in blocks per second, when the update says.
         velocity: Option<Vec3>,
+        /// Its rotation, a unit quaternion in wire order, when the update says.
+        rotation: Option<[f32; 4]>,
         /// Whether this is the player's own entity.
         is_self: bool,
     },
-    /// A player's class: the `SetClass` net event troved sends when a player switches class, and
-    /// right after a player's spawn (INFERRED form, [`crate::choices::class_change`]).
+    /// A player's class: `OnClassChangeComplete` for the player's own switch, with the class of
+    /// the `PlayInitSound` before it, or an entity update whose class component names another
+    /// player's active class ([`crate::choices::update_active_class`]).
     ClassChanged {
         /// The player whose class it is.
         entity_id: u64,
-        /// The class number, as the client sends it in `SetClass`.
-        class: i64,
+        /// The class number, as the client sends it in `SetClass`, when the server named it.
+        class: Option<i64>,
         /// Whether this is the player's own entity.
         is_self: bool,
     },
@@ -73,12 +89,22 @@ pub enum Event {
     },
     /// `NET_KEEPALIVE`.
     Keepalive {
-        /// The connection it came on.
+        /// The connection it came on (the AS, on the official server).
         conn: Conn,
+        /// Whether the client answered it with its clock ping (on the AS only).
+        answered: bool,
+    },
+    /// `AUTH_PING` from the server: its answer to the client's clock ping.
+    PingAnswered {
+        /// The clock the answer carries, in seconds.
+        clock: Option<f64>,
+    },
+    /// `MAPDATA_PING`, the map-data ping.
+    MapDataPing {
         /// Whether the client echoed it.
         answered: bool,
     },
-    /// A later `NET_NM` named a different world address. The client does not follow it.
+    /// A later `NM_WORLD_INFO` named a different world address. The client does not follow it.
     WorldReassigned {
         /// The new address.
         address: String,
@@ -128,8 +154,10 @@ impl Event {
     pub fn entity_id(&self) -> Option<u64> {
         match self {
             Self::EntitySpawned { entity_id, .. } | Self::NetEvent { entity_id, .. } => *entity_id,
-            Self::EntityMoved { entity_id, .. }
-            | Self::EntityRotated { entity_id, .. }
+            Self::EntityLeft { entity_id, .. }
+            | Self::PlayerArrived { entity_id, .. }
+            | Self::PlayerLeft { entity_id, .. }
+            | Self::EntityMoved { entity_id, .. }
             | Self::ClassChanged { entity_id, .. } => Some(*entity_id),
             _ => None,
         }
@@ -140,8 +168,10 @@ impl Event {
     pub fn is_other_entity(&self) -> bool {
         match self {
             Self::EntitySpawned { is_self, .. }
+            | Self::EntityLeft { is_self, .. }
+            | Self::PlayerArrived { is_self, .. }
+            | Self::PlayerLeft { is_self, .. }
             | Self::EntityMoved { is_self, .. }
-            | Self::EntityRotated { is_self, .. }
             | Self::ClassChanged { is_self, .. } => !is_self,
             _ => false,
         }
@@ -154,10 +184,14 @@ impl Event {
             Self::EntitySpawned {
                 entity_id, is_self, ..
             } => *is_self = own.is_some() && *entity_id == own,
-            Self::EntityMoved {
+            Self::EntityLeft {
                 entity_id, is_self, ..
             }
-            | Self::EntityRotated {
+            | Self::PlayerArrived {
+                entity_id, is_self, ..
+            }
+            | Self::PlayerLeft { entity_id, is_self }
+            | Self::EntityMoved {
                 entity_id, is_self, ..
             }
             | Self::ClassChanged {
@@ -186,8 +220,9 @@ mod tests {
         );
         let moved = Event::EntityMoved {
             entity_id: 7,
-            position: Vec3::new(1.0, 2.0, 3.0),
-            via: "WORLD_POSITION_UPDATE",
+            position: Some(Vec3::new(1.0, 2.0, 3.0)),
+            velocity: None,
+            rotation: Some([0.0, 0.0, 0.0, 1.0]),
             is_self: false,
         };
         assert!(moved.is_other_entity());
@@ -196,7 +231,7 @@ mod tests {
         assert_eq!(mine.entity_id(), Some(7));
         let class = Event::ClassChanged {
             entity_id: 8,
-            class: 11,
+            class: Some(11),
             is_self: false,
         };
         assert_eq!(
@@ -205,5 +240,22 @@ mod tests {
         );
         assert!(class.clone().with_self(Some(7)).is_other_entity());
         assert!(!class.with_self(Some(8)).is_other_entity());
+        let arrived = Event::PlayerArrived {
+            entity_id: 9,
+            position: None,
+            is_self: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&arrived).expect("json"),
+            r#"{"event":"player_arrived","entity_id":9,"position":null,"is_self":false}"#
+        );
+        assert!(
+            Event::PlayerLeft {
+                entity_id: 9,
+                is_self: false
+            }
+            .is_other_entity()
+        );
+        assert!(!Event::MapDataPing { answered: true }.is_other_entity());
     }
 }

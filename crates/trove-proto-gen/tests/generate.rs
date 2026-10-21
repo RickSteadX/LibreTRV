@@ -103,7 +103,7 @@ fn tiny_schema_generates_valid_deterministic_code() {
         "pub fields: ::core::option::Option<u8>,",
         "pub field: ::core::option::Option<::std::string::String>,",
         "for __field in __fields {",
-        "/// Field 4: u8, optional. Prior art always sent 3 when it sent the field; the default leaves it out.",
+        "/// Field 4: u8, optional. Constant 3 whenever the field is sent (the notes say where it was seen); the default leaves it out.",
     ] {
         // prettyplease decides where lines break, so compare without whitespace.
         let flat: String = code.split_whitespace().collect();
@@ -117,6 +117,61 @@ fn tiny_schema_generates_valid_deterministic_code() {
     assert!(!code.contains("AnyMessage::Wrapped("));
     // Messages without a const keep the derived Default.
     assert!(code.contains("#[derive(Clone, PartialEq, Eq, Default)]\npub struct Wrap {"));
+}
+
+#[test]
+fn doubles_structs_and_lists_generate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // WRAPPED is carried by WRAP and embedded by PING; PING's own fields of the new kinds.
+    let messages = MESSAGES.replace(
+        "    - {num: 5, name: field, kind: string, optional: true}\n",
+        "    - {num: 5, name: field, kind: string, optional: true}
+    - {num: 6, name: clock, kind: f64, optional: true}
+    - {num: 7, name: chat, kind: struct, message: WRAPPED}
+    - {num: 8, name: opaque, kind: struct}
+    - {num: 9, name: names, kind: list, items: {kind: string}, sensitive: personal}
+    - {num: 10, name: grid, kind: list, items: {kind: list, items: {kind: int, int: i16}}}
+    - {num: 11, name: chats, kind: list, items: {kind: struct, message: WRAPPED}, optional: true}
+",
+    );
+    let set = write_set(dir.path(), "tiny-3", &messages);
+    let code = generate_set(&set).expect("generates");
+    syn::parse_file(&code).expect("output parses as Rust");
+    // prettyplease decides where lines break and adds trailing commas then; compare without either.
+    let flatten = |text: &str| -> String {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace(",)", ")")
+            .replace(",>", ">")
+    };
+    let flat = flatten(&code);
+    for needle in [
+        "pub clock: ::core::option::Option<::trove_codec::__gen::F64Bits>,",
+        "pub chat: Wrapped,",
+        "pub opaque: ::trove_codec::__gen::RawMessage,",
+        "pub names: ::std::vec::Vec<::trove_codec::__gen::Secret<::std::string::String>>,",
+        "pub grid: ::std::vec::Vec<::std::vec::Vec<i16>>,",
+        "pub chats: ::core::option::Option<::std::vec::Vec<Wrapped>>,",
+        "::trove_codec::__gen::f64_from(M, \"clock\", &__field.value)?",
+        "::trove_codec::__gen::embedded_from::<Wrapped>(M, \"chat\", &__field.value, __budget)?",
+        "::trove_codec::__gen::raw_struct_from(M, \"opaque\", &__field.value)?",
+        "::trove_codec::__gen::secret_text_from(M, \"names\", __item)",
+        "::trove_codec::__gen::int_from::<i16>(M, \"grid\", __item)",
+        "::trove_codec::__gen::RawField::new(7, ::trove_codec::__gen::embedded_raw(__value))",
+        "::trove_codec::__gen::Hidden(::trove_codec::__gen::Sensitivity::Personal)",
+        "opaque: ::trove_codec::__gen::RawMessage::empty(0),",
+        "/// Field 6: f64 (wire 5), optional.",
+        "/// Field 7: embedded `WRAPPED` (wire 23).",
+        "/// Field 10: list (wire 31) of list (wire 31) of i16.",
+    ] {
+        let needle_flat = flatten(needle);
+        assert!(
+            flat.contains(&needle_flat),
+            "missing {needle:?} in:\n{code}"
+        );
+    }
+    // An unnamed struct has no derived Default.
+    assert!(!code.contains("#[derive(Clone, PartialEq, Eq, Default)]\npub struct Ping {"));
 }
 
 #[test]

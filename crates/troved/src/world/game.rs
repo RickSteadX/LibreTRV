@@ -1,29 +1,38 @@
 //! The game connection: world handshake, login, channel join, entry, then the player is in
-//! game (docs/research/p1-message-layer.md sections 3.2 and 4.2).
+//! game, in the official order (docs/research/s2b-s7a-login-anatomy.md section 4.1).
 //!
 //! ```text
 //! client                                   troved
 //!   WORLD_HANDSHAKE {version, "1", account, email, 1}  ->   version checked
 //!                                          <-  WORLD_HANDSHAKE_ACK {0: 1}   (no field 0: version refused, closed)
 //!   WORLD_HANDSHAKE_DONE                   ->
-//!                                          <-  WORLD_PRE_CHALLENGE
-//!   empty frame, WORLD_LOGIN {account, resp1 token, 1, nonce, signature, ticket}  ->
+//!                                          <-  WORLD_PRE_CHALLENGE {0: 20 constant bytes}
+//!   WORLD_LOGIN {account, resp1 token, 1, constant, nonce, signature, ticket}  ->
 //!                                               session, world, account and token checked
 //!                                          <-  WORLD_LOGIN_FINISHED {1: token}   (never WORLD_XC_CHALLENGE)
 //!                                              or {0: 00 00, 1: 0} refused, closed
-//!   ... map-data connection, see mapdata.rs ...
-//!   WORLD_CHANNEL_JOIN, WORLD_CHANNEL_JOIN2 ->
+//!   ... map-data connection, see mapdata.rs: WORLD_POST_LOGIN_ACK_ACK ...
+//!   WORLD_CHANNEL_JOIN {0: world id}, WORLD_CHANNEL_JOIN2 {0: 192}  ->
 //!                                          <-  WorldEntryContent::world_data (WORLD_DATA)
+//!   ... then the map data, on the map-data connection ...
 //!   WORLD_READY                            ->   the player enters the world (trove-world)
 //!                                          <-  WorldEntryContent::player_loaded (WORLD_LOCAL_PLAYER_LOADED)
-//!                                          <-  WORLD_SPAWN_ENTITY and the class (SetClass) of each player present
-//!   in game: keepalives both ways, movement and class switches through the world host
+//!                                          <-  WORLD_PLAYER_FULL_DATA of each player present
+//!   in game: MovementUpdate (answered by Confirm), SetClass (answered by the class-switch reply),
+//!            the game actions of actions.rs (Ping, jumps, SetInput, mounts, interactions)
 //! ```
 //!
-//! The order of `WORLD_DATA`, the joins and `WORLD_READY` is P1's (S7a item 7 records the real
-//! one); troved sends `WORLD_DATA` at the first join, or at `WORLD_READY` if no join came, so it
-//! always precedes `WORLD_LOCAL_PLAYER_LOADED`. The ticket and signature in `WORLD_LOGIN` are
-//! not read: the `AUTH_RESP1` token authenticates the world login.
+//! troved sends `WORLD_DATA` at the first join, or at `WORLD_READY` if no join came, so it always
+//! precedes `WORLD_LOCAL_PLAYER_LOADED`. The map-data connection sends its map data only once
+//! `WORLD_DATA` and the rest of [`super::content::WorldEntryContent::world_data`] are out
+//! ([`crate::sessions::WorldGrant::world_data_sent`]): in all three S1 world logins the official
+//! server sent `WORLD_DATA` about a second before the first map batch, and the client's
+//! `WORLD_READY` followed that batch (docs/research/s2b-s7a-login-anatomy.md section 4.1). The
+//! ticket and signature in `WORLD_LOGIN` are not read:
+//! the `AUTH_RESP1` token authenticates the world login, in every world login of the session.
+//! The official server sends a `WORLD_XC_CHALLENGE` between `WORLD_LOGIN` and
+//! `WORLD_LOGIN_FINISHED`; troved never does (docs/03 §2.5), and whether the real client goes on
+//! without one is spike S4's question.
 //!
 //! The handshake answers the version only, and every question about the session (is a login of
 //! this account waiting, for this world, with this token) is answered at `WORLD_LOGIN`. P1 treats
@@ -33,25 +42,32 @@
 //! handshake would read as a version problem to such a client (INFERRED choice; docs/flows.md).
 //!
 //! In game, the connection talks to the world host ([`super::host`]) on the store thread: the
-//! entry at `WORLD_READY` and class switches are requests it awaits, movement ticks are posted
-//! without waiting (at most [`super::host::TICKS_IN_FLIGHT`] at a time; a movement message whose
-//! fields are over [`protocol::MAX_RELAYED_MOVEMENT`] bytes is dropped and counted), and what the
-//! world tells this player comes through its outbox. `WORLD_NET_EVENT` `SetClass` switches the
-//! class; any other event, and one that is not in P1's form, is logged once per name at info
-//! level, then at debug, and ignored without counting against the connection.
+//! entry at `WORLD_READY` and class switches are requests it awaits, movement ticks and action
+//! relays are posted without waiting (at most [`super::host::TICKS_IN_FLIGHT`] and
+//! [`super::actions::RELAYS_IN_FLIGHT`] at a time), and what the world tells this player comes
+//! through its outbox, one frame at a time. Of the net events, `MovementUpdate` moves the player
+//! and is confirmed, `SetClass` switches the class and is answered, and the game actions
+//! (pings, jumps, facing, conveyances, interactions) go to [`super::actions`], whose answers due
+//! later (cooldowns, a teleport, the world clock every `timeouts.world_time_sync`) this loop sends
+//! when they fall due. Any other event, and one that does not read, is logged once per name at info
+//! level with its parameter kinds (never their values), then at debug, and ignored without
+//! counting against the connection. No keepalive goes out here: the official server sends them on
+//! the AS only, and the client's own events keep the connection busy at 5 Hz.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace};
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{Message, RawMessage};
 use trove_store::{AccountId, mask_glyph_id};
 use trove_world::{EntityId, SessionId};
 use zeroize::Zeroize;
 
-use super::host::{self, ClassRefusal, Join, TickGate, TickKind};
+use super::actions::{self, Actions};
+use super::host::{self, ClassRefusal, Join, TickGate};
 use super::{Instance, log_end, net_event};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
@@ -111,6 +127,7 @@ pub(super) async fn serve(
     mut conn: Conn,
     first: RawMessage,
     deadline: Instant,
+    conn_id: u64,
 ) {
     let login = tokio::select! {
         () = shared.shutdown.cancelled() => return,
@@ -131,7 +148,7 @@ pub(super) async fn serve(
         Ok(Ok(entered)) => entered,
     };
     conn.logged_in();
-    in_game(shared, instance, conn, grant, entity).await;
+    in_game(shared, instance, conn, grant, entity, conn_id).await;
 }
 
 async fn login(
@@ -174,12 +191,13 @@ async fn login(
     let message = conn.recv().await?;
     expect(&message, wire::WorldLogin::TYPE_ID, "WORLD_LOGIN")?;
     let (account_id, mut token, mut nonce) = {
-        let login = wire::WorldLogin::from_raw_owned(message, limits).map_err(|error| {
-            Refusal::Malformed {
-                message: "WORLD_LOGIN",
-                error,
-            }
-        })?;
+        // The client constant is never decoded (protocol::without_client_constant).
+        let login =
+            wire::WorldLogin::from_raw_owned(protocol::without_client_constant(message), limits)
+                .map_err(|error| Refusal::Malformed {
+                    message: "WORLD_LOGIN",
+                    error,
+                })?;
         (login.account_id, login.resp1_token, login.session_nonce)
     };
     conn.scrub_last_segment();
@@ -217,12 +235,12 @@ struct Entry {
     world_data_sent: bool,
     /// The player is in its world (trove-world): leaving must be reported.
     joined: bool,
-    /// Movement messages over [`protocol::MAX_RELAYED_MOVEMENT`] bytes.
-    oversized_moves: u64,
     /// Movement ticks dropped because [`host::TICKS_IN_FLIGHT`] were waiting.
     throttled_moves: u64,
     /// Event names already logged at info level.
     events_seen: HashSet<String>,
+    /// The game actions' state ([`super::actions`]).
+    actions: Actions,
 }
 
 /// What the game connection needs while in game.
@@ -230,10 +248,14 @@ struct Player<'a> {
     shared: &'a Shared,
     instance: &'a Instance,
     context: crate::world::content::EntryContext,
+    /// trove-world's handle for this world connection: its connection id, so that a later world
+    /// login of the same session (which replaces this connection) never meets this one's leave.
     session: SessionId,
     account: AccountId,
     entity: EntityId,
     gate: TickGate,
+    /// Cancelled once `WORLD_DATA` went out: the map-data connection waits for it.
+    world_data_sent: CancellationToken,
 }
 
 async fn in_game(
@@ -242,30 +264,30 @@ async fn in_game(
     mut conn: Conn,
     grant: WorldGrant,
     entity: u64,
+    conn_id: u64,
 ) {
     let session = Arc::clone(&grant.session);
     let player = Player {
         shared,
         instance,
-        context: instance.entry(session.account.id.0, entity),
-        session: SessionId(session.id),
+        context: instance.entry(&session, entity),
+        session: SessionId(conn_id),
         account: session.account.id,
         entity: EntityId(entity),
         gate: TickGate::default(),
+        world_data_sent: grant.world_data_sent.clone(),
     };
     let (outbox, mut inbox) = host::outbox();
     let fell_behind = inbox.fell_behind().clone();
     let mut outbox = Some(outbox);
     let mut entry = Entry::default();
-    let period = shared.timeouts.keepalive;
-    let mut keepalive = tokio::time::interval_at(Instant::now() + period, period);
-    keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
         let joined = entry.joined;
+        let due = entry.actions.next_due();
         let step: Result<(), ConnError> = tokio::select! {
             () = grant.game.cancelled() => {
-                debug!("session ended; closing the world connection");
+                debug!("session ended or replaced; closing the world connection");
                 break;
             }
             () = shared.shutdown.cancelled() => break,
@@ -273,12 +295,12 @@ async fn in_game(
                 info!("the client fell too far behind on world events; closing its world connection");
                 break;
             }
-            _ = keepalive.tick() => conn.send(&protocol::keepalive()).await,
             () = sleep_until_opt(idle) => {
                 info!("no data from the client within timeouts.idle; closing");
                 break;
             }
-            Some(message) = inbox.recv(), if joined => conn.send(&message).await,
+            Some(frame) = inbox.recv(), if joined => conn.send_frame(&frame).await,
+            () = sleep_until_opt(due) => actions_due(&player, &mut conn, &mut entry).await,
             received = conn.recv() => match received {
                 Ok(message) => handle(&player, &mut conn, &mut entry, &mut outbox, message).await,
                 Err(error) => Err(error),
@@ -294,16 +316,22 @@ async fn in_game(
         shared
             .store
             .post_world(move |store, world| world.leave(store, world_session));
+        instance.clock.left();
         info!(account = %session.account.id, entity, "left the world");
     }
-    if entry.oversized_moves > 0 || entry.throttled_moves > 0 {
+    if entry.throttled_moves > 0 {
         info!(
-            oversized = entry.oversized_moves,
             throttled = entry.throttled_moves,
-            limit = protocol::MAX_RELAYED_MOVEMENT,
-            "movement messages were dropped on this connection"
+            "movement updates were dropped on this connection while the world was busy"
         );
     }
+    if entry.actions.dropped_relays() > 0 {
+        info!(
+            dropped = entry.actions.dropped_relays(),
+            "action relays were dropped on this connection while the world was busy"
+        );
+    }
+    conn.log_unparsed();
     drop(inbox);
     // The map-data connection follows this one.
     grant.game.cancel();
@@ -316,44 +344,34 @@ async fn handle(
     outbox: &mut Option<host::Outbox>,
     message: RawMessage,
 ) -> Result<(), ConnError> {
-    let shared = player.shared;
-    let context = &player.context;
     match message.type_id {
-        wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
-        wire::WorldChannelJoin::TYPE_ID | wire::WorldChannelJoin2::TYPE_ID => {
-            if message.type_id == wire::WorldChannelJoin::TYPE_ID {
-                match wire::WorldChannelJoin::from_raw_with(&message, conn.parse_limits()) {
-                    Ok(join) if join.channel_id != context.channel_id => debug!(
-                        joined = join.channel_id,
-                        assigned = context.channel_id,
-                        "channel join names another channel; joining the assigned one"
-                    ),
-                    Ok(_) => {}
-                    Err(error) => {
-                        debug!(%error, "WORLD_CHANNEL_JOIN does not decode");
-                        conn.note_anomalies(1)?;
-                    }
-                }
+        wire::WorldChannelJoin::TYPE_ID => {
+            let assigned = player.instance.wire_world_id();
+            match wire::WorldChannelJoin::from_raw_with(&message, conn.parse_limits()) {
+                Ok(join) if join.channel_id != Some(assigned) => debug!(
+                    joined = ?join.channel_id,
+                    assigned,
+                    "channel join names another world; joining the assigned one"
+                ),
+                Ok(_) => {}
+                Err(error) => debug!(%error, "WORLD_CHANNEL_JOIN does not decode; joining anyway"),
             }
-            send_world_data(shared, conn, entry, context).await?;
+            send_world_data(player, conn, entry).await?;
         }
+        wire::WorldChannelJoin2::TYPE_ID => send_world_data(player, conn, entry).await?,
         wire::WorldReady::TYPE_ID => {
-            send_world_data(shared, conn, entry, context).await?;
+            send_world_data(player, conn, entry).await?;
             if !entry.joined
                 && let Some(outbox) = outbox.take()
             {
                 enter(player, conn, entry, outbox).await?;
             }
         }
-        wire::WorldPositionUpdate::TYPE_ID | wire::WorldRotationUpdate::TYPE_ID => {
-            if entry.joined {
-                movement(player, entry, message);
-            }
-        }
         wire::WorldNetEvent::TYPE_ID => net_event(player, conn, entry, message).await?,
         wire::WorldXcResponse::TYPE_ID => {
             debug!("anti-cheat response although troved never challenges; ignored");
         }
+        wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
         other => debug!(message = %type_name(other), "message not handled yet"),
     }
     Ok(())
@@ -392,7 +410,11 @@ async fn enter(
     };
     // From here on leaving must be reported, whatever happens to the sends below.
     entry.joined = true;
+    player.instance.clock.entered();
     let shared = player.shared;
+    entry
+        .actions
+        .entered(Instant::now(), shared.timeouts.world_time_sync);
     conn.send_all(&shared.content.player_loaded(&player.context))
         .await?;
     conn.send_all(&present).await?;
@@ -404,45 +426,16 @@ async fn enter(
     Ok(())
 }
 
-/// A movement tick: size-checked, then posted to the world host without waiting.
-fn movement(player: &Player<'_>, entry: &mut Entry, message: RawMessage) {
-    let fields_len = protocol::movement_fields_len(&message.fields);
-    if fields_len > protocol::MAX_RELAYED_MOVEMENT {
-        entry.oversized_moves += 1;
-        if entry.oversized_moves == 1 {
-            info!(
-                bytes = fields_len,
-                limit = protocol::MAX_RELAYED_MOVEMENT,
-                message = %type_name(message.type_id),
-                "a movement message over the relay limit was dropped (counted from here on)"
-            );
-        }
-        return;
-    }
-    let kind = if message.type_id == wire::WorldPositionUpdate::TYPE_ID {
-        TickKind::Position
-    } else {
-        TickKind::Rotation
-    };
-    match player.gate.tick(player.session, kind, message.fields) {
-        Some(tick) => {
-            if !player.shared.store.post_tick(tick) {
-                trace!("the world host is gone; movement dropped");
-            }
-        }
-        None => entry.throttled_moves += 1,
-    }
-}
-
-/// `WORLD_NET_EVENT` from the client: `SetClass` switches the class, anything else is logged by
-/// name and ignored. Parameters are never logged: they can hold player names.
+/// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
+/// its class, the game actions go to [`super::actions`], anything else is logged by name and
+/// parameter kinds and ignored. Parameter values are never logged: they can hold player names.
 async fn net_event(
     player: &Player<'_>,
     conn: &mut Conn,
     entry: &mut Entry,
     message: RawMessage,
 ) -> Result<(), ConnError> {
-    // The name is read first, so an event that is not in P1's form still shows in the log.
+    // The name is read first, so an event that does not decode still shows in the log.
     let name = message
         .field(2)
         .and_then(|field| field.value.as_bytes())
@@ -453,17 +446,119 @@ async fn net_event(
     let event = match wire::WorldNetEvent::from_raw_owned(message, conn.parse_limits()) {
         Ok(event) => event,
         Err(error) => {
-            // The real client's events may differ from P1's (docs/flows.md, S4 item 13): they
-            // are logged and ignored, and the connection stays.
-            debug!(%error, "WORLD_NET_EVENT is not in P1's form");
-            note_event(entry, &name, "net event not in P1's form; ignored");
+            debug!(%error, "WORLD_NET_EVENT does not decode");
+            note_event(entry, &name, "net event that does not decode; ignored");
             return Ok(());
         }
     };
-    if event.event_name != net_event::SET_CLASS {
-        note_event(entry, &name, "net event not handled; ignored");
+    match event.event_name.as_str() {
+        net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
+        net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
+        action if net_event::ACTION_EVENTS.contains(&action) => {
+            game_action(player, conn, entry, &event, &name).await
+        }
+        _ => {
+            note_unhandled(entry, &name, &event.params.bytes);
+            Ok(())
+        }
+    }
+}
+
+/// A game action ([`super::actions`]): the player's answer goes out at once, the others' through
+/// the world host.
+async fn game_action(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    if !entry.joined {
+        trace!(event = %name, "game action before the player entered its world; ignored");
         return Ok(());
     }
+    let params = match net_event::parse_params(&event.params.bytes) {
+        Ok(params) => params,
+        Err(error) => {
+            debug!(event = %name, %error, "game action parameters do not read");
+            note_event(
+                entry,
+                name,
+                "game action whose parameters do not read; ignored",
+            );
+            return Ok(());
+        }
+    };
+    let context = actions::Context::new(player.instance, player.entity.0, Instant::now());
+    let Some(answer) = entry.actions.on_event(&context, &event.event_name, &params) else {
+        note_event(entry, name, "game action in another layout; ignored");
+        return Ok(());
+    };
+    entry
+        .actions
+        .post(player.shared, player.session, answer.others);
+    for frame in &answer.own {
+        conn.send_frame(frame).await?;
+    }
+    Ok(())
+}
+
+/// The game actions' answers that fell due: cooldowns, a teleport, the world clock.
+async fn actions_due(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+) -> Result<(), ConnError> {
+    let context = actions::Context::new(player.instance, player.entity.0, Instant::now());
+    for frame in entry.actions.due(&context) {
+        conn.send_frame(&frame).await?;
+    }
+    Ok(())
+}
+
+/// A `MovementUpdate`: confirmed to the client with its own time, and posted to the world host
+/// without waiting. The actor field is not trusted: the connection knows its player.
+async fn movement(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    if !entry.joined {
+        trace!("MovementUpdate before the player entered its world; ignored");
+        return Ok(());
+    }
+    let update = net_event::parse_params(&event.params.bytes)
+        .ok()
+        .and_then(|params| net_event::movement_update(&params));
+    let Some(update) = update else {
+        note_event(entry, name, "MovementUpdate in another layout; ignored");
+        return Ok(());
+    };
+    // The client's clock is the world clock its entry gave it (super::actions, module docs).
+    player.instance.clock.observe(update.time);
+    match player.gate.tick(player.session, &update) {
+        Some(tick) => {
+            if !player.shared.store.post_tick(tick) {
+                trace!("the world host is gone; movement dropped");
+            }
+        }
+        None => entry.throttled_moves += 1,
+    }
+    conn.send(&protocol::confirm_event(player.entity.0, update.time))
+        .await
+}
+
+/// A `SetClass`: the class is switched through the world host, and the switcher gets the
+/// class-switch reply ([`protocol::class_switch_reply`]).
+async fn set_class(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
     if !entry.joined {
         debug!("SetClass before the player entered its world; ignored");
         return Ok(());
@@ -482,7 +577,7 @@ async fn net_event(
         }
     };
     let Some(number) = number else {
-        note_event(entry, &name, "SetClass without an integer class; ignored");
+        note_event(entry, name, "SetClass without an integer class; ignored");
         return Ok(());
     };
     let session = player.session;
@@ -492,16 +587,21 @@ async fn net_event(
         .call_world(move |store, world| world.set_class(store, session, number))
         .await;
     match switched {
-        Ok(Ok(switch)) => info!(
-            account = %player.account,
-            class = number,
-            key = %switch.key,
-            told = switch.told,
-            "class switched"
-        ),
+        Ok(Ok(switch)) => {
+            info!(
+                account = %player.account,
+                class = number,
+                key = %switch.key,
+                changed = switch.changed,
+                "class switched"
+            );
+            conn.send_all(&protocol::class_switch_reply(player.entity.0, number))
+                .await?;
+        }
         Ok(Err(ClassRefusal::UnknownNumber(number))) => info!(
             class = number,
-            "SetClass names a class number outside the class table; ignored"
+            "SetClass names a class number troved has no class for; ignored (the number belongs \
+             in crate::world::classes::OBSERVED_CLASS_NUMBERS once its class is known)"
         ),
         Ok(Err(error)) => info!(%error, "class switch refused"),
         Err(gone) => debug!(%gone, "class switch not done"),
@@ -522,15 +622,36 @@ fn note_event(entry: &mut Entry, name: &str, what: &'static str) {
     }
 }
 
+/// Logs a net event troved does not handle as [`note_event`] does, with the kinds of its
+/// parameters the first time ([`net_event::describe_kinds`]: kinds only, never a value), so that
+/// the log shows the form of an event such as `ResyncRNG` (s7-net-events section 16).
+fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
+    let first =
+        entry.events_seen.len() < EVENT_NAMES_AT_INFO && entry.events_seen.insert(name.to_owned());
+    if first {
+        let kinds = net_event::describe_kinds(params);
+        info!(
+            event = %name,
+            %kinds,
+            "net event not handled; ignored (logged once per name, parameter kinds only)"
+        );
+    } else {
+        debug!(event = %name, "net event not handled; ignored");
+    }
+}
+
+/// The entry content's world data, once per connection; the map-data connection's map data
+/// follows it (module docs).
 async fn send_world_data(
-    shared: &Shared,
+    player: &Player<'_>,
     conn: &mut Conn,
     entry: &mut Entry,
-    context: &crate::world::content::EntryContext,
 ) -> Result<(), ConnError> {
     if !entry.world_data_sent {
-        conn.send_all(&shared.content.world_data(context)).await?;
+        conn.send_all(&player.shared.content.world_data(&player.context))
+            .await?;
         entry.world_data_sent = true;
+        player.world_data_sent.cancel();
         debug!("world data sent");
     }
     Ok(())

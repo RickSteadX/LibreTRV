@@ -5,11 +5,24 @@
 //! emails) are held in [`Sensitive`], which prints as `<secret N bytes>`, `<account_id>` or
 //! `<personal N bytes>` in [`fmt::Display`], [`fmt::Debug`] and JSON alike.
 //!
+//! Doubles (wire 5) decode as numbers. An embedded struct (wire 23) decodes as [`DecodedValue::Embedded`]
+//! with its type id, its name when the schema set knows the id, and its fields laid out by that type. A list
+//! (wire 31) decodes as [`DecodedValue::List`], each item by the list's item kind. Inside both, fields the
+//! type marks are masked as anywhere else. A struct or list whose own field is marked keeps its shape, and
+//! every value inside it is masked. A struct whose type id is not the type its field names is laid out by
+//! its id, and the strongest mark the named type carries masks every value inside it: its fields could be
+//! the named type's.
+//!
+//! A blob whose layout marks parts of itself ([`crate::blob`]) is sealed whole with the strongest of those
+//! marks, and the parts are kept in it as sealed values ([`Sensitive::parts`]), so that code such as a
+//! redaction post-scan can learn them. A blob whose marked parts cannot be found is sealed whole too, with an
+//! anomaly.
+//!
 //! [`decode_with`] also enforces [`ParseLimits`]: a message decodes at most `max_fields` fields, its nested
-//! ones included, and parses nested sequences down to `max_depth` levels below its body. What lies beyond
-//! is reported as an anomaly. A nested sequence the limits stopped is kept as bytes and sealed, whatever
-//! it looks like. Read whole, it could hide a value that the unlimited decode, going field by field,
-//! seals.
+//! ones included, and parses nested sequences, structs and lists down to `max_depth` levels below its body.
+//! What lies beyond is reported as an anomaly. A nested sequence the limits stopped is kept as bytes and
+//! sealed, whatever it looks like. Read whole, it could hide a value that the unlimited decode, going field
+//! by field, seals. A struct or list the limits stopped is sealed the same way.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -22,13 +35,16 @@ use trove_schema::{ConstValue, FieldDef, FieldKind, MessageDef, SchemaSet, Sensi
 use crate::limits::{FieldBudget, ParseLimits};
 use crate::raw::{self, RawField, RawMessage, RawValue};
 use crate::secret::Secret;
+use crate::wire;
 use crate::wire::wires;
 
 /// Depth limit for guessing nested sequences inside unknown fields (adversarial input could nest deeply).
 const GUESS_DEPTH: usize = 4;
 
-/// Depth limit for schema-driven nesting. Struct fields cannot nest without bound (trove-schema rejects
-/// struct cycles), but an envelope may list an inner type that is itself an envelope carrying it again.
+/// Depth limit for nesting of every kind: nested sequences, envelope inner messages, structs, lists and
+/// guesses. Struct fields cannot nest without bound (trove-schema rejects struct cycles), but an envelope
+/// may list an inner type that is itself an envelope carrying it again, and the structs inside a guessed
+/// sequence bring their own fields.
 const MAX_NESTING: usize = 16;
 
 /// Text longer than this is cut in [`fmt::Display`] output.
@@ -99,7 +115,10 @@ pub enum DecodedValue {
         /// The bytes.
         bytes: Bytes,
     },
-    /// A nested struct.
+    /// A double (wire 5).
+    F64(f64),
+    /// A nested field sequence (wire 6) laid out by a `message` field; JSON calls it `struct`. An embedded
+    /// struct (wire 23) is [`DecodedValue::Embedded`].
     Struct {
         /// Struct name.
         name: String,
@@ -110,6 +129,11 @@ pub enum DecodedValue {
     },
     /// An envelope's inner message.
     Inner(Box<DecodedMessage>),
+    /// An embedded typed message (wire 23): its type id, its name when the schema set knows the id, and
+    /// its fields. Its `anomalies` stay empty; they are reported with the message that holds it.
+    Embedded(Box<DecodedMessage>),
+    /// A list (wire 31), its items in order.
+    List(Vec<DecodedValue>),
     /// An unknown wire-6 value that parses as a field sequence (a guess).
     Fields(Vec<UnknownField>),
     /// A raw value: kind `any`, an unknown integer, or a value whose wire does not fit its kind.
@@ -123,6 +147,11 @@ enum SensitiveValue {
     Int(i128),
     Text(Secret<String>),
     Bytes(Secret<Vec<u8>>),
+    /// A blob sealed whole for the marked parts it holds: its length, and the parts.
+    Blob {
+        len: usize,
+        parts: Vec<Sensitive>,
+    },
     Other,
 }
 
@@ -131,19 +160,44 @@ enum SensitiveValue {
 pub struct Sensitive {
     class: Sensitivity,
     value: SensitiveValue,
+    free_text: bool,
 }
 
 impl Sensitive {
+    fn new(class: Sensitivity, value: SensitiveValue) -> Self {
+        Self {
+            class,
+            value,
+            free_text: false,
+        }
+    }
+
     /// Why the value is sensitive.
     pub fn class(&self) -> Sensitivity {
         self.class
     }
 
-    /// Length in bytes of a text or bytes value (`None` for integers).
+    /// Whether the field marks the value as free text, such as a chat line, rather than a name
+    /// ([`trove_schema::FieldDef::free_text`]).
+    pub fn is_free_text(&self) -> bool {
+        self.free_text
+    }
+
+    /// The marked parts of a blob sealed for them (see the module documentation); empty for any other
+    /// value.
+    pub fn parts(&self) -> &[Sensitive] {
+        match &self.value {
+            SensitiveValue::Blob { parts, .. } => parts,
+            _ => &[],
+        }
+    }
+
+    /// Length in bytes of a text, bytes or blob value (`None` for integers).
     pub fn byte_len(&self) -> Option<usize> {
         match &self.value {
             SensitiveValue::Text(t) => Some(t.len()),
             SensitiveValue::Bytes(b) => Some(b.len()),
+            SensitiveValue::Blob { len, .. } => Some(*len),
             SensitiveValue::Int(_) | SensitiveValue::Other => None,
         }
     }
@@ -208,7 +262,8 @@ impl Serialize for Sensitive {
     }
 }
 
-/// Wraps a decoded value so it can no longer be printed.
+/// Wraps a decoded value so it can no longer be printed. An embedded struct or a list keeps its shape:
+/// every value inside it is sealed instead ([`seal_within`]).
 fn seal(class: Sensitivity, value: DecodedValue) -> DecodedValue {
     if class == Sensitivity::None {
         return value;
@@ -228,11 +283,79 @@ fn seal(class: Sensitivity, value: DecodedValue) -> DecodedValue {
             },
         },
         DecodedValue::Sensitive(s) => s.value,
-        DecodedValue::Struct { .. } | DecodedValue::Inner(_) | DecodedValue::Fields(_) => {
-            SensitiveValue::Other
+        value @ (DecodedValue::Embedded(_) | DecodedValue::List(_)) => {
+            return seal_within(class, value);
         }
+        DecodedValue::F64(_)
+        | DecodedValue::Struct { .. }
+        | DecodedValue::Inner(_)
+        | DecodedValue::Fields(_) => SensitiveValue::Other,
     };
-    DecodedValue::Sensitive(Sensitive { class, value })
+    DecodedValue::Sensitive(Sensitive::new(class, value))
+}
+
+/// A field's value sealed with its mark, keeping its `free_text` flag.
+fn seal_field(fd: &FieldDef, value: DecodedValue) -> DecodedValue {
+    match seal(fd.sensitive, value) {
+        DecodedValue::Sensitive(mut s) if fd.free_text => {
+            s.free_text = true;
+            DecodedValue::Sensitive(s)
+        }
+        other => other,
+    }
+}
+
+/// Seals every value inside a struct, inner message, list or guessed sequence with `class`, keeping its
+/// shape; a value sealed already keeps its own class.
+fn seal_within(class: Sensitivity, value: DecodedValue) -> DecodedValue {
+    let fields = |fields: Vec<DecodedField>| -> Vec<DecodedField> {
+        fields
+            .into_iter()
+            .map(|f| DecodedField {
+                value: seal_within(class, f.value),
+                ..f
+            })
+            .collect()
+    };
+    let unknown = |fields: Vec<UnknownField>| -> Vec<UnknownField> {
+        fields
+            .into_iter()
+            .map(|f| UnknownField {
+                value: seal_within(class, f.value),
+                ..f
+            })
+            .collect()
+    };
+    let message = |m: Box<DecodedMessage>| -> Box<DecodedMessage> {
+        let m = *m;
+        Box::new(DecodedMessage {
+            fields: fields(m.fields),
+            unknown: unknown(m.unknown),
+            ..m
+        })
+    };
+    match value {
+        DecodedValue::Sensitive(_) => value,
+        DecodedValue::Embedded(m) => DecodedValue::Embedded(message(m)),
+        DecodedValue::Inner(m) => DecodedValue::Inner(message(m)),
+        DecodedValue::List(items) => DecodedValue::List(
+            items
+                .into_iter()
+                .map(|item| seal_within(class, item))
+                .collect(),
+        ),
+        DecodedValue::Struct {
+            name,
+            fields: named,
+            unknown: rest,
+        } => DecodedValue::Struct {
+            name,
+            fields: fields(named),
+            unknown: unknown(rest),
+        },
+        DecodedValue::Fields(rest) => DecodedValue::Fields(unknown(rest)),
+        leaf => seal(class, leaf),
+    }
 }
 
 /// Whether text or bytes look like something that must not be shown even though the schema does not mark
@@ -311,9 +434,10 @@ pub fn decode(schema: &SchemaSet, raw: &RawMessage) -> DecodedMessage {
 }
 
 /// Decodes `raw` with `schema` within `limits`: at most [`ParseLimits::max_fields`] fields are decoded,
-/// top level and nested sequences together, and nested sequences are parsed down to
-/// [`ParseLimits::max_depth`] levels below the body. Top-level fields beyond the limit are left out;
-/// nested sequences that do not fit are kept as bytes and sealed. Each case is an anomaly.
+/// top level, structs, lists and nested sequences together, and nested sequences, structs and lists are
+/// decoded down to [`ParseLimits::max_depth`] levels below the body. Top-level fields beyond the limit are
+/// left out; nested sequences that do not fit are kept as bytes and sealed, and structs and lists below
+/// the depth limit are sealed. Each case is an anomaly.
 pub fn decode_with(schema: &SchemaSet, raw: &RawMessage, limits: ParseLimits) -> DecodedMessage {
     let mut decoder = Decoder {
         schema,
@@ -341,6 +465,11 @@ pub fn decode_with(schema: &SchemaSet, raw: &RawMessage, limits: ParseLimits) ->
 
 type Body = (Vec<DecodedField>, Vec<UnknownField>);
 
+/// A value sealed whole, without anything to show (a struct or list that was not decoded).
+fn sealed_whole() -> DecodedValue {
+    DecodedValue::Sensitive(Sensitive::new(Sensitivity::Secret, SensitiveValue::Other))
+}
+
 /// One decoding: the schema, the anomalies found so far and the message's field budget.
 struct Decoder<'s> {
     schema: &'s SchemaSet,
@@ -349,19 +478,36 @@ struct Decoder<'s> {
 }
 
 impl<'s> Decoder<'s> {
-    /// The top-level fields that fit the budget, charged.
+    /// The top-level fields whose slots (their own and those of their structs and lists) fit the
+    /// budget, charged.
     fn top_level<'f>(&mut self, fields: &'f [RawField]) -> &'f [RawField] {
-        let keep = fields.len().min(self.budget.remaining());
+        let room = self.budget.remaining();
+        let mut keep = 0;
+        let mut slots = 0usize;
+        for field in fields {
+            let next = slots.saturating_add(field.slots());
+            if next > room {
+                break;
+            }
+            slots = next;
+            keep += 1;
+        }
         if keep < fields.len() {
+            let total: usize = fields.iter().map(RawField::slots).sum();
+            let held = if total == fields.len() {
+                String::new()
+            } else {
+                format!(" ({total} with the contents of their structs and lists)")
+            };
             self.anomalies.push(format!(
-                "{} fields, more than the parse limit of {}: the fields after the first {keep} are not \
-                 decoded",
+                "{} fields{held}, more than the parse limit of {}: the fields after the first {keep} are \
+                 not decoded",
                 fields.len(),
                 self.budget.limits().max_fields
             ));
         }
-        // `keep` fits by construction.
-        let _ = self.budget.charge(keep);
+        // `slots` fits by construction.
+        let _ = self.budget.charge(slots);
         fields.get(..keep).unwrap_or_default()
     }
 
@@ -376,6 +522,29 @@ impl<'s> Decoder<'s> {
         let result = f(self);
         self.budget.leave();
         result
+    }
+
+    /// Whether nesting below the current level would pass [`MAX_NESTING`]. `depth` is the schema
+    /// nesting a caller tracks; the budget's level also counts guesses, structs and lists.
+    fn too_deep(&self, depth: usize) -> bool {
+        depth.max(self.budget.depth()) >= MAX_NESTING
+    }
+
+    /// `Some` (a sealed value, with an anomaly) when the contents of a struct or list at `fpath` may
+    /// not be decoded: below [`MAX_NESTING`] or [`ParseLimits::max_depth`].
+    fn refuse_descent(&mut self, fpath: &str, what: &str, depth: usize) -> Option<DecodedValue> {
+        if self.too_deep(depth) {
+            self.anomalies.push(format!(
+                "{fpath}: {what} nested more than {MAX_NESTING} levels deep; kept sealed"
+            ));
+            return Some(sealed_whole());
+        }
+        if let Err(err) = self.budget.check_child_depth() {
+            self.anomalies
+                .push(format!("{fpath}: {what} not decoded: {err}; kept sealed"));
+            return Some(sealed_whole());
+        }
+        None
     }
 
     fn body(
@@ -427,27 +596,12 @@ impl<'s> Decoder<'s> {
         (named, unknown)
     }
 
-    fn note_unusual_wire(&mut self, raw: &RawField, path: &str) {
-        if let RawValue::Extended { wire, .. } = &raw.value {
-            self.anomalies.push(format!(
-                "{}field {}: unusual wire {} (varint payload assumed)",
-                if path.is_empty() {
-                    String::new()
-                } else {
-                    format!("{path}: ")
-                },
-                raw.num,
-                wire.get()
-            ));
-        }
-    }
-
-    fn mismatch(&mut self, fpath: &str, raw: &RawField, kind: &str) -> DecodedValue {
+    fn mismatch(&mut self, fpath: &str, raw: &RawValue, kind: &str) -> DecodedValue {
         self.anomalies.push(format!(
             "{fpath}: wire {} does not fit kind {kind}",
-            raw.value.wire()
+            raw.wire()
         ));
-        DecodedValue::Raw(raw.value.clone())
+        DecodedValue::Raw(raw.clone())
     }
 
     fn value(
@@ -459,18 +613,51 @@ impl<'s> Decoder<'s> {
         path: &str,
         depth: usize,
     ) -> DecodedValue {
-        let schema = self.schema;
         let fpath = join(path, &fd.name);
-        self.note_unusual_wire(raw, path);
         let shown = fd.sensitive == Sensitivity::None;
         let value = match &fd.kind {
-            FieldKind::Int { ty, enum_name } => match int_of(&raw.value, ty.is_signed()) {
+            FieldKind::EnvelopePayload => match raw.value.as_bytes() {
+                Some(b) if self.too_deep(depth) => {
+                    self.anomalies.push(format!(
+                        "{fpath}: nested more than {MAX_NESTING} levels deep; kept as bytes"
+                    ));
+                    seal(Sensitivity::Secret, DecodedValue::Bytes(b.clone()))
+                }
+                Some(b) => self.envelope(msg, b, siblings, &fpath, depth),
+                None => self.mismatch(&fpath, &raw.value, fd.kind.name()),
+            },
+            kind => self.kind_value(
+                kind,
+                fd.const_value.as_ref(),
+                shown,
+                &raw.value,
+                &fpath,
+                depth,
+            ),
+        };
+        seal_field(fd, value)
+    }
+
+    /// Decodes `raw` as `kind`: a field's value, or a list item (which has no constant). `shown` tells
+    /// whether anomalies may quote the value.
+    fn kind_value(
+        &mut self,
+        kind: &'s FieldKind,
+        constant: Option<&ConstValue>,
+        shown: bool,
+        raw: &RawValue,
+        fpath: &str,
+        depth: usize,
+    ) -> DecodedValue {
+        let schema = self.schema;
+        match kind {
+            FieldKind::Int { ty, enum_name } => match int_of(raw, ty.is_signed()) {
                 Some(v) => {
                     if !ty.contains(v) {
                         self.anomalies
                             .push(format!("{fpath}: value does not fit {ty}"));
                     }
-                    if let Some(ConstValue::Int(c)) = &fd.const_value
+                    if let Some(ConstValue::Int(c)) = constant
                         && *c != v
                     {
                         self.anomalies.push(if shown {
@@ -487,12 +674,12 @@ impl<'s> Decoder<'s> {
                         None => DecodedValue::Int(v),
                     }
                 }
-                None => self.mismatch(&fpath, raw, fd.kind.name()),
+                None => self.mismatch(fpath, raw, kind.name()),
             },
-            FieldKind::Bool => match raw.value.as_int() {
+            FieldKind::Bool => match raw.as_int() {
                 Some(v @ (0 | 1)) => {
                     let value = v == 1;
-                    if let Some(ConstValue::Bool(c)) = &fd.const_value
+                    if let Some(ConstValue::Bool(c)) = constant
                         && *c != value
                     {
                         self.anomalies
@@ -500,12 +687,12 @@ impl<'s> Decoder<'s> {
                     }
                     DecodedValue::Bool(value)
                 }
-                _ => self.mismatch(&fpath, raw, fd.kind.name()),
+                _ => self.mismatch(fpath, raw, kind.name()),
             },
-            FieldKind::String => match raw.value.as_bytes() {
+            FieldKind::String => match raw.as_bytes() {
                 Some(b) => match std::str::from_utf8(b) {
                     Ok(text) => {
-                        if let Some(ConstValue::Str(c)) = &fd.const_value
+                        if let Some(ConstValue::Str(c)) = constant
                             && c != text
                         {
                             self.anomalies
@@ -519,35 +706,35 @@ impl<'s> Decoder<'s> {
                         DecodedValue::Bytes(b.clone())
                     }
                 },
-                None => self.mismatch(&fpath, raw, fd.kind.name()),
+                None => self.mismatch(fpath, raw, kind.name()),
             },
-            FieldKind::Bytes => match raw.value.as_bytes() {
-                Some(b) => DecodedValue::Bytes(b.clone()),
-                None => self.mismatch(&fpath, raw, fd.kind.name()),
-            },
-            FieldKind::Blob { codec } => match raw.value.as_bytes() {
-                Some(b) => DecodedValue::Blob {
-                    codec: codec.clone(),
-                    bytes: b.clone(),
-                },
-                None => self.mismatch(&fpath, raw, fd.kind.name()),
-            },
-            FieldKind::Message { .. } | FieldKind::EnvelopePayload if depth >= MAX_NESTING => {
-                match raw.value.as_bytes() {
-                    Some(b) => {
-                        self.anomalies.push(format!(
-                            "{fpath}: nested more than {MAX_NESTING} levels deep; kept as bytes"
-                        ));
-                        seal(Sensitivity::Secret, DecodedValue::Bytes(b.clone()))
+            FieldKind::Bytes => match raw.as_bytes() {
+                Some(b) => {
+                    if let Some(ConstValue::Bytes(c)) = constant
+                        && c.as_slice() != b.as_ref()
+                    {
+                        self.anomalies
+                            .push(format!("{fpath}: expected the {}-byte constant", c.len()));
                     }
-                    None => self.mismatch(&fpath, raw, fd.kind.name()),
+                    DecodedValue::Bytes(b.clone())
                 }
-            }
-            FieldKind::Message { name } => match raw.value.as_bytes() {
+                None => self.mismatch(fpath, raw, kind.name()),
+            },
+            FieldKind::Blob { codec } => match raw.as_bytes() {
+                Some(b) => self.blob(codec, b, fpath),
+                None => self.mismatch(fpath, raw, kind.name()),
+            },
+            FieldKind::Message { name } => match raw.as_bytes() {
+                Some(b) if self.too_deep(depth) => {
+                    self.anomalies.push(format!(
+                        "{fpath}: nested more than {MAX_NESTING} levels deep; kept as bytes"
+                    ));
+                    seal(Sensitivity::Secret, DecodedValue::Bytes(b.clone()))
+                }
                 Some(b) => match self.parse_nested(b) {
                     Ok(fields) => {
                         let (named, unknown) = self.deeper(|decoder| {
-                            decoder.body(schema.message(name), &fields, &fpath, depth + 1)
+                            decoder.body(schema.message(name), &fields, fpath, depth + 1)
                         });
                         DecodedValue::Struct {
                             name: name.clone(),
@@ -562,15 +749,153 @@ impl<'s> Decoder<'s> {
                         seal(class, DecodedValue::Bytes(b.clone()))
                     }
                 },
-                None => self.mismatch(&fpath, raw, fd.kind.name()),
+                None => self.mismatch(fpath, raw, kind.name()),
             },
-            FieldKind::EnvelopePayload => match raw.value.as_bytes() {
-                Some(b) => self.envelope(msg, b, siblings, &fpath, depth),
-                None => self.mismatch(&fpath, raw, fd.kind.name()),
+            FieldKind::F64 => match raw.as_f64() {
+                Some(v) => DecodedValue::F64(v),
+                None => self.mismatch(fpath, raw, kind.name()),
             },
-            FieldKind::Any => DecodedValue::Raw(raw.value.clone()),
+            FieldKind::Struct { message } => match raw.as_struct() {
+                Some(embedded) => self.embedded(message.as_deref(), embedded, fpath, depth),
+                None => self.mismatch(fpath, raw, kind.name()),
+            },
+            FieldKind::List { items } => match raw.as_list() {
+                Some(list) => self.list(
+                    Some(items.as_ref()),
+                    Sensitivity::None,
+                    shown,
+                    list,
+                    fpath,
+                    depth,
+                ),
+                None => self.mismatch(fpath, raw, kind.name()),
+            },
+            // A struct or list without a schema decodes as in an unknown field; the rest stays raw.
+            FieldKind::Any => match raw {
+                RawValue::Struct(_) | RawValue::List(_) => {
+                    self.unknown_value(Sensitivity::None, raw, fpath, fpath, "value", 0)
+                }
+                other => DecodedValue::Raw(other.clone()),
+            },
+            // trove-schema keeps envelope payloads out of lists, and `value` handles them as fields.
+            FieldKind::EnvelopePayload => self.mismatch(fpath, raw, kind.name()),
+        }
+    }
+
+    /// A blob: kept as bytes, or sealed whole when its layout marks parts of itself (see the module
+    /// documentation).
+    fn blob(&mut self, codec: &str, bytes: &Bytes, fpath: &str) -> DecodedValue {
+        let marks = self.schema.blob_marks(codec);
+        if marks.is_empty() {
+            return DecodedValue::Blob {
+                codec: codec.to_owned(),
+                bytes: bytes.clone(),
+            };
+        }
+        let class = marks.iter().fold(Sensitivity::None, |class, mark| {
+            class.strongest(mark.sensitive)
+        });
+        let parts = match crate::blob::marked_parts(self.schema, codec, bytes) {
+            Ok(found) => found.map_or_else(Vec::new, |found| {
+                found
+                    .parts()
+                    .map(|(_, class, part)| {
+                        let value = match std::str::from_utf8(part) {
+                            Ok(text) => SensitiveValue::Text(Secret::new(text.to_owned())),
+                            Err(_) => SensitiveValue::Bytes(Secret::new(part.to_vec())),
+                        };
+                        Sensitive::new(class, value)
+                    })
+                    .collect()
+            }),
+            Err(err) => {
+                self.anomalies
+                    .push(format!("{fpath}: {codec} sealed whole: {err}"));
+                Vec::new()
+            }
         };
-        seal(fd.sensitive, value)
+        DecodedValue::Sensitive(Sensitive::new(
+            class,
+            SensitiveValue::Blob {
+                len: bytes.len(),
+                parts,
+            },
+        ))
+    }
+
+    /// An embedded struct: laid out as `named` when its type id is that message's, else as the type its
+    /// id names in the schema set (or not at all), and then sealed with the strongest mark of `named`.
+    fn embedded(
+        &mut self,
+        named: Option<&str>,
+        embedded: &RawMessage,
+        fpath: &str,
+        depth: usize,
+    ) -> DecodedValue {
+        let schema = self.schema;
+        let mut floor = Sensitivity::None;
+        let def = match named.and_then(|name| schema.message(name)) {
+            Some(def) if def.type_id() == Some(embedded.type_id) => Some(def),
+            Some(def) => {
+                self.anomalies.push(format!(
+                    "{fpath}: embedded type 0x{:08X} is not {}",
+                    embedded.type_id, def.name
+                ));
+                floor = schema.strongest_sensitivity(def);
+                schema.embedded_message(embedded.type_id)
+            }
+            None => schema.embedded_message(embedded.type_id),
+        };
+        if let Some(sealed) = self.refuse_descent(fpath, "struct", depth) {
+            return sealed;
+        }
+        let (fields, unknown) =
+            self.deeper(|decoder| decoder.body(def, &embedded.fields, fpath, depth + 1));
+        let value = DecodedValue::Embedded(Box::new(DecodedMessage {
+            name: def.map(|d| d.name.clone()),
+            type_id: embedded.type_id,
+            fields,
+            unknown,
+            anomalies: Vec::new(),
+        }));
+        seal(floor, value)
+    }
+
+    /// A list: each item as `items` says, or (without a schema) as an unknown value of class `class`.
+    fn list(
+        &mut self,
+        items: Option<&'s FieldKind>,
+        class: Sensitivity,
+        shown: bool,
+        list: &[RawValue],
+        fpath: &str,
+        depth: usize,
+    ) -> DecodedValue {
+        if let Some(sealed) = self.refuse_descent(fpath, "list", depth) {
+            return sealed;
+        }
+        let decoded = self.deeper(|decoder| {
+            list.iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let ipath = format!("{fpath}[{index}]");
+                    match items {
+                        Some(kind) => {
+                            decoder.kind_value(kind, None, shown, item, &ipath, depth + 1)
+                        }
+                        None => decoder.unknown_value(
+                            class,
+                            item,
+                            fpath,
+                            &ipath,
+                            &format!("item {index}"),
+                            0,
+                        ),
+                    }
+                })
+                .collect()
+        });
+        DecodedValue::List(decoded)
     }
 
     fn envelope(
@@ -623,26 +948,48 @@ impl<'s> Decoder<'s> {
         }
     }
 
+    /// A field the schema does not name. `guess` counts the guessed nested sequences above it.
     fn unknown(
         &mut self,
         class: Sensitivity,
         raw: &RawField,
         path: &str,
-        depth: usize,
+        guess: usize,
     ) -> UnknownField {
-        if depth == 0 {
-            self.note_unusual_wire(raw, path);
+        let fpath = join(path, &format!("#{}", raw.num));
+        let label = format!("field {}", raw.num);
+        let value = self.unknown_value(class, &raw.value, path, &fpath, &label, guess);
+        UnknownField {
+            num: raw.num,
+            wire: raw.wire,
+            value,
         }
-        let value = match &raw.value {
+    }
+
+    /// A value without a schema (an unknown field's, or a list item's) in the sequence at `path`, sealed
+    /// with `class`; a value that looks sensitive is sealed anyway. `fpath` locates the contents of a
+    /// struct or list, `label` names the value in the anomalies of a guess.
+    fn unknown_value(
+        &mut self,
+        class: Sensitivity,
+        raw: &RawValue,
+        path: &str,
+        fpath: &str,
+        label: &str,
+        guess: usize,
+    ) -> DecodedValue {
+        // Without a schema the nesting is the budget's level, which counts every kind of it.
+        let depth = self.budget.depth();
+        let value = match raw {
             RawValue::Bytes(b) => {
                 if is_printable(b) {
                     DecodedValue::Text(String::from_utf8_lossy(b).into_owned())
                 } else {
-                    match self.guess_fields(raw, b, path, depth) {
+                    match self.guess_fields(label, b, path, guess) {
                         Guess::Fields(fields) => DecodedValue::Fields(self.deeper(|decoder| {
                             fields
                                 .iter()
-                                .map(|f| decoder.unknown(class, f, path, depth + 1))
+                                .map(|f| decoder.unknown(class, f, path, guess + 1))
                                 .collect()
                         })),
                         Guess::Bytes => DecodedValue::Bytes(b.clone()),
@@ -654,9 +1001,12 @@ impl<'s> Decoder<'s> {
                     }
                 }
             }
+            RawValue::F64(v) => DecodedValue::F64(v.to_f64()),
+            RawValue::Struct(embedded) => self.embedded(None, embedded, fpath, depth),
+            RawValue::List(list) => self.list(None, class, true, list, fpath, depth),
             other => DecodedValue::Raw(other.clone()),
         };
-        let value = match value {
+        match value {
             // A guessed nested sequence of an unmarked field seals its fields one by one (above), so a single
             // sensitive-looking field does not hide its siblings.
             DecodedValue::Fields(fields) if class == Sensitivity::None => {
@@ -666,33 +1016,34 @@ impl<'s> Decoder<'s> {
                 let class = if class != Sensitivity::None {
                     class
                 } else {
-                    raw.value
-                        .as_bytes()
+                    raw.as_bytes()
                         .and_then(|b| looks_sensitive(b))
                         .unwrap_or(Sensitivity::None)
                 };
                 seal(class, other)
             }
-        };
-        UnknownField {
-            num: raw.num,
-            wire: raw.wire,
-            value,
         }
     }
 
     /// P1-style plausibility test for a nested sequence in an unknown field: it parses completely, has a
-    /// field, uses only the common wires and small field numbers. The test allocates nothing; a plausible
+    /// field, uses only known wires and small field numbers. The test allocates nothing; a plausible
     /// sequence is then parsed within the budget, and one that does not fit is an anomaly.
-    fn guess_fields(&mut self, field: &RawField, bytes: &Bytes, path: &str, depth: usize) -> Guess {
-        if depth >= GUESS_DEPTH || bytes.len() < 2 {
+    fn guess_fields(&mut self, label: &str, bytes: &Bytes, path: &str, guess: usize) -> Guess {
+        if guess >= GUESS_DEPTH || self.too_deep(0) || bytes.len() < 2 {
             return Guess::Bytes;
         }
         let plausible = raw::is_sequence_where(bytes, |num, wire| {
             num <= 255
                 && matches!(
                     wire,
-                    wires::ZERO | wires::ONE | wires::ZIGZAG | wires::VARINT | wires::BYTES
+                    wires::ZERO
+                        | wires::ONE
+                        | wires::ZIGZAG
+                        | wires::VARINT
+                        | wires::F64
+                        | wires::BYTES
+                        | wires::STRUCT
+                        | wires::LIST
                 )
         });
         if !plausible {
@@ -702,13 +1053,12 @@ impl<'s> Decoder<'s> {
             Ok(fields) => Guess::Fields(fields),
             Err(err) => {
                 self.anomalies.push(format!(
-                    "{}field {}: not read as nested fields: {err}",
+                    "{}{label}: not read as nested fields: {err}",
                     if path.is_empty() {
                         String::new()
                     } else {
                         format!("{path}: ")
                     },
-                    field.num
                 ));
                 if err.is_limit() {
                     Guess::BeyondLimits
@@ -790,10 +1140,25 @@ fn write_bytes(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     Ok(())
 }
 
+/// A raw value's text. The contents of a struct or list are not shown: without a schema nothing tells
+/// which of them are sensitive (the decoder lays them out as unknown fields instead).
 fn write_raw(f: &mut fmt::Formatter<'_>, raw: &RawValue) -> fmt::Result {
     match raw {
         RawValue::Bytes(b) => write_bytes(f, b),
-        RawValue::Extended { wire, payload } => write!(f, "{payload} (wire {})", wire.get()),
+        RawValue::F64(v) => write!(f, "{:?} (wire {})", v.to_f64(), wire::wires::F64),
+        RawValue::Struct(m) => write!(
+            f,
+            "struct 0x{:08X} with {} field(s) (wire {})",
+            m.type_id,
+            m.fields.len(),
+            wire::wires::STRUCT
+        ),
+        RawValue::List(items) => write!(
+            f,
+            "list of {} item(s) (wire {})",
+            items.len(),
+            wire::wires::LIST
+        ),
         other => match other.as_int() {
             Some(v) => write!(f, "{v} (wire {})", other.wire()),
             None => f.write_str("?"),
@@ -808,6 +1173,7 @@ fn write_value(f: &mut fmt::Formatter<'_>, value: &DecodedValue, indent: usize) 
             writeln!(f, "{value} ({})", name.as_deref().unwrap_or("?"))
         }
         DecodedValue::Bool(b) => writeln!(f, "{b}"),
+        DecodedValue::F64(v) => writeln!(f, "{v:?}"),
         DecodedValue::Text(t) => {
             write_text(f, t)?;
             writeln!(f)
@@ -837,6 +1203,23 @@ fn write_value(f: &mut fmt::Formatter<'_>, value: &DecodedValue, indent: usize) 
                 m.type_id
             )?;
             write_body(f, &m.fields, &m.unknown, indent + 1)
+        }
+        DecodedValue::Embedded(m) => {
+            writeln!(
+                f,
+                "embedded {} 0x{:08X}",
+                m.name.as_deref().unwrap_or("UNKNOWN"),
+                m.type_id
+            )?;
+            write_body(f, &m.fields, &m.unknown, indent + 1)
+        }
+        DecodedValue::List(items) => {
+            writeln!(f, "list of {}", items.len())?;
+            for (index, item) in items.iter().enumerate() {
+                write!(f, "{:width$}[{index}]: ", "", width = (indent + 1) * 2)?;
+                write_value(f, item, indent + 1)?;
+            }
+            Ok(())
         }
         DecodedValue::Fields(fields) => {
             writeln!(f, "fields?")?;
@@ -931,6 +1314,24 @@ impl Serialize for JsonInt {
     }
 }
 
+/// A double as a JSON number; JSON has none for NaN and the infinities, which become the strings
+/// `"NaN"`, `"inf"` and `"-inf"`.
+fn serialize_f64<S: Serializer>(value: f64, serializer: S) -> Result<S::Ok, S::Error> {
+    if value.is_finite() {
+        serializer.serialize_f64(value)
+    } else {
+        serializer.serialize_str(&format!("{value:?}"))
+    }
+}
+
+struct JsonF64(f64);
+
+impl Serialize for JsonF64 {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_f64(self.0, serializer)
+    }
+}
+
 impl Serialize for DecodedValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -942,6 +1343,7 @@ impl Serialize for DecodedValue {
                 map.end()
             }
             Self::Bool(b) => serializer.serialize_bool(*b),
+            Self::F64(v) => serialize_f64(*v, serializer),
             Self::Text(t) => serializer.serialize_str(t),
             Self::Bytes(b) => {
                 let mut map = serializer.serialize_map(Some(2))?;
@@ -968,6 +1370,19 @@ impl Serialize for DecodedValue {
                 map.end()
             }
             Self::Inner(m) => m.serialize(serializer),
+            Self::Embedded(m) => {
+                let mut map = serializer.serialize_map(Some(4))?;
+                map.serialize_entry("embedded", &m.name)?;
+                map.serialize_entry("type_id", &format!("0x{:08X}", m.type_id))?;
+                map.serialize_entry("fields", &m.fields)?;
+                map.serialize_entry("unknown", &m.unknown)?;
+                map.end()
+            }
+            Self::List(items) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("list", items)?;
+                map.end()
+            }
             Self::Fields(fields) => {
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry("guessed_fields", fields)?;
@@ -978,7 +1393,13 @@ impl Serialize for DecodedValue {
                 map.serialize_entry("wire", &raw.wire())?;
                 match raw {
                     RawValue::Bytes(b) => map.serialize_entry("hex", &HexBytes(b))?,
-                    RawValue::Extended { payload, .. } => map.serialize_entry("value", payload)?,
+                    RawValue::F64(v) => map.serialize_entry("value", &JsonF64(v.to_f64()))?,
+                    // Contents unshown, as in the text output.
+                    RawValue::Struct(m) => {
+                        map.serialize_entry("type_id", &format!("0x{:08X}", m.type_id))?;
+                        map.serialize_entry("fields", &m.fields.len())?;
+                    }
+                    RawValue::List(items) => map.serialize_entry("items", &items.len())?,
                     other => map.serialize_entry("value", &other.as_int().map(JsonInt))?,
                 }
                 map.end()

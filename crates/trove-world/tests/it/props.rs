@@ -4,8 +4,8 @@
 use proptest::prelude::*;
 use trove_store::{Aabb, Store};
 use trove_world::{
-    Block, BlockPos, CornerstoneGeometry, CornerstoneRejection, FlatWorlds, InstanceSetup,
-    Position, Registry, RejectReason, Rotation, SessionId, WorldError, WorldFactory, WorldSpec,
+    Block, BlockPos, CornerstoneGeometry, CornerstoneRejection, InstanceSetup, Position, Registry,
+    RejectReason, Rotation, SessionId, WorldError, WorldFactory, WorldSpec,
 };
 
 use crate::common::{GLASS, Harness, RED, admin, content, options};
@@ -13,7 +13,7 @@ use crate::common::{GLASS, Harness, RED, admin, content, options};
 /// A hub spanning the whole `i32` range, without a protected centre, with small cornerstones.
 fn full_range_factory() -> Box<dyn WorldFactory> {
     let content = content();
-    let flat = FlatWorlds::new(&content.blocks).unwrap();
+    let flat = crate::common::flat_worlds(&content.blocks);
     Box::new(
         move |spec: &WorldSpec<'_>| -> Result<InstanceSetup, WorldError> {
             let mut setup = WorldFactory::setup(&flat, spec)?;

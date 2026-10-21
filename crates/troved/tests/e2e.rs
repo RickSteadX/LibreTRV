@@ -13,12 +13,12 @@
 //! make an unmodified client present a wrong token ([`wrong_token_refused`]).
 //!
 //! The world side runs on trove-world, hosted in troved: [`class_switch_all_classes`] switches
-//! through every class and restarts troved on the same database file,
+//! through every class with a known wire number and restarts troved on the same database file,
 //! [`hub_protected_area_exists`] checks the hub's centre, and
 //! [`admin_protect_and_reset_take_effect_on_a_live_world`] shows the admin world methods acting
 //! on the live world, through block edits made with troved's world operations (block edits have
 //! no wire message yet). [`a_silent_p1_like_client_stays_connected`] holds troved to its idle
-//! policy.
+//! policy, and [`a_logout_ends_the_session`] to the client's logout notice.
 //!
 //! Every value is obviously fake: Glyph account ids from `900_000_000_001_000` up, placeholder
 //! emails under `example.invalid`, tickets minted by trove-codec.
@@ -37,11 +37,12 @@ use trove_admin::{
     DisplayName, GlyphAccountId, ImportSkipParams, ImportState, PendingToken, Request, WorldName,
     WorldParams, WorldProtectParams, WorldRef, WorldResetParams, WorldUnprotectParams,
 };
-use trove_client::{ClientError, Conn, Event, FrameKind, Movement, Stage, Trace, Vec3};
-use trove_codec::generated::p1_103_453 as wire;
+use trove_client::{ClientError, Conn, Event, FrameKind, Logout, Movement, Stage, Trace, Vec3};
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{Message, RawMessage};
 use trove_frame::Flag;
 use troved::trove_world::{Block, BlockId, BlockPos, RejectReason, WorldError, provisional};
+use troved::world::classes::OBSERVED_CLASS_NUMBERS;
 use troved::{ClassNumbering, Timeouts, WorldOpError, protocol};
 
 use support::e2e::*;
@@ -105,6 +106,11 @@ fn class_of(entity: u64) -> impl FnMut(&Event) -> bool {
     move |event| matches!(event, Event::ClassChanged { entity_id, .. } if *entity_id == entity)
 }
 
+/// Matches the arrival of player `entity`.
+fn arrival_of(entity: u64) -> impl FnMut(&Event) -> bool {
+    move |event| matches!(event, Event::PlayerArrived { entity_id, .. } if *entity_id == entity)
+}
+
 fn ended(event: &Event) -> bool {
     matches!(
         event,
@@ -122,8 +128,8 @@ async fn login_reaches_in_game() {
     harness.allow_and_skip(glyph, "Lander").await;
     let session = login(&harness, glyph).await;
 
-    // The client: every login stage reached in order, nothing P1 would not expect noted, the
-    // hub assigned at troved's world port with the hub's channel.
+    // The client: every login stage reached in order, nothing the real client would not expect
+    // noted, the hub assigned at troved's world port with the hub's world id and kind.
     let trace = session.trace();
     let reached: Vec<Stage> = trace.started().map(|record| record.stage).collect();
     assert_eq!(reached, Stage::LOGIN.to_vec());
@@ -133,25 +139,48 @@ async fn login_reaches_in_game() {
     let hub = harness.server().worlds().remove(0);
     let address = session.world_address().unwrap();
     assert_eq!(address.to_string(), format!("127.0.0.1:{}", hub.port));
-    assert_eq!(session.channel_id(), Some(u64::try_from(hub.id).unwrap()));
+    assert_eq!(session.world_id(), Some(protocol::wire_world_id(hub.id)));
+    assert_eq!(session.world_kind(), Some(10));
 
-    // The conversation, connection by connection (docs/flows.md).
-    use FrameKind::{Empty, LoginPair, Plain, RawPair};
+    // The conversation, connection by connection (docs/flows.md). The client asks for its
+    // global chat channel when NM_USERNAME arrives; troved's confirmation, a last NET_NM, may still
+    // be on its way when the client is in game.
+    use FrameKind::{Deflated, LoginPair, Plain, RawPair};
     assert_eq!(
         conversation(trace, Conn::As, true),
         steps(&[
             ("AUTH_HANDSHAKE", Plain),
             ("AUTH_LOGIN", LoginPair),
             ("AUTH_SESSION_DATA", RawPair),
+            ("AUTH_SESSION_DATA", Plain),
+            ("AUTH_SESSION_DATA", Plain),
+            ("AUTH_SESSION_DATA", Plain),
         ])
     );
+    let mut received = conversation(trace, Conn::As, false);
+    let nm = ("NET_NM", Plain);
+    if received.len() == 13 {
+        assert_eq!(
+            received.pop(),
+            steps(&[nm]).pop(),
+            "the channel confirmation"
+        );
+    }
     assert_eq!(
-        conversation(trace, Conn::As, false),
+        received,
         steps(&[
             ("AUTH_HANDSHAKE_ACK", Plain),
             ("AUTH_RESP1", Plain),
             ("AUTH_RESP2", Plain),
-            ("NET_NM", Plain),
+            nm,
+            nm,
+            nm,
+            nm,
+            nm,
+            nm,
+            nm,
+            nm,
+            nm,
         ])
     );
     assert_eq!(
@@ -159,7 +188,6 @@ async fn login_reaches_in_game() {
         steps(&[
             ("WORLD_HANDSHAKE", Plain),
             ("WORLD_HANDSHAKE_DONE", Plain),
-            ("<empty frame>", Empty),
             ("WORLD_LOGIN", LoginPair),
             ("WORLD_CHANNEL_JOIN", Plain),
             ("WORLD_CHANNEL_JOIN2", Plain),
@@ -169,11 +197,11 @@ async fn login_reaches_in_game() {
     assert_eq!(
         conversation(trace, Conn::World, false),
         steps(&[
-            ("WORLD_HANDSHAKE_ACK", Plain),
-            ("WORLD_PRE_CHALLENGE", Plain),
-            ("WORLD_LOGIN_FINISHED", Plain),
-            ("WORLD_DATA", Plain),
-            ("WORLD_LOCAL_PLAYER_LOADED", Plain),
+            ("WORLD_HANDSHAKE_ACK", Deflated),
+            ("WORLD_PRE_CHALLENGE", Deflated),
+            ("WORLD_LOGIN_FINISHED", Deflated),
+            ("WORLD_DATA", Deflated),
+            ("WORLD_LOCAL_PLAYER_LOADED", Deflated),
         ])
     );
     assert_eq!(
@@ -187,6 +215,29 @@ async fn login_reaches_in_game() {
             ("WORLD_MAP_DATA", Plain)
         ])
     );
+    // Across the connections, the entry in S1's order (login §4.1): WORLD_DATA, then the map
+    // data, then WORLD_READY.
+    let received: Vec<_> = trace
+        .stages
+        .iter()
+        .flat_map(|stage| &stage.received)
+        .collect();
+    let arrived = |name: &str| {
+        received
+            .iter()
+            .position(|record| record.name == Some(name))
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (world_data, map_data) = (arrived("WORLD_DATA"), arrived("WORLD_MAP_DATA"));
+    assert!(world_data < map_data, "WORLD_MAP_DATA before WORLD_DATA");
+    let ready = trace
+        .stages
+        .iter()
+        .flat_map(|stage| &stage.sent)
+        .find(|record| record.name == Some("WORLD_READY"))
+        .unwrap();
+    assert!(received[world_data].at_ms <= received[map_data].at_ms);
+    assert!(received[map_data].at_ms <= ready.at_ms);
 
     // troved: one session, in the hub, under the account's label.
     let status = status(&harness).await;
@@ -214,8 +265,8 @@ fn frames(expected: &[(Flag, &[&str])]) -> Vec<(Flag, Vec<String>)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_wire_framing_matches_docs_flows() {
     // The frames as they cross the wire, seen from the server's side through a tap: flags, the
-    // padding-only leads of the login and raw pairs, the empty pre-challenge reply, one message
-    // per frame (docs/flows.md, the frame table and sections 1 to 3).
+    // padding-only leads of the login and raw pairs, troved's messages one per frame except the
+    // AS's NET_NM groups (docs/flows.md, the frame table and sections 1 to 3).
     let harness = Harness::start().await;
     let glyph = 900_000_000_001_003;
     harness.allow_and_skip(glyph, "Framed").await;
@@ -239,23 +290,35 @@ async fn the_wire_framing_matches_docs_flows() {
             (Deflated, &["AUTH_LOGIN"]),
             (Deflated, &[]),
             (Plain, &["AUTH_SESSION_DATA"]),
+            (Plain, &["AUTH_SESSION_DATA"]),
+            (Plain, &["AUTH_SESSION_DATA"]),
+            (Plain, &["AUTH_SESSION_DATA"]),
         ])
     );
+    // troved's NET_NM groups share a frame as the official AS's did; the last frame, the global
+    // channel's confirmation, may still be on its way.
+    let mut to_client = tap.framing(Leg::As, Dir::ToClient);
+    if to_client.len() == 8 {
+        assert_eq!(to_client.pop(), frames(&[(Plain, &["NET_NM"])]).pop());
+    }
     assert_eq!(
-        tap.framing(Leg::As, Dir::ToClient),
+        to_client,
         frames(&[
             (Plain, &["AUTH_HANDSHAKE_ACK"]),
             (Plain, &["AUTH_RESP1"]),
             (Plain, &["AUTH_RESP2"]),
+            (Plain, &["NET_NM", "NET_NM", "NET_NM"]),
+            (Plain, &["NET_NM", "NET_NM"]),
             (Plain, &["NET_NM"]),
+            (Plain, &["NET_NM", "NET_NM", "NET_NM"]),
         ])
     );
+    // The world login goes out as a login pair, with no empty frame before it.
     assert_eq!(
         tap.framing(Leg::World, Dir::ToServer),
         frames(&[
             (Plain, &["WORLD_HANDSHAKE"]),
             (Plain, &["WORLD_HANDSHAKE_DONE"]),
-            (Plain, &[]),
             (Plain, &[]),
             (Deflated, &["WORLD_LOGIN"]),
             (Plain, &["WORLD_CHANNEL_JOIN"]),
@@ -266,11 +329,12 @@ async fn the_wire_framing_matches_docs_flows() {
     assert_eq!(
         tap.framing(Leg::World, Dir::ToClient),
         frames(&[
-            (Plain, &["WORLD_HANDSHAKE_ACK"]),
-            (Plain, &["WORLD_PRE_CHALLENGE"]),
-            (Plain, &["WORLD_LOGIN_FINISHED"]),
-            (Plain, &["WORLD_DATA"]),
-            (Plain, &["WORLD_LOCAL_PLAYER_LOADED"]),
+            // The world server compresses every frame from its ack on, as in S1 (login section 4.1).
+            (Deflated, &["WORLD_HANDSHAKE_ACK"]),
+            (Deflated, &["WORLD_PRE_CHALLENGE"]),
+            (Deflated, &["WORLD_LOGIN_FINISHED"]),
+            (Deflated, &["WORLD_DATA"]),
+            (Deflated, &["WORLD_LOCAL_PLAYER_LOADED"]),
         ])
     );
     assert_eq!(
@@ -335,43 +399,30 @@ async fn two_clients_see_each_other() {
     let mut b = login(&harness, glyph_b).await;
     let (entity_a, entity_b) = (a.own_entity_id().unwrap(), b.own_entity_id().unwrap());
     assert_ne!(entity_a, entity_b);
-    // Players appear on the hub's spawn block, as trove-world gives it.
-    let [x, y, z] = harness.server().worlds()[0].spawn.map(|c| c as f32);
-    let spawn_point = Vec3::new(x, y, z);
+    // Players appear on the hub's spawn, the official hub's (63.5, 85, 64.5).
+    let spawn_point = Vec3::new(63.5, 85.0, 64.5);
+    assert_eq!(harness.server().worlds()[0].spawn, [63, 85, 64]);
 
-    // B entered second and is shown A; A is told about B.
-    let spawned = |entity: u64| move |event: &Event| matches!(event, Event::EntitySpawned { entity_id: Some(id), .. } if *id == entity);
-    let seen = expect_event(&mut b, "spawn of A", spawned(entity_a)).await;
+    // B entered second and is shown A, as WORLD_PLAYER_FULL_DATA; A is told about B.
+    let seen = expect_event(&mut b, "the arrival of A", arrival_of(entity_a)).await;
     assert_eq!(
         seen,
-        Event::EntitySpawned {
-            entity_id: Some(entity_a),
-            type_name: Some(protocol::PLAYER_ENTITY_TYPE.to_owned()),
+        Event::PlayerArrived {
+            entity_id: entity_a,
             position: Some(spawn_point),
             is_self: false,
         }
     );
-    // Right after it, A's class: the default one (number 0) for a fresh account.
-    let class = expect_event(&mut b, "A's class", class_of(entity_a)).await;
-    assert_eq!(
-        class,
-        Event::ClassChanged {
-            entity_id: entity_a,
-            class: 0,
-            is_self: false,
-        }
-    );
-    let seen = expect_event(&mut a, "spawn of B", spawned(entity_b)).await;
+    let seen = expect_event(&mut a, "the arrival of B", arrival_of(entity_b)).await;
     assert!(seen.is_other_entity());
 
-    // A moves and turns; B sees both, naming A, with A's values intact.
+    // A moves (MovementUpdate); B sees A's transform, naming A, with A's values intact.
     let step = Movement {
-        position: Vec3::new(1.5, 64.0, -2.25),
-        rotation: Some(Vec3::new(0.0, 1.25, 0.0)),
-        velocity: Some(Vec3::new(4.0, 0.0, -0.5)),
+        position: Vec3::new(61.5, 85.0, 62.25),
+        velocity: Vec3::new(4.0, 0.0, -0.5),
     };
     a.send_movement(&step).await.unwrap();
-    let moved = expect_event(&mut b, "A's position", |event| {
+    let moved = expect_event(&mut b, "A's movement", |event| {
         matches!(event, Event::EntityMoved { .. })
     })
     .await;
@@ -379,33 +430,20 @@ async fn two_clients_see_each_other() {
         moved,
         Event::EntityMoved {
             entity_id: entity_a,
-            position: step.position,
-            via: "WORLD_ENTITY_POSITION",
-            is_self: false,
-        }
-    );
-    let turned = expect_event(&mut b, "A's rotation", |event| {
-        matches!(event, Event::EntityRotated { .. })
-    })
-    .await;
-    assert_eq!(
-        turned,
-        Event::EntityRotated {
-            entity_id: entity_a,
-            rotation: step.rotation.unwrap(),
-            velocity: step.velocity,
+            position: Some(step.position),
+            velocity: Some(step.velocity),
+            rotation: None,
             is_self: false,
         }
     );
 
     // B moves; A sees it, and B is not sent its own movement back.
     let back = Movement {
-        position: Vec3::new(-7.0, 65.5, 3.0),
-        rotation: None,
-        velocity: None,
+        position: Vec3::new(70.0, 85.0, 60.0),
+        velocity: Vec3::new(0.0, 0.0, 0.0),
     };
     b.send_movement(&back).await.unwrap();
-    let moved = expect_event(&mut a, "B's position", |event| {
+    let moved = expect_event(&mut a, "B's movement", |event| {
         matches!(event, Event::EntityMoved { .. })
     })
     .await;
@@ -417,13 +455,21 @@ async fn two_clients_see_each_other() {
     )
     .await;
     assert!(
-        !echoes.iter().any(|event| matches!(
-            event,
-            Event::EntityMoved { .. } | Event::EntityRotated { .. }
-        )),
+        !echoes
+            .iter()
+            .any(|event| matches!(event, Event::EntityMoved { .. })),
         "{echoes:?}"
     );
     assert_eq!(hub_players(&harness).await, 2);
+
+    // A leaves: B is told with WORLD_PLAYER_REMOVED.
+    a.close().await;
+    let left = expect_event(&mut b, "A leaving", |event| {
+        matches!(event, Event::PlayerLeft { .. })
+    })
+    .await;
+    assert_eq!(left.entity_id(), Some(entity_a));
+    harness.wait_for_players(1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -442,7 +488,7 @@ async fn wrong_version_refused() {
     );
     assert_eq!(stage, Stage::AsHandshake);
 
-    // Case does not matter (p1-message-layer.md section 4.8).
+    // Case does not matter (troved folds it, which costs the real client nothing).
     let mut config = client_config(glyph);
     config.version = VERSION.to_lowercase();
     let session = login_with(harness.as_addr(), config).await;
@@ -587,15 +633,33 @@ async fn idle_client_is_dropped() {
     harness.allow_and_skip(glyph_quiet, "Quiet").await;
     harness.allow_and_skip(glyph_chatty, "Chatty").await;
 
-    // The quiet client reads but never answers keepalives (P1's behaviour); the chatty one
-    // echoes them (trove-client's default). Both are polled the whole time.
+    // The quiet client reads but never answers keepalives (P1's behaviour); the chatty one pings
+    // the AS after each keepalive and moves on the world connection, as the real client does
+    // (trove-client's default, plus a movement update every 200 ms). Both are polled the whole
+    // time.
     let mut quiet = login_with(harness.as_addr(), silent_config(glyph_quiet)).await;
     let mut chatty = login(&harness, glyph_chatty).await;
     let started = tokio::time::Instant::now();
-    let (quiet_events, chatty_events) = tokio::join!(
-        drain_until(&mut quiet, started + idle * 4),
-        drain_until(&mut chatty, started + idle * 2),
-    );
+    let keep_moving = async {
+        let mut events = Vec::new();
+        let step = Movement {
+            position: Vec3::new(63.5, 85.0, 64.5),
+            velocity: Vec3::new(0.0, 0.0, 0.0),
+        };
+        while started.elapsed() < idle * 2 {
+            chatty.send_movement(&step).await.unwrap();
+            events.extend(
+                drain_until(
+                    &mut chatty,
+                    tokio::time::Instant::now() + Duration::from_millis(200),
+                )
+                .await,
+            );
+        }
+        events
+    };
+    let (quiet_events, chatty_events) =
+        tokio::join!(drain_until(&mut quiet, started + idle * 4), keep_moving);
 
     let ended_at = started.elapsed();
     let end = quiet_events.iter().position(ended).unwrap_or_else(|| {
@@ -605,8 +669,8 @@ async fn idle_client_is_dropped() {
         quiet_events[..end].iter().any(|event| matches!(
             event,
             Event::Keepalive {
+                conn: Conn::As,
                 answered: false,
-                ..
             }
         )),
         "troved kept the quiet client informed: {quiet_events:?}"
@@ -621,10 +685,22 @@ async fn idle_client_is_dropped() {
     assert!(
         chatty_events
             .iter()
-            .filter(|event| matches!(event, Event::Keepalive { answered: true, .. }))
+            .filter(|event| matches!(
+                event,
+                Event::Keepalive {
+                    conn: Conn::As,
+                    answered: true
+                }
+            ))
             .count()
             >= 3,
         "{chatty_events:?}"
+    );
+    assert!(
+        chatty_events
+            .iter()
+            .any(|event| matches!(event, Event::PingAnswered { .. })),
+        "troved answers the AS pings: {chatty_events:?}"
     );
     assert!(chatty.is_in_game());
     harness.wait_for_sessions(1).await;
@@ -741,6 +817,44 @@ async fn wrong_token_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_negative_client_constant_still_logs_in() {
+    // The client constant (AUTH_LOGIN field 3, WORLD_LOGIN field 4) lost its wire and width to
+    // redaction. troved never reads it, so one the schema's u64 cannot hold, here a negative
+    // zigzag value, refuses nothing.
+    let harness = Harness::start().await;
+    let glyph = 900_000_000_001_062;
+    harness.allow_and_skip(glyph, "Signed").await;
+    let rewrite: Rewrite = Arc::new(|_, dir, mut message: RawMessage| {
+        let num = match message.type_id {
+            wire::AuthLogin::TYPE_ID => 3,
+            wire::WorldLogin::TYPE_ID => 4,
+            _ => return message,
+        };
+        if dir == Dir::ToServer {
+            for field in &mut message.fields {
+                if field.num == num {
+                    *field = trove_codec::RawField::int(num, -0x7E57_C0DE);
+                }
+            }
+        }
+        message
+    });
+    let tap = Tap::start(&harness, rewrite).await;
+    let session = login_with(tap.as_addr(), client_config(glyph)).await;
+    assert!(session.is_in_game());
+    // The tap records what the client sent: the constant was there to replace.
+    let login = tap
+        .first(Leg::As, Dir::ToServer, wire::AuthLogin::TYPE_ID)
+        .unwrap();
+    assert!(login.field(3).is_some());
+    let world_login = tap
+        .first(Leg::World, Dir::ToServer, wire::WorldLogin::TYPE_ID)
+        .unwrap();
+    assert!(world_login.field(4).is_some());
+    drop(session);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_flows_over_the_socket() {
     let harness = Harness::start().await;
     let glyph = 900_000_000_001_071;
@@ -823,7 +937,9 @@ async fn a_silent_p1_like_client_stays_connected() {
     let glyph = 900_000_000_001_101;
     harness.allow_and_skip(glyph, "Silent").await;
 
-    // Like P1: after its login it sends nothing, keepalive answers included, and only reads.
+    // Like P1: after its login it sends nothing, keepalive answers included, and only reads. The
+    // world and map-data connections, which troved writes nothing on, stay up as well: their
+    // peer's TCP stack answers the dead-peer probes.
     let mut silent = login_with(harness.as_addr(), silent_config(glyph)).await;
     let stay = dead_peer * 4;
     let started = tokio::time::Instant::now();
@@ -838,11 +954,10 @@ async fn a_silent_p1_like_client_stays_connected() {
             .any(|event| matches!(event, Event::Disconnected { .. })),
         "a connection was closed: {events:?}"
     );
-    // Twenty keepalive intervals on each of the three connections, all of them left unanswered:
-    // troved keeps writing on every connection of a client that says nothing (P1 counts 60 s
-    // without data as a lost connection, msg §4.9).
-    for conn in [Conn::As, Conn::World, Conn::MapData] {
-        let unanswered = events
+    // Twenty keepalive intervals, all of them left unanswered, on the AS: troved keeps writing
+    // there, as the official AS does, and sends no keepalive on world or map data.
+    let keepalives_on = |conn: Conn| {
+        events
             .iter()
             .filter(|event| {
                 matches!(
@@ -853,12 +968,11 @@ async fn a_silent_p1_like_client_stays_connected() {
                     } if *on == conn
                 )
             })
-            .count();
-        assert!(
-            unanswered >= 10,
-            "only {unanswered} keepalives on {conn:?}: {events:?}"
-        );
-    }
+            .count()
+    };
+    assert!(keepalives_on(Conn::As) >= 10, "{events:?}");
+    assert_eq!(keepalives_on(Conn::World), 0, "{events:?}");
+    assert_eq!(keepalives_on(Conn::MapData), 0, "{events:?}");
     assert!(silent.is_in_game());
     let status = status(&harness).await;
     assert_eq!(status.sessions.len(), 1);
@@ -877,54 +991,55 @@ async fn class_switch_all_classes() {
     let mut a = login(&harness, glyph_a).await;
     let mut b = login(&harness, glyph_b).await;
     let entity_a = a.own_entity_id().unwrap();
-    let class_event = |class| Event::ClassChanged {
+    let class_event = |class, is_self| Event::ClassChanged {
         entity_id: entity_a,
-        class,
-        is_self: false,
+        class: Some(class),
+        is_self,
     };
     let ops = harness.server().world_ops();
 
-    // B, entering second, is told A's class: the default one for a fresh account.
-    let seen = expect_event(&mut b, "A's class", class_of(entity_a)).await;
-    assert_eq!(seen, class_event(0));
+    // A fresh account's class is the adventurer, 9 on the wire.
+    expect_event(&mut b, "the arrival of A", arrival_of(entity_a)).await;
+    let current = ops.class_of(account_a).await.unwrap();
+    assert_eq!(
+        (current.key.as_str(), current.wire),
+        ("adventurer", Some(9))
+    );
 
-    // Every class of the catalog, through troved's class table (the INFERRED table positions:
-    // the 20 classes of build 103-455 as 0 to 19), the starting one last. B sees each switch;
-    // troved holds the new class.
-    let content = troved::world::tables::placeholder();
-    let numbering = ClassNumbering::table_positions(&content.classes);
-    let numbers: Vec<i64> = numbering.iter().map(|(number, _)| number).collect();
-    assert_eq!(numbers.len(), content.classes.len());
-    assert_eq!(numbers.len(), 20);
-    for class in numbers.iter().copied().filter(|&n| n != 0).chain([0]) {
+    // Every class S1 showed a number for, the starting one last. A is answered, B learns of each
+    // switch through an update of A's entity, and troved holds the new class.
+    let numbers: Vec<(i64, &str)> = OBSERVED_CLASS_NUMBERS
+        .iter()
+        .copied()
+        .filter(|&(number, _)| number != 9)
+        .chain([(9, "adventurer")])
+        .collect();
+    assert_eq!(numbers.len(), 5);
+    for (class, stem) in numbers {
         a.switch_class(class).await.unwrap();
+        let answered = expect_event(&mut a, "the class-switch reply", class_of(entity_a)).await;
+        assert_eq!(answered, class_event(class, true));
         let seen = expect_event(&mut b, "a class switch", class_of(entity_a)).await;
-        assert_eq!(seen, class_event(class));
+        assert_eq!(seen, class_event(class, false));
         let current = ops.class_of(account_a).await.unwrap();
-        assert_eq!(current.wire, Some(class));
-        assert_eq!(
-            Some(current.key.as_str()),
-            usize::try_from(class)
-                .ok()
-                .map(|i| troved::world::tables::PLACEHOLDER_CLASS_STEMS[i])
-        );
+        assert_eq!((current.key.as_str(), current.wire), (stem, Some(class)));
     }
 
-    // Numbers outside the table are refused and tell no one: the next event B sees is the next
-    // valid switch.
-    for refused in [20, -1, i64::MAX, i64::MIN] {
+    // Numbers troved has no class for are refused and tell no one: the next event B sees is
+    // the next valid switch.
+    for refused in [3, 20, -1, i64::MAX, i64::MIN] {
         a.switch_class(refused).await.unwrap();
     }
-    a.switch_class(13).await.unwrap();
-    let seen = expect_event(&mut b, "the switch to 13", class_of(entity_a)).await;
-    assert_eq!(seen, class_event(13));
+    a.switch_class(11).await.unwrap();
+    let seen = expect_event(&mut b, "the switch to 11", class_of(entity_a)).await;
+    assert_eq!(seen, class_event(11, false));
     assert_eq!(ops.class_of(account_a).await.unwrap().key, "lunarlancer");
 
     // The class survives a restart: it is in the database file...
     a.close().await;
     b.close().await;
     harness.stop().await;
-    {
+    let lunarlancer = {
         let mut store = trove_store::Store::open(&harness.db_path).unwrap();
         let meta = store
             .profile()
@@ -932,24 +1047,30 @@ async fn class_switch_all_classes() {
             .unwrap()
             .meta
             .unwrap();
-        assert_eq!(meta.value.active_class_id, Some(13));
-    }
-    // ...and a restarted troved puts A back in it, which B is told after A's spawn.
+        meta.value.active_class_id
+    };
+    let content = troved::world::tables::placeholder();
+    assert_eq!(
+        lunarlancer,
+        content
+            .classes
+            .by_key("lunarlancer")
+            .map(|class| class.id.0),
+        "trove-world's class id"
+    );
+    // ...and a restarted troved puts A back in it.
     harness.restart().await;
     let a = login(&harness, glyph_a).await;
     let mut b = login(&harness, glyph_b).await;
     let entity_a = a.own_entity_id().unwrap();
-    let seen = expect_event(&mut b, "A's class after the restart", class_of(entity_a)).await;
-    assert_eq!(
-        seen,
-        Event::ClassChanged {
-            entity_id: entity_a,
-            class: 13,
-            is_self: false,
-        }
-    );
+    expect_event(
+        &mut b,
+        "the arrival of A after the restart",
+        arrival_of(entity_a),
+    )
+    .await;
     let ops = harness.server().world_ops();
-    assert_eq!(ops.class_of(account_a).await.unwrap().wire, Some(13));
+    assert_eq!(ops.class_of(account_a).await.unwrap().wire, Some(11));
     drop(a);
 }
 
@@ -982,7 +1103,7 @@ async fn a_replaced_class_table_maps_the_numbers() {
         seen,
         Event::ClassChanged {
             entity_id: entity_a,
-            class: 1,
+            class: Some(1),
             is_self: false,
         }
     );
@@ -1035,8 +1156,9 @@ async fn hub_protected_area_exists() {
         let session = login(&harness, glyph).await;
         let ops = harness.server().world_ops();
         let glass = Block::Palette(BlockId(2));
+        let [x, y, z] = harness.server().worlds()[0].spawn;
         let refused = ops
-            .edit_block(account, BlockPos::new(0, 32, 0), glass)
+            .edit_block(account, BlockPos::new(x, y, z), glass)
             .await
             .unwrap_err();
         assert!(
@@ -1047,7 +1169,7 @@ async fn hub_protected_area_exists() {
             ),
             "{round}"
         );
-        let outside = BlockPos::new(max[0] + 1, 32, 0);
+        let outside = BlockPos::new(max[0] + 1, y, z);
         assert!(ops.edit_block(account, outside, glass).await.is_ok());
         session.close().await;
         harness.wait_for_players(0).await;
@@ -1065,7 +1187,8 @@ async fn admin_protect_and_reset_take_effect_on_a_live_world() {
     let ops = harness.server().world_ops();
     let hub = harness.server().worlds()[0].id;
     let glass = Block::Palette(BlockId(2));
-    let (built, plot) = (BlockPos::new(40, 32, 40), BlockPos::new(60, 32, 60));
+    // Above the hub's ground (top layer y 84), away from its protected centre.
+    let (built, plot) = (BlockPos::new(20, 85, 20), BlockPos::new(120, 85, 120));
     assert_eq!(ops.block_at(hub, built).await.unwrap(), Some(Block::Air));
 
     // An edit outside every protected area goes through.
@@ -1081,7 +1204,7 @@ async fn admin_protect_and_reset_take_effect_on_a_live_world() {
     let area: ProtectedArea = admin
         .call_as(&Request::WorldProtect(WorldProtectParams {
             world: hub_ref(),
-            aabb: trove_admin::Aabb::new([55, 0, 55], [65, 64, 65]).unwrap(),
+            aabb: trove_admin::Aabb::new([115, 0, 115], [125, 120, 125]).unwrap(),
             label: Some("test plot".to_owned()),
         }))
         .await
@@ -1136,4 +1259,29 @@ async fn admin_protect_and_reset_take_effect_on_a_live_world() {
     for pos in [built, plot] {
         assert_eq!(ops.block_at(hub, pos).await.unwrap(), Some(Block::Air));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_logout_ends_the_session() {
+    let harness = Harness::start().await;
+    let (glyph_a, glyph_b) = (900_000_000_001_131, 900_000_000_001_132);
+    harness.allow_and_skip(glyph_a, "Leaving").await;
+    harness.allow_and_skip(glyph_b, "Staying").await;
+    let a = login(&harness, glyph_a).await;
+    let mut b = login(&harness, glyph_b).await;
+    let entity_a = a.own_entity_id().unwrap();
+    expect_event(&mut b, "the arrival of A", arrival_of(entity_a)).await;
+
+    // The logout notice of a log off ({0: 2}): troved ends the session, and B sees A leave.
+    let summary = a.logout(Logout::LogOff).await;
+    assert!(summary.clean, "{summary:?}");
+    let left = expect_event(&mut b, "A leaving", |event| {
+        matches!(event, Event::PlayerLeft { .. })
+    })
+    .await;
+    assert_eq!(left.entity_id(), Some(entity_a));
+    harness.wait_for_sessions(1).await;
+    // The account logs in again at once.
+    let again = login(&harness, glyph_a).await;
+    assert!(again.is_in_game());
 }

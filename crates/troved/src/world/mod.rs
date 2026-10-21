@@ -1,22 +1,28 @@
 //! World instances: one per world in the store, each listening on every `listen.world` address
 //! at `world.port_base` plus its slot (slots follow world ids, from 0).
 //!
-//! A world port takes two kinds of connection, told apart by their first message
-//! (docs/research/p1-message-layer.md section 4.6, INFERRED: P1 opens its map-data connection to
-//! the world socket's own IP and port): `WORLD_HANDSHAKE` starts a game connection,
+//! A world port takes two kinds of connection, told apart by their first message (OBSERVED: the
+//! client opens its map-data connection to the world connection's own IP and port,
+//! docs/research/s1-capture-results.md section 4.1): `WORLD_HANDSHAKE` starts a game connection,
 //! `WORLD_POST_LOGIN_ACK` a map-data connection, anything else is closed.
 //!
 //! The game connection runs the world handshake, login, channel join and entry, then keeps the
-//! player in game: keepalives both ways, and everything about the world through the world host
-//! (the `host` module), which runs trove-world's registry on the store thread. The map-data connection
-//! checks the account, nonce and token of the world login, answers `WORLD_POST_LOGIN_ACK_ACK` and
-//! the map data, and then follows the game connection ([`crate::protocol::MAP_DATA_LIFETIME`]).
-//! What both send during the entry comes from [`content::WorldEntryContent`].
+//! player in game: everything about the world goes through the world host (the `host` module),
+//! which runs trove-world's registry on the store thread. The map-data connection checks the
+//! account, nonce and token of the world login, answers `WORLD_POST_LOGIN_ACK_ACK` and the map
+//! data, pings the client, and follows the game connection
+//! ([`crate::protocol::MAP_DATA_LIFETIME`]). Neither sends keepalives: the official server sends
+//! them on the AS only. What both send during the entry comes from
+//! [`content::WorldEntryContent`].
+//!
+//! In game, the player's actions (pings, jumps, facing, conveyances, interactions) are answered
+//! and relayed by the `actions` module, against one world clock per instance.
 //!
 //! This module owns the network side of an instance (its listeners, port and spawn block); the
 //! game side (players, protected areas, edits, cornerstones, classes) is trove-world's instance of
 //! the same world in the host's registry.
 
+mod actions;
 pub mod classes;
 pub mod content;
 mod game;
@@ -33,12 +39,13 @@ use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 use tracing::{Instrument, debug, info, info_span};
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::typed::Message;
 use trove_store::{World, WorldKind};
 
 use crate::net::{Conn, ConnError, ConnPermit, lock, peer_ip};
 use crate::server::{Shared, spawn_accept};
+use crate::sessions::Session;
 use crate::type_name;
 use crate::world::content::EntryContext;
 
@@ -77,23 +84,27 @@ pub(crate) struct Instance {
     pub(crate) addrs: Vec<SocketAddr>,
     /// The block players appear on, from trove-world's instance (PROVISIONAL, crate::protocol).
     pub(crate) spawn: [i32; 3],
+    /// The world clock its players' `MovementUpdate`, `Ping` and time synchronizations use.
+    pub(crate) clock: actions::WorldClock,
 }
 
 impl Instance {
-    /// The channel number of world assignments to this world: its local id.
-    pub(crate) fn channel(&self) -> u64 {
-        u64::try_from(self.world.id.0).unwrap_or(0)
+    /// The world's id on the wire: in `NM_WORLD_INFO`, its chat channels and the client's
+    /// `WORLD_CHANNEL_JOIN` ([`crate::protocol::wire_world_id`]).
+    pub(crate) fn wire_world_id(&self) -> i64 {
+        crate::protocol::wire_world_id(self.world.id.0)
     }
 
-    /// The entry context of a player with `entity` from local account `account`.
-    pub(crate) fn entry(&self, account: i64, entity: u64) -> EntryContext {
+    /// The entry context of a player with `entity` from `session`.
+    pub(crate) fn entry(&self, session: &Session, entity: u64) -> EntryContext {
         EntryContext {
             world_id: self.world.id.0,
+            wire_world_id: self.wire_world_id(),
             world_name: self.world.name.clone(),
             world_kind: self.world.kind,
-            account_id: account,
+            account_id: session.account.id.0,
+            glyph_account_id: session.glyph(),
             entity_id: entity,
-            channel_id: self.channel(),
             spawn_point: self.spawn,
         }
     }
@@ -210,6 +221,7 @@ impl WorldManager {
             port: bound.port,
             addrs: bound.addrs,
             spawn,
+            clock: actions::WorldClock::new(shared.started),
         });
         for listener in bound.listeners {
             let instance = Arc::clone(&instance);
@@ -262,7 +274,8 @@ async fn serve_connection(
             Ok(Err(error)) => log_end(&error),
             Ok(Ok(message)) => match message.type_id {
                 wire::WorldHandshake::TYPE_ID => {
-                    game::serve(&shared, &instance, conn, message, deadline).await;
+                    conn.deflate_sends();
+                    game::serve(&shared, &instance, conn, message, deadline, conn_id).await;
                 }
                 wire::WorldPostLoginAck::TYPE_ID => {
                     mapdata::serve(&shared, &instance, conn, message).await;

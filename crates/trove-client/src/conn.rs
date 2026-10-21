@@ -53,7 +53,8 @@ impl Connection {
         }
     }
 
-    /// Seals one outgoing message (or an empty frame) into the output buffer.
+    /// Seals one outgoing message, with its empty lead frame if its framing has one, into the
+    /// output buffer.
     pub fn seal(&mut self, framing: SendFraming, payload: &[u8]) -> Result<(), FrameError> {
         for &(flag, carries_message) in framing.frames() {
             if carries_message {

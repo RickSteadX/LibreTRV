@@ -17,11 +17,11 @@ pub struct AuthHandshake {
     ///
     /// version-check string; P1 sends STABLE-103-453, build 103-455 is expected to send STABLE-103-455 (H11, INFERRED)
     pub version: ::std::string::String,
-    /// Field 1: string. Prior art always sent "1", the default here.
+    /// Field 1: string. Constant "1" (the notes say where it was seen), the default here.
     ///
     /// always the one-character string 1; meaning unknown
     pub unknown_1: ::std::string::String,
-    /// Field 2: u32. Prior art always sent 1, the default here.
+    /// Field 2: u32. Constant 1 (the notes say where it was seen), the default here.
     ///
     /// always 1 (tag 0x11); meaning unknown
     pub unknown_2: u32,
@@ -179,7 +179,7 @@ pub struct AuthLogin {
     ///
     /// Glyph accountId; P1 always writes tag 0x13 (wire 3)
     pub account_id: u64,
-    /// Field 4: u32. Prior art always sent 1, the default here.
+    /// Field 4: u32. Constant 1 (the notes say where it was seen), the default here.
     ///
     /// always 1 (tag 0x21); meaning unknown
     pub unknown_4: u32,
@@ -475,7 +475,7 @@ impl ::core::fmt::Debug for AuthResp2 {
 /// Client-to-server envelope on the AS connection, which stays open for the whole session. P1 sends the login followup as a 16-byte flag-1 lead segment plus a flag-0 segment, later SessionData as one flag-0 segment.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct AuthSessionData {
-    /// Field 0: u32, optional. Prior art always sent 0 when it sent the field; the default leaves it out.
+    /// Field 0: u32, optional. Constant 0 whenever the field is sent (the notes say where it was seen); the default leaves it out.
     ///
     /// only written when P1's API caller sets emit_field0, which P1's own flows never do
     pub unknown_0: ::core::option::Option<u32>,
@@ -657,7 +657,8 @@ impl AuthSessionData {
         let mut __budget = ::trove_codec::__gen::envelope_budget(
             0x01FD_6BCC,
             usize::from(self.unknown_0.is_some()) + 1
-                + usize::from(self.inner_type.is_some()) + self.unknown_fields.len(),
+                + usize::from(self.inner_type.is_some())
+                + ::trove_codec::__gen::slots(&self.unknown_fields),
             limits,
         )?;
         let fields = __budget
@@ -996,7 +997,7 @@ impl NetNm {
         let type_id: u32 = self.inner_type;
         let mut __budget = ::trove_codec::__gen::envelope_budget(
             0x0ADD_4D4E,
-            1 + 1 + self.unknown_fields.len(),
+            1 + 1 + ::trove_codec::__gen::slots(&self.unknown_fields),
             limits,
         )?;
         let fields = __budget
@@ -1185,27 +1186,27 @@ impl ::core::fmt::Debug for NmWorldInfo {
 /// P1 calls it an atlas example (a Windows-only hotkey); field meanings beyond P1's comment are unknown.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SdAtlasJoin {
-    /// Field 0: u64. Prior art always sent 72057594037927935, the default here.
+    /// Field 0: u64. Constant 72057594037927935 (the notes say where it was seen), the default here.
     ///
     /// constant 0x00FFFFFFFFFFFFFF
     pub unknown_0: u64,
-    /// Field 1: u32. Prior art always sent 0, the default here.
+    /// Field 1: u32. Constant 0 (the notes say where it was seen), the default here.
     pub unknown_1: u32,
-    /// Field 3: u32. Prior art always sent 15, the default here.
+    /// Field 3: u32. Constant 15 (the notes say where it was seen), the default here.
     ///
     /// P1's comment mentions difficulty 15 without naming the field; fields 3 and 4 both hold 15
     pub unknown_3: u32,
-    /// Field 4: u32. Prior art always sent 15, the default here.
+    /// Field 4: u32. Constant 15 (the notes say where it was seen), the default here.
     ///
     /// see field 3
     pub unknown_4: u32,
-    /// Field 5: string. Prior art always sent "geode_vug", the default here.
+    /// Field 5: string. Constant "geode_vug" (the notes say where it was seen), the default here.
     ///
     /// P1 comment: join geode_vug (geode); P1's example value
     pub zone_key: ::std::string::String,
-    /// Field 10: u32. Prior art always sent 1, the default here.
+    /// Field 10: u32. Constant 1 (the notes say where it was seen), the default here.
     pub unknown_10: u32,
-    /// Field 17: u32. Prior art always sent 1, the default here.
+    /// Field 17: u32. Constant 1 (the notes say where it was seen), the default here.
     pub unknown_17: u32,
     /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
     pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
@@ -1386,7 +1387,7 @@ impl ::core::fmt::Debug for SdAtlasJoin {
 /// P1 comment: join world id via the auth server, not the world server.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SdJoinWorld {
-    /// Field 0: u32. Prior art always sent 4, the default here.
+    /// Field 0: u32. Constant 4 (the notes say where it was seen), the default here.
     ///
     /// constant 4; meaning unknown
     pub unknown_0: u32,
@@ -1487,7 +1488,7 @@ pub struct SdLoginFollowup {
     ///
     /// tag byte 0x03
     pub account_id: u64,
-    /// Field 4: u32. Prior art always sent 1, the default here.
+    /// Field 4: u32. Constant 1 (the notes say where it was seen), the default here.
     ///
     /// tag byte 0x21
     pub unknown_4: u32,
@@ -1705,7 +1706,7 @@ impl ::core::fmt::Debug for WorldChannelJoin {
 /// One flag-0 segment, right after WORLD_CHANNEL_JOIN.
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorldChannelJoin2 {
-    /// Field 0: u32. Prior art always sent 210, the default here.
+    /// Field 0: u32. Constant 210 (the notes say where it was seen), the default here.
     ///
     /// constant 210; meaning unknown
     pub unknown_0: u32,
@@ -1917,7 +1918,7 @@ pub struct WorldHandshake {
     ///
     /// same version-check string as AUTH_HANDSHAKE field 0
     pub version: ::std::string::String,
-    /// Field 1: string. Prior art always sent "1", the default here.
+    /// Field 1: string. Constant "1" (the notes say where it was seen), the default here.
     ///
     /// always the string 1; meaning unknown
     pub unknown_1: ::std::string::String,
@@ -1929,7 +1930,7 @@ pub struct WorldHandshake {
     ///
     /// account email from the ticket's \<email\> element
     pub email: ::trove_codec::__gen::Secret<::std::string::String>,
-    /// Field 4: u32. Prior art always sent 1, the default here.
+    /// Field 4: u32. Constant 1 (the notes say where it was seen), the default here.
     ///
     /// always 1; meaning unknown
     pub unknown_4: u32,
@@ -2285,7 +2286,7 @@ pub struct WorldLogin {
     ///
     /// echo of AUTH_RESP1 field 0
     pub resp1_token: i64,
-    /// Field 2: u32. Prior art always sent 1, the default here.
+    /// Field 2: u32. Constant 1 (the notes say where it was seen), the default here.
     ///
     /// P1 comment: flag, always 1
     pub unknown_2: u32,

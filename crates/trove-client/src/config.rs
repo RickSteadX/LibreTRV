@@ -57,7 +57,8 @@ pub struct Limits {
     /// Largest frame body accepted (clamped to `16..=`[`trove_frame::MAX_BODY_LEN`], P1's 16 MiB
     /// cap; frame §1).
     pub max_body_len: u32,
-    /// Most bytes one compressed frame may inflate to.
+    /// Most bytes one compressed frame may inflate to, and one player's entity in
+    /// `WORLD_PLAYER_FULL_DATA` ([`crate::choices::player_position`]).
     pub max_inflated_len: usize,
     /// Most messages one frame may carry.
     pub max_messages_per_frame: usize,
@@ -119,10 +120,10 @@ pub struct ClientConfig {
     pub timeouts: Timeouts,
     /// Limits.
     pub limits: Limits,
-    /// What to do with keepalives while in game.
+    /// How to answer the server's liveness messages: the AS keepalives and the map-data pings.
     pub keepalive: KeepalivePolicy,
-    /// Delay between the first `WORLD_DATA` and `WORLD_READY` when no `WORLD_MAP_DATA` came first
-    /// (P1: 1.5 s).
+    /// Delay between the first `WORLD_DATA` and `WORLD_READY` when no `WORLD_MAP_DATA` comes
+    /// sooner (P1: 1.5 s).
     pub ready_delay: Duration,
 }
 

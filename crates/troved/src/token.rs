@@ -40,6 +40,22 @@ impl Token {
         }
     }
 
+    /// A token in `1..2^31`: positive as an i32, for `WORLD_LOGIN_FINISHED` field 1. INFERRED: the
+    /// client keeps that token in a 32-bit slot and sends it back in `WORLD_POST_LOGIN_ACK`, so a
+    /// wider value may not survive the trip (static reading of the 103-457 client's login-result
+    /// handler, 2026-10-21; S1's values were redacted, so their width is unknown).
+    pub(crate) fn positive_i31() -> Result<Self, RandomError> {
+        loop {
+            let mut bytes = [0u8; 4];
+            fill_random(&mut bytes)?;
+            let value = u64::from(u32::from_le_bytes(bytes) >> 1);
+            bytes.zeroize();
+            if value != 0 {
+                return Ok(Self(value.to_le_bytes()));
+            }
+        }
+    }
+
     /// A token in `min..2^63`, for [`crate::protocol::auth_resp2`].
     pub(crate) fn in_range(min: u64) -> Result<Self, RandomError> {
         let span = (1u64 << 63) - min;
@@ -92,14 +108,14 @@ impl fmt::Debug for Token {
 
 /// The client's `WORLD_LOGIN` nonce, kept to check the map-data connection. Wiped on drop,
 /// compared in constant time, never printed.
-pub(crate) struct Nonce([u8; 4]);
+pub(crate) struct Nonce([u8; 8]);
 
 impl Nonce {
-    pub(crate) fn new(value: i32) -> Self {
+    pub(crate) fn new(value: i64) -> Self {
         Self(value.to_le_bytes())
     }
 
-    pub(crate) fn matches(&self, presented: i32) -> bool {
+    pub(crate) fn matches(&self, presented: i64) -> bool {
         let mut presented = presented.to_le_bytes();
         let equal = constant_time_eq(&self.0, &presented);
         presented.zeroize();
@@ -139,6 +155,8 @@ mod tests {
         for _ in 0..64 {
             let token = Token::positive_i63().unwrap();
             assert!(token.as_i64() > 0);
+            let token = Token::positive_i31().unwrap();
+            assert!(token.as_i64() > 0 && token.as_i64() <= i64::from(i32::MAX));
             let token = Token::in_range(crate::protocol::RESP2_TOKEN_MIN).unwrap();
             assert!(token.as_u64() >= crate::protocol::RESP2_TOKEN_MIN);
             assert!(token.as_u64() < 1 << 63);

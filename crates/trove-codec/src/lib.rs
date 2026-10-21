@@ -3,14 +3,18 @@
 //!
 //! Layers, bottom up:
 //!
-//! - [`wire`]: varints, zigzag, tags, length-delimited payloads;
-//! - [`raw`]: [`RawMessage`] keeps every field with its exact wire, so parse then encode is byte-exact;
-//!   [`split_messages`] walks a segment payload and reports anomalies instead of panicking;
-//! - [`limits`]: [`ParseLimits`] bound the memory parsing hostile input may take: fields per message,
-//!   nesting depth and messages per payload. A strict preset covers input that arrives before
+//! - [`wire`]: varints, zigzag, tags, length-delimited payloads, and the payload of each wire;
+//! - [`raw`]: [`RawMessage`] keeps every field with its exact wire, so parse then encode is byte-exact:
+//!   integers (wires 0 to 3), doubles (wire 5), bytes (wire 6), embedded typed messages (wire 23) and
+//!   lists (wire 31); [`split_messages`] walks a segment payload and reports anomalies instead of
+//!   panicking;
+//! - [`limits`]: [`ParseLimits`] bound the memory parsing hostile input may take: field slots per
+//!   message, nesting depth and messages per payload. A strict preset covers input that arrives before
 //!   authentication. Splitting, parsing, typed and schema decoding and the redactor each have a
 //!   variant that enforces the limits;
 //! - [`decode`](mod@decode): schema-driven decoding for tools and logs, sensitive values redacted in every output;
+//! - [`blob`]: the marked parts of typed blobs (an entity's name inside a zlib blob, say), which decoding
+//!   seals and redaction learns and overwrites;
 //! - [`typed`] and [`generated`]: one Rust type per message, generated from `protocol/` by
 //!   `cargo xtask gen-proto`;
 //! - [`redact`]: per-message capture redaction with capture-wide [`Pseudonyms`];
@@ -28,6 +32,7 @@
 // Lets generated code use `::trove_codec::...` paths both here and in other crates.
 extern crate self as trove_codec;
 
+pub mod blob;
 pub mod decode;
 // Formatted by prettyplease in `cargo xtask gen-proto`; rustfmt must not reformat it.
 #[rustfmt::skip]
@@ -50,10 +55,13 @@ pub use trove_schema as schema;
 pub use decode::{
     DecodedField, DecodedMessage, DecodedValue, Sensitive, UnknownField, decode, decode_with,
 };
-pub use keys::{FramingKeyMaterial, KeyError, load_framing_keys, load_framing_keys_from_secrets};
-pub use limits::{FieldBudget, ParseLimits};
+pub use keys::{
+    FoundOffsets, FramingKeyMaterial, KeyError, find_framing_keys, load_framing_keys,
+    load_framing_keys_from_secrets,
+};
+pub use limits::{FieldBudget, MAX_INLINE_DEPTH, ParseLimits};
 pub use raw::{
-    Anomaly, EncodeError, ExtWire, FieldScan, FieldsError, RawField, RawMessage, RawValue, Split,
+    Anomaly, EncodeError, F64Bits, FieldScan, FieldsError, RawField, RawMessage, RawValue, Split,
     SplitMessages, encode_fields, parse_fields, parse_fields_with, scan_fields, scan_fields_with,
     split_messages, split_messages_with,
 };
@@ -68,7 +76,7 @@ pub use typed::{Blob, EnvelopePayload, FieldSet, FieldSource, Message, TypedErro
 #[doc(hidden)]
 pub mod __gen {
     pub use crate::limits::{FieldBudget, ParseLimits};
-    pub use crate::raw::{RawField, RawMessage, RawValue};
+    pub use crate::raw::{F64Bits, RawField, RawMessage, RawValue};
     pub use crate::secret::Secret;
     pub use crate::typed::rt::*;
     pub use crate::typed::{Blob, EnvelopePayload, FieldSet, FieldSource, Message, TypedError};

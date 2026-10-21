@@ -62,6 +62,8 @@ framing:
 
 ## Schema sets
 
+Two sets exist. `p1-103-453` is prior art P1's view of the message layer; the profile, troved and trove-client use it. `p1-103-455` is a copy of it corrected and extended from the S1 capture of STABLE-103-455-A-339046, as docs/research/s1-gameplay-messages.md section 11 proposes: renamed and added types, observed field maps, signed world ids and privacy marks. Its generated module is `trove_codec::generated::p1_103_455`; nothing uses it yet, and `trovecap decode` and `opcodescan` read it with `--schema-set p1-103-455`.
+
 `schema.yaml` holds the set's `name` (equal to its directory), `description`, `status`, `source` and `notes`.
 
 `types.yaml` maps each top-level type name to its entry:
@@ -79,7 +81,7 @@ AUTH_LOGIN:
   notes: ""
 ```
 
-`inner_types.yaml` has the same shape for types that travel inside an envelope. They share the id space with top-level types, and the same id can mean different things in different places: `0x087ED254` is `AUTH_USER_ACK_REQ` at top level, `SD_SET_USERNAME` inside `AUTH_SESSION_DATA` and `NM_USERNAME` inside `NET_NM`.
+`inner_types.yaml` has the same shape for types that travel inside an envelope or as an embedded struct (wire 23, kind `struct` below) and never at the top level. Each inner type must be listed by some envelope's `inner` or named by some `struct` field. They share the id space with top-level types, and the same id can mean different things in different places: `0x087ED254` is `AUTH_USER_ACK_REQ` at top level, `SD_SET_USERNAME` inside `AUTH_SESSION_DATA` and `NM_USERNAME` inside `NET_NM` in `p1-103-453`. A type that travels both at top level and inside an envelope can instead stay in `types.yaml` and be listed in the envelope's `inner`. `p1-103-455` does that for every such id, since S1 showed that one id names one message class wherever it travels (INFERRED): `0x087ED254` is `NM_USERNAME` in every scope there, and `CHAT_MESSAGE` is one entry for its top-level, `NET_NM` and struct uses.
 
 Every type needs a message entry in `messages/*.yaml`, even an empty one (`fields: []`). A message entry that is no type is a nested struct and must be used by some `kind: message` field.
 
@@ -117,7 +119,7 @@ Message keys:
 | `examples` | Whole top-level messages in hex, header included, with fake values. Set `clean: false` when decoding the example reports anomalies on purpose. `crates/trove-codec/tests/examples.rs` round-trips every example. |
 | `notes`, `cite` | Free text and citations. |
 
-Field keys: `num`, `name` (snake_case), `kind`, then by kind `int` (`u8` to `u64`, `i8` to `i64`), `message`, `codec` or `enum`, and optionally `force_wire`, `optional`, `repeated`, `const`, `sensitive` and `notes`.
+Field keys: `num`, `name` (snake_case), `kind`, then by kind `int` (`u8` to `u64`, `i8` to `i64`), `message`, `codec`, `enum` or `items`, and optionally `force_wire`, `optional`, `repeated`, `const`, `sensitive`, `free_text` and `notes`.
 
 | Kind | Accepted on receipt | Written as | Generated Rust type |
 |---|---|---|---|
@@ -128,13 +130,35 @@ Field keys: `num`, `name` (snake_case), `kind`, then by kind `int` (`u8` to `u64
 | `message` | wire 6 holding a field sequence that ends in `0x0F` | wire 6 | the nested struct |
 | `blob` | wire 6 | wire 6 | `Blob { codec, bytes }` |
 | `envelope_payload` | wire 6 | wire 6 | `EnvelopePayload` |
+| `f64` | wire 5: eight bytes, a little-endian double | wire 5 | `F64Bits` (the bits, so that every value compares and re-encodes exactly) |
+| `struct` | wire 23: a varint type id, then that type's fields and their own `0x0F` | wire 23 | the struct of `message`, or `RawMessage` without one |
+| `list` | wire 31: a varint count, then that many values tagged with field 0 | wire 31 | `Vec` of the item type |
 | `any` | any wire | as received | `RawValue` |
+
+The wires of `f64`, `struct` and `list` are OBSERVED in S1 (docs/research/s1-gameplay-messages.md section 8). Wire 4 and the extended wires 7, 39, 47, 55 and 63 have no known payload; a message that uses one does not parse.
+
+A `struct` field may name its type with `message:`, which must be a message with a type id (in `types.yaml` or `inner_types.yaml`); a struct carrying another id then decodes as the type its id names, with an anomaly. Without `message:`, the id on the wire picks the layout: the top-level type with that id, else the inner type with that id. A `list` field names its item kind with `items:`, a mapping with the item's `kind` and that kind's own attributes (`int`, `message`, `codec`, `enum`, or `items` again for a list of lists). Items take any kind but `envelope_payload`. The example is taken from `p1-103-455`, without the notes:
+
+```yaml
+SD_SEND_CHAT:
+  fields:
+    - {num: 0, name: chat, kind: struct, message: CHAT_MESSAGE}
+NM_SOCIAL_LIST:
+  fields:
+    - num: 0
+      name: entries
+      kind: list
+      items: {kind: struct, message: SOCIAL_ENTRY}
+MAPDATA_PING:
+  fields:
+    - {num: 0, name: seconds, kind: f64, optional: true}
+```
 
 The value rule writes 0 as wire 0, 1 as wire 1, negatives as wire 2 (zigzag) and everything else as wire 3. `force_wire: varint` or `zigzag` records a sender that ignores it: P1 always writes the AUTH_LOGIN account id with tag `0x13`, so that field has `force_wire: varint`. Decoders accept every integer wire either way.
 
-`optional: true` gives `Option<T>`, `repeated: true` gives `Vec<T>`. A `const` is what prior art always sent. Generated `Default` impls use it, and the schema-driven decoder reports a different value as an anomaly. The typed decoder accepts any value.
+`optional: true` gives `Option<T>`, `repeated: true` gives `Vec<T>`. A `const` is the value the field always carried, in prior art or in a capture (the notes say which); `int`, `bool`, `string` and `bytes` fields take one, a `bytes` constant written as hex text (`const: "3e 50 00 04"`). Generated `Default` impls use it, so a field whose constant the sender always writes is required, not optional. The schema-driven decoder reports a different value as an anomaly. The typed decoder accepts any value.
 
-`sensitive` is `none`, `secret` (tickets, signatures, session tokens), `account_id` or `personal` (emails, player names). Generated `Debug` prints these as `<secret N bytes>`, `<account_id>` or `<personal N bytes>`. `trove_codec::decode` does the same in its text and JSON output. `trove_codec::Redactor` replaces them in captures: run `Redactor::learn` over every message of a capture first, then `Redactor::apply` on each (or `Redactor::apply_payload` on each segment payload, which also drops bytes that do not parse), so that a value seen unmarked before its marked occurrence is caught too.
+`sensitive` is `none`, `secret` (tickets, signatures, session tokens), `account_id` or `personal` (emails, player names). Generated `Debug` prints these as `<secret N bytes>`, `<account_id>` or `<personal N bytes>`. `trove_codec::decode` does the same in its text and JSON output. On a `struct` or `list` field the mark applies to every value inside: `decode` keeps the shape and masks each value, generated `Debug` prints one placeholder per value (`None` for an absent one), and the redactor treats each value as marked, as far as the value can carry the mark. Under `personal` it rewrites text and bytes only (an integer only when it equals a known account id or token); under `secret` or `account_id` a double becomes 0 and a boolean stays. A list takes the marks its items can: `personal` on a list of strings, bytes or structs, `account_id` on a list of integers or strings, `secret` on a list of anything but booleans and doubles. Marks inside a struct's own type apply wherever that type travels; a struct whose id is not the type its field names is laid out by its id and masked with the strongest mark the named type carries. An `f64` takes no mark. `free_text: true` on a `personal` string says it is free text such as a chat line: the redactor replaces it where it is marked, but searches for copies elsewhere only when it is specific enough (8 bytes or more, or more than one word), since a short line is often a common word that also occurs in asset paths. Personal text becomes an email pseudonym only when it is one address as a whole; a chat line that holds an address becomes `player<k>`. `trove_codec::Redactor` replaces them in captures: run `Redactor::learn` over every message of a capture first, then `Redactor::apply` on each (or `Redactor::apply_payload` on each segment payload, which also drops bytes that do not parse), so that a value seen unmarked before its marked occurrence is caught too.
 
 ### Envelopes
 
@@ -148,7 +172,7 @@ NET_NM:
     inner: [NM_RECV_LOGIN, NM_REQUEST_NAME, NM_USERNAME, NM_WORLD_INFO]
 ```
 
-For each envelope the generator emits an `<Envelope>Inner` enum, `inner()` to decode the payload and `wrap()` to build the envelope around an inner message.
+For each envelope the generator emits an `<Envelope>Inner` enum, `inner()` to decode the payload and `wrap()` to build the envelope around an inner message. An envelope's own fields cannot be `struct` or `list` fields: the generated budget counts one slot for each of them.
 
 ### Enums and blobs
 
@@ -156,15 +180,27 @@ For each envelope the generator emits an `<Envelope>Inner` enum, `inner()` to de
 
 `blobs.yaml` describes layouts carried inside wire-6 fields (`NetEventParams`, `ReflectionBody`, ...). The codec keeps blobs as bytes; the layouts are for tools and later decoders. A blob may `wraps` another after a `transform` (`ZlibReflectionBody` is zlib around `ReflectionBody`).
 
+A layout may mark parts of itself that the codec knows how to find (`trove_codec::blob`), `personal` or `secret`. The one part so far is `entity_name`, an entity's name: in `p1-103-455`, `ReflectionBody` marks it personal, so another player's name inside the zlib entity of `WORLD_PLAYER_FULL_DATA` counts as marked. A blob that wraps another takes its marks. `decode` seals such a blob whole and keeps its parts for code that needs them; the redactor learns the parts (and so scrubs their copies elsewhere), overwrites them in place with the same length and compresses the stream again; a blob whose parts it cannot find is dropped.
+
+```yaml
+ReflectionBody:
+  layout: "..."
+  marks:
+    - {part: entity_name, sensitive: personal}
+```
+
 ## What loading checks
 
 `Catalog::load` reads every file before it reports, then lists each problem with its file and key path. It rejects:
 
-- duplicate type ids among top-level types, duplicate names, and inner types that share an id within one envelope;
-- references to unknown messages, blob codecs, enums or inner types, types without a message entry, messages nobody uses, and inner types no envelope carries;
+- duplicate type ids among top-level types, duplicate names, and types that share an id within one envelope;
+- references to unknown messages, blob codecs, enums or inner types, types without a message entry, messages nobody uses, and inner types no envelope carries and no `struct` field names;
 - two fields with one number, and fields out of order;
-- attributes that do not fit the kind: an `int:` on a string, a `const` outside the integer range, `force_wire` on a non-integer, a sensitivity the kind cannot carry;
-- nested messages that contain themselves;
+- attributes that do not fit the kind: an `int:` on a string, `items:` on anything but a list, a `const` outside the integer range or on a kind without constants, `force_wire` on a non-integer, a sensitivity the kind cannot carry, `free_text` on anything but a personal string, a list without `items` or of envelope payloads;
+- `struct` or `list` fields on an envelope;
+- blob marks that are not `personal` or `secret`, that name a part twice, or that sit on a blob with a `transform`;
+- a `struct` field naming a message without a type id;
+- nested or embedded messages that contain themselves, directly or through lists;
 - profiles that name an unknown schema set, or whose build differs from the file name;
 - malformed digests or offsets, a key or IV length the cipher does not use, and paths that leave the install folder;
 - a digest or a manifest version listed by two profiles;
@@ -244,7 +280,7 @@ The install is read-only throughout. Run the commands against the `Live` folder 
    trovecap schemadiff --from protocol/profiles/STABLE-103-455-A-339046.yaml --to protocol/profiles/<BUILD>.yaml
    ```
 
-   `schemadiff` lists type ids added, removed, renamed or renumbered and field changes per message. Sensitivity changes get a list of their own, since they decide what redaction hides. Between two profiles it also compares the digests, the key and IV locations and the exe registry. troved (`protocol::SCHEMA_SET`) and trove-client (`choices::msgs`) speak only the generated types of `p1-103-453` today, so a new set also means pointing them at its generated module.
+   `schemadiff` lists type ids added, removed, renamed or renumbered and field changes per message. Sensitivity changes get a list of their own, since they decide what redaction hides. Between two profiles it also compares the digests, the key and IV locations and the exe registry. troved (`protocol::SCHEMA_SET`) and trove-client (`choices::msgs`) speak only the generated types of `p1-103-453` today, so a new set also means pointing them at its generated module. When the profile's `schema_set` moves, also remove from its `exe_registry.unnamed` every id the new set names, since loading refuses a registry id that the profile's own set names. For `p1-103-455` that is 25 ids.
 
    Then read the kept redacted session with the new set. Its raw data was purged in the sitting it was captured in, so this is the only way to check the set against the capture:
 

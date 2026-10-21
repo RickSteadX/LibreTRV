@@ -2,7 +2,8 @@
 //! into `tests/generated/`: every field kind and modifier compiles and round-trips, including those the
 //! protocol's own schema set does not use yet (nested structs, repeated fields, bools, enums, keyword
 //! field names, field names equal to the generated code's own locals, optional envelope payloads, forced
-//! zigzag).
+//! zigzag, doubles, embedded structs named and unnamed, lists of every kind, lists of lists, an envelope
+//! carrying a top-level type).
 
 // Included as a private module, so the generated API the tests do not call would count as dead code.
 #[allow(dead_code)]
@@ -13,11 +14,13 @@ mod gen_fixture;
 use std::path::PathBuf;
 
 use gen_fixture::{
-    AnyMessage, Box as Envelope, BoxA, BoxB, BoxInner, Empty, Everything, Point, decode_any, enums,
+    AnyMessage, Box as Envelope, BoxA, BoxB, BoxInner, Empty, Everything, Point, Tagged,
+    decode_any, enums,
 };
 use trove_codec::schema::SchemaSet;
 use trove_codec::{
-    Blob, ExtWire, FieldSet, Message, RawField, RawMessage, RawValue, Secret, decode,
+    Blob, DecodedValue, F64Bits, FieldSet, Message, RawField, RawMessage, RawValue, Secret,
+    TypedError, decode,
 };
 
 fn fixture_set() -> SchemaSet {
@@ -54,12 +57,47 @@ fn sample() -> Everything {
         ],
         maybe: Some(1),
         tags: vec!["a".into(), "b".into()],
-        whatever: RawValue::Extended {
-            wire: ExtWire::EXT23,
-            payload: 5,
-        },
+        whatever: RawValue::F64(F64Bits::from_f64(2.5)),
         mode: enums::mode::AUTO_SELECT,
         r#type: Some(0),
+        ratio: F64Bits::from_f64(0.527),
+        maybe_ratio: Some(F64Bits::from_bits(0x7FF8_0000_0000_0001)),
+        tagged: Tagged {
+            name: Secret::new("Bob Example".into()),
+            id: Some(300),
+            score: Some(F64Bits::from_f64(-1.5)),
+            ..Tagged::default()
+        },
+        opaque_struct: RawMessage {
+            type_id: 0x0C4F_BF93,
+            fields: vec![RawField::text(0, "opaque"), RawField::uint(1, 7)],
+        },
+        numbers: vec![-1, 0, 1, i32::MAX],
+        tagged_list: Some(vec![
+            Tagged::default(),
+            Tagged {
+                name: Secret::new("Carol Example".into()),
+                unknown_fields: vec![RawField::uint(9, 2)],
+                ..Tagged::default()
+            },
+        ]),
+        names: vec![Secret::new("Dave Example".into())],
+        grid: vec![vec![vec![F64Bits::from_f64(1.0)], Vec::new()], Vec::new()],
+        point_list: vec![Point {
+            y: -7,
+            ..Point::default()
+        }],
+        private_tag: Some(Tagged {
+            name: Secret::new("Erin Example".into()),
+            ..Tagged::default()
+        }),
+        private_tags: vec![
+            Tagged {
+                name: Secret::new("Frank Example".into()),
+                ..Tagged::default()
+            },
+            Tagged::default(),
+        ],
         big_num: Some(true),
         unknown_fields: vec![RawField::uint(400, 1)],
     }
@@ -77,6 +115,9 @@ fn defaults_use_the_constants() {
     assert_eq!((e.maybe, e.r#type, e.big_num), (None, None, None));
     assert_eq!(e.whatever, RawValue::Zero);
     assert_eq!(Point::default().note, None);
+    assert_eq!(e.ratio.to_f64(), 0.0);
+    assert_eq!(e.opaque_struct, RawMessage::empty(0));
+    assert!(e.numbers.is_empty() && e.grid.is_empty() && e.tagged_list.is_none());
 }
 
 #[test]
@@ -95,7 +136,31 @@ fn everything_round_trips() {
     assert_eq!(raw.field(15).map(|f| f.value.clone()), Some(RawValue::Zero));
     assert_eq!(raw.fields.iter().filter(|f| f.num == 10).count(), 2);
     assert_eq!(raw.fields.iter().filter(|f| f.num == 12).count(), 2);
+    assert_eq!(raw.fields.iter().filter(|f| f.num == 23).count(), 2);
     assert_eq!(raw.fields.last(), Some(&RawField::uint(400, 1)));
+    // The new wires: a double, embedded structs (named and not) and lists.
+    let wire = |num: u32| raw.field(num).map(|f| f.wire);
+    assert_eq!(
+        [16, 18, 19, 20, 22, 24].map(wire),
+        [5, 23, 23, 31, 31, 31].map(Some)
+    );
+    assert_eq!(
+        raw.field(18)
+            .and_then(|f| f.value.as_struct())
+            .map(|m| m.type_id),
+        Some(<Tagged as Message>::TYPE_ID)
+    );
+    assert_eq!(
+        raw.field(20).and_then(|f| f.value.as_list()),
+        Some(
+            &[
+                RawValue::Zigzag(-1),
+                RawValue::Zero,
+                RawValue::One,
+                RawValue::Varint(i32::MAX as u64),
+            ][..]
+        )
+    );
     let bytes = raw.encode().expect("encodes");
     // Field 300, wire 1: tag 300 << 3 | 1 = 2401, the varint 0xe1 0x12.
     assert!(bytes.windows(2).any(|w| w == [0xe1, 0x12]));
@@ -129,6 +194,82 @@ fn nested_struct_errors_name_the_path() {
 }
 
 #[test]
+fn embedded_struct_errors() {
+    let mut raw = sample().to_raw();
+    let at = raw.fields.iter().position(|f| f.num == 18).expect("tagged");
+    // Another type id than the field's message.
+    raw.fields[at] = RawField::embedded(18, RawMessage::empty(0x0000_0103));
+    assert_eq!(
+        Everything::from_raw(&raw)
+            .expect_err("wrong type")
+            .to_string(),
+        "EVERYTHING.tagged: expected type 0x00000104, got 0x00000103"
+    );
+    // A struct whose fields do not fit its type.
+    raw.fields[at] = RawField::embedded(
+        18,
+        RawMessage {
+            type_id: 0x0000_0104,
+            fields: vec![RawField::uint(0, 5)],
+        },
+    );
+    assert_eq!(
+        Everything::from_raw(&raw)
+            .expect_err("bad field")
+            .to_string(),
+        "EVERYTHING.tagged: TAGGED.name: wire 3 does not carry a length-delimited value"
+    );
+    // Wrong wires for each new kind.
+    for (num, kind) in [
+        (16, "an f64"),
+        (18, "an embedded struct"),
+        (19, "an embedded struct"),
+        (20, "a list"),
+    ] {
+        let mut raw = sample().to_raw();
+        let at = raw.fields.iter().position(|f| f.num == num).expect("field");
+        raw.fields[at] = RawField::bytes(num, vec![1]);
+        match Everything::from_raw(&raw) {
+            Err(TypedError::WireMismatch {
+                wire: 6, kind: k, ..
+            }) => assert_eq!(k, kind),
+            other => panic!("field {num}: {other:?}"),
+        }
+    }
+    // A list item that does not fit the item kind.
+    let mut raw = sample().to_raw();
+    let at = raw
+        .fields
+        .iter()
+        .position(|f| f.num == 20)
+        .expect("numbers");
+    raw.fields[at] = RawField::list(20, vec![RawValue::One, RawValue::Varint(1 << 40)]);
+    assert!(matches!(
+        Everything::from_raw(&raw),
+        Err(TypedError::OutOfRange {
+            field: "numbers",
+            ty: "i32",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn embedded_structs_and_lists_respect_the_depth_limit() {
+    let raw = sample().to_raw();
+    let limits = |max_depth| trove_codec::ParseLimits {
+        max_depth,
+        ..trove_codec::ParseLimits::UNLIMITED
+    };
+    // The list of lists needs two levels below the body, the list of points two as well.
+    assert!(Everything::from_raw_with(&raw, limits(2)).is_ok());
+    let err = Everything::from_raw_with(&raw, limits(1)).expect_err("too deep");
+    assert!(err.to_string().contains("parse limit of 1 level"), "{err}");
+    let err = Everything::from_raw_with(&raw, limits(0)).expect_err("too deep");
+    assert!(err.to_string().contains("parse limit of 0 level"), "{err}");
+}
+
+#[test]
 fn debug_masks_sensitive_fields() {
     let debug = format!("{:?}", sample());
     assert!(!debug.contains("Alice"), "{debug}");
@@ -136,6 +277,29 @@ fn debug_masks_sensitive_fields() {
     assert!(debug.contains("who: <personal 13 bytes>"), "{debug}");
     assert!(debug.contains("owner: <account_id>"), "{debug}");
     assert!(debug.contains("secret_raw: <secret 9 bytes>"), "{debug}");
+    // Inside embedded structs and lists too; a marked struct or list prints one placeholder per value:
+    // `None` when absent, one per element when repeated.
+    for name in ["Bob", "Carol", "Dave", "Erin", "Frank"] {
+        assert!(!debug.contains(name), "{name} in {debug}");
+    }
+    assert!(debug.contains("name: <personal 11 bytes>"), "{debug}");
+    assert!(debug.contains("names: <personal>"), "{debug}");
+    assert!(debug.contains("private_tag: Some(<personal>)"), "{debug}");
+    assert!(
+        debug.contains("private_tags: [<personal>, <personal>]"),
+        "{debug}"
+    );
+    let absent = format!(
+        "{:?}",
+        Everything {
+            private_tag: None,
+            private_tags: Vec::new(),
+            ..sample()
+        }
+    );
+    assert!(absent.contains("private_tag: None"), "{absent}");
+    assert!(absent.contains("private_tags: []"), "{absent}");
+    assert!(debug.contains("ratio: 0.527"), "{debug}");
     let inner = format!(
         "{:?}",
         BoxA {
@@ -195,8 +359,7 @@ fn enums_and_names() {
 fn schema_decode_of_every_kind() {
     let set = fixture_set();
     let decoded = decode(&set, &sample().to_raw());
-    // The sample overrides the constants, and wire 23 is legal for an `any` field but unusual: the decoder
-    // reports all four and still decodes everything.
+    // The sample overrides the constants: the decoder reports all four and still decodes everything.
     assert_eq!(
         decoded.anomalies,
         [
@@ -204,7 +367,6 @@ fn schema_decode_of_every_kind() {
             "delta: expected the constant -3, got -32768",
             "flag: expected the constant true",
             "label: expected the constant \"hi\"",
-            "field 13: unusual wire 23 (varint payload assumed)",
         ]
     );
     let display = decoded.to_string();
@@ -221,8 +383,34 @@ fn schema_decode_of_every_kind() {
         "    2 note: \"n\"",
         "    3 field: 9",
         "    4 fields: \"f\"",
-        "13 whatever: 5 (wire 23)",
+        "13 whatever: 2.5 (wire 5)",
         "14 mode: 7 (auto_select)",
+        "16 ratio: 0.527",
+        "17 maybe_ratio: NaN",
+        "18 tagged: embedded TAGGED 0x00000104",
+        "    0 name: <personal 11 bytes>",
+        "    1 id: 300",
+        "    2 score: -1.5",
+        "19 opaque_struct: embedded UNKNOWN 0x0C4FBF93",
+        "    0 ?(wire 6): \"opaque\"",
+        "    1 ?(wire 3): 7 (wire 3)",
+        "20 numbers: list of 4",
+        "    [0]: -1",
+        "    [3]: 2147483647",
+        "21 tagged_list: list of 2",
+        "    [1]: embedded TAGGED 0x00000104",
+        "      0 name: <personal 13 bytes>",
+        "      9 ?(wire 3): 2 (wire 3)",
+        "22 names: list of 1",
+        "    [0]: <personal 12 bytes>",
+        "23 grid: list of 2",
+        "      [0]: 1.0",
+        "23 grid: list of 0",
+        "24 point_list: list of 1",
+        "    [0]: POINT",
+        "      1 y: -7",
+        "25 private_tag: embedded TAGGED 0x00000104",
+        "    0 name: <personal 12 bytes>",
         "300 big_num: true",
         "400 ?(wire 1): 1 (wire 1)",
     ] {
@@ -231,7 +419,38 @@ fn schema_decode_of_every_kind() {
             "missing {needle:?} in:\n{display}"
         );
     }
-    assert!(!display.contains("Alice"));
+    for name in ["Alice", "Bob", "Carol", "Dave", "Erin"] {
+        assert!(!display.contains(name), "{name}");
+    }
+    let json = decoded.to_json().to_string();
+    for name in ["Alice", "Bob", "Carol", "Dave", "Erin"] {
+        assert!(!json.contains(name), "{name}");
+    }
+    for needle in [
+        r#""value":0.527"#,
+        r#""value":"NaN""#,
+        r#""embedded":"TAGGED""#,
+        r#""type_id":"0x00000104""#,
+        r#""embedded":null"#,
+        r#""type_id":"0x0C4FBF93""#,
+        r#""list":[-1,0,1,2147483647]"#,
+        r#"{"len":12,"redacted":"personal"}"#,
+    ] {
+        assert!(json.contains(needle), "missing {needle} in {json}");
+    }
+    // The private tag keeps its shape; every value in it is sealed, its unmarked id included.
+    let private = decoded.field("private_tag").expect("private_tag");
+    match private {
+        DecodedValue::Embedded(m) => {
+            assert_eq!(m.name.as_deref(), Some("TAGGED"));
+            assert!(
+                m.fields
+                    .iter()
+                    .all(|f| matches!(f.value, DecodedValue::Sensitive(_)))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

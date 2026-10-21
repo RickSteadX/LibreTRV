@@ -114,6 +114,14 @@ pub enum KeyError {
         /// Where the bytes came from (file and offset).
         source_desc: String,
     },
+    /// No 16 bytes of the file hash to the profile's digest.
+    #[error("no 16 bytes of {} match the profile's {item} SHA-256 digest", path.display())]
+    NotFound {
+        /// `key` or `iv`.
+        item: &'static str,
+        /// The file searched.
+        path: PathBuf,
+    },
     /// The secrets file has the wrong shape.
     #[error("{}: {reason}", path.display())]
     SecretsFormat {
@@ -124,11 +132,12 @@ pub enum KeyError {
     },
 }
 
-fn read_location(
+/// The file a location names inside the install, after checking the location's length and path.
+fn location_path(
     item: &'static str,
     location: &KeyLocation,
     install_dir: &Path,
-) -> Result<[u8; 16], KeyError> {
+) -> Result<PathBuf, KeyError> {
     let KeySource::Exe = location.source;
     if location.len != 16 {
         return Err(KeyError::WrongLength {
@@ -147,7 +156,15 @@ fn read_location(
             file: location.file.clone(),
         });
     }
-    let path = install_dir.join(relative);
+    Ok(install_dir.join(relative))
+}
+
+fn read_location(
+    item: &'static str,
+    location: &KeyLocation,
+    install_dir: &Path,
+) -> Result<[u8; 16], KeyError> {
+    let path = location_path(item, location, install_dir)?;
     let io = |source| KeyError::Io {
         path: path.clone(),
         source,
@@ -193,6 +210,107 @@ pub fn load_framing_keys(
         "framing key and IV read from the install and checked against the profile digests"
     );
     Ok(material)
+}
+
+/// Where [`find_framing_keys`] found the key and IV: file offsets, safe to log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundOffsets {
+    /// Offset of the key in its file.
+    pub key: u64,
+    /// Offset of the IV in its file.
+    pub iv: u64,
+}
+
+/// Finds key and IV in the user's install by the profile's SHA-256 digests, wherever they sit in the
+/// profile's files.
+///
+/// For a patched exe that keeps the bytes but moves them, so that [`load_framing_keys`] no longer finds
+/// them at the profile's offsets (103-457 moved both 0x500 bytes down). The IV is first looked for right
+/// after the key, where every build so far had it; otherwise each file is searched at 16-aligned offsets,
+/// then at every offset. Only bytes whose digest matches are kept; the file buffers are zeroed.
+///
+/// # Errors
+///
+/// [`KeyError::WrongLength`], [`KeyError::UnsafePath`], [`KeyError::Io`] or [`KeyError::NotFound`].
+pub fn find_framing_keys(
+    profile: &Profile,
+    install_dir: impl AsRef<Path>,
+) -> Result<(FramingKeyMaterial, FoundOffsets), KeyError> {
+    let install_dir = install_dir.as_ref();
+    let framing = &profile.framing;
+    let key_path = location_path("key", &framing.key, install_dir)?;
+    let iv_path = location_path("iv", &framing.iv, install_dir)?;
+    let read = |path: &Path| {
+        std::fs::read(path)
+            .map(Zeroizing::new)
+            .map_err(|source| KeyError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+    };
+    let key_file = read(&key_path)?;
+    let key_at =
+        find_by_digest(&key_file, &framing.key.sha256).ok_or_else(|| KeyError::NotFound {
+            item: "key",
+            path: key_path.clone(),
+        })?;
+    let iv_file = if iv_path == key_path {
+        None
+    } else {
+        Some(read(&iv_path)?)
+    };
+    let after_key = key_at + 16;
+    let iv_at = match &iv_file {
+        None if key_file
+            .get(after_key..after_key + 16)
+            .is_some_and(|bytes| digest_matches(bytes, &framing.iv.sha256)) =>
+        {
+            Some(after_key)
+        }
+        None => find_by_digest(&key_file, &framing.iv.sha256),
+        Some(file) => find_by_digest(file, &framing.iv.sha256),
+    }
+    .ok_or_else(|| KeyError::NotFound {
+        item: "iv",
+        path: iv_path.clone(),
+    })?;
+    let iv_source: &[u8] = iv_file.as_deref().map_or(&key_file, |file| file);
+    let mut key = [0u8; 16];
+    let mut iv = [0u8; 16];
+    key.copy_from_slice(&key_file[key_at..key_at + 16]);
+    iv.copy_from_slice(&iv_source[iv_at..iv_at + 16]);
+    let material = FramingKeyMaterial::new(key, iv);
+    key.zeroize();
+    iv.zeroize();
+    let offsets = FoundOffsets {
+        key: key_at as u64,
+        iv: iv_at as u64,
+    };
+    tracing::debug!(
+        build = %profile.build,
+        key_offset = format_args!("0x{:X}", offsets.key),
+        iv_offset = format_args!("0x{:X}", offsets.iv),
+        "framing key and IV found in the install by their digests"
+    );
+    Ok((material, offsets))
+}
+
+/// Whether `bytes` hash to the lowercase hex digest `sha256`.
+fn digest_matches(bytes: &[u8], sha256: &str) -> bool {
+    hex::encode(Sha256::digest(bytes)) == sha256
+}
+
+/// The first offset of 16 bytes in `data` that hash to `sha256`: 16-aligned offsets first, then the
+/// rest.
+fn find_by_digest(data: &[u8], sha256: &str) -> Option<usize> {
+    let mut want = [0u8; 32];
+    hex::decode_to_slice(sha256, &mut want).ok()?;
+    let last = data.len().checked_sub(16)?;
+    let hit = |at: usize| Sha256::digest(&data[at..at + 16]).as_slice() == want;
+    (0..=last)
+        .step_by(16)
+        .find(|&at| hit(at))
+        .or_else(|| (0..=last).filter(|at| at % 16 != 0).find(|&at| hit(at)))
 }
 
 /// A hex string that is zeroed when dropped.
@@ -268,6 +386,55 @@ mod tests {
         let debug = format!("{material:?}");
         assert!(!debug.contains("11") && !debug.contains("17"), "{debug}");
         assert_eq!(material.key_sha256().len(), 64);
+    }
+
+    /// An exe with key and IV moved: found by digest, next to each other or apart, aligned or not.
+    #[test]
+    fn moved_keys_are_found_by_digest() {
+        let key = [0x5Au8; 16];
+        let iv: [u8; 16] = std::array::from_fn(|i| i as u8);
+        let digest = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let profile_for = |key_offset: u64, iv_offset: u64| {
+            let yaml = format!(
+                "build: T\nmanifest_version: T\nstatus: provisional\nschema_set: s\nexecutables: {{}}\n\
+                 version_check: {{value: T, status: inferred, rule: r}}\n\
+                 framing:\n  cipher: aes-128-cfb128\n  padding: x923-16\n  compression: zlib-per-direction-sync-flush\n\
+                 \x20 key: {{source: exe, file: Trove_x64.exe, offset: \"0x{key_offset:X}\", len: 16, sha256: {}}}\n\
+                 \x20 iv: {{source: exe, file: Trove_x64.exe, offset: \"0x{iv_offset:X}\", len: 16, sha256: {}}}\n\
+                 \x20 status: inferred\n",
+                digest(&key),
+                digest(&iv)
+            );
+            let path = dir.path().join("T.yaml");
+            std::fs::write(&path, yaml).expect("write profile");
+            Profile::load(&path).expect("profile")
+        };
+        for (key_at, iv_at) in [(0x400usize, 0x410usize), (0x123, 0x133), (0x40, 0x900)] {
+            let mut exe = vec![0xEEu8; 0x1000];
+            exe[key_at..key_at + 16].copy_from_slice(&key);
+            exe[iv_at..iv_at + 16].copy_from_slice(&iv);
+            std::fs::write(dir.path().join("Trove_x64.exe"), &exe).expect("write exe");
+            // The profile's offsets are stale, so the plain load fails and the search finds both.
+            let profile = profile_for(0x800, 0x810);
+            assert!(load_framing_keys(&profile, dir.path()).is_err());
+            let (material, at) = find_framing_keys(&profile, dir.path()).expect("found");
+            assert_eq!((material.key, material.iv), (key, iv));
+            assert_eq!(
+                at,
+                FoundOffsets {
+                    key: key_at as u64,
+                    iv: iv_at as u64
+                }
+            );
+        }
+        let exe = vec![0xEEu8; 0x1000];
+        std::fs::write(dir.path().join("Trove_x64.exe"), &exe).expect("write exe");
+        let err = find_framing_keys(&profile_for(0, 16), dir.path()).expect_err("absent");
+        assert!(
+            matches!(err, KeyError::NotFound { item: "key", .. }),
+            "{err}"
+        );
     }
 
     #[test]

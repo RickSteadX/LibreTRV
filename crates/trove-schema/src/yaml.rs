@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use crate::model::{
-    BlobTransform, Cipher, Compression, Confidence, Connection, Direction, ForceWire, IntType,
-    KeySource, Padding, Sensitivity, Status,
+    BlobPart, BlobTransform, Cipher, Compression, Confidence, Connection, Direction, ForceWire,
+    IntType, KeySource, Padding, Sensitivity, Status,
 };
 
 /// A YAML mapping kept in file order, rejecting duplicate keys (serde's map impls silently keep the last).
@@ -105,7 +105,27 @@ pub(crate) enum KindDoc {
     Message,
     Blob,
     EnvelopePayload,
+    F64,
+    Struct,
+    List,
     Any,
+}
+
+/// `items:` of a list field: the kind every item holds, with its attributes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ItemsDoc {
+    pub(crate) kind: KindDoc,
+    #[serde(default)]
+    pub(crate) int: Option<IntType>,
+    #[serde(default)]
+    pub(crate) message: Option<String>,
+    #[serde(default)]
+    pub(crate) codec: Option<String>,
+    #[serde(default, rename = "enum")]
+    pub(crate) enum_name: Option<String>,
+    #[serde(default)]
+    pub(crate) items: Option<Box<ItemsDoc>>,
 }
 
 /// One numbered field.
@@ -124,6 +144,8 @@ pub(crate) struct FieldDoc {
     #[serde(default, rename = "enum")]
     pub(crate) enum_name: Option<String>,
     #[serde(default)]
+    pub(crate) items: Option<ItemsDoc>,
+    #[serde(default)]
     pub(crate) force_wire: Option<ForceWire>,
     #[serde(default)]
     pub(crate) optional: bool,
@@ -133,6 +155,8 @@ pub(crate) struct FieldDoc {
     pub(crate) const_value: Option<serde_norway::Value>,
     #[serde(default)]
     pub(crate) sensitive: Sensitivity,
+    #[serde(default)]
+    pub(crate) free_text: bool,
     #[serde(default)]
     pub(crate) notes: String,
 }
@@ -149,6 +173,8 @@ pub(crate) struct UnnumberedDoc {
     pub(crate) message: Option<String>,
     #[serde(default)]
     pub(crate) codec: Option<String>,
+    #[serde(default)]
+    pub(crate) items: Option<ItemsDoc>,
     #[serde(default)]
     pub(crate) notes: String,
 }
@@ -197,6 +223,16 @@ pub(crate) struct MessageDoc {
     pub(crate) cite: String,
 }
 
+/// One entry of `marks:` in `blobs.yaml`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BlobMarkDoc {
+    pub(crate) part: BlobPart,
+    pub(crate) sensitive: Sensitivity,
+    #[serde(default)]
+    pub(crate) notes: String,
+}
+
 /// One entry of `blobs.yaml`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,6 +244,8 @@ pub(crate) struct BlobDoc {
     pub(crate) wraps: Option<String>,
     #[serde(default)]
     pub(crate) transform: Option<BlobTransform>,
+    #[serde(default)]
+    pub(crate) marks: Vec<BlobMarkDoc>,
     #[serde(default)]
     pub(crate) notes: String,
     #[serde(default)]

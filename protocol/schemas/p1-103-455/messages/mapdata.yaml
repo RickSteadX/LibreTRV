@@ -1,0 +1,224 @@
+# Messages of the post-login (mapdata) connection to the world server.
+# One message per key, sorted by name; fields in ascending number. Example values are fake.
+# S1 means the golden 20261019T153155Z_s1 of STABLE-103-455-A-339046; OBSERVED notes come from it. The
+# official encoders omit zero integers, so every integer field this set adds or changes is optional, except a
+# constant its sender always wrote; fields kept from p1-103-453 keep their own rule (S1 never showed them zero).
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+MAPDATA_0688C5F2:
+  fields: []
+  unknown_fields_sensitive: personal
+  examples:
+    - hex: "07 00 00 00 f2 c5 88 06 03 03 0f"
+      note: "fake: one unknown field; the real layout is UNKNOWN"
+  notes: >-
+    Placeholder: every S1 payload was dropped by redaction, so no field is known. Fields are treated as
+    personal until a capture redacted with this set shows them.
+  cite: "S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 5"
+
+MAPDATA_0F1C50FA:
+  fields: []
+  unknown_fields_sensitive: personal
+  examples:
+    - hex: "0b 00 00 00 fa 50 1c 0f 1f 02 03 05 03 07 0f"
+      note: "fake: field 0 a wire-31 list of two integers; the real layout is UNKNOWN"
+  notes: >-
+    Placeholder: every S1 payload was dropped by redaction, so no field is known; INFERRED to hold a wire-31
+    list. Fields are treated as personal until a capture redacted with this set shows them.
+  cite: "S1: docs/research/s1-gameplay-messages.md sections 6.2, 6.3, 8.2 and 9"
+
+MAPDATA_BLOCK_DAMAGE:
+  fields:
+    - num: 0
+      name: x
+      kind: int
+      int: i32
+      optional: true
+    - num: 1
+      name: y
+      kind: int
+      int: i32
+      optional: true
+    - num: 2
+      name: z
+      kind: int
+      int: i32
+      optional: true
+    - num: 3
+      name: amount
+      kind: int
+      int: i32
+      optional: true
+      notes: "positive for a hit, negative for regeneration about 5 s after the last hit (OBSERVED)"
+    - num: 4
+      name: max_health
+      kind: int
+      int: u32
+      optional: true
+      notes: "the block's maximum health, 100 to 1000; only with a hit (OBSERVED)"
+    - num: 5
+      name: unknown_5
+      kind: bool
+      optional: true
+      notes: "1 in all 4,485 (OBSERVED)"
+    - num: 7
+      name: actor_entity_id
+      kind: int
+      int: u64
+      optional: true
+      notes: "the acting entity; only with a hit (OBSERVED)"
+  examples:
+    - hex: "13 00 00 00 4c 4d fc 04 03 0c 0b 55 12 05 1b 28 23 64 29 3b 92 21 0f"
+      note: "fake: a hit of 40 on the block (12, 85, -3), max health 100, actor 4242"
+  notes: >-
+    4,485 messages over 1,666 blocks in S1 (OBSERVED). INFERRED: block damage and regeneration (medium); 38
+    blocks ended with damage at or above their maximum health.
+  cite: "S1: docs/research/s1-gameplay-messages.md sections 6.2 and 9"
+
+MAPDATA_COLUMN_NOTICE:
+  fields:
+    - num: 0
+      name: x
+      kind: int
+      int: i32
+      optional: true
+    - num: 1
+      name: z
+      kind: int
+      int: i32
+      optional: true
+  examples:
+    - hex: "0a 00 00 00 4a 2a 29 00 03 a0 01 0a 3f 0f"
+      note: "fake: column (160, -32)"
+  notes: >-
+    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). INFERRED: a column notice, perhaps an
+    unload (low).
+  cite: "S1: docs/research/s1-gameplay-messages.md sections 7 and 9"
+
+MAPDATA_PING:
+  fields:
+    - num: 0
+      name: seconds
+      kind: f64
+      optional: true
+      notes: >-
+        0.056 to 1.026 s, each exactly representable as an f32; absent in the first, 9-byte ping of a
+        connection (OBSERVED); meaning UNKNOWN
+  examples:
+    - hex: "05 00 00 00 71 66 5e 0d 0f"
+      note: "the empty first ping"
+    - hex: "0e 00 00 00 71 66 5e 0d 05 00 00 00 00 00 00 d0 3f 0f"
+      note: "0.25 s"
+  notes: >-
+    The map-data ping, P1's WORLD_POSITION_UPDATE (OBSERVED in S1): the server sends one every 0.527 s and the
+    client echoes it byte for byte. It is not a position update and never travels on a world connection.
+  cite: "P1/src/utils/proto/type_names.hpp:56; S1: docs/research/s1-gameplay-messages.md sections 8.1 and 8.4"
+
+MAPDATA_PLANT_STAGE:
+  fields:
+    - num: 0
+      name: x
+      kind: int
+      int: i32
+      optional: true
+    - num: 1
+      name: y
+      kind: int
+      int: i32
+      optional: true
+    - num: 2
+      name: z
+      kind: int
+      int: i32
+      optional: true
+    - num: 3
+      name: state
+      kind: int
+      int: u32
+      optional: true
+      notes: "1, 2, 3 or 5, omitted when 0 (OBSERVED)"
+  examples:
+    - hex: "0d 00 00 00 46 2a 04 08 03 46 0b 5f 12 4f 1b 02 0f"
+      note: "fake: cell (70, 95, -40) in state 2"
+  notes: >-
+    Cells of a hub tile grid (OBSERVED): single cells clear every 0.2 to 1 s, whole tiles are set to 1 about
+    every 5 s. INFERRED: garden plots, so a plant stage (low).
+  cite: "S1: docs/research/s1-gameplay-messages.md sections 6.4 and 9"
+
+WORLD_MAP_DATA:
+  fields:
+    - num: 0
+      name: x
+      kind: int
+      int: i32
+      optional: true
+      notes: "a multiple of 16 (OBSERVED)"
+    - num: 1
+      name: z
+      kind: int
+      int: i32
+      optional: true
+      notes: "a multiple of 16 (OBSERVED)"
+    - num: 2
+      name: column
+      kind: bytes
+      notes: "a zlib column (78 5e or 78 9c) inflating to about 198 KB; its layout is UNKNOWN"
+  examples:
+    - hex: "13 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 0f"
+      note: "fake: column (16, -32) with an empty zlib stream"
+  notes: >-
+    When it arrives P1 sends WORLD_READY on the world connection. S1: batches of 64 in one flag-0 frame
+    (OBSERVED). A third of S1's copies were dropped by redaction; INFERRED: those carry a wire-31 list in a
+    field not known yet.
+  cite: >-
+    P1/src/world/post_login_handler.cpp:62-63, P1/src/network/log.cpp:16-17; S1:
+    docs/research/s2b-s7a-login-anatomy.md section 5, docs/research/s1-gameplay-messages.md section 7
+
+WORLD_POST_LOGIN_ACK:
+  fields:
+    - num: 0
+      name: account_id
+      kind: int
+      int: u64
+      sensitive: account_id
+      notes: "Glyph accountId"
+    - num: 1
+      name: session_nonce
+      kind: int
+      int: i64
+      sensitive: secret
+      notes: "same value as WORLD_LOGIN field 5, read as i64 like it"
+    - num: 2
+      name: login_finished_token
+      kind: int
+      int: i64
+      sensitive: secret
+      notes: "WORLD_LOGIN_FINISHED field 1"
+  examples:
+    - hex: "0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f"
+      note: "fake: account 12345678, nonce -5, token 77"
+  notes: >-
+    First client message on the mapdata connection, with no handshake before it; one flag-0 segment. INFERRED:
+    a world listener tells mapdata from world connections by this first message. S1: as P1 builds it
+    (OBSERVED).
+  cite: >-
+    P1/src/world/world_messages.cpp:99-109, P1/src/world/post_login_handler.cpp:32-39; S1:
+    docs/research/s2b-s7a-login-anatomy.md section 5
+
+WORLD_POST_LOGIN_ACK_ACK:
+  fields:
+    - num: 0
+      name: unknown_0
+      kind: bool
+      const: true
+      notes: "1 (wire 1) in all three map-data logins (OBSERVED)"
+  examples:
+    - hex: "06 00 00 00 c3 c0 4a 05 01 0f"
+      note: "{0: true}"
+  notes: >-
+    P1 acts on the first one and then sends the channel joins on the world connection. If mapdata closes or
+    stays silent for 60 s before it arrives, P1 exits. S1: in a flag-1 frame, in the same millisecond as the
+    client's WORLD_POST_LOGIN_ACK.
+  cite: >-
+    P1/src/world/post_login_handler.cpp:59-60, P1/src/world/post_login_handler.cpp:76,
+    P1/src/world/world_handler.cpp:68-71; S1: docs/research/s2b-s7a-login-anatomy.md section 5

@@ -234,6 +234,21 @@ impl Sensitivity {
     pub fn is_sensitive(self) -> bool {
         self != Self::None
     }
+
+    /// The stronger of two marks: `secret` over `account_id` over `personal` over `none`.
+    pub fn strongest(self, other: Self) -> Self {
+        let rank = |s: Self| match s {
+            Self::None => 0,
+            Self::Personal => 1,
+            Self::AccountId => 2,
+            Self::Secret => 3,
+        };
+        if rank(other) > rank(self) {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 impl fmt::Display for Sensitivity {
@@ -270,6 +285,21 @@ pub enum FieldKind {
     },
     /// The payload of an envelope: an inner field sequence whose schema the envelope's type field selects.
     EnvelopePayload,
+    /// A double in a wire-5 field: exactly eight bytes, little-endian IEEE-754.
+    F64,
+    /// An embedded typed message in a wire-23 field: a varint type id, then that type's field sequence
+    /// closed by its own `0x0F`, with no length prefix.
+    Struct {
+        /// The [`MessageDef`] the struct always is, a type with an id; `None` when the schema does not say
+        /// (the type id on the wire then picks it, see [`SchemaSet::embedded_message`]).
+        message: Option<String>,
+    },
+    /// A list in a wire-31 field: a varint count, then that many values tagged with field number 0, with
+    /// no terminator.
+    List {
+        /// What every item holds (any kind but [`FieldKind::EnvelopePayload`]).
+        items: Box<FieldKind>,
+    },
     /// Wire and type unknown: any wire is accepted and the raw value is kept.
     Any,
 }
@@ -285,8 +315,36 @@ impl FieldKind {
             Self::Message { .. } => "message",
             Self::Blob { .. } => "blob",
             Self::EnvelopePayload => "envelope_payload",
+            Self::F64 => "f64",
+            Self::Struct { .. } => "struct",
+            Self::List { .. } => "list",
             Self::Any => "any",
         }
+    }
+
+    /// The wire a value of this kind travels as, `None` for integers and booleans (the value rule picks
+    /// one of wires 0 to 3) and for [`FieldKind::Any`].
+    pub fn wire(&self) -> Option<u8> {
+        match self {
+            Self::Int { .. } | Self::Bool | Self::Any => None,
+            Self::String
+            | Self::Bytes
+            | Self::Message { .. }
+            | Self::Blob { .. }
+            | Self::EnvelopePayload => Some(6),
+            Self::F64 => Some(5),
+            Self::Struct { .. } => Some(23),
+            Self::List { .. } => Some(31),
+        }
+    }
+
+    /// This kind followed by the item kinds of its lists, outermost first: `list of list of int` gives
+    /// the outer list, the inner list and `int`.
+    pub fn with_items(&self) -> impl Iterator<Item = &FieldKind> {
+        std::iter::successors(Some(self), |kind| match kind {
+            Self::List { items } => Some(items.as_ref()),
+            _ => None,
+        })
     }
 
     /// Whether the kind travels as wire 6.
@@ -302,7 +360,7 @@ impl FieldKind {
     }
 }
 
-/// A fixed value a field always carried in prior art.
+/// A fixed value a field always carried, in prior art or in a capture (the field's notes say which).
 ///
 /// Decoders do not reject other values (they only flag them); encoders use the constant as the default.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +371,8 @@ pub enum ConstValue {
     Bool(bool),
     /// String constant.
     Str(String),
+    /// Bytes constant (written in hex in the YAML).
+    Bytes(Vec<u8>),
 }
 
 impl fmt::Display for ConstValue {
@@ -321,6 +381,10 @@ impl fmt::Display for ConstValue {
             Self::Int(v) => write!(f, "{v}"),
             Self::Bool(v) => write!(f, "{v}"),
             Self::Str(v) => write!(f, "{v:?}"),
+            Self::Bytes(v) => {
+                f.write_str("0x")?;
+                v.iter().try_for_each(|b| write!(f, "{b:02x}"))
+            }
         }
     }
 }
@@ -340,10 +404,14 @@ pub struct FieldDef {
     pub optional: bool,
     /// May occur several times; each occurrence is one element.
     pub repeated: bool,
-    /// The value prior art always sent.
+    /// The value the field always carried, in prior art or in a capture.
     pub const_value: Option<ConstValue>,
     /// Sensitivity of the value.
     pub sensitive: Sensitivity,
+    /// Free text such as a chat line rather than a name or another identifier (only on `personal`
+    /// strings). Redaction replaces it where it is marked, but searches for copies of it elsewhere only
+    /// when it is specific enough: a short line is often a common word that also occurs in unrelated data.
+    pub free_text: bool,
     /// Free-text notes.
     pub notes: String,
 }
@@ -449,6 +517,42 @@ pub enum BlobTransform {
     Zlib,
 }
 
+/// A part of a blob that a codec finds by the blob's layout, so that a mark can name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlobPart {
+    /// The name of an entity laid out as `[kind u8][zigzag id][uleb length][component*]`: the string of
+    /// field 2 in the second section of component 0, the first component (S1,
+    /// docs/research/s1-gameplay-messages.md section 12.2).
+    EntityName,
+}
+
+impl BlobPart {
+    /// The schema spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EntityName => "entity_name",
+        }
+    }
+}
+
+impl fmt::Display for BlobPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A mark on a part of a blob: decoders and the redactor treat that part as a value with this mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobMark {
+    /// Which part.
+    pub part: BlobPart,
+    /// Its sensitivity (never [`Sensitivity::None`]).
+    pub sensitive: Sensitivity,
+    /// Free-text notes.
+    pub notes: String,
+}
+
 /// A typed blob layout carried inside a wire-6 field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobDef {
@@ -462,6 +566,8 @@ pub struct BlobDef {
     pub wraps: Option<String>,
     /// Transform applied to the field bytes before `wraps` applies.
     pub transform: Option<BlobTransform>,
+    /// Marks on parts of the layout (a blob that wraps another takes the marks of the one it wraps).
+    pub marks: Vec<BlobMark>,
     /// Free-text notes.
     pub notes: String,
     /// Citations.
@@ -529,6 +635,8 @@ pub struct SchemaSet {
     pub(crate) blobs: BTreeMap<String, BlobDef>,
     pub(crate) enums: BTreeMap<String, EnumDef>,
     pub(crate) top_by_id: BTreeMap<u32, String>,
+    /// The first inner type by name for each id.
+    pub(crate) inner_by_id: BTreeMap<u32, String>,
 }
 
 impl SchemaSet {
@@ -588,6 +696,17 @@ impl SchemaSet {
             .and_then(|name| self.messages.get(name))
     }
 
+    /// The message definition a wire-23 struct with type id `id` decodes as when its field does not
+    /// name one: the top-level type with that id, else the inner type with that id (the first by name
+    /// when several share it). One type id names one message class wherever it travels (INFERRED from
+    /// S1, docs/research/s1-gameplay-messages.md section 8.4).
+    pub fn embedded_message(&self, id: u32) -> Option<&MessageDef> {
+        self.top_by_id
+            .get(&id)
+            .or_else(|| self.inner_by_id.get(&id))
+            .and_then(|name| self.messages.get(name))
+    }
+
     /// The inner type with id `id` among those `envelope` carries.
     pub fn inner_type(&self, envelope: &EnvelopeDef, id: u32) -> Option<&TypeDef> {
         envelope
@@ -623,34 +742,63 @@ impl SchemaSet {
         self.enums.get(name)
     }
 
+    /// The marks a blob codec puts on parts of its layout, following `wraps` (at most as many steps as
+    /// there are codecs, so a cycle the loader refused cannot loop).
+    pub fn blob_marks(&self, codec: &str) -> &[BlobMark] {
+        let mut current = self.blobs.get(codec);
+        for _ in 0..=self.blobs.len() {
+            match current {
+                Some(blob) if !blob.marks.is_empty() => return &blob.marks,
+                Some(blob) => current = blob.wraps.as_deref().and_then(|w| self.blobs.get(w)),
+                None => break,
+            }
+        }
+        &[]
+    }
+
     /// Whether a field sequence laid out as `def` can carry a sensitive value: a marked field, sensitive
-    /// unknown fields, or a nested struct or envelope inner type that can. Codecs use it to decide what to
-    /// do with bytes that should follow `def` but do not parse.
+    /// unknown fields, a marked blob part, or a nested struct, embedded struct, list item or envelope inner
+    /// type that can. Codecs use it to decide what to do with bytes that should follow `def` but do not
+    /// parse.
     pub fn holds_sensitive(&self, def: &MessageDef) -> bool {
+        self.strongest_sensitivity(def).is_sensitive()
+    }
+
+    /// The strongest mark ([`Sensitivity::strongest`]) a field sequence laid out as `def` can carry,
+    /// counting the same places as [`SchemaSet::holds_sensitive`].
+    pub fn strongest_sensitivity(&self, def: &MessageDef) -> Sensitivity {
+        let mut strongest = Sensitivity::None;
         let mut seen = BTreeSet::new();
         let mut pending = vec![def];
         while let Some(def) = pending.pop() {
             if !seen.insert(def.name.as_str()) {
                 continue;
             }
-            if def.unknown_fields_sensitive.is_sensitive()
-                || def.fields.iter().any(|f| f.sensitive.is_sensitive())
-            {
-                return true;
-            }
+            strongest = strongest.strongest(def.unknown_fields_sensitive);
             for field in &def.fields {
-                match &field.kind {
-                    FieldKind::Message { name } => pending.extend(self.messages.get(name)),
+                strongest = strongest.strongest(field.sensitive);
+            }
+            for kind in def.fields.iter().flat_map(|f| f.kind.with_items()) {
+                match kind {
+                    FieldKind::Message { name }
+                    | FieldKind::Struct {
+                        message: Some(name),
+                    } => pending.extend(self.messages.get(name)),
                     FieldKind::EnvelopePayload => {
                         if let Some(env) = &def.envelope {
                             pending.extend(env.inner.iter().filter_map(|n| self.messages.get(n)));
+                        }
+                    }
+                    FieldKind::Blob { codec } => {
+                        for mark in self.blob_marks(codec) {
+                            strongest = strongest.strongest(mark.sensitive);
                         }
                     }
                     _ => {}
                 }
             }
         }
-        false
+        strongest
     }
 }
 

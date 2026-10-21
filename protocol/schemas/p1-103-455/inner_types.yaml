@@ -1,0 +1,189 @@
+# Inner message types of schema set p1-103-455, carried inside envelopes (AUTH_SESSION_DATA, NET_NM) or as
+# embedded structs (wire 23), and never seen at top level. Same id space as types.yaml. Ids that S1 also
+# shows at top level, or that P1 named at top level, have one entry there instead, listed in the envelopes'
+# `inner` (CHAT_MESSAGE, NM_LOGIN_QUEUE, NM_RECV_LOGIN, NM_USERNAME). An envelope's `inner` list
+# (messages/*.yaml) says which envelope carries which type. S1 means the golden 20261019T153155Z_s1.
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+CHANNEL_JOIN:
+  id: "0x0EC85F8C"
+  direction: both
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md sections 2.5, 3.2)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in NET_NM (the server joined the client to a channel) and in AUTH_SESSION_DATA (the client asks to
+    join the global channel; the server confirms with NET_NM 0.21 to 0.28 s later). OBSERVED, high.
+
+NM_ACCOUNT_ID:
+  id: "0x00B1D821"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: "Carried in NET_NM, once per login. The name is INFERRED from its only field (low)."
+
+NM_ACK:
+  id: "0x035C79B1"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in NET_NM, empty, always right after NM_USERNAME (OBSERVED). INFERRED: an acknowledgement (low).
+
+NM_CHANNEL_LEFT:
+  id: "0x00EDABB2"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md sections 2.5 and 6); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: "Carried in NET_NM; OBSERVED only at the world change, for the old world and say channels (high)."
+
+NM_LOOT_ANNOUNCEMENT:
+  id: "0x059DBB6A"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5); registered in the exe"
+    exe_hits: 12
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in NET_NM, unsolicited, 3 times in S1. INFERRED: a server-wide loot announcement naming another
+    player (medium).
+
+NM_REQUEST_NAME:
+  id: "0x010BD186"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:109, no label; P1 decodes it (type only)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it. In S1
+    the account already had a name, so the name is doubtful.
+
+NM_SOCIAL_LIST:
+  id: "0x09CE8109"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.5)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in NET_NM, once per login. INFERRED: a friends list, block list or club roster (low-medium). It
+    holds other players' names.
+
+NM_WORD_LIST:
+  id: "0x0836B4C2"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.5)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in NET_NM, once per login, byte-identical in both logins. INFERRED: a chat word list or name
+    filter for the client's language (low-medium).
+
+NM_WORLD_INFO:
+  id: "0x0AB913FB"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:120-121, no label; P1 decodes it (type only)"
+    exe_hits: 18
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it. S1
+    confirms it as the world assignment.
+
+SD_ATLAS_JOIN:
+  id: "0x0354E120"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/api/hotkeys.cpp:56-60, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it. S1 shows it once, at the world change by portal.
+
+SD_JOIN_WORLD:
+  id: "0x0630E40D"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: []
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it. Not seen in S1, not even at the world change.
+
+SD_LOGIN_FOLLOWUP:
+  id: "0x0B2BFF4C"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_messages.cpp:63-85, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it.
+
+SD_SEND_CHAT:
+  id: "0x0798C554"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.6)"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in AUTH_SESSION_DATA: the client sends a chat line, which the server echoes as a NET_NM
+    CHAT_MESSAGE 0.22 to 0.26 s later (OBSERVED, high).
+
+SD_SET_LANGUAGE:
+  id: "0x09A490F1"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.6); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+  notes: "Carried in AUTH_SESSION_DATA, once per login (medium)."
+
+SD_SET_PRESENCE:
+  id: "0x05B7E25A"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.6); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+  notes: >-
+    Carried in AUTH_SESSION_DATA, 6 to 20 ms after NM_RECV_LOGIN. INFERRED: "set presence online", since the
+    server's $LS_MarkedOnline chat line follows (low).
+
+SOCIAL_ENTRY:
+  id: "0x0C4FBF93"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 8.2); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: "An entry of NM_SOCIAL_LIST, seen only as a wire-23 struct inside its list."

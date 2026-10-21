@@ -49,14 +49,17 @@ pub struct FlatTerrain {
 }
 
 impl FlatTerrain {
-    /// The default hub terrain ([`crate::provisional`]): ground and plaza blocks picked from the
-    /// palette by path prefix.
+    /// The default hub terrain ([`crate::provisional`]): the plaza and the spawn on the official
+    /// hub's spawn column and floor height, ground and plaza blocks picked from the palette by
+    /// path prefix.
     pub fn hub(blocks: &BlockCatalog) -> Result<Self, WorldError> {
         let mut terrain = Self::plain(blocks)?;
         terrain.plaza = blocks
             .pick(provisional::PLAZA_BLOCK_PREFIXES)
             .unwrap_or(terrain.ground);
         terrain.plaza_radius = Some(provisional::HUB_PLAZA_RADIUS);
+        terrain.surface_y = provisional::HUB_SURFACE_Y;
+        terrain.centre = provisional::HUB_SPAWN_COLUMN;
         Ok(terrain)
     }
 
@@ -147,38 +150,47 @@ mod tests {
         let terrain = FlatTerrain::hub(&catalog()).unwrap();
         assert_eq!(terrain.ground, BlockId(2));
         assert_eq!(terrain.plaza, BlockId(1));
-        let surface = provisional::FLAT_SURFACE_Y;
+        let surface = provisional::HUB_SURFACE_Y;
+        let [cx, cz] = provisional::HUB_SPAWN_COLUMN;
+        let bottom = surface - provisional::FLAT_DEPTH as i32 + 1;
         let radius = provisional::HUB_PLAZA_RADIUS as i32;
         assert_eq!(
-            terrain.block_at(BlockPos::new(0, surface, 0)),
+            terrain.block_at(BlockPos::new(cx, surface, cz)),
             Block::Palette(BlockId(1))
         );
         assert_eq!(
-            terrain.block_at(BlockPos::new(radius, surface, -radius)),
+            terrain.block_at(BlockPos::new(cx + radius, surface, cz - radius)),
             Block::Palette(BlockId(1))
         );
         assert_eq!(
-            terrain.block_at(BlockPos::new(radius + 1, surface, 0)),
+            terrain.block_at(BlockPos::new(cx + radius + 1, surface, cz)),
             Block::Palette(BlockId(2))
         );
         assert_eq!(
-            terrain.block_at(BlockPos::new(0, surface - 1, 0)),
+            terrain.block_at(BlockPos::new(cx, surface - 1, cz)),
             Block::Palette(BlockId(2))
         );
         assert_eq!(
-            terrain.block_at(BlockPos::new(0, 0, 0)),
+            terrain.block_at(BlockPos::new(0, bottom, 0)),
             Block::Palette(BlockId(2))
         );
-        assert_eq!(terrain.block_at(BlockPos::new(0, -1, 0)), Block::Air);
         assert_eq!(
-            terrain.block_at(BlockPos::new(0, surface + 1, 0)),
+            terrain.block_at(BlockPos::new(0, bottom - 1, 0)),
             Block::Air
         );
         assert_eq!(
-            terrain.spawn(),
-            Position::new(0.5, surface as f32 + 1.0, 0.5)
+            terrain.block_at(BlockPos::new(cx, surface + 1, cz)),
+            Block::Air
         );
+        // The official hub's spawn (s1-gameplay-messages section 3.4).
+        assert_eq!(terrain.spawn(), Position::new(63.5, 85.0, 64.5));
         terrain.validate(&catalog()).unwrap();
+        // The protected centre covers the plaza.
+        let (min, max) = provisional::HUB_PROTECTED_CENTRE;
+        assert_eq!(
+            [min[0], min[2], max[0], max[2]],
+            [cx - radius, cz - radius, cx + radius, cz + radius]
+        );
     }
 
     #[test]

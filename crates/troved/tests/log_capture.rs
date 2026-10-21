@@ -1,7 +1,9 @@
-//! A full login with distinctive marker values in the ticket, the email, the account id and the
-//! tokens, logged at trace level in both formats without the redaction writer, plus the refusal
-//! paths that see the same markers (unknown account, wrong token, replayed map-data token, an
-//! oversized login frame). None of the markers may appear:
+//! A full login with distinctive marker values in the ticket, the email, the account id, the
+//! client constant, a chat channel name, chat lines (admin commands among them) and the tokens,
+//! logged at trace level in both formats
+//! without the redaction writer, plus the refusal paths that see the same markers (unknown
+//! account, wrong token, replayed map-data token, an oversized login frame). None of the markers
+//! may appear:
 //!
 //! - in any log line;
 //! - in the `Debug` output of the server, its world endpoints or its lifecycle notifications;
@@ -24,7 +26,7 @@ use rusqlite::types::ValueRef;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use trove_admin::Request;
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{Message, RawMessage};
 
 use support::*;
@@ -34,7 +36,9 @@ const EMAIL: &str = "zq.marker.mail7@example.invalid";
 const TICKET_TOKEN: &str = "TKTMARKERq7w3e9TOKEN";
 const TICKET_IP: &str = "198.51.100.231";
 const SIGNATURE: &str = "SIGMARKERc2lnbmF0dXJlLW1hcmtlci1vbmx5LWZvci10ZXN0cw0K8vQx2A0Kd3E=";
-const NONCE: i32 = 1_987_654_321;
+const NONCE: i64 = 1_987_654_321;
+const CHANNEL: &str = "Global_ChanMarkerQ5x#en";
+const CHAT: &str = "ChatMarkerK4v";
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -129,8 +133,14 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         )
         .init();
 
-    let mut harness = Harness::start().await;
-    harness.allow_and_skip(GLYPH, "Marker").await;
+    // The account may give chat commands: a fresh store gives it local id 1.
+    let mut harness = Harness::start_with(Options {
+        chat_accounts: vec![1],
+        spawn_templates: Some(spawn_templates(&[troved::protocol::FAE])),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(harness.allow_and_skip(GLYPH, "Marker").await, 1);
 
     // A ticket whose every distinctive value is a marker.
     let ticket = ticket(GLYPH, EMAIL);
@@ -145,6 +155,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
             account_id: GLYPH,
             resp1_token,
             unknown_2: 1,
+            client_constant: Some(CLIENT_CONSTANT),
             session_nonce: NONCE,
             signature: trove_codec::Secret::new(SIGNATURE.to_owned()),
             ticket_xml: trove_codec::Secret::new(xml.clone()),
@@ -162,15 +173,25 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     let resp1 = wire::AuthResp1::from_raw(&as_conn.expect(wire::AuthResp1::TYPE_ID).await)
         .unwrap()
         .resp1_token;
-    let resp2 = as_conn.expect(wire::AuthResp2::TYPE_ID).await;
-    let token2 = resp2
-        .field(1)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())
-        .unwrap();
-    let nm = as_conn.expect(wire::NetNm::TYPE_ID).await;
-    let assignment = troved::protocol::parse_world_assignment(&nm).unwrap();
+    let resp2 = wire::AuthResp2::from_raw(&as_conn.expect(wire::AuthResp2::TYPE_ID).await).unwrap();
+    let (token2, resp2_constant) = (resp2.followup_token.unwrap(), resp2.unknown_2.unwrap());
+    as_conn.send_raw_pair(&login_followup(GLYPH, token2)).await;
+    let assignment = loop {
+        let nm = as_conn.expect(wire::NetNm::TYPE_ID).await;
+        if let Some(assignment) = troved::protocol::parse_world_assignment(&nm) {
+            break assignment;
+        }
+    };
     let addr = SocketAddr::from(([127, 0, 0, 1], assignment.port));
+    // A global chat channel whose name holds a marker: echoed, never logged.
+    as_conn
+        .send(&session_data(wire::ChannelJoin {
+            channel_name: CHANNEL.to_owned(),
+            channel_class: None,
+            unknown_fields: Vec::new(),
+        }))
+        .await;
+    as_conn.expect(wire::NetNm::TYPE_ID).await;
 
     // A world login with a wrong token and the marker ticket: refused.
     let mut wrong = Client::connect(addr).await;
@@ -180,7 +201,6 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         .send(&RawMessage::empty(wire::WorldHandshakeDone::TYPE_ID))
         .await;
     wrong.expect(wire::WorldPreChallenge::TYPE_ID).await;
-    wrong.send_empty().await;
     wrong.send_login(&marker_world_login(resp1 ^ 0x77)).await;
     let refused =
         wire::WorldLoginFinished::from_raw(&wrong.expect(wire::WorldLoginFinished::TYPE_ID).await)
@@ -195,7 +215,6 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         .send(&RawMessage::empty(wire::WorldHandshakeDone::TYPE_ID))
         .await;
     world.expect(wire::WorldPreChallenge::TYPE_ID).await;
-    world.send_empty().await;
     world.send_login(&marker_world_login(resp1)).await;
     let finished =
         wire::WorldLoginFinished::from_raw(&world.expect(wire::WorldLoginFinished::TYPE_ID).await)
@@ -209,7 +228,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     world
         .send(
             &wire::WorldChannelJoin {
-                channel_id: assignment.channel,
+                channel_id: Some(assignment.world_id),
                 unknown_fields: Vec::new(),
             }
             .to_raw(),
@@ -220,6 +239,23 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         .send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
+
+    // Chat lines holding a marker: a plain line (not relayed), an unknown command and a name
+    // `!spawn` does not know (both answered by system lines), then a command that works. Only the
+    // command names and outcomes may be logged.
+    as_conn
+        .send(&chat_line(&format!("hello {CHAT} there")))
+        .await;
+    for line in [
+        format!("!{CHAT}"),
+        format!("!spawn {CHAT}"),
+        "!spawn fae".to_owned(),
+    ] {
+        as_conn.send(&chat_line(&line)).await;
+        expect_system_line(&mut as_conn).await;
+    }
+    world.expect(wire::WorldSpawnEntity::TYPE_ID).await;
+    world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
 
     // A refused login of an unknown account with the same markers, a replayed token, and an
     // oversized login frame that carries the marker ticket.
@@ -284,6 +320,10 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     let logs = captured.text();
     assert!(logs.contains("login accepted"), "the capture works");
     assert!(
+        logs.contains("admin chat command") && logs.contains("unknown name"),
+        "the chat commands were logged"
+    );
+    assert!(
         !logs.contains("not wiped"),
         "every login frame was wiped after use"
     );
@@ -295,9 +335,11 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     );
 
     let glyph = GLYPH.to_string();
-    let token_values: Vec<i64> = [resp1, login_finished, i64::from(NONCE)]
+    let token_values: Vec<i64> = [resp1, login_finished, NONCE]
         .into_iter()
         .chain(i64::try_from(token2))
+        .chain(i64::try_from(resp2_constant))
+        .chain(i64::try_from(CLIENT_CONSTANT))
         .collect();
     let mut token_texts = Vec::new();
     for value in &token_values {
@@ -313,6 +355,10 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         TICKET_TOKEN,
         TICKET_IP,
         SIGNATURE,
+        CHANNEL,
+        "ChanMarkerQ5x",
+        CHAT,
+        "chatmarkerk4v",
         "authTicket",
         "zq.marker",
     ]

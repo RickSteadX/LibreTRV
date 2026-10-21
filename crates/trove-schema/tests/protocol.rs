@@ -34,8 +34,10 @@ fn seed_list<'a>(seed: &'a Value, key: &str) -> &'a Vec<Value> {
 #[test]
 fn catalog_loads() {
     let catalog = catalog();
-    assert_eq!(catalog.profiles().count(), 1);
-    assert_eq!(catalog.schema_sets().count(), 1);
+    // STABLE-103-455-A-339046 (S1) and STABLE-103-457-A-339204, the patch of 2026-10-21.
+    assert_eq!(catalog.profiles().count(), 2);
+    // p1-103-455 is checked in tests/p1_103_455.rs.
+    assert_eq!(catalog.schema_sets().count(), 2);
     let set = catalog.schema_set("p1-103-453").expect("set");
     assert_eq!(set.types().count(), 40);
     assert_eq!(set.inner_types().count(), 8);
@@ -216,10 +218,10 @@ fn profile_lookups() {
     let catalog = catalog();
     let build = "STABLE-103-455-A-339046";
     let profile = catalog.profile(build).expect("profile");
-    assert_eq!(profile.schema_set, "p1-103-453");
+    assert_eq!(profile.schema_set, "p1-103-455");
     assert_eq!(profile.manifest_version, build);
     assert_eq!(profile.version_check.value, "STABLE-103-455");
-    assert_eq!(profile.version_check.status, Confidence::Inferred);
+    assert_eq!(profile.version_check.status, Confidence::Confirmed);
     assert_eq!(
         derive_version_check(&profile.manifest_version).as_deref(),
         Some(profile.version_check.value.as_str())
@@ -244,7 +246,7 @@ fn profile_lookups() {
         Some(build)
     );
     let (_, set) = catalog.resolve(build).expect("resolve");
-    assert_eq!(set.name(), "p1-103-453");
+    assert_eq!(set.name(), "p1-103-455");
 
     assert_eq!(profile.framing.key.offset, 0x010D_FED0);
     assert_eq!(profile.framing.iv.offset, 0x010D_FEE0);
@@ -256,8 +258,8 @@ fn profile_lookups() {
 
     let registry = profile.exe_registry.as_ref().expect("registry");
     assert_eq!(registry.total, 429);
-    assert_eq!(registry.unnamed.len(), 386);
-    // 43 of the 45 ids the schema set names occur in the exe: 386 + 43 = 429.
+    assert_eq!(registry.unnamed.len(), 361);
+    // 68 ids the schema set names occur in the exe: 361 + 68 = 429.
     let named_present: std::collections::BTreeSet<u32> = set
         .types()
         .chain(set.inner_types())

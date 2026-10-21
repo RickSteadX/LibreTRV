@@ -1,30 +1,38 @@
-//! The AuthServer role (AS, port 6560, lobby stage included), per
-//! docs/research/p1-message-layer.md sections 3.1, 4.1 and 4.5:
+//! The AuthServer role (AS, port 6560, lobby stage included), as the official AS spoke it in S1
+//! (docs/research/s2b-s7a-login-anatomy.md sections 1 to 3):
 //!
 //! ```text
 //! client                                        troved
 //!   AUTH_HANDSHAKE {version, "1", 1}        ->   version checked against the profile
 //!                                           <-   AUTH_HANDSHAKE_ACK {0: 1}   (no field 0: refused, closed)
-//!   empty lead, AUTH_LOGIN {ticket XML, signature, account id, 1} (deflated)  ->
+//!   empty lead, AUTH_LOGIN {ticket XML, signature, account id, constant, 1} (deflated)  ->
 //!                                                ticket parsed for its accountId, compared with field 2,
 //!                                                allow-list and import state checked in the store
 //!                                           <-   AUTH_RESP1 {0: token}
-//!                                           <-   AUTH_RESP2 {1: token2}
-//!                                           <-   NET_NM world assignment (protocol::world_assignment)
-//!   AUTH_SESSION_DATA (login follow-up, later requests)  ->   accepted, not acted on yet
-//!                                           <-   NET_KEEPALIVE every timeouts.keepalive
+//!                                           <-   AUTH_RESP2 {1: follow-up value, 2: server value}
+//!   AUTH_SESSION_DATA SD_LOGIN_FOLLOWUP     ->
+//!                                           <-   NET_NM groups, ending in NM_WORLD_INFO (protocol::login_notices)
+//!   AUTH_SESSION_DATA (presence, language, global channel join, chat)  ->
+//!                                           <-   the channel join confirmed; an admin's `!` line
+//!                                                answered with a system line (crate::chat); the
+//!                                                rest logged
+//!                                           <-   NET_KEEPALIVE every timeouts.keepalive (2 s)
+//!   AUTH_PING {0: clock}                    ->
+//!                                           <-   AUTH_PING {0: clock + 0.010}
+//!   AUTH_LOGOUT {0: reason}                 ->   the session ends cleanly
 //! ```
 //!
-//! Refusing a login closes the connection without a reply (PROVISIONAL: the official refusal
-//! is S2b's to find). Until the world assignment went out, messages are parsed within the strict
-//! pre-authentication limits ([`crate::protocol::PRE_AUTH_LIMITS`]), afterwards within
-//! [`crate::protocol::IN_GAME_LIMITS`]. The connection stays open for the life of its session:
-//! troved keeps writing keepalives on it and, by default, never drops it for client silence
-//! (`timeouts.idle` 0), since P1 sends nothing on it after its login follow-up and ends its run
-//! when it closes (docs/research/p1-message-layer.md sections 4.1 and 4.11, item 5). The ticket and the signature are read once, for the account id, and
-//! never stored, compared or logged; the signature is not verified (nothing on this side can,
-//! docs/research/glyph-ticket-and-handoff.md section 3). Accounts are logged by local id or
-//! with their Glyph id masked.
+//! Refusing a login closes the connection without a reply (PROVISIONAL: S1 shows no refusal).
+//! Until the world assignment went out, messages are parsed within the strict pre-authentication
+//! limits ([`crate::protocol::PRE_AUTH_LIMITS`]), afterwards within
+//! [`crate::protocol::IN_GAME_LIMITS`], and a message that does not parse no longer counts against
+//! the connection. The connection stays open for the life of its session: the client keeps it
+//! from the login to its logout notice, across world changes, and the official AS never closed one
+//! (s2b-s7a section 3.4). By default troved never drops it for client silence (`timeouts.idle`
+//! 0). The ticket and the signature are read once, for the account id, and never stored, compared
+//! or logged; the signature is not verified (nothing on this side can,
+//! docs/research/glyph-ticket-and-handoff.md section 3). Neither is the client's echo in the
+//! follow-up. Accounts are logged by local id or with their Glyph id masked.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -32,7 +40,7 @@ use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{Instrument, debug, info, info_span, trace, warn};
-use trove_codec::generated::p1_103_453 as wire;
+use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::{GlyphTicket, Message, ParseLimits, RawMessage, TicketError};
 use trove_store::{AccountId, Actor, ImportKind, ImportState, Store, StoreError, mask_glyph_id};
 
@@ -80,6 +88,7 @@ async fn run(shared: &Shared, stream: TcpStream, conn_id: u64) {
     };
     conn.logged_in();
     steady(shared, &mut conn, &session).await;
+    conn.log_unparsed();
     drop(guard);
 }
 
@@ -220,6 +229,7 @@ async fn login(
         world_name: hub.world.name.clone(),
     };
     let account_id = account.id;
+    let name = protocol::account_name(account.label.as_deref(), account.id.0);
     let (session, guard, resp1) = shared
         .registry
         .complete_login(claim, account, assignment)
@@ -227,15 +237,31 @@ async fn login(
             CompleteError::Revoked => Refusal::Denied(account_id),
             CompleteError::Random(_) => Refusal::Random,
         })?;
-    let token2 = Token::in_range(protocol::RESP2_TOKEN_MIN).map_err(|_| Refusal::Random)?;
+    let followup = Token::in_range(protocol::RESP2_TOKEN_MIN).map_err(|_| Refusal::Random)?;
     let answer = [
         protocol::auth_resp1(*resp1),
-        protocol::auth_resp2(token2.as_u64()),
-        protocol::world_assignment(shared.worlds.public_address(), hub.port, hub.channel()),
+        protocol::auth_resp2(followup.as_u64(), shared.resp2_constant.as_u64()),
     ];
-    drop((resp1, token2));
+    drop((resp1, followup));
     conn.send_all(&answer).await?;
     drop(answer);
+    // The official AS sends its NET_NM only once the follow-up came (s2b-s7a section 1.1).
+    await_followup(conn).await?;
+    let world = protocol::WorldInfo {
+        host: shared.worlds.public_address().to_owned(),
+        port: hub.port,
+        world_id: hub.wire_world_id(),
+        kind: hub.world.kind,
+    };
+    let notices = protocol::login_notices(&protocol::LoginNotices {
+        connection: session.id,
+        glyph,
+        name: &name,
+        world: &world,
+    });
+    for frame in &notices {
+        conn.send_frame(frame).await?;
+    }
     info!(
         session = session.id,
         account = %session.account.id,
@@ -247,10 +273,41 @@ async fn login(
     Ok((session, guard))
 }
 
+/// Waits for the client's `SD_LOGIN_FOLLOWUP`, within the login deadline. Anything else that
+/// comes first is logged by type and skipped. The `AUTH_RESP2` echo the follow-up carries is not
+/// checked (the local acceptance policy does not ask for it, s2b-s7a section 11), and its frame is
+/// wiped like a login's.
+async fn await_followup(conn: &mut Conn) -> Result<(), Refusal> {
+    loop {
+        let message = conn.recv().await?;
+        if message.type_id != wire::AuthSessionData::TYPE_ID {
+            debug!(
+                message = %type_name(message.type_id),
+                "skipped while waiting for the login follow-up"
+            );
+            continue;
+        }
+        let inner = wire::AuthSessionData::from_raw_owned(message, conn.parse_limits())
+            .map_err(Refusal::Malformed)?
+            .inner_type;
+        if inner == Some(wire::SdLoginFollowup::TYPE_ID) {
+            conn.scrub_last_segment();
+            debug!("login follow-up received");
+            return Ok(());
+        }
+        debug!(
+            inner = %inner.map_or_else(|| "none".to_owned(), type_name),
+            "session data before the login follow-up; skipped"
+        );
+    }
+}
+
 /// The Glyph account id of an `AUTH_LOGIN`: the ticket's `accountId`, which must equal the
-/// message's own field 2. The ticket and signature are dropped (and wiped) on return.
+/// message's own field 2. The ticket and signature are dropped (and wiped) on return; the client
+/// constant is never decoded ([`protocol::without_client_constant`]).
 fn read_login(message: RawMessage, limits: ParseLimits) -> Result<u64, Refusal> {
-    let login = wire::AuthLogin::from_raw_owned(message, limits).map_err(Refusal::Malformed)?;
+    let login = wire::AuthLogin::from_raw_owned(protocol::without_client_constant(message), limits)
+        .map_err(Refusal::Malformed)?;
     let identity = GlyphTicket::parse(login.ticket_xml.expose()).map_err(Refusal::Ticket)?;
     if identity.account_id != login.account_id {
         return Err(Refusal::AccountMismatch);
@@ -289,6 +346,14 @@ fn check_account(store: &mut Store, glyph: u64) -> Result<AccountDecision, Store
     }))
 }
 
+/// What a message on the AS connection means for it.
+enum Next {
+    /// Go on.
+    Stay,
+    /// The client logged out: the session ended, the connection closes.
+    LoggedOut,
+}
+
 /// After the world assignment: keepalives, the world-login deadline, and whatever the client
 /// sends on the AS connection.
 async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
@@ -305,7 +370,7 @@ async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
                 break;
             }
             () = shared.shutdown.cancelled() => break,
-            _ = keepalive.tick() => conn.send(&protocol::keepalive()).await,
+            _ = keepalive.tick() => conn.send(&protocol::keepalive()).await.map(|()| Next::Stay),
             () = sleep_until_opt(idle) => {
                 info!("no data from the client within timeouts.idle; closing");
                 break;
@@ -315,43 +380,118 @@ async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
                     shared.registry.end(session, "no world login within timeouts.world_login");
                     break;
                 }
-                Ok(())
+                Ok(Next::Stay)
             }
             received = conn.recv() => match received {
-                Ok(message) => on_message(conn, message),
+                Ok(message) => on_message(shared, conn, session, message).await,
                 Err(error) => Err(error),
             },
         };
-        if let Err(error) = step {
-            log_end(&error);
-            break;
+        match step {
+            Ok(Next::Stay) => {}
+            Ok(Next::LoggedOut) => break,
+            Err(error) => {
+                log_end(&error);
+                break;
+            }
         }
     }
 }
 
-fn on_message(conn: &mut Conn, message: RawMessage) -> Result<(), ConnError> {
+async fn on_message(
+    shared: &Shared,
+    conn: &mut Conn,
+    session: &Arc<Session>,
+    message: RawMessage,
+) -> Result<Next, ConnError> {
+    let limits = conn.parse_limits();
     match message.type_id {
+        wire::AuthPing::TYPE_ID => match wire::AuthPing::from_raw_with(&message, limits) {
+            Ok(ping) => {
+                trace!("AS ping");
+                conn.send(&protocol::auth_ping_answer(ping.clock.to_f64()))
+                    .await?;
+            }
+            Err(error) => debug!(%error, "AUTH_PING does not decode; not answered"),
+        },
+        wire::AuthLogout::TYPE_ID => {
+            let reason = wire::AuthLogout::from_raw_with(&message, limits)
+                .ok()
+                .and_then(|logout| logout.reason);
+            info!(
+                session = session.id,
+                account = %session.account.id,
+                reason = protocol::logout_reason(reason),
+                "the client logged out"
+            );
+            shared.registry.end(session, "the client logged out");
+            return Ok(Next::LoggedOut);
+        }
         wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
         wire::AuthSessionData::TYPE_ID => {
-            match wire::AuthSessionData::from_raw_owned(message, conn.parse_limits()) {
-                // Inner messages carry the RESP2 echo or names: only their type is logged.
-                Ok(envelope) => match envelope.inner_type {
-                    Some(wire::SdLoginFollowup::TYPE_ID) => debug!("login follow-up received"),
-                    Some(wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID) => info!(
-                        "world change request ignored: world changes are not implemented yet (S7c)"
-                    ),
-                    Some(other) => {
-                        debug!(inner = %type_name(other), "session data not handled yet")
-                    }
-                    None => debug!("session data without an inner type"),
-                },
-                Err(error) => {
-                    debug!(%error, "AUTH_SESSION_DATA does not decode");
-                    conn.note_anomalies(1)?;
-                }
+            match wire::AuthSessionData::from_raw_with(&message, limits) {
+                // Inner messages carry the RESP2 echo, names or chat: only their type is logged.
+                Ok(envelope) => session_data(shared, conn, session, &envelope).await?,
+                Err(error) => debug!(%error, "AUTH_SESSION_DATA does not decode; skipped"),
             }
         }
         other => debug!(message = %type_name(other), "message not handled on the AS connection"),
+    }
+    Ok(Next::Stay)
+}
+
+/// `AUTH_SESSION_DATA` after the login: a request to join a global chat channel is confirmed as
+/// the official AS did (s2b-s7a section 2.6), a chat line holding an admin command is answered
+/// ([`crate::chat`]), everything else is logged by inner type.
+async fn session_data(
+    shared: &Shared,
+    conn: &mut Conn,
+    session: &Session,
+    envelope: &wire::AuthSessionData,
+) -> Result<(), ConnError> {
+    match envelope.inner_type {
+        Some(wire::ChannelJoin::TYPE_ID) => {
+            let inner = envelope.inner_with(conn.parse_limits());
+            let channel = match inner {
+                Ok(wire::AuthSessionDataInner::ChannelJoin(join)) => join.channel_name,
+                _ => {
+                    debug!("channel join does not decode; skipped");
+                    return Ok(());
+                }
+            };
+            if channel.starts_with(protocol::GLOBAL_CHANNEL_PREFIX)
+                && channel.len() <= protocol::MAX_CHANNEL_NAME
+            {
+                // The name holds the player's name: it is echoed, never logged.
+                conn.send(&protocol::global_channel_joined(session.id, &channel))
+                    .await?;
+                debug!("global chat channel joined (chat is not relayed)");
+            } else {
+                debug!("a channel join troved does not confirm; ignored");
+            }
+        }
+        Some(wire::SdLoginFollowup::TYPE_ID) => debug!("another login follow-up; ignored"),
+        Some(wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID) => {
+            info!("world change request ignored: world changes are not implemented yet (S7c)")
+        }
+        Some(wire::SdSendChat::TYPE_ID) => {
+            // The text is read for a command only; it is never logged.
+            let command = match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::SdSendChat(line)) => shared
+                    .chat_accounts
+                    .command(session.account.id, line.chat.text.expose()),
+                _ => {
+                    debug!("chat line does not decode; not relayed");
+                    return Ok(());
+                }
+            };
+            match command {
+                Some(parsed) => crate::chat::answer(shared, conn, session, parsed).await?,
+                None => debug!("chat line not relayed"),
+            }
+        }
+        Some(other) => debug!(inner = %type_name(other), "session data not handled"),
+        None => debug!("session data without an inner type"),
     }
     Ok(())
 }

@@ -74,10 +74,16 @@ fn run(cli: &Cli) -> ExitCode {
     let version_check = prepared.profile.version_check.value.clone();
     let build = prepared.profile.build.clone();
     let outcome = runtime.block_on(async move {
-        let builder =
+        let mut builder =
             ServerBuilder::from_config(&config, prepared.keys, version_check, Some(build))?
                 .world_content(prepared.content)
                 .notifier(Arc::clone(&notifier));
+        if let Some(captured) = prepared.entry_content {
+            builder = builder.entry_content(captured);
+        }
+        if let Some(templates) = prepared.spawn_templates {
+            builder = builder.spawn_templates(templates);
+        }
         let server = builder.start().await?;
         Ok::<_, troved::StartError>(server.run_until(shutdown_signal()).await)
     });

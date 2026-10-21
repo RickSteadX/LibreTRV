@@ -21,43 +21,64 @@
 //!
 //! # Movement
 //!
-//! A tick reaches trove-world when its fields read in the layout trove-client sends
-//! ([`protocol::movement_position`], INFERRED): trove-world keeps the position, applies its
-//! interest radius and names who should hear of it. Those players get the mover's own fields,
-//! nested the way docs/flows.md section 4 describes; a player who comes into range gets the other
-//! player's last fields (a catch-up). A tick in any other layout, which is what the real client may
-//! send until S7b maps it, goes to every other player of the world unread, as troved did before it
-//! hosted trove-world. Relayed fields are capped at [`protocol::MAX_RELAYED_MOVEMENT`] bytes by the
-//! game connection, and a tick copies them out of the received frame ([`TickGate::tick`]), so
-//! neither a tick in flight nor a player's last movement keeps a whole frame alive.
+//! The real client moves with the `MovementUpdate` net event (OBSERVED,
+//! docs/research/s1-gameplay-messages.md section 3.1). Its game connection reads the position and
+//! velocity ([`crate::world::net_event::movement_update`]) and posts them as a [`Tick`];
+//! trove-world keeps the position (refusing one that is not finite or lies outside the world),
+//! applies its interest radius and names who should hear of it. Those players get a transform
+//! update of the mover ([`protocol::transform_update`]), the form S1 shows; a player who comes into
+//! range of another gets that player's position the same way (a catch-up). The client's velocity
+//! goes along only when it is finite and at most [`MAX_SPEED`]; otherwise the update carries the
+//! position alone. A tick holds no bytes of the frame it came in.
 //!
 //! # Events on the wire
 //!
 //! | trove-world event | Message | Source |
 //! |---|---|---|
-//! | `PlayerSpawned` | `WORLD_SPAWN_ENTITY`, then the player's class as a `SetClass` net event | spawn: PROVISIONAL (docs/flows.md); class: INFERRED |
-//! | `ClassChanged` | `SetClass` net event naming the player ([`protocol::set_class_event`]) | INFERRED |
-//! | `PlayerMoved` | the movement relay above | PROVISIONAL |
+//! | `PlayerSpawned` | `WORLD_PLAYER_FULL_DATA` ([`protocol::player_full_data`]): an entity with the player's transform and active class | OBSERVED message; the entity inside INFERRED |
+//! | `PlayerDespawned` | `WORLD_PLAYER_REMOVED` 0x0AA401B5 ([`protocol::player_removed`]) | OBSERVED |
+//! | `PlayerMoved` | `WORLD_ENTITY_UPDATE` with the transform component | OBSERVED |
+//! | `ClassChanged` | `WORLD_ENTITY_UPDATE` with the class component ([`protocol::class_update`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] from its connection | OBSERVED messages; the update's content INFERRED |
 //! | `Joined` | nothing: the entry sends `WORLD_LOCAL_PLAYER_LOADED` | P1 |
-//! | `PlayerDespawned` | nothing: the schema has no despawn message | gap (S7a) |
 //! | `BlocksChanged`, `CornerstonePlaced`, `CornerstoneRemoved` | nothing yet | S7b, S7c |
 //!
 //! Block edits, cornerstones and world changes are reachable as domain operations
 //! ([`WorldHost::edit_block`] and the methods next to it, exposed through
 //! [`crate::world::ops::WorldOps`]) without a wire binding: their messages are unknown until S7b and
 //! S7c (docs/flows.md section 7).
+//!
+//! # Spawned mobs
+//!
+//! An admin's `!spawn` ([`crate::chat`]) brings mobs into being beside its player
+//! ([`WorldHost::spawn_objects`]), each from a captured birth ([`crate::SpawnTemplates`]) with its
+//! own position, home block, yaw and ids. The form-A [`protocol::object_spawn`] goes to every
+//! player of that world as a message that must not be missed, and the activation update
+//! ([`protocol::object_activation`]) follows [`protocol::ACTIVATION_DELAY`] later to the same
+//! players ([`WorldHost::activate_objects`]), as the official server sent them
+//! (docs/research/s7-spawn-and-chat.md sections 4 and 5). The host keeps both per world, in memory
+//! only, so that a player who enters later gets them right after the players present. `!despawn`
+//! ([`WorldHost::despawn_objects`]) forgets them and tells the players with
+//! [`protocol::object_despawn`]. trove-world knows nothing of the mobs: troved sends nothing that
+//! moves them, so they stand where they were born, and they do not survive a restart.
+//!
+//! # Game actions
+//!
+//! What a player's actions show the others (jumps, facing, conveyances, interactions;
+//! `crate::world::actions`) is built by its game connection and handed to [`WorldHost::relay`],
+//! which delivers it to the other players of its world within trove-world's interest radius. An
+//! outbox holds frames, so messages that share a frame on the official wire (a jump's two events)
+//! share one here too.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
-use trove_codec::{RawField, RawMessage, RawValue};
+use trove_codec::RawMessage;
 use trove_store::{
     Aabb, AccountId, Actor, AreaId, ProtectedArea, Store, StoreError, World, WorldId, WorldKind,
 };
@@ -70,16 +91,38 @@ use trove_world::{
 
 use crate::protocol;
 use crate::world::classes::ClassNumbering;
+use crate::world::content::spawns::SpawnTemplate;
+use crate::world::net_event::MovementUpdate;
 
-/// Most messages one player's outbox holds.
+/// Most frames one player's outbox holds: messages, each in its own frame, except the few that
+/// share one (a relayed jump's two events).
 pub(crate) const OUTBOX_MESSAGES: usize = 512;
 
-/// Most bytes (encoded messages) one player's outbox holds. A relayed tick is under 100 bytes, so
-/// this is several hundred ticks; ours, not a protocol value.
+/// Most bytes (encoded messages) one player's outbox holds. A transform update is under 64 bytes,
+/// so this is about a thousand of them; ours, not a protocol value.
 pub(crate) const OUTBOX_BYTES: usize = 64 * 1024;
 
 /// Most movement ticks of one session waiting for the store thread; ours.
 pub(crate) const TICKS_IN_FLIGHT: usize = 32;
+
+/// Fastest velocity passed on to other players, in blocks per second (the vector's length); ours.
+/// S1's falls reached about 25 blocks per second (docs/research/s1-gameplay-messages.md section
+/// 7). A client's velocity above it, or not finite, is not passed on.
+pub(crate) const MAX_SPEED: f32 = 512.0;
+
+/// Where the mobs of one `!spawn` stand relative to the admin, in blocks: in a row a few blocks to
+/// its side (ours), snapped to the block centre at the admin's feet ([`object_place`]).
+/// `MovementUpdate` carries no facing, so troved cannot tell what lies in front of the player.
+pub(crate) const OBJECT_OFFSETS: [[f32; 3]; 5] = [
+    [3.0, 0.0, 0.0],
+    [3.0, 0.0, 2.0],
+    [3.0, 0.0, -2.0],
+    [5.0, 0.0, 1.0],
+    [5.0, 0.0, -1.0],
+];
+
+/// Most spawned mobs one world keeps (each goes to every player who enters it); ours.
+pub(crate) const MAX_OBJECTS_PER_WORLD: usize = 64;
 
 /// How a message is delivered to an outbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,17 +142,18 @@ pub(crate) enum Pushed {
     Gone,
 }
 
-/// The sending side of a player's outbox (held by the host).
+/// The sending side of a player's outbox (held by the host). It queues frames: the messages of
+/// one go out in one wire frame.
 #[derive(Clone)]
 pub(crate) struct Outbox {
-    tx: mpsc::Sender<RawMessage>,
+    tx: mpsc::Sender<Vec<RawMessage>>,
     queued_bytes: Arc<AtomicUsize>,
     behind: CancellationToken,
 }
 
 /// The receiving side (held by the player's game connection).
 pub(crate) struct OutboxReader {
-    rx: mpsc::Receiver<RawMessage>,
+    rx: mpsc::Receiver<Vec<RawMessage>>,
     queued_bytes: Arc<AtomicUsize>,
     behind: CancellationToken,
 }
@@ -134,15 +178,22 @@ pub(crate) fn outbox() -> (Outbox, OutboxReader) {
 }
 
 impl Outbox {
-    /// Queues `message` without waiting (module docs for what a full outbox does).
+    /// Queues `message` without waiting, in a frame of its own.
+    #[cfg(test)]
     pub(crate) fn push(&self, message: RawMessage, delivery: Delivery) -> Pushed {
-        let len = message.encoded_len();
-        // Reserve the bytes first, and give them back when the message does not go in.
+        self.push_frame(vec![message], delivery)
+    }
+
+    /// Queues the messages of one frame without waiting (module docs for what a full outbox
+    /// does).
+    pub(crate) fn push_frame(&self, frame: Vec<RawMessage>, delivery: Delivery) -> Pushed {
+        let len = frame_len(&frame);
+        // Reserve the bytes first, and give them back when the frame does not go in.
         let before = self.queued_bytes.fetch_add(len, Ordering::AcqRel);
         let sent = if before.saturating_add(len) <= OUTBOX_BYTES {
-            self.tx.try_send(message)
+            self.tx.try_send(frame)
         } else {
-            Err(TrySendError::Full(message))
+            Err(TrySendError::Full(frame))
         };
         match sent {
             Ok(()) => Pushed::Queued,
@@ -164,13 +215,19 @@ impl Outbox {
     }
 }
 
+/// The bytes a frame's messages take encoded.
+fn frame_len(frame: &[RawMessage]) -> usize {
+    frame.iter().map(RawMessage::encoded_len).sum()
+}
+
 impl OutboxReader {
-    /// The next queued message; `None` once the host dropped its side.
-    pub(crate) async fn recv(&mut self) -> Option<RawMessage> {
-        let message = self.rx.recv().await?;
+    /// The next queued frame, its messages to share one wire frame; `None` once the host dropped
+    /// its side.
+    pub(crate) async fn recv(&mut self) -> Option<Vec<RawMessage>> {
+        let frame = self.rx.recv().await?;
         self.queued_bytes
-            .fetch_sub(message.encoded_len(), Ordering::AcqRel);
-        Some(message)
+            .fetch_sub(frame_len(&frame), Ordering::AcqRel);
+        Some(frame)
     }
 
     /// Cancelled when a message the client must not miss did not fit: the connection closes.
@@ -185,21 +242,13 @@ impl OutboxReader {
     }
 }
 
-/// Which movement message a tick came in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TickKind {
-    /// `WORLD_POSITION_UPDATE`.
-    Position,
-    /// `WORLD_ROTATION_UPDATE`.
-    Rotation,
-}
-
 /// One movement tick on its way to the host. Holding it holds one of its session's
 /// [`TICKS_IN_FLIGHT`] slots.
 pub(crate) struct Tick {
     session: SessionId,
-    kind: TickKind,
-    fields: Vec<RawField>,
+    position: Position,
+    /// The client's velocity, if plausible ([`MAX_SPEED`]).
+    velocity: Option<[f32; 3]>,
     _slot: TickSlot,
 }
 
@@ -216,39 +265,29 @@ impl Drop for TickSlot {
 pub(crate) struct TickGate(Arc<AtomicUsize>);
 
 impl TickGate {
-    /// A tick for the host, or `None` when [`TICKS_IN_FLIGHT`] are already waiting.
-    ///
-    /// The fields are copied out of the frame they arrived in: a parsed field's bytes are a slice
-    /// of the whole received frame (up to `limits.max_client_frame` once inflated), and a tick
-    /// outlives that frame, in the store thread's queue and then as the player's last movement.
-    pub(crate) fn tick(
-        &self,
-        session: SessionId,
-        kind: TickKind,
-        fields: Vec<RawField>,
-    ) -> Option<Tick> {
+    /// A tick for the host from a `MovementUpdate`, or `None` when [`TICKS_IN_FLIGHT`] are
+    /// already waiting.
+    pub(crate) fn tick(&self, session: SessionId, update: &MovementUpdate) -> Option<Tick> {
         if self.0.fetch_add(1, Ordering::AcqRel) >= TICKS_IN_FLIGHT {
             self.0.fetch_sub(1, Ordering::AcqRel);
             return None;
         }
+        let [x, y, z] = update.position;
         Some(Tick {
             session,
-            kind,
-            fields: detached(fields),
+            position: Position::new(x, y, z),
+            velocity: plausible_velocity(update.velocity),
             _slot: TickSlot(Arc::clone(&self.0)),
         })
     }
 }
 
-/// `fields` with every byte value in an allocation of its own (movement fields are at most
-/// [`protocol::MAX_RELAYED_MOVEMENT`] bytes, so the copy is small).
-fn detached(mut fields: Vec<RawField>) -> Vec<RawField> {
-    for field in &mut fields {
-        if let RawValue::Bytes(bytes) = &mut field.value {
-            *bytes = Bytes::copy_from_slice(bytes);
-        }
-    }
-    fields
+/// `velocity` if it is finite and at most [`MAX_SPEED`] long. trove-world checks the position;
+/// the velocity goes to the other players unread, so it is checked here.
+fn plausible_velocity(velocity: [f32; 3]) -> Option<[f32; 3]> {
+    let [x, y, z] = velocity;
+    let speed = (x * x + y * y + z * z).sqrt();
+    (speed.is_finite() && speed <= MAX_SPEED).then_some(velocity)
 }
 
 /// A player entering a world at its `WORLD_READY`.
@@ -286,8 +325,75 @@ pub(crate) struct ClassSwitch {
     pub(crate) class: ClassId,
     /// The class file stem (game vocabulary, safe to log).
     pub(crate) key: String,
-    /// Players told about it (0 when the player already had that class).
-    pub(crate) told: usize,
+    /// Whether the class changed (false when the player already had it).
+    pub(crate) changed: bool,
+}
+
+/// Where a player stands, as `!where` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Whereabouts {
+    pub(crate) world: WorldId,
+    /// The world's name (the store's, safe to show).
+    pub(crate) name: String,
+    pub(crate) position: Position,
+    /// Players in the world, this one included.
+    pub(crate) players: usize,
+    /// Spawned mobs the world keeps.
+    pub(crate) objects: usize,
+}
+
+/// Why spawned objects were not placed or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ObjectRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("the world keeps {held} spawned objects, the most it keeps")]
+    Full { held: usize },
+}
+
+/// The entity ids of one mob: its own, and its ability entities' in the template's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObjectIds {
+    pub(crate) entity: u64,
+    pub(crate) abilities: Vec<u64>,
+}
+
+/// Mobs one `!spawn` placed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ObjectsSpawned {
+    pub(crate) world: WorldId,
+    /// Each mob's entity id and position.
+    pub(crate) entities: Vec<(u64, [f32; 3])>,
+    /// The players who were sent them, the admin included: the activation goes to them.
+    pub(crate) told: Vec<SessionId>,
+}
+
+/// A mob an admin's `!spawn` placed, kept for the players who enter its world later.
+#[derive(Debug, Clone)]
+struct SpawnedObject {
+    entity: u64,
+    position: [f32; 3],
+    spawn: RawMessage,
+    activation: Option<RawMessage>,
+}
+
+/// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the
+/// player's feet height (OBSERVED: births stand on a block centre at a whole-number height,
+/// docs/research/s7-spawn-and-chat.md section 3.5), its home block (the floor of that, 0x56 f15),
+/// and the yaw that faces the player.
+///
+/// INFERRED: yaw 0 faces +z and grows towards +x (`atan2(dx, dz)`); S1 shows only that a
+/// quaternion of 90 degrees goes with a yaw of pi/2 (section 3.2).
+pub(crate) fn object_place(at: Position, offset: [f32; 3]) -> ([f32; 3], [i32; 3], f32) {
+    let block = |value: f32| f64::from(value).floor();
+    let x = block(at.x + offset[0]);
+    let y = f64::from(at.y + offset[1]).round();
+    let z = block(at.z + offset[2]);
+    let position = [(x + 0.5) as f32, y as f32, (z + 0.5) as f32];
+    // In the world's bounds, so far inside the `i32` range (`as` saturates anyway).
+    let home = [x as i32, y as i32, z as i32];
+    let yaw = (at.x - position[0]).atan2(at.z - position[2]);
+    (position, home, yaw)
 }
 
 /// A player in a world, as the host tracks it.
@@ -295,11 +401,7 @@ struct Member {
     account: AccountId,
     entity: EntityId,
     outbox: Outbox,
-    /// The fields of the last position and rotation ticks that reached trove-world, for players
-    /// who come into range.
-    last_position: Option<Vec<RawField>>,
-    last_rotation: Option<Vec<RawField>>,
-    /// Movement messages dropped because this player's outbox was full.
+    /// Movement messages and action relays dropped because this player's outbox was full.
     dropped: u64,
 }
 
@@ -308,12 +410,8 @@ pub(crate) struct WorldHost {
     registry: Registry,
     classes: ClassNumbering,
     members: HashMap<SessionId, Member>,
-}
-
-/// What a decoded tick tells trove-world.
-enum Moved {
-    Position(Position),
-    Rotation(Rotation),
+    /// Spawned mobs per world, in spawn order (module docs).
+    objects: HashMap<WorldId, Vec<SpawnedObject>>,
 }
 
 /// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
@@ -402,6 +500,7 @@ impl WorldHost {
             registry,
             classes,
             members: HashMap::new(),
+            objects: HashMap::new(),
         };
         Ok((host, worlds))
     }
@@ -434,8 +533,8 @@ impl WorldHost {
     // ----- players ---------------------------------------------------------------------------
 
     /// Puts a player into its world. Returns the messages for the newcomer (the players already
-    /// there, with their classes), which its connection sends after `WORLD_LOCAL_PLAYER_LOADED`;
-    /// the others are told through their outboxes.
+    /// there, with their classes, then the world's spawned objects), which its connection sends
+    /// after `WORLD_LOCAL_PLAYER_LOADED`; the others are told through their outboxes.
     ///
     /// A previous session of the same account still in a world is taken out first: troved's
     /// session registry keeps one session per account, so that one was replaced and its
@@ -460,12 +559,15 @@ impl WorldHost {
                 account: join.account,
                 entity: join.entity,
                 outbox: join.outbox,
-                last_position: None,
-                last_rotation: None,
                 dropped: 0,
             },
         );
-        Ok(self.route(events, Some(join.session)))
+        let mut direct = self.route(events, Some(join.session));
+        for object in self.objects.get(&join.world).into_iter().flatten() {
+            direct.push(object.spawn.clone());
+            direct.extend(object.activation.clone());
+        }
+        Ok(direct)
     }
 
     /// Takes a player out of its world (its connection ended). Saves happen as trove-world does
@@ -491,7 +593,8 @@ impl WorldHost {
             info!(
                 account = %member.account,
                 dropped = member.dropped,
-                "movement updates for this player were dropped because its outbox was full"
+                "movement updates or action relays for this player were dropped because its \
+                 outbox was full"
             );
         }
     }
@@ -500,60 +603,37 @@ impl WorldHost {
     pub(crate) fn tick(&mut self, tick: Tick) {
         let Tick {
             session,
-            kind,
-            fields,
+            position,
+            velocity,
             _slot,
         } = tick;
         let Some(mover) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
-        let relay = match kind {
-            TickKind::Position => protocol::relay_position(mover.0, &fields),
-            TickKind::Rotation => protocol::relay_rotation(mover.0, &fields),
-        };
-        let decoded = match kind {
-            TickKind::Position => protocol::movement_position(&fields).map(Moved::Position),
-            TickKind::Rotation => protocol::movement_rotation(&fields).map(Moved::Rotation),
-        };
-        let Some(decoded) = decoded else {
-            // Not our layout: to everyone else in the world, unread.
-            let others: Vec<SessionId> = self.others_in_world(session);
-            for other in others {
-                self.deliver(other, relay.clone(), Delivery::Lossy);
-            }
-            return;
-        };
-        let moved = match decoded {
-            Moved::Position(position) => {
-                let rotation = self.current_rotation(session).unwrap_or_default();
-                self.registry.move_player(session, position, rotation)
-            }
-            Moved::Rotation(rotation) => self.registry.rotate_player(session, rotation),
-        };
-        let events = match moved {
+        // MovementUpdate carries no facing (s1-gameplay-messages section 3.1).
+        let rotation = self.current_rotation(session).unwrap_or_default();
+        let events = match self.registry.move_player(session, position, rotation) {
             Ok(events) => events,
             Err(error) => {
                 debug!(session = %session, %error, "movement refused by the world");
                 return;
             }
         };
-        if let Some(member) = self.members.get_mut(&session) {
-            match kind {
-                TickKind::Position => member.last_position = Some(fields),
-                TickKind::Rotation => member.last_rotation = Some(fields),
-            }
-        }
         for Outgoing { to, event } in events {
-            let WorldEvent::PlayerMoved { entity, .. } = event else {
+            let WorldEvent::PlayerMoved {
+                entity, position, ..
+            } = event
+            else {
                 continue;
             };
-            if entity == mover {
-                self.deliver(to, relay.clone(), Delivery::Lossy);
+            let at = [position.x, position.y, position.z];
+            let update = if entity == mover {
+                protocol::transform_update(mover.0, at, velocity)
             } else {
-                for message in self.catch_up(entity) {
-                    self.deliver(to, message, Delivery::Lossy);
-                }
-            }
+                // `to` just came into range of `entity`: where it stands.
+                protocol::transform_update(entity.0, at, None)
+            };
+            self.deliver(to, update, Delivery::Lossy);
         }
     }
 
@@ -573,7 +653,7 @@ impl WorldHost {
             .class(wire)
             .ok_or(ClassRefusal::UnknownNumber(wire))?;
         let events = self.registry.switch_class(store, session, class)?;
-        let told = events.len();
+        let changed = !events.is_empty();
         self.route(events, None);
         let key = self
             .registry
@@ -582,7 +662,139 @@ impl WorldHost {
             .get(class)
             .map(|entry| entry.key.clone())
             .unwrap_or_default();
-        Ok(ClassSwitch { class, key, told })
+        Ok(ClassSwitch {
+            class,
+            key,
+            changed,
+        })
+    }
+
+    // ----- spawned objects (admin chat commands) ----------------------------------------------
+
+    /// The world and position of `account`'s player, when it is in a world.
+    fn locate(&self, account: AccountId) -> Option<(WorldId, Position)> {
+        let session = self.session_of_account(account)?;
+        let world = self.registry.world_of(session)?;
+        let player = self.registry.instance(world)?.player(session)?;
+        Some((world, player.position))
+    }
+
+    /// Where `account`'s player stands (`!where`).
+    pub(crate) fn whereabouts(&self, account: AccountId) -> Option<Whereabouts> {
+        let (world, position) = self.locate(account)?;
+        let instance = self.registry.instance(world)?;
+        Some(Whereabouts {
+            world,
+            name: instance.world().name.clone(),
+            position,
+            players: instance.player_count(),
+            objects: self.objects.get(&world).map_or(0, Vec::len),
+        })
+    }
+
+    /// `!spawn`: one mob of `mob` per entry of `ids` (at most [`OBJECT_OFFSETS`]), beside
+    /// `account`'s player, from `template`, sent to every player of its world and kept for those
+    /// who enter later (module docs). The activation follows with
+    /// [`WorldHost::activate_objects`].
+    pub(crate) fn spawn_objects(
+        &mut self,
+        account: AccountId,
+        mob: &'static protocol::Mob,
+        template: &SpawnTemplate,
+        ids: &[ObjectIds],
+    ) -> Result<ObjectsSpawned, ObjectRefusal> {
+        let (world, at) = self.locate(account).ok_or(ObjectRefusal::NotInWorld)?;
+        let held = self.objects.get(&world).map_or(0, Vec::len);
+        let count = ids.len().min(OBJECT_OFFSETS.len());
+        if held + count > MAX_OBJECTS_PER_WORLD {
+            return Err(ObjectRefusal::Full { held });
+        }
+        let placed: Vec<SpawnedObject> = ids
+            .iter()
+            .zip(OBJECT_OFFSETS)
+            .map(|(ids, offset)| {
+                let (position, home, yaw) = object_place(at, offset);
+                let overrides = template.render(&ids.abilities, position, home, yaw);
+                SpawnedObject {
+                    entity: ids.entity,
+                    position,
+                    spawn: protocol::object_spawn(ids.entity, mob.asset_path, overrides, position),
+                    activation: template
+                        .activation()
+                        .map(|blob| protocol::object_activation(ids.entity, blob.to_vec())),
+                }
+            })
+            .collect();
+        let messages: Vec<RawMessage> = placed.iter().map(|o| o.spawn.clone()).collect();
+        let told = self.sessions_in(world);
+        self.tell(&told, &messages);
+        let entities = placed
+            .iter()
+            .map(|object| (object.entity, object.position))
+            .collect();
+        self.objects.entry(world).or_default().extend(placed);
+        Ok(ObjectsSpawned {
+            world,
+            entities,
+            told,
+        })
+    }
+
+    /// Sends the activation updates of the mobs `entities` of `world` to the players of `told`
+    /// still there. A mob despawned meanwhile gets none. Returns how many updates went out.
+    pub(crate) fn activate_objects(
+        &mut self,
+        world: WorldId,
+        entities: &[u64],
+        told: &[SessionId],
+    ) -> usize {
+        let messages: Vec<RawMessage> = self
+            .objects
+            .get(&world)
+            .into_iter()
+            .flatten()
+            .filter(|object| entities.contains(&object.entity))
+            .filter_map(|object| object.activation.clone())
+            .collect();
+        let present = self.sessions_in(world);
+        let still: Vec<SessionId> = told
+            .iter()
+            .copied()
+            .filter(|session| present.contains(session))
+            .collect();
+        self.tell(&still, &messages);
+        messages.len() * still.len()
+    }
+
+    /// `!despawn`: forgets every spawned mob of `account`'s world and tells its players; returns
+    /// how many there were.
+    pub(crate) fn despawn_objects(&mut self, account: AccountId) -> Result<usize, ObjectRefusal> {
+        let (world, _) = self.locate(account).ok_or(ObjectRefusal::NotInWorld)?;
+        let objects = self.objects.remove(&world).unwrap_or_default();
+        let messages: Vec<RawMessage> = objects
+            .iter()
+            .map(|object| protocol::object_despawn(object.entity, object.position))
+            .collect();
+        let present = self.sessions_in(world);
+        self.tell(&present, &messages);
+        Ok(objects.len())
+    }
+
+    /// The players of `world`.
+    fn sessions_in(&self, world: WorldId) -> Vec<SessionId> {
+        self.registry
+            .instance(world)
+            .map(|instance| instance.players().map(|(session, _)| session).collect())
+            .unwrap_or_default()
+    }
+
+    /// Delivers `messages` to each of `sessions`, as messages the client must not miss.
+    fn tell(&mut self, sessions: &[SessionId], messages: &[RawMessage]) {
+        for &session in sessions {
+            for message in messages {
+                self.deliver(session, message.clone(), Delivery::Reliable);
+            }
+        }
     }
 
     // ----- persistence -----------------------------------------------------------------------
@@ -742,6 +954,40 @@ impl WorldHost {
             .unwrap_or_default()
     }
 
+    // ----- game actions (crate::world::actions) ---------------------------------------------
+
+    /// Delivers the frames of an action of `from`'s player to the other players of its world
+    /// within the interest radius of where trove-world last placed it (module docs), in order,
+    /// each frame whole.
+    pub(crate) fn relay(&mut self, from: SessionId, frames: Vec<(Vec<RawMessage>, Delivery)>) {
+        let Some(world) = self.registry.world_of(from) else {
+            trace!(session = %from, "relay from a player no longer in a world");
+            return;
+        };
+        let Some(instance) = self.registry.instance(world) else {
+            return;
+        };
+        let Some(origin) = instance.player(from).map(|view| view.position) else {
+            return;
+        };
+        let radius = instance.config().interest_radius.map(f64::from);
+        let to: Vec<SessionId> = instance
+            .players()
+            .filter(|(session, view)| {
+                *session != from
+                    && radius.is_none_or(|radius| {
+                        origin.distance_squared(view.position) <= radius * radius
+                    })
+            })
+            .map(|(session, _)| session)
+            .collect();
+        for (frame, delivery) in frames {
+            for &session in &to {
+                self.deliver_frame(session, frame.clone(), delivery);
+            }
+        }
+    }
+
     // ----- delivery --------------------------------------------------------------------------
 
     /// Encodes trove-world's events and delivers them: those for `newcomer` are returned, the
@@ -768,40 +1014,36 @@ impl WorldHost {
         direct
     }
 
-    /// The wire messages of one event (module docs; movement is relayed by [`WorldHost::tick`]).
+    /// The wire messages of one event (module docs; movement is handled by [`WorldHost::tick`]).
     fn encode(&self, event: &WorldEvent) -> Vec<RawMessage> {
         match event {
-            WorldEvent::PlayerSpawned(view) => {
-                let mut messages = vec![protocol::spawn_player(
-                    view.entity.0,
-                    block_of(view.position),
-                )];
-                messages.extend(self.class_message(view.entity, view.class));
-                messages
-            }
-            WorldEvent::ClassChanged { entity, class } => {
-                self.class_message(*entity, *class).into_iter().collect()
-            }
+            WorldEvent::PlayerSpawned(view) => vec![protocol::player_full_data(
+                view.entity.0,
+                view.position,
+                self.classes.wire(view.class),
+            )],
+            WorldEvent::PlayerDespawned { entity } => vec![protocol::player_removed(entity.0)],
+            WorldEvent::ClassChanged { entity, class } => match self.classes.wire(*class) {
+                Some(wire) => vec![protocol::class_update(entity.0, wire)],
+                None => {
+                    debug!(class = %class, "the class has no wire number; its change is not sent");
+                    Vec::new()
+                }
+            },
             _ => Vec::new(),
         }
     }
 
-    fn class_message(&self, entity: EntityId, class: ClassId) -> Option<RawMessage> {
-        match self.classes.wire(class) {
-            Some(wire) => Some(protocol::set_class_event(entity.0, wire)),
-            None => {
-                debug!(class = %class, "the class has no wire number; its change is not sent");
-                None
-            }
-        }
+    fn deliver(&mut self, to: SessionId, message: RawMessage, delivery: Delivery) {
+        self.deliver_frame(to, vec![message], delivery);
     }
 
-    fn deliver(&mut self, to: SessionId, message: RawMessage, delivery: Delivery) {
+    fn deliver_frame(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
         let Some(member) = self.members.get_mut(&to) else {
             trace!(session = %to, "event for a player no longer in a world");
             return;
         };
-        match member.outbox.push(message, delivery) {
+        match member.outbox.push_frame(frame, delivery) {
             Pushed::Queued => {}
             Pushed::Dropped => {
                 member.dropped += 1;
@@ -809,7 +1051,7 @@ impl WorldHost {
                     debug!(
                         account = %member.account,
                         dropped = member.dropped,
-                        "outbox full; movement update dropped"
+                        "outbox full; movement update or action relay dropped"
                     );
                 }
             }
@@ -821,69 +1063,44 @@ impl WorldHost {
         }
     }
 
-    fn others_in_world(&self, session: SessionId) -> Vec<SessionId> {
-        let Some(world) = self.registry.world_of(session) else {
-            return Vec::new();
-        };
-        self.registry
-            .instance(world)
-            .map(|instance| {
-                instance
-                    .players()
-                    .map(|(other, _)| other)
-                    .filter(|other| *other != session)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     fn current_rotation(&self, session: SessionId) -> Option<Rotation> {
         let world = self.registry.world_of(session)?;
         Some(self.registry.instance(world)?.player(session)?.rotation)
-    }
-
-    /// What a player coming into range gets about `entity`: its last relayed fields.
-    fn catch_up(&self, entity: EntityId) -> Vec<RawMessage> {
-        let Some(member) = self.members.values().find(|member| member.entity == entity) else {
-            return Vec::new();
-        };
-        let mut messages = Vec::new();
-        if let Some(fields) = &member.last_position {
-            messages.push(protocol::relay_position(entity.0, fields));
-        }
-        if let Some(fields) = &member.last_rotation {
-            messages.push(protocol::relay_rotation(entity.0, fields));
-        }
-        messages
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use trove_codec::generated::p1_103_453 as wire;
+    use trove_codec::generated::p1_103_455 as wire;
     use trove_codec::typed::Message;
     use trove_store::Store;
 
     use super::*;
-    use crate::world::net_event;
+    use crate::world::content::spawns;
     use crate::world::tables;
 
     struct Fixture {
         store: Store,
         host: WorldHost,
         hub: WorldId,
+        spawn: [f32; 3],
     }
 
     impl Fixture {
         fn new() -> Self {
             let mut store = Store::open_in_memory().unwrap();
             let content = tables::placeholder();
-            let classes = ClassNumbering::table_positions(&content.classes);
+            let classes = ClassNumbering::observed(&content.classes);
             let (host, worlds) = WorldHost::start(&mut store, content, classes).unwrap();
             assert_eq!(worlds.len(), 1);
             let hub = worlds[0].world.id;
-            assert_eq!(worlds[0].spawn, Some([0, 32, 0]));
-            Self { store, host, hub }
+            let spawn = host.registry().instance(hub).unwrap().spawn();
+            Self {
+                store,
+                host,
+                hub,
+                spawn: [spawn.x, spawn.y, spawn.z],
+            }
         }
 
         fn account(&mut self, name: &str) -> AccountId {
@@ -919,140 +1136,189 @@ mod tests {
             (reader, direct)
         }
 
-        fn tick(&mut self, session: u64, kind: TickKind, fields: Vec<RawField>) {
+        /// A `MovementUpdate` of `session`'s player to `at`, relative to the spawn.
+        fn step(&mut self, session: u64, at: [f32; 3]) {
+            let position = [
+                self.spawn[0] + at[0],
+                self.spawn[1] + at[1],
+                self.spawn[2] + at[2],
+            ];
+            self.moved(session, position);
+        }
+
+        fn moved(&mut self, session: u64, position: [f32; 3]) {
+            self.moved_at(session, position, update(position).velocity);
+        }
+
+        fn moved_at(&mut self, session: u64, position: [f32; 3], velocity: [f32; 3]) {
             let gate = TickGate::default();
-            let tick = gate.tick(SessionId(session), kind, fields).unwrap();
+            let update = MovementUpdate {
+                velocity,
+                ..update(position)
+            };
+            let tick = gate.tick(SessionId(session), &update).unwrap();
             self.host.tick(tick);
         }
     }
 
+    fn update(position: [f32; 3]) -> MovementUpdate {
+        MovementUpdate {
+            position,
+            velocity: [1.0, 0.0, -1.0],
+            time: 100.0,
+            interval: 0.2,
+        }
+    }
+
     fn drain(reader: &mut OutboxReader) -> Vec<RawMessage> {
+        drain_frames(reader).into_iter().flatten().collect()
+    }
+
+    fn drain_frames(reader: &mut OutboxReader) -> Vec<Vec<RawMessage>> {
         let mut out = Vec::new();
-        while let Ok(message) = reader.rx.try_recv() {
+        while let Ok(frame) = reader.rx.try_recv() {
             reader
                 .queued_bytes
-                .fetch_sub(message.encoded_len(), Ordering::AcqRel);
-            out.push(message);
+                .fetch_sub(frame_len(&frame), Ordering::AcqRel);
+            out.push(frame);
         }
         out
     }
 
-    fn position(entity: u64, at: [f32; 3]) -> Vec<RawField> {
-        let mut bytes = Vec::new();
-        for value in at {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        vec![RawField::uint(0, entity), RawField::bytes(1, bytes)]
-    }
-
     #[test]
-    fn joins_spawn_with_classes_and_moves_follow_the_interest_radius() {
+    fn players_arrive_move_within_the_interest_radius_and_leave() {
         let mut f = Fixture::new();
         let (alice, bob) = (f.account("Alice"), f.account("Bob"));
         let (mut to_alice, direct) = f.join(1, alice, 41);
         assert!(direct.is_empty(), "alone in the hub");
         let (mut to_bob, direct) = f.join(2, bob, 42);
-        // Bob is shown Alice: her spawn at the hub's spawn block, then her class.
-        let types: Vec<u32> = direct.iter().map(|m| m.type_id).collect();
+        // Bob is shown Alice on the hub's spawn, as WORLD_PLAYER_FULL_DATA with her class: a fresh
+        // account's, the adventurer, 9 on the wire.
+        assert_eq!(direct.len(), 1);
         assert_eq!(
-            types,
-            [
-                wire::WorldSpawnEntity::TYPE_ID,
-                wire::WorldNetEvent::TYPE_ID
-            ]
-        );
-        assert_eq!(
-            protocol::parse_spawn(&direct[0]),
-            Some((41, protocol::PLAYER_ENTITY_TYPE.to_owned()))
-        );
-        let class = wire::WorldNetEvent::from_raw(&direct[1]).unwrap();
-        assert_eq!(class.event_name, net_event::SET_CLASS);
-        assert_eq!(class.entity_id, 41);
-        let params = net_event::parse_params(&class.params.bytes).unwrap();
-        assert_eq!(
-            net_event::set_class_number(&params),
-            Some(0),
-            "the default class"
+            protocol::parse_player_full_data(&direct[0]),
+            Some(protocol::ShownPlayer {
+                entity: 41,
+                position: Some(f.spawn),
+                class: Some(9),
+            })
         );
         // Alice is told about Bob through her outbox.
         let told = drain(&mut to_alice);
-        assert_eq!(told.len(), 2);
-        assert_eq!(protocol::parse_spawn(&told[0]).unwrap().0, 42);
-
-        // Bob moves within the radius: Alice gets his own fields, nested.
-        let near = position(42, [3.5, 32.0, -1.0]);
-        f.tick(2, TickKind::Position, near.clone());
-        let relayed = drain(&mut to_alice);
-        assert_eq!(relayed.len(), 1);
-        assert_eq!(relayed[0].type_id, wire::WorldEntityPosition::TYPE_ID);
+        assert_eq!(told.len(), 1);
         assert_eq!(
-            protocol::parse_relayed_movement(&relayed[0]),
-            Some((42, near))
+            protocol::parse_player_full_data(&told[0]).unwrap().entity,
+            42
         );
+
+        // Bob moves within the radius: Alice gets his transform, with his velocity.
+        f.step(2, [3.0, 0.0, -1.0]);
+        let moved = drain(&mut to_alice);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].type_id, wire::WorldEntityUpdate::TYPE_ID);
+        let (entity, at, velocity) = protocol::parse_transform_update(&moved[0]).unwrap();
+        assert_eq!((entity, velocity), (42, Some([1.0, 0.0, -1.0])));
+        assert_eq!(at, [f.spawn[0] + 3.0, f.spawn[1], f.spawn[2] - 1.0]);
         assert!(drain(&mut to_bob).is_empty(), "nothing back to the mover");
 
         // Bob walks far away: Alice gets the last update, then nothing.
-        f.tick(2, TickKind::Position, position(42, [200.0, 32.0, 200.0]));
+        f.step(2, [190.0, 0.0, 0.0]);
         assert_eq!(drain(&mut to_alice).len(), 1);
-        f.tick(2, TickKind::Position, position(42, [201.0, 32.0, 200.0]));
+        f.step(2, [191.0, 0.0, 0.0]);
         assert!(drain(&mut to_alice).is_empty(), "out of range");
         // Alice moves meanwhile; Bob, out of range, hears nothing.
-        let alice_moved = position(41, [1.0, 32.0, 1.0]);
-        f.tick(1, TickKind::Position, alice_moved.clone());
+        f.step(1, [1.0, 0.0, 1.0]);
         assert!(drain(&mut to_bob).is_empty());
-        // Bob comes back: Alice sees him, and Bob catches up on Alice's last position.
-        let back = position(42, [2.0, 32.0, 2.0]);
-        f.tick(2, TickKind::Position, back.clone());
+        // Bob comes back: Alice sees him, and Bob catches up on where Alice stands.
+        f.step(2, [2.0, 0.0, 2.0]);
         assert_eq!(
-            protocol::parse_relayed_movement(&drain(&mut to_alice)[0]),
-            Some((42, back))
+            protocol::parse_transform_update(&drain(&mut to_alice)[0])
+                .unwrap()
+                .0,
+            42
         );
         let caught_up = drain(&mut to_bob);
         assert_eq!(
-            protocol::parse_relayed_movement(&caught_up[0]),
-            Some((41, alice_moved))
+            protocol::parse_transform_update(&caught_up[0]),
+            Some((41, [f.spawn[0] + 1.0, f.spawn[1], f.spawn[2] + 1.0], None))
         );
 
-        // A tick in another layout reaches everyone else in the world, unread.
-        let other_layout = vec![RawField::int(0, -12), RawField::int(1, 70)];
-        f.tick(1, TickKind::Rotation, other_layout.clone());
-        assert_eq!(
-            protocol::parse_relayed_movement(&drain(&mut to_bob)[0]),
-            Some((41, other_layout))
-        );
-        // A position outside the world is refused and relayed to no one.
-        f.tick(1, TickKind::Position, position(41, [f32::NAN, 0.0, 0.0]));
-        f.tick(1, TickKind::Position, position(41, [1e9, 0.0, 0.0]));
+        // A position outside the world is refused and reaches no one.
+        f.moved(1, [f32::NAN, 0.0, 0.0]);
+        f.moved(1, [1e9, 0.0, 0.0]);
         assert!(drain(&mut to_bob).is_empty());
+
+        // Bob leaves: Alice is told with WORLD_PLAYER_REMOVED.
+        f.host.leave(&mut f.store, SessionId(2));
+        let left = drain(&mut to_alice);
+        assert_eq!(left.len(), 1);
+        assert_eq!(protocol::parse_player_removed(&left[0]), Some(42));
     }
 
     #[test]
-    fn class_switches_are_told_to_the_others_and_stored() {
+    fn a_velocity_that_is_not_plausible_is_not_passed_on() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (_to_bob, _) = f.join(2, bob, 42);
+        drain(&mut to_alice);
+        // A valid position with a velocity that is not finite or too fast: Alice gets the
+        // position alone.
+        let spawn = f.spawn;
+        let at = |step: f32| [spawn[0] + step, spawn[1], spawn[2]];
+        let bad = [
+            [f32::NAN, 0.0, 0.0],
+            [0.0, f32::INFINITY, 0.0],
+            [-1e38, 0.0, 0.0],
+            [MAX_SPEED, 1.0, 0.0],
+        ];
+        for (step, velocity) in bad.into_iter().enumerate() {
+            f.moved_at(2, at(step as f32 + 1.0), velocity);
+            let moved = drain(&mut to_alice);
+            assert_eq!(moved.len(), 1, "{velocity:?}");
+            let (entity, _, sent) = protocol::parse_transform_update(&moved[0]).unwrap();
+            assert_eq!((entity, sent), (42, None), "{velocity:?}");
+        }
+        // A fall as fast as S1's goes along.
+        f.moved_at(2, at(9.0), [0.0, -24.5, 0.0]);
+        let moved = drain(&mut to_alice);
+        assert_eq!(
+            protocol::parse_transform_update(&moved[0]).unwrap().2,
+            Some([0.0, -24.5, 0.0])
+        );
+    }
+
+    #[test]
+    fn class_switches_are_stored_and_told_as_entity_updates() {
         let mut f = Fixture::new();
         let (alice, bob) = (f.account("Alice"), f.account("Bob"));
         let (_to_alice, _) = f.join(1, alice, 7);
         let (mut to_bob, _) = f.join(2, bob, 8);
-        let switch = f.host.set_class(&mut f.store, SessionId(1), 11).unwrap();
+        // Wire number 6 is the icemage (S1). Bob learns of it through an update of Alice's
+        // entity, never a SetClass.
+        let switch = f.host.set_class(&mut f.store, SessionId(1), 6).unwrap();
         assert_eq!(switch.key, "icemage");
-        assert_eq!(switch.told, 1);
+        assert!(switch.changed);
         let told = drain(&mut to_bob);
-        let event = wire::WorldNetEvent::from_raw(&told[0]).unwrap();
-        assert_eq!((event.entity_id, event.event_constant), (7, Some(10)));
-        let params = net_event::parse_params(&event.params.bytes).unwrap();
-        assert_eq!(net_event::set_class_number(&params), Some(11));
-        // The actor travels as a wire-3 varint, the only form P1 reads (msg §3.2).
-        assert_eq!(told[0].field(0).unwrap().wire, 3);
+        assert_eq!(told.len(), 1);
+        assert_eq!(protocol::parse_class_update(&told[0]), Some((7, 6)));
         let stored = f.store.profile().load(alice).unwrap().meta.unwrap().value;
-        assert_eq!(stored.active_class_id, Some(11));
-        // Out of range: refused, nothing told.
-        for number in [-1, 20, i64::MAX] {
+        assert_eq!(stored.active_class_id, Some(switch.class.0));
+        let again = f.host.set_class(&mut f.store, SessionId(1), 6).unwrap();
+        assert!(!again.changed);
+        assert!(
+            drain(&mut to_bob).is_empty(),
+            "nothing changed, nothing told"
+        );
+        // Numbers S1 did not show, and table positions, are refused.
+        for number in [-1, 2, 20, i64::MAX] {
             assert!(matches!(
                 f.host.set_class(&mut f.store, SessionId(1), number),
                 Err(ClassRefusal::UnknownNumber(n)) if n == number
             ));
         }
         assert!(matches!(
-            f.host.set_class(&mut f.store, SessionId(9), 1),
+            f.host.set_class(&mut f.store, SessionId(9), 0),
             Err(ClassRefusal::NotInWorld)
         ));
         assert!(drain(&mut to_bob).is_empty());
@@ -1061,7 +1327,7 @@ mod tests {
     #[test]
     fn a_full_outbox_drops_movement_and_closes_on_what_must_not_be_missed() {
         let (outbox, mut reader) = outbox();
-        let tick = protocol::relay_position(1, &[RawField::bytes(1, vec![0; 12])]);
+        let tick = protocol::transform_update(1, [0.0; 3], Some([0.0; 3]));
         let mut queued = 0;
         while outbox.push(tick.clone(), Delivery::Lossy) == Pushed::Queued {
             queued += 1;
@@ -1070,7 +1336,10 @@ mod tests {
         assert!(reader.queued_bytes() <= OUTBOX_BYTES, "bounded in bytes");
         assert!(!reader.fell_behind().is_cancelled(), "movement is lossy");
         assert_eq!(
-            outbox.push(protocol::spawn_player(2, [0, 0, 0]), Delivery::Reliable),
+            outbox.push(
+                protocol::player_full_data(2, Position::new(0.0, 0.0, 0.0), None),
+                Delivery::Reliable
+            ),
             Pushed::FellBehind
         );
         assert!(reader.fell_behind().is_cancelled());
@@ -1079,20 +1348,20 @@ mod tests {
         let taken = reader.rx.try_recv().unwrap();
         reader
             .queued_bytes
-            .fetch_sub(taken.encoded_len(), Ordering::AcqRel);
-        assert_eq!(reader.queued_bytes(), before - taken.encoded_len());
+            .fetch_sub(frame_len(&taken), Ordering::AcqRel);
+        assert_eq!(reader.queued_bytes(), before - frame_len(&taken));
         drop(reader);
         assert_eq!(outbox.push(tick, Delivery::Lossy), Pushed::Gone);
     }
 
     #[test]
     fn the_outbox_is_bounded_in_bytes_as_well() {
-        // Today's relays are small enough for the message bound to come first; larger messages
+        // Today's updates are small enough for the message bound to come first; larger messages
         // (a block-edit form, say) meet the byte bound.
         let (outbox, reader) = outbox();
         let large = RawMessage {
-            type_id: wire::WorldEntityPosition::TYPE_ID,
-            fields: vec![RawField::bytes(1, vec![0; 4096])],
+            type_id: wire::WorldEntityUpdate::TYPE_ID,
+            fields: vec![trove_codec::RawField::bytes(1, vec![0; 4096])],
         };
         let mut queued = 0;
         while outbox.push(large.clone(), Delivery::Lossy) == Pushed::Queued {
@@ -1106,27 +1375,17 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_or_class_change_that_does_not_fit_makes_the_player_fall_behind() {
-        let other_layout = vec![RawField::int(0, -12), RawField::int(1, 70)];
-        // Alice reads nothing; Bob's unread ticks fill her outbox. Dropped movement alone does not
+    fn an_arrival_a_departure_or_a_class_change_that_does_not_fit_makes_the_player_fall_behind() {
+        // Alice reads nothing; Bob's movement fills her outbox. Dropped movement alone does not
         // close her connection.
         let fill = |f: &mut Fixture, mover: u64| {
-            for _ in 0..OUTBOX_MESSAGES + 8 {
-                f.tick(mover, TickKind::Rotation, other_layout.clone());
+            for step in 0..OUTBOX_MESSAGES + 8 {
+                let x = (step % 32) as f32;
+                f.step(mover, [x, 0.0, 0.5]);
             }
         };
 
-        // A class change of Bob's that does not fit: Alice must not miss it.
-        let mut f = Fixture::new();
-        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
-        let (to_alice, _) = f.join(1, alice, 41);
-        let (_to_bob, _) = f.join(2, bob, 42);
-        fill(&mut f, 2);
-        assert!(!to_alice.fell_behind().is_cancelled(), "movement is lossy");
-        f.host.set_class(&mut f.store, SessionId(2), 5).unwrap();
-        assert!(to_alice.fell_behind().is_cancelled(), "a class change");
-
-        // A newcomer's spawn that does not fit: the same.
+        // A newcomer's arrival that does not fit: Alice must not miss it.
         let mut f = Fixture::new();
         let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
         let (to_alice, _) = f.join(1, alice, 41);
@@ -1134,70 +1393,218 @@ mod tests {
         fill(&mut f, 2);
         assert!(!to_alice.fell_behind().is_cancelled(), "movement is lossy");
         let (_to_carol, _) = f.join(3, carol, 43);
-        assert!(to_alice.fell_behind().is_cancelled(), "a spawn");
-    }
+        assert!(to_alice.fell_behind().is_cancelled(), "an arrival");
 
-    #[test]
-    fn a_tick_keeps_nothing_of_the_frame_it_came_in() {
-        // A parsed field's bytes are a slice of the whole received frame. The host keeps a tick's
-        // fields (the player's last movement, for players who come into range), and that must not
-        // keep the frame alive: here 64 KiB carried by a 25-byte position tick.
+        // A departure that does not fit: the same.
         let mut f = Fixture::new();
         let (alice, bob) = (f.account("Alice"), f.account("Bob"));
-        let (_to_alice, _) = f.join(1, alice, 41);
+        let (to_alice, _) = f.join(1, alice, 41);
         let (_to_bob, _) = f.join(2, bob, 42);
-        let at = [1.5, 32.0, -2.0];
-        let mut frame = RawMessage {
-            type_id: wire::WorldPositionUpdate::TYPE_ID,
-            fields: position(41, at),
-        }
-        .encode()
-        .unwrap();
-        frame.extend(
-            RawMessage {
-                type_id: wire::WorldPlayerFullData::TYPE_ID,
-                fields: vec![RawField::bytes(1, vec![0x5a; 64 * 1024])],
-            }
-            .encode()
-            .unwrap(),
-        );
-        let frame = bytes::Bytes::from(frame);
-        let tick = trove_codec::split_messages(frame.clone())
-            .next()
-            .and_then(|split| split.message.ok())
-            .unwrap();
-        f.tick(1, TickKind::Position, tick.fields);
-        let player = f.host.players(f.hub);
-        let alice_view = player.iter().find(|view| view.entity == EntityId(41));
-        assert_eq!(
-            alice_view.map(|view| view.position),
-            Some(Position::new(at[0], at[1], at[2])),
-            "the tick reached the world"
-        );
-        assert!(
-            frame.try_into_mut().is_ok(),
-            "the host still holds a slice of the frame the tick came in"
-        );
+        fill(&mut f, 2);
+        assert!(!to_alice.fell_behind().is_cancelled(), "movement is lossy");
+        f.host.leave(&mut f.store, SessionId(2));
+        assert!(to_alice.fell_behind().is_cancelled(), "a departure");
+
+        // A class change that does not fit: the same.
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (to_alice, _) = f.join(1, alice, 41);
+        let (_to_bob, _) = f.join(2, bob, 42);
+        fill(&mut f, 2);
+        f.host.set_class(&mut f.store, SessionId(2), 7).unwrap();
+        assert!(to_alice.fell_behind().is_cancelled(), "a class change");
     }
 
     #[test]
     fn ticks_in_flight_are_bounded_per_session() {
         let gate = TickGate::default();
+        let still = update([0.0; 3]);
         let held: Vec<Tick> = (0..TICKS_IN_FLIGHT)
-            .map(|_| {
-                gate.tick(SessionId(1), TickKind::Position, Vec::new())
-                    .unwrap()
-            })
+            .map(|_| gate.tick(SessionId(1), &still).unwrap())
             .collect();
-        assert!(
-            gate.tick(SessionId(1), TickKind::Position, Vec::new())
-                .is_none()
-        );
+        assert!(gate.tick(SessionId(1), &still).is_none());
         drop(held);
-        assert!(
-            gate.tick(SessionId(1), TickKind::Position, Vec::new())
-                .is_some()
+        assert!(gate.tick(SessionId(1), &still).is_some());
+    }
+
+    /// One mob's ids: entity `entity`, its ability `entity + 1` (as the official server
+    /// numbered them).
+    fn ids(entity: u64) -> ObjectIds {
+        ObjectIds {
+            entity,
+            abilities: vec![entity + 1],
+        }
+    }
+
+    #[test]
+    fn mobs_stand_on_block_centres_facing_the_player() {
+        let (position, home, yaw) = object_place(Position::new(63.5, 85.0, 64.5), [3.0, 0.0, 0.0]);
+        assert_eq!(position, [66.5, 85.0, 64.5]);
+        assert_eq!(home, [66, 85, 64]);
+        assert!((yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-6, "{yaw}");
+        // A player a hair below a whole height, off centre and at negative coordinates.
+        let (position, home, _) =
+            object_place(Position::new(-0.2, 40.9999, -7.9), [3.0, 0.0, -2.0]);
+        assert_eq!(position, [2.5, 41.0, -9.5]);
+        assert_eq!(home, [2, 41, -10]);
+    }
+
+    #[test]
+    fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
+        let mut f = Fixture::new();
+        let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+        let (carol, dave) = (f.account("Carol"), f.account("Dave"));
+        let templates = spawns::testing::templates();
+        let template = templates.get(protocol::FAE).unwrap();
+        let tortoise = protocol::mob("tortoise").unwrap();
+        // Nobody is in a world yet.
+        assert_eq!(f.host.whereabouts(alice), None);
+        assert_eq!(
+            f.host
+                .spawn_objects(alice, tortoise, &template, &[ids(100)]),
+            Err(ObjectRefusal::NotInWorld)
         );
+        assert_eq!(
+            f.host.despawn_objects(alice),
+            Err(ObjectRefusal::NotInWorld)
+        );
+
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join(2, bob, 42);
+        f.step(1, [1.0, 0.0, -1.0]);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        let at = [f.spawn[0] + 1.0, f.spawn[1], f.spawn[2] - 1.0];
+        assert_eq!(
+            f.host.whereabouts(alice),
+            Some(Whereabouts {
+                world: f.hub,
+                name: "hub".to_owned(),
+                position: Position::new(at[0], at[1], at[2]),
+                players: 2,
+                objects: 0,
+            })
+        );
+
+        // Two tortoises beside Alice, from the fae's template, sent to both players as messages
+        // they must not miss; the activations come only when asked for.
+        let spawned = f
+            .host
+            .spawn_objects(alice, tortoise, &template, &[ids(100), ids(102)])
+            .unwrap();
+        assert_eq!(spawned.told, [SessionId(1), SessionId(2)]);
+        let at = Position::new(at[0], at[1], at[2]);
+        let expected: Vec<(u64, [f32; 3])> = [(100, OBJECT_OFFSETS[0]), (102, OBJECT_OFFSETS[1])]
+            .into_iter()
+            .map(|(entity, offset)| (entity, object_place(at, offset).0))
+            .collect();
+        assert_eq!(spawned.entities, expected);
+        for reader in [&mut to_alice, &mut to_bob] {
+            let shown: Vec<(u64, [f32; 3])> = drain(reader)
+                .iter()
+                .map(|message| {
+                    let object = protocol::parse_object_spawn(message).unwrap();
+                    assert_eq!(object.asset_path.as_deref(), Some("npc/tortoise_giant"));
+                    (object.entity, object.position.unwrap())
+                })
+                .collect();
+            assert_eq!(shown, expected);
+        }
+        // The override list is the template's with this mob's place and ids.
+        let (position, home, yaw) = object_place(at, OBJECT_OFFSETS[0]);
+        let rendered = template.render(&[101], position, home, yaw);
+        let first = &f.host.objects[&f.hub][0];
+        assert_eq!(
+            first.spawn.field(1).unwrap().value.as_bytes().unwrap(),
+            &rendered
+        );
+        assert_eq!(f.host.whereabouts(bob).unwrap().objects, 2);
+
+        // The activations go to the players told, Bob gone meanwhile.
+        f.host.leave(&mut f.store, SessionId(2));
+        assert_eq!(
+            f.host.activate_objects(f.hub, &[100, 102], &spawned.told),
+            2
+        );
+        let activated: Vec<u64> = drain(&mut to_alice)
+            .iter()
+            .filter_map(|message| protocol::parse_object_activation(message).map(|(e, _)| e))
+            .collect();
+        assert_eq!(activated, [100, 102]);
+        assert!(drain(&mut to_bob).is_empty());
+        let (mut to_bob, _) = f.join(5, bob, 45);
+        drain(&mut to_alice);
+
+        // Carol enters later: the players present, then each mob's birth and activation.
+        let (_to_carol, direct) = f.join(3, carol, 43);
+        let kinds: Vec<u32> = direct.iter().map(|message| message.type_id).collect();
+        let (full, spawn, update) = (
+            wire::WorldPlayerFullData::TYPE_ID,
+            wire::WorldSpawnEntity::TYPE_ID,
+            wire::WorldEntityUpdate::TYPE_ID,
+        );
+        assert_eq!(kinds, [full, full, spawn, update, spawn, update]);
+        assert_eq!(
+            protocol::parse_object_activation(&direct[5]).unwrap().0,
+            102
+        );
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+
+        // Mobs outlive the admin's stay; despawning tells everyone, and the next arrival gets
+        // none. A late activation of a despawned mob sends nothing.
+        f.host.leave(&mut f.store, SessionId(1));
+        drain(&mut to_bob);
+        assert_eq!(f.host.despawn_objects(bob), Ok(2));
+        let gone: Vec<u64> = drain(&mut to_bob)
+            .iter()
+            .map(|message| protocol::parse_object_despawn(message).unwrap())
+            .collect();
+        assert_eq!(gone, [100, 102]);
+        assert_eq!(f.host.activate_objects(f.hub, &[100], &[SessionId(5)]), 0);
+        assert_eq!(f.host.despawn_objects(bob), Ok(0));
+        let (_to_dave, direct) = f.join(4, dave, 44);
+        assert!(
+            direct
+                .iter()
+                .all(|message| message.type_id == wire::WorldPlayerFullData::TYPE_ID)
+        );
+    }
+
+    #[test]
+    fn a_world_keeps_a_bounded_number_of_mobs() {
+        let mut f = Fixture::new();
+        let alice = f.account("Alice");
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let templates = spawns::testing::templates();
+        let template = templates.get(protocol::SPIDER).unwrap();
+        let spider = protocol::mob("spider").unwrap();
+        // One spawn places at most one mob per offset.
+        let many: Vec<ObjectIds> = (0..10).map(|n| ids(1000 + 2 * n)).collect();
+        let spawned = f
+            .host
+            .spawn_objects(alice, spider, &template, &many)
+            .unwrap();
+        assert_eq!(spawned.entities.len(), OBJECT_OFFSETS.len());
+        let mut next = 2000;
+        while f.host.whereabouts(alice).unwrap().objects + OBJECT_OFFSETS.len()
+            <= MAX_OBJECTS_PER_WORLD
+        {
+            let five: Vec<ObjectIds> = (0..5).map(|n| ids(next + 2 * n)).collect();
+            f.host
+                .spawn_objects(alice, spider, &template, &five)
+                .unwrap();
+            next += 10;
+            drain(&mut to_alice);
+        }
+        let held = f.host.whereabouts(alice).unwrap().objects;
+        assert!(held <= MAX_OBJECTS_PER_WORLD);
+        let five: Vec<ObjectIds> = (0..5).map(|n| ids(next + 2 * n)).collect();
+        assert_eq!(
+            f.host.spawn_objects(alice, spider, &template, &five),
+            Err(ObjectRefusal::Full { held })
+        );
+        assert_eq!(f.host.whereabouts(alice).unwrap().objects, held);
     }
 
     #[test]
@@ -1211,5 +1618,43 @@ mod tests {
         // The old connection's own leave comes later and changes nothing.
         f.host.leave(&mut f.store, SessionId(1));
         assert_eq!(f.host.player_count(f.hub), 1);
+    }
+
+    #[test]
+    fn action_relays_reach_the_others_in_range_frame_by_frame() {
+        let mut f = Fixture::new();
+        let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, _) = f.join(2, bob, 42);
+        let (mut to_carol, _) = f.join(3, carol, 43);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        // Carol walks out of Alice's range; Bob stays on the spawn.
+        f.step(3, [190.0, 0.0, 0.0]);
+        drain(&mut to_alice);
+        drain(&mut to_bob);
+        drain(&mut to_carol);
+
+        let jump = protocol::jump_begin_relay(41, 7);
+        let end = protocol::jump_end_relay(41, 7);
+        f.host.relay(
+            SessionId(1),
+            vec![
+                (jump.clone(), Delivery::Lossy),
+                (vec![end.clone()], Delivery::Lossy),
+            ],
+        );
+        // Bob gets both frames whole and in order; Alice herself and Carol, out of range, nothing.
+        assert_eq!(drain_frames(&mut to_bob), [jump, vec![end]]);
+        assert!(drain(&mut to_alice).is_empty());
+        assert!(drain(&mut to_carol).is_empty());
+        // A player no longer in a world relays nothing.
+        f.host.leave(&mut f.store, SessionId(1));
+        drain(&mut to_bob);
+        f.host.relay(
+            SessionId(1),
+            vec![(vec![protocol::end_interaction(41)], Delivery::Reliable)],
+        );
+        assert!(drain(&mut to_bob).is_empty());
     }
 }
