@@ -4,27 +4,29 @@
 //! trove-content, with the player's id, name, class, position and fresh ability ids in it.
 //!
 //! With the stub file `trovecap entity-census` wrote, the template also renders the entity the
-//! other players get of a made-up player (docs/showcase.md, P4).
+//! other players get of a made-up player (docs/showcase.md, P4), and the census is the oracle of
+//! the owner-only projection that replaces that rendering (docs/refactor.md, step 2.4).
 //!
 //! The files are derived from the owner's profile and from captures, and stay outside the
 //! repository: the tests run only when `TROVEPS_PRIVATE_TEMPLATE` and `TROVEPS_PRIVATE_SHARED`
-//! (the own entity) or `TROVEPS_PRIVATE_STUBS` (the others' view) name them, read them in place and
-//! print counts, component types and sizes only. Their assertions name no value from the files.
-//! Without the variables they print a note and skip.
+//! (the own entity) or `TROVEPS_PRIVATE_STUBS` (the others' view and the projection) name them,
+//! read them in place and print counts, component types and sizes only. Their assertions name no
+//! value from the files. Without the variables they print a note and skip.
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value as Json;
 use trove_codec::generated::p1_103_455 as wire;
 use trove_codec::typed::Message;
+use trove_content::Install;
 use trove_content::binfab::{self, Entity, Pointer, Value};
 use trove_store::WorldKind;
 use troved::world::content::{
-    AssembledEntryContent, CapturedEntryContent, ComponentStubs, OtherView, OwnIds, PlayerProfile,
-    ProfileTemplate, STRANGER_FIELDS,
+    AssembledEntryContent, BaseStats, CapturedEntryContent, ComponentStubs, OtherView, OwnIds,
+    PlayerBuilder, PlayerProfile, ProfileTemplate, STRANGER_FIELDS,
 };
 use troved::{EntryContext, WorldEntryContent};
 
@@ -446,9 +448,17 @@ fn private_others_view_renders_for_a_made_up_player() {
         .expect("a stream");
     let back = troved::protocol::read_zlib_unfinished(stream).expect("it inflates");
     assert!(back == blob, "the stream inflates to other bytes");
-    let bar = view.ability_bar(&ids).expect("an ability bar");
-    let class_component = view.class_component(class).expect("a class component");
-    let update = troved::protocol::entity_update(entity_id, &[bar.clone(), class_component]);
+    let change = view.class_change(class, &ids).expect("a class component");
+    let bar = change
+        .iter()
+        .find(|(kind, _)| *kind == 0x194)
+        .map(|(_, body)| body.len())
+        .expect("an ability bar");
+    let mut run = trove_entity::UpdateBuilder::new();
+    for (kind, body) in &change {
+        run.push_raw(*kind, body.clone());
+    }
+    let update = troved::protocol::entity_update(entity_id, &[run.bytes()]);
     // Which bodies are byte for byte a form three or more strangers carried, and which not.
     let (stranger_forms, other_forms): (Vec<_>, Vec<_>) = entity
         .components
@@ -482,12 +492,12 @@ fn private_others_view_renders_for_a_made_up_player() {
     );
     println!(
         "WORLD_PLAYER_FULL_DATA: {} bytes encoded, its stream {} bytes (level 1, {:.1} to 1); a \
-         class change's update {} bytes (ability bar {} bytes)",
+         class change's update {} bytes (ability bar body {} bytes)",
         full.encoded_len(),
         stream.len(),
         blob.len() as f64 / stream.len() as f64,
         update.encoded_len(),
-        bar.len()
+        bar
     );
     assert!(
         parsed == entity.components.len(),
@@ -499,4 +509,244 @@ fn private_others_view_renders_for_a_made_up_player() {
     );
     assert!(template_ids_left == 0, "a template ability id is left");
     assert!(own_bytes == 0, "the captured own id is left as eight bytes");
+}
+
+/// The user's install (`TROVE_INSTALL`, else `<workspace>/Trove/Games/Trove/Live`), if there.
+fn install() -> Option<Install> {
+    let root = std::env::var_os("TROVE_INSTALL").map_or_else(
+        || {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .map(|workspace| workspace.join("Trove/Games/Trove/Live"))
+        },
+        |root| Some(PathBuf::from(root)),
+    )?;
+    root.join("manifest.txt")
+        .is_file()
+        .then(|| Install::open(root).expect("the install opens"))
+}
+
+/// Component types as text: `0x2e 0x194`, or `none`.
+fn type_list(types: &[u64]) -> String {
+    if types.is_empty() {
+        return "none".to_owned();
+    }
+    types
+        .iter()
+        .map(|kind| format!("{kind:#x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The owner-only projection (`trove_entity::others_view`, docs/refactor.md step 2.4) against the
+/// census: the template's own entity, rendered for a made-up player and projected, holds in every
+/// component that has a stub no field (section and number) that no stranger's stub of it holds:
+/// what the others get never includes a field strangers never got. Where the template's values
+/// equal a stranger's, the body is byte for byte a stub; the others differ in their values, since
+/// `OtherView` put a stranger's stub in place of the player's own body and the projection keeps the
+/// player's, and they are listed (2026-10-22: 109 match, 0x24, 0x178, 0x1C4, 0x202, 0x368 and 0x80A
+/// differ in values or lack fields the template lacks). The types with no stub are listed. With an
+/// install (`TROVE_INSTALL`, else the workspace's), a built player's projected entity also gives
+/// every type whose modal stub is ENDs alone that stub. Runs when `TROVEPS_PRIVATE_TEMPLATE` and
+/// `TROVEPS_PRIVATE_STUBS` name the files; prints counts and component types only.
+#[test]
+fn private_projection_matches_the_census() {
+    let (Some(template_path), Some(stubs_path)) = (
+        std::env::var_os("TROVEPS_PRIVATE_TEMPLATE"),
+        std::env::var_os("TROVEPS_PRIVATE_STUBS"),
+    ) else {
+        eprintln!(
+            "note: private_projection_matches_the_census: TROVEPS_PRIVATE_TEMPLATE and \
+             TROVEPS_PRIVATE_STUBS name no files; skipping"
+        );
+        return;
+    };
+    let template_path = PathBuf::from(template_path);
+    let template = ProfileTemplate::load(&template_path).unwrap_or_else(|e| panic!("{e}"));
+    let stubs = ComponentStubs::load(&PathBuf::from(stubs_path)).unwrap_or_else(|e| panic!("{e}"));
+    println!("template: {}", template.summary());
+    println!("stubs: {}", stubs.summary());
+
+    // The made-up player of private_others_view_renders_for_a_made_up_player, in a class other
+    // than the starter.
+    let entity_id: u64 = 9_000_001;
+    let ids = OwnIds {
+        entity: entity_id,
+        embedded: (0..template.embedded() as u64)
+            .map(|i| entity_id + 1 + i)
+            .collect(),
+    };
+    let class = (template.starter_class() + 1) % 18;
+    let player = PlayerProfile::new("Zq Madeup", class, [12.5, 90.0, -7.5]).facing(1.0);
+    let own = template.render_own(&player, &ids);
+    let blob = trove_entity::others_view(&own).unwrap_or_else(|e| panic!("{e}"));
+    let entity = binfab::parse_entity(&blob).expect("the projection frames");
+    let own_entity = binfab::parse_entity(&own).expect("the own entity frames");
+    assert!(
+        (entity.kind, entity.id) == (own_entity.kind, own_entity.id),
+        "the projection has another kind byte or id"
+    );
+    let kinds: Vec<u64> = entity.components.iter().map(|(k, _)| *k).collect();
+    assert!(
+        kinds == template_order(&template_path),
+        "the components are not in the template's order"
+    );
+    let parsed = entity
+        .components
+        .iter()
+        .filter(|(_, body)| parses(body).is_some())
+        .count();
+
+    // Byte for byte against the stubs, and against what the others' view of the template gave.
+    let stub_forms = |entity: &Entity<&[u8]>| -> Vec<u64> {
+        entity
+            .components
+            .iter()
+            .filter(|(kind, body)| stubs.of(*kind).iter().any(|stub| stub.as_slice() == *body))
+            .map(|(kind, _)| *kind)
+            .collect()
+    };
+    let (with_stub, without_stub): (Vec<u64>, Vec<u64>) = kinds
+        .iter()
+        .copied()
+        .partition(|kind| !stubs.of(*kind).is_empty());
+    let matched = stub_forms(&entity);
+    let differ: Vec<u64> = with_stub
+        .iter()
+        .copied()
+        .filter(|kind| !matched.contains(kind))
+        .collect();
+    let view = OtherView::new(&template, Some(&stubs)).unwrap_or_else(|e| panic!("{e}"));
+    let rendered = view.render(&player, &ids);
+    let other = binfab::parse_entity(&rendered).expect("the others' view frames");
+    let other_matched = stub_forms(&other);
+    // A type the schema does not have is kept as it came (0x3F2: no factory registers it, FACT,
+    // docs/research/protocol-map/entities.md section 6); it is listed apart.
+    let (lost, unknown): (Vec<u64>, Vec<u64>) = other_matched
+        .iter()
+        .copied()
+        .filter(|kind| !matched.contains(kind))
+        .partition(|kind| trove_entity::Schema::get().component(*kind).is_some());
+    let gained = matched
+        .iter()
+        .filter(|kind| !other_matched.contains(kind))
+        .count();
+    println!(
+        "projection: {} bytes of the own entity's {}, {} components in the template's order, {} \
+         parse completely",
+        blob.len(),
+        own.len(),
+        entity.components.len(),
+        parsed
+    );
+    println!(
+        "types with a stub: {}, byte-identical to a stranger's: {}; the {} others: {}",
+        with_stub.len(),
+        matched.len(),
+        differ.len(),
+        type_list(&differ)
+    );
+    println!(
+        "types with no stub: {}: {}",
+        without_stub.len(),
+        type_list(&without_stub)
+    );
+    println!(
+        "the others' view matched {}: the projection matches {} of them and {} more; not, in their \
+         values: {} (and, emptied to their ENDs where the schema lacks them: {})",
+        other_matched.len(),
+        other_matched.len() - lost.len() - unknown.len(),
+        gained,
+        type_list(&lost),
+        type_list(&unknown)
+    );
+    // The privacy half of the rule: per type with stubs, the (section, field) pairs the projection
+    // keeps are among those the strangers' stubs hold.
+    let pairs = |body: &[u8]| -> HashSet<(usize, u64)> {
+        binfab::parse_sections(body)
+            .sections
+            .iter()
+            .enumerate()
+            .flat_map(|(section, object)| object.fields.iter().map(move |f| (section, f.number)))
+            .collect()
+    };
+    let extra: Vec<u64> = entity
+        .components
+        .iter()
+        .filter(|(kind, body)| {
+            let forms = stubs.of(*kind);
+            let carried: HashSet<(usize, u64)> =
+                forms.iter().flat_map(|stub| pairs(stub)).collect();
+            !forms.is_empty() && !pairs(body).is_subset(&carried)
+        })
+        .map(|(kind, _)| *kind)
+        .collect();
+    println!(
+        "types whose projection holds a field no stranger's stub holds: {}: {}",
+        extra.len(),
+        type_list(&extra)
+    );
+
+    // A built player's projected entity: every type whose modal stub is ENDs alone gives that
+    // stub. Types whose projection is ENDs alone and whose modal stub holds fields keep the
+    // client's defaults there; they are listed.
+    let ends = |body: &[u8]| !body.is_empty() && body.iter().all(|b| *b == 0x1e);
+    let mut off = Vec::new();
+    match install() {
+        None => println!("built player: no Trove install, skipped"),
+        Some(install) => {
+            let players = PlayerBuilder::load(&install, BaseStats::troved())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let built_ids = OwnIds {
+                entity: entity_id,
+                embedded: Vec::new(),
+            };
+            let built = players
+                .others_entity(&player, &built_ids, 7)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let built_entity = binfab::parse_entity(&built).expect("the built projection frames");
+            let modal = |kind: u64| stubs.of(kind).first().map(Vec::as_slice);
+            let mut end_stubs = 0;
+            let mut defaults = Vec::new();
+            for &(kind, body) in &built_entity.components {
+                match modal(kind) {
+                    Some(stub) if ends(stub) => {
+                        end_stubs += 1;
+                        if body != stub {
+                            off.push(kind);
+                        }
+                    }
+                    Some(_) if ends(body) => defaults.push(kind),
+                    _ => {}
+                }
+            }
+            println!(
+                "built player: {} bytes, {} components; types whose modal stub is ENDs alone: {}, \
+                 of which the projection gives another body: {} ({}); ENDs alone where the modal \
+                 stub holds fields: {} ({})",
+                built.len(),
+                built_entity.components.len(),
+                end_stubs,
+                off.len(),
+                type_list(&off),
+                defaults.len(),
+                type_list(&defaults)
+            );
+        }
+    }
+    assert!(
+        parsed == entity.components.len(),
+        "a projected component does not parse"
+    );
+    assert!(
+        extra.is_empty(),
+        "types whose projection holds a field no stranger's stub holds: {}",
+        type_list(&extra)
+    );
+    assert!(
+        off.is_empty(),
+        "built types whose modal stub is ENDs alone, projected to another body: {}",
+        type_list(&off)
+    );
 }

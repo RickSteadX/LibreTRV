@@ -3,12 +3,13 @@
 mod common;
 
 use common::{hex, p1, struct_set, temp_set, varint};
+use trove_codec::bytes::Bytes;
 use trove_codec::generated::p1_103_453::{
     AuthLogin, AuthSessionData, SdSetUsername, WorldHandshake, WorldNetEvent,
 };
 use trove_codec::{
-    Blob, DecodedValue, F64Bits, Message, ParseLimits, Pseudonyms, RawField, RawMessage, RawValue,
-    Redactor, decode, decode_with, mint_local_ticket,
+    Blob, DecodedValue, F32Bits, F64Bits, Message, ParseLimits, Pseudonyms, RawField, RawMessage,
+    RawValue, Redactor, ResultValue, decode, decode_with, mint_local_ticket,
 };
 
 const EMAIL: &str = "someone.real@example.com";
@@ -458,4 +459,156 @@ fn struct_and_list_anomalies() {
     };
     let json = decode(&set, &raw).to_json().to_string();
     assert!(json.contains(r#""value":"-inf""#), "{json}");
+}
+
+/// A byte (wire 4), and a float and a result as a hinted parse gives them, in fields the schema does not
+/// name: the byte and the float print as numbers, the result as its code and the size of its text.
+#[test]
+fn bytes_floats_and_results_print_without_the_text() {
+    let raw = RawMessage {
+        type_id: WorldHandshake::TYPE_ID,
+        fields: vec![
+            RawField::new(20, RawValue::Byte(200)),
+            RawField::new(21, RawValue::F32(F32Bits::from_f32(10.5))),
+            RawField::new(
+                22,
+                RawValue::Result(Box::new(ResultValue {
+                    code: -3,
+                    text: Bytes::from_static(b"hidden reason"),
+                })),
+            ),
+        ],
+    };
+    let decoded = decode(p1(), &raw);
+    let display = decoded.to_string();
+    for shown in [
+        "200 (wire 4)",
+        "10.5 (wire 5)",
+        "result -3 with <13 bytes> of text (wire 6)",
+    ] {
+        assert!(display.contains(shown), "{display}");
+    }
+    let json = decoded.to_json().to_string();
+    for shown in [
+        r#""value":200"#,
+        r#""value":10.5"#,
+        r#""code":-3"#,
+        r#""text_len":13"#,
+    ] {
+        assert!(json.contains(shown), "{json}");
+    }
+    assert!(!display.contains("hidden") && !json.contains("hidden"));
+}
+
+/// Fields of kind f32, byte and result: numbers print as numbers and wires 0 and 1 as 0 and 1; a result
+/// shows its code and text where unmarked, as an unmarked string shows its text, and is sealed whole
+/// where marked, in text, JSON and Debug alike. An absent field with a default is not missing, and a
+/// float or result parsed without hints is reported.
+#[test]
+fn floats_bytes_and_results_decode_by_kind() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = temp_set(
+        dir.path(),
+        &["NUMBERS"],
+        &[],
+        "NUMBERS:
+  fields:
+    - {num: 0, name: speed, kind: f32}
+    - {num: 1, name: level, kind: byte}
+    - {num: 2, name: outcome, kind: result}
+    - {num: 3, name: reason, kind: result, sensitive: secret, optional: true}
+    - {num: 4, name: who, kind: result, sensitive: personal, optional: true}
+    - {num: 5, name: clock, kind: f64, optional: true}
+    - {num: 6, name: odd, kind: result, optional: true}
+    - {num: 7, name: speeds, kind: list, items: {kind: f32}, optional: true}
+    - {num: 8, name: scale, kind: f32, default: 2}
+",
+    );
+    let result = |code, text: &'static [u8]| {
+        RawValue::Result(Box::new(ResultValue {
+            code,
+            text: Bytes::from_static(text),
+        }))
+    };
+    let raw = RawMessage {
+        type_id: 1,
+        fields: vec![
+            RawField::new(0, RawValue::F32(F32Bits::from_f32(-4.5))),
+            RawField::new(1, RawValue::Byte(7)),
+            RawField::new(2, result(0, b"all good")),
+            RawField::new(3, result(-1, b"hidden reason")),
+            RawField::new(4, result(2, b"Mallory")),
+            RawField::new(5, RawValue::One),
+            RawField::new(6, result(5, &[0xff, 0x00])),
+            RawField::list(
+                7,
+                vec![RawValue::Zero, RawValue::F32(F32Bits::from_f32(0.5))],
+            ),
+        ],
+    };
+    let decoded = decode(&set, &raw);
+    assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
+    let display = decoded.to_string();
+    for needle in [
+        "0 speed: -4.5",
+        "1 level: 7",
+        "2 outcome: result 0, text \"all good\"",
+        "3 reason: <secret 13 bytes>",
+        "4 who: <personal 7 bytes>",
+        "5 clock: 1.0",
+        "6 odd: result 5, text <2 bytes> ff 00",
+        "7 speeds: list of 2",
+        "    [0]: 0.0",
+        "    [1]: 0.5",
+    ] {
+        assert!(
+            display.contains(needle),
+            "missing {needle:?} in:\n{display}"
+        );
+    }
+    let json = decoded.to_json().to_string();
+    for needle in [
+        r#""value":-4.5"#,
+        r#""value":7"#,
+        r#"{"code":0,"text":"all good"}"#,
+        r#"{"len":13,"redacted":"secret"}"#,
+        r#"{"len":7,"redacted":"personal"}"#,
+        r#"{"code":5,"hex":"ff00","len":2}"#,
+        r#"{"list":[0.0,0.5]}"#,
+    ] {
+        assert!(json.contains(needle), "missing {needle} in {json}");
+    }
+    let debug = format!("{decoded:?}");
+    for text in [&display, &json, &debug] {
+        assert!(
+            !text.contains("hidden") && !text.contains("Mallory"),
+            "{text}"
+        );
+    }
+    // Code that needs the text still gets it, explicitly.
+    match decoded.field("reason") {
+        Some(DecodedValue::Sensitive(s)) => assert_eq!(s.expose_text(), Some("hidden reason")),
+        other => panic!("{other:?}"),
+    }
+
+    let unhinted = RawMessage {
+        type_id: 1,
+        fields: vec![
+            RawField::f64(0, 2.0),
+            RawField::uint(1, 300),
+            RawField::bytes(2, vec![0x04, 0x01]),
+            RawField::new(5, RawValue::Zero),
+        ],
+    };
+    let decoded = decode(&set, &unhinted);
+    let all = decoded.anomalies.join("\n");
+    for needle in [
+        "speed: kind f32 on wire 5 was parsed without hints",
+        "outcome: kind result on wire 6 was parsed without hints",
+        "level: wire 3 does not fit kind byte",
+    ] {
+        assert!(all.contains(needle), "missing {needle:?} in {all}");
+    }
+    assert_eq!(decoded.anomalies.len(), 3, "{all}");
+    assert!(decoded.to_string().contains("5 clock: 0.0"));
 }

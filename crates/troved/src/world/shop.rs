@@ -8,7 +8,7 @@
 //! | `RequestBalanceUpdate()` | none: S1 answered none of 15 |
 //! | `UpdateFeaturedProduct()` (field 4 = 109, on another entity) | none: S1 answered none |
 //! | `RequestPaymentMethods()` | `HandlePaymentMethods` with S1's five bytes |
-//! | `RequestPurchase(string product, string currency, int -1)` | a class product: the class is granted and made active (`crate::world::host::WorldHost::buy_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, and in one frame the grant's class events, `OnGrantComplete` and the own update with the class's ability bar; a class already owned: `HandlePurchaseUpdate` alone; anything else: the refusal form S1 showed, when the product books carry it, else nothing |
+//! | `RequestPurchase(string product, string currency, int -1)` | a class product: the class is granted and made active (`crate::world::host::WorldHost::purchase_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, and in one frame the grant's class events, `OnGrantComplete` and the update of the buyer's own entity: a built player's rebuilt class, as after a switch, or the class marked owned with the class template's ability bar where one exists; a class already owned: `HandlePurchaseUpdate` alone; anything else: the refusal form S1 showed, when the product books carry it, else nothing |
 //!
 //! The purchase's forms and their order follow the class coin's grant of S1 (s1-gameplay-messages
 //! section 2): no class was bought in S1, so the reply to a store purchase of a class is INFERRED
@@ -124,16 +124,18 @@ pub fn answer(request: &Request, books: Option<&ProductBooks>, own: u64) -> Vec<
     }
 }
 
-/// How a purchase ended, as the world host reports it.
+/// How a purchase ended, as the buyer's connection answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bought {
-    /// The class was granted and made active: its wire number and, with class templates, the
-    /// ability bar rendered for the player.
+    /// The class was granted and made active: its wire number and the update of the buyer's own
+    /// entity that goes with the grant.
     Granted {
         /// The class's wire number.
         class: i64,
-        /// The ability bar of the own update.
-        bar: Option<Vec<u8>>,
+        /// The own update: for a player troved builds, its class rebuilt as after a switch;
+        /// otherwise the class marked owned, with the class template's ability bar where one
+        /// exists ([`protocol::bought_class_update`]). `None` sends none.
+        update: Option<RawMessage>,
     },
     /// The player owned the class already: nothing changed.
     Owned,
@@ -148,17 +150,17 @@ pub fn purchase_frames(
     currency: &[u8],
     bought: &Bought,
 ) -> Vec<Vec<RawMessage>> {
-    let update = protocol::purchase_update(
+    let purchased = protocol::purchase_update(
         own,
         products::purchase_granted(product, currency, &products::transaction_id()),
     );
     match bought {
-        Bought::Owned => vec![vec![update]],
-        Bought::Granted { class, bar } => {
+        Bought::Owned => vec![vec![purchased]],
+        Bought::Granted { class, update } => {
             let mut grant = protocol::class_grant_reply(own, *class);
             grant.push(protocol::grant_complete(own, 0, 0));
-            grant.push(protocol::bought_class_update(own, *class, bar.as_deref()));
-            vec![vec![update], grant]
+            grant.extend(update.iter().cloned());
+            vec![vec![purchased], grant]
         }
     }
 }
@@ -260,14 +262,17 @@ mod tests {
 
     #[test]
     fn a_bought_class_is_answered_as_the_coins_grant_was() {
+        // The buyer's own update as the connection made it: here the generic profile's, the
+        // class template's bar beside the class marked owned.
         let bar = vec![0xbe, 0x01, 0xae, 0x3c, 0x08, 0x1e];
+        let own_update = protocol::bought_class_update(77, 6, Some(&bar));
         let frames = purchase_frames(
             77,
             b"PLAYERCLASS_ZQ",
             b"ZQC",
             &Bought::Granted {
                 class: 6,
-                bar: Some(bar.clone()),
+                update: Some(own_update.clone()),
             },
         );
         assert_eq!(frames.len(), 2);
@@ -291,10 +296,24 @@ mod tests {
             panic!("{grant:?}");
         };
         assert_eq!(payload.as_ref(), [0x02, 0x02, 0x00]);
+        // The own update closes the grant's frame, as given.
+        assert_eq!(frames[1].len(), 5);
+        assert_eq!(frames[1][4], own_update);
         assert_eq!(
             protocol::parse_own_class_update(&frames[1][4]),
             Some((77, 6, Some(bar)))
         );
+        // Without one, the grant's events go alone.
+        let frames = purchase_frames(
+            77,
+            b"PLAYERCLASS_ZQ",
+            b"ZQC",
+            &Bought::Granted {
+                class: 6,
+                update: None,
+            },
+        );
+        assert_eq!(frames[1].len(), 4);
         // Owned already: the purchase update alone.
         let frames = purchase_frames(77, b"PLAYERCLASS_ZQ", b"ZQC", &Bought::Owned);
         assert_eq!(frames.len(), 1);

@@ -36,8 +36,8 @@ fn catalog_loads() {
     let catalog = catalog();
     // STABLE-103-455-A-339046 (S1) and STABLE-103-457-A-339204, the patch of 2026-10-21.
     assert_eq!(catalog.profiles().count(), 2);
-    // p1-103-455 is checked in tests/p1_103_455.rs.
-    assert_eq!(catalog.schema_sets().count(), 2);
+    // p1-103-455 is checked in tests/p1_103_455.rs, exe-103-457 in tests/exe_103_457.rs.
+    assert_eq!(catalog.schema_sets().count(), 3);
     let set = catalog.schema_set("p1-103-453").expect("set");
     assert_eq!(set.types().count(), 40);
     assert_eq!(set.inner_types().count(), 8);

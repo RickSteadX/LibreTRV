@@ -32,6 +32,14 @@
 //! key's slot type and uses the item in that global inventory slot (400 + i is ability bar slot i,
 //! 700 + i class inventory slot i, 200 + i block inventory slot i), and the jump needs `abilities/jump/multi` bound at slot type 40,
 //! which only the authority does (player-build.md sections 1 to 3).
+//!
+//! The other players get the same entity with the player's current health, less what only its
+//! owner gets ([`PlayerBuilder::others_entity`], [`trove_entity::others_view`]): 0x02 keeps field
+//! 22, 0x14 the active class, 0x192 none of its blocks, and every other component is the own one,
+//! the ability bar and the class inventory with the entities their pointers build. A class
+//! switch's components go to them the same way ([`PlayerBuilder::class_change_components`]).
+//! The rule is OBSERVED on strangers' entities; that the real client takes this entity is UNKNOWN
+//! until two built players meet (R4 of docs/refactor.md).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,7 +49,7 @@ use tracing::error;
 use trove_codec::RawMessage;
 use trove_content::Install;
 use trove_content::tables::{self, ClassLook, Skin};
-use trove_entity::{Body, BuildError, EntityBuilder, Obj, Val};
+use trove_entity::{Body, BuildError, EntityBuilder, Obj, ReadError, Val};
 
 use super::{CapturedEntryContent, EntryContext, OwnIds, PlayerProfile, WorldEntryContent};
 use crate::protocol;
@@ -318,7 +326,7 @@ pub struct ClassBody {
     pub weapon: Option<Equippable>,
 }
 
-/// Why the builder cannot load.
+/// Why the builder cannot load, or cannot build the others' view of a player.
 #[derive(Debug, thiserror::Error)]
 pub enum PlayerBuilderError {
     /// A class prefab or skin is missing or unreadable.
@@ -332,6 +340,9 @@ pub enum PlayerBuilderError {
     /// A body does not fit the client's class (a bug in the builder).
     #[error("building component: {0}")]
     Build(#[from] BuildError),
+    /// A built body does not read back for the others' view (a bug in the builder).
+    #[error("the others' view: {0}")]
+    Read(#[from] ReadError),
 }
 
 /// Builds players' own entities (module docs).
@@ -526,6 +537,61 @@ impl PlayerBuilder {
         ids: &OwnIds,
         social_id: i64,
     ) -> Result<Vec<u8>, BuildError> {
+        self.entity(profile, ids, social_id, f64::from(self.stats.max_health()))
+    }
+
+    /// The entity other players get of the player (module docs), as `WORLD_PLAYER_FULL_DATA`
+    /// field 1 carries it: its own entity ([`PlayerBuilder::own`]) with the profile's current
+    /// health in 0x02 field 22 (full when it has none) and its facing in 0x2E field 6, without
+    /// what only its owner gets ([`trove_entity::others_view`]). The ids are the own entity's, so
+    /// that every client names the player's abilities alike.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayerBuilderError::Build`] when a body does not fit the client's class and
+    /// [`PlayerBuilderError::Read`] when one does not read back, both bugs here.
+    pub fn others_entity(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+        social_id: i64,
+    ) -> Result<Vec<u8>, PlayerBuilderError> {
+        let health = profile
+            .health
+            .filter(|health| health.is_finite())
+            .unwrap_or_else(|| f64::from(self.stats.max_health()));
+        let own = self.entity(profile, ids, social_id, health)?;
+        Ok(trove_entity::others_view(&own)?)
+    }
+
+    /// The components a class switch rewrites ([`PlayerBuilder::class_switch`]) as the other
+    /// players get them, for a `WORLD_ENTITY_UPDATE` of the player's entity: each body without
+    /// what only its owner gets ([`trove_entity::others_body`]), so 0x14 holds the active class
+    /// alone and the others are the switcher's. Each is the body the others' entity
+    /// ([`PlayerBuilder::others_entity`]) then holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`PlayerBuilder::others_entity`].
+    pub fn class_change_components(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+    ) -> Result<Vec<(u64, Vec<u8>)>, PlayerBuilderError> {
+        self.class_switch(profile, ids)?
+            .into_iter()
+            .map(|(wire, body)| Ok((wire, trove_entity::others_body(wire, &body)?)))
+            .collect()
+    }
+
+    /// The own entity with `health` as the current health.
+    fn entity(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+        social_id: i64,
+        health: f64,
+    ) -> Result<Vec<u8>, BuildError> {
         let id = i64::try_from(ids.entity).unwrap_or(i64::MAX);
         let layout = self.layout(profile.active_class, fresh_ids(ids));
         let mut by_class: BTreeMap<u64, Body> = self
@@ -550,7 +616,7 @@ impl PlayerBuilder {
                     entity.push(&transform(profile.position, profile.facing)?);
                 }
                 0x02 => {
-                    entity.push(&self.health()?);
+                    entity.push(&self.health(health)?);
                 }
                 0x0e => {
                     let mut body = Body::new(0x0e)?;
@@ -669,10 +735,10 @@ impl PlayerBuilder {
         Ok(Some(rig))
     }
 
-    /// Full health and energy.
-    fn health(&self) -> Result<Body, BuildError> {
+    /// `current` health and full energy.
+    fn health(&self, current: f64) -> Result<Body, BuildError> {
         let mut body = Body::new(0x02)?;
-        body.set(22, Val::F64(f64::from(self.stats.max_health())))?;
+        body.set(22, Val::F64(current))?;
         body.set(5, Val::F32(self.stats.max_energy()))?;
         Ok(body)
     }
@@ -697,8 +763,9 @@ pub enum BuiltEntryError {
 /// its own entity built for it as field 2 of its `WORLD_LOCAL_PLAYER_LOADED`. Nothing of a captured
 /// profile reaches any player, so it may be served beyond loopback.
 ///
-/// The other players are shown through troved's minimal entity for now
-/// ([`WorldEntryContent::others_view`] is `None`).
+/// The other players get each player's entity as [`PlayerBuilder::others_entity`] builds it, and
+/// its class switches as [`PlayerBuilder::class_change_components`] does
+/// ([`WorldEntryContent::others_entity`], [`WorldEntryContent::class_change_components`]).
 pub struct BuiltEntryContent {
     shared: Arc<CapturedEntryContent>,
     players: Arc<PlayerBuilder>,
@@ -821,6 +888,33 @@ impl WorldEntryContent for BuiltEntryContent {
         self.players
             .class_switch(profile, ids)
             .inspect_err(|build| error!(%build, "the class switch could not be built"))
+            .ok()
+    }
+
+    fn others_entity(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+        social_id: i64,
+    ) -> Option<Vec<u8>> {
+        self.players
+            .others_entity(profile, ids, social_id)
+            .inspect_err(
+                |error| error!(%error, "the others' entity of a player could not be built"),
+            )
+            .ok()
+    }
+
+    fn class_change_components(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+    ) -> Option<Vec<(u64, Vec<u8>)>> {
+        self.players
+            .class_change_components(profile, ids)
+            .inspect_err(|error| {
+                error!(%error, "the others' view of a class switch could not be built");
+            })
             .ok()
     }
 
@@ -997,14 +1091,18 @@ fn equipment(layout: &Layout<'_>, placeable: Option<i64>) -> Result<Body, BuildE
     Ok(body)
 }
 
+/// Synthetic class bodies and builders for the tests of other modules: made-up values only, no
+/// install.
 #[cfg(test)]
-mod tests {
-    use trove_content::binfab::{self, Value};
+pub(crate) mod testing {
     use trove_content::tables::SkinPart;
 
     use super::*;
 
-    fn knight() -> ClassBody {
+    /// A made-up class body: the medium skeleton and animation set of a class named `zq`, a skin
+    /// of two parts with the head at half scale, two abilities (slot types 17 and 15) and a
+    /// starter weapon (slot type 0).
+    pub(crate) fn knight() -> ClassBody {
         let part = |model: &str, point: &str| SkinPart {
             model: model.into(),
             attach_point: point.into(),
@@ -1048,9 +1146,11 @@ mod tests {
         }
     }
 
-    fn builder() -> PlayerBuilder {
+    /// A builder of the [`knight`] body for each class of `classes` (wire numbers), with dodge,
+    /// jump and the block tool as the generic abilities, two blocks and troved's base stats.
+    pub(crate) fn builder_of(classes: &[i64]) -> PlayerBuilder {
         PlayerBuilder::from_parts(
-            [(0, knight())].into(),
+            classes.iter().map(|class| (*class, knight())).collect(),
             vec![
                 item("ability_dodge", Some(20)),
                 item("abilities/jump/multi", Some(40)),
@@ -1063,6 +1163,26 @@ mod tests {
             BaseStats::troved(),
         )
     }
+
+    /// The builder of the knight (class 0) alone.
+    pub(crate) fn builder() -> PlayerBuilder {
+        builder_of(&[0])
+    }
+
+    /// The synthetic shared entry with players built by `players`, new ones starting as knights.
+    pub(crate) fn content(players: PlayerBuilder) -> BuiltEntryContent {
+        let shared = super::super::assembled::testing::shared_entry();
+        BuiltEntryContent::new(shared, Arc::new(players), 0).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trove_content::binfab::{self, Value};
+    use trove_entity::{ComponentView, EntityView, FieldDef, PRIVATE_SLOTS, Schema};
+
+    use super::testing::*;
+    use super::*;
 
     fn component<'e>(entity: &'e binfab::Entity<&[u8]>, wire: u64) -> binfab::Document<'e> {
         let doc = binfab::parse_sections(entity.component(wire).expect("component"));
@@ -1331,5 +1451,270 @@ mod tests {
         let own = binfab::parse_sections(entity.component(0x00).unwrap());
         assert!(own.is_complete());
         assert_eq!(own.sections[1].str(2), Some("Zq"));
+    }
+
+    /// The components whose bodies differ between `a` and `b`, in `a`'s order.
+    fn differing(a: &EntityView<'_>, b: &EntityView<'_>) -> Vec<u64> {
+        a.components()
+            .iter()
+            .filter(|c| b.component(c.wire()).map(ComponentView::body) != Some(c.body()))
+            .map(ComponentView::wire)
+            .collect()
+    }
+
+    #[test]
+    fn the_others_see_the_player_without_what_only_it_gets() {
+        let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
+            .facing(1.0)
+            .with_health(Some(617.25))
+            .with_owned([4]);
+        let ids = OwnIds {
+            entity: 77,
+            embedded: vec![300, 301, 302, 303, 304, 305],
+        };
+        let players = builder();
+        let own_blob = players.own(&profile, &ids, 7).unwrap();
+        let blob = players.others_entity(&profile, &ids, 7).unwrap();
+        let own = EntityView::parse(&own_blob).unwrap();
+        let others = EntityView::parse(&blob).unwrap();
+        // The kind byte, the id, every component in order with its sections and their ENDs.
+        assert_eq!((others.kind(), others.id()), (PLAYER_KIND, 77));
+        let wires: Vec<u64> = OWN_COMPONENTS.iter().map(|(w, _)| *w).collect();
+        assert_eq!(others.wires().collect::<Vec<_>>(), wires);
+        for (wire, sections) in OWN_COMPONENTS {
+            let component = others.component(wire).unwrap();
+            assert_eq!(component.sections().len(), sections, "{wire:#x}");
+            let notes = own.component(wire).unwrap().notes();
+            assert_eq!(component.notes(), notes, "{wire:#x}");
+        }
+        // Three components lose what only the owner gets; the others are the own entity's.
+        assert_eq!(differing(&own, &others), [0x192, 0x14, 0x02]);
+        let class = others.component(0x14).unwrap();
+        assert_eq!(
+            (class.fields(0), class.field(2)),
+            (vec![2], Some(Val::Int(0)))
+        );
+        let health = others.component(0x02).unwrap();
+        assert_eq!(health.fields(0), [22]);
+        assert_eq!(health.field(22), Some(Val::F64(617.25)));
+        assert_eq!(
+            own.component(0x02).unwrap().field(22),
+            Some(Val::F64(1000.0))
+        );
+        assert_eq!(others.component(0x192).unwrap().body(), [0x1e]);
+        // Still there: the name and the social id, the place and the facing, the bar's
+        // abilities and the weapon, built by the client from their prefabs with the own ids.
+        let entity = others.component(0x00).unwrap();
+        assert_eq!(entity.get(1, 2), Some(Val::Str("Zq Player".into())));
+        assert_eq!(entity.get(1, 3), Some(Val::I64(7)));
+        let transform = others.component(0x2e).unwrap();
+        assert_eq!(
+            transform.get(0, 0),
+            Some(Val::Floats(vec![63.5, 91.0, 64.5]))
+        );
+        assert_eq!(
+            transform.get(0, 6),
+            Some(Val::Floats(protocol::yaw_quaternion(1.0).to_vec()))
+        );
+        let Some(Val::List(slots)) = others.component(0x194).unwrap().get(0, 0) else {
+            panic!("the bar's slots");
+        };
+        assert_eq!(slots.len(), BAR_SLOTS);
+        let prefab = |slot: &Val| match slot {
+            Val::Obj(obj) => match obj.get(0, 0) {
+                Some(Val::Prefab { path, id, .. }) => Some((path.clone(), *id)),
+                _ => None,
+            },
+            _ => None,
+        };
+        assert_eq!(
+            prefab(&slots[3]),
+            Some(("abilities/jump/multi".into(), 303))
+        );
+        let Some(Val::List(gear)) = others.component(0x1c0).unwrap().get(0, 0) else {
+            panic!("the class inventory's slots");
+        };
+        assert_eq!(
+            prefab(&gear[0]),
+            Some(("equipment/starterweapon_zq".into(), 305))
+        );
+        // No field of a component's own sections that only the owner gets is left.
+        let schema = Schema::get();
+        for component in others.components() {
+            let Some(def) = schema.component(component.wire()) else {
+                continue;
+            };
+            for section in 0..component.sections().len() {
+                for num in component.fields(section) {
+                    assert!(
+                        !def.field(section, num).is_some_and(FieldDef::owner_only),
+                        "{:#x} s{section} f{num}",
+                        component.wire()
+                    );
+                }
+            }
+        }
+        // Without a current health in the profile, and with one that is not a number, the others
+        // see full health.
+        for health in [None, Some(f64::NAN)] {
+            let blob = players
+                .others_entity(&profile.clone().with_health(health), &ids, 7)
+                .unwrap();
+            let others = EntityView::parse(&blob).unwrap();
+            assert_eq!(
+                others.component(0x02).unwrap().field(22),
+                Some(Val::F64(1000.0))
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_change_sends_the_others_what_their_view_then_holds() {
+        let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]);
+        let ids = OwnIds {
+            entity: 5,
+            embedded: vec![900, 901, 902, 903, 904, 905],
+        };
+        let players = builder();
+        let switched = players.class_switch(&profile, &ids).unwrap();
+        let change = players.class_change_components(&profile, &ids).unwrap();
+        let blob = players.others_entity(&profile, &ids, 7).unwrap();
+        let others = EntityView::parse(&blob).unwrap();
+        let wires: Vec<u64> = change.iter().map(|(w, _)| *w).collect();
+        assert_eq!(wires, [0x14, 0x50, 0x52, 0x178, 0x194, 0x1c0, 0x84]);
+        for ((wire, body), (_, own)) in change.iter().zip(&switched) {
+            assert_eq!(body, others.component(*wire).unwrap().body(), "{wire:#x}");
+            // Only the class progression loses fields: the levels, the starter flag, ownership.
+            assert_eq!(body == own, *wire != 0x14, "{wire:#x}");
+        }
+        let class = ComponentView::parse(0x14, &change[0].1).unwrap();
+        assert_eq!(
+            (class.fields(0), class.field(2)),
+            (vec![2], Some(Val::Int(0)))
+        );
+    }
+
+    #[test]
+    fn no_field_the_others_get_holds_a_nested_owner_only_field() {
+        // The projection leaves out a component's own fields (the census counts no other), so it
+        // relies on this: no field of a player's components that the others get holds, at any
+        // depth, a nested class with an owner-only field (trove-entity's project.rs).
+        let schema = Schema::get();
+        fn holds(schema: &Schema, class: &str, seen: &mut Vec<String>) -> bool {
+            if seen.iter().any(|s| s == class) {
+                return false;
+            }
+            seen.push(class.to_owned());
+            let Some(def) = schema.class(class) else {
+                return false;
+            };
+            def.sections.iter().flatten().any(|field| {
+                field.owner_only() || named(field).any(|class| holds(schema, class, seen))
+            })
+        }
+        fn named(field: &FieldDef) -> impl Iterator<Item = &str> {
+            field
+                .class
+                .iter()
+                .chain(field.element.iter().filter_map(|e| e.class.as_ref()))
+                .map(String::as_str)
+        }
+        let mut checked = 0;
+        for (wire, _) in OWN_COMPONENTS {
+            let Some(def) = schema.component(wire) else {
+                continue;
+            };
+            for (section, fields) in def.sections.iter().enumerate() {
+                for field in fields {
+                    let private = section == 0 && field.num == 0 && PRIVATE_SLOTS.contains(&wire);
+                    if field.owner_only() || field.never_sent() || private {
+                        continue;
+                    }
+                    for class in named(field) {
+                        checked += 1;
+                        assert!(
+                            !holds(schema, class, &mut Vec::new()),
+                            "{wire:#x} s{section} f{}",
+                            field.num
+                        );
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn every_class_is_seen_by_the_others_as_built() {
+        // The install's classes: the others' entity of every one reads whole, differs from the
+        // own one in 0x192, 0x14 and 0x02 only, and holds the class change's components.
+        let Some(install) = install() else { return };
+        let players = PlayerBuilder::load(&install, BaseStats::troved()).expect("loads");
+        for (number, stem) in CLASS_NUMBERS {
+            let profile = PlayerProfile::new("Zq", number, [63.5, 91.0, 64.5])
+                .facing(2.0)
+                .with_health(Some(500.0));
+            let ids = OwnIds {
+                entity: 9,
+                embedded: Vec::new(),
+            };
+            let own_blob = players.own(&profile, &ids, 7).unwrap();
+            let blob = players
+                .others_entity(&profile, &ids, 7)
+                .unwrap_or_else(|e| panic!("{stem}: {e}"));
+            let own = EntityView::parse(&own_blob).unwrap();
+            let others = EntityView::parse(&blob).unwrap_or_else(|e| panic!("{stem}: {e}"));
+            assert_eq!(others.components().len(), OWN_COMPONENTS.len(), "{stem}");
+            assert_eq!(differing(&own, &others), [0x192, 0x14, 0x02], "{stem}");
+            assert_eq!(others.component(0x192).unwrap().body(), [0x1e], "{stem}");
+            let change = players
+                .class_change_components(&profile, &ids)
+                .unwrap_or_else(|e| panic!("{stem}: {e}"));
+            for (wire, body) in &change {
+                assert_eq!(
+                    body,
+                    others.component(*wire).unwrap().body(),
+                    "{stem} {wire:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_content_gives_the_others_what_the_builder_builds() {
+        let built = content(builder());
+        let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
+            .facing(1.0)
+            .with_health(Some(617.25));
+        let ids = OwnIds {
+            entity: 77,
+            embedded: vec![300, 301, 302, 303, 304, 305],
+        };
+        let players = built.players();
+        let blob = built.others_entity(&profile, &ids, 7).unwrap();
+        assert_eq!(blob, players.others_entity(&profile, &ids, 7).unwrap());
+        assert_eq!(
+            built.class_change_components(&profile, &ids).unwrap(),
+            players.class_change_components(&profile, &ids).unwrap()
+        );
+        // The others' entity carries the social id the own entity got at the entry: the local
+        // account id of the entry context.
+        let entry = EntryContext::new(
+            3,
+            "hub",
+            trove_store::WorldKind::Hub,
+            7,
+            900_000_000_000_077,
+            77,
+            [63, 91, 64],
+        )
+        .with_profile(profile.clone(), ids.embedded.clone());
+        let loaded = built.player_loaded(&entry);
+        let own_blob = loaded[0].field(2).unwrap().value.as_bytes().unwrap();
+        let own = EntityView::parse(own_blob).unwrap();
+        let others = EntityView::parse(&blob).unwrap();
+        let social = |entity: &EntityView<'_>| entity.component(0x00).unwrap().get(1, 3);
+        assert_eq!(social(&own), Some(Val::I64(7)));
+        assert_eq!(social(&others), social(&own));
     }
 }

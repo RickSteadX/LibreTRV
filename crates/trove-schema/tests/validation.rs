@@ -746,3 +746,405 @@ fn struct_and_list_errors() {
         assert_issue(&issues, "all.yaml", needle);
     }
 }
+
+/// Every case is a field added to PING, refused with an issue in `all.yaml` that contains the needle.
+fn assert_field_problems(cases: &[(&str, &str)]) {
+    for (field, needle) in cases {
+        let (inner, messages) = struct_files(&format!("    - {field}\n"), CHAT);
+        let issues = problems(&Files {
+            inner: &inner,
+            messages: &messages,
+            ..GOOD
+        });
+        assert_issue(&issues, "all.yaml", needle);
+    }
+}
+
+/// Floats, bytes and results load, lists of them too. A float and a byte take no mark (the redactor has
+/// no pseudonym for a number); a result takes `secret` and `personal`, which cover its text, and not
+/// `account_id`.
+#[test]
+fn floats_bytes_and_results_load_with_their_marks() {
+    use trove_schema::{FieldKind, Sensitivity};
+
+    let (inner, messages) = struct_files(
+        "    - {num: 2, name: speed, kind: f32}
+    - {num: 3, name: level, kind: byte, optional: true}
+    - {num: 4, name: outcome, kind: result, sensitive: secret, optional: true}
+    - {num: 5, name: reason, kind: result, sensitive: personal, optional: true}
+    - {num: 6, name: speeds, kind: list, items: {kind: f32}, optional: true}
+    - {num: 7, name: reasons, kind: list, items: {kind: result}, sensitive: secret, optional: true}
+    - {num: 8, name: chat, kind: struct, message: CHAT}
+",
+        CHAT,
+    );
+    let catalog = load(&Files {
+        inner: &inner,
+        messages: &messages,
+        ..GOOD
+    })
+    .unwrap_or_else(|err| panic!("{err}"));
+    let set = catalog.schema_set("mini").expect("mini");
+    let ping = set.message("PING").expect("PING");
+    let field = |num: u32| ping.field(num).expect("field");
+    assert_eq!(
+        [2, 3, 4].map(|num| field(num).kind.clone()),
+        [FieldKind::F32, FieldKind::Byte, FieldKind::Result]
+    );
+    assert_eq!(
+        [4, 5, 7].map(|num| field(num).sensitive),
+        [
+            Sensitivity::Secret,
+            Sensitivity::Personal,
+            Sensitivity::Secret
+        ]
+    );
+    assert_eq!(field(6).kind.hinted(), Some(&FieldKind::F32));
+    assert_field_problems(&[
+        (
+            "{num: 2, name: bad, kind: f32, sensitive: secret}",
+            "sensitive: secret does not apply to kind f32",
+        ),
+        (
+            "{num: 2, name: bad, kind: byte, sensitive: personal}",
+            "sensitive: personal does not apply to kind byte",
+        ),
+        (
+            "{num: 2, name: bad, kind: byte, sensitive: account_id}",
+            "sensitive: account_id does not apply to kind byte",
+        ),
+        (
+            "{num: 2, name: bad, kind: result, sensitive: account_id}",
+            "sensitive: account_id does not apply to kind result",
+        ),
+        (
+            "{num: 2, name: bad, kind: list, items: {kind: f32}, sensitive: secret}",
+            "sensitive: secret does not apply to kind list",
+        ),
+        (
+            "{num: 2, name: bad, kind: byte, int: u8}",
+            "attribute(s) int do not apply to kind Byte",
+        ),
+        (
+            "{num: 2, name: bad, kind: result, const: 1}",
+            "const is only supported on int, bool, string and bytes fields",
+        ),
+        (
+            "{num: 2, name: bad, kind: f32, force_wire: varint}",
+            "force_wire only applies to int fields",
+        ),
+    ]);
+}
+
+/// `default` loads on int, bool, string, bytes, f32, f64 and byte fields with a value that fits (a float
+/// rounded to the nearest f32), and is refused with `const`, `optional` or `repeated` and on every other
+/// kind.
+#[test]
+fn defaults() {
+    use trove_schema::DefaultValue;
+
+    let (inner, messages) = struct_files(
+        "    - {num: 2, name: a, kind: int, int: i8, default: -128}
+    - {num: 3, name: b, kind: bool, default: true}
+    - {num: 4, name: c, kind: string, default: \"hi\"}
+    - {num: 5, name: d, kind: bytes, default: \"0a ff\"}
+    - {num: 6, name: e, kind: f32, default: 0.1}
+    - {num: 7, name: f, kind: f64, default: -2}
+    - {num: 8, name: g, kind: byte, default: 255}
+    - {num: 9, name: h, kind: string, sensitive: secret, default: \"\"}
+    - {num: 10, name: chat, kind: struct, message: CHAT}
+",
+        CHAT,
+    );
+    let catalog = load(&Files {
+        inner: &inner,
+        messages: &messages,
+        ..GOOD
+    })
+    .unwrap_or_else(|err| panic!("{err}"));
+    let ping = catalog
+        .schema_set("mini")
+        .and_then(|set| set.message("PING"))
+        .expect("PING");
+    let defaults: Vec<Option<DefaultValue>> = (2..=9)
+        .map(|num| ping.field(num).and_then(|f| f.default.clone()))
+        .collect();
+    assert_eq!(
+        defaults,
+        [
+            DefaultValue::Int(-128),
+            DefaultValue::Bool(true),
+            DefaultValue::Str("hi".into()),
+            DefaultValue::Bytes(vec![0x0a, 0xff]),
+            DefaultValue::F32(0.1f32.to_bits()),
+            DefaultValue::F64((-2.0f64).to_bits()),
+            DefaultValue::Byte(255),
+            DefaultValue::Str(String::new()),
+        ]
+        .map(Some)
+    );
+    assert_eq!(ping.field(0).and_then(|f| f.default.clone()), None);
+    let only = "default is only supported on int, bool, string, bytes, f32, f64 and byte fields";
+    assert_field_problems(&[
+        (
+            "{num: 2, name: bad, kind: int, int: u8, default: 256}",
+            "PING.fields[2].default: default 256 does not fit u8",
+        ),
+        (
+            "{num: 2, name: bad, kind: byte, default: -1}",
+            "does not fit a byte (0 to 255)",
+        ),
+        (
+            "{num: 2, name: bad, kind: f32, default: 1.0e300}",
+            "does not fit an f32",
+        ),
+        (
+            "{num: 2, name: bad, kind: bool, default: 1}",
+            "default has the wrong YAML type for kind bool",
+        ),
+        (
+            "{num: 2, name: bad, kind: string, default: 5}",
+            "default has the wrong YAML type for kind string",
+        ),
+        (
+            "{num: 2, name: bad, kind: f64, default: \"1.5\"}",
+            "default has the wrong YAML type for kind f64",
+        ),
+        (
+            "{num: 2, name: bad, kind: bytes, default: \"0g\"}",
+            "a bytes default is hex text",
+        ),
+        (
+            "{num: 2, name: bad, kind: int, int: u8, const: 1, default: 1}",
+            "a field with a const takes no default",
+        ),
+        (
+            "{num: 2, name: bad, kind: f32, optional: true, default: 1}",
+            "an optional field takes no default",
+        ),
+        (
+            "{num: 2, name: bad, kind: int, int: u8, repeated: true, default: 1}",
+            "a repeated field takes no default",
+        ),
+        ("{num: 2, name: bad, kind: result, default: 1}", only),
+        (
+            "{num: 2, name: bad, kind: list, items: {kind: f32}, default: 1}",
+            only,
+        ),
+        ("{num: 2, name: bad, kind: struct, default: 1}", only),
+        ("{num: 2, name: bad, kind: any, default: 1}", only),
+        (
+            "{num: 2, name: bad, kind: blob, codec: Nope, default: 1}",
+            only,
+        ),
+    ]);
+}
+
+/// `provenance.exe` holds addresses in the exe, each `0x` and 1 to 16 hex digits.
+#[test]
+fn exe_provenance() {
+    let with_exe = |exe: &str| {
+        TYPES.replace(
+            "provenance: {source: test, exe_hits: 10}",
+            &format!("provenance: {{source: test, exe_hits: 10, exe: {{{exe}}}}}"),
+        )
+    };
+    let types = with_exe(
+        "ctor: \"0x1409a0430\", vtable: \"0x141084B80\", struct_vtable: \"0x0\", \
+         schema_builder: \"0xFFFFFFFFFFFFFFFF\", handlers: [\"0x140256390\"], \
+         builders: [\"0x140255610\", \"0x140256390\"]",
+    );
+    let catalog = load(&Files {
+        types: &types,
+        ..GOOD
+    })
+    .unwrap_or_else(|err| panic!("{err}"));
+    let set = catalog.schema_set("mini").expect("mini");
+    let exe = set
+        .type_by_name("WRAP")
+        .and_then(|t| t.provenance.exe.clone())
+        .expect("exe provenance");
+    assert_eq!(
+        (exe.ctor, exe.vtable, exe.struct_vtable, exe.schema_builder),
+        (
+            Some(0x1_409a_0430),
+            Some(0x1_4108_4b80),
+            Some(0),
+            Some(u64::MAX)
+        )
+    );
+    assert_eq!(exe.handlers, [0x1_4025_6390]);
+    assert_eq!(exe.builders, [0x1_4025_5610, 0x1_4025_6390]);
+    assert_eq!(
+        set.type_by_name("PING")
+            .and_then(|t| t.provenance.exe.as_ref()),
+        None
+    );
+    for (exe, needle) in [
+        (
+            "ctor: \"1409a0430\"",
+            "WRAP.provenance.exe.ctor: `1409a0430` is not an address",
+        ),
+        ("vtable: \"0x\"", "WRAP.provenance.exe.vtable"),
+        (
+            "struct_vtable: \"0x10000000000000000\"",
+            "WRAP.provenance.exe.struct_vtable",
+        ),
+        (
+            "schema_builder: \"0x+1\"",
+            "WRAP.provenance.exe.schema_builder",
+        ),
+        (
+            "handlers: [\"0x1\", \"nope\"]",
+            "WRAP.provenance.exe.handlers[1]: `nope` is not an address",
+        ),
+        ("builders: [\"0x1g\"]", "WRAP.provenance.exe.builders[0]"),
+        ("typo: \"0x1\"", "unknown field `typo`"),
+    ] {
+        let types = with_exe(exe);
+        let issues = problems(&Files {
+            types: &types,
+            ..GOOD
+        });
+        assert_issue(&issues, "types.yaml", needle);
+    }
+}
+
+/// Loads GOOD with `netevents.yaml` holding `events`.
+fn load_net_events(events: &str) -> Result<Catalog, LoadError> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), &GOOD);
+    fs::write(dir.path().join("schemas/mini/netevents.yaml"), events).expect("write");
+    Catalog::load(dir.path())
+}
+
+/// `netevents.yaml` is optional; its names are the strings the client compares (not empty, no
+/// whitespace), each with an optional u32 component and lists of parameter lists in the kind words.
+#[test]
+fn net_events() {
+    use trove_schema::ParamKind;
+
+    let catalog = load(&GOOD).unwrap_or_else(|err| panic!("{err}"));
+    let set = catalog.schema_set("mini").expect("mini");
+    assert_eq!(set.net_events().count(), 0, "no file, no events");
+
+    let events = "SetRotationLocal:
+  component: 23
+  params_handled:
+    - [quaternion]
+  params_sent:
+    - [quaternion]
+    - []
+OnTransfer:
+  params_handled:
+    - [int64, result, \"list[int,string]\"]
+  notes: \"handled only\"
+";
+    let catalog = load_net_events(events).unwrap_or_else(|err| panic!("{err}"));
+    let set = catalog.schema_set("mini").expect("mini");
+    let names: Vec<&str> = set.net_events().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["OnTransfer", "SetRotationLocal"], "sorted by name");
+    let rotation = set.net_event("SetRotationLocal").expect("event");
+    assert_eq!(rotation.component, Some(23));
+    assert_eq!(rotation.params_handled, [vec![ParamKind::Quaternion]]);
+    assert_eq!(
+        rotation.params_sent,
+        [vec![ParamKind::Quaternion], Vec::new()]
+    );
+    let transfer = set.net_event("OnTransfer").expect("event");
+    assert_eq!(
+        (transfer.component, transfer.notes.as_str()),
+        (None, "handled only")
+    );
+    assert_eq!(
+        transfer.params_handled,
+        [vec![
+            ParamKind::Int64,
+            ParamKind::Result,
+            ParamKind::ListIntString
+        ]]
+    );
+    assert!(transfer.params_sent.is_empty());
+
+    for (events, needle) in [
+        (
+            "\"Set Rotation\":\n  component: 1\n",
+            "\"Set Rotation\": a net event name is the string the client compares",
+        ),
+        (
+            "\"\":\n  component: 1\n",
+            "a net event name is the string the client compares",
+        ),
+        (
+            "A:\n  params_sent:\n    - [int, \"uint?\"]\n",
+            "A.params_sent[0][1]: unknown parameter kind `uint?`",
+        ),
+        (
+            "A:\n  params_handled:\n    - [\"list<int>\"]\n",
+            "unknown parameter kind `list<int>`",
+        ),
+        (
+            "A:\n  params_handled:\n    - [int]\n    - [int]\n",
+            "A.params_handled[1]: the same parameter list as params_handled[0]",
+        ),
+        ("A:\n  component: -1\n", "expected u32"),
+        ("A:\n  component: 4294967296\n", "expected u32"),
+        ("A:\n  handler: 3\n", "unknown field `handler`"),
+        ("A: {}\nA: {}\n", "duplicate key `A`"),
+    ] {
+        match load_net_events(events) {
+            Ok(_) => panic!("expected {needle:?} for {events:?}"),
+            Err(err) => {
+                let issues: Vec<String> = err.issues().iter().map(ToString::to_string).collect();
+                assert_issue(&issues, "netevents.yaml", needle);
+            }
+        }
+    }
+}
+
+/// A float or a result needs a type id for its hint, so a nested message without one cannot hold it;
+/// and the types that share an id must read the fields they both name alike, since one hint table
+/// serves them.
+#[test]
+fn floats_and_results_need_a_place_for_their_hints() {
+    let messages = MESSAGES.replace(
+        "    - {num: 0, name: account, kind: int, int: u64, sensitive: account_id}\n",
+        "    - {num: 0, name: account, kind: int, int: u64, sensitive: account_id}\n    - {num: 1, name: speeds, kind: list, items: {kind: f32}}\n",
+    );
+    let issues = problems(&Files {
+        messages: &messages,
+        ..GOOD
+    });
+    assert_issue(
+        &issues,
+        "all.yaml",
+        "PERSON.fields (num 1): kind f32 needs a type id for its hint, and PERSON has none",
+    );
+
+    // OTHER is a top-level type with INNER_A's id.
+    let types = format!(
+        "{TYPES}OTHER:\n  id: \"0x00000010\"\n  direction: s2c\n  connection: as\n  provenance: {{source: t}}\n"
+    );
+    for (other, conflict) in [
+        ("{num: 0, name: text, kind: result}", true),
+        ("{num: 0, name: text, kind: string}", false),
+        ("{num: 1, name: speed, kind: f32}", false),
+    ] {
+        let messages = format!("{MESSAGES}OTHER:\n  fields:\n    - {other}\n");
+        let files = Files {
+            types: &types,
+            messages: &messages,
+            ..GOOD
+        };
+        if conflict {
+            assert_issue(
+                &problems(&files),
+                "all.yaml",
+                "OTHER.fields (num 0): type 0x00000010 is also INNER_A, whose field 0 is string (unhinted), \
+                 here result (hinted result)",
+            );
+        } else {
+            load(&files).unwrap_or_else(|err| panic!("{other}: {err}"));
+        }
+    }
+}

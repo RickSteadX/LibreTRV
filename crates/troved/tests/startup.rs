@@ -1049,12 +1049,16 @@ fn the_generic_profile_and_the_loopback_rule() {
 fn component_stubs_cut_the_others_view() {
     use std::os::unix::fs::PermissionsExt;
 
+    use troved::world::content::{OwnIds, PlayerProfile};
+
+    const STUB_MARKER: &[u8] = b"zq.stub.marker.startup";
+
     let fixture = Fixture::new();
     let content = fixture.dir.path().join("content");
     std::fs::create_dir(&content).unwrap();
     std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (shared, template) = profile::write_pair(&content, b"zq.template.marker.stubs", true);
-    let stubs = profile::write_stubs(&content, b"zq.stub.marker.startup");
+    let stubs = profile::write_stubs(&content, STUB_MARKER);
     let with = |stubs: Option<&Path>| {
         let mut keys = format!(
             "  content: placeholder\n  entry_content: {}\n  profile_template: {}\n",
@@ -1083,8 +1087,20 @@ fn component_stubs_cut_the_others_view() {
         .summary()
         .clone();
     assert_eq!((others.components, others.from_stubs), (7, 2));
-    let view = prepared.world_entry().unwrap().others_view().unwrap();
-    assert_eq!(view.summary().from_stubs, 2);
+    // The entry content served shows the others that view, the stub of 0x84 in it.
+    let player = PlayerProfile::new("Zq", profile::STARTER, [0.5, 85.0, 0.5]);
+    let ids = OwnIds {
+        entity: 9,
+        embedded: Vec::new(),
+    };
+    let entity = prepared
+        .world_entry()
+        .unwrap()
+        .others_entity(&player, &ids, 1)
+        .unwrap();
+    let assembled = prepared.assembled.as_ref().unwrap();
+    assert_eq!(entity, assembled.others().render(&player, &ids));
+    assert!(entity.windows(STUB_MARKER.len()).any(|w| w == STUB_MARKER));
     let debug = format!("{prepared:?}");
     assert!(debug.contains("ComponentStubs"), "{debug}");
     assert!(!debug.contains("zq."), "{debug}");

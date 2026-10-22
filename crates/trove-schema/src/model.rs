@@ -69,6 +69,27 @@ pub struct Provenance {
     pub exe_hits: Option<u32>,
     /// Build ids on which a capture confirmed this entry (empty until then).
     pub verified_on: Vec<String>,
+    /// Where the build's exe implements the type, when it was read from the exe.
+    pub exe: Option<ExeProvenance>,
+}
+
+/// Where a build's exe implements a message type: the addresses the exe extraction found
+/// (docs/research/protocol-map/messages.md, "Exe (FACT)"). Every one is optional, since an extraction
+/// may not reach all of them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExeProvenance {
+    /// The message constructor.
+    pub ctor: Option<u64>,
+    /// The message's vtable.
+    pub vtable: Option<u64>,
+    /// The vtable of the type's typed struct (its slots name the type id, writer, reader and descriptors).
+    pub struct_vtable: Option<u64>,
+    /// The function that builds the typed struct's field descriptors.
+    pub schema_builder: Option<u64>,
+    /// The client's receive handlers.
+    pub handlers: Vec<u64>,
+    /// The functions that build the type outside the receive path.
+    pub builders: Vec<u64>,
 }
 
 /// Whether a type id names a top-level message or one carried inside an envelope.
@@ -285,8 +306,19 @@ pub enum FieldKind {
     },
     /// The payload of an envelope: an inner field sequence whose schema the envelope's type field selects.
     EnvelopePayload,
-    /// A double in a wire-5 field: exactly eight bytes, little-endian IEEE-754.
+    /// A float in a wire-5 field: exactly four bytes, little-endian IEEE-754; 0.0 and 1.0 travel as wires
+    /// 0 and 1 (FACT, docs/research/protocol-map/encoding.md section 2). The wire does not tell four
+    /// bytes from a double's eight, so a parse needs the hint [`FieldKind::hinted`] gives.
+    F32,
+    /// A double in a wire-5 field: exactly eight bytes, little-endian IEEE-754; 0.0 and 1.0 travel as
+    /// wires 0 and 1 (FACT, as [`FieldKind::F32`]).
     F64,
+    /// A single byte in a wire-4 field; 0 and 1 travel as wires 0 and 1 (FACT, as [`FieldKind::F32`]).
+    Byte,
+    /// A result in a wire-6 field: a zigzag code, then a varint length and the text, with no length in
+    /// front of the whole (FACT, as [`FieldKind::F32`]). A parse needs the hint [`FieldKind::hinted`]
+    /// gives.
+    Result,
     /// An embedded typed message in a wire-23 field: a varint type id, then that type's field sequence
     /// closed by its own `0x0F`, with no length prefix.
     Struct {
@@ -315,7 +347,10 @@ impl FieldKind {
             Self::Message { .. } => "message",
             Self::Blob { .. } => "blob",
             Self::EnvelopePayload => "envelope_payload",
+            Self::F32 => "f32",
             Self::F64 => "f64",
+            Self::Byte => "byte",
+            Self::Result => "result",
             Self::Struct { .. } => "struct",
             Self::List { .. } => "list",
             Self::Any => "any",
@@ -323,7 +358,8 @@ impl FieldKind {
     }
 
     /// The wire a value of this kind travels as, `None` for integers and booleans (the value rule picks
-    /// one of wires 0 to 3) and for [`FieldKind::Any`].
+    /// one of wires 0 to 3) and for [`FieldKind::Any`]. A float, a double or a byte that is 0 or 1 travels
+    /// as wire 0 or 1 instead.
     pub fn wire(&self) -> Option<u8> {
         match self {
             Self::Int { .. } | Self::Bool | Self::Any => None,
@@ -331,10 +367,22 @@ impl FieldKind {
             | Self::Bytes
             | Self::Message { .. }
             | Self::Blob { .. }
-            | Self::EnvelopePayload => Some(6),
-            Self::F64 => Some(5),
+            | Self::EnvelopePayload
+            | Self::Result => Some(6),
+            Self::F32 | Self::F64 => Some(5),
+            Self::Byte => Some(4),
             Self::Struct { .. } => Some(23),
             Self::List { .. } => Some(31),
+        }
+    }
+
+    /// The kind a hinted parse must be told about to read a value of this kind, [`FieldKind::F32`] or
+    /// [`FieldKind::Result`], also as the items of a list at any depth (a list's items take its field's
+    /// hint); `None` for every other kind, whose wire alone tells its payload.
+    pub fn hinted(&self) -> Option<&FieldKind> {
+        match self.with_items().last() {
+            Some(kind @ (Self::F32 | Self::Result)) => Some(kind),
+            _ => None,
         }
     }
 
@@ -347,7 +395,8 @@ impl FieldKind {
         })
     }
 
-    /// Whether the kind travels as wire 6.
+    /// Whether the kind travels as wire 6 with a varint length in front ([`FieldKind::Result`] travels as
+    /// wire 6 with its code first, so it is not one).
     pub fn is_length_delimited(&self) -> bool {
         matches!(
             self,
@@ -389,6 +438,63 @@ impl fmt::Display for ConstValue {
     }
 }
 
+/// The value a field holds when it is absent: the default of the client's typed struct. The client's
+/// writer leaves out a field equal to it (FACT, docs/research/protocol-map/encoding.md section 2), so a
+/// decoder takes it for an absent field, and the field needs no `optional`.
+///
+/// Floats and doubles are kept as their bits, so that every value compares exactly (negative zero
+/// included).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultValue {
+    /// Integer default (fits the field's [`IntType`]).
+    Int(i128),
+    /// Boolean default.
+    Bool(bool),
+    /// String default.
+    Str(String),
+    /// Bytes default (written in hex in the YAML).
+    Bytes(Vec<u8>),
+    /// Float default: the bits of the YAML number rounded to the nearest float.
+    F32(u32),
+    /// Double default: the bits of the YAML number.
+    F64(u64),
+    /// Byte default.
+    Byte(u8),
+}
+
+impl DefaultValue {
+    /// Whether this is the value a field of its kind holds without a default (0, false, empty, or a
+    /// float or double of all-zero bits), so that the default changes nothing.
+    pub fn is_zero(&self) -> bool {
+        match self {
+            Self::Int(v) => *v == 0,
+            Self::Bool(v) => !v,
+            Self::Str(v) => v.is_empty(),
+            Self::Bytes(v) => v.is_empty(),
+            Self::F32(bits) => *bits == 0,
+            Self::F64(bits) => *bits == 0,
+            Self::Byte(v) => *v == 0,
+        }
+    }
+}
+
+impl fmt::Display for DefaultValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Int(v) => write!(f, "{v}"),
+            Self::Bool(v) => write!(f, "{v}"),
+            Self::Str(v) => write!(f, "{v:?}"),
+            Self::Bytes(v) => {
+                f.write_str("0x")?;
+                v.iter().try_for_each(|b| write!(f, "{b:02x}"))
+            }
+            Self::F32(bits) => write!(f, "{:?}", f32::from_bits(*bits)),
+            Self::F64(bits) => write!(f, "{:?}", f64::from_bits(*bits)),
+            Self::Byte(v) => write!(f, "{v}"),
+        }
+    }
+}
+
 /// One numbered field of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDef {
@@ -406,6 +512,8 @@ pub struct FieldDef {
     pub repeated: bool,
     /// The value the field always carried, in prior art or in a capture.
     pub const_value: Option<ConstValue>,
+    /// The value the field holds when it is absent (never with a const, `optional` or `repeated`).
+    pub default: Option<DefaultValue>,
     /// Sensitivity of the value.
     pub sensitive: Sensitivity,
     /// Free text such as a chat line rather than a name or another identifier (only on `personal`
@@ -610,6 +718,134 @@ impl EnumDef {
     }
 }
 
+/// The kind of one net-event parameter as `netevents.yaml` spells it: the kinds of the client's
+/// `NetEventParams` reader and writer (FACT, docs/research/protocol-map/net-events.md), and
+/// `uint_or_bool` where the exe does not say which of two it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ParamKind {
+    /// `int`: kind 0, a 32-bit integer as a zigzag varint.
+    Int,
+    /// `uint`: kind 1, an unsigned 32-bit integer as a varint.
+    Uint,
+    /// `uint_or_bool`: a kind-1 read whose handler does not tell an unsigned integer from a boolean,
+    /// since booleans travel as kind 1 too.
+    UintOrBool,
+    /// `bool`: kind 1, 0 or 1.
+    Bool,
+    /// `int64`: kind 3, eight bytes little-endian.
+    Int64,
+    /// `string`: kind 4, a varint length and the bytes.
+    String,
+    /// `float`: kind 5, four bytes.
+    Float,
+    /// `double`: kind 6, eight bytes.
+    Double,
+    /// `vec3f`: kind 7, three floats.
+    Vec3f,
+    /// `vec3i`: kind 8, three integers as zigzag varints.
+    Vec3i,
+    /// `quaternion`: kind 9, four floats.
+    Quaternion,
+    /// `color4`: kind 10, four single bytes (a colour, INFERRED).
+    Color4,
+    /// `matrix`: kind 12, a 3×3 matrix of nine floats.
+    Matrix,
+    /// `result`: a Result with no kind in front, the message layer's form: a zigzag code, a varint
+    /// length and the text.
+    Result,
+    /// `list[int]`: kind 11 of `int` entries.
+    ListInt,
+    /// `list[string]`: kind 11 of `string` entries.
+    ListString,
+    /// `list[int64]`: kind 11 of `int64` entries.
+    ListInt64,
+    /// `list[int,string]`: kind 11 of pairs, an `int` and a `string` entry each.
+    ListIntString,
+    /// `list[int,int64]`: kind 11 of pairs, an `int` and an `int64` entry each.
+    ListIntInt64,
+}
+
+impl ParamKind {
+    /// Every kind, in the order of the vocabulary.
+    pub const ALL: [Self; 19] = [
+        Self::Int,
+        Self::Uint,
+        Self::UintOrBool,
+        Self::Bool,
+        Self::Int64,
+        Self::String,
+        Self::Float,
+        Self::Double,
+        Self::Vec3f,
+        Self::Vec3i,
+        Self::Quaternion,
+        Self::Color4,
+        Self::Matrix,
+        Self::Result,
+        Self::ListInt,
+        Self::ListString,
+        Self::ListInt64,
+        Self::ListIntString,
+        Self::ListIntInt64,
+    ];
+
+    /// The `netevents.yaml` spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Int => "int",
+            Self::Uint => "uint",
+            Self::UintOrBool => "uint_or_bool",
+            Self::Bool => "bool",
+            Self::Int64 => "int64",
+            Self::String => "string",
+            Self::Float => "float",
+            Self::Double => "double",
+            Self::Vec3f => "vec3f",
+            Self::Vec3i => "vec3i",
+            Self::Quaternion => "quaternion",
+            Self::Color4 => "color4",
+            Self::Matrix => "matrix",
+            Self::Result => "result",
+            Self::ListInt => "list[int]",
+            Self::ListString => "list[string]",
+            Self::ListInt64 => "list[int64]",
+            Self::ListIntString => "list[int,string]",
+            Self::ListIntInt64 => "list[int,int64]",
+        }
+    }
+
+    /// The kind `netevents.yaml` spells `word`.
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == word)
+    }
+}
+
+impl fmt::Display for ParamKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One net event of a schema set (`netevents.yaml`): `WORLD_NET_EVENT` carries it by name, its
+/// parameters in a `NetEventParams` blob. A name is no unique signature: the senders of one name may
+/// write different lists, and its handlers read different ones, so each side keeps a list of lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetEventDef {
+    /// The event name, the string the client compares.
+    pub name: String,
+    /// The component that handles the event, where known: field 4 of `WORLD_NET_EVENT`, the
+    /// component's registry index (INFERRED, docs/research/protocol-map/net-events.md).
+    pub component: Option<u32>,
+    /// The parameter lists the client's handlers read, one per distinct list; empty when no handler is
+    /// known.
+    pub params_handled: Vec<Vec<ParamKind>>,
+    /// The parameter lists the client's senders write, one per distinct list; empty when the client
+    /// is not known to send the event.
+    pub params_sent: Vec<Vec<ParamKind>>,
+    /// Free-text notes.
+    pub notes: String,
+}
+
 /// Metadata of a schema set (`schema.yaml`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetMeta {
@@ -634,6 +870,7 @@ pub struct SchemaSet {
     pub(crate) messages: BTreeMap<String, MessageDef>,
     pub(crate) blobs: BTreeMap<String, BlobDef>,
     pub(crate) enums: BTreeMap<String, EnumDef>,
+    pub(crate) net_events: BTreeMap<String, NetEventDef>,
     pub(crate) top_by_id: BTreeMap<u32, String>,
     /// The first inner type by name for each id.
     pub(crate) inner_by_id: BTreeMap<u32, String>,
@@ -740,6 +977,16 @@ impl SchemaSet {
     /// The enum named `name`.
     pub fn enum_def(&self, name: &str) -> Option<&EnumDef> {
         self.enums.get(name)
+    }
+
+    /// The net events of `netevents.yaml`, sorted by name (none without the file).
+    pub fn net_events(&self) -> impl Iterator<Item = &NetEventDef> {
+        self.net_events.values()
+    }
+
+    /// The net event named `name`.
+    pub fn net_event(&self, name: &str) -> Option<&NetEventDef> {
+        self.net_events.get(name)
     }
 
     /// The marks a blob codec puts on parts of its layout, following `wraps` (at most as many steps as
@@ -976,5 +1223,62 @@ mod tests {
         assert!(IntType::I64.contains(i64::MIN.into()));
         assert!(!IntType::I8.contains(128));
         assert_eq!(IntType::U64.max(), u64::MAX as i128);
+    }
+
+    #[test]
+    fn param_kind_words() {
+        for kind in ParamKind::ALL {
+            assert_eq!(ParamKind::parse(kind.as_str()), Some(kind), "{kind}");
+        }
+        assert_eq!(
+            ParamKind::parse("list[int,int64]"),
+            Some(ParamKind::ListIntInt64)
+        );
+        for word in [
+            "",
+            "uint?",
+            "list<int>",
+            "list[int, string]",
+            "Int",
+            "kind12",
+        ] {
+            assert_eq!(ParamKind::parse(word), None, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn hinted_kinds() {
+        let list = |items: FieldKind| FieldKind::List {
+            items: Box::new(items),
+        };
+        assert_eq!(FieldKind::F32.hinted(), Some(&FieldKind::F32));
+        assert_eq!(FieldKind::Result.hinted(), Some(&FieldKind::Result));
+        assert_eq!(list(list(FieldKind::F32)).hinted(), Some(&FieldKind::F32));
+        for kind in [
+            FieldKind::F64,
+            FieldKind::Byte,
+            FieldKind::Bytes,
+            FieldKind::Any,
+            list(FieldKind::F64),
+            FieldKind::Struct { message: None },
+        ] {
+            assert_eq!(kind.hinted(), None, "{kind:?}");
+        }
+        assert_eq!(
+            [FieldKind::F32, FieldKind::Byte, FieldKind::Result].map(|k| k.wire()),
+            [Some(5), Some(4), Some(6)]
+        );
+        assert!(!FieldKind::Result.is_length_delimited());
+    }
+
+    #[test]
+    fn default_values() {
+        assert_eq!(DefaultValue::F32(1.5f32.to_bits()).to_string(), "1.5");
+        assert_eq!(DefaultValue::F64((-0.0f64).to_bits()).to_string(), "-0.0");
+        assert_eq!(DefaultValue::Bytes(vec![0x0a, 0xff]).to_string(), "0x0aff");
+        assert!(DefaultValue::F64(0).is_zero());
+        assert!(!DefaultValue::F64((-0.0f64).to_bits()).is_zero());
+        assert!(!DefaultValue::Str("x".into()).is_zero());
+        assert!(DefaultValue::Byte(0).is_zero());
     }
 }

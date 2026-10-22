@@ -7,6 +7,39 @@
 format: troveps-components/1
 build: STABLE-103-457-A-339204
 components:
+  # Hand-written, not exported: type 0 of an entity is the entity's own reflected fields, not a registered
+  # component (FACT, FUN_1408c5ea0 calls the entity's visitor for it), so the registry the exporter reads has
+  # no entry for it, and this one has no index or registration. It is the player entity class's (entity kind
+  # 0): the visitor FUN_1408d19c0 gives section 1 after its base visitor FUN_1408c5700 gives section 0 (FACT),
+  # with the fields, flag words and defaults of docs/research/protocol-map/player-build.md section 1. Entities
+  # of other kinds (items, abilities, mobs, services) have their own sections, which this entry does not
+  # describe. The third section the official server sends is never read by the client (entities.md
+  # section 6) and has no entry.
+  - wire: 0x0
+    reading: "the player entity's own sections (entity kind 0; type 0 is not a registered component, and other kinds have their own)"
+    sections:
+      - - {num: 0, type: "string", flags: 0x20, default: "", meaning: "prefab path: the pointer writer sends it for prefab-built entities (FACT `FUN_140762920`); empty for the own player (OBSERVED)"}
+        - {num: 1, type: "double", flags: 0x23, default: 3.40282346639e+38, meaning: "default FLT_MAX; never sent (FACT)"}
+        - {num: 2, type: "int", flags: 0x0, default: 2, meaning: "2 in every stranger and in ability prefabs (OBSERVED); meaning UNKNOWN"}
+      - - {num: 0, type: "coordinate", flags: 0x0, default: [0x7fffffff, 0x7fffffff, 0x7fffffff], meaning: "default unset (0x7fffffff x3); no client read found (UNKNOWN)"}
+        - {num: 1, type: "bool", flags: 0x0, default: false, meaning: "no client read found (UNKNOWN)"}
+        - {num: 2, type: "string", flags: 0x0, default: "", meaning: "**character name** (FACT: GetName, vtable +0x1A8, `FUN_1408cf820`; the client form `FUN_140490730` builds a longer name when component 0x405 is present)"}
+        - {num: 3, type: "int64", flags: 0x0, default: 0, meaning: "**account or social id**: compared with friend and block lists, party members and an object's owner id (FACT `FUN_140170fa0`, `FUN_1401725c0`, `FUN_1401144b0`, `FUN_140141850`)"}
+        - {num: 4, type: "int", flags: 0x0, default: 0, meaning: "effective privilege level: 400 or more unlocks staff commands and stops the AFK timer, 1000 or more client debug logging (FACT `FUN_1408d0a50`)"}
+        - {num: 11, type: "bool", flags: 0x100, default: true, meaning: "active flag: the authority flips it from component 0x1DC's OnActiveChanged, the client turns its operating audio state and component index 0xB5's effects on or off (INFERRED `FUN_1406dac70`, `FUN_14024ba70`)"}
+        - {num: 12, type: "bool", flags: 0x0, default: false, meaning: "IsGod (FACT `FUN_1408d0aa0`, which also sets flag 2 on the health component)"}
+        - {num: 15, type: "int", flags: 0x120, default: 0, meaning: "UNKNOWN"}
+        - {num: 18, type: "bool", flags: 0xa0, default: false, meaning: "UNKNOWN"}
+        - {num: 19, type: "bool", flags: 0x0, default: false, meaning: "IsTrophyDropDisabled (FACT `FUN_1408d0af0`)"}
+        - {num: 20, type: "bool", flags: 0xa0, default: false, meaning: "patron: setPatronStatus(f20 ? 1 : f26 > 0) (FACT `FUN_1403112b0`)"}
+        - {num: 21, type: "int", flags: 0x122, default: -1, meaning: "owner only (UNKNOWN)"}
+        - {num: 22, type: "int64", flags: 0x102, default: 0, meaning: "flagged-achievement bit set: SetFlaggedAchievement(n) sets bit n (FACT `FUN_1408d0a70`; read by `FUN_140490440`)"}
+        - {num: 24, type: "bool", flags: 0x120, default: false, meaning: "UNKNOWN"}
+        - {num: 25, type: "map", flags: 0x120, element: {type: "object", name: "PlayerEntity.PlayerTitleColor"}, meaning: "unlocked name colours, offered by the name-colour selector (FACT `FUN_1401c2190`, SelectNameColor)"}
+        - {num: 26, type: "int", flags: 0xa2, default: 0, meaning: "patron level (FACT `FUN_1403112b0`, `FUN_14019bab0`)"}
+        - {num: 27, type: "bool", flags: 0x23, default: false, meaning: "never sent (FACT)"}
+        - {num: 28, type: "enum", flags: 0x122, default: 0, meaning: "minimum loot-all rarity (FACT: SetMinLootAllRarity, `FUN_1408d0b30`)"}
+        - {num: 29, type: "enum", flags: 0x120, default: -1, meaning: "preferred name-colour type (INFERRED: the client sends SetPreferredNameColorType(int), `FUN_140491960`; the client build has no handler that writes it)"}
   - wire: 0x2
     index: 1
     registration: client

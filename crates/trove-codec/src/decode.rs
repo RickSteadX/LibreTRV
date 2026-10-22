@@ -5,10 +5,20 @@
 //! emails) are held in [`Sensitive`], which prints as `<secret N bytes>`, `<account_id>` or
 //! `<personal N bytes>` in [`fmt::Display`], [`fmt::Debug`] and JSON alike.
 //!
-//! Doubles (wire 5) decode as numbers. An embedded struct (wire 23) decodes as [`DecodedValue::Embedded`]
-//! with its type id, its name when the schema set knows the id, and its fields laid out by that type. A list
-//! (wire 31) decodes as [`DecodedValue::List`], each item by the list's item kind. Inside both, fields the
-//! type marks are masked as anywhere else. A struct or list whose own field is marked keeps its shape, and
+//! Doubles (wire 5) decode as numbers. In a field of kind `f32`, `f64` or `byte`, wires 0 and 1 are the
+//! numbers 0 and 1, as the exe's writers send them (FACT, docs/research/protocol-map/encoding.md section
+//! 2). A field of kind `result` decodes as its code and text ([`DecodedValue::Result`]), the text shown
+//! as an unmarked string's is and the whole value sealed under a mark. Without a schema kind, a single
+//! byte (wire 4) and a float (wire 5 parsed under [`crate::Hint::Float`]) stay raw values that print as
+//! numbers, and a result (wire 6 parsed under [`crate::Hint::Result`]) prints as its code and the size
+//! of its text, never the text. A nested field sequence the schema lays out by a type id (an envelope's
+//! payload, by the inner type its type field names; a `message` field whose type has an id) is parsed
+//! under the set's hints ([`crate::WireHints`] for [`SchemaSet`]), so its Floats and Results read as
+//! such; one guessed in an unknown field has no id and is parsed without them. A field with a schema
+//! default may be absent. An embedded struct (wire 23) decodes as [`DecodedValue::Embedded`] with its
+//! type id, its name when the schema set knows the id, and its fields laid out by that type. A list (wire
+//! 31) decodes as [`DecodedValue::List`], each item by the list's item kind. Inside both, fields the type
+//! marks are masked as anywhere else. A struct or list whose own field is marked keeps its shape, and
 //! every value inside it is masked. A struct whose type id is not the type its field names is laid out by
 //! its id, and the strongest mark the named type carries masks every value inside it: its fields could be
 //! the named type's.
@@ -115,8 +125,21 @@ pub enum DecodedValue {
         /// The bytes.
         bytes: Bytes,
     },
-    /// A double (wire 5).
+    /// A float, a field of kind `f32`: four bytes on wire 5 (parsed under [`crate::Hint::Float`]), or
+    /// 0.0 and 1.0 on wires 0 and 1.
+    F32(f32),
+    /// A double (wire 5, or 0.0 and 1.0 on wires 0 and 1 in a field of kind `f64`).
     F64(f64),
+    /// A single byte, a field of kind `byte`: wire 4, or 0 and 1 on wires 0 and 1.
+    Byte(u8),
+    /// A result, a field of kind `result` (wire 6 parsed under [`crate::Hint::Result`]): its code and its
+    /// text. A field marked secret or personal seals the whole value, its code too.
+    Result {
+        /// The code.
+        code: i64,
+        /// The text as it travelled, not checked to be UTF-8.
+        text: Bytes,
+    },
     /// A nested field sequence (wire 6) laid out by a `message` field; JSON calls it `struct`. An embedded
     /// struct (wire 23) is [`DecodedValue::Embedded`].
     Struct {
@@ -271,7 +294,13 @@ fn seal(class: Sensitivity, value: DecodedValue) -> DecodedValue {
     let value = match value {
         DecodedValue::Int(v) | DecodedValue::Enum { value: v, .. } => SensitiveValue::Int(v),
         DecodedValue::Bool(b) => SensitiveValue::Int(i128::from(b)),
+        DecodedValue::Byte(b) => SensitiveValue::Int(i128::from(b)),
         DecodedValue::Text(t) => SensitiveValue::Text(Secret::new(t)),
+        // The text is what a mark on a result protects; its code is sealed with it.
+        DecodedValue::Result { text, .. } => match String::from_utf8(text.to_vec()) {
+            Ok(text) => SensitiveValue::Text(Secret::new(text)),
+            Err(not_text) => SensitiveValue::Bytes(Secret::new(not_text.into_bytes())),
+        },
         DecodedValue::Bytes(b) | DecodedValue::Blob { bytes: b, .. } => {
             SensitiveValue::Bytes(Secret::new(b.to_vec()))
         }
@@ -286,7 +315,8 @@ fn seal(class: Sensitivity, value: DecodedValue) -> DecodedValue {
         value @ (DecodedValue::Embedded(_) | DecodedValue::List(_)) => {
             return seal_within(class, value);
         }
-        DecodedValue::F64(_)
+        DecodedValue::F32(_)
+        | DecodedValue::F64(_)
         | DecodedValue::Struct { .. }
         | DecodedValue::Inner(_)
         | DecodedValue::Fields(_) => SensitiveValue::Other,
@@ -511,9 +541,18 @@ impl<'s> Decoder<'s> {
         fields.get(..keep).unwrap_or_default()
     }
 
-    /// Parses a nested sequence one level below the current one, within the budget.
-    fn parse_nested(&mut self, bytes: &Bytes) -> Result<Vec<RawField>, raw::FieldsError> {
-        self.budget.parse_nested(bytes)
+    /// Parses a nested sequence one level below the current one, within the budget: laid out as type
+    /// `layout` when the schema gives it one, its Floats and Results read under the set's hints, and
+    /// without hints when it has none (a sequence guessed in an unknown field).
+    fn parse_nested(
+        &mut self,
+        bytes: &Bytes,
+        layout: Option<u32>,
+    ) -> Result<Vec<RawField>, raw::FieldsError> {
+        match layout {
+            Some(type_id) => self.budget.parse_nested_hinted(bytes, type_id, self.schema),
+            None => self.budget.parse_nested(bytes),
+        }
     }
 
     /// Runs `f` one nesting level deeper.
@@ -583,8 +622,13 @@ impl<'s> Decoder<'s> {
             }
         }
         if let Some(def) = def {
+            // A field with a default is absent when it holds the default (the sender leaves it out).
             for fd in &def.fields {
-                if !fd.optional && !fd.repeated && !seen.contains_key(&fd.num) {
+                if !fd.optional
+                    && !fd.repeated
+                    && fd.default.is_none()
+                    && !seen.contains_key(&fd.num)
+                {
                     self.anomalies.push(format!(
                         "{}: required field {} is missing",
                         join(path, &fd.name),
@@ -599,6 +643,16 @@ impl<'s> Decoder<'s> {
     fn mismatch(&mut self, fpath: &str, raw: &RawValue, kind: &str) -> DecodedValue {
         self.anomalies.push(format!(
             "{fpath}: wire {} does not fit kind {kind}",
+            raw.wire()
+        ));
+        DecodedValue::Raw(raw.clone())
+    }
+
+    /// A float read as a double's eight bytes, or a result read as a length and bytes: the message was
+    /// parsed without the hints its schema gives.
+    fn unhinted(&mut self, fpath: &str, raw: &RawValue, kind: &str) -> DecodedValue {
+        self.anomalies.push(format!(
+            "{fpath}: kind {kind} on wire {} was parsed without hints",
             raw.wire()
         ));
         DecodedValue::Raw(raw.clone())
@@ -731,29 +785,56 @@ impl<'s> Decoder<'s> {
                     ));
                     seal(Sensitivity::Secret, DecodedValue::Bytes(b.clone()))
                 }
-                Some(b) => match self.parse_nested(b) {
-                    Ok(fields) => {
-                        let (named, unknown) = self.deeper(|decoder| {
-                            decoder.body(schema.message(name), &fields, fpath, depth + 1)
-                        });
-                        DecodedValue::Struct {
-                            name: name.clone(),
-                            fields: named,
-                            unknown,
+                Some(b) => {
+                    // Laid out as the type it names, by that type's id when it has one.
+                    let nested = schema.message(name);
+                    match self.parse_nested(b, nested.and_then(MessageDef::type_id)) {
+                        Ok(fields) => {
+                            let (named, unknown) = self
+                                .deeper(|decoder| decoder.body(nested, &fields, fpath, depth + 1));
+                            DecodedValue::Struct {
+                                name: name.clone(),
+                                fields: named,
+                                unknown,
+                            }
+                        }
+                        Err(err) => {
+                            self.anomalies
+                                .push(format!("{fpath}: nested {name} does not parse: {err}"));
+                            let class = undecoded_class(schema, nested, b, &err);
+                            seal(class, DecodedValue::Bytes(b.clone()))
                         }
                     }
-                    Err(err) => {
-                        self.anomalies
-                            .push(format!("{fpath}: nested {name} does not parse: {err}"));
-                        let class = undecoded_class(schema, schema.message(name), b, &err);
-                        seal(class, DecodedValue::Bytes(b.clone()))
-                    }
-                },
+                }
                 None => self.mismatch(fpath, raw, kind.name()),
             },
-            FieldKind::F64 => match raw.as_f64() {
-                Some(v) => DecodedValue::F64(v),
-                None => self.mismatch(fpath, raw, kind.name()),
+            // Floats, doubles and bytes of 0 and 1 travel as wires 0 and 1.
+            FieldKind::F32 => match raw {
+                RawValue::F32(v) => DecodedValue::F32(v.to_f32()),
+                RawValue::Zero => DecodedValue::F32(0.0),
+                RawValue::One => DecodedValue::F32(1.0),
+                RawValue::F64(_) => self.unhinted(fpath, raw, kind.name()),
+                _ => self.mismatch(fpath, raw, kind.name()),
+            },
+            FieldKind::F64 => match raw {
+                RawValue::F64(v) => DecodedValue::F64(v.to_f64()),
+                RawValue::Zero => DecodedValue::F64(0.0),
+                RawValue::One => DecodedValue::F64(1.0),
+                _ => self.mismatch(fpath, raw, kind.name()),
+            },
+            FieldKind::Byte => match raw {
+                RawValue::Byte(v) => DecodedValue::Byte(*v),
+                RawValue::Zero => DecodedValue::Byte(0),
+                RawValue::One => DecodedValue::Byte(1),
+                _ => self.mismatch(fpath, raw, kind.name()),
+            },
+            FieldKind::Result => match raw {
+                RawValue::Result(result) => DecodedValue::Result {
+                    code: result.code,
+                    text: result.text.clone(),
+                },
+                RawValue::Bytes(_) => self.unhinted(fpath, raw, kind.name()),
+                _ => self.mismatch(fpath, raw, kind.name()),
             },
             FieldKind::Struct { message } => match raw.as_struct() {
                 Some(embedded) => self.embedded(message.as_deref(), embedded, fpath, depth),
@@ -910,12 +991,12 @@ impl<'s> Decoder<'s> {
         let Some(env) = &msg.envelope else {
             return DecodedValue::Bytes(payload.clone());
         };
-        let inner_id = siblings
+        let type_id = siblings
             .iter()
             .find(|f| f.num == env.type_field)
             .and_then(|f| f.value.as_int())
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0);
+            .and_then(|v| u32::try_from(v).ok());
+        let inner_id = type_id.unwrap_or(0);
         let inner = schema.inner_message(env, inner_id);
         if inner.is_none() {
             self.anomalies.push(format!(
@@ -923,7 +1004,8 @@ impl<'s> Decoder<'s> {
                 msg.name
             ));
         }
-        match self.parse_nested(payload) {
+        // The payload is laid out as the type the type field names, listed for the envelope or not.
+        match self.parse_nested(payload, type_id) {
             Ok(fields) => {
                 let (named, unknown) =
                     self.deeper(|decoder| decoder.body(inner, &fields, fpath, depth + 1));
@@ -1049,7 +1131,8 @@ impl<'s> Decoder<'s> {
         if !plausible {
             return Guess::Bytes;
         }
-        match self.parse_nested(bytes) {
+        // A guess has no type id to ask the hints under.
+        match self.parse_nested(bytes, None) {
             Ok(fields) => Guess::Fields(fields),
             Err(err) => {
                 self.anomalies.push(format!(
@@ -1145,7 +1228,17 @@ fn write_bytes(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
 fn write_raw(f: &mut fmt::Formatter<'_>, raw: &RawValue) -> fmt::Result {
     match raw {
         RawValue::Bytes(b) => write_bytes(f, b),
+        RawValue::Byte(v) => write!(f, "{v} (wire {})", wire::wires::BYTE),
+        RawValue::F32(v) => write!(f, "{:?} (wire {})", v.to_f32(), wire::wires::F64),
         RawValue::F64(v) => write!(f, "{:?} (wire {})", v.to_f64(), wire::wires::F64),
+        // The text is not shown: without a schema nothing tells whether it is sensitive.
+        RawValue::Result(r) => write!(
+            f,
+            "result {} with <{} bytes> of text (wire {})",
+            r.code,
+            r.text.len(),
+            wire::wires::BYTES
+        ),
         RawValue::Struct(m) => write!(
             f,
             "struct 0x{:08X} with {} field(s) (wire {})",
@@ -1173,7 +1266,17 @@ fn write_value(f: &mut fmt::Formatter<'_>, value: &DecodedValue, indent: usize) 
             writeln!(f, "{value} ({})", name.as_deref().unwrap_or("?"))
         }
         DecodedValue::Bool(b) => writeln!(f, "{b}"),
+        DecodedValue::F32(v) => writeln!(f, "{v:?}"),
         DecodedValue::F64(v) => writeln!(f, "{v:?}"),
+        DecodedValue::Byte(v) => writeln!(f, "{v}"),
+        DecodedValue::Result { code, text } => {
+            write!(f, "result {code}, text ")?;
+            match std::str::from_utf8(text) {
+                Ok(text) => write_text(f, text)?,
+                Err(_) => write_bytes(f, text)?,
+            }
+            writeln!(f)
+        }
         DecodedValue::Text(t) => {
             write_text(f, t)?;
             writeln!(f)
@@ -1343,7 +1446,22 @@ impl Serialize for DecodedValue {
                 map.end()
             }
             Self::Bool(b) => serializer.serialize_bool(*b),
+            // Exactly, as a double, like a raw float.
+            Self::F32(v) => serialize_f64(f64::from(*v), serializer),
             Self::F64(v) => serialize_f64(*v, serializer),
+            Self::Byte(v) => serializer.serialize_u8(*v),
+            Self::Result { code, text } => {
+                let mut map = serializer.serialize_map(Some(3))?;
+                map.serialize_entry("code", code)?;
+                match std::str::from_utf8(text) {
+                    Ok(text) => map.serialize_entry("text", text)?,
+                    Err(_) => {
+                        map.serialize_entry("len", &text.len())?;
+                        map.serialize_entry("hex", &HexBytes(text))?;
+                    }
+                }
+                map.end()
+            }
             Self::Text(t) => serializer.serialize_str(t),
             Self::Bytes(b) => {
                 let mut map = serializer.serialize_map(Some(2))?;
@@ -1393,7 +1511,16 @@ impl Serialize for DecodedValue {
                 map.serialize_entry("wire", &raw.wire())?;
                 match raw {
                     RawValue::Bytes(b) => map.serialize_entry("hex", &HexBytes(b))?,
+                    RawValue::Byte(v) => map.serialize_entry("value", v)?,
+                    RawValue::F32(v) => {
+                        map.serialize_entry("value", &JsonF64(f64::from(v.to_f32())))?;
+                    }
                     RawValue::F64(v) => map.serialize_entry("value", &JsonF64(v.to_f64()))?,
+                    // The text unshown, as in the text output.
+                    RawValue::Result(r) => {
+                        map.serialize_entry("code", &JsonInt(i128::from(r.code)))?;
+                        map.serialize_entry("text_len", &r.text.len())?;
+                    }
                     // Contents unshown, as in the text output.
                     RawValue::Struct(m) => {
                         map.serialize_entry("type_id", &format!("0x{:08X}", m.type_id))?;

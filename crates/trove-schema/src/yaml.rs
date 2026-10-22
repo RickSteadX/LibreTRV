@@ -78,6 +78,26 @@ pub(crate) struct ProvenanceDoc {
     pub(crate) exe_hits: Option<u32>,
     #[serde(default)]
     pub(crate) verified_on: Vec<String>,
+    #[serde(default)]
+    pub(crate) exe: Option<ExeProvenanceDoc>,
+}
+
+/// `provenance.exe:` of a type entry: addresses in the build's exe, each `0x` and 1 to 16 hex digits.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExeProvenanceDoc {
+    #[serde(default)]
+    pub(crate) ctor: Option<String>,
+    #[serde(default)]
+    pub(crate) vtable: Option<String>,
+    #[serde(default)]
+    pub(crate) struct_vtable: Option<String>,
+    #[serde(default)]
+    pub(crate) schema_builder: Option<String>,
+    #[serde(default)]
+    pub(crate) handlers: Vec<String>,
+    #[serde(default)]
+    pub(crate) builders: Vec<String>,
 }
 
 /// One entry of `types.yaml` or `inner_types.yaml`.
@@ -105,7 +125,10 @@ pub(crate) enum KindDoc {
     Message,
     Blob,
     EnvelopePayload,
+    F32,
     F64,
+    Byte,
+    Result,
     Struct,
     List,
     Any,
@@ -153,6 +176,8 @@ pub(crate) struct FieldDoc {
     pub(crate) repeated: bool,
     #[serde(default, rename = "const")]
     pub(crate) const_value: Option<serde_norway::Value>,
+    #[serde(default)]
+    pub(crate) default: Option<serde_norway::Value>,
     #[serde(default)]
     pub(crate) sensitive: Sensitivity,
     #[serde(default)]
@@ -250,6 +275,21 @@ pub(crate) struct BlobDoc {
     pub(crate) notes: String,
     #[serde(default)]
     pub(crate) cite: String,
+}
+
+/// One entry of `netevents.yaml`, keyed by the event name: each parameter list a list of kind words
+/// ([`crate::model::ParamKind`]).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NetEventDoc {
+    #[serde(default)]
+    pub(crate) component: Option<u32>,
+    #[serde(default)]
+    pub(crate) params_handled: Vec<Vec<String>>,
+    #[serde(default)]
+    pub(crate) params_sent: Vec<Vec<String>>,
+    #[serde(default)]
+    pub(crate) notes: String,
 }
 
 /// One value of an enum: either a bare integer or a mapping with notes.

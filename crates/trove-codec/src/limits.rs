@@ -64,7 +64,7 @@
 
 use bytes::Bytes;
 
-use crate::raw::{self, Caps, FieldScan, FieldsError, RawField, RawValue};
+use crate::raw::{self, Caps, Ctx, FieldScan, FieldsError, RawField, RawValue, WireHints};
 
 /// Most levels of structs (wire 23) and lists (wire 31) one field sequence may hold inside itself,
 /// whatever the [`ParseLimits`]. Deeper input fails with [`FieldsError::InlineTooDeep`].
@@ -132,10 +132,11 @@ impl Default for ParseLimits {
 /// A budget starts at level 0, the message body, with nothing charged. Callers charge the slots
 /// they already hold with [`FieldBudget::charge`] ([`crate::RawMessage::slots`] for a whole
 /// message). They parse nested sequences through [`FieldBudget::parse_nested`] or
-/// [`FieldBudget::scan_nested`], which count a sequence before allocating it and charge its slots,
-/// the contents of its structs and lists included. The decoding of a nested sequence's own fields,
-/// or of a struct's or list's contents, runs one level deeper, in [`FieldBudget::descend`]. Contents
-/// of structs and lists were charged with the sequence that holds them: before descending into them,
+/// [`FieldBudget::scan_nested`] (or their `_hinted` variants, for a sequence whose type is known),
+/// which count a sequence before allocating it and charge its slots, the contents of its structs
+/// and lists included. The decoding of a nested sequence's own fields, or of a struct's or list's
+/// contents, runs one level deeper, in [`FieldBudget::descend`]. Contents of structs and lists were
+/// charged with the sequence that holds them: before descending into them,
 /// [`FieldBudget::check_child_depth`] checks the level and charges nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldBudget {
@@ -226,8 +227,31 @@ impl FieldBudget {
     /// [`ParseLimits::max_depth`], [`FieldsError::TooManyFields`] when its slots do not fit, or why
     /// the sequence does not parse.
     pub fn parse_nested(&mut self, bytes: &Bytes) -> Result<Vec<RawField>, FieldsError> {
+        self.parse_nested_in(bytes, Ctx::UNHINTED)
+    }
+
+    /// [`FieldBudget::parse_nested`] for a sequence laid out as type `type_id`, asking `hints`
+    /// which of its fields, and of its structs', are Floats and Results.
+    ///
+    /// # Errors
+    ///
+    /// As [`FieldBudget::parse_nested`].
+    pub fn parse_nested_hinted(
+        &mut self,
+        bytes: &Bytes,
+        type_id: u32,
+        hints: &dyn WireHints,
+    ) -> Result<Vec<RawField>, FieldsError> {
+        self.parse_nested_in(bytes, Ctx::new(hints, type_id))
+    }
+
+    fn parse_nested_in(
+        &mut self,
+        bytes: &Bytes,
+        ctx: Ctx<'_>,
+    ) -> Result<Vec<RawField>, FieldsError> {
         self.check_child_depth()?;
-        let (fields, slots) = raw::parse_fields_capped(bytes, self.child_caps())?;
+        let (fields, slots) = raw::parse_fields_capped(bytes, self.child_caps(), ctx)?;
         self.used += slots;
         Ok(fields)
     }
@@ -236,6 +260,21 @@ impl FieldBudget {
     /// the fields that parse and fit, charges their slots, and reports where and why it stopped.
     /// Below [`ParseLimits::max_depth`] nothing is parsed (`consumed` 0, [`FieldsError::TooDeep`]).
     pub fn scan_nested(&mut self, bytes: &Bytes) -> FieldScan {
+        self.scan_nested_in(bytes, Ctx::UNHINTED)
+    }
+
+    /// [`FieldBudget::scan_nested`] for a sequence laid out as type `type_id`, asking `hints`
+    /// which of its fields, and of its structs', are Floats and Results.
+    pub fn scan_nested_hinted(
+        &mut self,
+        bytes: &Bytes,
+        type_id: u32,
+        hints: &dyn WireHints,
+    ) -> FieldScan {
+        self.scan_nested_in(bytes, Ctx::new(hints, type_id))
+    }
+
+    fn scan_nested_in(&mut self, bytes: &Bytes, ctx: Ctx<'_>) -> FieldScan {
         if let Err(error) = self.check_child_depth() {
             return FieldScan {
                 fields: Vec::new(),
@@ -243,7 +282,7 @@ impl FieldBudget {
                 outcome: Err(error),
             };
         }
-        let (scan, slots) = raw::scan_fields_capped(bytes, self.child_caps());
+        let (scan, slots) = raw::scan_fields_capped(bytes, self.child_caps(), ctx);
         self.used += slots;
         scan
     }

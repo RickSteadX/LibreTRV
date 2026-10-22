@@ -2,6 +2,9 @@
 
 //! Message types generated from the schema sets under `protocol/schemas/`, one module per set.
 
+/// Schema set `exe-103-457`.
+pub mod exe_103_457;
+
 /// Schema set `p1-103-453`.
 pub mod p1_103_453;
 

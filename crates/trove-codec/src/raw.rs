@@ -17,18 +17,29 @@
 //! to detect anything else.
 //!
 //! The wires and their values ([`RawValue`]; docs/research/s1-gameplay-messages.md section 8 for 5, 23 and
-//! 31, OBSERVED in S1):
+//! 31, OBSERVED in S1; docs/research/protocol-map/encoding.md section 2 for 4, 5 and 6, FACT from the
+//! exe's readers and writers):
 //!
 //! - 0 and 1: no payload, the values 0 and 1; 2: a zigzag varint; 3: an unsigned varint;
-//! - 5: exactly eight bytes, a little-endian double, kept as its bits ([`F64Bits`]);
-//! - 6: a varint length and that many bytes (strings, opaque bytes, blobs, nested field sequences);
+//! - 4: exactly one byte, a Byte other than 0 and 1 ([`RawValue::Byte`]);
+//! - 5: exactly eight bytes, a little-endian double, kept as its bits ([`F64Bits`]); a Float's four bytes
+//!   under a [`Hint::Float`] ([`F32Bits`]);
+//! - 6: a varint length and that many bytes (strings, opaque bytes, blobs, nested field sequences); a
+//!   Result's zigzag code, varint length and text under a [`Hint::Result`] ([`ResultValue`]);
 //! - 23 (extended form): an embedded typed message, a varint type id and then that type's fields, closed by
 //!   their own `0x0F`, with no length prefix ([`RawValue::Struct`]);
 //! - 31 (extended form): a list, a varint count and then exactly that many tagged values, each with field
 //!   number 0, with no terminator ([`RawValue::List`]).
 //!
-//! Wire 4 and the other extended wires (7, 39, 47, 55, 63) have no known payload: parsing stops there with
+//! The other extended wires (7, 39, 47, 55, 63) have no known payload: parsing stops there with
 //! [`FieldsError::UnknownWire`], since a wrong guess would desynchronize the rest of the sequence.
+//!
+//! Wires 5 and 6 do not tell a Float from a Double, or a Result from bytes: only the schema does. The
+//! `_hinted` parsers ([`split_messages_hinted`], [`parse_fields_hinted`], [`scan_fields_hinted`] and
+//! [`RawMessage::parse_hinted`], each with a `_with` variant, and
+//! [`crate::FieldBudget::parse_nested_hinted`] and [`crate::FieldBudget::scan_nested_hinted`]) ask a
+//! [`WireHints`] about the fields of each type they read; the others parse as under [`NoHints`]. Parsed
+//! under the hints of the schema it was written with, a well-formed message re-encodes byte for byte.
 //!
 //! The contents of structs and lists are parsed with the sequence that holds them. Every parser counts a
 //! sequence's field slots (its fields, those of its structs and the items of its lists, at every level)
@@ -92,6 +103,69 @@ impl fmt::Debug for F64Bits {
     }
 }
 
+/// A four-byte wire-5 float, kept as its bits: equality, hashing and re-encoding are exact for every
+/// value, negative zero and NaN payloads included. Only a [`Hint::Float`] makes a parse read one.
+///
+/// [`fmt::Debug`] prints the number; [`RawValue`]'s own `Debug` never does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct F32Bits(u32);
+
+impl F32Bits {
+    /// The float with these bits.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// The bits of `value`.
+    pub fn from_f32(value: f32) -> Self {
+        Self(value.to_bits())
+    }
+
+    /// The bits.
+    pub const fn to_bits(self) -> u32 {
+        self.0
+    }
+
+    /// The number.
+    pub fn to_f32(self) -> f32 {
+        f32::from_bits(self.0)
+    }
+}
+
+impl From<f32> for F32Bits {
+    fn from(value: f32) -> Self {
+        Self::from_f32(value)
+    }
+}
+
+impl fmt::Debug for F32Bits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.to_f32())
+    }
+}
+
+/// A Result field's value: a code and a text. On the wire (6, under a [`Hint::Result`]): the code as a
+/// zigzag varint, then the text's length as a varint and the text, with no length in front of the whole
+/// (FACT, `FUN_1409fa050`, docs/research/protocol-map/encoding.md section 2).
+///
+/// [`fmt::Debug`] shows the code and the text's size, never the text.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct ResultValue {
+    /// The code.
+    pub code: i64,
+    /// The text as it travelled, not checked to be UTF-8.
+    pub text: Bytes,
+}
+
+impl fmt::Debug for ResultValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResultValue")
+            .field("code", &self.code)
+            .field("text", &format_args!("<{} bytes>", self.text.len()))
+            .finish()
+    }
+}
+
 /// A field value exactly as it travelled.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub enum RawValue {
@@ -104,10 +178,17 @@ pub enum RawValue {
     Zigzag(i64),
     /// Wire 3: an unsigned varint.
     Varint(u64),
+    /// Wire 4: one byte.
+    Byte(u8),
+    /// Wire 5 under a [`Hint::Float`]: four bytes, a little-endian IEEE-754 float.
+    F32(F32Bits),
     /// Wire 5: eight bytes, a little-endian IEEE-754 double.
     F64(F64Bits),
     /// Wire 6: a varint length and the bytes (string, opaque bytes, blob or nested field sequence).
     Bytes(Bytes),
+    /// Wire 6 under a [`Hint::Result`]: a zigzag code, then a varint length and the text. Boxed, so that
+    /// a field slot stays the size the parse limits assume (see `crate::limits`).
+    Result(Box<ResultValue>),
     /// Wire 23: an embedded typed message, its type id and fields. On the wire: the type id as a varint,
     /// the fields, then their own `0x0F`.
     Struct(RawMessage),
@@ -124,21 +205,52 @@ impl RawValue {
             Self::One => wires::ONE,
             Self::Zigzag(_) => wires::ZIGZAG,
             Self::Varint(_) => wires::VARINT,
-            Self::F64(_) => wires::F64,
-            Self::Bytes(_) => wires::BYTES,
+            Self::Byte(_) => wires::BYTE,
+            Self::F32(_) | Self::F64(_) => wires::F64,
+            Self::Bytes(_) | Self::Result(_) => wires::BYTES,
             Self::Struct(_) => wires::STRUCT,
             Self::List(_) => wires::LIST,
         }
     }
 
-    /// The integer value of wires 0 to 3 (`None` for the others).
+    /// The integer value of wires 0 to 3 (`None` for the others, a wire-4 byte included).
     pub fn as_int(&self) -> Option<i128> {
         match self {
             Self::Zero => Some(0),
             Self::One => Some(1),
             Self::Zigzag(v) => Some(i128::from(*v)),
             Self::Varint(v) => Some(i128::from(*v)),
-            Self::F64(_) | Self::Bytes(_) | Self::Struct(_) | Self::List(_) => None,
+            Self::Byte(_)
+            | Self::F32(_)
+            | Self::F64(_)
+            | Self::Bytes(_)
+            | Self::Result(_)
+            | Self::Struct(_)
+            | Self::List(_) => None,
+        }
+    }
+
+    /// The byte of a wire-4 value.
+    pub fn as_byte(&self) -> Option<u8> {
+        match self {
+            Self::Byte(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// The number of a four-byte wire-5 value.
+    pub fn as_f32(&self) -> Option<f32> {
+        match self {
+            Self::F32(v) => Some(v.to_f32()),
+            _ => None,
+        }
+    }
+
+    /// The code and text of a wire-6 Result.
+    pub fn as_result(&self) -> Option<&ResultValue> {
+        match self {
+            Self::Result(r) => Some(r),
+            _ => None,
         }
     }
 
@@ -203,8 +315,15 @@ impl RawValue {
             Self::Zero | Self::One => 0,
             Self::Zigzag(v) => wire::varint_len(wire::zigzag_encode(*v)),
             Self::Varint(v) => wire::varint_len(*v),
+            Self::Byte(_) => 1,
+            Self::F32(_) => 4,
             Self::F64(_) => 8,
             Self::Bytes(b) => wire::varint_len(b.len() as u64) + b.len(),
+            Self::Result(r) => {
+                wire::varint_len(wire::zigzag_encode(r.code))
+                    + wire::varint_len(r.text.len() as u64)
+                    + r.text.len()
+            }
             Self::Struct(m) => {
                 wire::varint_len(u64::from(m.type_id))
                     + m.fields.iter().map(RawField::encoded_len).sum::<usize>()
@@ -240,8 +359,11 @@ impl fmt::Debug for RawValue {
             Self::One => f.write_str("One"),
             Self::Zigzag(_) => f.write_str("Zigzag(..)"),
             Self::Varint(_) => f.write_str("Varint(..)"),
+            Self::Byte(_) => f.write_str("Byte(..)"),
+            Self::F32(_) => f.write_str("F32(..)"),
             Self::F64(_) => f.write_str("F64(..)"),
             Self::Bytes(b) => write!(f, "Bytes(<{} bytes>)", b.len()),
+            Self::Result(r) => write!(f, "Result(.., <{} bytes>)", r.text.len()),
             Self::Struct(m) => write!(f, "Struct({m:?})"),
             Self::List(items) => f.debug_tuple("List").field(items).finish(),
         }
@@ -360,6 +482,46 @@ impl fmt::Debug for RawMessage {
     }
 }
 
+/// What the schema says about a field whose wire alone does not tell its payload (FACT,
+/// docs/research/protocol-map/encoding.md section 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hint {
+    /// A Float: its wire 5 carries four bytes, not a double's eight ([`RawValue::F32`]).
+    Float,
+    /// A Result: its wire 6 carries a zigzag code, then a varint length and the text, with no length in
+    /// front of the whole ([`RawValue::Result`]).
+    Result,
+}
+
+/// The schema's answer to a hinted parse: which fields are Floats and which are Results.
+///
+/// A parse asks about the fields of the sequence it reads under that sequence's type id, and about the
+/// fields of an embedded struct (wire 23) under the struct's own. The items of a list (wire 31) take the
+/// hint of the list's field, and so do those of a list inside it. A hint changes how a wire-5 or wire-6
+/// value is read and nothing else: a Float field on wire 0 or 1 is still [`RawValue::Zero`] or
+/// [`RawValue::One`].
+pub trait WireHints {
+    /// The hint for field `field` of messages and structs of type `type_id`, if there is one.
+    fn kind(&self, type_id: u32, field: u32) -> Option<Hint>;
+}
+
+impl<T: WireHints + ?Sized> WireHints for &T {
+    fn kind(&self, type_id: u32, field: u32) -> Option<Hint> {
+        (**self).kind(type_id, field)
+    }
+}
+
+/// No hints: every wire 5 is a double, every wire 6 a length and bytes. The parsers without `_hinted` in
+/// their name parse as under these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct NoHints;
+
+impl WireHints for NoHints {
+    fn kind(&self, _type_id: u32, _field: u32) -> Option<Hint> {
+        None
+    }
+}
+
 /// Why a field sequence does not parse. Offsets are relative to the start of the sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum FieldsError {
@@ -384,8 +546,8 @@ pub enum FieldsError {
         /// Offset of the tag.
         offset: usize,
     },
-    /// A wire whose payload shape is unknown (4, and the extended wires other than 15, 23 and 31); parsing
-    /// stops because a wrong guess would desynchronize the rest.
+    /// A wire whose payload shape is unknown (the extended wires other than 15, 23 and 31); parsing stops
+    /// because a wrong guess would desynchronize the rest.
     #[error("field {field} at offset {offset} uses wire {wire}, whose payload is unknown")]
     UnknownWire {
         /// Offset of the tag.
@@ -514,6 +676,43 @@ impl Caps {
     }
 }
 
+/// Where a walk reads: the hints it asks, and the type whose fields it reads (the sequence's own, or the
+/// innermost struct's).
+#[derive(Clone, Copy)]
+pub(crate) struct Ctx<'h> {
+    hints: &'h dyn WireHints,
+    type_id: u32,
+}
+
+impl Ctx<'static> {
+    /// A walk without hints, as the parsers without `_hinted` in their name walk.
+    pub(crate) const UNHINTED: Self = Self {
+        hints: &NoHints,
+        type_id: 0,
+    };
+}
+
+impl<'h> Ctx<'h> {
+    /// A walk over the fields of `type_id`, asking `hints`.
+    pub(crate) fn new(hints: &'h dyn WireHints, type_id: u32) -> Self {
+        Self { hints, type_id }
+    }
+
+    /// The fields of a struct of `type_id`, under the same hints.
+    fn within(self, type_id: u32) -> Self {
+        Self { type_id, ..self }
+    }
+
+    /// The hint for field `num`, asked only for the wires a hint can change: 5, 6, and 31 (whose items
+    /// take the list field's hint).
+    fn hint(self, num: u32, wire: u8) -> Option<Hint> {
+        match wire {
+            wires::F64 | wires::BYTES | wires::LIST => self.hints.kind(self.type_id, num),
+            _ => None,
+        }
+    }
+}
+
 /// The state of one walk over a field sequence: slots counted, and the struct or list level reached.
 struct Walk {
     caps: Caps,
@@ -564,49 +763,66 @@ impl Walk {
     }
 }
 
-/// A field value located in its sequence. Wire-6 bytes and the contents of structs and lists are ranges,
-/// so that counting fields needs neither an allocation nor a reference count.
+/// A field value located in its sequence. Wire-6 bytes, a Result's text and the contents of structs and
+/// lists are ranges, so that counting fields needs neither an allocation nor a reference count.
 enum Located {
     Zero,
     One,
     Zigzag(i64),
     Varint(u64),
+    Byte(u8),
+    F32(F32Bits),
     F64(F64Bits),
     Bytes(Range<usize>),
+    /// The code and the range of the text.
+    Result {
+        code: i64,
+        text: Range<usize>,
+    },
     /// The type id, the range of the fields with their end marker, and how many fields there are.
     Struct {
         type_id: u32,
         contents: Range<usize>,
         fields: usize,
     },
-    /// The range of the items and how many there are.
+    /// The range of the items, how many there are, and the hint they take (the list field's).
     List {
         contents: Range<usize>,
         items: usize,
+        hint: Option<Hint>,
     },
 }
 
 impl Located {
-    /// The value, with the contents of a struct or list in exactly as many slots as it holds.
-    fn into_value(self, sequence: &Bytes) -> RawValue {
+    /// The value, with the contents of a struct or list in exactly as many slots as it holds, read under
+    /// the hints the counting walk used.
+    fn into_value(self, sequence: &Bytes, ctx: Ctx<'_>) -> RawValue {
         match self {
             Self::Zero => RawValue::Zero,
             Self::One => RawValue::One,
             Self::Zigzag(v) => RawValue::Zigzag(v),
             Self::Varint(v) => RawValue::Varint(v),
+            Self::Byte(v) => RawValue::Byte(v),
+            Self::F32(v) => RawValue::F32(v),
             Self::F64(v) => RawValue::F64(v),
             Self::Bytes(range) => RawValue::Bytes(sequence.slice(range)),
+            Self::Result { code, text } => RawValue::Result(Box::new(ResultValue {
+                code,
+                text: sequence.slice(text),
+            })),
             Self::Struct {
                 type_id,
                 contents,
                 fields,
             } => RawValue::Struct(RawMessage {
                 type_id,
-                fields: collect_fields(&sequence.slice(contents), fields).0,
+                fields: collect_fields(&sequence.slice(contents), fields, ctx.within(type_id)).0,
             }),
-            Self::List { contents, items } => {
-                RawValue::List(collect_items(&sequence.slice(contents), items))
-            }
+            Self::List {
+                contents,
+                items,
+                hint,
+            } => RawValue::List(collect_items(&sequence.slice(contents), items, ctx, hint)),
         }
     }
 }
@@ -622,8 +838,8 @@ enum Step {
 }
 
 /// Reads the next field of a sequence, or of a struct (`in_struct`), whose end marker need not be the last
-/// byte. Never panics.
-fn step(reader: &mut Reader<'_>, walk: &mut Walk, in_struct: bool) -> Step {
+/// byte, as `ctx`'s type lays it out. Never panics.
+fn step(reader: &mut Reader<'_>, walk: &mut Walk, ctx: Ctx<'_>, in_struct: bool) -> Step {
     if reader.is_empty() {
         return Step::Error(FieldsError::MissingEndMarker);
     }
@@ -652,7 +868,8 @@ fn step(reader: &mut Reader<'_>, walk: &mut Walk, in_struct: bool) -> Step {
             field: tag.field,
         });
     };
-    match read_value(reader, walk, tag.wire, tag_offset, tag.field) {
+    let hint = ctx.hint(num, tag.wire);
+    match read_value(reader, walk, ctx, hint, tag.wire, tag_offset, tag.field) {
         Ok(value) => Step::Field {
             num,
             wire: tag.wire,
@@ -662,11 +879,13 @@ fn step(reader: &mut Reader<'_>, walk: &mut Walk, in_struct: bool) -> Step {
     }
 }
 
-/// Reads the payload of a value of `wire`, whose tag (for field `field`) starts at `tag_offset`. The
-/// contents of a struct or list are read whole and their slots counted.
+/// Reads the payload of a value of `wire` under `hint`, whose tag (for field `field`) starts at
+/// `tag_offset`. The contents of a struct or list are read whole and their slots counted.
 fn read_value(
     reader: &mut Reader<'_>,
     walk: &mut Walk,
+    ctx: Ctx<'_>,
+    hint: Option<Hint>,
     wire: u8,
     tag_offset: usize,
     field: u64,
@@ -676,10 +895,19 @@ fn read_value(
         wires::ONE => Located::One,
         wires::ZIGZAG => Located::Zigzag(reader.read_zigzag()?),
         wires::VARINT => Located::Varint(reader.read_varint()?),
+        wires::BYTE => Located::Byte(reader.read_u8()?),
+        wires::F64 if hint == Some(Hint::Float) => {
+            Located::F32(F32Bits::from_bits(reader.read_u32_le()?))
+        }
         wires::F64 => Located::F64(F64Bits::from_bits(reader.read_u64_le()?)),
+        wires::BYTES if hint == Some(Hint::Result) => {
+            let code = reader.read_zigzag()?;
+            let text = reader.read_length_delimited()?;
+            Located::Result { code, text }
+        }
         wires::BYTES => Located::Bytes(reader.read_length_delimited()?),
-        wires::STRUCT => read_struct(reader, walk)?,
-        wires::LIST => read_list(reader, walk)?,
+        wires::STRUCT => read_struct(reader, walk, ctx)?,
+        wires::LIST => read_list(reader, walk, ctx, hint)?,
         other => {
             return Err(FieldsError::UnknownWire {
                 offset: tag_offset,
@@ -690,16 +918,21 @@ fn read_value(
     })
 }
 
-/// A struct's type id, then its fields up to their own end marker.
-fn read_struct(reader: &mut Reader<'_>, walk: &mut Walk) -> Result<Located, FieldsError> {
+/// A struct's type id, then its fields up to their own end marker, as that type lays them out.
+fn read_struct(
+    reader: &mut Reader<'_>,
+    walk: &mut Walk,
+    ctx: Ctx<'_>,
+) -> Result<Located, FieldsError> {
     let id_offset = reader.position();
     let type_id = u32::try_from(reader.read_varint()?)
         .map_err(|_| FieldsError::StructTypeTooLarge { offset: id_offset })?;
+    let inner = ctx.within(type_id);
     walk.enter()?;
     let start = reader.position();
     let mut fields = 0;
     loop {
-        match step(reader, walk, true) {
+        match step(reader, walk, inner, true) {
             Step::Field { .. } => {
                 walk.count()?;
                 fields += 1;
@@ -716,8 +949,14 @@ fn read_struct(reader: &mut Reader<'_>, walk: &mut Walk) -> Result<Located, Fiel
     })
 }
 
-/// A list's count, then exactly that many values tagged with field 0.
-fn read_list(reader: &mut Reader<'_>, walk: &mut Walk) -> Result<Located, FieldsError> {
+/// A list's count, then exactly that many values tagged with field 0, each read under `hint`, the list
+/// field's.
+fn read_list(
+    reader: &mut Reader<'_>,
+    walk: &mut Walk,
+    ctx: Ctx<'_>,
+    hint: Option<Hint>,
+) -> Result<Located, FieldsError> {
     let count_offset = reader.position();
     let count = reader.read_varint()?;
     let available = reader.remaining();
@@ -746,13 +985,14 @@ fn read_list(reader: &mut Reader<'_>, walk: &mut Walk) -> Result<Located, Fields
                 field: tag.field,
             });
         }
-        read_value(reader, walk, tag.wire, item_offset, 0)?;
+        read_value(reader, walk, ctx, hint, tag.wire, item_offset, 0)?;
         walk.count()?;
     }
     walk.leave();
     Ok(Located::List {
         contents: start..reader.position(),
         items,
+        hint,
     })
 }
 
@@ -767,13 +1007,13 @@ struct Count {
 /// Counts the fields and slots of a sequence without allocating. A slot beyond the caps stops the count
 /// with [`FieldsError::TooManyFields`], a struct or list beyond them with [`FieldsError::TooDeep`] or
 /// [`FieldsError::InlineTooDeep`].
-fn count_fields(bytes: &[u8], caps: Caps) -> Count {
+fn count_fields(bytes: &[u8], caps: Caps, ctx: Ctx<'_>) -> Count {
     let mut reader = Reader::new(bytes);
     let mut walk = Walk::new(caps);
     let mut fields = 0usize;
     loop {
         let before = walk.used;
-        let outcome = match step(&mut reader, &mut walk, false) {
+        let outcome = match step(&mut reader, &mut walk, ctx, false) {
             Step::Field { .. } => walk.count().map(|()| true),
             Step::End => Ok(false),
             Step::Error(error) => Err(error),
@@ -799,13 +1039,13 @@ fn count_fields(bytes: &[u8], caps: Caps) -> Count {
 }
 
 /// Whether `bytes` are a whole field sequence with at least one field, every top-level field passing
-/// `accept(number, wire)`; checked without allocating.
+/// `accept(number, wire)`; checked without allocating, and without hints.
 pub(crate) fn is_sequence_where(bytes: &[u8], mut accept: impl FnMut(u32, u8) -> bool) -> bool {
     let mut reader = Reader::new(bytes);
     let mut walk = Walk::new(Caps::UNLIMITED);
     let mut any = false;
     loop {
-        match step(&mut reader, &mut walk, false) {
+        match step(&mut reader, &mut walk, Ctx::UNHINTED, false) {
             Step::Field { num, wire, .. } => {
                 if !accept(num, wire) {
                     return false;
@@ -818,28 +1058,29 @@ pub(crate) fn is_sequence_where(bytes: &[u8], mut accept: impl FnMut(u32, u8) ->
     }
 }
 
-/// The first `count` fields of a sequence (which a counting walk saw), in exactly `count` slots, and the
-/// offset after them.
-fn collect_fields(bytes: &Bytes, count: usize) -> (Vec<RawField>, usize) {
+/// The first `count` fields of a sequence (which a counting walk saw, with the same `ctx`), in exactly
+/// `count` slots, and the offset after them.
+fn collect_fields(bytes: &Bytes, count: usize, ctx: Ctx<'_>) -> (Vec<RawField>, usize) {
     let mut fields = field_vec(count);
     let mut reader = Reader::new(bytes);
     // The counting walk checked the caps on these very bytes.
     let mut walk = Walk::new(Caps::UNLIMITED);
     while fields.len() < count {
-        let Step::Field { num, wire, value } = step(&mut reader, &mut walk, false) else {
+        let Step::Field { num, wire, value } = step(&mut reader, &mut walk, ctx, false) else {
             break;
         };
         fields.push(RawField {
             num,
             wire,
-            value: value.into_value(bytes),
+            value: value.into_value(bytes, ctx),
         });
     }
     (fields, reader.position())
 }
 
-/// The `count` items of a list whose contents a counting walk saw, in exactly `count` slots.
-fn collect_items(bytes: &Bytes, count: usize) -> Vec<RawValue> {
+/// The `count` items of a list whose contents a counting walk saw, in exactly `count` slots, each read
+/// under `hint` as the counting walk read it.
+fn collect_items(bytes: &Bytes, count: usize, ctx: Ctx<'_>, hint: Option<Hint>) -> Vec<RawValue> {
     let mut items = value_vec(count);
     let mut reader = Reader::new(bytes);
     let mut walk = Walk::new(Caps::UNLIMITED);
@@ -847,18 +1088,19 @@ fn collect_items(bytes: &Bytes, count: usize) -> Vec<RawValue> {
         let Ok(tag) = reader.read_tag() else {
             break;
         };
-        let Ok(value) = read_value(&mut reader, &mut walk, tag.wire, 0, 0) else {
+        let Ok(value) = read_value(&mut reader, &mut walk, ctx, hint, tag.wire, 0, 0) else {
             break;
         };
-        items.push(value.into_value(bytes));
+        items.push(value.into_value(bytes, ctx));
     }
     items
 }
 
-/// [`scan_fields`] within `caps`: the fields that parse and fit, and the slots they hold.
-pub(crate) fn scan_fields_capped(bytes: &Bytes, caps: Caps) -> (FieldScan, usize) {
-    let count = count_fields(bytes, caps);
-    let (fields, consumed) = collect_fields(bytes, count.fields);
+/// [`scan_fields`] within `caps`, as `ctx`'s type lays it out: the fields that parse and fit, and the slots
+/// they hold.
+pub(crate) fn scan_fields_capped(bytes: &Bytes, caps: Caps, ctx: Ctx<'_>) -> (FieldScan, usize) {
+    let count = count_fields(bytes, caps, ctx);
+    let (fields, consumed) = collect_fields(bytes, count.fields, ctx);
     (
         FieldScan {
             fields,
@@ -869,15 +1111,16 @@ pub(crate) fn scan_fields_capped(bytes: &Bytes, caps: Caps) -> (FieldScan, usize
     )
 }
 
-/// [`parse_fields`] within `caps`, with the slots the fields hold. Nothing is allocated unless the whole
-/// sequence parses.
+/// [`parse_fields`] within `caps`, as `ctx`'s type lays it out, with the slots the fields hold. Nothing is
+/// allocated unless the whole sequence parses.
 pub(crate) fn parse_fields_capped(
     bytes: &Bytes,
     caps: Caps,
+    ctx: Ctx<'_>,
 ) -> Result<(Vec<RawField>, usize), FieldsError> {
-    let count = count_fields(bytes, caps);
+    let count = count_fields(bytes, caps, ctx);
     count.outcome?;
-    Ok((collect_fields(bytes, count.fields).0, count.slots))
+    Ok((collect_fields(bytes, count.fields, ctx).0, count.slots))
 }
 
 /// Scans a field sequence, keeping every field parsed before an error. Never panics.
@@ -891,7 +1134,24 @@ pub fn scan_fields(bytes: &Bytes) -> FieldScan {
 /// [`ParseLimits::max_depth`]. [`ParseLimits::max_messages`] does not apply (see [`crate::FieldBudget`] for
 /// nested sequences).
 pub fn scan_fields_with(bytes: &Bytes, limits: ParseLimits) -> FieldScan {
-    scan_fields_capped(bytes, Caps::at(0, limits.max_fields, limits)).0
+    scan_fields_capped(bytes, Caps::at(0, limits.max_fields, limits), Ctx::UNHINTED).0
+}
+
+/// [`scan_fields`] for a sequence laid out as type `type_id`, asking `hints` which of its fields, and of
+/// its structs', are Floats and Results.
+pub fn scan_fields_hinted(bytes: &Bytes, type_id: u32, hints: &dyn WireHints) -> FieldScan {
+    scan_fields_hinted_with(bytes, type_id, hints, ParseLimits::UNLIMITED)
+}
+
+/// [`scan_fields_hinted`] within `limits`, as [`scan_fields_with`].
+pub fn scan_fields_hinted_with(
+    bytes: &Bytes,
+    type_id: u32,
+    hints: &dyn WireHints,
+    limits: ParseLimits,
+) -> FieldScan {
+    let caps = Caps::at(0, limits.max_fields, limits);
+    scan_fields_capped(bytes, caps, Ctx::new(hints, type_id)).0
 }
 
 /// Parses a nested field sequence that must end with `0x0F` as its last byte.
@@ -904,7 +1164,29 @@ pub fn parse_fields(bytes: &Bytes) -> Result<Vec<RawField>, FieldsError> {
 /// [`FieldsError::TooDeep`], before anything is allocated. The sequence counts as level 0;
 /// [`ParseLimits::max_messages`] does not apply (see [`crate::FieldBudget`] for nested sequences).
 pub fn parse_fields_with(bytes: &Bytes, limits: ParseLimits) -> Result<Vec<RawField>, FieldsError> {
-    parse_fields_capped(bytes, Caps::at(0, limits.max_fields, limits)).map(|(fields, _)| fields)
+    let caps = Caps::at(0, limits.max_fields, limits);
+    parse_fields_capped(bytes, caps, Ctx::UNHINTED).map(|(fields, _)| fields)
+}
+
+/// [`parse_fields`] for a sequence laid out as type `type_id`, asking `hints` which of its fields, and of
+/// its structs', are Floats and Results.
+pub fn parse_fields_hinted(
+    bytes: &Bytes,
+    type_id: u32,
+    hints: &dyn WireHints,
+) -> Result<Vec<RawField>, FieldsError> {
+    parse_fields_hinted_with(bytes, type_id, hints, ParseLimits::UNLIMITED)
+}
+
+/// [`parse_fields_hinted`] within `limits`, as [`parse_fields_with`].
+pub fn parse_fields_hinted_with(
+    bytes: &Bytes,
+    type_id: u32,
+    hints: &dyn WireHints,
+    limits: ParseLimits,
+) -> Result<Vec<RawField>, FieldsError> {
+    let caps = Caps::at(0, limits.max_fields, limits);
+    parse_fields_capped(bytes, caps, Ctx::new(hints, type_id)).map(|(fields, _)| fields)
 }
 
 /// Encodes fields followed by the end marker.
@@ -927,10 +1209,17 @@ fn put_value(out: &mut Vec<u8>, value: &RawValue) {
         RawValue::Zero | RawValue::One => {}
         RawValue::Zigzag(v) => put_varint(out, wire::zigzag_encode(*v)),
         RawValue::Varint(v) => put_varint(out, *v),
+        RawValue::Byte(v) => out.push(*v),
+        RawValue::F32(v) => out.extend_from_slice(&v.to_bits().to_le_bytes()),
         RawValue::F64(v) => out.extend_from_slice(&v.to_bits().to_le_bytes()),
         RawValue::Bytes(b) => {
             put_varint(out, b.len() as u64);
             out.extend_from_slice(b);
+        }
+        RawValue::Result(r) => {
+            put_varint(out, wire::zigzag_encode(r.code));
+            put_varint(out, r.text.len() as u64);
+            out.extend_from_slice(&r.text);
         }
         RawValue::Struct(m) => {
             put_varint(out, u64::from(m.type_id));
@@ -1018,10 +1307,26 @@ impl RawMessage {
     /// [`FieldsError::TooManyFields`], one nested too deep [`FieldsError::TooDeep`], found before anything is
     /// allocated.
     pub fn parse_with(bytes: impl Into<Bytes>, limits: ParseLimits) -> Result<Self, Anomaly> {
+        Self::parse_hinted_with(bytes, &NoHints, limits)
+    }
+
+    /// [`RawMessage::parse`] asking `hints` which fields of the message, and of its structs, are Floats
+    /// and Results.
+    pub fn parse_hinted(bytes: impl Into<Bytes>, hints: &dyn WireHints) -> Result<Self, Anomaly> {
+        Self::parse_hinted_with(bytes, hints, ParseLimits::UNLIMITED)
+    }
+
+    /// [`RawMessage::parse_hinted`] within `limits`, as [`RawMessage::parse_with`].
+    pub fn parse_hinted_with(
+        bytes: impl Into<Bytes>,
+        hints: &dyn WireHints,
+        limits: ParseLimits,
+    ) -> Result<Self, Anomaly> {
         let bytes = bytes.into();
         let len = bytes.len();
-        let mut split = split_messages_with(
+        let mut split = split_messages_hinted_with(
             bytes,
+            hints,
             ParseLimits {
                 max_messages: 1,
                 ..limits
@@ -1153,6 +1458,24 @@ pub fn split_messages(payload: impl Into<Bytes>) -> SplitMessages {
 ///
 /// Wire-6 nested sequences stay bytes: splitting parses message bodies only.
 pub fn split_messages_with(payload: impl Into<Bytes>, limits: ParseLimits) -> SplitMessages {
+    split_messages_hinted_with(payload, NoHints, limits)
+}
+
+/// [`split_messages`] asking `hints` which fields of each message, under its type id, and of its structs
+/// are Floats and Results.
+pub fn split_messages_hinted<H: WireHints>(
+    payload: impl Into<Bytes>,
+    hints: H,
+) -> SplitMessages<H> {
+    split_messages_hinted_with(payload, hints, ParseLimits::UNLIMITED)
+}
+
+/// [`split_messages_hinted`] within `limits`, as [`split_messages_with`].
+pub fn split_messages_hinted_with<H: WireHints>(
+    payload: impl Into<Bytes>,
+    hints: H,
+    limits: ParseLimits,
+) -> SplitMessages<H> {
     SplitMessages {
         payload: payload.into(),
         pos: 0,
@@ -1160,21 +1483,24 @@ pub fn split_messages_with(payload: impl Into<Bytes>, limits: ParseLimits) -> Sp
         limits,
         items: 0,
         stopped_at_limit: false,
+        hints,
     }
 }
 
-/// Iterator returned by [`split_messages`] and [`split_messages_with`].
+/// Iterator returned by [`split_messages`] and [`split_messages_with`], and, with the hints it asks, by
+/// [`split_messages_hinted`] and [`split_messages_hinted_with`].
 #[derive(Clone)]
-pub struct SplitMessages {
+pub struct SplitMessages<H = NoHints> {
     payload: Bytes,
     pos: usize,
     done: bool,
     limits: ParseLimits,
     items: usize,
     stopped_at_limit: bool,
+    hints: H,
 }
 
-impl fmt::Debug for SplitMessages {
+impl<H> fmt::Debug for SplitMessages<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SplitMessages")
             .field("len", &self.payload.len())
@@ -1186,7 +1512,7 @@ impl fmt::Debug for SplitMessages {
     }
 }
 
-impl SplitMessages {
+impl<H> SplitMessages<H> {
     /// The limits this walk enforces.
     pub fn limits(&self) -> ParseLimits {
         self.limits
@@ -1210,7 +1536,7 @@ impl SplitMessages {
     }
 }
 
-impl Iterator for SplitMessages {
+impl<H: WireHints> Iterator for SplitMessages<H> {
     type Item = Split;
 
     fn next(&mut self) -> Option<Split> {
@@ -1273,7 +1599,7 @@ impl Iterator for SplitMessages {
             Err(Anomaly::TooShort { offset, total })
         } else {
             let caps = Caps::at(0, self.limits.max_fields, self.limits);
-            parse_fields_capped(&bytes.slice(8..), caps)
+            parse_fields_capped(&bytes.slice(8..), caps, Ctx::new(&self.hints, type_id))
                 .map(|(fields, _)| RawMessage { type_id, fields })
                 .map_err(|error| Anomaly::Body {
                     offset,
@@ -1289,7 +1615,7 @@ impl Iterator for SplitMessages {
     }
 }
 
-impl std::iter::FusedIterator for SplitMessages {}
+impl<H: WireHints> std::iter::FusedIterator for SplitMessages<H> {}
 
 #[cfg(test)]
 mod tests {
@@ -1340,6 +1666,200 @@ mod tests {
             Err(FieldsError::Wire(WireError::UnexpectedEof { offset: 1 }))
         );
         assert_eq!(RawField::f64(3, -1.25).value.as_f64(), Some(-1.25));
+    }
+
+    /// Hints from a table of (type id, field, hint).
+    struct Table(&'static [(u32, u32, Hint)]);
+
+    impl WireHints for Table {
+        fn kind(&self, type_id: u32, field: u32) -> Option<Hint> {
+            self.0
+                .iter()
+                .find(|(t, f, _)| (*t, *f) == (type_id, field))
+                .map(|(_, _, hint)| *hint)
+        }
+    }
+
+    #[test]
+    fn wire_5_is_four_bytes_under_a_float_hint() {
+        // Type 0x12345678 (as `message_bytes` frames it): field 1 a Float, 10.5 in four bytes; field 2
+        // unhinted, 0.5 in eight.
+        let hints = Table(&[(0x1234_5678, 1, Hint::Float)]);
+        let mut body = vec![0x0d];
+        body.extend_from_slice(&10.5f32.to_le_bytes());
+        body.push(0x15);
+        body.extend_from_slice(&0.5f64.to_le_bytes());
+        body.push(0x0f);
+        let bytes = message_bytes(&body);
+        let msg = RawMessage::parse_hinted(bytes.clone(), &hints).expect("parses");
+        let float = RawField::new(1, RawValue::F32(F32Bits::from_f32(10.5)));
+        assert_eq!(msg.fields, vec![float, RawField::f64(2, 0.5)]);
+        assert_eq!(msg.fields[0].wire, 5);
+        assert_eq!(
+            (msg.fields[0].value.as_f32(), msg.fields[0].value.as_f64()),
+            (Some(10.5), None)
+        );
+        assert_eq!(msg.encode().expect("encodes"), bytes);
+        assert_eq!(msg.encoded_len(), bytes.len());
+        // Without the hint the float takes eight bytes, and the rest reads as other fields.
+        let unhinted = RawMessage::parse(bytes.clone()).expect("parses, wrongly");
+        assert_ne!(unhinted.fields, msg.fields);
+        // The hint holds in a split payload and in a bare sequence of the type, and in no other type.
+        let items: Vec<Split> = split_messages_hinted(bytes, &hints).collect();
+        assert_eq!(items[0].message.as_ref(), Ok(&msg));
+        let body = Bytes::from(body);
+        assert_eq!(
+            parse_fields_hinted(&body, 0x1234_5678, &hints),
+            Ok(msg.fields.clone())
+        );
+        assert_eq!(
+            parse_fields_hinted(&body, 0x1234_5679, &hints),
+            parse_fields(&body)
+        );
+        // A NaN payload and negative zero keep their bits; three bytes are not a float.
+        let nan = RawField::new(1, RawValue::F32(F32Bits::from_bits(0x7FC0_BEEF)));
+        let zero = RawField::new(1, RawValue::F32(F32Bits::from_f32(-0.0)));
+        let fields = vec![nan, zero];
+        let body = Bytes::from(encode_fields(&fields));
+        assert_eq!(body.len(), 11);
+        assert_eq!(parse_fields_hinted(&body, 0x1234_5678, &hints), Ok(fields));
+        assert_eq!(
+            parse_fields_hinted(&Bytes::from_static(&[0x0d, 1, 2, 3]), 0x1234_5678, &hints),
+            Err(FieldsError::Wire(WireError::UnexpectedEof { offset: 1 }))
+        );
+    }
+
+    #[test]
+    fn wire_6_is_a_result_under_a_result_hint() {
+        // Type 0x12345678: field 0 a Result, code -2 (zigzag 3) and the text "no"; field 1 bytes, "ab".
+        let hints = Table(&[(0x1234_5678, 0, Hint::Result)]);
+        let body = hex("06 03 02 6e 6f 0e 02 61 62 0f");
+        let fields = parse_fields_hinted(&body, 0x1234_5678, &hints).expect("parses");
+        let result = ResultValue {
+            code: -2,
+            text: Bytes::from_static(b"no"),
+        };
+        assert_eq!(
+            fields,
+            vec![
+                RawField::new(0, RawValue::Result(Box::new(result.clone()))),
+                RawField::text(1, "ab"),
+            ]
+        );
+        assert_eq!(fields[0].wire, 6);
+        assert_eq!(fields[0].value.as_result(), Some(&result));
+        assert_eq!(fields[0].value.as_bytes(), None);
+        assert_eq!(fields[0].value.payload_len(), 4);
+        assert_eq!(encode_fields(&fields), body);
+        let bytes = message_bytes(&body);
+        let msg = RawMessage::parse_hinted(bytes.clone(), &hints).expect("parses");
+        assert_eq!(msg.encode().expect("encodes"), bytes);
+        // Without the hint the code reads as a length.
+        assert_eq!(
+            parse_fields(&body).expect("parses, wrongly")[0],
+            RawField::bytes(0, &b"\x02no"[..])
+        );
+        // Code 0 without text; extreme codes; a text that runs past the end fails cleanly.
+        assert_eq!(
+            parse_fields_hinted(&hex("06 00 00 0f"), 0x1234_5678, &hints),
+            Ok(vec![RawField::new(0, RawValue::Result(Box::default()))])
+        );
+        for code in [i64::MIN, -1, 1, i64::MAX] {
+            let fields = vec![RawField::new(
+                0,
+                RawValue::Result(Box::new(ResultValue {
+                    code,
+                    text: Bytes::from_static(b"text"),
+                })),
+            )];
+            let body = Bytes::from(encode_fields(&fields));
+            assert_eq!(fields[0].encoded_len() + 1, body.len());
+            assert_eq!(parse_fields_hinted(&body, 0x1234_5678, &hints), Ok(fields));
+        }
+        assert_eq!(
+            parse_fields_hinted(&hex("06 03 05 6e 6f 0f"), 0x1234_5678, &hints),
+            Err(FieldsError::Wire(WireError::LengthOverrun {
+                offset: 2,
+                len: 5,
+                available: 3
+            }))
+        );
+    }
+
+    #[test]
+    fn hints_follow_structs_and_lists() {
+        // Type 0xA: field 1 a Float, field 3 a list of Floats. Type 0xB: field 1 a Result, field 2 a
+        // Float. A field number means what its own type says, and a hint changes its own wire only.
+        let hints = Table(&[
+            (0xA, 1, Hint::Float),
+            (0xA, 3, Hint::Float),
+            (0xB, 1, Hint::Result),
+            (0xB, 2, Hint::Float),
+        ]);
+        let float = |v: f32| RawValue::F32(F32Bits::from_f32(v));
+        let b = |fields: Vec<RawField>| {
+            RawValue::Struct(RawMessage {
+                type_id: 0xB,
+                fields,
+            })
+        };
+        let result = RawValue::Result(Box::new(ResultValue {
+            code: 7,
+            text: Bytes::from_static(b"hi"),
+        }));
+        let fields = vec![
+            RawField::new(1, float(1.5)),
+            // A struct reads as its own type: 0xB's field 1 is a Result, its field 3 a double.
+            RawField::new(
+                2,
+                b(vec![
+                    RawField::new(1, result),
+                    RawField::new(2, float(2.5)),
+                    RawField::f64(3, 3.5),
+                ]),
+            ),
+            // List items take the list field's hint, in a list inside the list too. A struct among them
+            // reads as its own type, where field 1 on wire 5 is a double: the Result hint leaves it be.
+            RawField::list(
+                3,
+                vec![
+                    float(4.5),
+                    RawValue::Zero,
+                    b(vec![RawField::f64(1, 5.5), RawField::new(2, float(6.5))]),
+                    RawValue::List(vec![float(7.5)]),
+                ],
+            ),
+            RawField::f64(4, 8.5),
+        ];
+        let bytes = Bytes::from(encode_fields(&fields));
+        assert_eq!(parse_fields_hinted(&bytes, 0xA, &hints), Ok(fields.clone()));
+        assert_eq!(scan_fields_hinted(&bytes, 0xA, &hints).fields, fields);
+        // Read as another type, or without hints, the same bytes go wrong.
+        assert_ne!(parse_fields_hinted(&bytes, 0xB, &hints), Ok(fields.clone()));
+        assert_ne!(parse_fields(&bytes), Ok(fields.clone()));
+        // The limits count what the hints read.
+        let slots: usize = fields.iter().map(RawField::slots).sum();
+        let limits = |max_fields| ParseLimits {
+            max_fields,
+            ..ParseLimits::UNLIMITED
+        };
+        assert_eq!(
+            parse_fields_hinted_with(&bytes, 0xA, &hints, limits(slots)),
+            Ok(fields.clone())
+        );
+        assert_eq!(
+            parse_fields_hinted_with(&bytes, 0xA, &hints, limits(slots - 1)),
+            Err(FieldsError::TooManyFields { limit: slots - 1 })
+        );
+        let mut budget = crate::FieldBudget::unlimited();
+        assert_eq!(
+            budget.parse_nested_hinted(&bytes, 0xA, &hints),
+            Ok(fields.clone())
+        );
+        assert_eq!(budget.used(), slots);
+        let scan = budget.scan_nested_hinted(&bytes, 0xA, &hints);
+        assert_eq!((scan.fields, scan.consumed), (fields, bytes.len() - 1));
+        assert_eq!(NoHints.kind(0xA, 1), None);
     }
 
     #[test]
@@ -1470,28 +1990,39 @@ mod tests {
             parse_fields(&hex("1f 01 03")),
             Err(FieldsError::Wire(WireError::UnexpectedEof { offset: 3 }))
         );
-        // An item of a wire without a known payload stops the parse there.
+        // A wire-4 item is one byte, and cut off it fails like any other.
         assert_eq!(
             parse_fields(&hex("1f 01 04 00 0f")),
+            Ok(vec![RawField::list(0, vec![RawValue::Byte(0)])])
+        );
+        assert_eq!(
+            parse_fields(&hex("1f 01 04")),
+            Err(FieldsError::Wire(WireError::UnexpectedEof { offset: 3 }))
+        );
+        // An item of a wire without a known payload stops the parse there.
+        assert_eq!(
+            parse_fields(&hex("1f 01 07 00 0f")),
             Err(FieldsError::UnknownWire {
                 offset: 2,
                 field: 0,
-                wire: 4
+                wire: 7
             })
         );
     }
 
     #[test]
     fn unknown_wires_stop_the_sequence() {
-        // Wire 4 (field 1, tag 0x0c), and the extended wires without a known payload.
+        // Wire 4 (field 1, tag 0x0c) is one byte (FACT, encoding.md section 2); cut off, it fails.
+        let fields = parse_fields(&hex("0c 05 0f")).expect("parses");
+        assert_eq!(fields, vec![RawField::new(1, RawValue::Byte(5))]);
+        assert_eq!((fields[0].wire, fields[0].value.as_byte()), (4, Some(5)));
+        assert_eq!(encode_fields(&fields), hex("0c 05 0f"));
+        assert_eq!(fields[0].encoded_len(), 2);
         assert_eq!(
-            parse_fields(&hex("0c 05 0f")),
-            Err(FieldsError::UnknownWire {
-                offset: 0,
-                field: 1,
-                wire: 4
-            })
+            parse_fields(&hex("0c")),
+            Err(FieldsError::Wire(WireError::UnexpectedEof { offset: 1 }))
         );
+        // The extended wires without a known payload stop the sequence.
         for wire in [7u8, 39, 47, 55, 63] {
             let bytes = Bytes::from(vec![0x40 | wire, 0x00, 0x0f]);
             assert_eq!(
@@ -1659,16 +2190,42 @@ mod tests {
                     },
                 ),
                 RawField::list(5, vec![RawValue::Varint(12_345_678)]),
+                RawField::new(6, RawValue::Byte(238)),
+                RawField::new(7, RawValue::F32(F32Bits::from_f32(12_345_678.0))),
+                RawField::new(
+                    8,
+                    RawValue::Result(Box::new(ResultValue {
+                        code: 12_345_678,
+                        text: Bytes::from_static(b"secret reason"),
+                    })),
+                ),
             ],
         };
         let debug = format!("{msg:?}");
         assert!(!debug.contains("secret"), "{debug}");
         assert!(!debug.contains("12345678"), "{debug}");
+        assert!(!debug.contains("238"), "{debug}");
         assert!(
             debug.contains("F64(..)") && debug.contains("List(["),
             "{debug}"
         );
+        assert!(
+            debug.contains("Byte(..)")
+                && debug.contains("F32(..)")
+                && debug.contains("Result(.., <13 bytes>)"),
+            "{debug}"
+        );
         assert!(debug.contains("0x06BC3345"));
+        // A result alone shows its code and the size of its text; a float alone, its number.
+        let result = ResultValue {
+            code: -3,
+            text: Bytes::from_static(b"secret"),
+        };
+        assert_eq!(
+            format!("{result:?}"),
+            "ResultValue { code: -3, text: <6 bytes> }"
+        );
+        assert_eq!(format!("{:?}", F32Bits::from_f32(0.5)), "0.5");
         // The payload walker holds the whole payload; its Debug shows sizes only.
         let mut split = split_messages(msg.encode().expect("encodes"));
         let debug = format!("{split:?}");
@@ -1703,5 +2260,13 @@ mod tests {
         assert_eq!(RawValue::Struct(RawMessage::empty(1)).wire(), 23);
         assert_eq!(RawValue::List(Vec::new()).wire(), 31);
         assert_eq!(RawValue::F64(F64Bits::from_f64(2.0)).as_int(), None);
+        // A byte, a float and a result travel on wires 4, 5 and 6, and none is an integer.
+        assert_eq!(RawValue::Byte(7).wire(), 4);
+        assert_eq!(RawValue::F32(F32Bits::from_f32(2.0)).wire(), 5);
+        assert_eq!(RawValue::Result(Box::default()).wire(), 6);
+        assert_eq!(RawValue::Byte(7).as_int(), None);
+        assert_eq!(RawValue::One.as_byte(), None);
+        assert_eq!(RawValue::F64(F64Bits::from_f64(2.0)).as_f32(), None);
+        assert_eq!(RawValue::Bytes(Bytes::new()).as_result(), None);
     }
 }

@@ -38,6 +38,29 @@
 //! 103-455's binfabs or in the own entity of the s1b capture, OBSERVED). The tree then holds every
 //! choice a writer makes, and [`super::encode_document`] gives a complete document back byte for
 //! byte.
+//!
+//! # Deltas
+//!
+//! A delta, the body of a `WORLD_ENTITY_UPDATE` component or of a form-A spawn's override, leaves
+//! out a container's reset or clear, so that the elements it does not name keep their values (FACT,
+//! the client's readers in docs/research/protocol-map/encoding.md §3.1). [`parse_sections_delta`]
+//! reads these forms besides the ones above:
+//!
+//! ```text
+//! vector delta = H { uleb((i<<4)|4) element }* 08                  i rising, below the count
+//! map delta    = H { uleb((k<<4)|op<<1) element-unless-op-3 }* 08  op 1, 2 or 3
+//! keyed delta  = H { op key element-unless-op-3 }* 04 00           kinds 6 and 7; op 1, 2 or 3
+//! ```
+//!
+//! The ops are 1, a fresh entry with the client's defaults and then the element; 2, the element
+//! read into the entry the client holds; 3, remove ([`DeltaEntry`]). A kind-4 key token is the
+//! zigzag of `(k << 3) | op`, so the full form's `(k<<4)|2` is op 1. `H` carries the count after
+//! the change: the client resizes a vector to it (FACT); in a map it is OBSERVED as the count after
+//! the change (the AI state patches), INFERRED in meaning. After the element tag, a token only a
+//! delta starts with (an index token, a key token of op 1 to 3 or the terminator; for kinds 6 and
+//! 7 an op 1 to 4) means a delta, anything else is the `X` of a container written whole, which
+//! reads as in a full body. This is the rule of [`super::delta_pointers`], whose maps know op 1
+//! only.
 
 use std::fmt;
 use std::ops::Range;
@@ -45,7 +68,7 @@ use std::ops::Range;
 use thiserror::Error;
 
 use super::entity::{Entity, parse_entity};
-use super::{COMPOSITE_TERMINATOR, END, KEYED_ENTRY, KEYED_TERMINATOR, Token};
+use super::{COMPOSITE_TERMINATOR, END, KEYED_ENTRY, KEYED_REMOVE, KEYED_TERMINATOR, Token};
 use crate::varint::{self, VarintError};
 
 /// Deepest composite nesting the parser follows before failing. No binfab or blueprint entity in
@@ -129,6 +152,76 @@ pub enum Value<'a> {
         /// The header varints `X X2` (meaning unknown).
         header_extra: [u64; 2],
     },
+    /// Composite kind 3 in delta form: the elements that change, each read into the element the
+    /// client holds (module docs; read by [`parse_sections_delta`] only).
+    VectorDelta {
+        /// The count after the change, from the element tag: the client resizes the vector to it,
+        /// so a smaller count truncates (FACT).
+        count: u64,
+        /// Index and element, in rising index order.
+        entries: Vec<(u64, Value<'a>)>,
+        /// The elements' type, from the element tag.
+        element: Element,
+    },
+    /// Composite kind 4 in delta form, keyed by integers in the key tokens (module docs).
+    MapDelta {
+        /// The element tag's count (OBSERVED: the count after the change; INFERRED meaning).
+        count: u64,
+        /// Key and change, in file order.
+        entries: Vec<(u64, DeltaEntry<'a>)>,
+        /// The values' type, from the element tag.
+        element: Element,
+    },
+    /// Composite kind 6 in delta form: op bytes and keys, no header varints (OBSERVED in 0x102's
+    /// effect updates, docs/research/s7-net-events.md §3.3; module docs).
+    IntMapDelta {
+        /// The element tag's count.
+        count: u64,
+        /// Key as written and change, in file order.
+        entries: Vec<(u64, DeltaEntry<'a>)>,
+        /// The values' type, from the element tag.
+        element: Element,
+    },
+    /// Composite kind 7 in delta form, keyed by strings (module docs).
+    StringMapDelta {
+        /// The element tag's count.
+        count: u64,
+        /// Key and change, in file order.
+        entries: Vec<(&'a [u8], DeltaEntry<'a>)>,
+        /// The values' type, from the element tag.
+        element: Element,
+    },
+}
+
+/// What a map delta does to one entry: the op of its token (FACT,
+/// docs/research/protocol-map/encoding.md §3.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeltaEntry<'a> {
+    /// Op 1: a fresh entry with the client's defaults, then this value read into it.
+    Replace(Value<'a>),
+    /// Op 2: this value read into the entry the client holds, which is created if missing.
+    Update(Value<'a>),
+    /// Op 3: the entry removed; no value follows.
+    Remove,
+}
+
+impl<'a> DeltaEntry<'a> {
+    /// The op: 1, 2 or 3.
+    pub fn op(&self) -> u8 {
+        match self {
+            Self::Replace(_) => 1,
+            Self::Update(_) => 2,
+            Self::Remove => 3,
+        }
+    }
+
+    /// The value the entry takes; `None` for a removal.
+    pub fn value(&self) -> Option<&Value<'a>> {
+        match self {
+            Self::Replace(value) | Self::Update(value) => Some(value),
+            Self::Remove => None,
+        }
+    }
 }
 
 impl<'a> Value<'a> {
@@ -215,7 +308,7 @@ impl<'a> Value<'a> {
     }
 
     /// The type a token or element tag names for this value: its wire type, or its composite kind
-    /// (2 for [`Value::Sections`]).
+    /// (2 for [`Value::Sections`]; a delta form's kind is its container's).
     pub fn element(&self) -> Element {
         match self {
             Self::Varint(_) => Element::Scalar(0x0),
@@ -226,12 +319,23 @@ impl<'a> Value<'a> {
             Self::Tagged { .. } => Element::Scalar(0xA),
             Self::FixedArray { .. } => Element::Scalar(0xC),
             Self::Object(_) | Self::Sections(_) => Element::Composite(2),
-            Self::Vector { .. } => Element::Composite(3),
-            Self::Map { .. } => Element::Composite(4),
+            Self::Vector { .. } | Self::VectorDelta { .. } => Element::Composite(3),
+            Self::Map { .. } | Self::MapDelta { .. } => Element::Composite(4),
             Self::Pointer(_) => Element::Composite(5),
-            Self::IntMap { .. } => Element::Composite(6),
-            Self::StringMap { .. } => Element::Composite(7),
+            Self::IntMap { .. } | Self::IntMapDelta { .. } => Element::Composite(6),
+            Self::StringMap { .. } | Self::StringMapDelta { .. } => Element::Composite(7),
         }
+    }
+
+    /// Whether this is a container in delta form ([`parse_sections_delta`]).
+    pub fn is_delta(&self) -> bool {
+        matches!(
+            self,
+            Self::VectorDelta { .. }
+                | Self::MapDelta { .. }
+                | Self::IntMapDelta { .. }
+                | Self::StringMapDelta { .. }
+        )
     }
 }
 
@@ -375,7 +479,8 @@ pub enum FailureKind {
     /// A composite of a kind the grammar does not know: 0, or 1 other than as END.
     #[error("composite kind {0} is not understood")]
     CompositeKind(u8),
-    /// A vector element token other than `(i << 4) | 4`.
+    /// A vector element token other than `(i << 4) | 4` (in a delta: one whose index does not rise
+    /// or is not below the count; `expected` is then the next index's token).
     #[error("expected element token {expected:#x}, found {found:#x}")]
     IndexToken {
         /// The token for element `i`.
@@ -387,11 +492,11 @@ pub enum FailureKind {
     /// kind-4 map, `04 00` after a kind-6 or kind-7 map. Holds the token read.
     #[error("expected a terminator, found {0:#x}")]
     Terminator(u64),
-    /// A map key token whose low nibble is not 2.
+    /// A map key token whose low nibble is not 2 (in a delta: not 2, 4 or 6).
     #[error("map key token {0:#x} is not an integer key")]
     MapKey(u64),
-    /// A kind-6 or kind-7 entry token other than `01`.
-    #[error("map entry token {0:#x} is not 0x01")]
+    /// A kind-6 or kind-7 entry token other than `01` (in a delta: other than `01`, `02` or `03`).
+    #[error("map entry token {0:#x} is not 0x01 (in a delta, 0x01 to 0x03)")]
     EntryToken(u64),
     /// A field or element type nibble outside the grammar (1, 3, 5, 7, 9, B, D, F).
     #[error("wire type {0:#x} outside the grammar")]
@@ -455,12 +560,24 @@ pub fn parse_sections(data: &[u8]) -> Document<'_> {
 /// Parses `data[range]` as a sequence of END-terminated objects; failure offsets count from the
 /// start of `data`.
 pub fn parse_sections_in(data: &[u8], range: Range<usize>) -> Document<'_> {
+    parse_range(data, range, false)
+}
+
+/// Parses all of `data` as the END-terminated sections of a delta: a container that leaves out
+/// its reset or clear reads as [`Value::VectorDelta`], [`Value::MapDelta`], [`Value::IntMapDelta`]
+/// or [`Value::StringMapDelta`], one written whole as [`parse_sections`] reads it (module docs).
+pub fn parse_sections_delta(data: &[u8]) -> Document<'_> {
+    parse_range(data, 0..data.len(), true)
+}
+
+fn parse_range(data: &[u8], range: Range<usize>, delta: bool) -> Document<'_> {
     let end = range.end.min(data.len());
     let mut parser = Parser {
         data,
         pos: range.start.min(end),
         end,
         depth: 0,
+        delta,
         failure: None,
     };
     let mut sections = Vec::new();
@@ -478,6 +595,21 @@ pub(super) fn index_token(i: u64) -> u64 {
     (i << 4) | 4
 }
 
+/// Whether `token` is a vector element token, `(i << 4) | 4`.
+fn is_index(token: u64) -> bool {
+    token & 0xF == 4
+}
+
+/// Whether `token` is a kind-4 map key token of op 1, 2 or 3, `(k << 4) | (op << 1)`.
+fn is_delta_key(token: u64) -> bool {
+    matches!(token & 0xF, 0x2 | 0x4 | 0x6)
+}
+
+/// Whether `token` is an op of a kind-6 or kind-7 map delta: 1 to 3, or 4, which ends it.
+fn is_keyed_op(token: u64) -> bool {
+    (KEYED_ENTRY..=KEYED_TERMINATOR[0]).contains(&token)
+}
+
 /// What follows an object element that has no further section: the token that starts the next
 /// element or ends the composite.
 #[derive(Debug, Clone, Copy)]
@@ -486,12 +618,17 @@ enum Next {
     Token(u64),
     /// A kind-4 map key token (low nibble 2).
     Key,
+    /// In a vector delta after element `i`: an index token above `i`, or the terminator.
+    Index(u64),
+    /// In a kind-4 map delta: a key token of op 1 to 3, or the terminator.
+    DeltaKey,
+    /// In a kind-6 or kind-7 map delta: an op.
+    KeyedOp,
 }
 
-/// The parts of a kind-6 or kind-7 map, keyed by `K`.
+/// The parts of a kind-6 or kind-7 map after its element tag, keyed by `K`.
 struct Keyed<'a, K> {
     entries: Vec<(K, Value<'a>)>,
-    element: Element,
     header_extra: [u64; 2],
 }
 
@@ -502,6 +639,8 @@ struct Parser<'a> {
     pos: usize,
     end: usize,
     depth: usize,
+    /// Whether containers may be in delta form ([`parse_sections_delta`]).
+    delta: bool,
     failure: Option<Failure>,
 }
 
@@ -550,14 +689,32 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The next token, without reading it.
+    fn peek(&self) -> Option<u64> {
+        let window = self.data.get(self.pos..self.end).unwrap_or_default();
+        varint::read_uleb(window).ok().map(|(found, _)| found)
+    }
+
     /// Whether the next token is `next`, without reading it.
     fn at(&self, next: Next) -> bool {
-        let window = self.data.get(self.pos..self.end).unwrap_or_default();
-        match (next, varint::read_uleb(window)) {
-            (Next::Token(token), Ok((found, _))) => found == token,
-            (Next::Key, Ok((found, _))) => found & 0xF == 2,
-            (_, Err(_)) => false,
+        let Some(found) = self.peek() else {
+            return false;
+        };
+        match next {
+            Next::Token(token) => found == token,
+            Next::Key => found & 0xF == 2,
+            Next::Index(index) => {
+                found == COMPOSITE_TERMINATOR || (is_index(found) && found >> 4 > index)
+            }
+            Next::DeltaKey => found == COMPOSITE_TERMINATOR || is_delta_key(found),
+            Next::KeyedOp => is_keyed_op(found),
         }
+    }
+
+    /// Whether a container whose element tag was just read is in delta form: the next token is
+    /// one `starts` takes and the parser reads deltas.
+    fn delta_follows(&self, starts: fn(u64) -> bool) -> bool {
+        self.delta && self.peek().is_some_and(starts)
     }
 
     fn take(&mut self, len: usize) -> Option<&'a [u8]> {
@@ -717,6 +874,9 @@ impl<'a> Parser<'a> {
     fn vector(&mut self) -> Option<Value<'a>> {
         let tag_at = self.pos;
         let (count, element) = Element::from_tag(self.uleb()?);
+        if self.delta_follows(|token| is_index(token) || token == COMPOSITE_TERMINATOR) {
+            return Some(self.vector_delta(tag_at, count, element));
+        }
         let header_extra = self.uleb()?;
         let mut items = Vec::with_capacity(self.capacity(count));
         let mut i: u64 = 0;
@@ -752,9 +912,47 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A vector delta after its element tag: rising index tokens below `count`, each with its
+    /// element, up to and including the terminator.
+    fn vector_delta(&mut self, tag_at: usize, count: u64, element: Element) -> Value<'a> {
+        let mut entries = Vec::new();
+        let mut last: Option<u64> = None;
+        while self.ok() {
+            let token_at = self.pos;
+            let Some(token) = self.uleb() else { break };
+            if token == COMPOSITE_TERMINATOR {
+                break;
+            }
+            let index = token >> 4;
+            if !is_index(token) || last.is_some_and(|last| index <= last) || index >= count {
+                let expected = index_token(last.map_or(0, |last| last + 1));
+                self.fail(
+                    token_at,
+                    FailureKind::IndexToken {
+                        expected,
+                        found: token,
+                    },
+                );
+                break;
+            }
+            last = Some(index);
+            if let Some(value) = self.element_sections(tag_at, element, Next::Index(index)) {
+                entries.push((index, value));
+            }
+        }
+        Value::VectorDelta {
+            count,
+            entries,
+            element,
+        }
+    }
+
     fn map(&mut self) -> Option<Value<'a>> {
         let tag_at = self.pos;
         let (count, element) = Element::from_tag(self.uleb()?);
+        if self.delta_follows(|token| is_delta_key(token) || token == COMPOSITE_TERMINATOR) {
+            return Some(self.map_delta(tag_at, count, element));
+        }
         let header_extra = self.uleb()?;
         let mut entries = Vec::with_capacity(self.capacity(count));
         let mut i: u64 = 0;
@@ -783,12 +981,55 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn int_map(&mut self) -> Option<Value<'a>> {
-        let Keyed {
+    /// A kind-4 map delta after its element tag: key tokens of op 1 to 3, each but a removal
+    /// with its element, up to and including the terminator.
+    fn map_delta(&mut self, tag_at: usize, count: u64, element: Element) -> Value<'a> {
+        let mut entries = Vec::new();
+        while self.ok() {
+            let token_at = self.pos;
+            let Some(token) = self.uleb() else { break };
+            if token == COMPOSITE_TERMINATOR {
+                break;
+            }
+            let entry = match token & 0xF {
+                0x2 => self
+                    .element_sections(tag_at, element, Next::DeltaKey)
+                    .map(DeltaEntry::Replace),
+                0x4 => self
+                    .element_sections(tag_at, element, Next::DeltaKey)
+                    .map(DeltaEntry::Update),
+                0x6 => Some(DeltaEntry::Remove),
+                _ => {
+                    self.fail(token_at, FailureKind::MapKey(token));
+                    break;
+                }
+            };
+            if let Some(entry) = entry {
+                entries.push((token >> 4, entry));
+            }
+        }
+        Value::MapDelta {
+            count,
             entries,
             element,
+        }
+    }
+
+    fn int_map(&mut self) -> Option<Value<'a>> {
+        let tag_at = self.pos;
+        let (count, element) = Element::from_tag(self.uleb()?);
+        if self.delta_follows(is_keyed_op) {
+            let entries = self.keyed_delta(tag_at, element, Self::uleb);
+            return Some(Value::IntMapDelta {
+                count,
+                entries,
+                element,
+            });
+        }
+        let Keyed {
+            entries,
             header_extra,
-        } = self.keyed(Self::uleb)?;
+        } = self.keyed(tag_at, count, element, Self::uleb)?;
         Some(Value::IntMap {
             entries,
             element,
@@ -797,11 +1038,20 @@ impl<'a> Parser<'a> {
     }
 
     fn string_map(&mut self) -> Option<Value<'a>> {
+        let tag_at = self.pos;
+        let (count, element) = Element::from_tag(self.uleb()?);
+        if self.delta_follows(is_keyed_op) {
+            let entries = self.keyed_delta(tag_at, element, Self::bytes);
+            return Some(Value::StringMapDelta {
+                count,
+                entries,
+                element,
+            });
+        }
         let Keyed {
             entries,
-            element,
             header_extra,
-        } = self.keyed(Self::bytes)?;
+        } = self.keyed(tag_at, count, element, Self::bytes)?;
         Some(Value::StringMap {
             entries,
             element,
@@ -809,10 +1059,56 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The body of a kind-6 or kind-7 map, whose entry keys `key` reads.
-    fn keyed<K>(&mut self, key: fn(&mut Self) -> Option<K>) -> Option<Keyed<'a, K>> {
-        let tag_at = self.pos;
-        let (count, element) = Element::from_tag(self.uleb()?);
+    /// A kind-6 or kind-7 map delta after its element tag: ops 1 to 3, each with the key `key`
+    /// reads and, but for a removal, the element, up to and including `04 00`.
+    fn keyed_delta<K>(
+        &mut self,
+        tag_at: usize,
+        element: Element,
+        key: fn(&mut Self) -> Option<K>,
+    ) -> Vec<(K, DeltaEntry<'a>)> {
+        let mut entries = Vec::new();
+        while self.ok() {
+            let op_at = self.pos;
+            let Some(op) = self.uleb() else { break };
+            if op == KEYED_TERMINATOR[0] {
+                let end_at = self.pos;
+                if let Some(token) = self.uleb()
+                    && token != KEYED_TERMINATOR[1]
+                {
+                    self.fail(end_at, FailureKind::Terminator(token));
+                }
+                break;
+            }
+            if !is_keyed_op(op) {
+                self.fail(op_at, FailureKind::EntryToken(op));
+                break;
+            }
+            let Some(key) = key(self) else { break };
+            let entry = match op {
+                KEYED_REMOVE => Some(DeltaEntry::Remove),
+                KEYED_ENTRY => self
+                    .element_sections(tag_at, element, Next::KeyedOp)
+                    .map(DeltaEntry::Replace),
+                _ => self
+                    .element_sections(tag_at, element, Next::KeyedOp)
+                    .map(DeltaEntry::Update),
+            };
+            if let Some(entry) = entry {
+                entries.push((key, entry));
+            }
+        }
+        entries
+    }
+
+    /// The body of a kind-6 or kind-7 map after its element tag, whose entry keys `key` reads.
+    fn keyed<K>(
+        &mut self,
+        tag_at: usize,
+        count: u64,
+        element: Element,
+        key: fn(&mut Self) -> Option<K>,
+    ) -> Option<Keyed<'a, K>> {
         let header_extra = [self.uleb()?, self.uleb()?];
         let mut entries = Vec::with_capacity(self.capacity(count));
         let mut i: u64 = 0;
@@ -847,7 +1143,6 @@ impl<'a> Parser<'a> {
         }
         Some(Keyed {
             entries,
-            element,
             header_extra,
         })
     }
@@ -1252,6 +1547,193 @@ mod tests {
     }
 
     #[test]
+    fn delta_forms() {
+        fn delta(data: &[u8]) -> Object<'_> {
+            let doc = parse_sections_delta(data);
+            assert!(doc.is_complete(), "{doc}");
+            assert_eq!(doc.sections.len(), 1);
+            doc.sections[0].clone()
+        }
+        let object = |fields: Vec<Field<'static>>| Value::Object(Object { fields });
+        let field = |number, value| Field { number, value };
+
+        // Field 2, a vector of 53 varints whose element 0 changes to 2: `d0 06` is the element
+        // tag, `04` index 0, `08` the end. The full reader takes `04` for X and then refuses `02`
+        // as an index token.
+        let hide = [0xbe, 0x02, 0xd0, 0x06, 0x04, 0x02, 0x08, 0x1e];
+        assert!(matches!(
+            parse_sections(&hide).failure.map(|f| f.kind),
+            Some(FailureKind::IndexToken { .. })
+        ));
+        assert_eq!(
+            delta(&hide).get(2),
+            Some(&Value::VectorDelta {
+                count: 53,
+                entries: vec![(0, Value::Varint(2))],
+                element: Element::Scalar(0),
+            })
+        );
+        assert!(delta(&hide).get(2).is_some_and(Value::is_delta));
+
+        // Field 0, a map of three objects in delta form: key 1 replaced (`12`), key 2 updated in
+        // place with a partial object (`24`), key 5 removed (`56`).
+        let map = [
+            0x4e, 0xae, 0x03, 0x12, 0x00, 0x02, 0x1e, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x56, 0x08,
+            0x1e,
+        ];
+        assert!(parse_sections(&map).failure.is_some());
+        assert_eq!(
+            delta(&map).get(0),
+            Some(&Value::MapDelta {
+                count: 3,
+                entries: vec![
+                    (
+                        1,
+                        DeltaEntry::Replace(object(vec![field(0, Value::Varint(2))]))
+                    ),
+                    (
+                        2,
+                        DeltaEntry::Update(object(vec![field(1, object(Vec::new()))]))
+                    ),
+                    (5, DeltaEntry::Remove),
+                ],
+                element: Element::Composite(2),
+            })
+        );
+
+        // Field 1, a kind-6 map delta: add key 10 (zigzag 5), patch key 12, remove key 16; field 2,
+        // a kind-7 map delta removing "ab".
+        let keyed = [
+            0xee, 0x01, 0xae, 0x01, 0x01, 0x0a, 0x18, 0x01, b'x', 0x1e, 0x02, 0x0c, 0x1e, 0x03,
+            0x10, 0x04, 0x00, 0xfe, 0x02, 0x2e, 0x03, 0x02, b'a', b'b', 0x04, 0x00, 0x1e,
+        ];
+        let root = delta(&keyed);
+        assert_eq!(
+            root.get(1),
+            Some(&Value::IntMapDelta {
+                count: 1,
+                entries: vec![
+                    (
+                        10,
+                        DeltaEntry::Replace(object(vec![field(1, Value::Bytes(b"x"))]))
+                    ),
+                    (12, DeltaEntry::Update(object(Vec::new()))),
+                    (16, DeltaEntry::Remove),
+                ],
+                element: Element::Composite(2),
+            })
+        );
+        assert_eq!(
+            root.get(2),
+            Some(&Value::StringMapDelta {
+                count: 0,
+                entries: vec![(&b"ab"[..], DeltaEntry::Remove)],
+                element: Element::Composite(2),
+            })
+        );
+
+        // A delta inside a delta's element, and an empty vector delta.
+        let nested = [
+            0x3e, 0xae, 0x02, 0x14, 0xce, 0x03, 0x2e, 0x46, 0x08, 0x1e, 0x08, 0xbe, 0x01, 0x20,
+            0x08, 0x1e,
+        ];
+        let root = delta(&nested);
+        assert_eq!(
+            root.get(0),
+            Some(&Value::VectorDelta {
+                count: 2,
+                entries: vec![(
+                    1,
+                    object(vec![field(
+                        3,
+                        Value::MapDelta {
+                            count: 0,
+                            entries: vec![(4, DeltaEntry::Remove)],
+                            element: Element::Composite(2),
+                        }
+                    )])
+                )],
+                element: Element::Composite(2),
+            })
+        );
+        assert_eq!(
+            root.get(1),
+            Some(&Value::VectorDelta {
+                count: 2,
+                entries: Vec::new(),
+                element: Element::Scalar(0),
+            })
+        );
+
+        // Containers written whole read as the full reader reads them.
+        let whole = [
+            0x3e, 0x20, 0x00, 0x04, 0x02, 0x14, 0x04, 0x08, 0xce, 0x01, 0x10, 0x00, 0x12, 0x04,
+            0x08, 0xee, 0x02, 0x10, 0x00, 0x00, 0x01, 0x05, 0x02, 0x04, 0x00, 0x1e,
+        ];
+        assert_eq!(parse_sections_delta(&whole), parse_sections(&whole));
+        assert!(parse_sections(&whole).is_complete());
+    }
+
+    #[test]
+    fn broken_deltas_fail_where_they_break() {
+        let failure = |data: &[u8]| parse_sections_delta(data).failure;
+        // Falling indices, an index at the count, a map token of no op, a kind-6 op past 4, a
+        // kind-6 end other than `04 00`.
+        assert_eq!(
+            failure(&[0x3e, 0x50, 0x14, 0x02, 0x04, 0x02, 0x08, 0x1e]),
+            Some(Failure {
+                offset: 4,
+                kind: FailureKind::IndexToken {
+                    expected: 0x24,
+                    found: 0x04
+                }
+            })
+        );
+        assert_eq!(
+            failure(&[0x3e, 0x20, 0x24, 0x02, 0x08, 0x1e]),
+            Some(Failure {
+                offset: 2,
+                kind: FailureKind::IndexToken {
+                    expected: 0x04,
+                    found: 0x24
+                }
+            })
+        );
+        assert_eq!(
+            failure(&[0x4e, 0x10, 0x12, 0x04, 0x1a, 0x08, 0x1e]),
+            Some(Failure {
+                offset: 4,
+                kind: FailureKind::MapKey(0x1a)
+            })
+        );
+        assert_eq!(
+            failure(&[0x6e, 0x10, 0x01, 0x02, 0x04, 0x05, 0x1e]),
+            Some(Failure {
+                offset: 5,
+                kind: FailureKind::EntryToken(5)
+            })
+        );
+        assert_eq!(
+            failure(&[0x6e, 0x10, 0x04, 0x01, 0x1e]),
+            Some(Failure {
+                offset: 3,
+                kind: FailureKind::Terminator(1)
+            })
+        );
+        // Cut anywhere, a delta stops inside the data.
+        let nested = [
+            0x3e, 0xae, 0x02, 0x14, 0xce, 0x03, 0x2e, 0x46, 0x08, 0x1e, 0x08, 0x1e,
+        ];
+        assert_eq!(failure(&nested), None);
+        for end in 1..nested.len() {
+            assert!(
+                failure(&nested[..end]).is_some_and(|f| f.offset <= end),
+                "{end}"
+            );
+        }
+    }
+
+    #[test]
     fn nesting_is_bounded() {
         // Objects nested 100 deep: 2E repeated, then END x 100.
         let mut data = vec![0x2E; 100];
@@ -1365,9 +1847,10 @@ mod tests {
                     }
                 })
                 .collect();
-            let doc = parse_sections(&data);
-            if let Some(failure) = doc.failure {
-                assert!(failure.offset <= data.len());
+            for doc in [parse_sections(&data), parse_sections_delta(&data)] {
+                if let Some(failure) = doc.failure {
+                    assert!(failure.offset <= data.len());
+                }
             }
         }
     }

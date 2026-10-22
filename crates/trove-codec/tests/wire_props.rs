@@ -1,32 +1,43 @@
-//! Property tests: wire primitives round-trip, field sequences mixing every wire (doubles, bytes, embedded
-//! structs and lists, nested in each other) re-encode byte for byte, and nothing in the raw, decode or
+//! Property tests: wire primitives round-trip, field sequences mixing every wire (bytes, doubles, byte
+//! strings, embedded structs and lists, nested in each other, and floats and results under hints)
+//! re-encode byte for byte, hints change only the fields they name, and nothing in the raw, decode or
 //! redact layers panics on adversarial input.
 
 mod common;
+
+use std::collections::BTreeMap;
 
 use common::p1;
 use proptest::prelude::*;
 use trove_codec::bytes::Bytes;
 use trove_codec::wire::{self, Reader, Tag, Writer};
 use trove_codec::{
-    F64Bits, FieldsError, Pseudonyms, RawField, RawMessage, RawValue, Redactor, decode,
-    encode_fields, parse_fields, split_messages,
+    F32Bits, F64Bits, FieldsError, Hint, Pseudonyms, RawField, RawMessage, RawValue, Redactor,
+    ResultValue, WireHints, decode, encode_fields, parse_fields, parse_fields_hinted,
+    scan_fields_hinted, split_messages, split_messages_hinted,
 };
 
 fn raw_value() -> impl Strategy<Value = RawValue> {
+    values(any::<u32>().boxed(), any::<u32>().boxed())
+}
+
+/// Values of every wire a parse without hints reads, whose structs take their type ids from `types`
+/// and their field numbers from `nums`.
+fn values(types: BoxedStrategy<u32>, nums: BoxedStrategy<u32>) -> impl Strategy<Value = RawValue> {
     let leaf = prop_oneof![
         Just(RawValue::Zero),
         Just(RawValue::One),
         any::<i64>().prop_map(RawValue::Zigzag),
         any::<u64>().prop_map(RawValue::Varint),
+        any::<u8>().prop_map(RawValue::Byte),
         any::<u64>().prop_map(|bits| RawValue::F64(F64Bits::from_bits(bits))),
         proptest::collection::vec(any::<u8>(), 0..40).prop_map(|b| RawValue::Bytes(Bytes::from(b))),
     ];
-    leaf.prop_recursive(4, 48, 6, |inner| {
+    leaf.prop_recursive(4, 48, 6, move |inner| {
         prop_oneof![
             (
-                any::<u32>(),
-                proptest::collection::vec((any::<u32>(), inner.clone()), 0..6)
+                types.clone(),
+                proptest::collection::vec((nums.clone(), inner.clone()), 0..6)
             )
                 .prop_map(|(type_id, fields)| RawValue::Struct(RawMessage {
                     type_id,
@@ -38,6 +49,131 @@ fn raw_value() -> impl Strategy<Value = RawValue> {
             proptest::collection::vec(inner, 0..6).prop_map(RawValue::List),
         ]
     })
+}
+
+// Type ids and field numbers few enough that the hints of `hint_map()` often name them.
+const HINTED_TYPES: u32 = 4;
+const HINTED_FIELDS: u32 = 8;
+
+/// Hints for a few (type id, field) pairs.
+#[derive(Debug, Clone)]
+struct HintMap(BTreeMap<(u32, u32), Hint>);
+
+impl WireHints for HintMap {
+    fn kind(&self, type_id: u32, field: u32) -> Option<Hint> {
+        self.0.get(&(type_id, field)).copied()
+    }
+}
+
+fn hint_map() -> impl Strategy<Value = HintMap> {
+    proptest::collection::btree_map(
+        (0..HINTED_TYPES, 0..HINTED_FIELDS),
+        prop_oneof![Just(Hint::Float), Just(Hint::Result)],
+        0..12,
+    )
+    .prop_map(HintMap)
+}
+
+/// A message over the type ids and field numbers [`hint_map`] draws from.
+fn hinted_message() -> impl Strategy<Value = RawMessage> {
+    let value = values((0..HINTED_TYPES).boxed(), (0..HINTED_FIELDS).boxed());
+    (
+        0..HINTED_TYPES,
+        proptest::collection::vec((0..HINTED_FIELDS, value), 0..12),
+    )
+        .prop_map(|(type_id, fields)| RawMessage {
+            type_id,
+            fields: fields
+                .into_iter()
+                .map(|(num, value)| RawField::new(num, value))
+                .collect(),
+        })
+}
+
+/// Whether `hint` changes how `value` reads: a wire-5 value under a Float hint, a wire-6 one under a
+/// Result hint, or a list holding one (a struct among the items reads as its own type).
+fn changed_by(value: &RawValue, hint: Hint) -> bool {
+    match (value, hint) {
+        (RawValue::F64(_) | RawValue::F32(_), Hint::Float)
+        | (RawValue::Bytes(_) | RawValue::Result(_), Hint::Result) => true,
+        (RawValue::List(items), _) => items.iter().any(|item| changed_by(item, hint)),
+        _ => false,
+    }
+}
+
+/// `fields` of type `type_id` without those `hints` change, in structs at every level too.
+fn unchanged(type_id: u32, fields: &[RawField], hints: &HintMap) -> Vec<RawField> {
+    fields
+        .iter()
+        .filter(|f| {
+            !hints
+                .kind(type_id, f.num)
+                .is_some_and(|hint| changed_by(&f.value, hint))
+        })
+        .map(|f| RawField::new(f.num, unchanged_value(&f.value, hints)))
+        .collect()
+}
+
+fn unchanged_value(value: &RawValue, hints: &HintMap) -> RawValue {
+    match value {
+        RawValue::Struct(m) => RawValue::Struct(RawMessage {
+            type_id: m.type_id,
+            fields: unchanged(m.type_id, &m.fields, hints),
+        }),
+        RawValue::List(items) => RawValue::List(
+            items
+                .iter()
+                .map(|item| unchanged_value(item, hints))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `fields` of type `type_id` as a writer under `hints` sends them: a double under a Float hint is a
+/// float (its low 32 bits), bytes under a Result hint the text of a result with the next of `codes`; in
+/// structs as their own type says, in lists as the list's field does.
+fn conform(
+    type_id: u32,
+    fields: &[RawField],
+    hints: &HintMap,
+    codes: &mut dyn Iterator<Item = i64>,
+) -> Vec<RawField> {
+    fields
+        .iter()
+        .map(|f| {
+            let hint = hints.kind(type_id, f.num);
+            RawField::new(f.num, conform_value(&f.value, hint, hints, codes))
+        })
+        .collect()
+}
+
+fn conform_value(
+    value: &RawValue,
+    hint: Option<Hint>,
+    hints: &HintMap,
+    codes: &mut dyn Iterator<Item = i64>,
+) -> RawValue {
+    match (value, hint) {
+        (RawValue::F64(v), Some(Hint::Float)) => {
+            RawValue::F32(F32Bits::from_bits(v.to_bits() as u32))
+        }
+        (RawValue::Bytes(text), Some(Hint::Result)) => RawValue::Result(Box::new(ResultValue {
+            code: codes.next().unwrap_or_default(),
+            text: text.clone(),
+        })),
+        (RawValue::Struct(m), _) => RawValue::Struct(RawMessage {
+            type_id: m.type_id,
+            fields: conform(m.type_id, &m.fields, hints, codes),
+        }),
+        (RawValue::List(items), hint) => RawValue::List(
+            items
+                .iter()
+                .map(|item| conform_value(item, hint, hints, codes))
+                .collect(),
+        ),
+        (other, _) => other.clone(),
+    }
 }
 
 fn raw_message() -> impl Strategy<Value = RawMessage> {
@@ -119,6 +255,51 @@ proptest! {
         let bytes = message.encode().expect("encodes");
         prop_assert_eq!(bytes.len(), message.encoded_len());
         let parsed = RawMessage::parse(bytes.clone()).map_err(|e| TestCaseError::fail(e.to_string()))?;
+        prop_assert_eq!(&parsed, &message);
+        prop_assert_eq!(parsed.encode().expect("re-encodes"), bytes);
+    }
+
+    /// A hint map is drawn first, and the message is stripped of every field the hints would read
+    /// differently: what is left parses the same with the hints as without, as a message, as a bare
+    /// sequence of its type and in a split payload.
+    #[test]
+    fn hints_change_only_the_fields_they_name(hints in hint_map(), message in hinted_message()) {
+        let message = RawMessage {
+            type_id: message.type_id,
+            fields: unchanged(message.type_id, &message.fields, &hints),
+        };
+        let bytes = message.encode().expect("encodes");
+        let plain = RawMessage::parse(bytes.clone());
+        prop_assert_eq!(&plain, &Ok(message.clone()));
+        prop_assert_eq!(RawMessage::parse_hinted(bytes.clone(), &hints), plain);
+        let body = Bytes::from(encode_fields(&message.fields));
+        prop_assert_eq!(parse_fields_hinted(&body, message.type_id, &hints), parse_fields(&body));
+        prop_assert_eq!(
+            scan_fields_hinted(&body, message.type_id, &hints).fields,
+            trove_codec::scan_fields(&body).fields
+        );
+        let hinted: Vec<_> = split_messages_hinted(bytes.clone(), &hints).map(|i| i.message).collect();
+        let unhinted: Vec<_> = split_messages(bytes).map(|i| i.message).collect();
+        prop_assert_eq!(hinted, unhinted);
+    }
+
+    /// Under the hints it was written with, a message with floats and results at any depth parses to
+    /// itself and re-encodes byte for byte.
+    #[test]
+    fn hinted_messages_round_trip_byte_exact(
+        hints in hint_map(),
+        message in hinted_message(),
+        codes in proptest::collection::vec(any::<i64>(), 1..8),
+    ) {
+        let mut codes = codes.into_iter().cycle();
+        let message = RawMessage {
+            type_id: message.type_id,
+            fields: conform(message.type_id, &message.fields, &hints, &mut codes),
+        };
+        let bytes = message.encode().expect("encodes");
+        prop_assert_eq!(bytes.len(), message.encoded_len());
+        let parsed = RawMessage::parse_hinted(bytes.clone(), &hints)
+            .map_err(|e| TestCaseError::fail(e.to_string()))?;
         prop_assert_eq!(&parsed, &message);
         prop_assert_eq!(parsed.encode().expect("re-encodes"), bytes);
     }

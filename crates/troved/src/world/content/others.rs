@@ -55,7 +55,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use trove_content::binfab::{self, Element, Entity, Field, Value};
-use trove_content::varint;
 
 use super::captured::{HEALTH_COMPONENT, decode_base64, json_problem, parse_line};
 use super::profile::{
@@ -516,36 +515,27 @@ impl OtherView {
         })
     }
 
-    /// The ability bar as the others' view carries it, with `ids`, framed as a component
-    /// (`[uleb 0x194][uleb length][body]`) for an entity update; `None` when the view has none.
+    /// What a switch to `class` changes of the view, as `(component, body)` pairs for an entity
+    /// update: the ability bar with `ids` when the view has one (the template's, whatever the
+    /// class), then the class component with `class` active, in the order of the official
+    /// update's leading components (0x194 before 0x14, s1-gameplay-messages section 4.3). `None`
+    /// when the view has no class component.
     #[must_use]
-    pub fn ability_bar(&self, ids: &OwnIds) -> Option<Vec<u8>> {
-        self.framed(ABILITY_BAR, &PlayerProfile::new("", 0, [0.0; 3]), ids)
+    pub fn class_change(&self, class: i64, ids: &OwnIds) -> Option<Vec<(u64, Vec<u8>)>> {
+        let player = PlayerProfile::new("", class, [0.0; 3]);
+        let class = self.body(CLASS_COMPONENT, &player, ids)?;
+        let mut components = Vec::with_capacity(2);
+        if let Some(bar) = self.body(ABILITY_BAR, &player, ids) {
+            components.push((ABILITY_BAR, bar));
+        }
+        components.push((CLASS_COMPONENT, class));
+        Some(components)
     }
 
-    /// The class component as the others' view carries it, with `class` active, framed as a
-    /// component for an entity update; `None` when the view has none.
-    #[must_use]
-    pub fn class_component(&self, class: i64) -> Option<Vec<u8>> {
-        let ids = OwnIds {
-            entity: 0,
-            embedded: Vec::new(),
-        };
-        self.framed(
-            CLASS_COMPONENT,
-            &PlayerProfile::new("", class, [0.0; 3]),
-            &ids,
-        )
-    }
-
-    fn framed(&self, kind: u64, player: &PlayerProfile, ids: &OwnIds) -> Option<Vec<u8>> {
+    /// The body of component `kind` for `player` with `ids`; `None` when the view has none.
+    fn body(&self, kind: u64, player: &PlayerProfile, ids: &OwnIds) -> Option<Vec<u8>> {
         let (_, part) = self.components.iter().find(|(k, _)| *k == kind)?;
-        let body = render_part(part, player, ids);
-        let mut out = Vec::with_capacity(body.len() + 6);
-        varint::write_uleb(kind, &mut out);
-        varint::write_uleb(body.len() as u64, &mut out);
-        out.extend_from_slice(&body);
-        Some(out)
+        Some(render_part(part, player, ids))
     }
 }
 
@@ -943,23 +933,28 @@ mod tests {
     fn the_bar_and_class_of_a_class_update_match_the_view() {
         let template = template_with(&components());
         let view = OtherView::new(&template, Some(&stubs(&stub_list()))).unwrap();
-        let bar = view.ability_bar(&ids()).unwrap();
-        let class = view.class_component(9).unwrap();
+        let change = view.class_change(9, &ids()).unwrap();
         let blob = view.render(&player().facing(0.0), &ids());
         let entity = binfab::parse_entity(&blob).unwrap();
-        // Framed as the entity frames them: `[uleb kind][uleb length][body]`.
-        let framed = |kind: u64, body: &[u8]| {
-            let mut out = Vec::new();
-            varint::write_uleb(kind, &mut out);
-            varint::write_uleb(body.len() as u64, &mut out);
-            out.extend_from_slice(body);
-            out
-        };
-        assert_eq!(bar, framed(0x194, body(&entity, 0x194)));
-        // `14 <length> <body>`.
-        assert_eq!((class[0], usize::from(class[1])), (0x14, class.len() - 2));
-        let doc = parse_complete(&class[2..]).unwrap();
+        // The bar first, as the entity carries it with the player's ids; then the class
+        // component in the strangers' fields, with the class.
+        let kinds: Vec<u64> = change.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, [0x194, 0x14]);
+        assert_eq!(change[0].1, body(&entity, 0x194));
+        let doc = parse_complete(&change[1].1).unwrap();
         assert_eq!(doc.root().unwrap().get(2).unwrap().as_zigzag(), Some(9));
+        assert_eq!(numbers(&change[1].1, 0), [2, 6]);
+        // A view without an ability bar: the class alone.
+        let barless: Vec<_> = components()
+            .into_iter()
+            .filter(|(kind, _)| *kind != 0x194)
+            .collect();
+        let view = OtherView::new(&template_with(&barless), None).unwrap();
+        let alone = view.class_change(9, &ids()).unwrap();
+        assert_eq!(
+            alone.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            [0x14]
+        );
     }
 
     #[test]

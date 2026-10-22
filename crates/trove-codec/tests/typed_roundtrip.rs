@@ -12,7 +12,9 @@ use trove_codec::generated::p1_103_453::{
 use trove_codec::schema::{
     FieldDef, FieldKind, ForceWire, IntType, MessageDef, MessageRole, SchemaSet,
 };
-use trove_codec::{F64Bits, Message, RawField, RawMessage, RawValue, encode_fields};
+use trove_codec::{
+    F32Bits, F64Bits, Message, RawField, RawMessage, RawValue, ResultValue, encode_fields,
+};
 
 /// A small deterministic generator (xorshift64*) driven by a proptest seed.
 struct Rng(u64);
@@ -138,7 +140,36 @@ fn kind_value(
                 depth + 1,
             ))))
         }
-        FieldKind::F64 => RawValue::F64(F64Bits::from_bits(rng.next())),
+        // Canonical as typed encoding writes them: 0 and 1 (bit for bit) as wires 0 and 1.
+        FieldKind::F32 => match rng.below(4) {
+            0 => RawValue::Zero,
+            1 => RawValue::One,
+            _ => match rng.next() as u32 {
+                bits if bits == 0 || bits == 1.0f32.to_bits() => {
+                    RawValue::F32(F32Bits::from_f32(-0.0))
+                }
+                bits => RawValue::F32(F32Bits::from_bits(bits)),
+            },
+        },
+        FieldKind::F64 => match rng.below(4) {
+            0 => RawValue::Zero,
+            1 => RawValue::One,
+            _ => match rng.next() {
+                bits if bits == 0 || bits == 1.0f64.to_bits() => {
+                    RawValue::F64(F64Bits::from_f64(-0.0))
+                }
+                bits => RawValue::F64(F64Bits::from_bits(bits)),
+            },
+        },
+        FieldKind::Byte => match rng.next() as u8 {
+            0 => RawValue::Zero,
+            1 => RawValue::One,
+            byte => RawValue::Byte(byte),
+        },
+        FieldKind::Result => RawValue::Result(Box::new(ResultValue {
+            code: rng.next() as i64,
+            text: bytes(rng),
+        })),
         FieldKind::Struct { message } => match message.as_deref().and_then(|n| set.message(n)) {
             Some(def) => RawValue::Struct(RawMessage {
                 type_id: def.type_id().expect("an embedded message has a type id"),

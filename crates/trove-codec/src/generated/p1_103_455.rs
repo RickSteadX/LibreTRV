@@ -845,8 +845,9 @@ impl AuthSessionData {
     }
     /// Decodes the payload as the inner type the type field names, within `limits`. The payload is
     /// a nested sequence one level below this message's body; its fields count against
-    /// `max_fields` together with this message's own. The parsed fields are handed to the inner
-    /// message, so its unknown fields are not copied.
+    /// `max_fields` together with this message's own. It is parsed with this set's [`HINTS`],
+    /// so the inner type's Floats and Results read as such. The parsed fields are handed to the
+    /// inner message, so its unknown fields are not copied.
     pub fn inner_with(
         &self,
         limits: ::trove_codec::__gen::ParseLimits,
@@ -860,7 +861,7 @@ impl AuthSessionData {
             limits,
         )?;
         let fields = __budget
-            .parse_nested(&self.body.0)
+            .parse_nested_hinted(&self.body.0, type_id, &HINTS)
             .map_err(|error| ::trove_codec::__gen::TypedError::Nested {
                 message: "AUTH_SESSION_DATA",
                 field: "body",
@@ -2500,8 +2501,9 @@ impl NetNm {
     }
     /// Decodes the payload as the inner type the type field names, within `limits`. The payload is
     /// a nested sequence one level below this message's body; its fields count against
-    /// `max_fields` together with this message's own. The parsed fields are handed to the inner
-    /// message, so its unknown fields are not copied.
+    /// `max_fields` together with this message's own. It is parsed with this set's [`HINTS`],
+    /// so the inner type's Floats and Results read as such. The parsed fields are handed to the
+    /// inner message, so its unknown fields are not copied.
     pub fn inner_with(
         &self,
         limits: ::trove_codec::__gen::ParseLimits,
@@ -2514,7 +2516,7 @@ impl NetNm {
             limits,
         )?;
         let fields = __budget
-            .parse_nested(&self.body.0)
+            .parse_nested_hinted(&self.body.0, type_id, &HINTS)
             .map_err(|error| ::trove_codec::__gen::TypedError::Nested {
                 message: "NET_NM",
                 field: "body",
@@ -9280,4 +9282,36 @@ pub mod enums {
             }
         }
     }
+}
+/// Which fields of this set's types are Floats and which are Results: every `f32` and `result`
+/// field of every type with an id, and every list of them (a list's items take its field's
+/// hint). `trove_codec`'s hinted parsers read a Float's wire 5 as four bytes, and a Result's
+/// wire 6 as a code and a text, only where these say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Hints;
+impl ::trove_codec::__gen::WireHints for Hints {
+    fn kind(
+        &self,
+        _type_id: u32,
+        _field: u32,
+    ) -> ::core::option::Option<::trove_codec::__gen::Hint> {
+        ::core::option::Option::None
+    }
+}
+/// This set's [`Hints`], for `trove_codec`'s `_hinted` parsers.
+pub static HINTS: Hints = Hints;
+/// The net events of this schema set (`netevents.yaml`): `WORLD_NET_EVENT` carries an event by
+/// name, its parameters in a `NetEventParams` blob.
+pub mod net_events {
+    /// The event names, the strings the client compares.
+    pub mod names {}
+    /// The component that handles event `name`, field 4 of `WORLD_NET_EVENT` (INFERRED: the
+    /// component's registry index), where the set knows it.
+    pub fn component(name: &str) -> ::core::option::Option<u32> {
+        ::trove_codec::__gen::net_event(SIGNATURES, name)
+            .and_then(|event| event.component)
+    }
+    /// Every event of the set, sorted by name, with the parameter lists the client's handlers
+    /// read and its senders write.
+    pub static SIGNATURES: &[::trove_codec::__gen::NetEventSignature] = &[];
 }

@@ -7,11 +7,18 @@
 //! travel (bit 0x1) and fields only the owner gets (bit 0x2). A field a body leaves out keeps the
 //! constructor's default (FACT, the reader in encoding.md section 3), so a body built here carries
 //! only the fields its builder sets.
+//!
+//! One entry is not a registered component: wire 0, an entity's own reflected fields (FACT,
+//! encoding.md section 3). It describes a player's (entity kind 0) only, hand-written from
+//! docs/research/protocol-map/player-build.md section 1, and has no registry index or
+//! registration ([`ComponentDef::index`]).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
+
+use crate::wires;
 
 /// The schema file, as committed.
 const SCHEMA_YAML: &str = include_str!("../../../protocol/components/p1-103-457.yaml");
@@ -36,16 +43,19 @@ pub struct Schema {
     classes: BTreeMap<String, ClassDef>,
 }
 
-/// One component class.
+/// One component class, or wire 0: a player entity's own sections ([`crate::wires::ENTITY`]).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentDef {
-    /// The wire id: twice the registry index.
+    /// The wire id: twice the registry index; 0 for a player entity's own sections.
     pub wire: u64,
-    /// The registry index.
-    pub index: u64,
-    /// The registration the client uses: `client`, `shared`, `third` or `none`.
-    pub registration: String,
+    /// The registry index; `None` for wire 0, the entity's own fields, which are not a registered
+    /// component (FACT, docs/research/protocol-map/encoding.md section 3).
+    #[serde(default)]
+    pub index: Option<u64>,
+    /// The registration the client uses: `client`, `shared` or `third`; `None` for wire 0.
+    #[serde(default)]
+    pub registration: Option<String>,
     /// The protocol map's reading, if it has one.
     #[serde(default)]
     pub reading: Option<String>,
@@ -184,7 +194,8 @@ pub enum SchemaError {
         /// The format the file names.
         found: String,
     },
-    /// A wire id is not twice the index, or occurs twice.
+    /// A wire id is not twice the index, occurs twice, or comes without an index and registration
+    /// (wire 0 only does) or with them (wire 0 never does).
     #[error("component schema: component {wire:#x} is listed wrongly ({why})")]
     Component {
         /// The wire id.
@@ -222,11 +233,18 @@ impl Schema {
         let mut components = BTreeMap::new();
         for component in file.components {
             let wire = component.wire;
-            if wire != component.index * 2 {
-                return Err(SchemaError::Component {
-                    wire,
-                    why: "the wire id is not twice the index",
-                });
+            let registered = (component.index, component.registration.as_ref());
+            let wrong = match registered {
+                (None, None) if wire == wires::ENTITY => None,
+                _ if wire == wires::ENTITY => {
+                    Some("wire 0 is the entity's own sections, which have no index or registration")
+                }
+                (Some(index), Some(_)) if index.checked_mul(2) == Some(wire) => None,
+                (Some(_), Some(_)) => Some("the wire id is not twice the index"),
+                _ => Some("the registry index or the registration is missing"),
+            };
+            if let Some(why) = wrong {
+                return Err(SchemaError::Component { wire, why });
             }
             if components.insert(wire, component).is_some() {
                 return Err(SchemaError::Component {
@@ -306,10 +324,16 @@ mod tests {
     fn the_committed_schema_loads_whole() {
         let schema = Schema::get();
         assert_eq!(schema.build(), "STABLE-103-457-A-339204");
-        assert_eq!(schema.components().count(), 665);
+        // The 665 registered components, and the player entity's own sections.
+        assert_eq!(schema.components().count(), 666);
+        assert_eq!(
+            schema.components().filter(|c| c.index.is_some()).count(),
+            665
+        );
         // Health (FACT, symptom.md section 3): field 22 is the current health, a double.
         let health = schema.component(0x02).expect("health");
-        assert_eq!(health.index, 1);
+        assert_eq!(health.index, Some(1));
+        assert_eq!(health.registration.as_deref(), Some("client"));
         let current = health.field(0, 22).expect("current health");
         assert_eq!(current.kind, FieldType::Double);
         assert!(!current.never_sent());
@@ -338,6 +362,30 @@ mod tests {
             Schema::parse(odd),
             Err(SchemaError::Component { wire: 3, .. })
         ));
+        // Only wire 0, the entity's own sections, comes without a registry index and a
+        // registration, and it never comes with them.
+        let entry = |wire: &str, registered: &str| {
+            format!(
+                "format: troveps-components/1\nbuild: x\ncomponents:\n  - wire: {wire}\n{registered}    \
+                 sections: []\nclasses: {{}}\n"
+            )
+        };
+        let index = "    index: 0\n    registration: shared\n";
+        assert!(Schema::parse(&entry("0x0", "")).is_ok());
+        for (wire, registered, refused) in [
+            ("0x0", index, 0),
+            ("0x0", "    registration: shared\n", 0),
+            ("0x2", "", 2),
+            ("0x2", "    index: 1\n", 2),
+        ] {
+            assert!(
+                matches!(
+                    Schema::parse(&entry(wire, registered)),
+                    Err(SchemaError::Component { wire: got, .. }) if got == refused
+                ),
+                "{wire} {registered:?}"
+            );
+        }
         let missing = "format: troveps-components/1\nbuild: x\ncomponents:\n  - wire: 0x2\n    index: 1\n    \
                        registration: shared\n    sections:\n      - - {num: 0, type: object, flags: 0x0, class: \
                        Nope}\nclasses: {}\n";

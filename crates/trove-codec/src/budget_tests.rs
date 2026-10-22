@@ -1,6 +1,6 @@
-//! Property tests of the parse limits. Whatever the input and the limits, no parser allocates more field
-//! slots than `crate::limits` promises. A parse that fits the limits gives the same result as one without
-//! limits. Slots are counted where parsing allocates them (`limits::field_vec`), per thread.
+//! Property tests of the parse limits. Whatever the input, the limits and the hints, no parser allocates
+//! more field slots than `crate::limits` promises. A parse that fits the limits gives the same result as
+//! one without limits. Slots are counted where parsing allocates them (`limits::field_vec`), per thread.
 //!
 //! These live inside the crate because the counter is test-only; the generator's fixture types (nested
 //! structs, repeated nested structs, an optional envelope) are compiled in here for the same reason.
@@ -11,6 +11,7 @@
 #[path = "../tests/generated/gen_fixture.rs"]
 mod gen_fixture;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -22,8 +23,10 @@ use crate::decode::{DecodedMessage, DecodedValue, UnknownField};
 use crate::generated::p1_103_453 as p1;
 use crate::limits::{FieldBudget, ParseLimits, slots};
 use crate::raw::{
-    Anomaly, F64Bits, FieldsError, RawField, RawMessage, RawValue, Split, parse_fields,
-    parse_fields_with, scan_fields, scan_fields_with, split_messages, split_messages_with,
+    Anomaly, F64Bits, FieldsError, Hint, RawField, RawMessage, RawValue, Split, WireHints,
+    parse_fields, parse_fields_hinted, parse_fields_hinted_with, parse_fields_with, scan_fields,
+    scan_fields_hinted, scan_fields_hinted_with, scan_fields_with, split_messages,
+    split_messages_hinted_with, split_messages_with,
 };
 use crate::typed::{EnvelopePayload, FieldSet, Message, TypedError};
 use crate::{Pseudonyms, Redactor, decode, decode_with};
@@ -83,25 +86,57 @@ fn leaf() -> impl Strategy<Value = RawValue> {
         Just(RawValue::One),
         any::<i64>().prop_map(RawValue::Zigzag),
         any::<u64>().prop_map(RawValue::Varint),
+        any::<u8>().prop_map(RawValue::Byte),
         any::<u64>().prop_map(|bits| RawValue::F64(F64Bits::from_bits(bits))),
         proptest::collection::vec(any::<u8>(), 0..12).prop_map(|b| RawValue::Bytes(Bytes::from(b))),
     ]
 }
 
 fn tree() -> impl Strategy<Value = Tree> {
+    tree_of(any::<u32>(), 40)
+}
+
+/// A field tree whose structs take their type ids from `types`, with field numbers below `nums`.
+fn tree_of(
+    types: impl Strategy<Value = u32> + Clone + 'static,
+    nums: u32,
+) -> impl Strategy<Value = Tree> {
     leaf()
         .prop_map(Tree::Leaf)
-        .prop_recursive(6, 96, 10, |inner| {
+        .prop_recursive(6, 96, 10, move |inner| {
             prop_oneof![
-                proptest::collection::vec((0u32..40, inner.clone()), 0..10).prop_map(Tree::Nested),
+                proptest::collection::vec((0..nums, inner.clone()), 0..10).prop_map(Tree::Nested),
                 (
-                    any::<u32>(),
-                    proptest::collection::vec((0u32..40, inner.clone()), 0..6)
+                    types.clone(),
+                    proptest::collection::vec((0..nums, inner.clone()), 0..6)
                 )
                     .prop_map(|(type_id, fields)| Tree::Struct(type_id, fields)),
                 proptest::collection::vec(inner, 0..6).prop_map(Tree::List),
             ]
         })
+}
+
+// Type ids and field numbers few enough that the hints of `hints()` often name them.
+const HINTED_TYPES: u32 = 4;
+const HINTED_FIELDS: u32 = 8;
+
+/// Hints for a few (type id, field) pairs.
+#[derive(Debug, Clone)]
+struct HintMap(BTreeMap<(u32, u32), Hint>);
+
+impl WireHints for HintMap {
+    fn kind(&self, type_id: u32, field: u32) -> Option<Hint> {
+        self.0.get(&(type_id, field)).copied()
+    }
+}
+
+fn hints() -> impl Strategy<Value = HintMap> {
+    proptest::collection::btree_map(
+        (0..HINTED_TYPES, 0..HINTED_FIELDS),
+        prop_oneof![Just(Hint::Float), Just(Hint::Result)],
+        0..16,
+    )
+    .prop_map(HintMap)
 }
 
 /// The top level of a message: up to 24 fields, nested ones among them.
@@ -470,6 +505,65 @@ proptest! {
                 prop_assert_eq!(Ok(fields), parse_fields(&bytes));
             }
             Err(_) => prop_assert_eq!(allocated, 0, "a refused sequence allocates nothing"),
+        }
+    }
+
+    /// Whatever hints make of the bytes (a Float's four bytes, a Result's code and text, or a misread),
+    /// a hinted parse allocates within the limits as a plain one does: as a flat sequence, through a
+    /// budget and as a message body, and a hinted parse that fits equals the unlimited hinted parse.
+    #[test]
+    fn hinted_parsing_allocates_within_the_limits(
+        hints in hints(),
+        type_id in 0..HINTED_TYPES,
+        nodes in proptest::collection::vec((0..HINTED_FIELDS, tree_of(0..HINTED_TYPES, HINTED_FIELDS)), 0..24),
+        edits in edits(),
+        limits in limits(),
+    ) {
+        let bytes = Bytes::from(mutate(crate::raw::encode_fields(&to_fields(&nodes)), &edits));
+        let unlimited = parse_fields_hinted(&bytes, type_id, &hints);
+
+        let full = scan_fields_hinted(&bytes, type_id, &hints);
+        let (scan, allocated) = counted(|| scan_fields_hinted_with(&bytes, type_id, &hints, limits));
+        prop_assert!(allocated <= limits.max_fields);
+        prop_assert_eq!(allocated, slots(&scan.fields));
+        prop_assert!(exact(&scan.fields));
+        prop_assert!(scan.fields.len() <= full.fields.len());
+        prop_assert_eq!(&scan.fields[..], &full.fields[..scan.fields.len()]);
+
+        let (parsed, allocated) = counted(|| parse_fields_hinted_with(&bytes, type_id, &hints, limits));
+        match parsed {
+            Ok(fields) => {
+                prop_assert_eq!(allocated, slots(&fields));
+                prop_assert!(exact(&fields));
+                prop_assert_eq!(Ok(fields), unlimited.clone());
+            }
+            Err(_) => prop_assert_eq!(allocated, 0, "a refused sequence allocates nothing"),
+        }
+
+        let mut budget = FieldBudget::new(limits);
+        let (nested, allocated) = counted(|| budget.parse_nested_hinted(&bytes, type_id, &hints));
+        prop_assert!(allocated <= limits.max_fields);
+        prop_assert_eq!(allocated, budget.used());
+        if let Ok(fields) = nested {
+            prop_assert_eq!(Ok(fields), unlimited.clone());
+        }
+        let mut budget = FieldBudget::new(limits);
+        let (scan, allocated) = counted(|| budget.scan_nested_hinted(&bytes, type_id, &hints));
+        prop_assert_eq!(allocated, slots(&scan.fields));
+        prop_assert_eq!(allocated, budget.used());
+        prop_assert!(scan.fields.len() <= full.fields.len());
+        prop_assert_eq!(&scan.fields[..], &full.fields[..scan.fields.len()]);
+
+        let mut payload = ((4 + bytes.len()) as u32).to_le_bytes().to_vec();
+        payload.extend_from_slice(&type_id.to_le_bytes());
+        payload.extend_from_slice(&bytes);
+        let (items, allocated): (Vec<Split>, usize) =
+            counted(|| split_messages_hinted_with(payload, &hints, limits).collect());
+        let held: usize = items.iter().filter_map(|i| i.message.as_ref().ok()).map(RawMessage::slots).sum();
+        prop_assert!(allocated <= limits.max_fields);
+        prop_assert_eq!(allocated, held);
+        if let Some(Ok(message)) = items.first().map(|item| &item.message) {
+            prop_assert_eq!(Ok(message.fields.clone()), unlimited);
         }
     }
 

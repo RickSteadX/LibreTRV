@@ -10,7 +10,7 @@
 //! with the reset (vectors) or clear (maps) and their entries are written whole.
 
 use trove_content::binfab::{self, Element, Field, Object, Pointer, Value};
-use trove_content::varint::zigzag;
+use trove_content::varint::{write_uleb, zigzag};
 
 use crate::schema::{ElementDef, FieldDef, FieldType, Schema};
 
@@ -47,9 +47,18 @@ pub enum Val {
     Null,
     /// `custom` fields: an embedded entity.
     Entity(EmbeddedEntity),
-    /// `custom` fields: an entity the client builds from its own prefab, with this id; the
-    /// payload `00 [uleb len][path][zigzag id]` ([`Val::prefab`]).
-    Prefab(Vec<u8>),
+    /// `custom` fields: an entity the client builds from its own prefab, gives this id and then
+    /// reads the overrides over, as an update's components; the payload `00 [uleb len][path]
+    /// [zigzag id][component*]` (FACT, the pointer reader `FUN_140762660`,
+    /// docs/research/protocol-map/player-build.md section 2.2; [`Val::prefab_with`]).
+    Prefab {
+        /// The prefab's path in the short form class files write: `abilities/knight/basic_melee`.
+        path: String,
+        /// The entity's id.
+        id: i64,
+        /// Component wire ids and bodies, read as deltas over the prefab's components, in order.
+        overrides: Vec<(u64, Vec<u8>)>,
+    },
 }
 
 impl Val {
@@ -57,12 +66,35 @@ impl Val {
     /// class files write it: `abilities/knight/basic_melee`) and giving it `id` (FACT, the pointer
     /// reader `FUN_140762660`; docs/research/protocol-map/player-build.md section 2.2).
     pub fn prefab(path: &str, id: i64) -> Self {
-        let mut payload = vec![0x00];
-        trove_content::varint::write_uleb(path.len() as u64, &mut payload);
-        payload.extend_from_slice(path.as_bytes());
-        trove_content::varint::write_uleb(zigzag(id), &mut payload);
-        Self::Prefab(payload)
+        Self::prefab_with(path, id, Vec::new())
     }
+
+    /// As [`Val::prefab`], with component bodies the client then reads over the prefab's as
+    /// deltas (FACT, the same reader; OBSERVED in the ability slots of mob spawns,
+    /// docs/research/s7-spawn-and-chat.md section 3.2). An override is not checked against the
+    /// schema: the spawns' 0x62 override sets a field the schema's 0x62 does not have.
+    pub fn prefab_with(path: &str, id: i64, overrides: Vec<(u64, Vec<u8>)>) -> Self {
+        Self::Prefab {
+            path: path.to_owned(),
+            id,
+            overrides,
+        }
+    }
+}
+
+/// The payload of a [`Val::Prefab`]: `00`, the path's uleb length and bytes, the zigzag id, then
+/// the overrides framed as an update's components, `[uleb wire][uleb length][body]`.
+fn prefab_payload(path: &str, id: i64, overrides: &[(u64, Vec<u8>)]) -> Vec<u8> {
+    let mut payload = vec![0x00];
+    write_uleb(path.len() as u64, &mut payload);
+    payload.extend_from_slice(path.as_bytes());
+    write_uleb(zigzag(id), &mut payload);
+    for (wire, body) in overrides {
+        write_uleb(*wire, &mut payload);
+        write_uleb(body.len() as u64, &mut payload);
+        payload.extend_from_slice(body);
+    }
+    payload
 }
 
 /// An entity embedded in a `custom` field: an item in a slot, an ability in an ability slot.
@@ -79,7 +111,7 @@ pub struct EmbeddedEntity {
 /// An object value: sections of fields. Most classes have one section.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Obj {
-    sections: Vec<Vec<(u64, Val)>>,
+    pub(crate) sections: Vec<Vec<(u64, Val)>>,
 }
 
 impl Obj {
@@ -173,6 +205,31 @@ pub enum BuildError {
         /// What is wrong.
         why: &'static str,
     },
+    /// A change of a [`crate::Delta`] that does not fit the field's earlier ones or its
+    /// container: an index not below the count, another count than before, another form of
+    /// change than before.
+    #[error("{at}: field {num}: {why}")]
+    BadDelta {
+        /// Where.
+        at: String,
+        /// The field number.
+        num: u64,
+        /// What is wrong.
+        why: &'static str,
+    },
+    /// [`crate::Delta::set_observed`] on a field it does not take: one the client writes, which
+    /// goes through `set`, or a never-sent one the official server was not seen sending.
+    #[error("{at}: field {num} of section {section} {why}")]
+    NotObserved {
+        /// Where.
+        at: String,
+        /// The section.
+        section: usize,
+        /// The field number.
+        num: u64,
+        /// What is wrong.
+        why: &'static str,
+    },
 }
 
 /// A component body under construction.
@@ -251,12 +308,13 @@ impl Body {
     /// The body's bytes: each section's set fields in ascending number, each section closed by END.
     pub fn encode(&self) -> Vec<u8> {
         let def = self.def();
+        let payloads = Payloads::of(self.obj.sections.iter().flatten().map(|(_, value)| value));
         let sections: Vec<Object<'_>> = self
             .obj
             .sections
             .iter()
             .enumerate()
-            .map(|(i, fields)| object(fields, def.sections.get(i).map(Vec::as_slice)))
+            .map(|(i, fields)| object(fields, def.sections.get(i).map(Vec::as_slice), &payloads))
             .collect();
         binfab::encode_sections(&sections)
     }
@@ -269,14 +327,20 @@ impl Body {
 }
 
 /// Checks `value` against `field`, its elements and nested objects included.
-fn check(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
-    let num = field.num;
+pub(crate) fn check(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
     if field.never_sent() {
         return Err(BuildError::NeverSent {
             at: at.to_owned(),
-            num,
+            num: field.num,
         });
     }
+    check_value(field, value, at)
+}
+
+/// Checks `value` against the type of `field`, its elements and nested objects included, whatever
+/// the field's flags.
+pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
+    let num = field.num;
     let wrong = || BuildError::WrongType {
         at: at.to_owned(),
         num,
@@ -292,7 +356,7 @@ fn check(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
         | (T::Double, Val::F64(_))
         | (T::Int64 | T::Uint64, Val::I64(_))
         | (T::String | T::Formatstring, Val::Str(_))
-        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab(_)) => Ok(()),
+        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab { .. }) => Ok(()),
         (T::Vector2, Val::Floats(v)) if v.len() == 2 => Ok(()),
         (T::Vector3, Val::Floats(v)) if v.len() == 3 => Ok(()),
         (T::Vector4 | T::Quaternion, Val::Floats(v)) if v.len() == 4 => Ok(()),
@@ -316,7 +380,7 @@ fn check(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
 
 /// Checks container elements: one kind throughout, fitting the element type where it is known,
 /// objects against their class.
-fn check_elements<'v>(
+pub(crate) fn check_elements<'v>(
     field: &FieldDef,
     items: impl Iterator<Item = &'v Val>,
     at: &str,
@@ -394,12 +458,53 @@ fn kind_name(value: &Val) -> &'static str {
         Val::List(_) => "a list",
         Val::Map(_) => "a map",
         Val::StrMap(_) => "a string map",
-        Val::Null | Val::Entity(_) | Val::Prefab(_) => "a pointer",
+        Val::Null | Val::Entity(_) | Val::Prefab { .. } => "a pointer",
+    }
+}
+
+/// The payloads of the prefab pointers under some values, each with the value it is made from: a
+/// [`Val::Prefab`] holds its parts, and the binfab tree borrows every byte it writes.
+pub(crate) struct Payloads<'v>(Vec<(&'v Val, Vec<u8>)>);
+
+impl<'v> Payloads<'v> {
+    /// The payload of every [`Val::Prefab`] under `values`.
+    pub(crate) fn of(values: impl IntoIterator<Item = &'v Val>) -> Self {
+        let mut out = Vec::new();
+        let mut stack: Vec<&'v Val> = values.into_iter().collect();
+        while let Some(value) = stack.pop() {
+            match value {
+                Val::Prefab {
+                    path,
+                    id,
+                    overrides,
+                } => out.push((value, prefab_payload(path, *id, overrides))),
+                Val::Obj(obj) => stack.extend(obj.sections.iter().flatten().map(|(_, v)| v)),
+                Val::List(items) => stack.extend(items),
+                Val::Map(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
+                Val::StrMap(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
+                _ => {}
+            }
+        }
+        Self(out)
+    }
+
+    /// The payload made from `prefab`, found by its address: the tree is built from the values
+    /// [`Payloads::of`] walked.
+    fn get(&self, prefab: &Val) -> &[u8] {
+        self.0
+            .iter()
+            .find(|(from, _)| std::ptr::eq(*from, prefab))
+            .map(|(_, payload)| payload.as_slice())
+            .expect("every prefab's payload is made before its tree")
     }
 }
 
 /// An object section as the binfab tree: its set fields in ascending number.
-fn object<'a>(fields: &'a [(u64, Val)], defs: Option<&[FieldDef]>) -> Object<'a> {
+fn object<'a>(
+    fields: &'a [(u64, Val)],
+    defs: Option<&[FieldDef]>,
+    payloads: &'a Payloads<'_>,
+) -> Object<'a> {
     let mut fields: Vec<&(u64, Val)> = fields.iter().collect();
     fields.sort_by_key(|(num, _)| *num);
     Object {
@@ -409,15 +514,19 @@ fn object<'a>(fields: &'a [(u64, Val)], defs: Option<&[FieldDef]>) -> Object<'a>
                 let def = defs.and_then(|d| d.iter().find(|f| f.num == *num));
                 Field {
                     number: *num,
-                    value: tree(value, def.and_then(|d| d.element.as_ref())),
+                    value: tree(value, def.and_then(|d| d.element.as_ref()), payloads),
                 }
             })
             .collect(),
     }
 }
 
-/// A value as the binfab tree.
-fn tree<'a>(value: &'a Val, element: Option<&ElementDef>) -> Value<'a> {
+/// A value as the binfab tree; a prefab's payload comes from `payloads`.
+pub(crate) fn tree<'a>(
+    value: &'a Val,
+    element: Option<&ElementDef>,
+    payloads: &'a Payloads<'_>,
+) -> Value<'a> {
     match value {
         Val::Int(v) => Value::Varint(zigzag(*v)),
         Val::Bool(b) => Value::Varint(if *b { zigzag(1) } else { 0 }),
@@ -434,30 +543,33 @@ fn tree<'a>(value: &'a Val, element: Option<&ElementDef>) -> Value<'a> {
             items: v.iter().map(|i| Value::Varint(zigzag(*i))).collect(),
             element: Element::Scalar(0x0),
         },
-        Val::Obj(obj) => element_object(obj),
+        Val::Obj(obj) => element_object(obj, payloads),
         Val::List(items) => Value::Vector {
-            items: items.iter().map(|item| tree(item, None)).collect(),
-            element: element_tag(items.first(), element),
+            items: items
+                .iter()
+                .map(|item| tree(item, None, payloads))
+                .collect(),
+            element: element_tag(items.first(), element, payloads),
             header_extra: 0,
         },
         Val::Map(entries) => Value::Map {
             entries: entries
                 .iter()
-                .map(|(key, item)| (*key, tree(item, None)))
+                .map(|(key, item)| (*key, tree(item, None, payloads)))
                 .collect(),
-            element: element_tag(entries.first().map(|(_, v)| v), element),
+            element: element_tag(entries.first().map(|(_, v)| v), element, payloads),
             header_extra: 0,
         },
         Val::StrMap(entries) => Value::StringMap {
             entries: entries
                 .iter()
-                .map(|(key, item)| (key.as_bytes(), tree(item, None)))
+                .map(|(key, item)| (key.as_bytes(), tree(item, None, payloads)))
                 .collect(),
-            element: element_tag(entries.first().map(|(_, v)| v), element),
+            element: element_tag(entries.first().map(|(_, v)| v), element, payloads),
             header_extra: [0, 0],
         },
         Val::Null => Value::Pointer(Pointer::Null),
-        Val::Prefab(payload) => Value::Pointer(Pointer::Other(payload)),
+        Val::Prefab { .. } => Value::Pointer(Pointer::Other(payloads.get(value))),
         Val::Entity(entity) => Value::Pointer(Pointer::Entity(binfab::Entity {
             kind: entity.kind,
             id: entity.id,
@@ -471,15 +583,15 @@ fn tree<'a>(value: &'a Val, element: Option<&ElementDef>) -> Value<'a> {
 }
 
 /// An object as a field value or element: one section as an object, several as sections.
-fn element_object(obj: &Obj) -> Value<'_> {
+fn element_object<'a>(obj: &'a Obj, payloads: &'a Payloads<'_>) -> Value<'a> {
     if obj.sections.len() <= 1 {
         let fields = obj.sections.first().map_or(&[][..], Vec::as_slice);
-        Value::Object(object(fields, None))
+        Value::Object(object(fields, None, payloads))
     } else {
         Value::Sections(
             obj.sections
                 .iter()
-                .map(|fields| object(fields, None))
+                .map(|fields| object(fields, None, payloads))
                 .collect(),
         )
     }
@@ -487,9 +599,13 @@ fn element_object(obj: &Obj) -> Value<'_> {
 
 /// The element tag of a container: from its first element, or from the schema's element type when
 /// it is empty.
-fn element_tag(first: Option<&Val>, element: Option<&ElementDef>) -> Element {
+pub(crate) fn element_tag(
+    first: Option<&Val>,
+    element: Option<&ElementDef>,
+    payloads: &Payloads<'_>,
+) -> Element {
     if let Some(value) = first {
-        return tree(value, None).element();
+        return tree(value, None, payloads).element();
     }
     match element.map(|e| e.kind) {
         Some(FieldType::Float | FieldType::Color) => Element::Scalar(0x4),
@@ -656,10 +772,11 @@ mod tests {
             id: 77,
             components: vec![(0x62, vec![0x1e])],
         });
+        let none = Payloads::of([]);
         let section = Object {
             fields: vec![Field {
                 number: 1,
-                value: tree(&entity, None),
+                value: tree(&entity, None, &none),
             }],
         };
         let bytes = binfab::encode_sections(&[section]);
@@ -671,11 +788,79 @@ mod tests {
         assert_eq!(read.component(0x62), Some(&[0x1e][..]));
         // The prefab form: 00, the path's length and bytes, the zigzag id.
         let prefab = Val::prefab("abilities/jump/multi", 300);
+        let payloads = Payloads::of([&prefab]);
         let mut out = Vec::new();
-        binfab::encode_value(&tree(&prefab, None), &mut out);
+        binfab::encode_value(&tree(&prefab, None, &payloads), &mut out);
         let mut expected = vec![24, 0x00, 20];
         expected.extend_from_slice(b"abilities/jump/multi");
         expected.extend_from_slice(&[0xd8, 0x04]);
         assert_eq!(out, expected);
+        // With overrides, framed as an update's components after the id (the mob spawns' slot 0).
+        let with = Val::prefab_with(
+            "abilities/npc/made_up_bite",
+            5,
+            vec![(0x62, vec![0xe0, 0x02, 0x02, 0x1e])],
+        );
+        let payloads = Payloads::of([&with]);
+        let mut out = Vec::new();
+        binfab::encode_value(&tree(&with, None, &payloads), &mut out);
+        let mut expected = vec![35, 0x00, 26];
+        expected.extend_from_slice(b"abilities/npc/made_up_bite");
+        expected.extend_from_slice(&[0x0a, 0x62, 0x04, 0xe0, 0x02, 0x02, 0x1e]);
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn prefabs_anywhere_in_a_body_get_their_own_payloads() {
+        // Three prefabs in the bar's slots, a null slot between them: each pointer carries its own
+        // path and id, in its own slot.
+        let slot = |path: &str, id| {
+            Val::Obj(
+                Obj::new()
+                    .with(0, Val::prefab(path, id))
+                    .with(1, Val::Int(1)),
+            )
+        };
+        let mut bar = Body::new(0x194).unwrap();
+        bar.set(
+            0,
+            Val::List(vec![
+                slot("abilities/zq/one", 11),
+                slot("abilities/zq/two", 12),
+                Val::Obj(Obj::new().with(0, Val::Null)),
+                slot("abilities/zq/three", 13),
+            ]),
+        )
+        .unwrap();
+        let bytes = bar.encode();
+        let doc = parse(&bytes);
+        let slots = doc.root().unwrap().items(0).unwrap();
+        let read: Vec<Option<binfab::DeltaPointer<'_>>> = slots
+            .iter()
+            .map(|slot| match slot.as_object()?.get(0)? {
+                Value::Pointer(Pointer::Other(payload)) => {
+                    Some(binfab::read_delta_pointer(payload))
+                }
+                _ => None,
+            })
+            .collect();
+        let named = |path: &[u8], id| {
+            read.iter().flatten().any(|p| {
+                matches!(p, binfab::DeltaPointer::Prefab { path: p, id: i, rest, .. }
+                    if *p == path && *i == id && rest.is_empty())
+            })
+        };
+        assert_eq!(read.iter().flatten().count(), 3);
+        assert!(named(b"abilities/zq/one", 11));
+        assert!(named(b"abilities/zq/two", 12));
+        assert!(named(b"abilities/zq/three", 13));
+        assert!(matches!(
+            read[0],
+            Some(binfab::DeltaPointer::Prefab { id: 11, .. })
+        ));
+        assert!(matches!(
+            read[3],
+            Some(binfab::DeltaPointer::Prefab { id: 13, .. })
+        ));
     }
 }

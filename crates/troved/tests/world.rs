@@ -494,9 +494,9 @@ async fn unparseable_messages_after_login_are_skipped_not_counted() {
     let glyph = 900_000_000_000_226;
     harness.allow_and_skip(glyph, "Garbled").await;
     let mut player = enter(&harness, glyph, EMAIL_A, 26).await;
-    // Well-framed messages whose fields do not parse: a field of wire 4 (unknown payload), and
+    // Well-framed messages whose fields do not parse: a field of wire 7 (unknown payload), and
     // one without its end marker. Before the login each would be an anomaly, and the limit is 2.
-    let unknown_wire = [0x07, 0, 0, 0, 0x5e, 0xb6, 0x0c, 0x0e, 0x04, 0x01, 0x0f];
+    let unknown_wire = [0x07, 0, 0, 0, 0x5e, 0xb6, 0x0c, 0x0e, 0x07, 0x01, 0x0f];
     let no_end = [0x06, 0, 0, 0, 0x5e, 0xb6, 0x0c, 0x0e, 0x03, 0x01];
     for conn in [&mut player.as_conn, &mut player.world, &mut player.mapdata] {
         for _ in 0..5 {

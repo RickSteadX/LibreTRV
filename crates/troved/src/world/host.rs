@@ -35,10 +35,10 @@
 //!
 //! | trove-world event | Message | Source |
 //! |---|---|---|
-//! | `PlayerSpawned` | `WORLD_PLAYER_FULL_DATA`: with a generic profile, its others' view ([`OtherView`], [`protocol::player_full_data_of`]) with the player's name, class, position, facing, current health and the ability ids its own entity got; otherwise troved's minimal entity, transform and active class ([`protocol::player_full_data`]) | OBSERVED message; the entity inside INFERRED |
+//! | `PlayerSpawned` | `WORLD_PLAYER_FULL_DATA` ([`protocol::player_full_data_of`]) with the entity the entry content gives the others of the player ([`crate::WorldEntryContent::others_entity`]: a built player's own entity without what only its owner gets, or the generic profile's others' view), for its name, class, position, facing, current health, the ability ids its own entity got and the local account id it carries; otherwise, and for a class without a wire number, troved's minimal entity, transform and active class ([`protocol::player_full_data`]) | OBSERVED message; the entity inside INFERRED |
 //! | `PlayerDespawned` | `WORLD_PLAYER_REMOVED` 0x0AA401B5 ([`protocol::player_removed`]) | OBSERVED |
 //! | `PlayerMoved` | `WORLD_ENTITY_UPDATE` with the transform component | OBSERVED |
-//! | `ClassChanged` | `WORLD_ENTITY_UPDATE`: the class's ability bar and class component when class templates hold the class ([`protocol::own_class_update`], [`WorldHost::switch_class_with`], [`WorldHost::buy_class`]); otherwise, with a generic profile, the others' view's ability bar (the starter's) and class component ([`protocol::entity_update`]); otherwise the class component alone ([`protocol::class_update`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] and, with a class template, the same update from its connection | OBSERVED messages; the update's content INFERRED |
+//! | `ClassChanged` | `WORLD_ENTITY_UPDATE` ([`protocol::entity_update`]) with the components the entry content gives the others for the switch ([`crate::WorldEntryContent::class_change_components`]: a built player's class switch without what only its owner gets, or the generic profile's ability bar, the starter's, and class component), the abilities with the ids its own entity holds, in the order of the official update ([`class_switch_update`], [`CLASS_CHANGE_ORDER`]); otherwise the class component alone ([`protocol::class_update`]); never a `SetClass`. A switch and a class bought in the store go alike ([`WorldHost::switch_class`], [`WorldHost::purchase_class`]). For a built player's new class every entity its own entity embeds gets a fresh id from the counter, the class's abilities and weapon among them, and the switch reports the ids for the switcher's own update ([`ClassSwitch::ids`]). The switcher gets [`protocol::class_switch_reply`] and its own update from its connection (`crate::world::game`) | OBSERVED messages and order; the update's content INFERRED |
 //! | `Joined` | nothing: the entry sends `WORLD_LOCAL_PLAYER_LOADED` | P1 |
 //! | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk on the map-data connection ([`build::block_changes`]), the cells as the world holds them ([`WorldHost::cells_at`]) | OBSERVED message; the lists INFERRED (H-A) |
 //! | `CornerstonePlaced`, `CornerstoneRemoved` | nothing yet | S7c |
@@ -193,16 +193,16 @@ use trove_world::{
 
 use trove_content::blueprint::Blueprint;
 use trove_content::kiwi::Cell;
+use trove_entity::UpdateBuilder;
 
 use crate::protocol;
 use crate::world::build::{self, BlockWear, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, HubColumns, HubMap, MapStreamSettings};
 use crate::world::content::spawns::SpawnTemplate;
-use crate::world::content::{OtherView, OwnIds, PlayerProfile};
+use crate::world::content::{OwnIds, PlayerProfile, WorldEntryContent};
 use crate::world::mobs::{self, Act, Brain};
 use crate::world::net_event::MovementUpdate;
-use crate::world::shop::Bought;
 use crate::world::stamp::{self, PlanError, QuarterTurn};
 
 /// Most frames one player's outbox holds: messages, each in its own frame, except the few that
@@ -541,9 +541,11 @@ pub(crate) struct Join {
     /// The map-data connection's outbox ([`map_outbox`]); `None` for a puppet.
     pub(crate) map: Option<Outbox>,
     pub(crate) seat: Seat,
-    /// The ids of the entities its own entity embeds (the generic profile's abilities), as its
-    /// own entity got them: the others' view of it names the same ([`OtherView::render`]). Empty
-    /// without a generic profile.
+    /// The ids of the entities its own entity embeds (the abilities of a generic profile, a built
+    /// player's abilities, weapon and blocks), as its own entity got them: the others' entity of
+    /// it names the same ([`crate::WorldEntryContent::others_entity`]) until a class switch gives
+    /// a built player's new abilities fresh ones ([`ClassSwitch::ids`]). Empty for content whose
+    /// own entity embeds none.
     pub(crate) embedded: Vec<u64>,
     /// The name the others' view shows instead of the account's display name (a puppet's
     /// `puppet.add` name); `None` for a client.
@@ -571,14 +573,23 @@ pub(crate) enum ClassRefusal {
     World(#[from] WorldError),
 }
 
-/// A class switch that happened.
+/// A class switch that happened, or a class bought in the store and made active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClassSwitch {
     pub(crate) class: ClassId,
+    /// Its wire number ([`ClassNumbering`]).
+    pub(crate) wire: i64,
     /// The class file stem (game vocabulary, safe to log).
     pub(crate) key: String,
     /// Whether the class changed (false when the player already had it).
     pub(crate) changed: bool,
+    /// The ids of the player's own entity from the switch on: its entity id and those of the
+    /// entities it embeds. The others' view of the switch names them ([`WorldHost::class_change`]),
+    /// and so must the switcher's own update (`crate::world::game`). They are fresh from the
+    /// counter when the class changed and the content's class switch rebuilds the player's
+    /// abilities ([`crate::WorldEntryContent::builds_players`]); otherwise they are the ones the
+    /// player had.
+    pub(crate) ids: OwnIds,
 }
 
 /// Where a player stands, as `!where` reports it.
@@ -848,7 +859,8 @@ struct Member {
     map: Option<Outbox>,
     /// The map columns it was sent, when columns are streamed to it (module docs).
     columns: Option<ColumnView>,
-    /// The ids of the entities its own entity embeds ([`Join::embedded`]).
+    /// The ids of the entities its own entity embeds ([`Join::embedded`]), renewed when a class
+    /// switch rebuilds a built player's abilities ([`ClassSwitch::ids`]).
     embedded: Vec<u64>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
     shown_name: Option<String>,
@@ -907,9 +919,9 @@ pub(crate) struct WorldHost {
     hub_map: Option<Arc<HubMap>>,
     /// The damaged blocks per world ([`build::BlockWear`]).
     wear: HashMap<WorldId, BlockWear>,
-    /// How the players see each other, when the entry content has a generic profile
-    /// ([`WorldHost::set_others_view`]); `None` shows troved's minimal entity.
-    others: Option<Arc<OtherView>>,
+    /// The entry content: how the players see each other and each other's class switches
+    /// ([`WorldHost::arrival`], [`WorldHost::class_change`]).
+    content: Arc<dyn WorldEntryContent>,
     /// Each admin's last blueprint stamp, for `!unstamp`; in memory only ([`WorldHost::stamp`]).
     stamps: HashMap<AccountId, LastStamp>,
     /// Where entity ids come from ([`WorldHost::set_entity_ids`]).
@@ -1038,6 +1050,37 @@ fn event_kind(event: &WorldEvent) -> &'static str {
     }
 }
 
+/// The components the official update of a class switch leads with, in its order: the ability bar
+/// 0x194, the class inventory 0x1C0, the animation player 0x52, the model rig 0x50, the equipment
+/// 0x84 and the class progression 0x14, to the switcher and to the others alike (OBSERVED,
+/// docs/research/s1-gameplay-messages.md section 4.3).
+const CLASS_CHANGE_ORDER: [u64; 6] = [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14];
+
+/// `components` in the order of [`CLASS_CHANGE_ORDER`], those it does not name after them in the
+/// order they came: in the official update they follow the leading ones, in an order nobody
+/// recorded (INFERRED).
+fn in_class_change_order(mut components: Vec<(u64, Vec<u8>)>) -> Vec<(u64, Vec<u8>)> {
+    components.sort_by_key(|(wire, _)| {
+        CLASS_CHANGE_ORDER
+            .iter()
+            .position(|leading| leading == wire)
+            .unwrap_or(CLASS_CHANGE_ORDER.len())
+    });
+    components
+}
+
+/// `WORLD_ENTITY_UPDATE` of `entity` with the `(wire, body)` pairs of a class switch, framed in
+/// the order of the official update ([`CLASS_CHANGE_ORDER`]): what the others get of a switch
+/// ([`WorldHost::class_change`]), and the update a built player's own entity gets with it
+/// (`crate::world::game`).
+pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) -> RawMessage {
+    let mut run = UpdateBuilder::new();
+    for (component, body) in in_class_change_order(components) {
+        run.push_raw(component, body);
+    }
+    protocol::entity_update(entity, &[run.bytes()])
+}
+
 /// The name of the hub trove-world looks up: the hub with the lowest world id when one exists
 /// (what troved assigned before it hosted trove-world), else `hub`, or `hub-<n>` when another
 /// kind of world already took that name.
@@ -1065,30 +1108,33 @@ impl WorldHost {
     /// a world whose saved edits cannot be read is found at startup. Such a world is reported with
     /// no spawn and is not served; the hub must load.
     ///
+    /// The worlds run with `world_content`'s blocks, objects and classes. Players see each other,
+    /// and each other's class switches, as the entry content `content` gives them (module docs).
     /// Movement reaches the players within `interest_radius` blocks, or everyone in the world with
     /// `None`, as the official server replicates players at any distance (s1-gameplay-messages
     /// section 3.5). With `map`, the hub's terrain is the entry's columns', and with its settings
-    /// they are streamed (module docs). With `starter_class` (the generic profile's), classes are
+    /// they are streamed (module docs). With `starter_class` (the entry content's), classes are
     /// owned: a player owns the starter from its first join and switches only to classes it owns
     /// ([`RegistryOptions::starter_class`]).
     pub(crate) fn start(
         store: &mut Store,
-        content: Arc<WorldContent>,
+        world_content: Arc<WorldContent>,
+        content: Arc<dyn WorldEntryContent>,
         classes: ClassNumbering,
         interest_radius: Option<f32>,
         map: Option<MapStream>,
         starter_class: Option<ClassId>,
     ) -> Result<(Self, Vec<HostedWorld>), WorldError> {
         classes
-            .check(&content.classes)
+            .check(&world_content.classes)
             .map_err(|error| WorldError::InvalidConfig(error.to_string()))?;
-        let mut flat = FlatWorlds::new(&content.blocks)?;
+        let mut flat = FlatWorlds::new(&world_content.blocks)?;
         flat.hub.config.interest_radius = interest_radius;
         flat.adventure.config.interest_radius = interest_radius;
         let factory: Box<dyn WorldFactory> = match &map {
             None => Box::new(flat),
             Some(map) => {
-                let terrain = map.columns.terrain(&content.blocks)?;
+                let terrain = map.columns.terrain(&world_content.blocks)?;
                 if map.settings.is_some() {
                     let (min, max) = columns::HUB_STREAM_BOUNDS;
                     flat.hub.config.bounds = Aabb::from_corners(min, max);
@@ -1107,7 +1153,7 @@ impl WorldHost {
             hub_name: hub_name(store)?,
             starter_class,
         };
-        let mut registry = Registry::new(content, factory, options);
+        let mut registry = Registry::new(world_content, factory, options);
         let hub = registry.ensure_hub(store)?;
         let mut worlds = Vec::new();
         for world in store.worlds().list()? {
@@ -1165,7 +1211,7 @@ impl WorldHost {
                 Arc::new(HubMap::new(hub, map.columns, protection))
             }),
             wear: HashMap::new(),
-            others: None,
+            content,
             stamps: HashMap::new(),
             entity_ids: EntityIds::new(OWN_ENTITY_IDS),
             object_entities: HashMap::new(),
@@ -1400,13 +1446,6 @@ impl WorldHost {
     /// that is not finite and positive counts as `None`.
     pub(crate) fn set_player_health(&mut self, max: Option<f64>) {
         self.player_health = max.filter(|max| max.is_finite() && *max > 0.0);
-    }
-
-    /// Shows the players to each other through `view` (the generic profile's,
-    /// [`crate::WorldEntryContent::others_view`]); `None` shows troved's minimal entity
-    /// (module docs).
-    pub(crate) fn set_others_view(&mut self, view: Option<Arc<OtherView>>) {
-        self.others = view;
     }
 
     /// Draws the entity ids of placed objects from `ids`, the counter the players' and mobs' come
@@ -1822,27 +1861,14 @@ impl WorldHost {
     }
 
     /// Switches the player's class to the one wire number `wire` names (through
-    /// [`ClassNumbering`]); trove-world stores it and the others are told.
-    #[cfg(test)]
-    pub(crate) fn set_class(
+    /// [`ClassNumbering`]): trove-world stores it and the others are told as of every class change
+    /// ([`WorldHost::class_change`]). The switch reports the ids the player's own entity has from
+    /// now on ([`ClassSwitch::ids`]), for the switcher's own update (`crate::world::game`).
+    pub(crate) fn switch_class(
         &mut self,
         store: &mut Store,
         session: SessionId,
         wire: i64,
-    ) -> Result<ClassSwitch, ClassRefusal> {
-        self.switch_class_with(store, session, wire, None)
-    }
-
-    /// Switches the player's class to the one wire number `wire` names (through
-    /// [`ClassNumbering`]); trove-world stores it and the others are told, with the class's
-    /// ability bar `bar` in the update when there is one ([`protocol::own_class_update`];
-    /// docs/showcase.md P5).
-    pub(crate) fn switch_class_with(
-        &mut self,
-        store: &mut Store,
-        session: SessionId,
-        wire: i64,
-        bar: Option<&[u8]>,
     ) -> Result<ClassSwitch, ClassRefusal> {
         if !self.members.contains_key(&session) {
             return Err(ClassRefusal::NotInWorld);
@@ -1851,34 +1877,19 @@ impl WorldHost {
             .classes
             .class(wire)
             .ok_or(ClassRefusal::UnknownNumber(wire))?;
-        let events = self.registry.switch_class(store, session, class)?;
-        let changed = !events.is_empty();
-        self.route_class_change(events, bar);
-        let key = self
-            .registry
-            .content()
-            .classes
-            .get(class)
-            .map(|entry| entry.key.clone())
-            .unwrap_or_default();
-        Ok(ClassSwitch {
-            class,
-            key,
-            changed,
-        })
+        self.switch_to(store, session, class, wire)
     }
 
     /// A class bought in the store (docs/showcase.md P6): the class of file stem `key` is granted
-    /// to the player of `session` and made active, the others told as for a switch, with the bar
-    /// `bar` renders for the class's wire number. A class the player owns already changes
-    /// nothing ([`Bought::Owned`]).
-    pub(crate) fn buy_class(
+    /// to the player of `session` and made active, the others told and the ids reported as for a
+    /// switch ([`WorldHost::switch_class`]). `None` when the player owned the class already:
+    /// nothing changes.
+    pub(crate) fn purchase_class(
         &mut self,
         store: &mut Store,
         session: SessionId,
         key: &str,
-        bar: impl FnOnce(i64) -> Option<Vec<u8>>,
-    ) -> Result<Bought, ClassRefusal> {
+    ) -> Result<Option<ClassSwitch>, ClassRefusal> {
         if !self.members.contains_key(&session) {
             return Err(ClassRefusal::NotInWorld);
         }
@@ -1891,40 +1902,63 @@ impl WorldHost {
             .ok_or(ClassRefusal::UnknownKey)?;
         let wire = self.classes.wire(class).ok_or(ClassRefusal::UnknownKey)?;
         if !self.registry.grant_class(store, session, class)? {
-            return Ok(Bought::Owned);
+            return Ok(None);
         }
-        let bar = bar(wire);
-        let events = self.registry.switch_class(store, session, class)?;
-        self.route_class_change(events, bar.as_deref());
-        Ok(Bought::Granted { class: wire, bar })
+        self.switch_to(store, session, class, wire).map(Some)
     }
 
-    /// Routes the events of a class change: with `bar`, a class change goes out as
-    /// [`protocol::own_class_update`] with the ability bar; everything else as [`WorldHost::route`]
-    /// sends it.
-    fn route_class_change(&mut self, events: Vec<Outgoing>, bar: Option<&[u8]>) {
-        let Some(bar) = bar else {
-            self.route(events, None);
-            return;
-        };
-        for outgoing in events {
-            let WorldEvent::ClassChanged { entity, class } = &outgoing.event else {
-                self.route(vec![outgoing], None);
-                continue;
-            };
-            if !self.shown_to(entity.0, outgoing.to) {
-                continue;
-            }
-            match self.classes.wire(*class) {
-                Some(wire) => {
-                    let update = protocol::own_class_update(entity.0, wire, Some(bar));
-                    self.deliver(outgoing.to, update, Delivery::Reliable);
-                }
-                None => {
-                    debug!(class = %class, "the class has no wire number; its change is not sent")
-                }
+    /// Makes `class` (wire number `wire`) the class of `session`'s player in trove-world and tells
+    /// the others. When the class changes and the content's class switch rebuilds a built player's
+    /// abilities and weapon, every entity its own entity embeds gets a fresh id from the counter
+    /// first: the others' view of the switch, every later arrival and the switcher's own update
+    /// then name the same new entities, and no client gets an id it holds for another entity. The
+    /// other contents keep theirs, which their own entities and the others' view of them name (the
+    /// generic profile's bar is the starter's in every class).
+    fn switch_to(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        class: ClassId,
+        wire: i64,
+    ) -> Result<ClassSwitch, ClassRefusal> {
+        let entity = self
+            .members
+            .get(&session)
+            .map(|member| member.entity)
+            .ok_or(ClassRefusal::NotInWorld)?;
+        // trove-world tells nobody of a switch when the player is alone, so the class it had
+        // tells whether this one is new.
+        let before = self
+            .registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world)?.player(session))
+            .map(|view| view.class);
+        let events = self.registry.switch_class(store, session, class)?;
+        let changed = before != Some(class);
+        if changed && self.content.builds_players() {
+            let ids = &self.entity_ids;
+            let fresh: Vec<u64> = (0..self.content.embedded_entities())
+                .map(|_| ids.next())
+                .collect();
+            if let Some(member) = self.members.get_mut(&session) {
+                member.embedded = fresh;
             }
         }
+        self.route(events, None);
+        let key = self
+            .registry
+            .content()
+            .classes
+            .get(class)
+            .map(|entry| entry.key.clone())
+            .unwrap_or_default();
+        Ok(ClassSwitch {
+            class,
+            wire,
+            key,
+            changed,
+            ids: self.own_ids(entity),
+        })
     }
 
     // ----- spawned objects (admin chat commands) ----------------------------------------------
@@ -3507,21 +3541,21 @@ impl WorldHost {
         }
     }
 
-    /// `WORLD_PLAYER_FULL_DATA` of the player `view`: with a generic profile, its others' view
-    /// ([`OtherView::render`]) with its name, class, position, facing, current health and the
-    /// ability ids its own entity got; otherwise, or for a class without a wire number, troved's
-    /// minimal entity (module docs).
-    fn arrival(&self, view: &PlayerView) -> RawMessage {
-        let class = self.classes.wire(view.class);
-        let (Some(others), Some(class)) = (&self.others, class) else {
-            return protocol::player_full_data(
-                view.entity.0,
-                view.position,
-                view.rotation.yaw,
-                class,
-            );
-        };
-        let at = view.position;
+    /// trove-world's view of `entity`'s player, when it is in a world.
+    fn view_of(&self, entity: EntityId) -> Option<PlayerView> {
+        let (session, _) = self
+            .members
+            .iter()
+            .find(|(_, member)| member.entity == entity)?;
+        let world = self.registry.world_of(*session)?;
+        self.registry.instance(world)?.player(*session)
+    }
+
+    /// The player `view` as the others see it, in the class `class` (a wire number): the name
+    /// they are shown ([`Join::shown_name`], else the one trove-world gave it), where it stands
+    /// and faces, and its current health when it has health. Of the classes it owns the profile
+    /// names the active one: the host does not read them here, and only their owner gets them.
+    fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let health = member
             .and_then(|member| member.health.as_ref())
@@ -3530,36 +3564,55 @@ impl WorldHost {
             .and_then(|member| member.shown_name.clone())
             .or_else(|| view.name.clone())
             .unwrap_or_default();
-        let profile = PlayerProfile::new(name, class, [at.x, at.y, at.z])
+        let at = view.position;
+        PlayerProfile::new(name, class, [at.x, at.y, at.z])
             .facing(view.rotation.yaw)
-            .with_health(health);
-        protocol::player_full_data_of(
-            view.entity.0,
-            &others.render(&profile, &self.own_ids(view.entity)),
-        )
+            .with_health(health)
+    }
+
+    /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the entry content gives the
+    /// others ([`crate::WorldEntryContent::others_entity`]) of the player as they see it
+    /// ([`WorldHost::shown_profile`]), with the ids its own entity got and, as the social id, the
+    /// local account id its own entity carries (trove-world's [`PlayerView::account`], the
+    /// account it joined with: a client's `EntryContext::account_id`). Otherwise, or for a class
+    /// without a wire number, troved's minimal entity (module docs).
+    fn arrival(&self, view: &PlayerView) -> RawMessage {
+        let class = self.classes.wire(view.class);
+        let shown = class.and_then(|class| {
+            self.content.others_entity(
+                &self.shown_profile(view, class),
+                &self.own_ids(view.entity),
+                view.account.0,
+            )
+        });
+        match shown {
+            Some(entity) => protocol::player_full_data_of(view.entity.0, &entity),
+            None => {
+                protocol::player_full_data(view.entity.0, view.position, view.rotation.yaw, class)
+            }
+        }
     }
 
     /// What the other players get when `entity`'s player switches to the class `wire`: an update
-    /// of its entity. With a generic profile it carries the ability bar and the class component
-    /// as the others' view has them, the bar with the ids its own entity got, in the order of the
-    /// official update's leading components (0x194 before 0x14, s1-gameplay-messages section 4.3);
-    /// otherwise the class component alone ([`protocol::class_update`]).
-    ///
-    /// The bar is the template's, the starter class's, whatever the class: the own entity keeps it
-    /// too until the classes' own bars exist (docs/showcase.md, step P5, which puts the new class's
-    /// bar here).
+    /// of its entity with the components the entry content gives the others for the switch
+    /// ([`crate::WorldEntryContent::class_change_components`]) of the player as they see it
+    /// ([`WorldHost::shown_profile`]), the abilities with the ids its own entity holds (fresh for
+    /// a built player's new class, [`ClassSwitch::ids`]), framed in the order of the official
+    /// update ([`class_switch_update`]); without them the class component alone
+    /// ([`protocol::class_update`]).
     fn class_change(&self, entity: EntityId, wire: i64) -> RawMessage {
-        let Some((others, class)) = self
-            .others
-            .as_ref()
-            .and_then(|others| Some((others, others.class_component(wire)?)))
+        let profile = self.view_of(entity).map_or_else(
+            || PlayerProfile::new("", wire, [0.0; 3]),
+            |view| self.shown_profile(&view, wire),
+        );
+        let Some(components) = self
+            .content
+            .class_change_components(&profile, &self.own_ids(entity))
+            .filter(|components| !components.is_empty())
         else {
             return protocol::class_update(entity.0, wire);
         };
-        let mut components = Vec::with_capacity(2);
-        components.extend(others.ability_bar(&self.own_ids(entity)));
-        components.push(class);
-        protocol::entity_update(entity.0, &components)
+        class_switch_update(entity.0, components)
     }
 
     /// Whether the player of `to` is told of the player entity `about`: always, unless `about` is
@@ -3656,7 +3709,7 @@ mod tests {
     use trove_store::Store;
 
     use super::*;
-    use crate::world::content::spawns;
+    use crate::world::content::{MinimalEntryContent, OWN_COMPONENTS, spawns};
     use crate::world::tables;
 
     struct Fixture {
@@ -3689,12 +3742,35 @@ mod tests {
         }
 
         fn start(map: Option<MapStream>) -> Self {
+            Self::start_with(map, minimal(), None)
+        }
+
+        /// A host whose players see each other as `content` gives them; with `starter` (a wire
+        /// number) classes are owned, as troved starts the host for content with a starter class.
+        fn with_content(content: Arc<dyn WorldEntryContent>, starter: Option<i64>) -> Self {
+            Self::start_with(None, content, starter)
+        }
+
+        fn start_with(
+            map: Option<MapStream>,
+            content: Arc<dyn WorldEntryContent>,
+            starter: Option<i64>,
+        ) -> Self {
             let mut store = Store::open_in_memory().unwrap();
-            let content = tables::placeholder();
-            let classes = ClassNumbering::observed(&content.classes);
+            let world_content = tables::placeholder();
+            let classes = ClassNumbering::observed(&world_content.classes);
             let radius = Some(trove_world::provisional::DEFAULT_INTEREST_RADIUS);
-            let (host, worlds) =
-                WorldHost::start(&mut store, content, classes, radius, map, None).unwrap();
+            let starter = starter.map(|wire| classes.class(wire).unwrap());
+            let (host, worlds) = WorldHost::start(
+                &mut store,
+                world_content,
+                content,
+                classes,
+                radius,
+                map,
+                starter,
+            )
+            .unwrap();
             assert_eq!(worlds.len(), 1);
             let hub = worlds[0].world.id;
             let spawn = host.registry().instance(hub).unwrap().spawn();
@@ -3784,6 +3860,11 @@ mod tests {
             let tick = gate.tick(SessionId(session), &update).unwrap();
             self.host.tick(tick);
         }
+    }
+
+    /// The entry content of most tests, which shows players as troved's minimal entity.
+    fn minimal() -> Arc<dyn WorldEntryContent> {
+        Arc::new(MinimalEntryContent)
     }
 
     fn update(position: [f32; 3]) -> MovementUpdate {
@@ -4174,15 +4255,23 @@ mod tests {
         let (mut to_bob, _) = f.join(2, bob, 8);
         // Wire number 6 is the icemage (class enum). Bob learns of it through an update of Alice's
         // entity, never a SetClass.
-        let switch = f.host.set_class(&mut f.store, SessionId(1), 6).unwrap();
-        assert_eq!(switch.key, "icemage");
+        let switch = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+        assert_eq!((switch.wire, switch.key.as_str()), (6, "icemage"));
         assert!(switch.changed);
+        // The minimal content rebuilds no abilities: the own entity keeps the ids it got.
+        assert_eq!(
+            switch.ids,
+            OwnIds {
+                entity: 7,
+                embedded: vec![7_001, 7_002, 7_003]
+            }
+        );
         let told = drain(&mut to_bob);
         assert_eq!(told.len(), 1);
         assert_eq!(protocol::parse_class_update(&told[0]), Some((7, 6)));
         let stored = f.store.profile().load(alice).unwrap().meta.unwrap().value;
         assert_eq!(stored.active_class_id, Some(switch.class.0));
-        let again = f.host.set_class(&mut f.store, SessionId(1), 6).unwrap();
+        let again = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
         assert!(!again.changed);
         assert!(
             drain(&mut to_bob).is_empty(),
@@ -4191,30 +4280,38 @@ mod tests {
         // Numbers outside the class enum are refused.
         for number in [-1, 18, 20, i64::MAX] {
             assert!(matches!(
-                f.host.set_class(&mut f.store, SessionId(1), number),
+                f.host.switch_class(&mut f.store, SessionId(1), number),
                 Err(ClassRefusal::UnknownNumber(n)) if n == number
             ));
         }
         assert!(matches!(
-            f.host.set_class(&mut f.store, SessionId(9), 0),
+            f.host.switch_class(&mut f.store, SessionId(9), 0),
             Err(ClassRefusal::NotInWorld)
         ));
         assert!(drain(&mut to_bob).is_empty());
+        // Alone, a switch tells nobody and is still a change.
+        f.host.leave(&mut f.store, SessionId(2));
+        let alone = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
+        assert!(alone.changed);
     }
 
-    /// The synthetic generic profile's view, its 0x84 cut to a stranger's stub.
-    fn synthetic_view() -> Arc<OtherView> {
-        use crate::world::content::testing::{profile, stubs};
-        let template = profile::template(b"zq.template.marker.host");
-        let stubs = stubs::stubs(&[(0x84, vec![0x00, 0x01, 0x1e], true)]);
-        Arc::new(OtherView::new(&template, Some(&stubs)).unwrap())
+    /// The synthetic generic profile on its shared entry, its others' view's 0x84 cut to a
+    /// stranger's stub.
+    fn generic_profile() -> Arc<dyn WorldEntryContent> {
+        use crate::world::content::testing::assembled;
+        let stub = (0x84, vec![0x00, 0x01, 0x1e], true);
+        Arc::new(assembled::content(b"zq.template.marker.host", &[stub]))
+    }
+
+    /// An arrival's entity, inflated.
+    fn shown_blob(message: &RawMessage) -> Vec<u8> {
+        let stream = message.field(1).unwrap().value.as_bytes().unwrap();
+        protocol::read_zlib_unfinished(stream).unwrap()
     }
 
     /// An arrival's entity, parsed.
     fn shown_entity(message: &RawMessage) -> trove_content::binfab::Entity {
-        let stream = message.field(1).unwrap().value.as_bytes().unwrap();
-        let blob = protocol::read_zlib_unfinished(stream).unwrap();
-        trove_content::binfab::parse_entity(&blob)
+        trove_content::binfab::parse_entity(&shown_blob(message))
             .unwrap()
             .into_owned()
     }
@@ -4277,9 +4374,8 @@ mod tests {
 
     #[test]
     fn with_a_generic_profile_players_see_each_others_full_entity() {
-        let mut f = Fixture::new();
+        let mut f = Fixture::with_content(generic_profile(), None);
         f.host.set_player_health(Some(1000.0));
-        f.host.set_others_view(Some(synthetic_view()));
         let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
         let (mut to_alice, _) = f.join(1, alice, 41);
         let (mut to_bob, direct) = f.join(2, bob, 42);
@@ -4312,8 +4408,10 @@ mod tests {
         );
 
         // Alice switches class and turns: Bob gets the ability bar with her ids, then the class.
+        // The generic profile's bar is the starter's in every class: her ids stay the entry's.
         f.host.face(SessionId(1), 1.25);
-        f.host.set_class(&mut f.store, SessionId(1), 6).unwrap();
+        let switch = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+        assert_eq!(switch.ids.embedded, [41_001, 41_002, 41_003]);
         let told = drain(&mut to_bob);
         assert_eq!(told.len(), 1);
         assert_eq!(protocol::parse_class_update(&told[0]), Some((41, 6)));
@@ -4341,6 +4439,195 @@ mod tests {
         assert_eq!(
             shown_profile(&shown_entity(alice_shown)),
             ("Alice".to_owned(), 6, 400.0, vec![41_001, 41_002, 41_003])
+        );
+    }
+
+    #[test]
+    fn players_see_each_others_built_entity() {
+        use crate::world::content::testing::built;
+        use trove_entity::{ComponentView, EntityView, Val};
+
+        // Players troved builds, knights or ice mages of the fixture's body; new ones start as
+        // knights and own that class alone, as troved starts the host for built content.
+        let content = Arc::new(built::content(built::builder_of(&[0, 6])));
+        let mut f =
+            Fixture::with_content(Arc::clone(&content) as Arc<dyn WorldEntryContent>, Some(0));
+        f.host.set_player_health(Some(1000.0));
+        let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+        let (_to_alice, _) = f.join(1, alice, 41);
+        let (mut to_bob, direct) = f.join(2, bob, 42);
+
+        // Bob is shown Alice as her own entity without what only she gets: the 130 components in
+        // the official order, read whole.
+        assert_eq!(direct.len(), 1);
+        let blob = shown_blob(&direct[0]);
+        let shown = EntityView::parse(&blob).unwrap();
+        assert_eq!((shown.kind(), shown.id()), (0, 41));
+        let wires: Vec<u64> = OWN_COMPONENTS.iter().map(|(wire, _)| *wire).collect();
+        assert_eq!(shown.wires().collect::<Vec<_>>(), wires);
+        // 0x14 holds the active class alone: strangers get f2 and f6 of it, and the builder sets
+        // no f6 in the own entity either.
+        let class = shown.component(0x14).unwrap();
+        assert_eq!(
+            (class.fields(0), class.field(2)),
+            (vec![2], Some(Val::Int(0)))
+        );
+        // 0x02 holds the current health, not the energy (f5, the owner's alone).
+        let health = shown.component(0x02).unwrap();
+        assert_eq!(
+            (health.fields(0), health.field(22)),
+            (vec![22], Some(Val::F64(1000.0)))
+        );
+        // The name and the social id, the local account id her own entity carries.
+        let own = shown.component(0x00).unwrap();
+        assert_eq!(own.get(1, 2), Some(Val::Str("Alice".into())));
+        assert_eq!(own.get(1, 3), Some(Val::I64(alice.0)));
+        // All of it is what the content builds of Alice as the host sees her, with the ids her
+        // own entity got.
+        let profile = PlayerProfile::new("Alice", 0, f.spawn).with_health(Some(1000.0));
+        let ids = OwnIds {
+            entity: 41,
+            embedded: vec![41_001, 41_002, 41_003],
+        };
+        assert_eq!(content.others_entity(&profile, &ids, alice.0), Some(blob));
+
+        // The ids of the entities the slots of a bar or class inventory build from prefabs.
+        let prefab_ids = |wire: u64, body: &[u8]| -> Vec<u64> {
+            let Some(Val::List(slots)) = ComponentView::parse(wire, body).unwrap().field(0) else {
+                return Vec::new();
+            };
+            slots
+                .iter()
+                .filter_map(|slot| match slot {
+                    Val::Obj(obj) => match obj.get(0, 0) {
+                        Some(Val::Prefab { id, .. }) => u64::try_from(*id).ok(),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Alice buys the ice mage. Every entity her own entity embeds gets a fresh id from the
+        // counter, as many as the content's players embed, and the purchase reports them.
+        f.host.set_entity_ids(EntityIds::new(900_000));
+        let bought = f
+            .host
+            .purchase_class(&mut f.store, SessionId(1), "icemage")
+            .unwrap()
+            .expect("granted: she owned the knight alone");
+        let embedded = content.embedded_entities() as u64;
+        let fresh: Vec<u64> = (900_000..900_000 + embedded).collect();
+        assert_eq!(
+            (bought.wire, bought.key.as_str(), bought.changed),
+            (6, "icemage", true)
+        );
+        assert_eq!(
+            bought.ids,
+            OwnIds {
+                entity: 41,
+                embedded: fresh.clone()
+            }
+        );
+        // Bob gets the class switch's components, the ability bar first and the class
+        // progression after the class inventory, the animation, the rig and the equipment, as the
+        // official update has them; the head's scale last. The bar's five abilities and the
+        // weapon are the new entities.
+        let told = drain(&mut to_bob);
+        assert_eq!(told.len(), 1);
+        assert_eq!(protocol::parse_class_update(&told[0]), Some((41, 6)));
+        let components = update_components(&told[0]);
+        let kinds: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178]);
+        let named = [
+            prefab_ids(0x194, &components[0].1),
+            prefab_ids(0x1c0, &components[1].1),
+        ]
+        .concat();
+        assert_eq!(named, fresh[..6]);
+        let class = ComponentView::parse(0x14, &components[5].1).unwrap();
+        assert_eq!(
+            (class.fields(0), class.field(2)),
+            (vec![2], Some(Val::Int(6)))
+        );
+        // Bought again: owned, nothing changes and nobody is told.
+        assert_eq!(
+            f.host
+                .purchase_class(&mut f.store, SessionId(1), "icemage")
+                .unwrap(),
+            None
+        );
+        assert!(drain(&mut to_bob).is_empty());
+        // A switch back to the knight goes the same way, with fresh ids again.
+        let switch = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
+        let again: Vec<u64> = (900_000 + embedded..900_000 + 2 * embedded).collect();
+        assert_eq!(switch.ids.embedded, again);
+        let told = drain(&mut to_bob);
+        assert_eq!(told.len(), 1);
+        assert_eq!(protocol::parse_class_update(&told[0]), Some((41, 0)));
+        let components = update_components(&told[0]);
+        let switched: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(switched, kinds);
+        assert_eq!(prefab_ids(0x194, &components[0].1), again[..5]);
+        // A switch to the class she has changes nothing: her ids stay, nobody is told.
+        let same = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
+        assert!(!same.changed);
+        assert_eq!(same.ids, switch.ids);
+        assert!(drain(&mut to_bob).is_empty());
+
+        // Alice is hurt and turns; a newcomer sees her current health and facing, and the bodies
+        // the switch told Bob.
+        f.host.face(SessionId(1), 1.25);
+        f.host
+            .members
+            .get_mut(&SessionId(1))
+            .unwrap()
+            .health
+            .as_mut()
+            .unwrap()
+            .now = 400.0;
+        let (_to_carol, direct) = f.join(3, carol, 43);
+        let alice_shown = direct
+            .iter()
+            .find(|m| protocol::parse_player_full_data(m).unwrap().entity == 41)
+            .unwrap();
+        let shown = protocol::parse_player_full_data(alice_shown).unwrap();
+        assert!((shown.yaw.unwrap() - 1.25).abs() < 1e-5, "{shown:?}");
+        assert_eq!(shown.class, Some(0));
+        let blob = shown_blob(alice_shown);
+        let entity = EntityView::parse(&blob).unwrap();
+        assert_eq!(
+            entity.component(0x02).unwrap().field(22),
+            Some(Val::F64(400.0))
+        );
+        for (kind, body) in &components {
+            assert_eq!(
+                entity.component(*kind).unwrap().body(),
+                body.as_slice(),
+                "{kind:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_built_player_alone_gets_fresh_ids_for_its_new_class() {
+        use crate::world::content::testing::built;
+
+        // Nobody is told of the switch, and the switcher's own update still needs new entities.
+        let content = Arc::new(built::content(built::builder_of(&[0, 6])));
+        let embedded = content.embedded_entities() as u64;
+        let mut f = Fixture::with_content(content, None);
+        f.host.set_entity_ids(EntityIds::new(500));
+        let alice = f.account("Alice");
+        f.join(1, alice, 41);
+        let switch = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+        assert!(switch.changed);
+        assert_eq!(
+            switch.ids,
+            OwnIds {
+                entity: 41,
+                embedded: (500..500 + embedded).collect()
+            }
         );
     }
 
@@ -4431,7 +4718,7 @@ mod tests {
         let (to_alice, _) = f.join(1, alice, 41);
         let (_to_bob, _) = f.join(2, bob, 42);
         fill(&mut f, 2);
-        f.host.set_class(&mut f.store, SessionId(2), 7).unwrap();
+        f.host.switch_class(&mut f.store, SessionId(2), 7).unwrap();
         assert!(to_alice.fell_behind().is_cancelled(), "a class change");
     }
 
@@ -4817,7 +5104,7 @@ mod tests {
         let content = tables::placeholder();
         let classes = ClassNumbering::observed(&content.classes);
         let (again, _) =
-            WorldHost::start(&mut f.store, content, classes, None, None, None).unwrap();
+            WorldHost::start(&mut f.store, content, minimal(), classes, None, None, None).unwrap();
         assert!(again.pvp(hub));
         assert!(
             f.host
@@ -5221,7 +5508,8 @@ mod tests {
         // A new host on the same store, as after a restart.
         let content = tables::placeholder();
         let classes = ClassNumbering::observed(&content.classes);
-        let (host, _) = WorldHost::start(&mut f.store, content, classes, None, None, None).unwrap();
+        let (host, _) =
+            WorldHost::start(&mut f.store, content, minimal(), classes, None, None, None).unwrap();
         f.host = host;
         let bob = f.account("Bob");
         f.join(2, bob, 42);
@@ -5508,7 +5796,8 @@ mod tests {
         // A new host on the same store, as after a restart; Bob is an admin.
         let content = tables::placeholder();
         let classes = ClassNumbering::observed(&content.classes);
-        let (host, _) = WorldHost::start(&mut f.store, content, classes, None, None, None).unwrap();
+        let (host, _) =
+            WorldHost::start(&mut f.store, content, minimal(), classes, None, None, None).unwrap();
         f.host = host;
         f.host.set_admins([bob]);
         f.host.set_entity_ids(EntityIds::new(500_000));

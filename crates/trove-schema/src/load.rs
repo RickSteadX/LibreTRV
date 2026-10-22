@@ -11,13 +11,14 @@ use serde::de::DeserializeOwned;
 
 use crate::error::{Issues, LoadError};
 use crate::model::{
-    BlobDef, BlobMark, ConstValue, EnumDef, EnumValue, EnvelopeDef, Example, ExeRegistry, FieldDef,
-    FieldKind, ForceWire, Framing, IntType, KeyLocation, MessageDef, MessageRole, Profile,
-    Provenance, SchemaSet, Sensitivity, SetMeta, TypeDef, TypeScope, UnnumberedField, VersionCheck,
+    BlobDef, BlobMark, ConstValue, DefaultValue, EnumDef, EnumValue, EnvelopeDef, Example,
+    ExeProvenance, ExeRegistry, FieldDef, FieldKind, ForceWire, Framing, IntType, KeyLocation,
+    MessageDef, MessageRole, NetEventDef, ParamKind, Profile, Provenance, SchemaSet, Sensitivity,
+    SetMeta, TypeDef, TypeScope, UnnumberedField, VersionCheck,
 };
 use crate::yaml::{
-    BlobDoc, EnumDoc, EnumValueDoc, FieldDoc, ItemsDoc, KeyLocationDoc, KindDoc, MessageDoc,
-    OrderedMap, ProfileDoc, SetDoc, TypeDoc, UnnumberedDoc,
+    BlobDoc, EnumDoc, EnumValueDoc, ExeProvenanceDoc, FieldDoc, ItemsDoc, KeyLocationDoc, KindDoc,
+    MessageDoc, NetEventDoc, OrderedMap, ProfileDoc, SetDoc, TypeDoc, UnnumberedDoc,
 };
 
 /// Field name the generated code uses for unknown fields; schemas may not use it.
@@ -257,7 +258,10 @@ fn build_kind(
             }
         },
         KindDoc::EnvelopePayload => FieldKind::EnvelopePayload,
+        KindDoc::F32 => FieldKind::F32,
         KindDoc::F64 => FieldKind::F64,
+        KindDoc::Byte => FieldKind::Byte,
+        KindDoc::Result => FieldKind::Result,
         KindDoc::Struct => FieldKind::Struct {
             message: attrs.message.map(str::to_owned),
         },
@@ -338,10 +342,82 @@ fn build_const(
     }
 }
 
+/// The `default:` of a field of kind `kind`: an integer that fits the field, a boolean, a string, hex text
+/// for bytes, a number for a float (rounded to the nearest float) or a double, an integer from 0 to 255
+/// for a byte.
+fn build_default(
+    value: &serde_norway::Value,
+    kind: &FieldKind,
+    file: &Path,
+    key: &str,
+    issues: &mut Issues,
+) -> Option<DefaultValue> {
+    use serde_norway::{Number, Value};
+    let integer = |n: &Number| {
+        n.as_i64()
+            .map(i128::from)
+            .or_else(|| n.as_u64().map(i128::from))
+    };
+    let mut refuse = |message: String| {
+        issues.push(file, key, message);
+        None
+    };
+    match (kind, value) {
+        (FieldKind::Int { ty, .. }, Value::Number(n)) => match integer(n) {
+            Some(v) if ty.contains(v) => Some(DefaultValue::Int(v)),
+            _ => refuse(format!("default {n} does not fit {ty}")),
+        },
+        (FieldKind::Byte, Value::Number(n)) => {
+            match integer(n).and_then(|v| u8::try_from(v).ok()) {
+                Some(v) => Some(DefaultValue::Byte(v)),
+                None => refuse(format!("default {n} does not fit a byte (0 to 255)")),
+            }
+        }
+        (FieldKind::F32, Value::Number(n)) => match n.as_f64() {
+            // Rounded to the nearest float, as a float literal in the client's source would be.
+            Some(v) if v.is_finite() && !(v as f32).is_finite() => {
+                refuse(format!("default {n} does not fit an f32"))
+            }
+            Some(v) => Some(DefaultValue::F32((v as f32).to_bits())),
+            None => refuse(format!("default {n} is not a number")),
+        },
+        (FieldKind::F64, Value::Number(n)) => match n.as_f64() {
+            Some(v) => Some(DefaultValue::F64(v.to_bits())),
+            None => refuse(format!("default {n} is not a number")),
+        },
+        (FieldKind::Bool, Value::Bool(b)) => Some(DefaultValue::Bool(*b)),
+        (FieldKind::String, Value::String(s)) => Some(DefaultValue::Str(s.clone())),
+        (FieldKind::Bytes, Value::String(s)) => match decode_hex(s) {
+            Some(bytes) => Some(DefaultValue::Bytes(bytes)),
+            None => refuse(
+                "a bytes default is hex text: pairs of hex digits, spaces allowed".to_owned(),
+            ),
+        },
+        (
+            FieldKind::Int { .. }
+            | FieldKind::Bool
+            | FieldKind::String
+            | FieldKind::Bytes
+            | FieldKind::F32
+            | FieldKind::F64
+            | FieldKind::Byte,
+            _,
+        ) => refuse(format!(
+            "default has the wrong YAML type for kind {} (quote string defaults)",
+            kind.name()
+        )),
+        _ => refuse(
+            "default is only supported on int, bool, string, bytes, f32, f64 and byte fields"
+                .to_owned(),
+        ),
+    }
+}
+
 /// Whether `kind` can carry `sensitive`. On a struct or a list the mark applies to every value inside, so
 /// a list takes the marks its items can carry. Under `personal` the redactor rewrites text and bytes only
 /// (integers only where they equal a known account id or token), so a list of integers, booleans or doubles
-/// cannot be personal; a struct can, for the text it holds.
+/// cannot be personal; a struct can, for the text it holds, and a result for its text. Booleans, bytes,
+/// floats and doubles take no mark: the redactor has no pseudonym for them.
 fn check_sensitivity(kind: &FieldKind, sensitive: Sensitivity) -> bool {
     if let FieldKind::List { items } = kind {
         return check_sensitivity(items, sensitive);
@@ -354,13 +430,14 @@ fn check_sensitivity(kind: &FieldKind, sensitive: Sensitivity) -> bool {
                 | FieldKind::Bytes
                 | FieldKind::Blob { .. }
                 | FieldKind::Int { .. }
+                | FieldKind::Result
                 | FieldKind::Struct { .. }
                 | FieldKind::Any
         ),
         Sensitivity::AccountId => matches!(kind, FieldKind::Int { .. } | FieldKind::String),
         Sensitivity::Personal => matches!(
             kind,
-            FieldKind::String | FieldKind::Bytes | FieldKind::Struct { .. }
+            FieldKind::String | FieldKind::Bytes | FieldKind::Result | FieldKind::Struct { .. }
         ),
     }
 }
@@ -435,6 +512,30 @@ fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> O
         Some(value) => build_const(value, &kind, file, &format!("{key}.const"), issues),
         None => None,
     };
+    // A default is what an absent field holds, so a field that may be absent in another way takes none.
+    if doc.default.is_some() {
+        if doc.const_value.is_some() {
+            issues.push(
+                file,
+                key,
+                "a field with a const takes no default (the const is its default)",
+            );
+        }
+        if doc.optional {
+            issues.push(
+                file,
+                key,
+                "an optional field takes no default (absent is `None`)",
+            );
+        }
+        if doc.repeated {
+            issues.push(file, key, "a repeated field takes no default");
+        }
+    }
+    let default = match &doc.default {
+        Some(value) => build_default(value, &kind, file, &format!("{key}.default"), issues),
+        None => None,
+    };
     if issues.0.len() != before {
         return None;
     }
@@ -446,6 +547,7 @@ fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> O
         optional: doc.optional,
         repeated: doc.repeated,
         const_value,
+        default,
         sensitive: doc.sensitive,
         free_text: doc.free_text,
         notes: doc.notes.trim().to_owned(),
@@ -711,6 +813,10 @@ fn build_type(
         );
         return None;
     };
+    let exe = match &doc.provenance.exe {
+        Some(exe) => Some(build_exe_provenance(name, exe, file, issues)?),
+        None => None,
+    };
     Some(TypeDef {
         name: name.to_owned(),
         id,
@@ -722,9 +828,55 @@ fn build_type(
             source: doc.provenance.source.trim().to_owned(),
             exe_hits: doc.provenance.exe_hits,
             verified_on: doc.provenance.verified_on.clone(),
+            exe,
         },
         notes: doc.notes.trim().to_owned(),
     })
+}
+
+/// An address in `provenance.exe`: `0x` and 1 to 16 hex digits.
+fn exe_address(text: &str, file: &Path, key: String, issues: &mut Issues) -> Option<u64> {
+    let address = parse_hex_u64(text);
+    if address.is_none() {
+        issues.push(
+            file,
+            key,
+            format!("`{text}` is not an address; write 0x and 1 to 16 hex digits"),
+        );
+    }
+    address
+}
+
+fn build_exe_provenance(
+    name: &str,
+    doc: &ExeProvenanceDoc,
+    file: &Path,
+    issues: &mut Issues,
+) -> Option<ExeProvenance> {
+    let before = issues.0.len();
+    let key = |what: &str| format!("{name}.provenance.exe.{what}");
+    let one = |what: &str, text: &Option<String>, issues: &mut Issues| {
+        text.as_deref()
+            .and_then(|text| exe_address(text, file, key(what), issues))
+    };
+    let many = |what: &str, texts: &[String], issues: &mut Issues| -> Vec<u64> {
+        texts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, text)| {
+                exe_address(text, file, format!("{}[{index}]", key(what)), issues)
+            })
+            .collect()
+    };
+    let exe = ExeProvenance {
+        ctor: one("ctor", &doc.ctor, issues),
+        vtable: one("vtable", &doc.vtable, issues),
+        struct_vtable: one("struct_vtable", &doc.struct_vtable, issues),
+        schema_builder: one("schema_builder", &doc.schema_builder, issues),
+        handlers: many("handlers", &doc.handlers, issues),
+        builders: many("builders", &doc.builders, issues),
+    };
+    (issues.0.len() == before).then_some(exe)
 }
 
 fn build_enum(name: &str, doc: &EnumDoc, file: &Path, issues: &mut Issues) -> Option<EnumDef> {
@@ -824,6 +976,72 @@ fn build_blob(name: &str, doc: &BlobDoc, file: &Path, issues: &mut Issues) -> Op
         marks,
         notes: doc.notes.trim().to_owned(),
         cite: doc.cite.trim().to_owned(),
+    })
+}
+
+/// One entry of `netevents.yaml`: a name the client compares (not empty, no whitespace), the handling
+/// component, and parameter lists of known kinds, none listed twice on one side.
+fn build_net_event(
+    name: &str,
+    doc: &NetEventDoc,
+    file: &Path,
+    issues: &mut Issues,
+) -> Option<NetEventDef> {
+    let before = issues.0.len();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        issues.push(
+            file,
+            format!("{name:?}"),
+            "a net event name is the string the client compares: not empty, without whitespace",
+        );
+    }
+    let mut lists = |side: &str, docs: &[Vec<String>]| -> Vec<Vec<ParamKind>> {
+        let mut lists: Vec<Vec<ParamKind>> = Vec::with_capacity(docs.len());
+        for (index, words) in docs.iter().enumerate() {
+            let key = format!("{name}.{side}[{index}]");
+            let list: Vec<ParamKind> = words
+                .iter()
+                .enumerate()
+                .filter_map(|(at, word)| {
+                    let kind = ParamKind::parse(word);
+                    if kind.is_none() {
+                        let words: Vec<&str> = ParamKind::ALL.map(ParamKind::as_str).to_vec();
+                        issues.push(
+                            file,
+                            format!("{key}[{at}]"),
+                            format!(
+                                "unknown parameter kind `{word}`; the kinds are {}",
+                                words.join(" ")
+                            ),
+                        );
+                    }
+                    kind
+                })
+                .collect();
+            if list.len() == words.len()
+                && let Some(first) = lists.iter().position(|other| *other == list)
+            {
+                issues.push(
+                    file,
+                    &key,
+                    format!("the same parameter list as {side}[{first}]"),
+                );
+            }
+            lists.push(list);
+        }
+        lists
+    };
+    let params_handled = lists("params_handled", &doc.params_handled);
+    let params_sent = lists("params_sent", &doc.params_sent);
+    if issues.0.len() != before {
+        return None;
+    }
+    Some(NetEventDef {
+        name: name.to_owned(),
+        component: doc.component,
+        params_handled,
+        params_sent,
+        notes: doc.notes.trim().to_owned(),
     })
 }
 
@@ -963,6 +1181,17 @@ pub(crate) fn load_set(dir: &Path) -> Result<SchemaSet, LoadError> {
             }
         }
     }
+    let mut net_events: BTreeMap<String, NetEventDef> = BTreeMap::new();
+    let net_event_file = dir.join("netevents.yaml");
+    if net_event_file.exists()
+        && let Some(docs) = read_yaml::<OrderedMap<NetEventDoc>>(&net_event_file, &mut issues)?
+    {
+        for (name, doc) in &docs.0 {
+            if let Some(def) = build_net_event(name, doc, &net_event_file, &mut issues) {
+                net_events.insert(name.clone(), def);
+            }
+        }
+    }
 
     // Cross references.
     cross_check(
@@ -974,6 +1203,7 @@ pub(crate) fn load_set(dir: &Path) -> Result<SchemaSet, LoadError> {
         &blob_file,
         &mut issues,
     );
+    check_hints(&messages, &mut issues);
 
     issues.into_result(SchemaSet {
         meta,
@@ -982,9 +1212,70 @@ pub(crate) fn load_set(dir: &Path) -> Result<SchemaSet, LoadError> {
         messages,
         blobs,
         enums,
+        net_events,
         top_by_id,
         inner_by_id,
     })
+}
+
+/// Checks that every Float and Result field ([`FieldKind::hinted`]) can be hinted: a parse asks for its
+/// hint by the type id of the sequence it reads ([`MessageRole`]), so such a field must sit in a type with
+/// an id, and the types that share an id must agree on how each field they both name is read.
+fn check_hints(messages: &BTreeMap<String, MessageDef>, issues: &mut Issues) {
+    let hinted_field =
+        |msg: &MessageDef, field: &FieldDef| format!("{}.fields (num {})", msg.name, field.num);
+    let mut by_id: BTreeMap<u32, Vec<&MessageDef>> = BTreeMap::new();
+    for msg in messages.values() {
+        match msg.type_id() {
+            Some(id) => by_id.entry(id).or_default().push(msg),
+            None => {
+                for field in &msg.fields {
+                    if let Some(kind) = field.kind.hinted() {
+                        issues.push(
+                            &msg.file,
+                            hinted_field(msg, field),
+                            format!(
+                                "kind {} needs a type id for its hint, and {} has none: make it a type and \
+                                 embed it as a `struct`",
+                                kind.name(),
+                                msg.name
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // One id, one hint table entry per field: types that share an id must read their common fields alike.
+    let reading = |kind: &FieldKind| match kind.hinted() {
+        Some(hinted) => format!("{} (hinted {})", kind.name(), hinted.name()),
+        None => format!("{} (unhinted)", kind.name()),
+    };
+    for (id, defs) in by_id {
+        for (index, a) in defs.iter().enumerate() {
+            for b in defs.iter().skip(index + 1) {
+                for field in &b.fields {
+                    let Some(theirs) = a.field(field.num) else {
+                        continue;
+                    };
+                    if theirs.kind.hinted() != field.kind.hinted() {
+                        issues.push(
+                            &b.file,
+                            hinted_field(b, field),
+                            format!(
+                                "type 0x{id:08X} is also {}, whose field {} is {}, here {}: a hinted parse \
+                                 cannot read it both ways",
+                                a.name,
+                                field.num,
+                                reading(&theirs.kind),
+                                reading(&field.kind)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn cross_check(

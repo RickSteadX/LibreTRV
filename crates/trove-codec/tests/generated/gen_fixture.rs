@@ -3,7 +3,7 @@
 
 //! Message types of schema set `gen-fixture`.
 //!
-//! Generator test fixture: every field kind and modifier trove-proto-gen supports.
+//! Generator test fixture: every field kind and modifier trove-proto-gen supports, and net events.
 //!
 //! Source: synthetic, crates/trove-codec/tests/gen_fixture.rs
 //!
@@ -137,8 +137,9 @@ impl Box {
     }
     /// Decodes the payload as the inner type the type field names, within `limits`. The payload is
     /// a nested sequence one level below this message's body; its fields count against
-    /// `max_fields` together with this message's own. The parsed fields are handed to the inner
-    /// message, so its unknown fields are not copied.
+    /// `max_fields` together with this message's own. It is parsed with this set's [`HINTS`],
+    /// so the inner type's Floats and Results read as such. The parsed fields are handed to the
+    /// inner message, so its unknown fields are not copied.
     pub fn inner_with(
         &self,
         limits: ::trove_codec::__gen::ParseLimits,
@@ -151,7 +152,9 @@ impl Box {
             limits,
         )?;
         let fields = match &self.payload {
-            ::core::option::Option::Some(payload) => __budget.parse_nested(&payload.0),
+            ::core::option::Option::Some(payload) => {
+                __budget.parse_nested_hinted(&payload.0, type_id, &HINTS)
+            }
             ::core::option::Option::None => {
                 ::core::result::Result::Ok(::std::vec::Vec::new())
             }
@@ -203,6 +206,12 @@ impl Box {
 pub struct BoxA {
     /// Field 0: string, secret (masked in Debug).
     pub secret_text: ::trove_codec::__gen::Secret<::std::string::String>,
+    /// Field 1: result (wire 6, a code and a text), optional.
+    ///
+    /// an envelope's inner type parses with HINTS
+    pub status: ::core::option::Option<::trove_codec::__gen::ResultValue>,
+    /// Field 2: f32 (wire 5, four bytes), optional.
+    pub ratio: ::core::option::Option<::trove_codec::__gen::F32Bits>,
     /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
     pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
 }
@@ -213,6 +222,8 @@ impl ::trove_codec::__gen::FieldSet for BoxA {
     ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
         const M: &str = "BOX_A";
         let mut secret_text = ::core::option::Option::None;
+        let mut status = ::core::option::Option::None;
+        let mut ratio = ::core::option::Option::None;
         let __fields = __source.fields();
         for __field in __fields {
             match __field.num {
@@ -221,18 +232,48 @@ impl ::trove_codec::__gen::FieldSet for BoxA {
                         ::trove_codec::__gen::secret_text(M, "secret_text", __field)?,
                     );
                 }
+                1 if status.is_none() => {
+                    status = ::core::option::Option::Some(
+                        ::trove_codec::__gen::result_from(M, "status", &__field.value)?,
+                    );
+                }
+                2 if ratio.is_none() => {
+                    ratio = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f32_from(M, "ratio", &__field.value)?,
+                    );
+                }
                 _ => {}
             }
         }
         ::core::result::Result::Ok(Self {
             secret_text: ::trove_codec::__gen::required(M, "secret_text", secret_text)?,
-            unknown_fields: __source.into_unknown(&[(0, false)]),
+            status,
+            ratio,
+            unknown_fields: __source.into_unknown(&[(0, false), (1, false), (2, false)]),
         })
     }
     fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        let mut __out = ::std::vec::Vec::with_capacity(1 + self.unknown_fields.len());
+        let mut __out = ::std::vec::Vec::with_capacity(3 + self.unknown_fields.len());
         let __value = &self.secret_text;
         __out.push(::trove_codec::__gen::bytes_field(0, __value.expose().as_bytes()));
+        if let ::core::option::Option::Some(__value) = &self.status {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        1,
+                        ::trove_codec::__gen::result_raw(__value),
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.ratio {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        2,
+                        ::trove_codec::__gen::f32_raw(*__value),
+                    ),
+                );
+        }
         __out.extend(self.unknown_fields.iter().cloned());
         __out
     }
@@ -251,6 +292,8 @@ impl ::core::fmt::Debug for BoxA {
                     ::trove_codec::__gen::Sensitivity::Secret,
                 ),
             )
+            .field("status", &self.status)
+            .field("ratio", &self.ratio)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
     }
@@ -376,6 +419,44 @@ pub struct Everything {
     pub private_tag: ::core::option::Option<Tagged>,
     /// Field 26: embedded `TAGGED` (wire 23), repeated, personal (masked in Debug).
     pub private_tags: ::std::vec::Vec<Tagged>,
+    /// Field 27: f32 (wire 5, four bytes).
+    pub speed: ::trove_codec::__gen::F32Bits,
+    /// Field 28: f32 (wire 5, four bytes), optional.
+    pub maybe_speed: ::core::option::Option<::trove_codec::__gen::F32Bits>,
+    /// Field 29: byte (wire 4).
+    pub level: u8,
+    /// Field 30: result (wire 6, a code and a text).
+    pub outcome: ::trove_codec::__gen::ResultValue,
+    /// Field 31: result (wire 6, a code and a text), optional, secret (masked in Debug).
+    pub private_outcome: ::core::option::Option<::trove_codec::__gen::ResultValue>,
+    /// Field 32: list (wire 31) of f32 (wire 5, four bytes).
+    pub speeds: ::std::vec::Vec<::trove_codec::__gen::F32Bits>,
+    /// Field 33: list (wire 31) of result (wire 6, a code and a text), optional, personal (masked in Debug).
+    pub outcomes: ::core::option::Option<
+        ::std::vec::Vec<::trove_codec::__gen::ResultValue>,
+    >,
+    /// Field 34: list (wire 31) of byte (wire 4).
+    pub levels: ::std::vec::Vec<u8>,
+    /// Field 35: f32 (wire 5, four bytes). Default 1.5, which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub scale: ::trove_codec::__gen::F32Bits,
+    /// Field 36: i32. Default -3, which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub retries: i32,
+    /// Field 37: string. Default "hello", which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub greeting: ::std::string::String,
+    /// Field 38: byte (wire 4). Default 2, which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub tier: u8,
+    /// Field 39: f64 (wire 5). Default 0.25, which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub weight: ::trove_codec::__gen::F64Bits,
+    /// Field 40: bool. Default true, which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub enabled: bool,
+    /// Field 41: bytes. Default 0x0a0b, which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub magic: ::trove_codec::__gen::Bytes,
+    /// Field 42: string, secret (masked in Debug). Default "quiet", which an absent field holds (the client's writer leaves a field out when it holds its default).
+    pub hush: ::trove_codec::__gen::Secret<::std::string::String>,
+    /// Field 43: f32 (wire 5, four bytes). Default 0.0, which an absent field holds (the client's writer leaves a field out when it holds its default).
+    ///
+    /// a default equal to the empty value
+    pub zero_scale: ::trove_codec::__gen::F32Bits,
     /// Field 300: bool, optional.
     ///
     /// needs a two-byte tag
@@ -416,6 +497,23 @@ impl ::trove_codec::__gen::FieldSet for Everything {
         let mut point_list = ::core::option::Option::None;
         let mut private_tag = ::core::option::Option::None;
         let mut private_tags = ::std::vec::Vec::new();
+        let mut speed = ::core::option::Option::None;
+        let mut maybe_speed = ::core::option::Option::None;
+        let mut level = ::core::option::Option::None;
+        let mut outcome = ::core::option::Option::None;
+        let mut private_outcome = ::core::option::Option::None;
+        let mut speeds = ::core::option::Option::None;
+        let mut outcomes = ::core::option::Option::None;
+        let mut levels = ::core::option::Option::None;
+        let mut scale = ::core::option::Option::None;
+        let mut retries = ::core::option::Option::None;
+        let mut greeting = ::core::option::Option::None;
+        let mut tier = ::core::option::Option::None;
+        let mut weight = ::core::option::Option::None;
+        let mut enabled = ::core::option::Option::None;
+        let mut magic = ::core::option::Option::None;
+        let mut hush = ::core::option::Option::None;
+        let mut zero_scale = ::core::option::Option::None;
         let mut big_num = ::core::option::Option::None;
         let __fields = __source.fields();
         for __field in __fields {
@@ -615,6 +713,125 @@ impl ::trove_codec::__gen::FieldSet for Everything {
                             >(M, "private_tags", &__field.value, __budget)?,
                         )
                 }
+                27 if speed.is_none() => {
+                    speed = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f32_from(M, "speed", &__field.value)?,
+                    );
+                }
+                28 if maybe_speed.is_none() => {
+                    maybe_speed = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f32_from(M, "maybe_speed", &__field.value)?,
+                    );
+                }
+                29 if level.is_none() => {
+                    level = ::core::option::Option::Some(
+                        ::trove_codec::__gen::byte_from(M, "level", &__field.value)?,
+                    );
+                }
+                30 if outcome.is_none() => {
+                    outcome = ::core::option::Option::Some(
+                        ::trove_codec::__gen::result_from(M, "outcome", &__field.value)?,
+                    );
+                }
+                31 if private_outcome.is_none() => {
+                    private_outcome = ::core::option::Option::Some(
+                        ::trove_codec::__gen::result_from(
+                            M,
+                            "private_outcome",
+                            &__field.value,
+                        )?,
+                    );
+                }
+                32 if speeds.is_none() => {
+                    speeds = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "speeds",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::f32_from(
+                                M,
+                                "speeds",
+                                __item,
+                            ),
+                        )?,
+                    );
+                }
+                33 if outcomes.is_none() => {
+                    outcomes = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "outcomes",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::result_from(
+                                M,
+                                "outcomes",
+                                __item,
+                            ),
+                        )?,
+                    );
+                }
+                34 if levels.is_none() => {
+                    levels = ::core::option::Option::Some(
+                        ::trove_codec::__gen::list_from(
+                            M,
+                            "levels",
+                            &__field.value,
+                            __budget,
+                            |__item, __budget| ::trove_codec::__gen::byte_from(
+                                M,
+                                "levels",
+                                __item,
+                            ),
+                        )?,
+                    );
+                }
+                35 if scale.is_none() => {
+                    scale = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f32_from(M, "scale", &__field.value)?,
+                    );
+                }
+                36 if retries.is_none() => {
+                    retries = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "retries", __field)?,
+                    );
+                }
+                37 if greeting.is_none() => {
+                    greeting = ::core::option::Option::Some(
+                        ::trove_codec::__gen::text(M, "greeting", __field)?,
+                    );
+                }
+                38 if tier.is_none() => {
+                    tier = ::core::option::Option::Some(
+                        ::trove_codec::__gen::byte_from(M, "tier", &__field.value)?,
+                    );
+                }
+                39 if weight.is_none() => {
+                    weight = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f64_from(M, "weight", &__field.value)?,
+                    );
+                }
+                40 if enabled.is_none() => {
+                    enabled = ::core::option::Option::Some(
+                        ::trove_codec::__gen::boolean(M, "enabled", __field)?,
+                    );
+                }
+                41 if magic.is_none() => {
+                    magic = ::core::option::Option::Some(
+                        ::trove_codec::__gen::bytes(M, "magic", __field)?,
+                    );
+                }
+                42 if hush.is_none() => {
+                    hush = ::core::option::Option::Some(
+                        ::trove_codec::__gen::secret_text(M, "hush", __field)?,
+                    );
+                }
+                43 if zero_scale.is_none() => {
+                    zero_scale = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f32_from(M, "zero_scale", &__field.value)?,
+                    );
+                }
                 300 if big_num.is_none() => {
                     big_num = ::core::option::Option::Some(
                         ::trove_codec::__gen::boolean(M, "big_num", __field)?,
@@ -655,6 +872,33 @@ impl ::trove_codec::__gen::FieldSet for Everything {
             point_list: ::trove_codec::__gen::required(M, "point_list", point_list)?,
             private_tag,
             private_tags,
+            speed: ::trove_codec::__gen::required(M, "speed", speed)?,
+            maybe_speed,
+            level: ::trove_codec::__gen::required(M, "level", level)?,
+            outcome: ::trove_codec::__gen::required(M, "outcome", outcome)?,
+            private_outcome,
+            speeds: ::trove_codec::__gen::required(M, "speeds", speeds)?,
+            outcomes,
+            levels: ::trove_codec::__gen::required(M, "levels", levels)?,
+            scale: scale
+                .unwrap_or(::trove_codec::__gen::F32Bits::from_bits(0x3FC0_0000)),
+            retries: retries.unwrap_or(-3),
+            greeting: greeting.unwrap_or_else(|| ::std::string::String::from("hello")),
+            tier: tier.unwrap_or(2),
+            weight: weight
+                .unwrap_or(
+                    ::trove_codec::__gen::F64Bits::from_bits(0x3FD0_0000_0000_0000),
+                ),
+            enabled: enabled.unwrap_or(true),
+            magic: magic
+                .unwrap_or_else(|| ::trove_codec::__gen::Bytes::from_static(
+                    &[10u8, 11u8],
+                )),
+            hush: hush
+                .unwrap_or_else(|| ::trove_codec::__gen::Secret::new(
+                    ::std::string::String::from("quiet"),
+                )),
+            zero_scale: zero_scale.unwrap_or_default(),
             big_num,
             unknown_fields: __source
                 .into_unknown(
@@ -686,13 +930,30 @@ impl ::trove_codec::__gen::FieldSet for Everything {
                         (24, false),
                         (25, false),
                         (26, true),
+                        (27, false),
+                        (28, false),
+                        (29, false),
+                        (30, false),
+                        (31, false),
+                        (32, false),
+                        (33, false),
+                        (34, false),
+                        (35, false),
+                        (36, false),
+                        (37, false),
+                        (38, false),
+                        (39, false),
+                        (40, false),
+                        (41, false),
+                        (42, false),
+                        (43, false),
                         (300, false),
                     ],
                 ),
         })
     }
     fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        let mut __out = ::std::vec::Vec::with_capacity(28 + self.unknown_fields.len());
+        let mut __out = ::std::vec::Vec::with_capacity(45 + self.unknown_fields.len());
         let __value = &self.count;
         __out
             .push(
@@ -922,6 +1183,142 @@ impl ::trove_codec::__gen::FieldSet for Everything {
                     ),
                 );
         }
+        let __value = &self.speed;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    27,
+                    ::trove_codec::__gen::f32_raw(*__value),
+                ),
+            );
+        if let ::core::option::Option::Some(__value) = &self.maybe_speed {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        28,
+                        ::trove_codec::__gen::f32_raw(*__value),
+                    ),
+                );
+        }
+        let __value = &self.level;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    29,
+                    ::trove_codec::__gen::byte_raw(*__value),
+                ),
+            );
+        let __value = &self.outcome;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    30,
+                    ::trove_codec::__gen::result_raw(__value),
+                ),
+            );
+        if let ::core::option::Option::Some(__value) = &self.private_outcome {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        31,
+                        ::trove_codec::__gen::result_raw(__value),
+                    ),
+                );
+        }
+        let __value = &self.speeds;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    32,
+                    ::trove_codec::__gen::RawValue::List({
+                        let mut __items = ::std::vec::Vec::with_capacity(__value.len());
+                        for __item in __value {
+                            __items.push(::trove_codec::__gen::f32_raw(*__item));
+                        }
+                        __items
+                    }),
+                ),
+            );
+        if let ::core::option::Option::Some(__value) = &self.outcomes {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        33,
+                        ::trove_codec::__gen::RawValue::List({
+                            let mut __items = ::std::vec::Vec::with_capacity(
+                                __value.len(),
+                            );
+                            for __item in __value {
+                                __items.push(::trove_codec::__gen::result_raw(__item));
+                            }
+                            __items
+                        }),
+                    ),
+                );
+        }
+        let __value = &self.levels;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    34,
+                    ::trove_codec::__gen::RawValue::List({
+                        let mut __items = ::std::vec::Vec::with_capacity(__value.len());
+                        for __item in __value {
+                            __items.push(::trove_codec::__gen::byte_raw(*__item));
+                        }
+                        __items
+                    }),
+                ),
+            );
+        let __value = &self.scale;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    35,
+                    ::trove_codec::__gen::f32_raw(*__value),
+                ),
+            );
+        let __value = &self.retries;
+        __out
+            .push(
+                ::trove_codec::__gen::int_field(
+                    36,
+                    *__value,
+                    ::core::option::Option::None,
+                ),
+            );
+        let __value = &self.greeting;
+        __out.push(::trove_codec::__gen::bytes_field(37, __value.as_bytes()));
+        let __value = &self.tier;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    38,
+                    ::trove_codec::__gen::byte_raw(*__value),
+                ),
+            );
+        let __value = &self.weight;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    39,
+                    ::trove_codec::__gen::f64_raw(*__value),
+                ),
+            );
+        let __value = &self.enabled;
+        __out.push(::trove_codec::__gen::bool_field(40, *__value));
+        let __value = &self.magic;
+        __out.push(::trove_codec::__gen::shared_bytes_field(41, __value));
+        let __value = &self.hush;
+        __out.push(::trove_codec::__gen::bytes_field(42, __value.expose().as_bytes()));
+        let __value = &self.zero_scale;
+        __out
+            .push(
+                ::trove_codec::__gen::RawField::new(
+                    43,
+                    ::trove_codec::__gen::f32_raw(*__value),
+                ),
+            );
         if let ::core::option::Option::Some(__value) = &self.big_num {
             __out.push(::trove_codec::__gen::bool_field(300, *__value));
         }
@@ -933,7 +1330,7 @@ impl ::trove_codec::__gen::Message for Everything {
     const NAME: &'static str = "EVERYTHING";
     const TYPE_ID: u32 = 0x0000_0101;
 }
-/// Constants from prior art where the schema has them, empty values elsewhere.
+/// The schema's constants and defaults where it has them, empty values elsewhere.
 impl ::core::default::Default for Everything {
     fn default() -> Self {
         Self {
@@ -967,6 +1364,25 @@ impl ::core::default::Default for Everything {
             point_list: ::std::vec::Vec::new(),
             private_tag: ::core::option::Option::None,
             private_tags: ::std::vec::Vec::new(),
+            speed: ::trove_codec::__gen::F32Bits::default(),
+            maybe_speed: ::core::option::Option::None,
+            level: 0,
+            outcome: ::core::default::Default::default(),
+            private_outcome: ::core::option::Option::None,
+            speeds: ::std::vec::Vec::new(),
+            outcomes: ::core::option::Option::None,
+            levels: ::std::vec::Vec::new(),
+            scale: ::trove_codec::__gen::F32Bits::from_bits(0x3FC0_0000),
+            retries: -3,
+            greeting: ::std::string::String::from("hello"),
+            tier: 2,
+            weight: ::trove_codec::__gen::F64Bits::from_bits(0x3FD0_0000_0000_0000),
+            enabled: true,
+            magic: ::trove_codec::__gen::Bytes::from_static(&[10u8, 11u8]),
+            hush: ::trove_codec::__gen::Secret::new(
+                ::std::string::String::from("quiet"),
+            ),
+            zero_scale: ::trove_codec::__gen::F32Bits::default(),
             big_num: ::core::option::Option::None,
             unknown_fields: ::std::vec::Vec::new(),
         }
@@ -1039,6 +1455,43 @@ impl ::core::fmt::Debug for Everything {
                     ::trove_codec::__gen::Sensitivity::Personal,
                 ),
             )
+            .field("speed", &self.speed)
+            .field("maybe_speed", &self.maybe_speed)
+            .field("level", &self.level)
+            .field("outcome", &self.outcome)
+            .field(
+                "private_outcome",
+                &::trove_codec::__gen::Masked(
+                    &self.private_outcome,
+                    ::trove_codec::__gen::Sensitivity::Secret,
+                ),
+            )
+            .field("speeds", &self.speeds)
+            .field(
+                "outcomes",
+                &self
+                    .outcomes
+                    .as_ref()
+                    .map(|_| ::trove_codec::__gen::Hidden(
+                        ::trove_codec::__gen::Sensitivity::Personal,
+                    )),
+            )
+            .field("levels", &self.levels)
+            .field("scale", &self.scale)
+            .field("retries", &self.retries)
+            .field("greeting", &self.greeting)
+            .field("tier", &self.tier)
+            .field("weight", &self.weight)
+            .field("enabled", &self.enabled)
+            .field("magic", &self.magic)
+            .field(
+                "hush",
+                &::trove_codec::__gen::Masked(
+                    &self.hush,
+                    ::trove_codec::__gen::Sensitivity::Secret,
+                ),
+            )
+            .field("zero_scale", &self.zero_scale)
             .field("big_num", &self.big_num)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
@@ -1179,6 +1632,10 @@ pub struct Tagged {
     pub id: ::core::option::Option<u64>,
     /// Field 2: f64 (wire 5), optional.
     pub score: ::core::option::Option<::trove_codec::__gen::F64Bits>,
+    /// Field 3: f32 (wire 5, four bytes), optional.
+    ///
+    /// hinted under the struct's own id
+    pub heading: ::core::option::Option<::trove_codec::__gen::F32Bits>,
     /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
     pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
 }
@@ -1191,6 +1648,7 @@ impl ::trove_codec::__gen::FieldSet for Tagged {
         let mut name = ::core::option::Option::None;
         let mut id = ::core::option::Option::None;
         let mut score = ::core::option::Option::None;
+        let mut heading = ::core::option::Option::None;
         let __fields = __source.fields();
         for __field in __fields {
             match __field.num {
@@ -1209,6 +1667,11 @@ impl ::trove_codec::__gen::FieldSet for Tagged {
                         ::trove_codec::__gen::f64_from(M, "score", &__field.value)?,
                     );
                 }
+                3 if heading.is_none() => {
+                    heading = ::core::option::Option::Some(
+                        ::trove_codec::__gen::f32_from(M, "heading", &__field.value)?,
+                    );
+                }
                 _ => {}
             }
         }
@@ -1216,11 +1679,13 @@ impl ::trove_codec::__gen::FieldSet for Tagged {
             name: ::trove_codec::__gen::required(M, "name", name)?,
             id,
             score,
-            unknown_fields: __source.into_unknown(&[(0, false), (1, false), (2, false)]),
+            heading,
+            unknown_fields: __source
+                .into_unknown(&[(0, false), (1, false), (2, false), (3, false)]),
         })
     }
     fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        let mut __out = ::std::vec::Vec::with_capacity(3 + self.unknown_fields.len());
+        let mut __out = ::std::vec::Vec::with_capacity(4 + self.unknown_fields.len());
         let __value = &self.name;
         __out.push(::trove_codec::__gen::bytes_field(0, __value.expose().as_bytes()));
         if let ::core::option::Option::Some(__value) = &self.id {
@@ -1239,6 +1704,15 @@ impl ::trove_codec::__gen::FieldSet for Tagged {
                     ::trove_codec::__gen::RawField::new(
                         2,
                         ::trove_codec::__gen::f64_raw(*__value),
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.heading {
+            __out
+                .push(
+                    ::trove_codec::__gen::RawField::new(
+                        3,
+                        ::trove_codec::__gen::f32_raw(*__value),
                     ),
                 );
         }
@@ -1262,6 +1736,7 @@ impl ::core::fmt::Debug for Tagged {
             )
             .field("id", &self.id)
             .field("score", &self.score)
+            .field("heading", &self.heading)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
     }
@@ -1439,4 +1914,103 @@ pub mod enums {
             }
         }
     }
+}
+/// Which fields of this set's types are Floats and which are Results: every `f32` and `result`
+/// field of every type with an id, and every list of them (a list's items take its field's
+/// hint). `trove_codec`'s hinted parsers read a Float's wire 5 as four bytes, and a Result's
+/// wire 6 as a code and a text, only where these say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Hints;
+impl ::trove_codec::__gen::WireHints for Hints {
+    fn kind(
+        &self,
+        type_id: u32,
+        field: u32,
+    ) -> ::core::option::Option<::trove_codec::__gen::Hint> {
+        match (type_id, field) {
+            (0x0000_0101, 27 | 28 | 32 | 35 | 43) => {
+                ::core::option::Option::Some(::trove_codec::__gen::Hint::Float)
+            }
+            (0x0000_0101, 30 | 31 | 33) => {
+                ::core::option::Option::Some(::trove_codec::__gen::Hint::Result)
+            }
+            (0x0000_0104, 3) => {
+                ::core::option::Option::Some(::trove_codec::__gen::Hint::Float)
+            }
+            (0x0000_0201, 2) => {
+                ::core::option::Option::Some(::trove_codec::__gen::Hint::Float)
+            }
+            (0x0000_0201, 1) => {
+                ::core::option::Option::Some(::trove_codec::__gen::Hint::Result)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+}
+/// This set's [`Hints`], for `trove_codec`'s `_hinted` parsers.
+pub static HINTS: Hints = Hints;
+/// The net events of this schema set (`netevents.yaml`): `WORLD_NET_EVENT` carries an event by
+/// name, its parameters in a `NetEventParams` blob.
+pub mod net_events {
+    use ::trove_codec::__gen::ParamKind;
+    /// The event names, the strings the client compares.
+    pub mod names {
+        ///`AlphaEvent`.
+        pub const ALPHA_EVENT: &str = "AlphaEvent";
+        ///`Beta_event`.
+        pub const BETA_EVENT: &str = "Beta_event";
+        ///`Gamma2`.
+        pub const GAMMA2: &str = "Gamma2";
+    }
+    /// The component that handles event `name`, field 4 of `WORLD_NET_EVENT` (INFERRED: the
+    /// component's registry index), where the set knows it.
+    pub fn component(name: &str) -> ::core::option::Option<u32> {
+        ::trove_codec::__gen::net_event(SIGNATURES, name)
+            .and_then(|event| event.component)
+    }
+    /// Every event of the set, sorted by name, with the parameter lists the client's handlers
+    /// read and its senders write.
+    pub static SIGNATURES: &[::trove_codec::__gen::NetEventSignature] = &[
+        ::trove_codec::__gen::NetEventSignature {
+            name: "AlphaEvent",
+            component: ::core::option::Option::Some(23),
+            handled: &[&[ParamKind::Quaternion], &[]],
+            sent: &[&[ParamKind::Int64, ParamKind::ListIntString]],
+        },
+        ::trove_codec::__gen::NetEventSignature {
+            name: "Beta_event",
+            component: ::core::option::Option::None,
+            handled: &[],
+            sent: &[
+                &[
+                    ParamKind::Int,
+                    ParamKind::Uint,
+                    ParamKind::UintOrBool,
+                    ParamKind::Bool,
+                    ParamKind::Int64,
+                    ParamKind::String,
+                    ParamKind::Float,
+                    ParamKind::Double,
+                    ParamKind::Vec3f,
+                    ParamKind::Vec3i,
+                ],
+                &[
+                    ParamKind::Quaternion,
+                    ParamKind::Color4,
+                    ParamKind::Matrix,
+                    ParamKind::Result,
+                    ParamKind::ListInt,
+                    ParamKind::ListString,
+                    ParamKind::ListInt64,
+                    ParamKind::ListIntInt64,
+                ],
+            ],
+        },
+        ::trove_codec::__gen::NetEventSignature {
+            name: "Gamma2",
+            component: ::core::option::Option::Some(0),
+            handled: &[&[]],
+            sent: &[],
+        },
+    ];
 }

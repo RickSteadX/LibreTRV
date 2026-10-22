@@ -741,10 +741,14 @@ pub fn clock_seconds(elapsed: Duration) -> f64 {
 }
 
 /// The clock an `AUTH_PING` carries: the server's answer repeats the client's value plus about
-/// 0.010 s (login §3.5). `None` when field 0 is absent or not a wire-5 f64.
+/// 0.010 s (login §3.5). Read as the schema's double, so a clock of exactly 0.0 or 1.0, which the
+/// exe's rule writes as wire 0 or 1 (docs/research/protocol-map/encoding.md section 2), reads too;
+/// `None` when field 0 is absent or not a double.
 #[must_use]
 pub fn ping_clock(msg: &RawMessage) -> Option<f64> {
-    msg.field(0)?.value.as_f64()
+    msgs::AuthPing::from_raw(msg)
+        .ok()
+        .map(|ping| ping.clock.to_f64())
 }
 
 /// The echo of a map-data ping: the same type and fields, so the same bytes, since trove-codec
@@ -1938,6 +1942,12 @@ mod tests {
             ping_clock(&RawMessage::empty(msgs::AuthPing::TYPE_ID)),
             None
         );
+        // A clock of exactly 0.0 or 1.0 travels as wire 0 or 1, by the exe's rule.
+        for (clock, wire) in [(0.0, 0), (1.0, 1)] {
+            let ping = auth_ping(clock);
+            assert_eq!(ping.field(0).map(|field| field.wire), Some(wire));
+            assert_eq!(ping_clock(&ping), Some(clock));
+        }
         let first = RawMessage::parse(hex("05 00 00 00 71 66 5e 0d 0f")).expect("parses");
         let later = RawMessage::parse(hex("0e 00 00 00 71 66 5e 0d 05 00 00 00 00 00 00 d0 3f 0f"))
             .expect("parses");

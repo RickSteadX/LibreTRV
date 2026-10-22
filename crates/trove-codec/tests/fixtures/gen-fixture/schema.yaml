@@ -1,5 +1,5 @@
 # Synthetic schema set for the code generator's tests: every field kind and modifier it supports.
 name: gen-fixture
-description: "Generator test fixture: every field kind and modifier trove-proto-gen supports."
+description: "Generator test fixture: every field kind and modifier trove-proto-gen supports, and net events."
 status: provisional
 source: "synthetic, crates/trove-codec/tests/gen_fixture.rs"

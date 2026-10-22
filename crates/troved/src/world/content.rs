@@ -34,6 +34,12 @@
 //! template in the form strangers' entities had in the captures, with the private components cut
 //! to the stubs `trovecap entity-census` found ([`ComponentStubs`]), and the player's name, class,
 //! position, facing, health and ability ids written in.
+//!
+//! What the other players get of a player, and of its class switches, is the content's to say
+//! ([`WorldEntryContent::others_entity`], [`WorldEntryContent::class_change_components`]): the
+//! generic profile's [`OtherView`] ([`AssembledEntryContent`]) or a built player's own entity
+//! without what only its owner gets ([`BuiltEntryContent`]). The players of content that says
+//! nothing are shown as troved's minimal entity.
 
 mod assembled;
 mod built;
@@ -45,7 +51,6 @@ mod profile;
 pub(crate) mod spawns;
 
 use std::fmt;
-use std::sync::Arc;
 
 use trove_codec::RawMessage;
 use trove_codec::generated::p1_103_455 as wire;
@@ -230,10 +235,35 @@ pub trait WorldEntryContent: Send + Sync + 'static {
         None
     }
 
-    /// How the other players see a player of this content in `WORLD_PLAYER_FULL_DATA`, when the
-    /// content has a generic profile to show ([`OtherView`]); `None` (the default) for troved's
-    /// minimal entity, transform and class only ([`crate::protocol::player_entity`]).
-    fn others_view(&self) -> Option<Arc<OtherView>> {
+    /// The entity the other players get of a player of this content, as `WORLD_PLAYER_FULL_DATA`
+    /// field 1 carries it before deflating ([`crate::protocol::player_full_data_of`]): the player
+    /// `profile` describes (name, active class, position, facing, current health, and the classes
+    /// it owns where known), with `ids`, the ids its own entity got, so that every client names
+    /// its abilities alike, and `social_id`, the id its own entity carries (the local account id,
+    /// as [`EntryContext::account_id`] gives it to [`WorldEntryContent::player_loaded`]). `None`
+    /// (the default) for content whose players the others see as troved's minimal entity,
+    /// transform and class only ([`crate::protocol::player_entity`]).
+    fn others_entity(
+        &self,
+        _profile: &PlayerProfile,
+        _ids: &OwnIds,
+        _social_id: i64,
+    ) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// What the other players get when a player of this content switches to
+    /// `profile.active_class`: the components of a `WORLD_ENTITY_UPDATE` of its entity as
+    /// `(wire, body)` pairs, each body the one its others' entity
+    /// ([`WorldEntryContent::others_entity`]) then holds, the abilities named by `ids` as there.
+    /// The world host sends them in the order of the official update. `None` (the default) for
+    /// content whose players' class the others learn from the class component alone
+    /// ([`crate::protocol::class_update`]).
+    fn class_change_components(
+        &self,
+        _profile: &PlayerProfile,
+        _ids: &OwnIds,
+    ) -> Option<Vec<(u64, Vec<u8>)>> {
         None
     }
 
@@ -264,11 +294,12 @@ pub trait WorldEntryContent: Send + Sync + 'static {
     }
 }
 
-/// Synthetic generic-profile files for the tests of other modules: made-up bodies only.
+/// Synthetic entry contents for the tests of other modules: the generic profile on its shared
+/// entry, and built players of made-up class bodies.
 #[cfg(test)]
 pub(crate) mod testing {
-    pub(crate) use super::others::testing as stubs;
-    pub(crate) use super::profile::testing as profile;
+    pub(crate) use super::assembled::testing as assembled;
+    pub(crate) use super::built::testing as built;
 }
 
 /// The least the schema allows: empty `WORLD_MAP_DATA` and `WORLD_DATA` (both `fields: []` in
@@ -326,6 +357,11 @@ mod tests {
         assert_eq!(ids(content.world_data(&entry)), [wire::WorldData::TYPE_ID]);
         let loaded = content.player_loaded(&entry);
         assert_eq!(protocol::parse_local_player_loaded(&loaded[0]), Some(77));
+        // The others see its players as troved's minimal entity, and a class switch as the class.
+        let profile = PlayerProfile::new("Zq", 6, [0.5, 32.0, 0.5]);
+        let own = entry.own_ids();
+        assert_eq!(content.others_entity(&profile, &own, 3), None);
+        assert_eq!(content.class_change_components(&profile, &own), None);
     }
 
     #[test]

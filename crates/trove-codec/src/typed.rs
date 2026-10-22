@@ -1,9 +1,11 @@
 //! Typed messages: the traits and helper types the generated code (`crate::generated`) implements.
 //!
-//! Decoding is lenient where the protocol is: integers accept wires 0 to 3, constants are not enforced,
-//! fields the schema does not name (and repeats of non-repeated fields) are kept in `unknown_fields`.
-//! Encoding is canonical: schema order, value-rule wires unless the schema forces one, then the unknown
-//! fields in their original order.
+//! Decoding is lenient where the protocol is: integers accept wires 0 to 3, floats, doubles and bytes
+//! accept wires 0 and 1 for 0 and 1, constants are not enforced, fields the schema does not name (and
+//! repeats of non-repeated fields) are kept in `unknown_fields`, and an absent field with a schema default
+//! takes it. Encoding is canonical: schema order, value-rule wires unless the schema forces one, the exe's
+//! rule for floats, doubles and bytes (0 as wire 0, 1 as wire 1, bit for bit), every field written even
+//! when it holds its default, then the unknown fields in their original order.
 //!
 //! Decoding takes its fields from a [`FieldSource`]. An owned source keeps the unknown fields in the
 //! vector they came in, without copying one: [`Message::from_raw_owned`], nested structs and envelope
@@ -15,9 +17,12 @@
 use std::fmt;
 
 use bytes::Bytes;
+use trove_schema::ParamKind;
 
 use crate::limits::{FieldBudget, ParseLimits, field_vec};
-use crate::raw::{FieldsError, RawField, RawMessage, encode_fields, parse_fields};
+use crate::raw::{
+    FieldsError, RawField, RawMessage, WireHints, encode_fields, parse_fields, parse_fields_hinted,
+};
 
 /// The fields a typed value is decoded from: borrowed from a message the caller keeps, or owned.
 #[derive(Debug)]
@@ -230,9 +235,20 @@ impl EnvelopePayload {
         Self(Bytes::from(encode_fields(fields)))
     }
 
-    /// Parses the inner fields.
+    /// Parses the inner fields without hints: every wire 5 a double, every wire 6 bytes
+    /// ([`EnvelopePayload::parse_hinted`] reads the inner type's Floats and Results).
     pub fn parse(&self) -> Result<Vec<RawField>, FieldsError> {
         parse_fields(&self.0)
+    }
+
+    /// Parses the inner fields laid out as type `type_id`, the inner type the envelope's type field
+    /// names, asking `hints` which of its fields, and of its structs', are Floats and Results.
+    pub fn parse_hinted(
+        &self,
+        type_id: u32,
+        hints: &dyn WireHints,
+    ) -> Result<Vec<RawField>, FieldsError> {
+        parse_fields_hinted(&self.0, type_id, hints)
     }
 
     /// Payload size in bytes.
@@ -256,6 +272,25 @@ impl fmt::Debug for EnvelopePayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "EnvelopePayload(<{} bytes>)", self.0.len())
     }
+}
+
+/// One net event as a generated module lists it (`net_events::SIGNATURES`, from the schema set's
+/// `netevents.yaml`, [`trove_schema::NetEventDef`]): the name, the handling component where known,
+/// and the parameter lists the client's handlers read and its senders write.
+///
+/// The lists describe events; they are not for refusing one. Where the exe extraction could not finish
+/// a list it is empty, or holds [`ParamKind::UintOrBool`] for a kind-1 read it cannot name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NetEventSignature {
+    /// The event name, the string the client compares.
+    pub name: &'static str,
+    /// The handling component, field 4 of `WORLD_NET_EVENT`: its registry index (INFERRED,
+    /// docs/research/protocol-map/net-events.md).
+    pub component: Option<u32>,
+    /// The parameter lists the client's handlers read, one per distinct list.
+    pub handled: &'static [&'static [ParamKind]],
+    /// The parameter lists the client's senders write, one per distinct list.
+    pub sent: &'static [&'static [ParamKind]],
 }
 
 /// Why a raw message does not fit its typed form. Never contains field values.
@@ -348,10 +383,13 @@ pub mod rt {
     use trove_schema::{ForceWire, Sensitivity};
 
     use super::{
-        Blob, EnvelopePayload, FieldSet, FieldSource, Message, TypedError, message_budget,
+        Blob, EnvelopePayload, FieldSet, FieldSource, Message, NetEventSignature, TypedError,
+        message_budget,
     };
     use crate::limits::{FieldBudget, ParseLimits, field_vec};
-    use crate::raw::{F64Bits, RawField, RawMessage, RawValue, encode_fields};
+    use crate::raw::{
+        F32Bits, F64Bits, RawField, RawMessage, RawValue, ResultValue, encode_fields,
+    };
     use crate::secret::Secret;
 
     /// Integer types a field can have.
@@ -594,7 +632,8 @@ pub mod rt {
             })
     }
 
-    /// A wire-5 value.
+    /// A double: eight bytes on wire 5, or 0.0 and 1.0 on wires 0 and 1, as the exe's writers send them
+    /// (FACT, docs/research/protocol-map/encoding.md section 2).
     pub fn f64_from(
         message: &'static str,
         field: &'static str,
@@ -602,11 +641,72 @@ pub mod rt {
     ) -> Result<F64Bits, TypedError> {
         match value {
             RawValue::F64(v) => Ok(*v),
+            RawValue::Zero => Ok(F64Bits::from_f64(0.0)),
+            RawValue::One => Ok(F64Bits::from_f64(1.0)),
             other => Err(TypedError::WireMismatch {
                 message,
                 field,
                 wire: other.wire(),
                 kind: "an f64",
+            }),
+        }
+    }
+
+    /// A float: four bytes on wire 5, as a parse under [`crate::Hint::Float`] reads them, or 0.0 and 1.0
+    /// on wires 0 and 1 (FACT, as [`f64_from`]). A wire-5 double, an unhinted parse's eight bytes, does
+    /// not fit.
+    pub fn f32_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<F32Bits, TypedError> {
+        match value {
+            RawValue::F32(v) => Ok(*v),
+            RawValue::Zero => Ok(F32Bits::from_f32(0.0)),
+            RawValue::One => Ok(F32Bits::from_f32(1.0)),
+            other => Err(TypedError::WireMismatch {
+                message,
+                field,
+                wire: other.wire(),
+                kind: "a four-byte f32",
+            }),
+        }
+    }
+
+    /// A byte: one byte on wire 4, or 0 and 1 on wires 0 and 1 (FACT, as [`f64_from`]).
+    pub fn byte_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<u8, TypedError> {
+        match value {
+            RawValue::Byte(v) => Ok(*v),
+            RawValue::Zero => Ok(0),
+            RawValue::One => Ok(1),
+            other => Err(TypedError::WireMismatch {
+                message,
+                field,
+                wire: other.wire(),
+                kind: "a byte",
+            }),
+        }
+    }
+
+    /// A result: a code and a text on wire 6, as a parse under [`crate::Hint::Result`] reads them. The
+    /// exe writes a Result on wire 6 only (FACT, as [`f64_from`]), so wires 0 and 1 do not fit, and
+    /// neither does an unhinted parse's length and bytes.
+    pub fn result_from(
+        message: &'static str,
+        field: &'static str,
+        value: &RawValue,
+    ) -> Result<ResultValue, TypedError> {
+        match value {
+            RawValue::Result(result) => Ok(ResultValue::clone(result)),
+            other => Err(TypedError::WireMismatch {
+                message,
+                field,
+                wire: other.wire(),
+                kind: "a result",
             }),
         }
     }
@@ -805,9 +905,50 @@ pub mod rt {
         RawValue::Struct(value.to_raw())
     }
 
-    /// A wire-5 value.
+    /// A double by the exe's rule: 0.0 as wire 0, 1.0 as wire 1, anything else as wire 5 (FACT,
+    /// docs/research/protocol-map/encoding.md section 2). The comparison is of the bits, so negative zero
+    /// stays wire 5.
     pub fn f64_raw(value: F64Bits) -> RawValue {
-        RawValue::F64(value)
+        match value.to_bits() {
+            0 => RawValue::Zero,
+            bits if bits == 1.0f64.to_bits() => RawValue::One,
+            _ => RawValue::F64(value),
+        }
+    }
+
+    /// A float by the exe's rule, as [`f64_raw`]: 0.0 as wire 0, 1.0 as wire 1, else four bytes on wire 5.
+    pub fn f32_raw(value: F32Bits) -> RawValue {
+        match value.to_bits() {
+            0 => RawValue::Zero,
+            bits if bits == 1.0f32.to_bits() => RawValue::One,
+            _ => RawValue::F32(value),
+        }
+    }
+
+    /// A byte by the exe's rule: 0 as wire 0, 1 as wire 1, else one byte on wire 4 (FACT, as
+    /// [`f64_raw`]).
+    pub fn byte_raw(value: u8) -> RawValue {
+        match value {
+            0 => RawValue::Zero,
+            1 => RawValue::One,
+            v => RawValue::Byte(v),
+        }
+    }
+
+    /// A result on wire 6: its code, then its text.
+    pub fn result_raw(value: &ResultValue) -> RawValue {
+        RawValue::Result(Box::new(value.clone()))
+    }
+
+    /// The event named `name` in `table`, a generated `net_events::SIGNATURES` (sorted by name).
+    pub fn net_event<'t>(
+        table: &'t [NetEventSignature],
+        name: &str,
+    ) -> Option<&'t NetEventSignature> {
+        table
+            .binary_search_by(|event| event.name.cmp(name))
+            .ok()
+            .and_then(|at| table.get(at))
     }
 
     /// A field with a raw value of any wire.
@@ -896,6 +1037,13 @@ pub mod rt {
         }
     }
 
+    /// A marked result prints as one placeholder with the size of its text, its code hidden too.
+    impl MaskedDebug for ResultValue {
+        fn fmt_masked(&self, class: Sensitivity, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            placeholder(class, Some(self.text.len()), f)
+        }
+    }
+
     impl MaskedDebug for RawValue {
         fn fmt_masked(&self, class: Sensitivity, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             placeholder(class, self.as_bytes().map(Bytes::len), f)
@@ -971,6 +1119,98 @@ mod tests {
         assert_eq!(rt::int_field(2, -7i32, None).value, RawValue::Zigzag(-7));
     }
 
+    /// Wires 0 and 1 read as 0 and 1 for floats, doubles and bytes, and writing follows the exe's rule:
+    /// 0 and 1 (bit for bit) as wires 0 and 1, anything else on the kind's own wire.
+    #[test]
+    fn floats_doubles_bytes_and_results() {
+        use crate::raw::{F32Bits, F64Bits, ResultValue};
+
+        let f32_of = |value: &RawValue| rt::f32_from("M", "f", value).map(F32Bits::to_f32);
+        let f64_of = |value: &RawValue| rt::f64_from("M", "f", value).map(F64Bits::to_f64);
+        assert_eq!(f32_of(&RawValue::Zero), Ok(0.0));
+        assert_eq!(f32_of(&RawValue::One), Ok(1.0));
+        assert_eq!(f32_of(&RawValue::F32(F32Bits::from_f32(2.5))), Ok(2.5));
+        assert_eq!(f64_of(&RawValue::Zero), Ok(0.0));
+        assert_eq!(f64_of(&RawValue::One), Ok(1.0));
+        assert_eq!(rt::byte_from("M", "f", &RawValue::Zero), Ok(0));
+        assert_eq!(rt::byte_from("M", "f", &RawValue::One), Ok(1));
+        assert_eq!(rt::byte_from("M", "f", &RawValue::Byte(200)), Ok(200));
+        // An unhinted parse reads a float's wire 5 as eight bytes and a result as a length and bytes.
+        assert!(matches!(
+            f32_of(&RawValue::F64(F64Bits::from_f64(2.5))),
+            Err(TypedError::WireMismatch {
+                wire: 5,
+                kind: "a four-byte f32",
+                ..
+            })
+        ));
+        assert!(matches!(
+            rt::result_from("M", "f", &RawValue::Bytes(Bytes::from_static(b"\x06ab"))),
+            Err(TypedError::WireMismatch { wire: 6, .. })
+        ));
+        // A Result travels on wire 6 only.
+        assert!(rt::result_from("M", "f", &RawValue::Zero).is_err());
+        assert!(rt::byte_from("M", "f", &RawValue::Varint(2)).is_err());
+        let result = ResultValue {
+            code: -2,
+            text: Bytes::from_static(b"no"),
+        };
+        assert_eq!(
+            rt::result_from("M", "f", &rt::result_raw(&result)),
+            Ok(result)
+        );
+
+        assert_eq!(rt::f32_raw(F32Bits::from_f32(0.0)), RawValue::Zero);
+        assert_eq!(rt::f32_raw(F32Bits::from_f32(1.0)), RawValue::One);
+        assert_eq!(rt::f64_raw(F64Bits::from_f64(0.0)), RawValue::Zero);
+        assert_eq!(rt::f64_raw(F64Bits::from_f64(1.0)), RawValue::One);
+        for value in [-0.0f32, -1.0, 0.5, f32::NAN] {
+            let bits = F32Bits::from_f32(value);
+            assert_eq!(rt::f32_raw(bits), RawValue::F32(bits), "{value}");
+        }
+        for value in [-0.0f64, 1.0 + f64::EPSILON, f64::INFINITY] {
+            let bits = F64Bits::from_f64(value);
+            assert_eq!(rt::f64_raw(bits), RawValue::F64(bits), "{value}");
+        }
+        assert_eq!(
+            [0u8, 1, 2, 255].map(rt::byte_raw),
+            [
+                RawValue::Zero,
+                RawValue::One,
+                RawValue::Byte(2),
+                RawValue::Byte(255)
+            ]
+        );
+    }
+
+    #[test]
+    fn net_events_are_found_by_name() {
+        const TABLE: &[NetEventSignature] = &[
+            NetEventSignature {
+                name: "Alpha",
+                component: Some(3),
+                handled: &[&[]],
+                sent: &[],
+            },
+            NetEventSignature {
+                name: "Beta",
+                component: None,
+                handled: &[],
+                sent: &[&[ParamKind::Int64, ParamKind::ListIntString]],
+            },
+        ];
+        assert_eq!(
+            rt::net_event(TABLE, "Beta").map(|e| e.sent),
+            Some(&[&[ParamKind::Int64, ParamKind::ListIntString][..]][..])
+        );
+        assert_eq!(
+            rt::net_event(TABLE, "Alpha").and_then(|e| e.component),
+            Some(3)
+        );
+        assert!(rt::net_event(TABLE, "Gamma").is_none());
+        assert!(rt::net_event(&[], "Alpha").is_none());
+    }
+
     #[test]
     fn masked_debug() {
         let secret = Secret::new(String::from("ticket"));
@@ -989,6 +1229,14 @@ mod tests {
         assert_eq!(
             format!("{:?}", EnvelopePayload::empty()),
             "EnvelopePayload(<1 bytes>)"
+        );
+        let result = crate::raw::ResultValue {
+            code: 7,
+            text: Bytes::from_static(b"hush"),
+        };
+        assert_eq!(
+            format!("{:?}", rt::Masked(&result, Sensitivity::Personal)),
+            "<personal 4 bytes>"
         );
     }
 }

@@ -6,6 +6,8 @@ BOX:
 BOX_A:
   fields:
     - {num: 0, name: secret_text, kind: string, sensitive: secret}
+    - {num: 1, name: status, kind: result, optional: true, notes: "an envelope's inner type parses with HINTS"}
+    - {num: 2, name: ratio, kind: f32, optional: true}
 BOX_B:
   unknown_fields_sensitive: secret
   fields: []
@@ -43,6 +45,23 @@ EVERYTHING:
     - {num: 24, name: point_list, kind: list, items: {kind: message, message: POINT}}
     - {num: 25, name: private_tag, kind: struct, message: TAGGED, sensitive: personal, optional: true}
     - {num: 26, name: private_tags, kind: struct, message: TAGGED, sensitive: personal, repeated: true}
+    - {num: 27, name: speed, kind: f32}
+    - {num: 28, name: maybe_speed, kind: f32, optional: true}
+    - {num: 29, name: level, kind: byte}
+    - {num: 30, name: outcome, kind: result}
+    - {num: 31, name: private_outcome, kind: result, sensitive: secret, optional: true}
+    - {num: 32, name: speeds, kind: list, items: {kind: f32}}
+    - {num: 33, name: outcomes, kind: list, items: {kind: result}, sensitive: personal, optional: true}
+    - {num: 34, name: levels, kind: list, items: {kind: byte}}
+    - {num: 35, name: scale, kind: f32, default: 1.5}
+    - {num: 36, name: retries, kind: int, int: i32, default: -3}
+    - {num: 37, name: greeting, kind: string, default: "hello"}
+    - {num: 38, name: tier, kind: byte, default: 2}
+    - {num: 39, name: weight, kind: f64, default: 0.25}
+    - {num: 40, name: enabled, kind: bool, default: true}
+    - {num: 41, name: magic, kind: bytes, default: "0a 0b"}
+    - {num: 42, name: hush, kind: string, sensitive: secret, default: "quiet"}
+    - {num: 43, name: zero_scale, kind: f32, default: 0, notes: "a default equal to the empty value"}
     - {num: 300, name: big_num, kind: bool, optional: true, notes: "needs a two-byte tag"}
 POINT:
   fields:
@@ -56,3 +75,4 @@ TAGGED:
     - {num: 0, name: name, kind: string, sensitive: personal}
     - {num: 1, name: id, kind: int, int: u64, optional: true}
     - {num: 2, name: score, kind: f64, optional: true}
+    - {num: 3, name: heading, kind: f32, optional: true, notes: "hinted under the struct's own id"}

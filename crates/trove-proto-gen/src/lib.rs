@@ -1,31 +1,35 @@
 //! Generates Rust message codecs from the `protocol/` YAML schema sets.
 //!
 //! One module per schema set: a struct per message (typed fields, `Option` for optional, `Vec` for
-//! repeated, `Secret<String>` for secret and personal text, `Blob` for blobs, `F64Bits` for doubles,
-//! the embedded message's struct for a wire-23 `struct` field (`RawMessage` when the schema does not
-//! name its type), `Vec` of the item type for a wire-31 `list`, `unknown_fields` for the rest)
-//! implementing `trove_codec::FieldSet` and, for types with an id, `trove_codec::Message`. Each
-//! envelope gets an `Inner` enum with `inner` and `inner_with`; `AnyMessage` comes with `decode_any`,
-//! `decode_any_with` and `decode_any_owned`; enums get constants. Debug output masks sensitive fields.
-//! The output is deterministic (schema order is sorted by name) and formatted with prettyplease.
+//! repeated, `Secret<String>` for secret and personal text, `Blob` for blobs, `F32Bits` and `F64Bits`
+//! for floats and doubles, `u8` for bytes, `ResultValue` for results, the embedded message's struct for
+//! a wire-23 `struct` field (`RawMessage` when the schema does not name its type), `Vec` of the item
+//! type for a wire-31 `list`, `unknown_fields` for the rest) implementing `trove_codec::FieldSet` and,
+//! for types with an id, `trove_codec::Message`. Each envelope gets an `Inner` enum with `inner` and
+//! `inner_with`; `AnyMessage` comes with `decode_any`, `decode_any_with` and `decode_any_owned`; enums
+//! get constants; `HINTS` names every Float and Result field for the hinted parsers; the `net_events`
+//! module holds the set's net events. Debug output masks sensitive fields. The output is deterministic
+//! (schema order is sorted by name) and formatted with prettyplease.
 //!
 //! Decoding (`FieldSet::from_source`) reads the fields a type names from a `trove_codec::FieldSource`.
 //! It hands the rest to `FieldSource::into_unknown` with the table of numbers the type names, so an
-//! owned source keeps its unknown fields without copying them. Nested structs, embedded structs, list
-//! items and envelope inner messages are decoded through the caller's `trove_codec::FieldBudget`,
-//! which enforces `trove_codec::ParseLimits`.
+//! owned source keeps its unknown fields without copying them. A field with a schema `default` that is
+//! absent takes the default; the generated `Default` impl uses it too, and encoding writes the field
+//! whatever it holds. Nested structs, embedded structs, list items and envelope inner messages are
+//! decoded through the caller's `trove_codec::FieldBudget`, which enforces `trove_codec::ParseLimits`;
+//! an envelope's payload is parsed with the set's `HINTS`.
 //!
 //! `cargo xtask gen-proto` writes the output to `crates/trove-codec/src/generated/`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use heck::{ToShoutySnakeCase, ToUpperCamelCase};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
 use trove_schema::{
-    Catalog, Connection, ConstValue, Direction, EnumDef, FieldDef, FieldKind, ForceWire,
-    MessageDef, MessageRole, SchemaSet, Sensitivity, TypeDef,
+    Catalog, Connection, ConstValue, DefaultValue, Direction, EnumDef, FieldDef, FieldKind,
+    ForceWire, MessageDef, MessageRole, NetEventDef, ParamKind, SchemaSet, Sensitivity, TypeDef,
 };
 
 /// First line of every generated file.
@@ -153,6 +157,9 @@ struct FieldGen {
     hidden: bool,
     /// Whether the decode code refers to the message-name constant `M`.
     uses_name: bool,
+    /// For a field with a schema default: the method call that takes it for an absent field
+    /// (`.unwrap_or(...)` on the decoded `Option`).
+    fill: Option<TokenStream>,
     doc: String,
 }
 
@@ -231,6 +238,82 @@ fn hex_id(id: u32) -> syn::LitInt {
     )
 }
 
+/// The bits of a float (`digits` 8) or a double (`digits` 16) as a hex literal in groups of four.
+fn hex_bits(bits: u64, digits: usize) -> syn::LitInt {
+    let hex = format!("{bits:0digits$X}");
+    let groups: Vec<&str> = (0..hex.len())
+        .step_by(4)
+        .filter_map(|at| hex.get(at..at + 4))
+        .collect();
+    syn::LitInt::new(&format!("0x{}", groups.join("_")), Span::call_site())
+}
+
+/// A pattern matching the field numbers `nums`: each run of three or more consecutive numbers as a
+/// range (`3..=5`), the others one by one, joined by `|`. Clippy's `manual_range_patterns` refuses
+/// an or-pattern of numbers that together form one range of three or more.
+fn field_pattern(nums: &BTreeSet<u32>) -> TokenStream {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for &num in nums {
+        match runs.last_mut() {
+            Some((_, end)) if end.checked_add(1) == Some(num) => *end = num,
+            _ => runs.push((num, num)),
+        }
+    }
+    let literal = proc_macro2::Literal::u32_unsuffixed;
+    let alternatives = runs.into_iter().flat_map(|(start, end)| {
+        if end - start >= 2 {
+            let (start, end) = (literal(start), literal(end));
+            vec![quote!(#start..=#end)]
+        } else {
+            (start..=end)
+                .map(|num| {
+                    let num = literal(num);
+                    quote!(#num)
+                })
+                .collect()
+        }
+    });
+    quote!(#(#alternatives)|*)
+}
+
+/// The variant name of a net-event parameter kind, for generated code.
+fn param_kind_ident(kind: ParamKind) -> Ident {
+    let name = match kind {
+        ParamKind::Int => "Int",
+        ParamKind::Uint => "Uint",
+        ParamKind::UintOrBool => "UintOrBool",
+        ParamKind::Bool => "Bool",
+        ParamKind::Int64 => "Int64",
+        ParamKind::String => "String",
+        ParamKind::Float => "Float",
+        ParamKind::Double => "Double",
+        ParamKind::Vec3f => "Vec3f",
+        ParamKind::Vec3i => "Vec3i",
+        ParamKind::Quaternion => "Quaternion",
+        ParamKind::Color4 => "Color4",
+        ParamKind::Matrix => "Matrix",
+        ParamKind::Result => "Result",
+        ParamKind::ListInt => "ListInt",
+        ParamKind::ListString => "ListString",
+        ParamKind::ListInt64 => "ListInt64",
+        ParamKind::ListIntString => "ListIntString",
+        ParamKind::ListIntInt64 => "ListIntInt64",
+    };
+    Ident::new(name, Span::call_site())
+}
+
+/// The constant name of a net event in `net_events::names`: `SetRotationLocal` gives
+/// `SET_ROTATION_LOCAL`. `None` when the name gives no ASCII identifier.
+fn net_event_const(name: &str) -> Option<String> {
+    let ident = name.to_shouty_snake_case();
+    let ident = if ident.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("EVENT_{ident}")
+    } else {
+        ident
+    };
+    (ident.is_ascii() && syn::parse_str::<Ident>(&ident).is_ok()).then_some(ident)
+}
+
 fn int_lit(value: i128) -> TokenStream {
     let abs = syn::LitInt::new(&value.unsigned_abs().to_string(), Span::call_site());
     if value < 0 {
@@ -298,6 +381,8 @@ impl Generator<'_> {
         }
         items.push(self.any_message());
         items.push(self.enums());
+        items.push(self.hints());
+        items.push(self.net_events()?);
         let module_doc = inner_doc_attrs(&module_doc);
         Ok(quote! {
             #module_doc
@@ -317,6 +402,7 @@ impl Generator<'_> {
             }
         };
         claim("AnyMessage".to_owned(), "type")?;
+        claim("Hints".to_owned(), "type")?;
         for msg in self.set.messages() {
             claim(type_name(&msg.name), "message type")?;
             if msg.envelope.is_some() {
@@ -481,7 +567,12 @@ impl Generator<'_> {
                     quote!(#g::RawValue::Zero),
                 )
             }
-            FieldKind::F64 | FieldKind::Struct { .. } | FieldKind::List { .. } => {
+            FieldKind::F32
+            | FieldKind::F64
+            | FieldKind::Byte
+            | FieldKind::Result
+            | FieldKind::Struct { .. }
+            | FieldKind::List { .. } => {
                 let value = self.value(msg, &fd.name, &fd.kind, fd.sensitive)?;
                 needs_manual_default = value.needs_manual_default;
                 let decode = (value.decode)(quote!(&__field.value));
@@ -499,6 +590,23 @@ impl Generator<'_> {
                 )
             }
         };
+        // A schema default is what an absent field holds, and the generated `Default` starts from it.
+        let mut default = default;
+        let mut fill = None;
+        if let Some(value) = &fd.default {
+            let (expr, copy) = self.default_value(msg, fd, value)?;
+            fill = Some(if value.is_zero() {
+                quote!(.unwrap_or_default())
+            } else if copy {
+                quote!(.unwrap_or(#expr))
+            } else {
+                quote!(.unwrap_or_else(|| #expr))
+            });
+            if !value.is_zero() {
+                needs_manual_default = true;
+                default = expr;
+            }
+        }
         if fd.optional || fd.repeated {
             needs_manual_default = false;
         }
@@ -530,6 +638,12 @@ impl Generator<'_> {
                 ));
             }
         }
+        if let Some(d) = &fd.default {
+            doc.push_str(&format!(
+                " Default {d}, which an absent field holds (the client's writer leaves a field out when \
+                 it holds its default)."
+            ));
+        }
         if !fd.notes.is_empty() {
             doc.push_str("\n\n");
             doc.push_str(&doc_text(&fd.notes));
@@ -551,7 +665,63 @@ impl Generator<'_> {
             sensitive: fd.sensitive,
             hidden,
             uses_name,
+            fill,
             doc,
+        })
+    }
+
+    /// The Rust value of `value`, the schema default of field `fd`, and whether the field's type is
+    /// `Copy` (so that an absent field takes it with `unwrap_or` rather than `unwrap_or_else`).
+    fn default_value(
+        &self,
+        msg: &MessageDef,
+        fd: &FieldDef,
+        value: &DefaultValue,
+    ) -> Result<(TokenStream, bool), GenError> {
+        let g = g();
+        let secret_text = matches!(fd.sensitive, Sensitivity::Secret | Sensitivity::Personal);
+        let bytes = |b: &[u8]| {
+            let b = b.iter().map(|b| proc_macro2::Literal::u8_suffixed(*b));
+            quote!(#(#b),*)
+        };
+        Ok(match (&fd.kind, value) {
+            (FieldKind::Int { .. }, DefaultValue::Int(v)) => (int_lit(*v), true),
+            (FieldKind::Bool, DefaultValue::Bool(b)) => (quote!(#b), true),
+            (FieldKind::Byte, DefaultValue::Byte(v)) => {
+                let v = proc_macro2::Literal::u8_unsuffixed(*v);
+                (quote!(#v), true)
+            }
+            (FieldKind::F32, DefaultValue::F32(bits)) => {
+                let bits = hex_bits(u64::from(*bits), 8);
+                (quote!(#g::F32Bits::from_bits(#bits)), true)
+            }
+            (FieldKind::F64, DefaultValue::F64(bits)) => {
+                let bits = hex_bits(*bits, 16);
+                (quote!(#g::F64Bits::from_bits(#bits)), true)
+            }
+            (FieldKind::String, DefaultValue::Str(s)) if secret_text => (
+                quote!(#g::Secret::new(::std::string::String::from(#s))),
+                false,
+            ),
+            (FieldKind::String, DefaultValue::Str(s)) => {
+                (quote!(::std::string::String::from(#s)), false)
+            }
+            (FieldKind::Bytes, DefaultValue::Bytes(b)) if secret_text => {
+                let b = bytes(b);
+                (quote!(#g::Secret::new(::std::vec![#b])), false)
+            }
+            (FieldKind::Bytes, DefaultValue::Bytes(b)) => {
+                let b = bytes(b);
+                (quote!(#g::Bytes::from_static(&[#b])), false)
+            }
+            _ => {
+                return Err(self.err(format!(
+                    "{}.{}: default {value} does not fit kind {}",
+                    msg.name,
+                    fd.name,
+                    fd.kind.name()
+                )));
+            }
         })
     }
 
@@ -640,11 +810,29 @@ impl Generator<'_> {
                     )
                 }
             }
+            FieldKind::F32 => value(
+                quote!(#g::F32Bits),
+                Box::new(move |v| quote!(#g1::f32_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::f32_raw(*#v))),
+                quote!(#g::F32Bits::default()),
+            ),
             FieldKind::F64 => value(
                 quote!(#g::F64Bits),
                 Box::new(move |v| quote!(#g1::f64_from(M, #name, #v))),
                 Box::new(move |v| quote!(#g2::f64_raw(*#v))),
                 quote!(#g::F64Bits::default()),
+            ),
+            FieldKind::Byte => value(
+                quote!(u8),
+                Box::new(move |v| quote!(#g1::byte_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::byte_raw(*#v))),
+                quote!(0),
+            ),
+            FieldKind::Result => value(
+                quote!(#g::ResultValue),
+                Box::new(move |v| quote!(#g1::result_from(M, #name, #v))),
+                Box::new(move |v| quote!(#g2::result_raw(#v))),
+                quote!(::core::default::Default::default()),
             ),
             FieldKind::Struct {
                 message: Some(embedded),
@@ -833,6 +1021,8 @@ impl Generator<'_> {
                 let name = &f.name;
                 if f.repeated || f.optional {
                     quote!(#ident,)
+                } else if let Some(fill) = &f.fill {
+                    quote!(#ident: #ident #fill,)
                 } else {
                     quote!(#ident: #g::required(M, #name, #ident)?,)
                 }
@@ -937,8 +1127,14 @@ impl Generator<'_> {
                 };
                 quote!(#ident: #value,)
             });
+            // The leading space makes prettyplease print `/// The`, as a `///` comment in `quote!` does.
+            let doc = if fields.iter().any(|f| f.fill.is_some()) {
+                " The schema's constants and defaults where it has them, empty values elsewhere."
+            } else {
+                " Constants from prior art where the schema has them, empty values elsewhere."
+            };
             quote! {
-                /// Constants from prior art where the schema has them, empty values elsewhere.
+                #[doc = #doc]
                 impl ::core::default::Default for #name {
                     fn default() -> Self {
                         Self {
@@ -1061,15 +1257,18 @@ impl Generator<'_> {
         } else {
             quote!(self.#type_field)
         };
+        // The payload is laid out as the inner type, so its Floats and Results are read by the set's hints.
         let fields_expr = if payload_def.optional {
             quote! {
                 match &self.#payload {
-                    ::core::option::Option::Some(payload) => __budget.parse_nested(&payload.0),
+                    ::core::option::Option::Some(payload) => {
+                        __budget.parse_nested_hinted(&payload.0, type_id, &HINTS)
+                    }
                     ::core::option::Option::None => ::core::result::Result::Ok(::std::vec::Vec::new()),
                 }
             }
         } else {
-            quote!(__budget.parse_nested(&self.#payload.0))
+            quote!(__budget.parse_nested_hinted(&self.#payload.0, type_id, &HINTS))
         };
         // The envelope's own field slots, which count against the inner message's budget: one per typed
         // field, and the slots of the unknown fields (structs and lists hold more than one).
@@ -1145,8 +1344,9 @@ impl Generator<'_> {
 
                 /// Decodes the payload as the inner type the type field names, within `limits`. The payload is
                 /// a nested sequence one level below this message's body; its fields count against
-                /// `max_fields` together with this message's own. The parsed fields are handed to the inner
-                /// message, so its unknown fields are not copied.
+                /// `max_fields` together with this message's own. It is parsed with this set's [`HINTS`],
+                /// so the inner type's Floats and Results read as such. The parsed fields are handed to the
+                /// inner message, so its unknown fields are not copied.
                 pub fn inner_with(
                     &self,
                     limits: #g::ParseLimits,
@@ -1359,6 +1559,160 @@ impl Generator<'_> {
             }
         }
     }
+
+    /// `Hints` and `HINTS`: the Float and Result fields of every type with an id (trove-schema makes
+    /// the types that share an id agree on them), lists of them included.
+    fn hints(&self) -> TokenStream {
+        let g = g();
+        // (type id, whether Results) -> the field numbers.
+        let mut table: BTreeMap<(u32, bool), BTreeSet<u32>> = BTreeMap::new();
+        for msg in self.set.messages() {
+            let Some(id) = msg.type_id() else {
+                continue;
+            };
+            for fd in &msg.fields {
+                let results = match fd.kind.hinted() {
+                    Some(FieldKind::F32) => false,
+                    Some(FieldKind::Result) => true,
+                    _ => continue,
+                };
+                table.entry((id, results)).or_default().insert(fd.num);
+            }
+        }
+        let arms = table.iter().map(|((id, results), nums)| {
+            let id = hex_id(*id);
+            let nums = field_pattern(nums);
+            let hint = if *results {
+                quote!(#g::Hint::Result)
+            } else {
+                quote!(#g::Hint::Float)
+            };
+            quote!((#id, #nums) => ::core::option::Option::Some(#hint),)
+        });
+        let kind = if table.is_empty() {
+            quote! {
+                fn kind(&self, _type_id: u32, _field: u32) -> ::core::option::Option<#g::Hint> {
+                    ::core::option::Option::None
+                }
+            }
+        } else {
+            quote! {
+                fn kind(&self, type_id: u32, field: u32) -> ::core::option::Option<#g::Hint> {
+                    match (type_id, field) {
+                        #(#arms)*
+                        _ => ::core::option::Option::None,
+                    }
+                }
+            }
+        };
+        quote! {
+            /// Which fields of this set's types are Floats and which are Results: every `f32` and `result`
+            /// field of every type with an id, and every list of them (a list's items take its field's
+            /// hint). `trove_codec`'s hinted parsers read a Float's wire 5 as four bytes, and a Result's
+            /// wire 6 as a code and a text, only where these say so.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+            pub struct Hints;
+
+            impl #g::WireHints for Hints {
+                #kind
+            }
+
+            /// This set's [`Hints`], for `trove_codec`'s `_hinted` parsers.
+            pub static HINTS: Hints = Hints;
+        }
+    }
+
+    /// The `net_events` module: a constant per event name, `component`, and `SIGNATURES` sorted by name.
+    fn net_events(&self) -> Result<TokenStream, GenError> {
+        let g = g();
+        let events: Vec<&NetEventDef> = self.set.net_events().collect();
+        let mut constants = Vec::with_capacity(events.len());
+        let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+        for event in &events {
+            let constant = net_event_const(&event.name).ok_or_else(|| {
+                self.err(format!(
+                    "net event `{}` gives no Rust constant name",
+                    event.name
+                ))
+            })?;
+            if let Some(other) = seen.insert(constant.clone(), &event.name) {
+                return Err(self.err(format!(
+                    "net events `{other}` and `{}` both give the constant {constant}",
+                    event.name
+                )));
+            }
+            let constant = format_ident!("{constant}");
+            let name = &event.name;
+            let doc = format!("`{name}`.");
+            constants.push(quote! {
+                #[doc = #doc]
+                pub const #constant: &str = #name;
+            });
+        }
+        let uses_kinds = events
+            .iter()
+            .flat_map(|e| e.params_handled.iter().chain(&e.params_sent))
+            .any(|list| !list.is_empty());
+        let lists = |lists: &[Vec<ParamKind>]| {
+            let lists = lists.iter().map(|list| {
+                let kinds = list.iter().map(|kind| {
+                    let kind = param_kind_ident(*kind);
+                    quote!(ParamKind::#kind)
+                });
+                quote!(&[#(#kinds),*])
+            });
+            quote!(&[#(#lists),*])
+        };
+        let entries = events.iter().map(|event| {
+            let name = &event.name;
+            let component = match event.component {
+                Some(c) => {
+                    let c = proc_macro2::Literal::u32_unsuffixed(c);
+                    quote!(::core::option::Option::Some(#c))
+                }
+                None => quote!(::core::option::Option::None),
+            };
+            let handled = lists(&event.params_handled);
+            let sent = lists(&event.params_sent);
+            quote! {
+                #g::NetEventSignature {
+                    name: #name,
+                    component: #component,
+                    handled: #handled,
+                    sent: #sent,
+                },
+            }
+        });
+        let import = if uses_kinds {
+            quote!(use #g::ParamKind;)
+        } else {
+            quote!()
+        };
+        Ok(quote! {
+            /// The net events of this schema set (`netevents.yaml`): `WORLD_NET_EVENT` carries an event by
+            /// name, its parameters in a `NetEventParams` blob.
+            pub mod net_events {
+                #import
+
+                /// The event names, the strings the client compares.
+                pub mod names {
+                    #(#constants)*
+                }
+
+                /// The component that handles event `name`, field 4 of `WORLD_NET_EVENT` (INFERRED: the
+                /// component's registry index), where the set knows it.
+                pub fn component(name: &str) -> ::core::option::Option<u32> {
+                    #g::net_event(SIGNATURES, name).and_then(|event| event.component)
+                }
+
+                /// Every event of the set, sorted by name, with the parameter lists the client's handlers
+                /// read and its senders write.
+                pub static SIGNATURES: &[#g::NetEventSignature] = &[
+                    #(#entries)*
+                ];
+            }
+        })
+    }
 }
 
 fn describe_kind(kind: &FieldKind) -> String {
@@ -1373,7 +1727,10 @@ fn describe_kind(kind: &FieldKind) -> String {
         FieldKind::Message { name } => format!("nested `{name}`"),
         FieldKind::Blob { codec } => format!("blob `{codec}`"),
         FieldKind::EnvelopePayload => "envelope payload".to_owned(),
+        FieldKind::F32 => "f32 (wire 5, four bytes)".to_owned(),
         FieldKind::F64 => "f64 (wire 5)".to_owned(),
+        FieldKind::Byte => "byte (wire 4)".to_owned(),
+        FieldKind::Result => "result (wire 6, a code and a text)".to_owned(),
         FieldKind::Struct {
             message: Some(name),
         } => format!("embedded `{name}` (wire 23)"),

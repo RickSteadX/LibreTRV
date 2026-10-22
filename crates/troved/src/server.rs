@@ -721,27 +721,30 @@ impl ServerBuilder {
         let entity_ids = EntityIds::new(self.content.highest_entity_id().saturating_add(1));
         let host_ids = entity_ids.clone();
         let admins: Vec<AccountId> = self.chat_accounts.clone();
-        let others = self.content.others_view();
-        match &others {
-            Some(view) => info!(
-                summary = %view.summary(),
-                "other players are shown with the generic profile's entity"
-            ),
-            None => info!("other players are shown with troved's minimal entity"),
+        // The players see each other as the entry content gives them (crate::world::host).
+        let entry_content = Arc::clone(&self.content);
+        if self.content.builds_players() {
+            info!("other players see each player's built entity, less what only its owner gets");
         }
         let (worlds, hub_map) = store
             .start_worlds(move |store| {
                 // Players at any distance, as the official server replicates them.
-                WorldHost::start(store, content, classes, None, map, starter_class).map(
-                    |(mut host, worlds)| {
-                        host.set_player_health(player_health);
-                        host.set_others_view(others);
-                        host.set_entity_ids(host_ids);
-                        host.set_admins(admins);
-                        let hub_map = host.hub_map();
-                        (host, (worlds, hub_map))
-                    },
+                WorldHost::start(
+                    store,
+                    content,
+                    entry_content,
+                    classes,
+                    None,
+                    map,
+                    starter_class,
                 )
+                .map(|(mut host, worlds)| {
+                    host.set_player_health(player_health);
+                    host.set_entity_ids(host_ids);
+                    host.set_admins(admins);
+                    let hub_map = host.hub_map();
+                    (host, (worlds, hub_map))
+                })
             })
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;

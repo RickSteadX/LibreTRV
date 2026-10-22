@@ -25,10 +25,11 @@ pub const END_MARKER: u8 = 0x0F;
 /// The wire number of the end marker.
 pub const WIRE_END: u8 = 15;
 
-/// Wire numbers and their payloads (docs/research/s1-gameplay-messages.md section 8 for 5, 23 and 31).
+/// Wire numbers and their payloads (docs/research/s1-gameplay-messages.md section 8 for 5, 23 and 31;
+/// docs/research/protocol-map/encoding.md section 2 for the exe's own readers and writers).
 ///
-/// Every other wire (4, and the extended wires 7, 39, 47, 55 and 63) has no known payload; parsing stops
-/// at it, since a wrong guess would desynchronize the rest of the sequence.
+/// Every other wire (the extended wires 7, 39, 47, 55 and 63) has no known payload; parsing stops at it,
+/// since a wrong guess would desynchronize the rest of the sequence.
 pub mod wires {
     /// No payload; the value is 0.
     pub const ZERO: u8 = 0;
@@ -38,11 +39,16 @@ pub mod wires {
     pub const ZIGZAG: u8 = 2;
     /// Unsigned varint.
     pub const VARINT: u8 = 3;
-    /// Never seen, in P1 or in S1; its payload is unknown and parsing stops there.
-    pub const UNKNOWN4: u8 = 4;
-    /// Exactly eight bytes, a little-endian IEEE-754 double (OBSERVED in S1).
+    /// Exactly one byte: a Byte other than 0 and 1, which travel as wires 0 and 1 (FACT,
+    /// `FUN_1409fa110`).
+    pub const BYTE: u8 = 4;
+    /// Exactly eight bytes, a little-endian IEEE-754 double (OBSERVED in S1), or four, a float (FACT: the
+    /// writers `FUN_1409fa130` and `FUN_1409fa160`, the readers `FUN_1409f4fb0` and `FUN_1409f5000`).
+    /// The wire does not tell which; only the schema does (`crate::raw::Hint::Float`).
     pub const F64: u8 = 5;
-    /// Varint length, then that many bytes.
+    /// Varint length, then that many bytes. A Result field instead carries a zigzag code, a varint length
+    /// and the text, with no length in front of the whole (FACT, `FUN_1409fa050`); only the schema tells
+    /// it apart (`crate::raw::Hint::Result`).
     pub const BYTES: u8 = 6;
     /// Extended form: an embedded typed message, a varint type id and then that type's field sequence
     /// closed by its own `0x0F`, with no length prefix (OBSERVED in S1).
@@ -220,7 +226,7 @@ impl<'a> Reader<'a> {
         Ok(byte)
     }
 
-    /// Reads a little-endian u32.
+    /// Reads a little-endian u32 (the bits of a four-byte wire-5 float, too).
     pub fn read_u32_le(&mut self) -> Result<u32, WireError> {
         let bytes = self.read_slice(4)?;
         let mut array = [0u8; 4];

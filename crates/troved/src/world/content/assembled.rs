@@ -6,8 +6,8 @@ use std::sync::Arc;
 use trove_codec::RawMessage;
 
 use super::{
-    CapturedEntryContent, ComponentStubs, EntryContext, OtherView, OtherViewError, PlayerProfile,
-    ProfileTemplate, WorldEntryContent,
+    CapturedEntryContent, ComponentStubs, EntryContext, OtherView, OtherViewError, OwnIds,
+    PlayerProfile, ProfileTemplate, WorldEntryContent,
 };
 
 /// Why an entry file and a profile template do not go together.
@@ -41,7 +41,10 @@ pub enum AssembledError {
 /// template's ([`ProfileTemplate::max_health`]), and the template's starter class makes classes
 /// owned ([`WorldEntryContent::starter_class`]). The other players see each player through the
 /// template's [`OtherView`], its private components cut to the strangers' stubs when
-/// [`AssembledEntryContent::with_stubs`] gives them.
+/// [`AssembledEntryContent::with_stubs`] gives them ([`WorldEntryContent::others_entity`]; the
+/// social id stays the template's), and a class switch as the view's ability bar, the starter's
+/// whatever the class, and its class component
+/// ([`WorldEntryContent::class_change_components`]).
 pub struct AssembledEntryContent {
     shared: Arc<CapturedEntryContent>,
     profile: Arc<ProfileTemplate>,
@@ -166,27 +169,39 @@ impl WorldEntryContent for AssembledEntryContent {
         Some(self.profile.starter_class())
     }
 
-    fn others_view(&self) -> Option<Arc<OtherView>> {
-        Some(Arc::clone(&self.others))
+    fn others_entity(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+        _social_id: i64,
+    ) -> Option<Vec<u8>> {
+        Some(self.others.render(profile, ids))
+    }
+
+    fn class_change_components(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+    ) -> Option<Vec<(u64, Vec<u8>)>> {
+        self.others.class_change(profile.active_class, ids)
     }
 }
 
+/// A synthetic shared entry and generic profile for the tests of other modules: made-up bodies
+/// only.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use trove_codec::generated::p1_103_455 as wire;
     use trove_codec::typed::Message;
-    use trove_codec::{RawField, RawValue};
-    use trove_content::binfab;
-    use trove_store::WorldKind;
+    use trove_codec::{RawField, RawMessage};
 
-    use super::super::profile::testing;
+    use super::super::others::testing as stubs;
+    use super::super::profile::testing as profile;
     use super::super::spawns::testing::base64;
     use super::*;
-    use crate::protocol;
 
-    const MARKER: &[u8] = b"zq.template.marker.assembled";
-
-    fn line(phase: &str, message: &RawMessage, extra: &str) -> String {
+    /// A line of an entry file holding `message` of `phase`, `extra` added to its record.
+    pub(crate) fn line(phase: &str, message: &RawMessage, extra: &str) -> String {
         format!(
             r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}"{extra}}}"#,
             message.type_id,
@@ -196,7 +211,7 @@ mod tests {
 
     /// A shared entry: `WORLD_DATA`, then the own `WORLD_LOCAL_PLAYER_LOADED` without field 2,
     /// marked as the template's, and a message after it.
-    fn shared_lines(own: u64) -> Vec<String> {
+    pub(crate) fn shared_lines(own: u64) -> Vec<String> {
         let data = RawMessage {
             type_id: wire::WorldData::TYPE_ID,
             fields: vec![RawField::int(0, -81_000)],
@@ -231,6 +246,41 @@ mod tests {
             r#"{"type":"end","messages":3}"#.to_owned(),
         ]
     }
+
+    /// The shared entry of the synthetic templates' capture ([`shared_lines`]), which also takes
+    /// players troved builds.
+    pub(crate) fn shared_entry() -> Arc<CapturedEntryContent> {
+        let (_dir, path) = profile::write(&shared_lines(profile::CAPTURED_OWN));
+        Arc::new(CapturedEntryContent::load(&path).unwrap())
+    }
+
+    /// The synthetic generic profile whose kept component holds `marker`, on its shared entry,
+    /// its others' view cut to the stub file of `stubs` (`(component, body, modal)`).
+    pub(crate) fn content(
+        marker: &'static [u8],
+        stubs: &[(u64, Vec<u8>, bool)],
+    ) -> AssembledEntryContent {
+        AssembledEntryContent::new(shared_entry(), Arc::new(profile::template(marker)))
+            .unwrap()
+            .with_stubs(&stubs::stubs(stubs))
+            .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trove_codec::generated::p1_103_455 as wire;
+    use trove_codec::typed::Message;
+    use trove_codec::{RawField, RawValue};
+    use trove_content::binfab;
+    use trove_store::WorldKind;
+
+    use super::super::profile::testing;
+    use super::testing::{line, shared_lines};
+    use super::*;
+    use crate::protocol;
+
+    const MARKER: &[u8] = b"zq.template.marker.assembled";
 
     fn shared(lines: &[String]) -> Result<CapturedEntryContent, super::super::CapturedError> {
         let (_dir, path) = testing::write(lines);
@@ -392,5 +442,35 @@ mod tests {
             AssembledEntryContent::new(captured, Arc::new(testing::template(MARKER))).unwrap_err(),
             AssembledError::NotShared
         );
+    }
+
+    #[test]
+    fn the_others_see_players_and_class_switches_through_the_others_view() {
+        let stub = vec![0x00, 0x01, 0x1e];
+        let content = super::testing::content(MARKER, &[(0x84, stub.clone(), true)]);
+        let profile = PlayerProfile::new("Zq Alice", 6, [4.5, 90.0, -5.5])
+            .facing(1.5)
+            .with_health(Some(617.25));
+        let ids = OwnIds {
+            entity: 500,
+            embedded: vec![7_001, 7_002, 7_003],
+        };
+        // The player: the others' view rendered for it, whatever the social id (the template's
+        // stays).
+        let blob = content.others_entity(&profile, &ids, 7).unwrap();
+        assert_eq!(blob, content.others().render(&profile, &ids));
+        assert_eq!(content.others_entity(&profile, &ids, 8), Some(blob.clone()));
+        let others = binfab::parse_entity(&blob).unwrap();
+        assert_eq!(others.component(0x84), Some(stub.as_slice()), "the stub");
+        // A class switch: the view's ability bar with the player's ids, then its class component
+        // with the class, as the others' entity holds them.
+        let change = content.class_change_components(&profile, &ids).unwrap();
+        let kinds: Vec<u64> = change.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, [0x194, 0x14]);
+        for (kind, body) in &change {
+            assert_eq!(others.component(*kind), Some(body.as_slice()), "{kind:#x}");
+        }
+        let class = binfab::parse_sections(&change[1].1);
+        assert_eq!(class.root().unwrap().get(2).unwrap().as_zigzag(), Some(6));
     }
 }

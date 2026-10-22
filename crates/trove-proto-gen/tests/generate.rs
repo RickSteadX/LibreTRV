@@ -104,6 +104,14 @@ fn tiny_schema_generates_valid_deterministic_code() {
         "pub field: ::core::option::Option<::std::string::String>,",
         "for __field in __fields {",
         "/// Field 4: u8, optional. Constant 3 whenever the field is sent (the notes say where it was seen); the default leaves it out.",
+        // The envelope parses its payload with the set's hints; a set without floats, results or net
+        // events has an empty hint table and an empty `net_events`.
+        "__budget.parse_nested_hinted(&self.body.0, type_id, &HINTS)",
+        "_type_id: u32,",
+        "-> ::core::option::Option<::trove_codec::__gen::Hint> { ::core::option::Option::None }",
+        "pub static HINTS: Hints = Hints;",
+        "pub mod names {}",
+        "pub static SIGNATURES: &[::trove_codec::__gen::NetEventSignature] = &[];",
     ] {
         // prettyplease decides where lines break, so compare without whitespace.
         let flat: String = code.split_whitespace().collect();
@@ -172,6 +180,153 @@ fn doubles_structs_and_lists_generate() {
     }
     // An unnamed struct has no derived Default.
     assert!(!code.contains("#[derive(Clone, PartialEq, Eq, Default)]\npub struct Ping {"));
+}
+
+/// Floats, bytes and results, defaults (taken for an absent field, and the start of `Default`), the hint
+/// table and the net events.
+#[test]
+fn floats_bytes_results_defaults_hints_and_net_events_generate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = MESSAGES.replace(
+        "    - {num: 5, name: field, kind: string, optional: true}\n",
+        "    - {num: 5, name: field, kind: string, optional: true}
+    - {num: 6, name: speed, kind: f32, default: 1.0}
+    - {num: 7, name: level, kind: byte}
+    - {num: 8, name: outcome, kind: result, sensitive: secret, optional: true}
+    - {num: 9, name: speeds, kind: list, items: {kind: f32}}
+    - {num: 10, name: label, kind: string, default: \"x\"}
+    - {num: 11, name: empty, kind: byte, default: 0}
+",
+    );
+    write_set(dir.path(), "tiny-4", &messages);
+    fs::write(
+        dir.path().join("tiny-4/netevents.yaml"),
+        "SetRotationLocal:\n  component: 23\n  params_handled:\n    - [quaternion]\n  params_sent:\n    - []\n",
+    )
+    .expect("write");
+    let set = SchemaSet::load(dir.path().join("tiny-4")).unwrap_or_else(|err| panic!("{err}"));
+    let code = generate_set(&set).expect("generates");
+    syn::parse_file(&code).expect("output parses as Rust");
+    let flatten = |text: &str| -> String {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace(",)", ")")
+            .replace(",>", ">")
+            .replace(",}", "}")
+    };
+    let flat = flatten(&code);
+    for needle in [
+        "pub speed: ::trove_codec::__gen::F32Bits,",
+        "pub level: u8,",
+        "pub outcome: ::core::option::Option<::trove_codec::__gen::ResultValue>,",
+        "pub speeds: ::std::vec::Vec<::trove_codec::__gen::F32Bits>,",
+        "::trove_codec::__gen::f32_from(M, \"speed\", &__field.value)?",
+        "::trove_codec::__gen::byte_from(M, \"level\", &__field.value)?",
+        "::trove_codec::__gen::result_from(M, \"outcome\", &__field.value)?",
+        "::trove_codec::__gen::f32_from(M, \"speeds\", __item)",
+        "::trove_codec::__gen::RawField::new(6, ::trove_codec::__gen::f32_raw(*__value))",
+        "::trove_codec::__gen::RawField::new(7, ::trove_codec::__gen::byte_raw(*__value))",
+        "::trove_codec::__gen::RawField::new(8, ::trove_codec::__gen::result_raw(__value))",
+        // An absent field takes its default.
+        "speed: speed.unwrap_or(::trove_codec::__gen::F32Bits::from_bits(0x3F80_0000)),",
+        "label: label.unwrap_or_else(|| ::std::string::String::from(\"x\")),",
+        "empty: empty.unwrap_or_default(),",
+        "level: ::trove_codec::__gen::required(M, \"level\", level)?,",
+        // `Default` starts from the defaults.
+        "/// The schema's constants and defaults where it has them, empty values elsewhere.",
+        "speed: ::trove_codec::__gen::F32Bits::from_bits(0x3F80_0000),",
+        "label: ::std::string::String::from(\"x\"),",
+        "/// Field 6: f32 (wire 5, four bytes). Default 1.0, which an absent field holds",
+        "/// Field 7: byte (wire 4).",
+        "/// Field 8: result (wire 6, a code and a text), optional, secret (masked in Debug).",
+        "::trove_codec::__gen::Masked(&self.outcome, ::trove_codec::__gen::Sensitivity::Secret)",
+        // The hint table: PING's floats (a list of them by the list field) and its result.
+        "impl ::trove_codec::__gen::WireHints for Hints {",
+        "(0x0000_0001, 6 | 9) => { ::core::option::Option::Some(::trove_codec::__gen::Hint::Float) }",
+        "(0x0000_0001, 8) => { ::core::option::Option::Some(::trove_codec::__gen::Hint::Result) }",
+        "pub static HINTS: Hints = Hints;",
+        // The net events.
+        "pub mod net_events {",
+        "use ::trove_codec::__gen::ParamKind;",
+        "pub const SET_ROTATION_LOCAL: &str = \"SetRotationLocal\";",
+        "::trove_codec::__gen::net_event(SIGNATURES, name).and_then(|event| event.component)",
+        "name: \"SetRotationLocal\", component: ::core::option::Option::Some(23), handled: &[&[ParamKind::Quaternion]], sent: &[&[]]",
+    ] {
+        let needle_flat = flatten(needle);
+        assert!(
+            flat.contains(&needle_flat),
+            "missing {needle:?} in:\n{code}"
+        );
+    }
+}
+
+/// The hint table matches a run of three or more consecutive fields as a range, as clippy's
+/// `manual_range_patterns` wants it, and shorter runs field by field.
+#[test]
+fn hinted_runs_become_ranges() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = MESSAGES.replace(
+        "    - {num: 5, name: field, kind: string, optional: true}\n",
+        "    - {num: 5, name: field, kind: string, optional: true}
+    - {num: 6, name: x, kind: f32, optional: true}
+    - {num: 7, name: y, kind: f32, optional: true}
+    - {num: 8, name: z, kind: f32, optional: true}
+    - {num: 10, name: u, kind: f32, optional: true}
+    - {num: 11, name: v, kind: f32, optional: true}
+    - {num: 12, name: first, kind: result, optional: true}
+    - {num: 13, name: second, kind: result, optional: true}
+",
+    );
+    let set = write_set(dir.path(), "tiny-5", &messages);
+    let code = generate_set(&set).expect("generates");
+    syn::parse_file(&code).expect("output parses as Rust");
+    let flat: String = code.split_whitespace().collect();
+    for needle in ["(0x0000_0001,6..=8|10|11)=>", "(0x0000_0001,12|13)=>"] {
+        assert!(flat.contains(needle), "missing {needle:?} in:\n{code}");
+    }
+}
+
+/// Generated names a schema could collide with: a message named HINTS, and net events whose names give
+/// one constant.
+#[test]
+fn hints_and_net_event_constants_are_claimed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let messages = format!("{MESSAGES}\nHINTS:\n  fields: []\n");
+    let types = format!(
+        "{TYPES}\nHINTS:\n  id: \"0x00000003\"\n  direction: c2s\n  connection: as\n  provenance: {{source: t}}\n"
+    );
+    let set_dir = dir.path().join("hints");
+    fs::create_dir_all(set_dir.join("messages")).expect("mkdir");
+    fs::write(
+        set_dir.join("schema.yaml"),
+        "name: hints\nstatus: provisional\n",
+    )
+    .expect("write");
+    fs::write(set_dir.join("types.yaml"), types).expect("write");
+    fs::write(set_dir.join("inner_types.yaml"), INNER).expect("write");
+    fs::write(set_dir.join("messages/all.yaml"), messages).expect("write");
+    let set = SchemaSet::load(&set_dir).unwrap_or_else(|err| panic!("{err}"));
+    match generate_set(&set) {
+        Err(GenError::Schema { message, .. }) => assert!(message.contains("Hints"), "{message}"),
+        other => panic!("expected a collision, got {:?}", other.map(|_| "code")),
+    }
+
+    write_set(dir.path(), "events", MESSAGES);
+    fs::write(
+        dir.path().join("events/netevents.yaml"),
+        "SetUI: {}\nSetUi: {}\n",
+    )
+    .expect("write");
+    let set = SchemaSet::load(dir.path().join("events")).unwrap_or_else(|err| panic!("{err}"));
+    match generate_set(&set) {
+        Err(GenError::Schema { message, .. }) => {
+            assert!(
+                message.contains("both give the constant SET_UI"),
+                "{message}"
+            )
+        }
+        other => panic!("expected a collision, got {:?}", other.map(|_| "code")),
+    }
 }
 
 #[test]

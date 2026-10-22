@@ -9,34 +9,42 @@
 //! - account ids map to stable pseudonyms 10000001, 10000002, ... per distinct value;
 //! - personal text becomes `player<k>@example.invalid` when the whole text is one email address
 //!   ([`is_email_address`]), otherwise `player<k>` (a chat line that holds an address, too);
-//! - envelope payloads and nested messages are redacted recursively with their own schema;
+//! - envelope payloads and nested messages are redacted recursively with their own schema, parsed under
+//!   the set's hints for the type id the schema lays them out as ([`nested_type_id`]: an envelope's
+//!   inner type by its type field, a `message` field's type when it has an id), so that their Floats
+//!   and Results parse;
 //! - embedded structs (wire 23) are redacted with the schema of the type their field names, or else of the
 //!   type their id names ([`trove_schema::SchemaSet::embedded_message`]); list items (wire 31) with the
 //!   list's item kind. A mark on a struct or list field applies to every value inside it. Under `personal`
 //!   only text and bytes are rewritten (integers only where they equal a known account id or token, and
-//!   booleans and doubles stay); under `secret` or `account_id` a double becomes 0 and a boolean stays. A
-//!   struct whose type id is not the type its field names is laid out by its id, under the strongest mark
-//!   the named type carries ([`trove_schema::SchemaSet::strongest_sensitivity`]);
+//!   booleans, single bytes, floats and doubles stay); under `secret` or `account_id` a double, a float or
+//!   a single byte (wire 4) becomes 0 and a boolean stays, and in a field of kind `byte`, `f32` or `f64`
+//!   a 0 or 1 that travelled as wire 0 or 1 becomes wire 0. None of these is learned. A result's text
+//!   (wire 6, parsed under [`crate::Hint::Result`]) is learned and rewritten as any text is, and its code
+//!   stays. A struct whose type id is not the type its field names is laid out by its id, under the
+//!   strongest mark the named type carries ([`trove_schema::SchemaSet::strongest_sensitivity`]);
 //! - a blob whose layout marks parts of itself ([`crate::blob`], an entity's name inside a zlib blob, say)
 //!   has those parts learned and overwritten in place with the same length, and its transform redone; one
 //!   whose marked parts cannot be found is dropped;
-//! - as a second line of defence, every other wire-6 value is scanned for the original values seen so far
-//!   in the capture (marked values, plus a ticket's signature, `<token>` and `<ipAddress>`; not text of
-//!   fewer than three distinct byte values, nor free text such as a short chat line that is not specific
-//!   enough, [`is_specific_free_text`]) and for ticket-shaped text, which are overwritten in place with
-//!   the same length, and integers equal to a known account id or token are replaced too (also in fields
-//!   marked personal, which only rewrite text).
+//! - as a second line of defence, every other wire-6 value (a result's text too) is scanned for the
+//!   original values seen so far in the capture (marked values, plus a ticket's signature, `<token>` and
+//!   `<ipAddress>`; not text of fewer than three distinct byte values, nor free text such as a short chat
+//!   line that is not specific enough, [`is_specific_free_text`]) and for ticket-shaped text, which are
+//!   overwritten in place with the same length, and integers equal to a known account id or token are
+//!   replaced too (also in fields marked personal, which only rewrite text).
 //!
-//! Unknown wire-6 values that parse as field sequences are read as such by both passes alike, so a marked
-//! value inside them (in an embedded struct whose id the schema set knows) is learned before anything is
-//! rewritten. A nested sequence that has to be re-encoded is checked against its own bytes: one that is not
-//! its canonical encoding would change bytes that nothing targeted, and [`RedactionReport::non_canonical`]
-//! counts it, so that a caller that must keep every other byte can drop the message.
+//! Unknown wire-6 values that parse as field sequences are read as such by both passes alike, without
+//! hints (a guess has no type id), so a marked value inside them (in an embedded struct whose id the
+//! schema set knows) is learned before anything is rewritten. A nested sequence that has to be
+//! re-encoded is checked against its own bytes: one that is not its canonical encoding would change bytes
+//! that nothing targeted, and [`RedactionReport::non_canonical`] counts it, so that a caller that must
+//! keep every other byte can drop the message.
 //!
 //! [`Pseudonyms`] is shared across a capture, so values stay consistent across messages and connections.
 //! [`Redactor::learn`] runs the first pass alone: a capture tool that learns from every message before
 //! rewriting any also scrubs values that appear unmarked before their marked occurrence.
-//! [`Redactor::apply_payload`] redacts a whole segment payload and drops what does not parse.
+//! [`Redactor::apply_payload`] redacts a whole segment payload, split under the schema set's own hints
+//! (its Floats and Results), and drops what does not parse.
 //! Known limits: values inside zlib-compressed blobs are not scanned (only their marked parts are found),
 //! and a sensitive value whose field the schema does not mark is only caught when the same value also
 //! appears in a marked field.
@@ -61,7 +69,8 @@ use zeroize::Zeroize;
 
 use crate::limits::{FieldBudget, ParseLimits, field_vec, value_vec};
 use crate::raw::{
-    self, F64Bits, RawField, RawMessage, RawValue, encode_fields, split_messages_with,
+    self, F32Bits, F64Bits, Hint, RawField, RawMessage, RawValue, ResultValue, WireHints,
+    encode_fields, split_messages_hinted_with,
 };
 use crate::secret::Secret;
 use crate::ticket::{GlyphTicket, mint_local_ticket, scrub_candidates};
@@ -453,6 +462,29 @@ pub struct RedactionReport {
     pub notes: Vec<String>,
 }
 
+/// A schema set's own hints, the ones its generated `HINTS` table holds: a field of a type is a Float
+/// or a Result where a type with that id names it `f32` or `result`, or a list of them
+/// ([`FieldKind::hinted`]). trove-schema makes the types that share an id agree on the fields they both
+/// name, so the first that names the field answers: the top-level type, else an inner type.
+impl WireHints for SchemaSet {
+    fn kind(&self, type_id: u32, field: u32) -> Option<Hint> {
+        // The top-level type with the id, else the first inner type; the other inner types with the
+        // id only when that one does not name the field.
+        let first = self.embedded_message(type_id)?;
+        let fd = first.field(field).or_else(|| {
+            self.inner_types()
+                .filter(|t| t.id == type_id)
+                .filter_map(|t| self.message(&t.name))
+                .find_map(|def| def.field(field))
+        })?;
+        match fd.kind.hinted()? {
+            FieldKind::F32 => Some(Hint::Float),
+            FieldKind::Result => Some(Hint::Result),
+            _ => None,
+        }
+    }
+}
+
 /// Redacts messages with a schema set.
 #[derive(Debug, Clone, Copy)]
 pub struct Redactor;
@@ -557,10 +589,12 @@ impl Redactor {
 
     /// Redacts a whole segment payload (messages back to back, see [`crate::split_messages`]).
     ///
-    /// Every message that parses is learned from first, then rewritten as by [`Redactor::apply`] and
-    /// re-encoded in order. Bytes that do not form a well-formed message are dropped and reported: without
-    /// a parse nothing tells which of them are sensitive (a login message with a field this codec cannot
-    /// parse still holds a ticket), so they never reach the output.
+    /// The payload is split under the schema set's own hints ([`WireHints`] for [`SchemaSet`]), so the
+    /// Floats and Results of its types parse. Every message that parses is learned from first, then
+    /// rewritten as by [`Redactor::apply`] and re-encoded in order. Bytes that do not form a well-formed
+    /// message are dropped and reported: without a parse nothing tells which of them are sensitive (a
+    /// login message with a field this codec cannot parse still holds a ticket), so they never reach the
+    /// output.
     pub fn apply_payload(
         schema: &SchemaSet,
         payload: impl Into<Bytes>,
@@ -569,10 +603,10 @@ impl Redactor {
         Self::apply_payload_with_limits(schema, payload, pseudonyms, ParseLimits::UNLIMITED)
     }
 
-    /// [`Redactor::apply_payload`] within `limits`. The payload is split with [`split_messages_with`],
-    /// so a message with too many fields, and everything after [`ParseLimits::max_messages`] items,
-    /// is dropped and reported like any bytes that do not parse. Each message is redacted as by
-    /// [`Redactor::apply_with_limits`].
+    /// [`Redactor::apply_payload`] within `limits`. The payload is split with
+    /// [`split_messages_hinted_with`] under the set's hints, so a message with too many fields, and
+    /// everything after [`ParseLimits::max_messages`] items, is dropped and reported like any bytes that
+    /// do not parse. Each message is redacted as by [`Redactor::apply_with_limits`].
     pub fn apply_payload_with_limits(
         schema: &SchemaSet,
         payload: impl Into<Bytes>,
@@ -580,7 +614,7 @@ impl Redactor {
         limits: ParseLimits,
     ) -> (Vec<u8>, RedactionReport) {
         let payload = payload.into();
-        let items: Vec<_> = split_messages_with(payload.clone(), limits).collect();
+        let items: Vec<_> = split_messages_hinted_with(payload.clone(), schema, limits).collect();
         for message in items.iter().filter_map(|item| item.message.as_ref().ok()) {
             Self::learn_with_limits(schema, message, pseudonyms, limits);
         }
@@ -658,6 +692,14 @@ fn list_items(kind: Option<&FieldKind>) -> Option<&FieldKind> {
     }
 }
 
+/// Whether a kind holds a number the redactor has no pseudonym for: a byte, a float or a double.
+fn is_number_kind(kind: Option<&FieldKind>) -> bool {
+    matches!(
+        kind,
+        Some(FieldKind::Byte | FieldKind::F32 | FieldKind::F64)
+    )
+}
+
 /// The integer type of an integer kind.
 fn int_type(kind: Option<&FieldKind>) -> Option<IntType> {
     match kind {
@@ -666,13 +708,50 @@ fn int_type(kind: Option<&FieldKind>) -> Option<IntType> {
     }
 }
 
-fn inner_type_id(def: &MessageDef, fields: &[RawField]) -> u32 {
+/// The inner type id an envelope's type field gives among `fields`, when it holds one.
+fn type_field_id(def: &MessageDef, fields: &[RawField]) -> Option<u32> {
     def.envelope
         .as_ref()
         .and_then(|env| fields.iter().find(|f| f.num == env.type_field))
         .and_then(|f| f.value.as_int())
         .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(0)
+}
+
+fn inner_type_id(def: &MessageDef, fields: &[RawField]) -> u32 {
+    type_field_id(def, fields).unwrap_or(0)
+}
+
+/// The type id the nested field sequence of field `fd` is laid out as, in a sequence laid out as `def`
+/// whose fields are `siblings`: for an envelope's payload, the inner type its type field names (listed
+/// for the envelope or not), and for a `message` field, the type it names when that type has an id. A
+/// parse asks the set's hints ([`WireHints`] for [`SchemaSet`]) under that id, so the sequence's Floats
+/// and Results read as such. `None` for every other field, and for a payload whose type field is
+/// absent: a wire-6 value the schema gives no type id, which a walker that guesses it is a field
+/// sequence parses without hints.
+pub fn nested_type_id(
+    schema: &SchemaSet,
+    def: &MessageDef,
+    fd: &FieldDef,
+    siblings: &[RawField],
+) -> Option<u32> {
+    match &fd.kind {
+        FieldKind::EnvelopePayload => type_field_id(def, siblings),
+        FieldKind::Message { name } => schema.message(name).and_then(MessageDef::type_id),
+        _ => None,
+    }
+}
+
+/// [`nested_type_id`] for field `num` of a sequence of type `type_id` whose fields are `siblings`, laid
+/// out as [`SchemaSet::embedded_message`] gives the id: for walkers that know a sequence by its type id
+/// alone (a message, a struct, an envelope's inner message).
+pub fn nested_type_id_in(
+    schema: &SchemaSet,
+    type_id: u32,
+    num: u32,
+    siblings: &[RawField],
+) -> Option<u32> {
+    let def = schema.embedded_message(type_id)?;
+    nested_type_id(schema, def, def.field(num)?, siblings)
 }
 
 /// The definition of a nested field sequence: the struct of a `message` field, or the inner type an
@@ -779,9 +858,13 @@ impl Ctx<'_, '_> {
         fields.get(..keep).unwrap_or_default()
     }
 
-    /// Scans a nested sequence one level below the current one, within the budget.
-    fn scan_nested(&mut self, bytes: &Bytes) -> raw::FieldScan {
-        self.budget.scan_nested(bytes)
+    /// Scans a nested sequence one level below the current one, within the budget: laid out as type
+    /// `layout` ([`nested_type_id`]) under the set's hints, or without hints when it has no type id.
+    fn scan_nested(&mut self, bytes: &Bytes, layout: Option<u32>) -> raw::FieldScan {
+        match layout {
+            Some(type_id) => self.budget.scan_nested_hinted(bytes, type_id, self.schema),
+            None => self.budget.scan_nested(bytes),
+        }
     }
 
     /// Why the contents of a struct or list at `depth` may not be walked: below [`MAX_DEPTH`] or the
@@ -814,13 +897,14 @@ impl Ctx<'_, '_> {
             match (fd, def, raw.value.as_bytes()) {
                 (Some(fd), Some(def), Some(bytes)) if is_nested_kind(&fd.kind) => {
                     let nested = nested_def(self.schema, def, fd, fields);
-                    self.learn_nested(nested, bytes, depth, floor);
+                    let layout = nested_type_id(self.schema, def, fd, fields);
+                    self.learn_nested(nested, layout, bytes, depth, floor);
                 }
                 // An unknown field that reads as a nested sequence, as the rewrite reads it.
                 (None, _, Some(bytes))
                     if class == Sensitivity::None && guesses_sequence(bytes, depth) =>
                 {
-                    self.learn_nested(None, bytes, depth, Sensitivity::None);
+                    self.learn_nested(None, None, bytes, depth, Sensitivity::None);
                 }
                 _ => self.learn_value(
                     fd.map(|f| &f.kind),
@@ -833,15 +917,17 @@ impl Ctx<'_, '_> {
         }
     }
 
-    /// Learns a nested field sequence laid out as `def`, one level below `depth`.
+    /// Learns a nested field sequence laid out as `def` (parsed as type `layout`, see
+    /// [`nested_type_id`]), one level below `depth`.
     fn learn_nested(
         &mut self,
         def: Option<&MessageDef>,
+        layout: Option<u32>,
         bytes: &Bytes,
         depth: usize,
         floor: Sensitivity,
     ) {
-        let scan = self.scan_nested(bytes);
+        let scan = self.scan_nested(bytes, layout);
         self.budget.enter();
         self.learn_fields(def, &scan.fields, depth + 1, floor);
         self.budget.leave();
@@ -877,14 +963,15 @@ impl Ctx<'_, '_> {
                     match (item_kind, item.as_bytes()) {
                         (Some(FieldKind::Message { name }), Some(bytes)) => {
                             let nested = self.schema.message(name);
-                            self.learn_nested(nested, bytes, depth + 1, class);
+                            let layout = nested.and_then(MessageDef::type_id);
+                            self.learn_nested(nested, layout, bytes, depth + 1, class);
                         }
                         // An item without a schema that reads as a nested sequence, as the rewrite
                         // reads it.
                         (None, Some(bytes))
                             if class == Sensitivity::None && guesses_sequence(bytes, depth + 1) =>
                         {
-                            self.learn_nested(None, bytes, depth + 1, Sensitivity::None);
+                            self.learn_nested(None, None, bytes, depth + 1, Sensitivity::None);
                         }
                         _ => self.learn_value(item_kind, class, false, item, depth + 1),
                     }
@@ -900,15 +987,29 @@ impl Ctx<'_, '_> {
                         self.learn_part(part_class, part);
                     }
                 }
-                // A boolean has no pseudonym: it stays as it is under any mark.
-                if kind != Some(&FieldKind::Bool) {
-                    self.learn_leaf(class, free_text, leaf);
-                }
+                self.learn_leaf(kind, class, free_text, leaf);
             }
         }
     }
 
-    fn learn_leaf(&mut self, class: Sensitivity, free_text: bool, value: &RawValue) {
+    /// Learns a value of `kind` (`None` without a schema) marked `class`.
+    fn learn_leaf(
+        &mut self,
+        kind: Option<&FieldKind>,
+        class: Sensitivity,
+        free_text: bool,
+        value: &RawValue,
+    ) {
+        // A boolean, a byte, a float or a double has no pseudonym: under a mark it stays as it is or
+        // becomes 0. Nor is it learned, not even a 0 or 1 that travelled as an integer on wire 0 or 1.
+        if kind == Some(&FieldKind::Bool) || is_number_kind(kind) {
+            return;
+        }
+        // A result's text is learned as any text is.
+        if let RawValue::Result(result) = value {
+            let text = RawValue::Bytes(result.text.clone());
+            return self.learn_leaf(kind, class, free_text, &text);
+        }
         match class {
             Sensitivity::None => {}
             Sensitivity::AccountId => match value {
@@ -1013,8 +1114,10 @@ impl Ctx<'_, '_> {
                 }
                 (RawValue::Bytes(bytes), Some(fd), Some(def)) if is_nested_kind(&fd.kind) => {
                     let nested = nested_def(self.schema, def, fd, fields);
+                    let layout = nested_type_id(self.schema, def, fd, fields);
                     Some(RawValue::Bytes(self.rewrite_nested(
                         nested,
+                        layout,
                         bytes,
                         &fpath,
                         depth + 1,
@@ -1116,6 +1219,7 @@ impl Ctx<'_, '_> {
                 let nested = self.schema.message(name);
                 Some(RawValue::Bytes(self.rewrite_nested(
                     nested,
+                    nested.and_then(MessageDef::type_id),
                     bytes,
                     path,
                     depth + 1,
@@ -1177,6 +1281,15 @@ impl Ctx<'_, '_> {
         raw: &RawValue,
         path: &str,
     ) -> RawValue {
+        // A result's text is marked as any text is; its code stays.
+        if let RawValue::Result(result) = raw {
+            let text = RawValue::Bytes(result.text.clone());
+            let text = self.rewrite_sensitive(class, fd, kind, &text, path);
+            return RawValue::Result(Box::new(ResultValue {
+                code: result.code,
+                text: text.as_bytes().cloned().unwrap_or_default(),
+            }));
+        }
         // Personal marks cover text (emails, names). An integer there is no personal text, but it may still
         // be a known account id or token, exactly as in an unmarked field.
         if class == Sensitivity::Personal && raw.as_bytes().is_none() {
@@ -1185,6 +1298,12 @@ impl Ctx<'_, '_> {
         // A boolean has no pseudonym, and a placeholder would not decode as one.
         if kind == Some(&FieldKind::Bool) {
             return raw.clone();
+        }
+        // Nor does a byte, a float or a double: it becomes 0 (below, on its own wire). One that travelled
+        // as wire 0 or 1, the kind's 0 or 1, becomes wire 0, which the kind reads as 0.
+        if is_number_kind(kind) && raw.as_int().is_some() {
+            self.report.replaced += 1;
+            return RawValue::Zero;
         }
         let force = fd.and_then(|f| f.force_wire);
         let ty = int_type(kind);
@@ -1215,9 +1334,11 @@ impl Ctx<'_, '_> {
                 )),
                 Err(_) => RawValue::Bytes(Bytes::from(vec![b'x'; b.len()])),
             },
-            // A double under a secret or account-id mark (inside a marked struct or list) has no
-            // pseudonym; it becomes 0.
+            // A double, a float or a byte under a secret or account-id mark (inside a marked struct or
+            // list) has no pseudonym; it becomes 0 on its own wire.
             (RawValue::F64(_), _) => RawValue::F64(F64Bits::default()),
+            (RawValue::F32(_), _) => RawValue::F32(F32Bits::default()),
+            (RawValue::Byte(_), _) => RawValue::Byte(0),
             (other, Sensitivity::AccountId) => match int_value(other) {
                 Some(v) => int_raw(fit(self.pseudonyms.account_id(v as u64)), force),
                 None => other.clone(),
@@ -1266,7 +1387,7 @@ impl Ctx<'_, '_> {
             RawValue::Bytes(bytes) => {
                 if guess_nested && guesses_sequence(bytes, depth) {
                     let rewritten =
-                        self.rewrite_nested(None, bytes, path, depth + 1, Sensitivity::None);
+                        self.rewrite_nested(None, None, bytes, path, depth + 1, Sensitivity::None);
                     return RawValue::Bytes(rewritten);
                 }
                 match self.scrub(bytes, path) {
@@ -1274,6 +1395,14 @@ impl Ctx<'_, '_> {
                     None => raw.clone(),
                 }
             }
+            // A result's text is scanned as any text is.
+            RawValue::Result(result) => match self.scrub(&result.text, path) {
+                Some(text) => RawValue::Result(Box::new(ResultValue {
+                    code: result.code,
+                    text,
+                })),
+                None => raw.clone(),
+            },
             other => match int_value(other).and_then(|v| self.pseudonyms.known_int(v)) {
                 Some(p) => {
                     self.report.scrubbed += 1;
@@ -1287,15 +1416,17 @@ impl Ctx<'_, '_> {
         }
     }
 
-    /// Redacts a nested field sequence under `floor`. When it does not parse, the parsed prefix is
-    /// redacted and the rest is dropped if the schema says the sequence holds sensitive fields, or a mark
-    /// covers it, else kept after a scan. What the parse limits stopped is always dropped. It parses, so
-    /// it may hold integers a scan cannot see, such as a known account id that a parse would have replaced.
-    /// A sequence re-encoded although it is not its own canonical encoding is counted in
+    /// Redacts a nested field sequence laid out as `def` (parsed as type `layout`, see
+    /// [`nested_type_id`]) under `floor`. When it does not parse, the parsed prefix is redacted and the
+    /// rest is dropped if the schema says the sequence holds sensitive fields, or a mark covers it, else
+    /// kept after a scan. What the parse limits stopped is always dropped. It parses, so it may hold
+    /// integers a scan cannot see, such as a known account id that a parse would have replaced. A
+    /// sequence re-encoded although it is not its own canonical encoding is counted in
     /// [`RedactionReport::non_canonical`].
     fn rewrite_nested(
         &mut self,
         def: Option<&MessageDef>,
+        layout: Option<u32>,
         bytes: &Bytes,
         path: &str,
         depth: usize,
@@ -1304,7 +1435,7 @@ impl Ctx<'_, '_> {
         if depth > MAX_DEPTH {
             return self.scrub(bytes, path).unwrap_or_else(|| bytes.clone());
         }
-        let scan = self.scan_nested(bytes);
+        let scan = self.scan_nested(bytes, layout);
         self.budget.enter();
         let fields = self.rewrite_fields(def, &scan.fields, path, depth, floor);
         self.budget.leave();

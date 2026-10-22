@@ -86,6 +86,21 @@ fn class_updates(tap: &Tap, entity: u64) -> Vec<(i64, Option<Vec<u8>>)> {
         .collect()
 }
 
+/// The ability bar of `entity` in its arrival (`WORLD_PLAYER_FULL_DATA`) the tap passed.
+fn arrival_bar(tap: &Tap, entity: u64) -> Vec<u8> {
+    let full = received(tap)
+        .into_iter()
+        .find(|message| {
+            message.type_id == wire::WorldPlayerFullData::TYPE_ID
+                && message.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(entity))
+        })
+        .expect("the arrival");
+    let stream = full.field(1).unwrap().value.as_bytes().unwrap();
+    let blob = protocol::read_zlib_unfinished(stream).unwrap();
+    let shown = binfab::parse_entity(&blob).unwrap();
+    shown.component(0x194).expect("an ability bar").to_vec()
+}
+
 async fn wait_for_class_updates(tap: &Tap, entity: u64, count: usize) {
     wait_for_record(tap, "a class update", |_| {
         class_updates(tap, entity).len() >= count
@@ -166,7 +181,8 @@ async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
     assert!(!own_switches(&events_for(&mut a, 300).await).contains(&Some(ICEMAGE)));
 
     // Bought: the purchase update, then the grant's class events, OnGrantComplete and the own
-    // update with the icemage's bar and fresh ability ids; the watcher gets the same update.
+    // update with the icemage's bar and fresh ability ids; the watcher learns of it as of any
+    // class switch.
     a.send_net_event(&purchase(ICEMAGE_PRODUCT)).await.unwrap();
     let update = blob_of(&nth_event(&tap_a, "HandlePurchaseUpdate", 1).await);
     let doc = binfab::parse_sections(&update);
@@ -216,10 +232,14 @@ async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
     // The client reports the switch once.
     let events = events_for(&mut a, 300).await;
     assert_eq!(own_switches(&events), [Some(ICEMAGE)], "{events:?}");
+    // The watcher: the class with the generic profile's ability bar, the one the buyer's arrival
+    // showed it (the starter's, with the ids of the buyer's own entity), not the icemage's.
     wait_for_class_updates(&tap_b, entity_a, 1).await;
+    let shown_bar = arrival_bar(&tap_b, entity_a);
+    assert_ne!(shown_bar, bar);
     assert_eq!(
         class_updates(&tap_b, entity_a),
-        [(ICEMAGE, Some(bar.clone()))]
+        [(ICEMAGE, Some(shown_bar))]
     );
 
     // Bought again: owned already, the purchase update alone.
@@ -300,7 +320,8 @@ async fn a_class_switch_carries_the_class_abilities_where_a_template_has_them() 
     let entity_a = a.own_entity_id().unwrap();
 
     // Twice to the icemage (with a class between): each own update has the bar, with fresh ids
-    // each time, and the viewer gets the same update as the switcher.
+    // each time; the viewer gets the class alone, as the entry content (troved's minimal one)
+    // shows the others no ability bar.
     for class in [ICEMAGE, 17, ICEMAGE] {
         a.switch_class(class).await.unwrap();
         let events = events_for(&mut a, 300).await;
@@ -319,7 +340,7 @@ async fn a_class_switch_carries_the_class_abilities_where_a_template_has_them() 
     let (first_ids, second_ids) = (bar_ids(&first), bar_ids(&second));
     assert_eq!(first_ids.len(), 2);
     assert!(first_ids.iter().all(|id| !second_ids.contains(id)));
-    // The viewer: the icemage updates with their bars, the solarion's as the class alone.
+    // The viewer: every switch as the class alone, the icemage's too.
     wait_for_record(&tap_b, "three class updates", |_| {
         received(&tap_b)
             .iter()
@@ -332,17 +353,15 @@ async fn a_class_switch_carries_the_class_abilities_where_a_template_has_them() 
     })
     .await;
     let viewed = class_updates(&tap_b, entity_a);
-    assert_eq!(
-        viewed,
-        [(ICEMAGE, Some(first)), (17, None), (ICEMAGE, Some(second))]
-    );
-    // Exactly one class update without a bar: the solarion's.
+    assert_eq!(viewed, [(ICEMAGE, None), (17, None), (ICEMAGE, None)]);
     let plain: Vec<(u64, i64)> = received(&tap_b)
         .iter()
-        .filter(|m| protocol::parse_own_class_update(m).is_none_or(|(_, _, bar)| bar.is_none()))
         .filter_map(protocol::parse_class_update)
         .collect();
-    assert_eq!(plain, [(entity_a, 17)]);
+    assert_eq!(
+        plain,
+        [(entity_a, ICEMAGE), (entity_a, 17), (entity_a, ICEMAGE)]
+    );
     let events = events_for(&mut b, 200).await;
     assert!(
         events

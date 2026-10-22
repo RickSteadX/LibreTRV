@@ -1,0 +1,19 @@
+# Synthetic net events for the generator's tests: every parameter kind, a component and none, both sides
+# and either alone.
+AlphaEvent:
+  component: 23
+  params_handled:
+    - [quaternion]
+    - []
+  params_sent:
+    - [int64, "list[int,string]"]
+  notes: "a component, both sides"
+Beta_event:
+  params_sent:
+    - [int, uint, uint_or_bool, bool, int64, string, float, double, vec3f, vec3i]
+    - [quaternion, color4, matrix, result, "list[int]", "list[string]", "list[int64]", "list[int,int64]"]
+  notes: "sent only, every other kind"
+Gamma2:
+  component: 0
+  params_handled:
+    - []

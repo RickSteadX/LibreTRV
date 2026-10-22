@@ -12,6 +12,7 @@
 //!   schemas/<set>/messages/*.yaml    field layouts, one message per mapping key
 //!   schemas/<set>/enums/*.yaml       named integer values
 //!   schemas/<set>/blobs.yaml         layouts of typed blobs inside wire-6 fields
+//!   schemas/<set>/netevents.yaml     net events by name: handling component, parameter lists
 //! ```
 //!
 //! [`Catalog::load`] reads and validates all of it. This crate is model and loader only; the wire codec is
@@ -27,10 +28,11 @@ pub use catalog::Catalog;
 pub use error::{Issue, LoadError};
 pub use model::{
     BlobDef, BlobMark, BlobPart, BlobTransform, Cipher, Compression, Confidence, Connection,
-    ConstValue, Direction, EnumDef, EnumValue, EnvelopeDef, Example, ExeRegistry, FieldDef,
-    FieldKind, ForceWire, Framing, IntType, KeyLocation, KeySource, MessageDef, MessageRole,
-    Padding, Profile, Provenance, SchemaSet, Sensitivity, SetMeta, Status, TypeDef, TypeScope,
-    UnnumberedField, VersionCheck, derive_version_check,
+    ConstValue, DefaultValue, Direction, EnumDef, EnumValue, EnvelopeDef, Example, ExeProvenance,
+    ExeRegistry, FieldDef, FieldKind, ForceWire, Framing, IntType, KeyLocation, KeySource,
+    MessageDef, MessageRole, NetEventDef, Padding, ParamKind, Profile, Provenance, SchemaSet,
+    Sensitivity, SetMeta, Status, TypeDef, TypeScope, UnnumberedField, VersionCheck,
+    derive_version_check,
 };
 
 /// Formats a type id the way the YAML spells it: `0x` and eight upper-case hex digits.

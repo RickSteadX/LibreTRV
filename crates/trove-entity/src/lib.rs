@@ -9,22 +9,38 @@
 //! - [`Body`] is one component's body under construction. It takes only fields the class has, in
 //!   the type the class reads, never one the client does not read; every field it is not given keeps
 //!   the client's default.
+//! - [`Delta`] is one component's change: what an update or a form-A spawn changes of a component
+//!   the client holds, fields whole and vectors and maps in part, under the same checks.
 //! - [`EntityBuilder`] frames bodies into an entity as `WORLD_LOCAL_PLAYER_LOADED` and the spawn
-//!   messages carry it.
+//!   messages carry it; [`UpdateBuilder`] frames bodies and deltas into the component run
+//!   `WORLD_ENTITY_UPDATE` field 1 carries.
+//! - [`ComponentView`], [`EntityView`] and [`UpdateView`] read bodies, entities and update runs
+//!   back against the schema, whole or as deltas, and report what the schema does not expect.
+//! - [`others_view`] is the entity other players get of a player: its own entity without the
+//!   fields only the owner gets, by the schema's flag words (OBSERVED on strangers' entities);
+//!   [`others_body`] is one component of it.
+//! - [`wires`] names the component wire ids troved and the tools use.
 //! - [`rules`] checks an encoded own player against the client's rules (alive, level, body), the
 //!   stats as the client computes them.
 //!
 //! Nothing here comes from a capture.
 
 mod body;
+mod delta;
+mod project;
 pub mod rules;
 mod schema;
+mod view;
+pub mod wires;
 
 pub use body::{Body, BuildError, EmbeddedEntity, Obj, Val};
+pub use delta::{Delta, UpdateBuilder};
+pub use project::{PRIVATE_SLOTS, others_body, others_view};
 pub use schema::{
     ClassDef, ComponentDef, ElementDef, FLAG_NEVER_SENT, FLAG_OWNER_ONLY, FORMAT, FieldDef,
     FieldType, Schema, SchemaError,
 };
+pub use view::{Change, ComponentView, EntityView, Note, Patch, ReadError, UpdateView, embedded};
 
 use trove_content::binfab;
 

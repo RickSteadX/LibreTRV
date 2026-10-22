@@ -4,14 +4,15 @@
 mod common;
 
 use common::{contains, p1, struct_set, varint};
+use trove_codec::bytes::Bytes;
 use trove_codec::generated::p1_103_453::{
     AuthHandshake, AuthLogin, AuthResp1, AuthSessionData, AuthSessionDataInner, NetNm, NmUsername,
     SdLoginFollowup, SdSetUsername, WorldHandshake, WorldLogin, WorldLoginFinished,
     WorldPostLoginAck, WorldReady,
 };
 use trove_codec::{
-    F64Bits, GlyphTicket, Message, Pseudonyms, RawField, RawMessage, RawValue, RedactionReport,
-    Redactor, decode, encode_fields, split_messages, wire,
+    F32Bits, F64Bits, GlyphTicket, Message, Pseudonyms, RawField, RawMessage, RawValue,
+    RedactionReport, Redactor, ResultValue, decode, encode_fields, split_messages, wire,
 };
 
 // Fake but realistic-looking originals; none of them is a real account.
@@ -689,6 +690,80 @@ fn structs_and_lists_are_redacted_inside() {
     assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
 }
 
+/// A byte (wire 4), and a float and a result as a hinted parse gives them, are redacted as their kin
+/// are: under the secret mark the numbers become 0 and a result's text a same-length fill, under the
+/// personal mark the text a pseudonym; unmarked, a result's text is scanned for what was learned.
+#[test]
+fn bytes_floats_and_results_are_redacted_like_their_kin() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = struct_set(dir.path());
+    let result = |code, text: &'static str| {
+        RawValue::Result(Box::new(ResultValue {
+            code,
+            text: Bytes::from_static(text.as_bytes()),
+        }))
+    };
+    let raw = RawMessage {
+        type_id: 1,
+        fields: vec![
+            RawField::embedded(
+                3,
+                RawMessage {
+                    type_id: 0x999,
+                    fields: vec![
+                        RawField::new(0, result(2, "Peggy Example")),
+                        RawField::new(1, RawValue::Byte(0xEE)),
+                    ],
+                },
+            ),
+            RawField::embedded(
+                5,
+                RawMessage {
+                    type_id: 0x998,
+                    fields: vec![
+                        RawField::new(0, RawValue::Byte(0xEE)),
+                        RawField::new(1, RawValue::F32(F32Bits::from_f32(3.5))),
+                        RawField::new(2, result(7, "opaque secret text")),
+                    ],
+                },
+            ),
+            RawField::new(12, RawValue::Byte(9)),
+            RawField::new(13, RawValue::F32(F32Bits::from_f32(0.5))),
+            RawField::new(14, result(-5, "it said opaque secret text")),
+        ],
+    };
+    let mut pseudonyms = Pseudonyms::new();
+    Redactor::learn(&set, &raw, &mut pseudonyms);
+    let (clean, report) = Redactor::apply_with_report(&set, &raw, &mut pseudonyms);
+    let bytes = clean.encode().expect("encodes");
+    for text in ["Peggy", "opaque secret text"] {
+        assert!(!contains(&bytes, text.as_bytes()), "{text} survived");
+    }
+    assert_eq!(report.dropped_bytes, 0, "{:?}", report.notes);
+    let field = |num: u32| &clean.field(num).expect("field").value;
+    let private = field(3).as_struct().expect("private");
+    let named = private.fields[0].value.as_result().expect("a result");
+    assert_eq!(named.code, 2);
+    assert!(named.text.starts_with(b"player"), "{named:?}");
+    assert_eq!(private.fields[1].value, RawValue::Byte(0xEE));
+    let sealed = field(5).as_struct().expect("sealed");
+    assert_eq!(sealed.fields[0].value, RawValue::Byte(0));
+    assert_eq!(sealed.fields[1].value, RawValue::F32(F32Bits::default()));
+    assert_eq!(
+        sealed.fields[2].value.as_result(),
+        Some(&ResultValue {
+            code: 7,
+            text: Bytes::from("A".repeat(18)),
+        })
+    );
+    assert_eq!(field(12), &RawValue::Byte(9));
+    assert_eq!(field(13), &RawValue::F32(F32Bits::from_f32(0.5)));
+    let scanned = field(14).as_result().expect("a result");
+    assert_eq!(scanned.code, -5);
+    assert!(scanned.text.starts_with(b"it said "), "{scanned:?}");
+    assert_eq!(scanned.text.len(), "it said opaque secret text".len());
+}
+
 #[test]
 fn structs_and_lists_without_sensitive_values_are_unchanged() {
     let raw = RawMessage {
@@ -848,6 +923,76 @@ FLAGS:
         .expect("flags");
     assert_eq!(flags.fields[0].value, RawValue::One);
     assert_eq!(flags.fields[1].value.as_int(), Some(255));
+    let decoded = decode(&set, &out[0]);
+    assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
+}
+
+/// Fields of kind byte, f32 and f64 under a secret mark become 0 and still decode as their kind: a 1
+/// that travelled as wire 1 becomes wire 0, not an integer placeholder, and none of them is learned as
+/// a token. A result keeps its code, and its text becomes a same-length fill.
+#[test]
+fn numbers_keep_their_kind_under_secret_marks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let set = common::temp_set(
+        dir.path(),
+        &["TOP"],
+        &["NUMBERS"],
+        "TOP:
+  fields:
+    - {num: 0, name: numbers, kind: struct, message: NUMBERS, sensitive: secret}
+NUMBERS:
+  fields:
+    - {num: 0, name: level, kind: byte, optional: true}
+    - {num: 1, name: speed, kind: f32, optional: true}
+    - {num: 2, name: clock, kind: f64, optional: true}
+    - {num: 3, name: big, kind: f64, optional: true}
+    - {num: 4, name: outcome, kind: result, optional: true}
+",
+    );
+    let raw = RawMessage {
+        type_id: 1,
+        fields: vec![RawField::embedded(
+            0,
+            RawMessage {
+                type_id: 0x100,
+                fields: vec![
+                    RawField::new(0, RawValue::One),
+                    RawField::new(1, RawValue::One),
+                    RawField::new(2, RawValue::One),
+                    RawField::f64(3, 2.5),
+                    RawField::new(
+                        4,
+                        RawValue::Result(Box::new(ResultValue {
+                            code: 3,
+                            text: Bytes::from_static(b"reason"),
+                        })),
+                    ),
+                ],
+            },
+        )],
+    };
+    let mut pseudonyms = Pseudonyms::new();
+    Redactor::learn(&set, &raw, &mut pseudonyms);
+    assert_eq!(pseudonyms.counts().1, 0, "numbers are no tokens");
+    let (out, _) = redact_all(&set, std::slice::from_ref(&raw));
+    let numbers = out[0]
+        .field(0)
+        .and_then(|f| f.value.as_struct())
+        .expect("numbers");
+    let values: Vec<RawValue> = numbers.fields.iter().map(|f| f.value.clone()).collect();
+    assert_eq!(
+        values,
+        [
+            RawValue::Zero,
+            RawValue::Zero,
+            RawValue::Zero,
+            RawValue::F64(F64Bits::default()),
+            RawValue::Result(Box::new(ResultValue {
+                code: 3,
+                text: Bytes::from_static(b"AAAAAA"),
+            })),
+        ]
+    );
     let decoded = decode(&set, &out[0]);
     assert!(decoded.anomalies.is_empty(), "{:?}", decoded.anomalies);
 }

@@ -1,0 +1,345 @@
+# Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
+# Inner message types of schema set p1-103-455, carried inside envelopes (AUTH_SESSION_DATA, NET_NM) or as
+# embedded structs (wire 23), and never seen at top level. Same id space as types.yaml. Ids that S1 also
+# shows at top level, or that P1 named at top level, have one entry there instead, listed in the envelopes'
+# `inner` (CHAT_MESSAGE, NM_LOGIN_QUEUE, NM_RECV_LOGIN, NM_USERNAME). An envelope's `inner` list
+# (messages/*.yaml) says which envelope carries which type. S1 means the golden 20261019T153155Z_s1.
+# Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+# (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
+CHANNEL_JOIN:
+  id: "0x0EC85F8C"
+  direction: both
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md sections 2.5, 3.2)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14095c210"
+      vtable: "0x14116a388"
+      struct_vtable: "0x14116a618"
+      schema_builder: "0x140960d00"
+      handlers: ["0x1404c0c70"]
+      builders: ["0x1400fcff0", "0x1401f7af0", "0x140301450", "0x1403705f0", "0x1404c06c0"]
+  notes: >-
+    Carried in NET_NM (the server joined the client to a channel) and in AUTH_SESSION_DATA (the client asks to
+    join the global channel; the server confirms with NET_NM 0.21 to 0.28 s later). OBSERVED, high.
+
+MAPDATA_CHUNK_OVERRIDES:
+  id: "0x05451D5F"
+  direction: s2c
+  connection: mapdata
+  provenance:
+    source: "S1 (inside payloads redaction dropped); layout from the s1b entry file (docs/showcase.md); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x140963f20"
+      vtable: "0x14116aca8"
+      struct_vtable: "0x14116af80"
+      schema_builder: "0x140967810"
+      handlers: []
+      builders: ["0x14051c7e0"]
+  notes: >-
+    Embedded as a wire-23 struct: 16 of them in WORLD_MAP_DATA field 3, one per chunk of the column, and one
+    in MAPDATA_BLOCK_CHANGE field 3. OBSERVED structure; what lists 1 to 4 mean is INFERRED.
+
+MAPDATA_COLUMN_REF:
+  id: "0x07EFB5D8"
+  direction: s2c
+  connection: mapdata
+  provenance:
+    source: "S1 (inside payloads redaction dropped); layout from the s1b entry file (docs/showcase.md); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x1409644d0"
+      vtable: "0x14116adf8"
+      struct_vtable: "0x14116b1c0"
+      schema_builder: "0x140967d10"
+      handlers: []
+      builders: ["0x140527090"]
+  notes: "Embedded as a wire-23 struct in MAPDATA_COLUMN_MANIFEST's list: one column's x and z (OBSERVED)."
+
+NM_ACCOUNT_ID:
+  id: "0x00B1D821"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x140969d90"
+      vtable: "0x14116b4a0"
+      struct_vtable: "0x14116c6c0"
+      schema_builder: "0x14097c260"
+      handlers: ["0x1402356a0"]
+      builders: []
+  notes: "Carried in NET_NM, once per login. The name is INFERRED from its only field (low)."
+
+NM_ACK:
+  id: "0x035C79B1"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x1409a1690"
+      vtable: "0x1411707b0"
+      struct_vtable: "0x1411709e0"
+      schema_builder: "0x1409b9070"
+      handlers: ["0x1404c1460"]
+      builders: []
+  notes: >-
+    Carried in NET_NM, empty, always right after NM_USERNAME (OBSERVED). INFERRED: an acknowledgement (low).
+
+NM_CHANNEL_LEFT:
+  id: "0x00EDABB2"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md sections 2.5 and 6); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14095c680"
+      vtable: "0x14116a418"
+      struct_vtable: "0x14116a658"
+      schema_builder: "0x140960eb0"
+      handlers: ["0x1404c1000"]
+      builders: ["0x1401f7c00", "0x1403705f0", "0x1404c13a0"]
+  notes: "Carried in NET_NM; OBSERVED only at the world change, for the old world and say channels (high)."
+
+NM_LOOT_ANNOUNCEMENT:
+  id: "0x059DBB6A"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5); registered in the exe"
+    exe_hits: 12
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14095c8d0"
+      vtable: "0x14116a1b8"
+      struct_vtable: "0x14116a8d8"
+      schema_builder: "0x140960f30"
+      handlers: ["0x1404410e0", "0x1404c1590"]
+      builders: []
+  notes: >-
+    Carried in NET_NM, unsolicited, 3 times in S1. INFERRED: a server-wide loot announcement naming another
+    player (medium).
+
+NM_REQUEST_NAME:
+  id: "0x010BD186"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:109, no label; P1 decodes it (type only)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14099d840"
+      vtable: "0x14116ffa0"
+      struct_vtable: "0x141170ce0"
+      schema_builder: "0x1409b6fc0"
+      handlers: ["0x1400fbbb0"]
+      builders: []
+  notes: >-
+    Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it. In S1
+    the account already had a name, so the name is doubtful.
+
+NM_SOCIAL_LIST:
+  id: "0x09CE8109"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.5)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14099f850"
+      vtable: "0x141170630"
+      struct_vtable: "0x1411714e0"
+      schema_builder: "0x1409b8090"
+      handlers: ["0x14024e9e0"]
+      builders: []
+  notes: >-
+    Carried in NET_NM, once per login. INFERRED: a friends list, block list or club roster (low-medium). It
+    holds other players' names.
+
+NM_WORD_LIST:
+  id: "0x0836B4C2"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.5)"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14095c020"
+      vtable: "0x14116a118"
+      struct_vtable: "0x14116a7d8"
+      schema_builder: "0x140960be0"
+      handlers: ["0x14020c250"]
+      builders: []
+  notes: >-
+    Carried in NET_NM, once per login, byte-identical in both logins. INFERRED: a chat word list or name
+    filter for the client's language (low-medium).
+
+NM_WORLD_INFO:
+  id: "0x0AB913FB"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_handler.cpp:120-121, no label; P1 decodes it (type only)"
+    exe_hits: 18
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14099eb20"
+      vtable: "0x14116f460"
+      struct_vtable: "0x141170e60"
+      schema_builder: "0x1409b7800"
+      handlers: ["0x1400fbf70", "0x1404406a0", "0x140442930"]
+      builders: []
+  notes: >-
+    Carried in NET_NM. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses it. S1
+    confirms it as the world assignment.
+
+SD_ATLAS_JOIN:
+  id: "0x0354E120"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/api/hotkeys.cpp:56-60, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14099a490"
+      vtable: "0x14116fdf0"
+      struct_vtable: "0x1411711a0"
+      schema_builder: "0x1409b5360"
+      handlers: []
+      builders: ["0x14016c8a0", "0x14038fda0"]
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it. S1 shows it once, at the world change by portal.
+
+SD_JOIN_WORLD:
+  id: "0x0630E40D"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: []
+    exe:
+      ctor: "0x1409a74d0"
+      vtable: "0x14116f820"
+      struct_vtable: "0x141171360"
+      schema_builder: "0x1409bc330"
+      handlers: []
+      builders:
+        - "0x14016ca90"
+        - "0x1402659b0"
+        - "0x14030c970"
+        - "0x14034bc90"
+        - "0x140443600"
+        - "0x14048b1b0"
+        - "0x14048b230"
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it. Not seen in S1, not even at the world change.
+
+SD_LOGIN_FOLLOWUP:
+  id: "0x0B2BFF4C"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "P1/src/auth/auth_messages.cpp:63-85, no label; P1 encodes it"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x1409a1e40"
+      vtable: "0x141170030"
+      struct_vtable: "0x141170aa0"
+      schema_builder: "0x1409b99e0"
+      handlers: []
+      builders: ["0x1400fe210"]
+  notes: >-
+    Carried in AUTH_SESSION_DATA. P1 writes this id as a bare constant; the name is INFERRED from how P1 uses
+    it.
+
+SD_SEND_CHAT:
+  id: "0x0798C554"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.6)"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14095b830"
+      vtable: "0x14116a188"
+      struct_vtable: "0x14116a5d8"
+      schema_builder: "0x140960990"
+      handlers: []
+      builders: ["0x1401f7660", "0x1401f7e60", "0x140308e00"]
+  notes: >-
+    Carried in AUTH_SESSION_DATA: the client sends a chat line, which the server echoes as a NET_NM
+    CHAT_MESSAGE 0.22 to 0.26 s later (OBSERVED, high).
+
+SD_SET_LANGUAGE:
+  id: "0x09A490F1"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.6); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14095bed0"
+      vtable: "0x14116a508"
+      struct_vtable: "0x14116a798"
+      schema_builder: "0x140960c80"
+      handlers: []
+      builders: ["0x14020c3b0"]
+  notes: "Carried in AUTH_SESSION_DATA, once per login (medium)."
+
+SD_SET_PRESENCE:
+  id: "0x05B7E25A"
+  direction: c2s
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s2b-s7a-login-anatomy.md section 2.6); registered in the exe"
+    exe_hits: 2
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x1409a5b50"
+      vtable: "0x14116fb50"
+      struct_vtable: "0x141171720"
+      schema_builder: "0x1409bb690"
+      handlers: []
+      builders: ["0x1400fc800", "0x1401f7910", "0x14036e620"]
+  notes: >-
+    Carried in AUTH_SESSION_DATA, 6 to 20 ms after NM_RECV_LOGIN. INFERRED: "set presence online", since the
+    server's $LS_MarkedOnline chat line follows (low).
+
+SOCIAL_ENTRY:
+  id: "0x0C4FBF93"
+  direction: s2c
+  connection: as
+  provenance:
+    source: "S1 (docs/research/s1-gameplay-messages.md section 8.2); registered in the exe"
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+    exe:
+      ctor: "0x14099f700"
+      vtable: "0x14116fbb0"
+      struct_vtable: "0x1411714a0"
+      schema_builder: "0x1409b7eb0"
+      handlers: ["0x14024e580"]
+      builders: ["0x14024ebf0", "0x14024ed80"]
+  notes: "An entry of NM_SOCIAL_LIST, seen only as a wire-23 struct inside its list."

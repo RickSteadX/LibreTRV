@@ -47,9 +47,9 @@
 //! | `MovementUpdate` ([`crate::world::net_event::movement_update`]) goes through trove-world, which applies its interest radius; the mover gets [`confirm_event`], the others [`transform_update`] | `world::game`, `world::host` | OBSERVED forms (s1-gameplay-messages section 3) |
 //! | A player's outbox holds 512 messages and 64 KiB; full, it drops movement, and on a message the client must not miss the client's world connection closes | `world::host` | ours |
 //! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
-//! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store, and class switches with abilities": the class page from the product books at 0 credits, an empty book for other categories, the payment methods, a class purchase answered as the class coin's grant; a class switch's own update carries the class template's ability bar ([`own_class_update`]) | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the purchase of a class INFERRED from the coin's grant |
+//! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store, and class switches with abilities": the class page from the product books at 0 credits, an empty book for other categories, the payment methods, a class purchase answered as the class coin's grant; the own update after a class switch or purchase is a built player's class rebuilt by the builder, otherwise the class template's ability bar ([`own_class_update`], [`bought_class_update`]) | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the purchase of a class INFERRED from the coin's grant |
 //! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
-//! | Players arrive as [`player_full_data_of`] with the generic profile's others' view ([`crate::world::content::OtherView`]), else as [`player_full_data`] with troved's minimal entity, and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the view's ability bar and class component when there is a view, else through [`class_update`], never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
+//! | Players arrive as [`player_full_data_of`] with the entity the entry content gives the others ([`crate::WorldEntryContent::others_entity`]: a built player's own entity less what only its owner gets, or the generic profile's others' view), else as [`player_full_data`] with troved's minimal entity, and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components the content gives them ([`crate::WorldEntryContent::class_change_components`]), else through [`class_update`], never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
 //! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is not relayed | `auth`, `chat` | the system line's form OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
 //! | `!spawn` brings a mob into being for every player of the admin's world as a form-A [`object_spawn`] built from a captured birth ([`crate::SpawnTemplates`], the mob table [`mobs`]), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`] | `chat`, `world::host` | OBSERVED forms and timing (s7-spawn-and-chat sections 4 and 5); the borrowed override lists of the mobs S1 did not show are INFERRED |
 //!
@@ -68,8 +68,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use trove_codec::generated::p1_103_455 as wire;
-use trove_codec::wire::{Writer, zigzag_encode};
+use trove_codec::wire::Writer;
 use trove_codec::{Blob, F64Bits, Message, ParseLimits, RawField, RawMessage, RawValue, Secret};
+use trove_entity::{
+    Body, Change, ComponentView, Delta, EntityBuilder, EntityView, Obj, UpdateBuilder, UpdateView,
+    Val, wires,
+};
 use trove_store::WorldKind;
 use trove_world::Position;
 
@@ -821,94 +825,145 @@ pub fn block_damage(pos: [i32; 3], amount: i32, hit: Option<(u32, u64)>) -> RawM
     .to_raw()
 }
 
+// Component bodies are built with trove-entity against the component schema
+// (protocol/components/p1-103-457.yaml): whole with `Body`, in part with `Delta`, framed for
+// `WORLD_ENTITY_UPDATE` field 1 with `UpdateBuilder` (step 2.3 of docs/refactor.md). Every body
+// here has a fixed shape whatever the builder's input, so a refusal of the schema is a bug here,
+// which the tests catch (`builders_reproduce_the_observed_bytes`).
+
+/// Why a body here is never refused.
+const IN_SCHEMA: &str = "the body's fields are in the component schema, of their types";
+
+/// `body` framed as an update's component, `[uleb type][uleb body length][body]`.
+fn framed(body: &Body) -> Vec<u8> {
+    let mut run = UpdateBuilder::new();
+    run.push(body);
+    run.bytes()
+}
+
+/// `delta` framed as an update's component, `[uleb type][uleb body length][body]`.
+fn framed_delta(delta: &Delta) -> Vec<u8> {
+    let mut run = UpdateBuilder::new();
+    run.push_delta(delta);
+    run.bytes()
+}
+
 /// Component type of the quick-slot mode (`SetMode`, `SetQuickSlot`): field 1 is a `KQuickSlotMode`,
 /// Adventure 0, Build 1, PVP 2, Discovery 3 (OBSERVED, s7-net-events section 10).
-pub const QUICK_SLOT_COMPONENT: u64 = 0x5E;
+pub use trove_entity::wires::QUICK_SLOT as QUICK_SLOT_COMPONENT;
 
 /// The answer to `SetMode`: `WORLD_ENTITY_UPDATE {0: player, 1: 5e 03 10 <zigzag mode> 1e}`, field 1
 /// the mode the player switched to (OBSERVED in 12 of 12, s7-net-events section 10, with the 0x84
-/// hide mask that troved's `HideEquipmentSlot` answer already carries).
+/// hide mask that troved's `HideEquipmentSlot` answer already carries). The schema flags field 1
+/// owner-only (0x2), yet `crate::world::actions` sends the update to the other players too: R7 of
+/// docs/refactor.md, UNKNOWN, kept until owner check O3 shows a reason not to.
 #[must_use]
 pub fn build_mode_update(player: u64, mode: i64) -> RawMessage {
-    let mut body = Writer::with_capacity(4);
-    body.bytes(&[0x10]).zigzag(mode).bytes(&[OBJECT_END]);
-    entity_update(player, &[component(QUICK_SLOT_COMPONENT, &body.into_vec())])
+    let mut quick_slots = Body::new(wires::QUICK_SLOT).expect(IN_SCHEMA);
+    quick_slots.set(1, Val::Int(mode)).expect(IN_SCHEMA);
+    entity_update(player, &[framed(&quick_slots)])
 }
 
 /// Component type of an entity's transform in entity blobs and `WORLD_ENTITY_UPDATE`: field 0 the
 /// position (`0c 34`, three f32), field 1 the velocity (`1c 34`), field 6 the rotation (`6c 44`,
 /// a quaternion), the body ending `1e` (OBSERVED, s1-gameplay-messages sections 3.2 and 12.3).
-pub const TRANSFORM_COMPONENT: u64 = 0x2E;
-
-/// The component's tags, read in the binfab grammar of docs/research/p4-content-formats.md §4.5:
-/// field 0 (position) and field 1 (velocity), each a fixed array of three f32; and the end token.
-const TRANSFORM_POSITION: [u8; 2] = [0x0c, 0x34];
-const TRANSFORM_VELOCITY: [u8; 2] = [0x1c, 0x34];
-const OBJECT_END: u8 = 0x1e;
+pub use trove_entity::wires::TRANSFORM as TRANSFORM_COMPONENT;
 
 /// Component type of a player's per-class data, whose field 2 is the active class, a zigzag
 /// integer (OBSERVED: it equalled the class of every `SetClass` 0.1 to 0.16 s after it;
 /// s1-gameplay-messages section 12.3).
-pub const CLASS_COMPONENT: u64 = 0x14;
+pub use trove_entity::wires::CLASS as CLASS_COMPONENT;
 
-/// Field 2 as the official class components write it: token `20`, a type-0 scalar, which the
-/// client reads as zigzag (OBSERVED in every 0x14 of S1's and s1b's strangers;
-/// docs/research/showcase-profile-template.md section 7; s7-net-events section 3).
-const CLASS_FIELD: u8 = 0x20;
-
-/// The token troved wrote before it followed the official form, still read by the test parsers.
-const OLD_CLASS_FIELD: u8 = 0x22;
+/// The class progression (0x14) with field 2 alone, the active class, as the official class
+/// components write it: token `20`, a zigzag scalar (OBSERVED in every 0x14 of S1's and s1b's
+/// strangers; docs/research/showcase-profile-template.md section 7; s7-net-events section 3).
+fn active_class(class: i64) -> Body {
+    let mut progress = Body::new(wires::CLASS).expect(IN_SCHEMA);
+    progress.set(2, Val::Int(class)).expect(IN_SCHEMA);
+    progress
+}
 
 /// A class component holding only the active class, `[uleb 0x14][uleb body length][20 <zigzag
 /// class> 1e]`. INFERRED: the official component also holds the per-class vectors (fields 0 and
 /// 1, and more after field 2), which troved has nothing to put in.
 #[must_use]
 pub fn class_component(class: i64) -> Vec<u8> {
-    let mut body = Writer::with_capacity(12);
-    body.bytes(&[CLASS_FIELD])
-        .zigzag(class)
-        .bytes(&[OBJECT_END]);
-    let body = body.into_vec();
-    let mut out = Writer::with_capacity(body.len() + 2);
-    out.varint(CLASS_COMPONENT).length_delimited(&body);
-    out.into_vec()
+    framed(&active_class(class))
 }
 
-/// Reads the active class of a [`class_component`] (for test clients); `None` for any other
-/// component.
-#[must_use]
-pub fn parse_class_component(bytes: &[u8]) -> Option<i64> {
-    let mut reader = trove_codec::wire::Reader::new(bytes);
-    if reader.read_varint().ok()? != CLASS_COMPONENT {
+// The test parsers read entities and component runs through trove-entity's reader, against the
+// component schema: an entity's bodies whole, an update's and a form-A spawn's as deltas (FACT,
+// docs/research/protocol-map/encoding.md section 3.1). Each takes the fields it reports wherever
+// their body holds them, and reads only the components it reports: a body the grammar cannot
+// read fails only itself (`UpdateView::parse_lenient`, `EntityView::parse_lenient`).
+
+/// The entity a `WORLD_ENTITY_UPDATE` names (field 0) and its component run (field 1), each body
+/// read as a delta on its own; `None` for any other message and for a run that does not frame.
+fn read_entity_update(message: &RawMessage) -> Option<(u64, UpdateView<'_>)> {
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
         return None;
     }
-    let range = reader.read_length_delimited().ok()?;
-    if range.end != bytes.len() {
-        return None;
-    }
-    let mut body = trove_codec::wire::Reader::new(bytes.get(range)?);
-    matches!(body.read_u8().ok()?, CLASS_FIELD | OLD_CLASS_FIELD).then_some(())?;
-    let class = body.read_zigzag().ok()?;
-    (body.read_u8().ok()? == OBJECT_END && body.is_empty()).then_some(class)
+    let entity = message
+        .field(0)
+        .and_then(|field| field.value.as_int())
+        .and_then(|value| u64::try_from(value).ok())?;
+    let run = message.field(1)?.value.as_bytes()?;
+    Some((entity, UpdateView::parse_lenient(run).ok()?))
 }
 
-/// The components of an entity or an update, one at a time: `(type, the whole component)`.
-fn components(mut bytes: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
-    std::iter::from_fn(move || {
-        let mut reader = trove_codec::wire::Reader::new(bytes);
-        let kind = reader.read_varint().ok()?;
-        let range = reader.read_length_delimited().ok()?;
-        let (component, rest) = bytes.split_at_checked(range.end)?;
-        bytes = rest;
-        Some((kind, component))
-    })
+/// The first component of `update` when it is component `wire`.
+fn leading<'v, 'a>(update: &'v UpdateView<'a>, wire: u64) -> Option<&'v ComponentView<'a>> {
+    update.components().first().filter(|c| c.wire() == wire)
 }
 
-fn push_vec3(body: &mut Vec<u8>, tag: [u8; 2], values: [f32; 3]) {
-    body.extend_from_slice(&tag);
-    for value in values {
-        body.extend_from_slice(&value.to_le_bytes());
+/// Field `num` of a transform (0x2E), f0 the position or f1 the velocity, when it holds the three
+/// floats of a `vector3`.
+fn transform_vec3(transform: &ComponentView<'_>, num: u64) -> Option<[f32; 3]> {
+    match transform.get(0, num)? {
+        Val::Floats(values) => values.try_into().ok(),
+        _ => None,
     }
+}
+
+/// The yaw of a transform's rotation (f6, a quaternion), `2·atan2(qy, qw)`, the inverse of
+/// [`yaw_quaternion`].
+fn transform_yaw(transform: &ComponentView<'_>) -> Option<f32> {
+    match transform.get(0, 6)? {
+        Val::Floats(q) => match q[..] {
+            [_, qy, _, qw] => Some(2.0 * qy.atan2(qw)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// An `int` or `enum` field's value: 0x14 f2, 0xA2 f1 and f2, a vector element of 0x84 f2.
+fn int_of(value: Val) -> Option<i64> {
+    match value {
+        Val::Int(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The transform (0x2E) with field 0 the position and, when given, field 1 the velocity and field
+/// 6 the facing, the quaternion of [`yaw_quaternion`]: the fields in that order, each a fixed array
+/// of f32, as in the mobs' 49-byte form (OBSERVED, s8-mob-motion section 3.2).
+fn transform(position: [f32; 3], velocity: Option<[f32; 3]>, yaw: Option<f32>) -> Body {
+    let mut transform = Body::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    transform
+        .set(0, Val::Floats(position.to_vec()))
+        .expect(IN_SCHEMA);
+    if let Some(velocity) = velocity {
+        transform
+            .set(1, Val::Floats(velocity.to_vec()))
+            .expect(IN_SCHEMA);
+    }
+    if let Some(yaw) = yaw {
+        transform
+            .set(6, Val::Floats(yaw_quaternion(yaw).to_vec()))
+            .expect(IN_SCHEMA);
+    }
+    transform
 }
 
 /// A transform component, `[uleb 0x2E][uleb body length][body]`, with the position and, when
@@ -921,72 +976,18 @@ pub fn transform_component(
     velocity: Option<[f32; 3]>,
     yaw: Option<f32>,
 ) -> Vec<u8> {
-    let mut body = Vec::with_capacity(47);
-    push_vec3(&mut body, TRANSFORM_POSITION, position);
-    if let Some(velocity) = velocity {
-        push_vec3(&mut body, TRANSFORM_VELOCITY, velocity);
-    }
-    if let Some(yaw) = yaw {
-        body.extend_from_slice(&TRANSFORM_ROTATION);
-        for value in yaw_quaternion(yaw) {
-            body.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    body.push(OBJECT_END);
-    let mut out = Writer::with_capacity(body.len() + 2);
-    out.varint(TRANSFORM_COMPONENT).length_delimited(&body);
-    out.into_vec()
+    framed(&transform(position, velocity, yaw))
 }
 
-/// The parts of a [`transform_component`]: position, velocity and the facing's quaternion.
-type TransformParts = ([f32; 3], Option<[f32; 3]>, Option<[f32; 4]>);
-
-/// Reads a [`transform_component`] in the order troved writes it; `None` for any other component.
-fn transform_parts(bytes: &[u8]) -> Option<TransformParts> {
-    let mut reader = trove_codec::wire::Reader::new(bytes);
-    if reader.read_varint().ok()? != TRANSFORM_COMPONENT {
-        return None;
-    }
-    let range = reader.read_length_delimited().ok()?;
-    let body = bytes.get(range)?;
-    let floats = |at: &[u8], n: usize| -> Option<Vec<f32>> {
-        (0..n)
-            .map(|i| {
-                Some(f32::from_le_bytes(
-                    at.get(i * 4..i * 4 + 4)?.try_into().ok()?,
-                ))
-            })
-            .collect()
-    };
-    let rest = body.strip_prefix(&TRANSFORM_POSITION)?;
-    let position = floats(rest, 3)?.try_into().ok()?;
-    let mut rest = rest.get(12..)?;
-    let mut velocity = None;
-    if let Some(after) = rest.strip_prefix(&TRANSFORM_VELOCITY) {
-        velocity = Some(floats(after, 3)?.try_into().ok()?);
-        rest = after.get(12..)?;
-    }
-    let mut rotation = None;
-    if let Some(after) = rest.strip_prefix(&TRANSFORM_ROTATION) {
-        rotation = Some(floats(after, 4)?.try_into().ok()?);
-        rest = after.get(16..)?;
-    }
-    (rest == [OBJECT_END]).then_some((position, velocity, rotation))
-}
-
-/// Reads the position and velocity of a [`transform_component`] (for test clients); `None` for
-/// any other component.
+/// The yaw of the facing of the transform that leads `run`, a component run such as a
+/// [`transform_component`] or `WORLD_ENTITY_UPDATE` field 1: `2·atan2(qy, qw)` of field 6 (for
+/// test clients); `None` when it carries none or the run does not lead with a transform that
+/// reads. Kept for the facing tests of `world::host` and `tests/actions.rs`: step 2.2 of
+/// docs/refactor.md drops it, which waits for a commit that may touch host.rs.
 #[must_use]
-pub fn parse_transform_component(bytes: &[u8]) -> Option<([f32; 3], Option<[f32; 3]>)> {
-    transform_parts(bytes).map(|(position, velocity, _)| (position, velocity))
-}
-
-/// The yaw of a [`transform_component`]'s facing, `2·atan2(qy, qw)` (for test clients); `None`
-/// when it carries none.
-#[must_use]
-pub fn parse_transform_yaw(bytes: &[u8]) -> Option<f32> {
-    let [_, qy, _, qw] = transform_parts(bytes)?.2?;
-    Some(2.0 * qy.atan2(qw))
+pub fn parse_transform_yaw(run: &[u8]) -> Option<f32> {
+    let update = UpdateView::parse_lenient(run).ok()?;
+    transform_yaw(leading(&update, wires::TRANSFORM)?)
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity id, 1: transform component}`: how a client sees another
@@ -1010,18 +1011,15 @@ pub fn transform_update(
     }
 }
 
-/// Reads a [`transform_update`] (for test clients): the entity, its position and its velocity.
+/// Reads a [`transform_update`] (for test clients): the entity, its position and its velocity,
+/// fields 0 and 1 of the transform that leads the update; `None` for an update that does not lead
+/// with a transform holding a position.
 #[must_use]
 pub fn parse_transform_update(message: &RawMessage) -> Option<(u64, [f32; 3], Option<[f32; 3]>)> {
-    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
-        return None;
-    }
-    let entity = message
-        .field(0)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())?;
-    let (position, velocity) = parse_transform_component(message.field(1)?.value.as_bytes()?)?;
-    Some((entity, position, velocity))
+    let (entity, update) = read_entity_update(message)?;
+    let transform = leading(&update, wires::TRANSFORM)?;
+    let position = transform_vec3(transform, 0)?;
+    Some((entity, position, transform_vec3(transform, 1)))
 }
 
 /// The entity blob of a player as troved shows it to others:
@@ -1031,18 +1029,20 @@ pub fn parse_transform_update(message: &RawMessage) -> Option<(u64, [f32; 3], Op
 /// The layout is OBSERVED for `WORLD_LOCAL_PLAYER_LOADED` field 2 and the entities of
 /// `WORLD_PLAYER_FULL_DATA` (s1-gameplay-messages section 12.2). INFERRED: an entity holding only
 /// its transform and active class. The official ones hold about 130 components; how the real
-/// client takes one without them is S4's question once two real clients meet.
+/// client takes one without them is S4's question once two real clients meet. Framed by
+/// trove-entity's [`EntityBuilder`] until step 3.4 of docs/refactor.md deletes it.
 #[must_use]
 pub fn player_entity(entity: u64, position: Position, yaw: f32, class: Option<i64>) -> Vec<u8> {
-    let mut components = transform_component([position.x, position.y, position.z], None, Some(yaw));
+    let mut shown = EntityBuilder::new(0x00, i64::try_from(entity).unwrap_or(i64::MAX));
+    shown.push(&transform(
+        [position.x, position.y, position.z],
+        None,
+        Some(yaw),
+    ));
     if let Some(class) = class {
-        components.extend(class_component(class));
+        shown.push(&active_class(class));
     }
-    let mut out = Writer::with_capacity(components.len() + 12);
-    out.bytes(&[0x00])
-        .varint(zigzag_encode(i64::try_from(entity).unwrap_or(i64::MAX)))
-        .length_delimited(&components);
-    out.into_vec()
+    shown.assemble()
 }
 
 /// `data` as a zlib stream the way the official server writes `WORLD_PLAYER_FULL_DATA` field 1:
@@ -1136,10 +1136,11 @@ pub fn player_full_data(
 }
 
 /// `WORLD_PLAYER_FULL_DATA {0: entity id, 1: zlib of blob}`, the entity in the framing of
-/// [`player_entity`]: the others' view of the generic profile
-/// ([`crate::world::content::OtherView::render`]), with the 130 components the official entities
-/// had (OBSERVED form, s1-gameplay-messages sections 5 and 12; the content INFERRED,
-/// docs/research/showcase-profile-template.md section 7). [`zlib_unfinished`] compresses it.
+/// [`player_entity`]: the entity the entry content gives the others
+/// ([`crate::WorldEntryContent::others_entity`]), a built player's projected own entity or the
+/// generic profile's others' view, with the 130 components the official entities had (OBSERVED
+/// form, s1-gameplay-messages sections 5 and 12; the content INFERRED, docs/research/protocol-map/
+/// entities.md section 2). [`zlib_unfinished`] compresses it.
 #[must_use]
 pub fn player_full_data_of(entity: u64, blob: &[u8]) -> RawMessage {
     RawMessage {
@@ -1165,9 +1166,11 @@ pub struct ShownPlayer {
     pub class: Option<i64>,
 }
 
-/// Reads a [`player_full_data`] or [`player_full_data_of`] message (for test clients). The
-/// components are read in the binfab grammar, so the minimal entity and the generic profile's
-/// both read.
+/// Reads a [`player_full_data`] or [`player_full_data_of`] message (for test clients): the
+/// entity is read through trove-entity, its bodies whole ([`EntityView::parse_lenient`]), so the
+/// minimal entity and the generic profile's both read. The position and facing are fields 0 and 6
+/// of the transform, the class field 2 of 0x14; each is `None` when the entity lacks it or its
+/// body does not read, and all are when the stream or the entity's framing does not.
 #[must_use]
 pub fn parse_player_full_data(message: &RawMessage) -> Option<ShownPlayer> {
     if message.type_id != wire::WorldPlayerFullData::TYPE_ID {
@@ -1190,37 +1193,17 @@ pub fn parse_player_full_data(message: &RawMessage) -> Option<ShownPlayer> {
     else {
         return Some(shown);
     };
-    let Ok(parsed) = trove_content::binfab::parse_entity(&blob) else {
+    let Ok(view) = EntityView::parse_lenient(&blob) else {
         return Some(shown);
     };
-    for (kind, body) in &parsed.components {
-        let doc = trove_content::binfab::parse_sections(body);
-        let Some(root) = doc.root() else { continue };
-        match *kind {
-            TRANSFORM_COMPONENT => {
-                let floats = |number| -> Option<Vec<f32>> {
-                    root.items(number)?.iter().map(|v| v.as_f32()).collect()
-                };
-                shown.position = floats(0).and_then(|v| v.try_into().ok());
-                shown.yaw = floats(6)
-                    .filter(|q| q.len() == 4)
-                    .map(|q| 2.0 * q[1].atan2(q[3]));
-            }
-            CLASS_COMPONENT => shown.class = root.get(2).and_then(active_class_value),
-            _ => {}
-        }
+    if let Some(transform) = view.component(wires::TRANSFORM) {
+        shown.position = transform_vec3(transform, 0);
+        shown.yaw = transform_yaw(transform);
     }
+    shown.class = view
+        .component(wires::CLASS)
+        .and_then(|class| int_of(class.get(0, 2)?));
     Some(shown)
-}
-
-/// The active class in a class component's field 2, a zigzag integer: written `20 <zigzag>` in
-/// the official component (OBSERVED in every own and stranger's 0x14 of S1 and s1b) and
-/// `22 <zigzag>` by [`class_component`].
-fn active_class_value(value: &trove_content::binfab::Value<'_>) -> Option<i64> {
-    match value {
-        trove_content::binfab::Value::Signed(class) => Some(*class),
-        other => other.as_zigzag(),
-    }
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity id, 1: class component}`: how the other players learn of a
@@ -1239,25 +1222,15 @@ pub fn class_update(entity: u64, class: i64) -> RawMessage {
     }
 }
 
-/// Reads a [`class_update`] (for test clients): the entity and its class, from the class
-/// component among the update's components, in either form [`parse_player_full_data`] reads (a
-/// generic profile's update carries the ability bar before it).
+/// Reads a [`class_update`] (for test clients): the entity and its class, field 2 of the first
+/// class component among the update's components (a generic profile's update carries the ability
+/// bar before it). Field 2 reads in the official form, `20 <zigzag>`, and in the one troved wrote
+/// before it followed the official form, `22 <zigzag>`.
 #[must_use]
 pub fn parse_class_update(message: &RawMessage) -> Option<(u64, i64)> {
-    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
-        return None;
-    }
-    let entity = message
-        .field(0)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())?;
-    let (_, component) = components(message.field(1)?.value.as_bytes()?)
-        .find(|(kind, _)| *kind == CLASS_COMPONENT)?;
-    let mut reader = trove_codec::wire::Reader::new(component);
-    reader.read_varint().ok()?;
-    let body = component.get(reader.read_length_delimited().ok()?)?;
-    let doc = trove_content::binfab::parse_sections(body);
-    Some((entity, doc.root()?.get(2).and_then(active_class_value)?))
+    let (entity, update) = read_entity_update(message)?;
+    let class = int_of(update.component(wires::CLASS)?.get(0, 2)?)?;
+    Some((entity, class))
 }
 
 /// `WORLD_PLAYER_REMOVED {0: entity id}` (0x0AA401B5): a player left. OBSERVED: it named a
@@ -1429,7 +1402,7 @@ pub struct ShownObject {
     pub asset_path: Option<String>,
     /// The cell origin of fields 3 to 5, an absent field as 0.
     pub cell: [i32; 3],
-    /// Where it stands: the position at the start of the override list's transform, if it has one.
+    /// Where it stands: field 0 of the override list's transform, if it has one that reads.
     pub position: Option<[f32; 3]>,
     /// The yaw of the transform's facing, `2·atan2(qy, qw)`, when it carries one (a placed
     /// object's turn, [`placed_object_spawn`]).
@@ -1438,49 +1411,43 @@ pub struct ShownObject {
     pub overrides: usize,
 }
 
-/// Reads an [`object_spawn`] message (for test clients).
+/// Reads an [`object_spawn`] message (for test clients): the typed `WORLD_SPAWN_ENTITY`, and its
+/// override list read as deltas through trove-entity ([`UpdateView::parse_lenient`]); the
+/// position and yaw are `None` when the list does not frame or its transform does not read.
 #[must_use]
 pub fn parse_object_spawn(message: &RawMessage) -> Option<ShownObject> {
     if message.type_id != wire::WorldSpawnEntity::TYPE_ID {
         return None;
     }
     let spawn = wire::WorldSpawnEntity::from_raw(message).ok()?;
-    let transform = components(&spawn.entity).find(|(kind, _)| *kind == TRANSFORM_COMPONENT);
-    let yaw = transform.and_then(|(_, component)| parse_transform_yaw(component));
-    let position = transform.and_then(|(_, component)| {
-        let mut reader = trove_codec::wire::Reader::new(component);
-        reader.read_varint().ok()?;
-        let body = component.get(reader.read_length_delimited().ok()?)?;
-        let at = body.strip_prefix(&TRANSFORM_POSITION)?;
-        let float = |i: usize| Some(f32::from_le_bytes(at.get(i..i + 4)?.try_into().ok()?));
-        Some([float(0)?, float(4)?, float(8)?])
-    });
+    let overrides = UpdateView::parse_lenient(&spawn.entity).ok();
+    let transform = overrides
+        .as_ref()
+        .and_then(|overrides| overrides.component(wires::TRANSFORM));
     Some(ShownObject {
         entity: spawn.entity_id?,
         asset_path: spawn.asset_path,
         cell: [spawn.cell_x, spawn.cell_y, spawn.cell_z].map(|value| value.unwrap_or(0)),
-        position,
-        yaw,
+        position: transform.and_then(|transform| transform_vec3(transform, 0)),
+        yaw: transform.and_then(transform_yaw),
         overrides: spawn.entity.len(),
     })
 }
 
 /// Reads an [`object_activation`] message (for test clients): the entity and the activation's
-/// length; `None` for an update whose field 1 does not hold exactly the components 0x58, 0x26,
-/// 0x0E and 0x76.
+/// length; `None` for an update whose field 1 does not frame as exactly the components 0x58,
+/// 0x26, 0x0E and 0x76, in that order. Only the kinds count: a body need not read.
 #[must_use]
 pub fn parse_object_activation(message: &RawMessage) -> Option<(u64, usize)> {
-    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
-        return None;
-    }
-    let entity = message
-        .field(0)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())?;
-    let blob = message.field(1)?.value.as_bytes()?;
-    let kinds: Vec<u64> = components(blob).map(|(kind, _)| kind).collect();
-    let framed: usize = components(blob).map(|(_, component)| component.len()).sum();
-    (kinds == [0x58, 0x26, 0x0E, 0x76] && framed == blob.len()).then_some((entity, blob.len()))
+    const ACTIVATION: [u64; 4] = [
+        wires::LOCOMOTION,
+        wires::GROUND,
+        wires::STATS,
+        wires::BEHAVIOUR,
+    ];
+    let (entity, update) = read_entity_update(message)?;
+    let length = message.field(1)?.value.as_bytes()?.len();
+    update.wires().eq(ACTIVATION).then_some((entity, length))
 }
 
 /// `WORLD_ENTITY_POSITION {0: entity id, 1/2/3: cell origin}`: a mob of [`object_spawn`] at
@@ -1585,7 +1552,9 @@ pub fn confirm_event(mover: u64, time: f64) -> RawMessage {
 /// 4 = 10: `PlayInitSound(int class)`, `OnClassChangeComplete()`, `OnSubclassChangeComplete(int
 /// 0)` (OBSERVED: 90 to 160 ms after each `SetClass`, 34, 40 and 45 bytes; s1-gameplay-messages
 /// section 4.3). The official server also sends the switcher an update of its entity with the new
-/// class's abilities, which troved cannot build; the other players get a [`class_update`].
+/// class's abilities, which troved builds for the players it builds (`crate::world::game`) and
+/// takes from a class template otherwise ([`own_class_update`]); the other players get the entry
+/// content's view of the switch, else a [`class_update`] (`crate::world::host`).
 #[must_use]
 pub fn class_switch_reply(entity: u64, class: i64) -> Vec<RawMessage> {
     let constant = net_event::SET_CLASS_CONSTANT;
@@ -1704,12 +1673,12 @@ pub fn world_time_sync(world_time: f64) -> RawMessage {
 
 /// The conveyance component: field 1 the conveyance's collectable slot, field 2 its kind, both
 /// zigzag scalars (OBSERVED, s7-net-events section 8; `SetClientMounted` field 4 is its id, 81).
-pub const CONVEYANCE_COMPONENT: u64 = 0xA2;
+pub use trove_entity::wires::CONVEYANCE as CONVEYANCE_COMPONENT;
 
 /// The equipment component, whose field 2 is a vector of 53 integers, element 0 the mask of the
 /// reasons the held equipment is hidden (OBSERVED, s7-net-events section 8;
 /// `HideEquipmentSlot` field 4 is its id, 66).
-pub const EQUIPMENT_COMPONENT: u64 = 0x84;
+pub use trove_entity::wires::EQUIPMENT as EQUIPMENT_COMPONENT;
 
 /// Conveyance kind of a player on foot: -1 (`20 01`, OBSERVED).
 pub const ON_FOOT: i64 = -1;
@@ -1739,26 +1708,20 @@ pub fn conveyance_kind(slot: i64) -> Option<i64> {
     }
 }
 
-/// Field 1 and field 2 of the conveyance component as zigzag scalars (p4 §4.5 tokens
-/// `(field << 4) | 0`); field 2 of the equipment component as a vector, `be 02`, of 53 type-0
-/// elements, `d0 06`, with the index token of element 0, `04`, and the vector's end, `08`.
-const CONVEYANCE_SLOT_FIELD: u8 = 0x10;
-const CONVEYANCE_KIND_FIELD: u8 = 0x20;
-const HIDE_MASK_VECTOR: [u8; 5] = [0xbe, 0x02, 0xd0, 0x06, 0x04];
-const VECTOR_END: u8 = 0x08;
+/// The length of the equipment component's field 2, one flag word per equipment slot: 53
+/// (OBSERVED, the count of every hide-mask delta; s7-net-events section 8).
+const EQUIPMENT_SLOTS: u64 = 53;
 
 /// A component framed for `WORLD_ENTITY_UPDATE` ([`entity_update`]): `[uleb type][uleb body
-/// length][body]`.
+/// length][body]`, as trove-entity's [`UpdateBuilder`] frames it. The class templates' hand-made
+/// class updates ([`own_class_update`], [`bought_class_update`]) frame their components with it
+/// until step 3.3 of docs/refactor.md deletes them; the rest of troved frames with
+/// [`UpdateBuilder`].
 #[must_use]
-pub fn component_bytes(kind: u64, body: &[u8]) -> Vec<u8> {
-    component(kind, body)
-}
-
-/// `[uleb type][uleb body length][body]`.
-fn component(kind: u64, body: &[u8]) -> Vec<u8> {
-    let mut out = Writer::with_capacity(body.len() + 4);
-    out.varint(kind).length_delimited(body);
-    out.into_vec()
+fn component_bytes(kind: u64, body: &[u8]) -> Vec<u8> {
+    let mut run = UpdateBuilder::new();
+    run.push_raw(kind, body.to_vec());
+    run.bytes()
 }
 
 /// A delta of the conveyance component: `a2 01 <len> [10 <zigzag slot>] 20 <zigzag kind> 1e`.
@@ -1766,26 +1729,24 @@ fn component(kind: u64, body: &[u8]) -> Vec<u8> {
 /// conveyance, never in the rider's own (OBSERVED, s7-net-events section 8).
 #[must_use]
 pub fn conveyance_component(kind: i64, slot: Option<i64>) -> Vec<u8> {
-    let mut body = Writer::with_capacity(8);
+    let mut mount = Body::new(wires::CONVEYANCE).expect(IN_SCHEMA);
     if let Some(slot) = slot {
-        body.bytes(&[CONVEYANCE_SLOT_FIELD]).zigzag(slot);
+        mount.set(1, Val::Int(slot)).expect(IN_SCHEMA);
     }
-    body.bytes(&[CONVEYANCE_KIND_FIELD])
-        .zigzag(kind)
-        .bytes(&[OBJECT_END]);
-    component(CONVEYANCE_COMPONENT, &body.into_vec())
+    mount.set(2, Val::Int(kind)).expect(IN_SCHEMA);
+    framed(&mount)
 }
 
 /// A delta of the equipment component setting the hide mask, the OR of the active
-/// `HideEquipmentSlot` reasons: `84 01 <len> be 02 d0 06 04 <zigzag mask> 08 1e` (OBSERVED form:
-/// 1 with a conveyance, `04 02`; 8 in build mode, `04 10`; both, `04 12`).
+/// `HideEquipmentSlot` reasons, element 0 of field 2: `84 01 <len> be 02 d0 06 04 <zigzag mask> 08
+/// 1e` (OBSERVED form: 1 with a conveyance, `04 02`; 8 in build mode, `04 10`; both, `04 12`).
 #[must_use]
 pub fn hide_mask_component(mask: i64) -> Vec<u8> {
-    let mut body = Writer::with_capacity(10);
-    body.bytes(&HIDE_MASK_VECTOR)
-        .zigzag(mask)
-        .bytes(&[VECTOR_END, OBJECT_END]);
-    component(EQUIPMENT_COMPONENT, &body.into_vec())
+    let mut equipment = Delta::new(wires::EQUIPMENT).expect(IN_SCHEMA);
+    equipment
+        .set_index(2, EQUIPMENT_SLOTS, 0, Val::Int(mask))
+        .expect(IN_SCHEMA);
+    framed_delta(&equipment)
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: the components one after the other}`, each framed
@@ -1837,55 +1798,40 @@ pub struct ActionUpdate {
     pub hide_mask: Option<i64>,
 }
 
-/// Reads a [`conveyance_update`] or [`hide_mask_update`] (for test clients); `None` for any other
-/// message or component.
+/// Reads a [`conveyance_update`] or [`hide_mask_update`] (for test clients): the conveyance's
+/// kind (0xA2 f2) and slot (f1, when given), and the hide mask, element 0 of the vector delta of
+/// 0x84 f2. `None` for any other message, for an update holding any other component, and for a
+/// conveyance without its kind or an equipment delta that does not set element 0 of f2.
 #[must_use]
 pub fn parse_action_update(message: &RawMessage) -> Option<ActionUpdate> {
-    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
-        return None;
-    }
-    let entity = message
-        .field(0)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())?;
-    let mut update = ActionUpdate {
+    let (entity, update) = read_entity_update(message)?;
+    let mut shown = ActionUpdate {
         entity,
         conveyance: None,
         hide_mask: None,
     };
-    let bytes = message.field(1)?.value.as_bytes()?;
-    let mut seen = 0;
-    for (kind, whole) in components(bytes) {
-        let mut reader = trove_codec::wire::Reader::new(whole);
-        reader.read_varint().ok()?;
-        let range = reader.read_length_delimited().ok()?;
-        let mut body = trove_codec::wire::Reader::new(whole.get(range)?);
-        seen += whole.len();
-        match kind {
-            CONVEYANCE_COMPONENT => {
-                let mut token = body.read_u8().ok()?;
-                let mut slot = None;
-                if token == CONVEYANCE_SLOT_FIELD {
-                    slot = Some(body.read_zigzag().ok()?);
-                    token = body.read_u8().ok()?;
-                }
-                (token == CONVEYANCE_KIND_FIELD).then_some(())?;
-                let kind = body.read_zigzag().ok()?;
-                (body.read_u8().ok()? == OBJECT_END && body.is_empty()).then_some(())?;
-                update.conveyance = Some((kind, slot));
+    for component in update.components() {
+        match component.wire() {
+            wires::CONVEYANCE => {
+                let kind = int_of(component.get(0, 2)?)?;
+                let slot = match component.get(0, 1) {
+                    Some(slot) => Some(int_of(slot)?),
+                    None => None,
+                };
+                shown.conveyance = Some((kind, slot));
             }
-            EQUIPMENT_COMPONENT => {
-                (body.read_slice(HIDE_MASK_VECTOR.len()).ok()? == HIDE_MASK_VECTOR).then_some(())?;
-                let mask = body.read_zigzag().ok()?;
-                (body.read_slice(2).ok()? == [VECTOR_END, OBJECT_END] && body.is_empty())
-                    .then_some(())?;
-                update.hide_mask = Some(mask);
+            wires::EQUIPMENT => {
+                let entries = component.patch(0, 2)?.entries;
+                let (_, change) = entries.into_iter().find(|(index, _)| *index == 0)?;
+                let Change::Update(mask) = change else {
+                    return None;
+                };
+                shown.hide_mask = Some(int_of(mask)?);
             }
             _ => return None,
         }
     }
-    (seen == bytes.len() && (update.conveyance.is_some() || update.hide_mask.is_some()))
-        .then_some(update)
+    (shown.conveyance.is_some() || shown.hide_mask.is_some()).then_some(shown)
 }
 
 /// `CooldownComplete {0: own, 1: (string path, "", ""), 4: 137}`: the item's cooldown ended, the
@@ -2024,20 +1970,12 @@ pub fn teleport_to(own: u64, position: [f32; 3]) -> RawMessage {
 // the net events come before the entity updates (OBSERVED, 46,732 of 46,732 frames), and the
 // frames these builders make keep that order.
 
-/// The mob component whose field 0 flips at each start and stop: 4 while the mob moves, 16 while
-/// it stands (OBSERVED, s8-mob-motion section 3.3; INFERRED: it picks the walk or idle animation).
-pub const MOB_MOTION_COMPONENT: u64 = 0x58;
-const MOB_MOVING: u8 = 4;
-const MOB_STANDING: u8 = 16;
-/// The mob component that names its aggro target (f8, a fixed64) and whether it has one (f18).
-const MOB_TARGET_COMPONENT: u64 = 0x56;
-/// The stats component, whose modifier 0 is the `npcmovement` slow (×0.3) of a mob that is not
-/// chasing.
-const STATS_COMPONENT: u64 = 0x0E;
-/// The AI component: section 0 f0 is the current state's key in the state map.
-const AI_COMPONENT: u64 = 0x76;
 /// The health component: f22 is the health as an `f64`.
-pub const HEALTH_COMPONENT: u64 = 0x02;
+pub use trove_entity::wires::HEALTH as HEALTH_COMPONENT;
+/// The mob component whose field 0 flips at each start and stop: 4 while the mob moves, 16 while
+/// it stands (OBSERVED raw values, s8-mob-motion section 3.3, zigzag 2 and 8; INFERRED: it picks
+/// the walk or idle animation).
+pub use trove_entity::wires::LOCOMOTION as MOB_MOTION_COMPONENT;
 /// Field 4 of the health component's events (`SetHealthLocal`, `DamageReceived`,
 /// `OnDamageDealt`).
 pub const HEALTH_COMPONENT_ID: u32 = 1;
@@ -2048,15 +1986,19 @@ pub const DYING_EFFECTS_COMPONENT_ID: u32 = 32;
 /// Field 4 of `CancelFishing`.
 pub const FISHING_COMPONENT_ID: u32 = 257;
 
-/// The transform token of a rotation (f6), followed by four `f32`.
-const TRANSFORM_ROTATION: [u8; 2] = [0x6c, 0x44];
-
-/// A delta of [`MOB_MOTION_COMPONENT`]: `58 04 00 <4 or 16> 1e 1e`, field 0 and an empty second
-/// section (OBSERVED, 2,531 starts and 2,642 stops; s8-mob-motion section 3.3).
+/// A delta of [`MOB_MOTION_COMPONENT`]: `58 04 00 <4 or 16> 1e 1e`, section 0's field 0 and an
+/// empty second section (OBSERVED, 2,531 starts and 2,642 stops; s8-mob-motion section 3.3).
 #[must_use]
 pub fn mob_motion_component(moving: bool) -> Vec<u8> {
-    let value = if moving { MOB_MOVING } else { MOB_STANDING };
-    component(MOB_MOTION_COMPONENT, &[0x00, value, OBJECT_END, OBJECT_END])
+    let mut locomotion = Delta::new(wires::LOCOMOTION).expect(IN_SCHEMA);
+    // F2 of docs/refactor.md: the client never writes the locomotion state (flag 0x1), and the
+    // official server sent it at every start and stop of a mob (OBSERVED, above). Whether the
+    // client's reader takes it is UNKNOWN until step 4.2 (R1).
+    let state = if moving { 2 } else { 8 };
+    locomotion
+        .set_observed(0, 0, Val::Int(state))
+        .expect(IN_SCHEMA);
+    framed_delta(&locomotion)
 }
 
 /// A mob's transform with position, velocity and rotation, the 49-byte form of every official
@@ -2064,15 +2006,7 @@ pub fn mob_motion_component(moving: bool) -> Vec<u8> {
 /// s8-mob-motion section 3.2).
 #[must_use]
 pub fn mob_transform_component(position: [f32; 3], velocity: [f32; 3], yaw: f32) -> Vec<u8> {
-    let mut body = Vec::with_capacity(47);
-    push_vec3(&mut body, TRANSFORM_POSITION, position);
-    push_vec3(&mut body, TRANSFORM_VELOCITY, velocity);
-    body.extend_from_slice(&TRANSFORM_ROTATION);
-    for value in yaw_quaternion(yaw) {
-        body.extend_from_slice(&value.to_le_bytes());
-    }
-    body.push(OBJECT_END);
-    component(TRANSFORM_COMPONENT, &body)
+    framed(&transform(position, Some(velocity), Some(yaw)))
 }
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: <mob_transform_component>}`: where a moving mob is, about once
@@ -2083,34 +2017,16 @@ pub fn mob_position(entity: u64, position: [f32; 3], velocity: [f32; 3], yaw: f3
 }
 
 /// Reads a [`mob_position`] (for puppets and test clients): the entity, its position and its
-/// velocity; `None` for any other update.
+/// velocity; `None` for an update that does not lead with a transform holding a position, a
+/// velocity and a rotation, the moving mob's form.
 #[must_use]
 pub fn parse_mob_position(message: &RawMessage) -> Option<(u64, [f32; 3], [f32; 3])> {
-    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
-        return None;
-    }
-    let entity = message
-        .field(0)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())?;
-    let blob = message.field(1)?.value.as_bytes()?;
-    let (kind, component) = components(blob).next()?;
-    if kind != TRANSFORM_COMPONENT {
-        return None;
-    }
-    let mut reader = trove_codec::wire::Reader::new(component);
-    reader.read_varint().ok()?;
-    let body = component.get(reader.read_length_delimited().ok()?)?;
-    let vec3 = |at: &[u8]| -> Option<[f32; 3]> {
-        let float = |i: usize| Some(f32::from_le_bytes(at.get(i..i + 4)?.try_into().ok()?));
-        Some([float(0)?, float(4)?, float(8)?])
-    };
-    let position = body.strip_prefix(&TRANSFORM_POSITION)?;
-    let velocity = position.get(12..)?.strip_prefix(&TRANSFORM_VELOCITY)?;
-    velocity
-        .get(12..)?
-        .starts_with(&TRANSFORM_ROTATION)
-        .then(|| Some((entity, vec3(position)?, vec3(velocity)?)))?
+    let (entity, update) = read_entity_update(message)?;
+    let transform = leading(&update, wires::TRANSFORM)?;
+    let position = transform_vec3(transform, 0)?;
+    let velocity = transform_vec3(transform, 1)?;
+    // A moving mob's transform carries its facing too.
+    transform_yaw(transform).map(|_| (entity, position, velocity))
 }
 
 /// `SetVelocity {0: entity, 1: (vec3f velocity), 4: 23}`: the entity moves at `velocity` from
@@ -2171,39 +2087,70 @@ pub enum MobState {
     Dead,
 }
 
-/// The `npcmovement` slow (×0.3 on stat 8, `MovementSpeed`) as modifier 0 of the stats map, which
-/// the activation adds and a give-up adds again (OBSERVED, s8-mob-motion section 3.3).
-const SLOW_ON: [u8; 41] = [
-    0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38, 0x0b,
-    b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0x50, 0x66, 0x1e, 0x08, 0x1e,
-];
-/// Modifier 0 removed: the mob runs at its full speed (OBSERVED at aggro).
-const SLOW_OFF: [u8; 6] = [0xce, 0x01, 0x2e, 0x06, 0x08, 0x1e];
-/// 0x76 bodies: the state key (zigzag) in section 0, and the patch of the attack state's entry
-/// (OBSERVED, s8-mob-motion section 3.3).
-const AI_IDLE: [u8; 4] = [0x00, 0x02, 0x1e, 0x1e];
-const AI_CHASE: [u8; 13] = [
-    0x00, 0x04, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
-];
-const AI_RETURN: [u8; 18] = [
-    0x00, 0x0c, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x64, 0xae, 0x01, 0x1e, 0x1e,
-    0x08, 0x1e,
-];
-const AI_DEAD: [u8; 13] = [
-    0x00, 0x08, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
-];
+/// The number of states in a mob's behaviour map (0x76 section 1 f0): idlewander, meleeattack,
+/// heal and return, the count of every AI state patch (OBSERVED, s8-mob-motion section 3.3; the
+/// four entries of the births, s7-spawn-and-chat section 3.2).
+const MOB_STATES: u64 = 4;
 
-/// The 0x56 body that names (or clears) the target: f8 `86 01 <i64>`, then f18 `a0 02 <0 or 1>`;
-/// at death f18 is left out.
-fn target_body(target: u64, flag: Option<u8>) -> Vec<u8> {
-    let mut body = vec![0x86, 0x01];
-    body.extend_from_slice(&target.to_le_bytes());
-    if let Some(flag) = flag {
-        body.extend_from_slice(&[0xa0, 0x02, flag]);
+/// The mob AI (0x56) naming its aggro target in f8, an int64 (0 for none), and in f18 whether it
+/// has one; f18 is left out at death (OBSERVED: `86 01 <i64> a0 02 <0 or 2> 1e`, s8-mob-motion
+/// section 3.3).
+fn brain(target: u64, targeting: Option<bool>) -> Body {
+    let mut brain = Body::new(wires::AI).expect(IN_SCHEMA);
+    // The id's eight bytes as they are.
+    brain.set(8, Val::I64(target as i64)).expect(IN_SCHEMA);
+    if let Some(targeting) = targeting {
+        brain.set(18, Val::Bool(targeting)).expect(IN_SCHEMA);
     }
-    body.push(OBJECT_END);
-    body
+    brain
+}
+
+/// The `npcmovement` slow (×0.3 on stat 8, `MovementSpeed`) as modifier 0 of the stats map (0x0E
+/// f1), added or removed: the activation adds it, a chase removes it so that the mob runs at its
+/// full speed, and a give-up adds it again (OBSERVED, s8-mob-motion section 3.3).
+fn slow(on: bool) -> Delta {
+    let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
+    if on {
+        // A `ModData`: f0 the stat, f1 4, f2 the factor, f3 the slow's name, f4 -1 and f5 51, as
+        // the official server sent them (the meanings of f1, f4 and f5 UNKNOWN).
+        let modifier = Obj::new()
+            .with(0, Val::Int(8))
+            .with(1, Val::Int(4))
+            .with(2, Val::F32(0.3))
+            .with(3, Val::Str("npcmovement".to_owned()))
+            .with(4, Val::I64(-1))
+            .with(5, Val::Int(51));
+        stats
+            .insert_entry(1, 0, Val::Obj(modifier))
+            .expect(IN_SCHEMA);
+    } else {
+        stats.remove_entry(1, 0).expect(IN_SCHEMA);
+    }
+    stats
+}
+
+/// The mob's behaviour (0x76) in the state `key` (section 0's f0), with the entries `patched` of
+/// the states map (section 1's f0) touched with an empty f1, as the official server sent them
+/// (OBSERVED, s8-mob-motion section 3.3; what the touch changes is UNKNOWN).
+fn behaviour(key: i64, patched: &[u64]) -> Delta {
+    let mut behaviour = Delta::new(wires::BEHAVIOUR).expect(IN_SCHEMA);
+    // F2 of docs/refactor.md: the client never writes the state's key (flag 0x1), and the official
+    // server sent it in every state change (OBSERVED, above). Whether the client's reader takes it
+    // is UNKNOWN until step 4.2 (R1).
+    behaviour
+        .set_observed(0, 0, Val::Int(key))
+        .expect(IN_SCHEMA);
+    for &state in patched {
+        let touched = Obj::new().with(1, Val::Obj(Obj::new()));
+        behaviour
+            .patch_entry(0, state, Val::Obj(touched))
+            .expect(IN_SCHEMA);
+    }
+    if !patched.is_empty() {
+        // The map keeps the states the patch does not name: the count is the map's size.
+        behaviour.map_count(0, MOB_STATES).expect(IN_SCHEMA);
+    }
+    behaviour
 }
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: ...}` that shows a change of the mob's AI state, in the
@@ -2211,40 +2158,35 @@ fn target_body(target: u64, flag: Option<u8>) -> Vec<u8> {
 ///
 /// | State | Components |
 /// |---|---|
-/// | chase | 0x56 target and flag 1, 0x0E slow off, 0x76 state 2 |
-/// | give-up | 0x56 cleared, 0x0E slow on, 0x76 state 6 |
-/// | idle (home again) | 0x76 state 1 |
-/// | dead | 0x56 cleared, 0x76 state 4 |
+/// | chase | 0x56 target and flag 1, 0x0E slow off, 0x76 state 2 (`meleeattack`), entry 2 touched |
+/// | give-up | 0x56 cleared, 0x0E slow on, 0x76 state 6 (`return`), entries 2 and 6 touched |
+/// | idle (home again) | 0x76 state 1 (`idlewander`) |
+/// | dead | 0x56 cleared, 0x76 state 4, a key outside the map, entry 2 touched |
 #[must_use]
 pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
-    let components = match state {
-        MobState::Idle => vec![component(AI_COMPONENT, &AI_IDLE)],
-        MobState::Chase { target } => vec![
-            component(MOB_TARGET_COMPONENT, &target_body(target, Some(2))),
-            component(STATS_COMPONENT, &SLOW_OFF),
-            component(AI_COMPONENT, &AI_CHASE),
-        ],
-        MobState::GiveUp => vec![
-            component(MOB_TARGET_COMPONENT, &target_body(0, Some(0))),
-            component(STATS_COMPONENT, &SLOW_ON),
-            component(AI_COMPONENT, &AI_RETURN),
-        ],
-        MobState::Dead => vec![
-            component(MOB_TARGET_COMPONENT, &target_body(0, None)),
-            component(AI_COMPONENT, &AI_DEAD),
-        ],
+    let mut run = UpdateBuilder::new();
+    match state {
+        MobState::Idle => run.push_delta(&behaviour(1, &[])),
+        MobState::Chase { target } => run
+            .push(&brain(target, Some(true)))
+            .push_delta(&slow(false))
+            .push_delta(&behaviour(2, &[2])),
+        MobState::GiveUp => run
+            .push(&brain(0, Some(false)))
+            .push_delta(&slow(true))
+            .push_delta(&behaviour(6, &[2, 6])),
+        MobState::Dead => run.push(&brain(0, None)).push_delta(&behaviour(4, &[2])),
     };
-    entity_update(entity, &components)
+    entity_update(entity, &[run.bytes()])
 }
 
 /// The health component's delta: `02 0b e6 02 <f64> 1e` (OBSERVED for players' regeneration,
 /// s8-mob-attacks section 5).
 #[must_use]
 pub fn health_component(health: f64) -> Vec<u8> {
-    let mut body = vec![0xe6, 0x02];
-    body.extend_from_slice(&health.to_le_bytes());
-    body.push(OBJECT_END);
-    component(HEALTH_COMPONENT, &body)
+    let mut body = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+    body.set(22, Val::F64(health)).expect(IN_SCHEMA);
+    framed(&body)
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: <health_component>}`: the health bar's value, to the entity's
@@ -2255,28 +2197,15 @@ pub fn health_update(entity: u64, health: f64) -> RawMessage {
     entity_update(entity, &[health_component(health)])
 }
 
-/// Reads the health of a [`health_update`] (for test clients): the entity and the `f64`.
+/// Reads the health of a [`health_update`] (for test clients): the entity and the `f64`, field 22
+/// of the health component that leads the update.
 #[must_use]
 pub fn parse_health_update(message: &RawMessage) -> Option<(u64, f64)> {
-    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
-        return None;
+    let (entity, update) = read_entity_update(message)?;
+    match leading(&update, wires::HEALTH)?.get(0, 22)? {
+        Val::F64(health) => Some((entity, health)),
+        _ => None,
     }
-    let entity = message
-        .field(0)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())?;
-    let blob = message.field(1)?.value.as_bytes()?;
-    let (kind, component) = components(blob).next()?;
-    let mut reader = trove_codec::wire::Reader::new(component);
-    reader.read_varint().ok()?;
-    let body = component.get(reader.read_length_delimited().ok()?)?;
-    let value = body.strip_prefix(&[0xe6, 0x02])?.get(..8)?;
-    (kind == HEALTH_COMPONENT).then(|| {
-        (
-            entity,
-            f64::from_le_bytes(value.try_into().unwrap_or_default()),
-        )
-    })
 }
 
 /// `SetHealthLocal {0: entity, 1: (i64 health), 4: 1}`: the health after a hit, whole (OBSERVED on
@@ -2387,16 +2316,18 @@ pub fn cancel_fishing(player: u64) -> RawMessage {
 //
 // The store's events travel on the player's component 0xA6 (field 4 = 83) and carry their data as
 // one text parameter holding a binfab object (OBSERVED, docs/research/showcase-store.md; the
-// objects are built in `crate::world::content::products`). A class switch's own update carries
-// the ability bar of `crate::world::content::ClassTemplates` (docs/research/s1-gameplay-messages.md
-// section 4.3).
+// objects are built in `crate::world::content::products`). A built player's own update after a
+// class switch or purchase is its class rebuilt by the builder (`crate::world::game`, framed by
+// `crate::world::host::class_switch_update`); for content whose players troved does not build, it
+// carries the ability bar of `crate::world::content::ClassTemplates`
+// (docs/research/s1-gameplay-messages.md section 4.3), built here.
 
 /// Field 4 of the store's events: the account and store component 0xA6 (OBSERVED, every store
 /// event of S1).
 pub const STORE_COMPONENT_ID: u32 = 83;
 
 /// The ability bar component (s1-gameplay-messages section 12.3).
-pub const ABILITY_BAR_COMPONENT: u64 = 0x194;
+pub use trove_entity::wires::ABILITY_BAR as ABILITY_BAR_COMPONENT;
 
 /// Field 4 of `OnGrantComplete`: the container of the granting item, the inventory 0x196
 /// (OBSERVED for the class coin's grant; the reply repeats the request's field 4).
@@ -2484,27 +2415,30 @@ pub fn class_grant_reply(entity: u64, class: i64) -> Vec<RawMessage> {
 }
 
 /// The class component with the active class and, in the per-class levels (field 4, 18 entries,
-/// INFERRED as the generic profile reads them), level 1 for `class`: `[22 <zigzag class>] [be 04
+/// INFERRED as the generic profile reads them), level 1 for `class`: `[20 <zigzag class>] [be 04
 /// a0 02 <index token> 02 08] 1e`, field 4 as a vector delta that changes one entry
-/// (s7-net-events section 3.3).
+/// (s7-net-events section 3.3). Written by hand as before step 2.3 of docs/refactor.md. Since step
+/// 2.6 a built player's purchase gets the builder's class progression instead; this form goes in
+/// step 3.3 with the generic profile and the class templates, its last users.
 #[must_use]
 pub fn owned_class_component(class: i64) -> Vec<u8> {
     let mut body = Writer::with_capacity(16);
-    body.bytes(&[CLASS_FIELD]).zigzag(class);
+    // Field 2 as `class_component` writes it: token `20`, a zigzag scalar.
+    body.bytes(&[0x20]).zigzag(class);
     // Field 4, a vector (composite kind 3): (4 << 7) | (3 << 4) | 0xE; 18 varints: 18 << 4.
     body.varint((4 << 7) | (3 << 4) | 0xE).varint(18 << 4);
     let index = u64::try_from(class).unwrap_or(0);
-    body.varint((index << 4) | 4)
-        .zigzag(1)
-        .bytes(&[0x08, OBJECT_END]);
-    component(CLASS_COMPONENT, &body.into_vec())
+    // The element's index token, its value, the vector's end and the body's END.
+    body.varint((index << 4) | 4).zigzag(1).bytes(&[0x08, 0x1e]);
+    component_bytes(CLASS_COMPONENT, &body.into_vec())
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: [0x194 the ability bar] [0x14 the class]}`: the update of a
-/// player's entity after a class switch, to the switcher and to the others alike (OBSERVED: the
-/// official update's leading components are 0x194 and, after four more, 0x14, 6 to 9 KB; INFERRED
-/// that everyone gets the same update, s1-gameplay-messages section 4.3). Without `bar` it holds
-/// the class alone, as [`class_update`].
+/// player's own entity after a class switch, with a class template's bar, for content whose
+/// players troved does not build (OBSERVED: the official update's leading components are 0x194
+/// and, after four more, 0x14, 6 to 9 KB, s1-gameplay-messages section 4.3). The others get the
+/// entry content's view of the switch instead (`crate::world::host`). Without `bar` it holds the
+/// class alone, as [`class_update`].
 #[must_use]
 pub fn own_class_update(entity: u64, class: i64, bar: Option<&[u8]>) -> RawMessage {
     class_change_update(entity, bar, class_component(class))
@@ -2521,37 +2455,27 @@ pub fn bought_class_update(entity: u64, class: i64, bar: Option<&[u8]>) -> RawMe
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: [0x194 bar] <class>}`.
 fn class_change_update(entity: u64, bar: Option<&[u8]>, class: Vec<u8>) -> RawMessage {
     match bar {
-        Some(bar) => entity_update(entity, &[component(ABILITY_BAR_COMPONENT, bar), class]),
+        Some(bar) => entity_update(
+            entity,
+            &[component_bytes(ABILITY_BAR_COMPONENT, bar), class],
+        ),
         None => entity_update(entity, &[class]),
     }
 }
 
 /// Reads an [`own_class_update`] or [`bought_class_update`] (for test clients): the entity, the
-/// active class and the ability bar, if the update carries one.
+/// active class (field 2 of the class component, read as [`parse_class_update`] reads it) and the
+/// ability bar's body as it came, if the update carries one; `None` for an update with no class
+/// component or one whose class component does not hold field 2.
 #[must_use]
 pub fn parse_own_class_update(message: &RawMessage) -> Option<(u64, i64, Option<Vec<u8>>)> {
-    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
-        return None;
-    }
-    let entity = message
-        .field(0)
-        .and_then(|field| field.value.as_int())
-        .and_then(|value| u64::try_from(value).ok())?;
-    let bytes = message.field(1)?.value.as_bytes()?;
+    let (entity, update) = read_entity_update(message)?;
     let mut class = None;
     let mut bar = None;
-    for (kind, component) in components(bytes) {
-        let mut reader = trove_codec::wire::Reader::new(component);
-        reader.read_varint().ok()?;
-        let range = reader.read_length_delimited().ok()?;
-        let body = component.get(range)?;
-        match kind {
-            CLASS_COMPONENT => {
-                let mut body = trove_codec::wire::Reader::new(body);
-                matches!(body.read_u8().ok()?, CLASS_FIELD | OLD_CLASS_FIELD).then_some(())?;
-                class = Some(body.read_zigzag().ok()?);
-            }
-            ABILITY_BAR_COMPONENT => bar = Some(body.to_vec()),
+    for component in update.components() {
+        match component.wire() {
+            wires::CLASS => class = Some(int_of(component.get(0, 2)?)?),
+            wires::ABILITY_BAR => bar = Some(component.body().to_vec()),
             _ => {}
         }
     }
@@ -2561,6 +2485,50 @@ pub fn parse_own_class_update(message: &RawMessage) -> Option<(u64, i64, Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trove_codec::wire::zigzag_encode;
+
+    // The byte constants the builders wrote before step 2.3 of docs/refactor.md built their bodies
+    // with trove-entity, kept as fixtures: OBSERVED forms of the official server already in the
+    // repository (s1-gameplay-messages sections 3.2 and 12.3, s7-net-events section 8,
+    // s8-mob-motion section 3.3), not goldens.
+
+    /// 0x2E: field 0 (the position) and field 1 (the velocity), each a fixed array of three f32,
+    /// field 6 (the rotation) of four; the END of a body.
+    const TRANSFORM_POSITION: [u8; 2] = [0x0c, 0x34];
+    const TRANSFORM_VELOCITY: [u8; 2] = [0x1c, 0x34];
+    const TRANSFORM_ROTATION: [u8; 2] = [0x6c, 0x44];
+    const OBJECT_END: u8 = 0x1e;
+    /// 0x14 field 2 and 0xA2 fields 1 and 2: zigzag scalars.
+    const CLASS_FIELD: u8 = 0x20;
+    const CONVEYANCE_SLOT_FIELD: u8 = 0x10;
+    const CONVEYANCE_KIND_FIELD: u8 = 0x20;
+    /// 0x84 field 2, a vector of 53 type-0 elements, and the index token of element 0; the
+    /// vector's end.
+    const HIDE_MASK_VECTOR: [u8; 5] = [0xbe, 0x02, 0xd0, 0x06, 0x04];
+    const VECTOR_END: u8 = 0x08;
+    /// 0x58 section 0 field 0, raw: a mob that moves, one that stands.
+    const MOB_MOVING: u8 = 4;
+    const MOB_STANDING: u8 = 16;
+    /// 0x0E field 1: modifier 0 added, the `npcmovement` slow (×0.3 on stat 8), and removed.
+    const SLOW_ON: [u8; 41] = [
+        0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38,
+        0x0b, b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x50, 0x66, 0x1e, 0x08, 0x1e,
+    ];
+    const SLOW_OFF: [u8; 6] = [0xce, 0x01, 0x2e, 0x06, 0x08, 0x1e];
+    /// 0x76: the state key (zigzag) in section 0, and the patch of the states' entries in section
+    /// 1.
+    const AI_IDLE: [u8; 4] = [0x00, 0x02, 0x1e, 0x1e];
+    const AI_CHASE: [u8; 13] = [
+        0x00, 0x04, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
+    ];
+    const AI_RETURN: [u8; 18] = [
+        0x00, 0x0c, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x64, 0xae, 0x01, 0x1e,
+        0x1e, 0x08, 0x1e,
+    ];
+    const AI_DEAD: [u8; 13] = [
+        0x00, 0x08, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
+    ];
 
     fn round_trip(message: &RawMessage) -> RawMessage {
         RawMessage::parse(message.encode().unwrap()).unwrap()
@@ -2572,6 +2540,415 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Field 1 of a `WORLD_ENTITY_UPDATE`: its component run.
+    fn run_of(update: &RawMessage) -> Vec<u8> {
+        update.field(1).unwrap().value.as_bytes().unwrap().to_vec()
+    }
+
+    /// `[uleb type][uleb body length][body]`, as the builders framed a component before step 2.3.
+    fn framed_as_before(kind: u64, body: &[u8]) -> Vec<u8> {
+        let mut out = Writer::with_capacity(body.len() + 4);
+        out.varint(kind).length_delimited(body);
+        out.into_vec()
+    }
+
+    /// A body of `prefix`, the zigzag `value` and `suffix`, as the builders wrote their scalar
+    /// fields before step 2.3.
+    fn zigzag_between(prefix: &[u8], value: i64, suffix: &[u8]) -> Vec<u8> {
+        let mut body = Writer::with_capacity(prefix.len() + suffix.len() + 10);
+        body.bytes(prefix).zigzag(value).bytes(suffix);
+        body.into_vec()
+    }
+
+    /// The transform as `transform_component` wrote it before step 2.3: the old tokens with the
+    /// values' little-endian bytes between them.
+    fn transform_as_before(
+        position: [f32; 3],
+        velocity: Option<[f32; 3]>,
+        yaw: Option<f32>,
+    ) -> Vec<u8> {
+        let le =
+            |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let mut body = [&TRANSFORM_POSITION[..], &le(&position)].concat();
+        if let Some(velocity) = velocity {
+            body.extend(TRANSFORM_VELOCITY);
+            body.extend(le(&velocity));
+        }
+        if let Some(yaw) = yaw {
+            body.extend(TRANSFORM_ROTATION);
+            body.extend(le(&yaw_quaternion(yaw)));
+        }
+        body.push(OBJECT_END);
+        framed_as_before(0x2e, &body)
+    }
+
+    #[test]
+    fn builders_reproduce_the_observed_bytes() {
+        // The builders' outputs at commit 1ba4ff7, before step 2.3 of docs/refactor.md, for inputs
+        // whose bytes do not hang on the platform's sine: every component builder and the
+        // messages around them.
+        let (p, v) = ([63.5f32, 85.0, 64.5], [0.5f32, -9.8, 0.0]);
+        let odd = [-0.0f32, f32::from_bits(1), f32::MAX];
+        let wild = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        let message = |message: RawMessage| message.encode().unwrap();
+        let pinned: Vec<(Vec<u8>, &str)> = vec![
+            (
+                transform_component([0.0; 3], None, None),
+                "2e 0f 0c 34 00 00 00 00 00 00 00 00 00 00 00 00 1e",
+            ),
+            (
+                transform_component(p, None, None),
+                "2e 0f 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 42 1e",
+            ),
+            (
+                transform_component([1.0, 2.0, 3.0], Some(v), None),
+                "2e 1d 0c 34 00 00 80 3f 00 00 00 40 00 00 40 40 1c 34 00 00 00 3f cd cc 1c c1 00 \
+                 00 00 00 1e",
+            ),
+            (
+                transform_component(p, None, Some(0.0)),
+                "2e 21 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 42 6c 44 00 00 00 00 00 00 00 00 00 \
+                 00 00 00 00 00 80 3f 1e",
+            ),
+            (
+                transform_component([66.5, 87.0, 3.5], Some([0.5, 0.0, -1.25]), Some(0.0)),
+                "2e 2f 0c 34 00 00 85 42 00 00 ae 42 00 00 60 40 1c 34 00 00 00 3f 00 00 00 00 00 \
+                 00 a0 bf 6c 44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3f 1e",
+            ),
+            (
+                transform_component(odd, Some(wild), None),
+                "2e 1d 0c 34 00 00 00 80 01 00 00 00 ff ff 7f 7f 1c 34 00 00 80 7f 00 00 80 ff 00 \
+                 00 c0 7f 1e",
+            ),
+            (
+                mob_transform_component(p, v, 0.0),
+                "2e 2f 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 42 1c 34 00 00 00 3f cd cc 1c c1 00 \
+                 00 00 00 6c 44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3f 1e",
+            ),
+            (class_component(0), "14 03 20 00 1e"),
+            (class_component(7), "14 03 20 0e 1e"),
+            (class_component(17), "14 03 20 22 1e"),
+            (class_component(-1), "14 03 20 01 1e"),
+            (class_component(300), "14 04 20 d8 04 1e"),
+            (
+                message(class_update(70_000, 11)),
+                "10 00 00 00 38 46 81 0c 03 f0 a2 04 0e 05 14 03 20 16 1e 0f",
+            ),
+            (conveyance_component(0, None), "a2 01 03 20 00 1e"),
+            (conveyance_component(0, Some(12)), "a2 01 05 10 18 20 00 1e"),
+            (conveyance_component(1, Some(22)), "a2 01 05 10 2c 20 02 1e"),
+            (conveyance_component(2, Some(13)), "a2 01 05 10 1a 20 04 1e"),
+            (conveyance_component(-1, None), "a2 01 03 20 01 1e"),
+            (
+                conveyance_component(300, Some(-70)),
+                "a2 01 07 10 8b 01 20 d8 04 1e",
+            ),
+            (
+                message(conveyance_update(70_000, 2, Some(13), 9)),
+                "1e 00 00 00 38 46 81 0c 03 f0 a2 04 0e 13 a2 01 05 10 1a 20 04 1e 84 01 08 be 02 \
+                 d0 06 04 12 08 1e 0f",
+            ),
+            (hide_mask_component(0), "84 01 08 be 02 d0 06 04 00 08 1e"),
+            (hide_mask_component(9), "84 01 08 be 02 d0 06 04 12 08 1e"),
+            (
+                hide_mask_component(64),
+                "84 01 09 be 02 d0 06 04 80 01 08 1e",
+            ),
+            (
+                hide_mask_component(1000),
+                "84 01 09 be 02 d0 06 04 d0 0f 08 1e",
+            ),
+            (hide_mask_component(-1), "84 01 08 be 02 d0 06 04 01 08 1e"),
+            (
+                message(hide_mask_update(5, 9)),
+                "14 00 00 00 38 46 81 0c 03 05 0e 0b 84 01 08 be 02 d0 06 04 12 08 1e 0f",
+            ),
+            (
+                message(build_mode_update(70_000, 0)),
+                "10 00 00 00 38 46 81 0c 03 f0 a2 04 0e 05 5e 03 10 00 1e 0f",
+            ),
+            (
+                message(build_mode_update(70_000, 3)),
+                "10 00 00 00 38 46 81 0c 03 f0 a2 04 0e 05 5e 03 10 06 1e 0f",
+            ),
+            (
+                message(build_mode_update(70_000, -1)),
+                "10 00 00 00 38 46 81 0c 03 f0 a2 04 0e 05 5e 03 10 01 1e 0f",
+            ),
+            (
+                health_component(0.0),
+                "02 0b e6 02 00 00 00 00 00 00 00 00 1e",
+            ),
+            (
+                health_component(250.5),
+                "02 0b e6 02 00 00 00 00 00 50 6f 40 1e",
+            ),
+            (
+                health_component(-0.0),
+                "02 0b e6 02 00 00 00 00 00 00 00 80 1e",
+            ),
+            (
+                health_component(f64::MAX),
+                "02 0b e6 02 ff ff ff ff ff ff ef 7f 1e",
+            ),
+            (
+                health_component(f64::from_bits(1)),
+                "02 0b e6 02 01 00 00 00 00 00 00 00 1e",
+            ),
+            (
+                message(health_update(70_000, 250.5)),
+                "18 00 00 00 38 46 81 0c 03 f0 a2 04 0e 0d 02 0b e6 02 00 00 00 00 00 50 6f 40 1e \
+                 0f",
+            ),
+            (mob_motion_component(true), "58 04 00 04 1e 1e"),
+            (mob_motion_component(false), "58 04 00 10 1e 1e"),
+            (
+                message(mob_state(70_000, MobState::Idle)),
+                "11 00 00 00 38 46 81 0c 03 f0 a2 04 0e 06 76 04 00 02 1e 1e 0f",
+            ),
+            (
+                message(mob_state(70_000, MobState::Chase { target: 4242 })),
+                "32 00 00 00 38 46 81 0c 03 f0 a2 04 0e 27 56 0e 86 01 92 10 00 00 00 00 00 00 a0 \
+                 02 02 1e 0e 06 ce 01 2e 06 08 1e 76 0d 00 04 1e 4e ae 04 24 ae 01 1e 1e 08 1e 0f",
+            ),
+            (
+                message(mob_state(70_000, MobState::Dead)),
+                "27 00 00 00 38 46 81 0c 03 f0 a2 04 0e 1c 56 0b 86 01 00 00 00 00 00 00 00 00 1e \
+                 76 0d 00 08 1e 4e ae 04 24 ae 01 1e 1e 08 1e 0f",
+            ),
+            (
+                player_entity(42, Position::new(0.0, 0.0, 0.0), 0.0, None),
+                "00 54 23 2e 21 0c 34 00 00 00 00 00 00 00 00 00 00 00 00 6c 44 00 00 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 80 3f 1e",
+            ),
+            (
+                player_entity(70_000, Position::new(63.5, 85.0, 64.5), 0.0, Some(0)),
+                "00 e0 c5 08 28 2e 21 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 42 6c 44 00 00 00 00 \
+                 00 00 00 00 00 00 00 00 00 00 80 3f 1e 14 03 20 00 1e",
+            ),
+            (
+                player_entity(u64::MAX, Position::new(63.5, 85.0, 64.5), 0.0, Some(17)),
+                "00 fe ff ff ff ff ff ff ff ff 01 28 2e 21 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 \
+                 42 6c 44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3f 1e 14 03 20 22 1e",
+            ),
+        ];
+        for (built, old) in &pinned {
+            assert_eq!(hex(built), *old);
+        }
+
+        // For any input, the old forms: the old constants with the values' bytes between them, the
+        // facing's quaternion as `yaw_quaternion` gives it.
+        let positions = [
+            [0.0f32; 3],
+            p,
+            [-2.5, 85.0, 20.5],
+            odd,
+            [1e-42, -1e30, 7.25],
+        ];
+        let velocities = [None, Some(v), Some([0.0; 3]), Some(wild)];
+        let yaws = [
+            None,
+            Some(0.0f32),
+            Some(-0.0),
+            Some(-2.0),
+            Some(1.25),
+            Some(std::f32::consts::PI),
+            Some(3.0 * std::f32::consts::FRAC_PI_2),
+            Some(-100.0),
+        ];
+        for position in positions {
+            for velocity in velocities {
+                for yaw in yaws {
+                    let old = transform_as_before(position, velocity, yaw);
+                    assert_eq!(
+                        transform_component(position, velocity, yaw),
+                        old,
+                        "{position:?} {velocity:?} {yaw:?}"
+                    );
+                    let update = transform_update(70_000, position, velocity, yaw);
+                    assert_eq!(run_of(&update), old);
+                    let (Some(velocity), Some(yaw)) = (velocity, yaw) else {
+                        continue;
+                    };
+                    assert_eq!(mob_transform_component(position, velocity, yaw), old);
+                    assert_eq!(run_of(&mob_position(70_000, position, velocity, yaw)), old);
+                }
+            }
+        }
+        let ints = [
+            0i64,
+            1,
+            -1,
+            7,
+            17,
+            300,
+            -70,
+            i64::from(i32::MAX),
+            i64::MIN,
+            i64::MAX,
+        ];
+        for value in ints {
+            let class =
+                framed_as_before(0x14, &zigzag_between(&[CLASS_FIELD], value, &[OBJECT_END]));
+            assert_eq!(class_component(value), class, "{value}");
+            assert_eq!(run_of(&class_update(70_000, value)), class);
+            let mask = zigzag_between(&HIDE_MASK_VECTOR, value, &[VECTOR_END, OBJECT_END]);
+            assert_eq!(hide_mask_component(value), framed_as_before(0x84, &mask));
+            let mode = zigzag_between(&[0x10], value, &[OBJECT_END]);
+            assert_eq!(
+                run_of(&build_mode_update(70_000, value)),
+                framed_as_before(0x5e, &mode)
+            );
+            for slot in [None, Some(12), Some(-1), Some(i64::MIN)] {
+                let kind = zigzag_between(&[CONVEYANCE_KIND_FIELD], value, &[OBJECT_END]);
+                let body = match slot {
+                    Some(slot) => {
+                        [zigzag_between(&[CONVEYANCE_SLOT_FIELD], slot, &[]), kind].concat()
+                    }
+                    None => kind,
+                };
+                assert_eq!(
+                    conveyance_component(value, slot),
+                    framed_as_before(0xa2, &body)
+                );
+            }
+        }
+        for health in [
+            1100.0f64,
+            -1.0,
+            f64::INFINITY,
+            f64::NAN,
+            f64::MIN_POSITIVE,
+            1e300,
+        ] {
+            let body = [&[0xe6, 0x02][..], &health.to_le_bytes(), &[OBJECT_END]].concat();
+            assert_eq!(health_component(health), framed_as_before(0x02, &body));
+        }
+        for (moving, raw) in [(true, MOB_MOVING), (false, MOB_STANDING)] {
+            let motion = framed_as_before(0x58, &[0x00, raw, OBJECT_END, OBJECT_END]);
+            assert_eq!(mob_motion_component(moving), motion);
+            let velocity = if moving { v } else { [0.0; 3] };
+            assert_eq!(run_of(&mob_motion(70_000, p, 1.25, velocity)[2]), motion);
+        }
+        // The AI states from the old constants, each target's eight bytes as they are.
+        let target = |id: u64, flag: Option<u8>| {
+            let mut body = vec![0x86, 0x01];
+            body.extend(id.to_le_bytes());
+            if let Some(flag) = flag {
+                body.extend([0xa0, 0x02, flag]);
+            }
+            body.push(OBJECT_END);
+            framed_as_before(0x56, &body)
+        };
+        let mut states = vec![
+            (MobState::Idle, framed_as_before(0x76, &AI_IDLE)),
+            (
+                MobState::GiveUp,
+                [
+                    target(0, Some(0)),
+                    framed_as_before(0x0e, &SLOW_ON),
+                    framed_as_before(0x76, &AI_RETURN),
+                ]
+                .concat(),
+            ),
+            (
+                MobState::Dead,
+                [target(0, None), framed_as_before(0x76, &AI_DEAD)].concat(),
+            ),
+        ];
+        for id in [0, 4242, 70_001, 1 << 40, u64::MAX] {
+            let chase = [
+                target(id, Some(2)),
+                framed_as_before(0x0e, &SLOW_OFF),
+                framed_as_before(0x76, &AI_CHASE),
+            ];
+            states.push((MobState::Chase { target: id }, chase.concat()));
+        }
+        for (state, components) in states {
+            let update = mob_state(70_000, state);
+            assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
+            assert_eq!(run_of(&update), components, "{state:?}");
+        }
+        // The minimal player entity: the transform with the facing, then the class, in the old
+        // framing; and the same entity inflated out of its full data.
+        for entity in [0, 42, 70_000, u64::MAX] {
+            for yaw in [0.0f32, 0.5, -1.0] {
+                for class in [None, Some(0), Some(7), Some(-3)] {
+                    let mut components = transform_as_before(p, None, Some(yaw));
+                    if let Some(class) = class {
+                        let body = zigzag_between(&[CLASS_FIELD], class, &[OBJECT_END]);
+                        components.extend(framed_as_before(0x14, &body));
+                    }
+                    let mut old = Writer::with_capacity(components.len() + 12);
+                    old.bytes(&[0x00])
+                        .varint(zigzag_encode(i64::try_from(entity).unwrap_or(i64::MAX)))
+                        .length_delimited(&components);
+                    let old = old.into_vec();
+                    let position = Position::new(p[0], p[1], p[2]);
+                    assert_eq!(player_entity(entity, position, yaw, class), old);
+                    let full = player_full_data(entity, position, yaw, class);
+                    let stream = full.field(1).unwrap().value.as_bytes().unwrap();
+                    assert_eq!(read_zlib_unfinished(stream), Some(old));
+                }
+            }
+        }
+
+        // Every new form reads back through trove-entity's reader as the parsers read it.
+        let update = |components: &[Vec<u8>]| round_trip(&entity_update(70_000, components));
+        assert_eq!(
+            parse_action_update(&round_trip(&conveyance_update(70_000, 2, Some(13), 9))),
+            Some(ActionUpdate {
+                entity: 70_000,
+                conveyance: Some((2, Some(13))),
+                hide_mask: Some(9),
+            })
+        );
+        assert_eq!(
+            parse_health_update(&update(&[health_component(250.5)])),
+            Some((70_000, 250.5))
+        );
+        assert_eq!(
+            parse_mob_position(&round_trip(&mob_position(70_000, p, v, 1.25))),
+            Some((70_000, p, v))
+        );
+        for state in [
+            MobState::Idle,
+            MobState::Chase { target: 4242 },
+            MobState::GiveUp,
+            MobState::Dead,
+        ] {
+            let message = round_trip(&mob_state(70_000, state));
+            let run = message.field(1).unwrap().value.as_bytes().unwrap();
+            let view = UpdateView::parse(run).unwrap();
+            let behaviour = view.component(wires::BEHAVIOUR).unwrap();
+            assert!(behaviour.get(0, 0).is_some(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn the_component_ids_keep_their_values() {
+        // The wire ids this module named before step 2.3 of docs/refactor.md, now trove-entity's.
+        assert_eq!(
+            [
+                QUICK_SLOT_COMPONENT,
+                TRANSFORM_COMPONENT,
+                CLASS_COMPONENT,
+                CONVEYANCE_COMPONENT,
+                EQUIPMENT_COMPONENT,
+                MOB_MOTION_COMPONENT,
+                HEALTH_COMPONENT,
+                ABILITY_BAR_COMPONENT,
+            ],
+            [0x5E, 0x2E, 0x14, 0xA2, 0x84, 0x58, 0x02, 0x194]
+        );
+        // The ones it kept to itself, `MOB_TARGET_COMPONENT`, `STATS_COMPONENT` and
+        // `AI_COMPONENT`, by their names in trove-entity.
+        assert_eq!(
+            [wires::AI, wires::STATS, wires::BEHAVIOUR],
+            [0x56, 0x0E, 0x76]
+        );
     }
 
     #[test]
@@ -2900,7 +3277,8 @@ mod tests {
             hex(&transform_component([0.0; 3], None, None)),
             "2e 0f 0c 34 00 00 00 00 00 00 00 00 00 00 00 00 1e"
         );
-        assert!(parse_transform_component(&[0x2f, 0x01, 0x1e]).is_none());
+        let other = entity_update(5, &[vec![0x2f, 0x01, 0x1e]]);
+        assert!(parse_transform_update(&other).is_none());
     }
 
     #[test]
@@ -3327,8 +3705,325 @@ mod tests {
             &[0x2e, 0x01, 0x1e],
         ];
         for bytes in bad {
-            assert_eq!(parse_class_component(bytes), None, "{bytes:?}");
+            let update = entity_update(70_000, &[bytes.to_vec()]);
+            assert_eq!(parse_class_update(&update), None, "{bytes:?}");
+            assert_eq!(parse_own_class_update(&update), None, "{bytes:?}");
         }
+        // Field 2 as troved wrote it before it followed the official form, `22 <zigzag>`, and
+        // after field 0's vector, as trove-entity's Body writes the built player's class
+        // progression (`content::built`).
+        let old = entity_update(70_000, &[vec![0x14, 0x03, 0x22, 0x0e, 0x1e]]);
+        assert_eq!(parse_class_update(&old), Some((70_000, 7)));
+        assert_eq!(parse_own_class_update(&old), Some((70_000, 7, None)));
+        let mut progress = trove_entity::Body::new(wires::CLASS).unwrap();
+        progress
+            .set(0, Val::List(vec![Val::Int(1); 18]))
+            .unwrap()
+            .set(2, Val::Int(11))
+            .unwrap();
+        let built = entity_update(
+            70_000,
+            &[component_bytes(CLASS_COMPONENT, &progress.encode())],
+        );
+        assert_eq!(parse_class_update(&built), Some((70_000, 11)));
+        assert_eq!(parse_own_class_update(&built), Some((70_000, 11, None)));
+    }
+
+    #[test]
+    fn parsers_accept_the_official_delta_forms() {
+        // The forms the official server sent, as docs/research quotes them byte for byte
+        // (OBSERVED), with made-up values. Each parser reads its fields wherever the body holds
+        // them, and none takes another's form.
+        let le =
+            |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let update = |components: &[Vec<u8>]| round_trip(&entity_update(70_000, components));
+        let (p, v, q) = (
+            [66.5f32, 87.0, 3.5],
+            [0.5f32, 0.0, -1.25],
+            yaw_quaternion(1.25),
+        );
+        let turned = |yaw: Option<f32>| yaw.is_some_and(|yaw| (yaw - 1.25).abs() < 1e-5);
+
+        // 0x2E as moving and turning mobs got it (s8-mob-motion section 3.2): position, velocity
+        // and rotation (49 B), the rotation alone (21 B), the position or the velocity alone
+        // (17 B), both (31 B), the velocity and the rotation (35 B).
+        let moving = [
+            &[0x2e, 0x2f, 0x0c, 0x34][..],
+            &le(&p),
+            &[0x1c, 0x34],
+            &le(&v),
+            &[0x6c, 0x44],
+            &le(&q),
+            &[0x1e],
+        ]
+        .concat();
+        let turn = [&[0x2e, 0x13, 0x6c, 0x44][..], &le(&q), &[0x1e]].concat();
+        let at = [&[0x2e, 0x0f, 0x0c, 0x34][..], &le(&p), &[0x1e]].concat();
+        let drift = [&[0x2e, 0x0f, 0x1c, 0x34][..], &le(&v), &[0x1e]].concat();
+        let walk = [
+            &[0x2e, 0x1d, 0x0c, 0x34][..],
+            &le(&p),
+            &[0x1c, 0x34],
+            &le(&v),
+            &[0x1e],
+        ]
+        .concat();
+        let veer = [
+            &[0x2e, 0x21, 0x1c, 0x34][..],
+            &le(&v),
+            &[0x6c, 0x44],
+            &le(&q),
+            &[0x1e],
+        ]
+        .concat();
+        let read = |run: &Vec<u8>| {
+            let message = update(std::slice::from_ref(run));
+            (
+                run.len(),
+                parse_transform_update(&message),
+                parse_mob_position(&message),
+                turned(parse_transform_yaw(run)),
+            )
+        };
+        assert_eq!(
+            read(&moving),
+            (49, Some((70_000, p, Some(v))), Some((70_000, p, v)), true)
+        );
+        assert_eq!(read(&turn), (21, None, None, true));
+        assert_eq!(read(&at), (17, Some((70_000, p, None)), None, false));
+        assert_eq!(read(&drift), (17, None, None, false));
+        assert_eq!(read(&walk), (31, Some((70_000, p, Some(v))), None, false));
+        assert_eq!(read(&veer), (35, None, None, true));
+
+        // A whole transform as entities hold it (form B, s7-spawn-and-chat section 3.4, 59 B: f0,
+        // f1, f3 −29, f4 0.6, f5 true, f6): in another player's entity beside a stranger's class
+        // component (f2 and f6, protocol-map/entities.md section 2), and leading an update.
+        let whole = [
+            &[0x0c, 0x34][..],
+            &le(&p),
+            &[0x1c, 0x34],
+            &le(&v),
+            &[0x34],
+            &le(&[-29.0]),
+            &[0x44],
+            &le(&[0.6]),
+            &[0x50, 0x02, 0x6c, 0x44],
+            &le(&q),
+            &[0x1e],
+        ]
+        .concat();
+        assert_eq!(whole.len(), 59);
+        let mut entity = trove_entity::EntityBuilder::new(0x00, 42);
+        entity
+            .push_raw(wires::TRANSFORM, whole.clone())
+            .push_raw(wires::CLASS, vec![0x20, 0x0e, 0x60, 0x01, 0x1e]);
+        let full = round_trip(&player_full_data_of(42, &entity.assemble()));
+        let shown = parse_player_full_data(&full).unwrap();
+        assert_eq!(
+            (shown.entity, shown.position, shown.class),
+            (42, Some(p), Some(7))
+        );
+        assert!(turned(shown.yaw), "{shown:?}");
+        let run = component_bytes(TRANSFORM_COMPONENT, &whole);
+        assert_eq!(
+            parse_transform_update(&update(std::slice::from_ref(&run))),
+            Some((70_000, p, Some(v)))
+        );
+        assert!(turned(parse_transform_yaw(&run)));
+
+        // 0x02 as the own health travelled (s8-mob-attacks section 5): f22 alone, after the
+        // energy (f5), and the energy alone.
+        let health = 250.5f64.to_le_bytes();
+        let energy = le(&[80.0]);
+        let alone = [&[0x02, 0x0b, 0xe6, 0x02][..], &health, &[0x1e]].concat();
+        let after = [
+            &[0x02, 0x10, 0x54][..],
+            &energy,
+            &[0xe6, 0x02],
+            &health,
+            &[0x1e],
+        ]
+        .concat();
+        let neither = [&[0x02, 0x06, 0x54][..], &energy, &[0x1e]].concat();
+        assert_eq!(
+            parse_health_update(&update(&[alone])),
+            Some((70_000, 250.5))
+        );
+        assert_eq!(
+            parse_health_update(&update(&[after])),
+            Some((70_000, 250.5))
+        );
+        assert_eq!(parse_health_update(&update(&[neither])), None);
+
+        // 0xA2 and 0x84 as a conveyance's answer carried them (s7-net-events section 8): the
+        // others' wings with their slot beside the hide mask's vector delta, a dismount alone.
+        let wings = vec![0xa2, 0x01, 0x05, 0x10, 0x1a, 0x20, 0x04, 0x1e];
+        let mask = vec![0xbe, 0x02, 0xd0, 0x06, 0x04, 0x02, 0x08, 0x1e];
+        assert_eq!(
+            parse_action_update(&update(&[
+                wings,
+                component_bytes(EQUIPMENT_COMPONENT, &mask)
+            ])),
+            Some(ActionUpdate {
+                entity: 70_000,
+                conveyance: Some((WINGS_KIND, Some(WINGS_SLOT))),
+                hide_mask: Some(1),
+            })
+        );
+        assert_eq!(
+            parse_action_update(&update(&[vec![0xa2, 0x01, 0x03, 0x20, 0x01, 0x1e]])),
+            Some(ActionUpdate {
+                entity: 70_000,
+                conveyance: Some((ON_FOOT, None)),
+                hide_mask: None,
+            })
+        );
+
+        // A form-A mob birth (s7-spawn-and-chat section 3.2: 241 B with the template's varint
+        // widths), every body a delta that reads to its end: the transform, one ability slot
+        // built from its prefab with an override, the home block and yaw, the biome tag, eight
+        // base stats, the health, the behaviour host and the four AI states.
+        let mut pointer = Writer::with_capacity(43);
+        pointer
+            .bytes(&[0x00, 0x20])
+            .bytes(b"abilities/npc/basic_attack_melee")
+            .varint(zigzag_encode(70_001))
+            .bytes(&[0x62, 0x04, 0xe0, 0x02, 0x02, 0x1e]);
+        let pointer = pointer.into_vec();
+        assert_eq!(pointer.len(), 0x2b);
+        let slots = [
+            &[0x16, 0x36, 0x3e, 0xae, 0x10, 0x04, 0x5e, 0x2b][..],
+            &pointer,
+            &[0x10, 0x02, 0x1e, 0x08, 0x1e],
+        ]
+        .concat();
+        let home = [
+            &[
+                0x56, 0x0f, 0xfc, 0x01, 0x30, 0x84, 0x01, 0xae, 0x01, 0x06, 0xa4, 0x03,
+            ][..],
+            &le(&[1.25]),
+            &[0x1e],
+        ]
+        .concat();
+        let tags = [
+            &[0xd4, 0x01, 0x0b, 0xbe, 0x01, 0x18, 0x00, 0x04, 0x03][..],
+            b"hub",
+            &[0x08, 0x1e],
+        ]
+        .concat();
+        let mut stats = Writer::with_capacity(51);
+        stats.bytes(&[0x0e, 0x31, 0x3e, 0xf4, 0x05]);
+        for (index, value) in [
+            (0u64, 6.0f32),
+            (1, 6.0),
+            (2, 1100.0),
+            (6, 5.0),
+            (8, 68.0),
+            (12, 0.95),
+            (18, 100.0),
+            (27, 1.0),
+        ] {
+            stats.varint((index << 4) | 4).bytes(&value.to_le_bytes());
+        }
+        stats.bytes(&[0x08, 0x1e]);
+        let mob_health = [
+            &[0x02, 0x0b, 0xe6, 0x02][..],
+            &1100.0f64.to_le_bytes(),
+            &[0x1e],
+        ]
+        .concat();
+        let host = vec![0xde, 0x01, 0x03, 0x10, 0x76, 0x1e];
+        let mut states = vec![0x76, 0x41, 0x1e, 0x4e, 0xae, 0x04];
+        for (key, name) in [
+            (1u8, "idlewander"),
+            (2, "meleeattack"),
+            (3, "heal"),
+            (6, "return"),
+        ] {
+            states.extend([(key << 4) | 2, 0x08, name.len() as u8]);
+            states.extend(name.as_bytes());
+            states.extend([0xae, 0x01, 0x1e, 0x1e]);
+        }
+        states.extend([0x08, 0x1e]);
+        let rest = [
+            slots,
+            home,
+            tags,
+            stats.into_vec(),
+            mob_health,
+            host,
+            states,
+        ]
+        .concat();
+        let list = [at.clone(), rest.clone()].concat();
+        assert_eq!(list.len(), 241);
+        let birth = UpdateView::parse(&list).unwrap();
+        assert_eq!(
+            birth.wires().collect::<Vec<_>>(),
+            [0x2e, 0x16, 0x56, 0xd4, 0x0e, 0x02, 0xde, 0x76]
+        );
+        let spawn = round_trip(&object_spawn(70_000, FAE, list, p));
+        assert_eq!(
+            parse_object_spawn(&spawn),
+            Some(ShownObject {
+                entity: 70_000,
+                asset_path: Some(FAE.to_owned()),
+                cell: cell_origin(p),
+                position: Some(p),
+                yaw: None,
+                overrides: 241,
+            })
+        );
+        // Turned, as 34 of 97 births were: the rotation before the transform's END.
+        let faced = [
+            &[0x2e, 0x21, 0x0c, 0x34][..],
+            &le(&p),
+            &[0x6c, 0x44],
+            &le(&q),
+            &[0x1e],
+        ]
+        .concat();
+        let shown =
+            parse_object_spawn(&object_spawn(70_000, FAE, [faced, rest].concat(), p)).unwrap();
+        assert_eq!((shown.position, shown.overrides), (Some(p), 259));
+        assert!(turned(shown.yaw), "{shown:?}");
+
+        // The activation after the birth (s7-spawn-and-chat section 4.1, s8-mob-motion section
+        // 3.3; 60 B): 0x58 standing, 0x26 f1 = 0, the slow on, 0x76 idle.
+        let activation = [
+            &[0x58, 0x04, 0x00, 0x10, 0x1e, 0x1e][..],
+            &[0x26, 0x03, 0x10, 0x00, 0x1e],
+            &[0x0e, 0x29],
+            &SLOW_ON,
+            &[0x76, 0x04],
+            &AI_IDLE,
+        ]
+        .concat();
+        assert!(UpdateView::parse(&activation).is_ok());
+        let activated = round_trip(&object_activation(70_000, activation));
+        assert_eq!(parse_object_activation(&activated), Some((70_000, 60)));
+
+        // None reads another's form: not the activation, a motion flip, the AI state changes,
+        // nor a transform as an activation.
+        let others = [
+            activated,
+            entity_update(70_000, &[mob_motion_component(true)]),
+            mob_state(70_000, MobState::Chase { target: 4242 }),
+            mob_state(70_000, MobState::GiveUp),
+            mob_state(70_000, MobState::Dead),
+        ];
+        for message in &others {
+            assert_eq!(parse_transform_update(message), None);
+            assert_eq!(parse_mob_position(message), None);
+            assert_eq!(parse_health_update(message), None);
+            assert_eq!(parse_action_update(message), None);
+            assert_eq!(parse_class_update(message), None);
+            assert_eq!(parse_own_class_update(message), None);
+        }
+        for message in &others[1..] {
+            assert_eq!(parse_object_activation(message), None);
+        }
+        assert_eq!(parse_object_activation(&update(&[moving])), None);
     }
 
     #[test]

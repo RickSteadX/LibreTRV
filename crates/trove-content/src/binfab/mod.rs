@@ -32,6 +32,8 @@
 //!   the first failure; the tree up to the failure is kept. 271,980 of 272,018 component bodies and
 //!   9,793 of 9,801 header-less files of 103-455 parse to the end (doc §4.5). [`encode_document`]
 //!   and [`encode_value`] write a tree back; a complete document gives its input back byte for byte.
+//!   [`parse_sections_delta`] reads the same grammar with the delta forms of updates and spawns,
+//!   the containers that change in part (docs/research/protocol-map/encoding.md §3.1).
 //! - [`tokens`], [`flat_walk`]: P4's flat reading, which treats composites as payload-less markers
 //!   and reaches the end of only 1,250 files; kept for diagnostics and the census.
 //! - [`harvest_strings`]: the census's desync-proof scan for length-prefixed strings.
@@ -51,8 +53,8 @@ pub use entity::{Entity, assemble_entity, parse_entity};
 pub use flat::{FlatStop, FlatToken, FlatValue, FlatWalk, Tokens, flat_walk, tokens};
 pub use harvest::{HarvestedString, StringKey, harvest_strings, harvest_strings_from};
 pub use tree::{
-    Document, Element, Failure, FailureKind, Field, MAX_DEPTH, Object, Pointer, Value,
-    parse_sections, parse_sections_in,
+    DeltaEntry, Document, Element, Failure, FailureKind, Field, MAX_DEPTH, Object, Pointer, Value,
+    parse_sections, parse_sections_delta, parse_sections_in,
 };
 pub use write::{encode_document, encode_field, encode_object, encode_sections, encode_value};
 

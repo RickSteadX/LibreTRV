@@ -1,14 +1,18 @@
-//! The binfab writer, the inverse of the doc §4.5 reader ([`super::parse_sections`]).
+//! The binfab writer, the inverse of the doc §4.5 reader ([`super::parse_sections`]) and of the
+//! delta reader ([`super::parse_sections_delta`]).
 //!
 //! Every varint is written in its shortest form, the only form the reader accepts, and every other
 //! choice the reader meets is kept in the tree: element types, the header varints `X` and `X2`,
-//! multi-section elements, pointer payloads and the framing of embedded entities. So a complete
-//! document is written back byte for byte: `encode_document(&parse_sections(x)) == x`.
+//! multi-section elements, pointer payloads, the framing of embedded entities and a delta's counts
+//! and ops. So a complete document is written back byte for byte:
+//! `encode_document(&parse_sections(x)) == x`, and the same for `parse_sections_delta`.
 //!
 //! The writer trusts the tree. Elements must have the type their composite names
 //! ([`Value::element`]), a [`Value::Sections`] belongs in a vector or map only, and its sections
 //! after the first must not start with the token that follows the element (the next index token,
-//! key token, `01`, or the terminator), or it reads back differently.
+//! key token, `01`, or the terminator; in a delta any key token or op), or it reads back
+//! differently. A delta's indices must rise below its count, and its forms read back only through
+//! the delta reader.
 
 use super::entity::write_entity;
 use super::tree::{Document, Field, Object, Pointer, Value, index_token};
@@ -132,6 +136,67 @@ pub fn encode_value(value: &Value<'_>, out: &mut Vec<u8>) {
                 write_uleb(token, out);
             }
         }
+        Value::VectorDelta {
+            count,
+            entries,
+            element,
+        } => {
+            write_uleb(element.token(*count), out);
+            for (index, item) in entries {
+                write_uleb(index_token(*index), out);
+                encode_value(item, out);
+            }
+            write_uleb(COMPOSITE_TERMINATOR, out);
+        }
+        Value::MapDelta {
+            count,
+            entries,
+            element,
+        } => {
+            write_uleb(element.token(*count), out);
+            for (key, entry) in entries {
+                // The zigzag of `(key << 3) | op`.
+                write_uleb((key << 4) | (u64::from(entry.op()) << 1), out);
+                if let Some(value) = entry.value() {
+                    encode_value(value, out);
+                }
+            }
+            write_uleb(COMPOSITE_TERMINATOR, out);
+        }
+        Value::IntMapDelta {
+            count,
+            entries,
+            element,
+        } => {
+            write_uleb(element.token(*count), out);
+            for (key, entry) in entries {
+                write_uleb(u64::from(entry.op()), out);
+                write_uleb(*key, out);
+                if let Some(value) = entry.value() {
+                    encode_value(value, out);
+                }
+            }
+            for token in KEYED_TERMINATOR {
+                write_uleb(token, out);
+            }
+        }
+        Value::StringMapDelta {
+            count,
+            entries,
+            element,
+        } => {
+            write_uleb(element.token(*count), out);
+            for (key, entry) in entries {
+                write_uleb(u64::from(entry.op()), out);
+                write_bytes(key, out);
+                if let Some(value) = entry.value() {
+                    encode_value(value, out);
+                }
+            }
+            for token in KEYED_TERMINATOR {
+                write_uleb(token, out);
+            }
+        }
     }
 }
 
@@ -156,7 +221,7 @@ fn write_pointer(pointer: &Pointer<'_>, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binfab::{Element, Entity, parse_sections};
+    use crate::binfab::{DeltaEntry, Element, Entity, parse_sections, parse_sections_delta};
 
     fn round_trip(data: &[u8]) -> Document<'_> {
         let doc = parse_sections(data);
@@ -310,8 +375,9 @@ mod tests {
         assert_eq!(out, [0x00, 0x01, 0x02, b'a', b'b', 0x1E]);
     }
 
-    /// A small xorshift generator for made-up trees and bytes.
-    struct Gen(u64);
+    /// A small xorshift generator for made-up trees and bytes. With `.1` set, half the containers
+    /// are deltas and the others are whole with no header varints, which a delta could start with.
+    struct Gen(u64, bool);
 
     /// Byte strings for wire-8 values, string keys and bodies: empty, short, and one that needs a
     /// two-byte length.
@@ -402,6 +468,9 @@ mod tests {
                     Value::Sections(sections)
                 }
                 Element::Composite(2) => Value::Object(self.object(depth)),
+                Element::Composite(kind @ (3 | 4 | 6 | 7)) if self.1 => {
+                    self.delta_container(kind, depth)
+                }
                 Element::Composite(3) => {
                     let element = self.element(depth);
                     Value::Vector {
@@ -455,6 +524,129 @@ mod tests {
                 }
             }
         }
+
+        /// A container of composite kind `kind` (3, 4, 6 or 7) for a delta: in delta form, or
+        /// whole without header varints.
+        fn delta_container(&mut self, kind: u8, depth: usize) -> Value<'static> {
+            let element = self.element(depth);
+            let whole = self.below(2) == 0;
+            let n = self.below(4);
+            match (kind, whole) {
+                (3, true) => Value::Vector {
+                    items: (0..n).map(|_| self.value(element, depth, true)).collect(),
+                    element,
+                    header_extra: 0,
+                },
+                (3, false) => {
+                    let mut next = 0;
+                    let entries = (0..n)
+                        .map(|_| {
+                            let index = next + self.below(3);
+                            next = index + 1;
+                            (index, self.value(element, depth, true))
+                        })
+                        .collect();
+                    Value::VectorDelta {
+                        count: next + self.below(3),
+                        entries,
+                        element,
+                    }
+                }
+                (4, true) => Value::Map {
+                    entries: (0..n)
+                        .map(|_| (self.number() >> 4, self.value(element, depth, true)))
+                        .collect(),
+                    element,
+                    header_extra: 0,
+                },
+                (4, false) => Value::MapDelta {
+                    count: self.below(5),
+                    entries: (0..n)
+                        .map(|_| (self.number() >> 4, self.entry(element, depth)))
+                        .collect(),
+                    element,
+                },
+                (6, true) => Value::IntMap {
+                    entries: (0..n)
+                        .map(|_| (self.number(), self.value(element, depth, true)))
+                        .collect(),
+                    element,
+                    header_extra: [0, 0],
+                },
+                (6, false) => Value::IntMapDelta {
+                    count: self.below(5),
+                    entries: (0..n)
+                        .map(|_| (self.number(), self.entry(element, depth)))
+                        .collect(),
+                    element,
+                },
+                (_, true) => Value::StringMap {
+                    entries: (0..n)
+                        .map(|_| (self.string(), self.value(element, depth, true)))
+                        .collect(),
+                    element,
+                    header_extra: [0, 0],
+                },
+                (_, false) => Value::StringMapDelta {
+                    count: self.below(5),
+                    entries: (0..n)
+                        .map(|_| (self.string(), self.entry(element, depth)))
+                        .collect(),
+                    element,
+                },
+            }
+        }
+
+        /// A map delta's change of an entry of this type.
+        fn entry(&mut self, element: Element, depth: usize) -> DeltaEntry<'static> {
+            match self.below(3) {
+                0 => DeltaEntry::Replace(self.value(element, depth, true)),
+                1 => DeltaEntry::Update(self.value(element, depth, true)),
+                _ => DeltaEntry::Remove,
+            }
+        }
+    }
+
+    /// The values a composite holds, deltas' included.
+    fn children<'v, 'a>(value: &'v Value<'a>) -> Vec<&'v Value<'a>> {
+        match value {
+            Value::FixedArray { items, .. } | Value::Vector { items, .. } => items.iter().collect(),
+            Value::Tagged { object, .. } | Value::Object(object) => {
+                object.fields.iter().map(|f| &f.value).collect()
+            }
+            Value::Sections(sections) => sections
+                .iter()
+                .flat_map(|s| s.fields.iter().map(|f| &f.value))
+                .collect(),
+            Value::Map { entries, .. } | Value::IntMap { entries, .. } => {
+                entries.iter().map(|(_, v)| v).collect()
+            }
+            Value::StringMap { entries, .. } => entries.iter().map(|(_, v)| v).collect(),
+            Value::VectorDelta { entries, .. } => entries.iter().map(|(_, v)| v).collect(),
+            Value::MapDelta { entries, .. } | Value::IntMapDelta { entries, .. } => {
+                entries.iter().filter_map(|(_, e)| e.value()).collect()
+            }
+            Value::StringMapDelta { entries, .. } => {
+                entries.iter().filter_map(|(_, e)| e.value()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether a whole container under `value` has a header varint that a delta starts with, so
+    /// that the delta reader reads it otherwise.
+    fn starts_like_a_delta(value: &Value<'_>) -> bool {
+        let own = match value {
+            Value::Vector { header_extra, .. } => header_extra & 0xF == 4 || *header_extra == 8,
+            Value::Map { header_extra, .. } => {
+                matches!(header_extra & 0xF, 2 | 4 | 6) || *header_extra == 8
+            }
+            Value::IntMap { header_extra, .. } | Value::StringMap { header_extra, .. } => {
+                (1..=4).contains(&header_extra[0])
+            }
+            _ => false,
+        };
+        own || children(value).into_iter().any(starts_like_a_delta)
     }
 
     /// Counts the values of a tree by kind, for nonempty composites only.
@@ -514,8 +706,9 @@ mod tests {
 
     #[test]
     fn made_up_trees_round_trip() {
-        let mut generator = Gen(0x0123_4567_89ab_cdef);
+        let mut generator = Gen(0x0123_4567_89ab_cdef, false);
         let mut seen = std::collections::BTreeMap::new();
+        let mut read_alike = 0;
         for _ in 0..2000 {
             let sections = (0..1 + generator.below(3))
                 .map(|_| generator.object(0))
@@ -529,9 +722,62 @@ mod tests {
             for section in &doc.sections {
                 tally(&Value::Object(section.clone()), &mut seen);
             }
+            // The delta reader reads a whole body as the full reader does, unless a header
+            // varint looks like the first token of a delta.
+            let mut values = doc
+                .sections
+                .iter()
+                .flat_map(|s| &s.fields)
+                .map(|f| &f.value);
+            if !values.any(starts_like_a_delta) {
+                assert_eq!(parse_sections_delta(&bytes), doc);
+                read_alike += 1;
+            }
         }
         // Every kind occurs, nested and with entries.
         assert_eq!(seen.len(), 10, "{seen:?}");
+        assert!(seen.values().all(|&n| n >= 20), "{seen:?}");
+        assert!(read_alike >= 500, "{read_alike}");
+    }
+
+    #[test]
+    fn made_up_deltas_round_trip() {
+        let mut generator = Gen(0x5eed_0f0d_e17a_5eed, true);
+        let mut seen = std::collections::BTreeMap::new();
+        for _ in 0..2000 {
+            let sections = (0..1 + generator.below(3))
+                .map(|_| generator.object(0))
+                .collect();
+            let doc = Document {
+                sections,
+                failure: None,
+            };
+            let bytes = encode_document(&doc);
+            let again = parse_sections_delta(&bytes);
+            assert!(again.is_complete(), "{again}");
+            assert_eq!(encode_document(&again), bytes);
+            assert_eq!(again, doc);
+            let mut stack: Vec<&Value<'_>> = doc
+                .sections
+                .iter()
+                .flat_map(|s| &s.fields)
+                .map(|f| &f.value)
+                .collect();
+            while let Some(value) = stack.pop() {
+                let kind = match value {
+                    Value::VectorDelta { entries, .. } if !entries.is_empty() => "vector",
+                    Value::MapDelta { entries, .. } if !entries.is_empty() => "map",
+                    Value::IntMapDelta { entries, .. } if !entries.is_empty() => "int map",
+                    Value::StringMapDelta { entries, .. } if !entries.is_empty() => "string map",
+                    _ => "",
+                };
+                *seen.entry(kind).or_insert(0) += 1;
+                stack.extend(children(value));
+            }
+        }
+        // Every delta form occurs with entries.
+        seen.remove("");
+        assert_eq!(seen.len(), 4, "{seen:?}");
         assert!(seen.values().all(|&n| n >= 20), "{seen:?}");
     }
 
@@ -539,28 +785,32 @@ mod tests {
     fn truncations_and_garbage_never_panic() {
         // Every prefix of made-up documents, and the same with one byte changed: the reader stops
         // inside the data, and whatever it reads completely is written back unchanged.
-        let mut generator = Gen(0xfeed_f00d_dead_beef);
+        let mut generator = Gen(0xfeed_f00d_dead_beef, false);
         let check = |data: &[u8]| {
-            let doc = parse_sections(data);
-            match doc.failure {
-                None => assert_eq!(encode_document(&doc), data),
-                Some(failure) => assert!(failure.offset <= data.len()),
+            for doc in [parse_sections(data), parse_sections_delta(data)] {
+                match doc.failure {
+                    None => assert_eq!(encode_document(&doc), data),
+                    Some(failure) => assert!(failure.offset <= data.len()),
+                }
             }
         };
-        for _ in 0..200 {
-            let doc = Document {
-                sections: vec![generator.object(0)],
-                failure: None,
-            };
-            let bytes = encode_document(&doc);
-            for end in 0..bytes.len() {
-                check(&bytes[..end]);
-            }
-            let mut changed = bytes.clone();
-            if !changed.is_empty() {
-                let at = generator.below(changed.len() as u64) as usize;
-                changed[at] = generator.next() as u8;
-                check(&changed);
+        for delta in [false, true] {
+            generator.1 = delta;
+            for _ in 0..200 {
+                let doc = Document {
+                    sections: vec![generator.object(0)],
+                    failure: None,
+                };
+                let bytes = encode_document(&doc);
+                for end in 0..bytes.len() {
+                    check(&bytes[..end]);
+                }
+                let mut changed = bytes.clone();
+                if !changed.is_empty() {
+                    let at = generator.below(changed.len() as u64) as usize;
+                    changed[at] = generator.next() as u8;
+                    check(&changed);
+                }
             }
         }
         // Random bytes biased towards grammar tokens.

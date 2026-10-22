@@ -683,6 +683,50 @@ fn binfab_grammar_coverage() {
     }
 }
 
+/// The delta reader reads every whole body of the install as the full reader does, so that an
+/// update's whole components read right: no header varint of theirs looks like the first token
+/// of a delta.
+#[test]
+fn the_delta_reader_reads_whole_bodies_alike() {
+    let install = require_install!();
+    let parts = par_scan(
+        install,
+        |entry| is_ext(entry, "binfab"),
+        |tally: &mut Tally, entry, data| {
+            let data = data.unwrap_or_else(|err| panic!("{}: {err}", entry.path()));
+            let mut check = |what: &str, body: &[u8]| {
+                let full = binfab::parse_sections(body);
+                if full.is_complete() {
+                    tally.add(what, 1);
+                    if binfab::parse_sections_delta(body) != full {
+                        tally.add(format!("{what} read otherwise"), 1);
+                    }
+                }
+            };
+            match binfab::parse(&data) {
+                Binfab::Sections(_) => check("header-less files", &data),
+                Binfab::Entity { components, .. } => {
+                    for component in components {
+                        check("component bodies", component.body());
+                    }
+                }
+            }
+        },
+    );
+    let tally = Tally::merge(parts);
+    eprintln!(
+        "delta reader: {} of {} complete component bodies and {} of {} complete header-less files \
+         read otherwise",
+        tally.get("component bodies read otherwise"),
+        tally.get("component bodies"),
+        tally.get("header-less files read otherwise"),
+        tally.get("header-less files"),
+    );
+    assert!(tally.get("component bodies") > 0);
+    assert_eq!(tally.get("component bodies read otherwise"), 0);
+    assert_eq!(tally.get("header-less files read otherwise"), 0);
+}
+
 #[derive(Default)]
 struct Harvest {
     tally: Tally,
