@@ -1,0 +1,296 @@
+//! Spawned mobs (docs/refactor.md step 5.2): births beside a player with ids from the registry's
+//! counter, their activations, what a player who comes later is shown of them, their removal and
+//! the bound per world. troved turns these events into messages; the tests read the events.
+
+use std::time::{Duration, Instant};
+
+use trove_world::combat::{ABILITY_FACTOR, PLAYER_DAMAGE};
+use trove_world::mobs::{
+    ATTACK_REACH, CHASE_SPEED, MAX_WORLD_MOBS, MOB_OFFSETS, TICK, WAKE, distance, mob_place,
+};
+use trove_world::{
+    EntityId, MobSeed, MobState, MobView, Position, Rotation, SessionId, Strike, WorldError,
+    WorldEvent,
+};
+
+use crate::common::{Harness, recipients, to};
+
+/// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
+const HEALTH: f64 = 1100.0;
+
+fn fae() -> MobSeed {
+    MobSeed::new("fae", HEALTH)
+}
+
+/// The kinds of `events`, for a player's view of a newcomer's mobs.
+fn kinds(events: &[WorldEvent]) -> Vec<&'static str> {
+    events
+        .iter()
+        .map(|event| match event {
+            WorldEvent::MobSpawned(_) => "spawned",
+            WorldEvent::MobActivated { .. } => "activated",
+            WorldEvent::MobMoved { .. } => "moved",
+            WorldEvent::MobState { .. } => "state",
+            WorldEvent::MobHealth { .. } => "health",
+            _ => "other",
+        })
+        .collect()
+}
+
+#[test]
+fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    let (carol, dave) = (t.account("Carol"), t.account("Dave"));
+    let now = Instant::now();
+    // Nobody is in a world yet.
+    assert!(matches!(
+        t.registry.spawn_mobs(SessionId(1), fae(), 1, now),
+        Err(WorldError::UnknownSession(SessionId(1)))
+    ));
+    assert!(matches!(
+        t.registry.despawn_mobs(SessionId(1), now),
+        Err(WorldError::UnknownSession(SessionId(1)))
+    ));
+    // Alice is entity 1 and Bob 2, the counter's first.
+    t.join(1, alice);
+    t.join(2, bob);
+    let at = Position::new(1.5, 32.0, -0.5);
+    t.registry
+        .move_player(SessionId(1), at, Rotation::default())
+        .unwrap();
+
+    // Two mobs beside Alice, on block centres facing her, told to both players. Their ids are the
+    // counter's next, each ability's after its mob's.
+    let spawned = t.registry.spawn_mobs(SessionId(1), fae(), 2, now).unwrap();
+    assert_eq!(spawned.world, t.hub);
+    assert_eq!(spawned.told, [SessionId(1), SessionId(2)]);
+    let expected: Vec<MobView> = [(3, MOB_OFFSETS[0]), (5, MOB_OFFSETS[1])]
+        .into_iter()
+        .map(|(id, offset)| {
+            let (position, home, yaw) = mob_place(at, offset);
+            MobView {
+                entity: EntityId(id),
+                ability: EntityId(id + 1),
+                kind: "fae".into(),
+                position,
+                home,
+                yaw,
+                max_health: HEALTH,
+            }
+        })
+        .collect();
+    assert_eq!(spawned.mobs, expected);
+    let births: Vec<WorldEvent> = expected
+        .iter()
+        .cloned()
+        .map(WorldEvent::MobSpawned)
+        .collect();
+    for session in [1, 2] {
+        assert_eq!(to(&spawned.events, session), births);
+    }
+    assert_eq!(t.hub().mob_count(), 2);
+    assert_eq!(t.hub().mob(EntityId(5)), Some(&expected[1]));
+    assert_eq!(
+        t.hub().mobs().collect::<Vec<_>>(),
+        [&expected[0], &expected[1]]
+    );
+
+    // The activations go to the players told who are still there: Bob left meanwhile.
+    t.registry.leave(&mut t.store, SessionId(2)).unwrap();
+    let activated = t
+        .registry
+        .activate_mobs(t.hub, &[EntityId(3), EntityId(5)], &spawned.told);
+    assert_eq!(recipients(&activated).into_iter().collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        to(&activated, 1),
+        [EntityId(3), EntityId(5)].map(|mob| WorldEvent::MobActivated { mob })
+    );
+
+    // Carol comes later: per mob its birth and its activation, nothing more while the mobs are
+    // where and as they were born.
+    t.join(3, carol);
+    let shown = t.registry.show_mobs(SessionId(3), now).unwrap();
+    assert_eq!(
+        to(&shown, 3),
+        [
+            WorldEvent::MobSpawned(expected[0].clone()),
+            WorldEvent::MobActivated { mob: EntityId(3) },
+            WorldEvent::MobSpawned(expected[1].clone()),
+            WorldEvent::MobActivated { mob: EntityId(5) },
+        ]
+    );
+    assert_eq!(recipients(&shown).len(), 1, "Carol alone");
+
+    // Alice's ability hurts both, and they chase her once awake. Dave, who comes after, is shown
+    // each where it runs, chasing Alice, with the health the hit left.
+    let hit = t
+        .registry
+        .strike(SessionId(1), Strike::Ability, now, &|_| true)
+        .unwrap();
+    assert_eq!(hit.hits, 2);
+    let left: Vec<f64> = to(&hit.events, 1)
+        .into_iter()
+        .map(|event| match event {
+            WorldEvent::MobHit { health_after, .. } => health_after,
+            other => panic!("a mob's hit: {other:?}"),
+        })
+        .collect();
+    assert!(
+        left.iter()
+            .all(|health| *health <= HEALTH - PLAYER_DAMAGE * ABILITY_FACTOR)
+    );
+    t.registry.tick(now + WAKE);
+    t.join(4, dave);
+    let later = now + WAKE + Duration::from_millis(100);
+    let shown = to(&t.registry.show_mobs(SessionId(4), later).unwrap(), 4);
+    assert_eq!(
+        kinds(&shown),
+        [
+            "spawned",
+            "activated",
+            "moved",
+            "state",
+            "health",
+            "spawned",
+            "activated",
+            "moved",
+            "state",
+            "health"
+        ]
+    );
+    for (mob, health) in [(EntityId(3), left[0]), (EntityId(5), left[1])] {
+        assert!(shown.contains(&WorldEvent::MobState {
+            mob,
+            state: MobState::Chase {
+                target: EntityId(1)
+            }
+        }));
+        assert!(shown.contains(&WorldEvent::MobHealth { mob, health }));
+    }
+    for event in &shown {
+        if let WorldEvent::MobMoved { velocity, .. } = event {
+            assert!((velocity[0].hypot(velocity[2]) - CHASE_SPEED).abs() < 1e-3);
+        }
+    }
+
+    // !despawn: every player present is told, the next arrival gets none, and a late activation
+    // sends nothing.
+    let removed = t.registry.despawn_mobs(SessionId(1), later).unwrap();
+    assert_eq!(removed.removed, 2);
+    for session in [1, 3, 4] {
+        let gone: Vec<EntityId> = to(&removed.events, session)
+            .into_iter()
+            .map(|event| match event {
+                WorldEvent::MobRemoved { mob, .. } => mob,
+                other => panic!("a removal: {other:?}"),
+            })
+            .collect();
+        assert_eq!(gone, [EntityId(3), EntityId(5)]);
+    }
+    assert!(
+        t.registry
+            .activate_mobs(t.hub, &[EntityId(3)], &[SessionId(1)])
+            .is_empty()
+    );
+    assert_eq!(
+        t.registry
+            .despawn_mobs(SessionId(1), later)
+            .unwrap()
+            .removed,
+        0
+    );
+    assert!(
+        t.registry
+            .show_mobs(SessionId(4), later)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(t.hub().mob_count(), 0);
+}
+
+#[test]
+fn a_world_keeps_a_bounded_number_of_mobs() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let now = Instant::now();
+    let spider = || MobSeed::new("spider", HEALTH);
+    // One spawn places at most one mob per offset.
+    let spawned = t
+        .registry
+        .spawn_mobs(SessionId(1), spider(), 10, now)
+        .unwrap();
+    assert_eq!(spawned.mobs.len(), MOB_OFFSETS.len());
+    while t.hub().mob_count() + MOB_OFFSETS.len() <= MAX_WORLD_MOBS {
+        t.registry
+            .spawn_mobs(SessionId(1), spider(), 5, now)
+            .unwrap();
+    }
+    let held = t.hub().mob_count();
+    assert!(held <= MAX_WORLD_MOBS);
+    let next = t.registry.next_entity_id();
+    assert!(matches!(
+        t.registry.spawn_mobs(SessionId(1), spider(), 5, now),
+        Err(WorldError::TooManyMobs { world, held: kept }) if world == t.hub && kept == held
+    ));
+    assert_eq!(t.hub().mob_count(), held);
+    // The refusal drew no id.
+    assert_eq!(t.registry.next_entity_id(), EntityId(next.0 + 1));
+    // A seed without a usable health is refused before anything.
+    for health in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        assert!(matches!(
+            t.registry
+                .spawn_mobs(SessionId(1), MobSeed::new("spider", health), 1, now),
+            Err(WorldError::InvalidMaxHealth)
+        ));
+    }
+}
+
+#[test]
+fn mobs_that_chase_one_player_stand_apart_around_it() {
+    // Owner check O5 of 2026-10-23: five mobs after one player bunched into one spot.
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let start = Instant::now();
+    let her = [1.5, 32.0, -0.5];
+    t.registry
+        .move_player(
+            SessionId(1),
+            Position::new(her[0], her[1], her[2]),
+            Rotation::default(),
+        )
+        .unwrap();
+    let spawned = t
+        .registry
+        .spawn_mobs(SessionId(1), fae(), 5, start)
+        .unwrap();
+    assert_eq!(spawned.mobs.len(), 5);
+    // Four seconds of ticks: they wake, chase Alice, who stands still, and reach her.
+    let mut now = start;
+    for _ in 0..100 {
+        now += TICK;
+        t.registry.tick(now);
+    }
+    let shown = to(&t.registry.show_mobs(SessionId(1), now).unwrap(), 1);
+    let places: Vec<[f32; 3]> = shown
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobMoved {
+                position, velocity, ..
+            } => {
+                assert_eq!(*velocity, [0.0; 3], "standing");
+                Some(*position)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(places.len(), 5);
+    for (i, a) in places.iter().enumerate() {
+        assert!(distance(*a, her) <= ATTACK_REACH, "{a:?} within reach");
+        for b in &places[i + 1..] {
+            assert!(distance(*a, *b) >= 1.0, "{a:?} and {b:?} apart");
+        }
+    }
+}

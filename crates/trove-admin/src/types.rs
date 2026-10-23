@@ -129,29 +129,42 @@ impl Visitor<'_> for LocalIdVisitor {
     }
 }
 
-/// An account named in a request: its local id.
+/// An account named in a request: by local id or, as a fallback, by display name.
 ///
-/// Accepted on the wire as a number (`3`) or a `"#3"` string, and on the command line as `3` or
-/// `#3`; always serialized as a number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AccountRef(pub AccountId);
+/// A number (`3`) or a string that reads as a local id (`"3"`, `"#3"`) is an id, on the wire and on
+/// the command line alike; any other string is a display name ([`DisplayName`]), which troved
+/// matches without regard to case and refuses when no account or more than one carries it. An id
+/// is serialized as a number, a name as a string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum AccountRef {
+    /// By local id.
+    Id(AccountId),
+    /// By display name.
+    Name(DisplayName),
+}
 
 impl AccountRef {
-    /// The referenced local account id.
-    pub fn id(self) -> AccountId {
-        self.0
+    /// The referenced local account id, when the reference is one.
+    pub fn id(&self) -> Option<AccountId> {
+        match self {
+            Self::Id(id) => Some(*id),
+            Self::Name(_) => None,
+        }
     }
 }
 
 impl From<AccountId> for AccountRef {
     fn from(id: AccountId) -> Self {
-        Self(id)
+        Self::Id(id)
     }
 }
 
 impl fmt::Display for AccountRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
+        match self {
+            Self::Id(id) => fmt::Display::fmt(id, f),
+            Self::Name(name) => f.write_str(name.as_str()),
+        }
     }
 }
 
@@ -159,21 +172,129 @@ impl FromStr for AccountRef {
     type Err = InvalidValue;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        text.parse().map(Self)
+        let text = text.trim();
+        match text.parse() {
+            Ok(id) => Ok(Self::Id(id)),
+            Err(_) if text.starts_with('#') => Err(InvalidValue::new(
+                "expected a local id such as 3 or #3, or a display name",
+            )),
+            Err(_) => DisplayName::new(text).map(Self::Name),
+        }
     }
 }
 
 impl Serialize for AccountRef {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u64(self.0.0)
+        match self {
+            Self::Id(id) => serializer.serialize_u64(id.0),
+            Self::Name(name) => serializer.serialize_str(name.as_str()),
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for AccountRef {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer
-            .deserialize_any(LocalIdVisitor)
-            .map(|id| Self(AccountId(id)))
+        struct AccountRefVisitor;
+
+        impl Visitor<'_> for AccountRefVisitor {
+            type Value = AccountRef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an account id (3 or \"#3\") or a display name")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<AccountRef, E> {
+                Ok(AccountRef::Id(AccountId(value)))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<AccountRef, E> {
+                LocalIdVisitor
+                    .visit_i64(value)
+                    .map(|id| AccountRef::Id(AccountId(id)))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<AccountRef, E> {
+                value.parse().map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_any(AccountRefVisitor)
+    }
+}
+
+/// An entity named in a request: by its id in a world or, as a fallback, by the name of the
+/// player it is (`puppet.act` `follow`).
+///
+/// A number, or a string of digits, is an id; any other string a player's name ([`DisplayName`]),
+/// which troved matches without regard to case against the names the players of the world are
+/// shown under. An id is serialized as a number, a name as a string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EntityRef {
+    /// By entity id.
+    Id(u64),
+    /// By player name.
+    Name(DisplayName),
+}
+
+impl fmt::Display for EntityRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Id(id) => write!(f, "{id}"),
+            Self::Name(name) => f.write_str(name.as_str()),
+        }
+    }
+}
+
+impl FromStr for EntityRef {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+            text.parse()
+                .map(Self::Id)
+                .map_err(|_| InvalidValue::new("entity id is out of range"))
+        } else {
+            DisplayName::new(text).map(Self::Name)
+        }
+    }
+}
+
+impl Serialize for EntityRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Id(id) => serializer.serialize_u64(*id),
+            Self::Name(name) => serializer.serialize_str(name.as_str()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for EntityRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntityRefVisitor;
+
+        impl Visitor<'_> for EntityRefVisitor {
+            type Value = EntityRef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an entity id or a player's name")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<EntityRef, E> {
+                Ok(EntityRef::Id(value))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<EntityRef, E> {
+                u64::try_from(value)
+                    .map(EntityRef::Id)
+                    .map_err(|_| E::custom("entity ids are never negative"))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<EntityRef, E> {
+                value.parse().map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_any(EntityRefVisitor)
     }
 }
 
@@ -401,6 +522,200 @@ impl MobName {
 string_conversions!(MobName);
 
 impl fmt::Display for MobName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Longest chat line `puppet.act` `say` takes, in characters; ours.
+pub const MAX_CHAT_CHARS: usize = 200;
+
+/// A chat line for a puppet to say (`puppet.act` `say`): 1 to [`MAX_CHAT_CHARS`] characters after
+/// trimming, no control characters.
+///
+/// It is free text: `Debug` prints its length only, and troved never logs it.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ChatText(String);
+
+impl ChatText {
+    /// Trims and validates a chat line.
+    pub fn new(text: impl Into<String>) -> Result<Self, InvalidValue> {
+        let text = text.into();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(InvalidValue::new("a chat line is empty"));
+        }
+        if trimmed.chars().count() > MAX_CHAT_CHARS {
+            return Err(InvalidValue::new(format!(
+                "a chat line is longer than {MAX_CHAT_CHARS} characters"
+            )));
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(InvalidValue::new("a chat line contains control characters"));
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// The line as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(ChatText);
+
+impl fmt::Debug for ChatText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ChatText({} chars)", self.0.chars().count())
+    }
+}
+
+/// The chat channel a puppet says a line on (`puppet.act` `say`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatChannel {
+    /// The world's local channel: the line shows over the puppet's head too, for the players
+    /// within 40 blocks of it, and only for them.
+    #[default]
+    Say,
+    /// The world's channel: in the chat of every player of the world, never over a head.
+    World,
+}
+
+impl FromStr for ChatChannel {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "say" => Ok(Self::Say),
+            "world" => Ok(Self::World),
+            _ => Err(InvalidValue::new("a chat channel is say or world")),
+        }
+    }
+}
+
+impl fmt::Display for ChatChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Say => "say",
+            Self::World => "world",
+        })
+    }
+}
+
+/// An emote the client plays (`puppet.act` `emote`), by the name its animation has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Emote {
+    /// `sit`.
+    Sit,
+    /// `stand`.
+    Stand,
+    /// `wave`.
+    Wave,
+    /// `sleep`.
+    Sleep,
+    /// `dance`.
+    Dance,
+    /// `laugh`.
+    Laugh,
+    /// `shrug`.
+    Shrug,
+    /// `cry`.
+    Cry,
+    /// `pose`.
+    Pose,
+    /// `bow`.
+    Bow,
+}
+
+impl Emote {
+    /// Every emote, in the client's order.
+    pub const ALL: [Self; 10] = [
+        Self::Sit,
+        Self::Stand,
+        Self::Wave,
+        Self::Sleep,
+        Self::Dance,
+        Self::Laugh,
+        Self::Shrug,
+        Self::Cry,
+        Self::Pose,
+        Self::Bow,
+    ];
+
+    /// The emote's name, as the wire and the command line give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sit => "sit",
+            Self::Stand => "stand",
+            Self::Wave => "wave",
+            Self::Sleep => "sleep",
+            Self::Dance => "dance",
+            Self::Laugh => "laugh",
+            Self::Shrug => "shrug",
+            Self::Cry => "cry",
+            Self::Pose => "pose",
+            Self::Bow => "bow",
+        }
+    }
+}
+
+impl FromStr for Emote {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|emote| emote.name() == text)
+            .ok_or_else(|| {
+                InvalidValue::new(
+                    "an emote is sit, stand, wave, sleep, dance, laugh, shrug, cry, pose or bow",
+                )
+            })
+    }
+}
+
+impl fmt::Display for Emote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Longest class name `puppet.act` `class` takes, in characters.
+pub const MAX_CLASS_NAME_CHARS: usize = 32;
+
+/// A class for a puppet to switch to (`puppet.act` `class`), by its file stem: 1–32 lower-case
+/// ASCII letters, such as `knight`. troved knows which classes exist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ClassName(String);
+
+impl ClassName {
+    /// Validates a class name.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidValue> {
+        let name = name.into();
+        if name.is_empty()
+            || name.len() > MAX_CLASS_NAME_CHARS
+            || !name.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return Err(InvalidValue::new(format!(
+                "a class name has 1 to {MAX_CLASS_NAME_CHARS} lower-case ASCII letters"
+            )));
+        }
+        Ok(Self(name))
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(ClassName);
+
+impl fmt::Display for ClassName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -732,32 +1047,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn account_ref_accepts_numbers_and_hash_strings_only() {
+    fn account_ref_takes_an_id_or_else_a_display_name() {
         let parse = |value| serde_json::from_value::<AccountRef>(value);
-        assert_eq!(parse(json!(3)).unwrap(), AccountRef(AccountId(3)));
-        assert_eq!(parse(json!("#3")).unwrap(), AccountRef(AccountId(3)));
-        assert!(parse(json!("3")).is_err());
-        assert!(parse(json!("#")).is_err());
-        assert!(parse(json!(-1)).is_err());
-        assert!(parse(json!(1.5)).is_err());
-        assert!(parse(json!("#+3")).is_err());
-        assert_eq!(
-            serde_json::to_value(AccountRef(AccountId(7))).unwrap(),
-            json!(7)
-        );
+        let id = AccountRef::Id(AccountId(3));
+        let name = |text: &str| AccountRef::Name(DisplayName::new(text).unwrap());
+        assert_eq!(parse(json!(3)).unwrap(), id);
+        assert_eq!(parse(json!("#3")).unwrap(), id);
+        assert_eq!(parse(json!("3")).unwrap(), id);
+        assert_eq!(parse(json!("Rick")).unwrap(), name("Rick"));
+        assert_eq!(parse(json!("3rd Rick")).unwrap(), name("3rd Rick"));
+        for bad in [
+            json!("#"),
+            json!(-1),
+            json!(1.5),
+            json!("#+3"),
+            json!(""),
+            json!("a@b"),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad} accepted");
+        }
+        assert_eq!(serde_json::to_value(&id).unwrap(), json!(3));
+        assert_eq!(serde_json::to_value(name("Rick")).unwrap(), json!("Rick"));
+        assert_eq!(id.id(), Some(AccountId(3)));
+        assert_eq!(name("Rick").id(), None);
     }
 
     #[test]
     fn account_ref_parses_command_line_forms() {
-        assert_eq!("3".parse::<AccountRef>().unwrap(), AccountRef(AccountId(3)));
+        let id = AccountRef::Id(AccountId(3));
+        assert_eq!("3".parse::<AccountRef>().unwrap(), id);
+        assert_eq!("#3".parse::<AccountRef>().unwrap(), id);
         assert_eq!(
-            "#3".parse::<AccountRef>().unwrap(),
-            AccountRef(AccountId(3))
+            "Rick".parse::<AccountRef>().unwrap(),
+            AccountRef::Name(DisplayName::new("Rick").unwrap())
         );
-        for bad in ["", "#", "abc", "+3", " 3", "3 ", "18446744073709551616"] {
-            assert!(bad.parse::<AccountRef>().is_err(), "{bad:?} accepted");
+        for bad in ["", "#", "#abc", "#+3", "   ", "me@example.com"] {
+            let error = bad.parse::<AccountRef>().unwrap_err();
+            assert!(!error.message().contains("example"), "{bad:?}");
         }
-        assert_eq!(AccountRef(AccountId(3)).to_string(), "#3");
+        assert_eq!(id.to_string(), "#3");
+    }
+
+    #[test]
+    fn entity_ref_takes_an_id_or_else_a_player_name() {
+        let parse = |value| serde_json::from_value::<EntityRef>(value);
+        assert_eq!(parse(json!(70_001)).unwrap(), EntityRef::Id(70_001));
+        assert_eq!(parse(json!("70001")).unwrap(), EntityRef::Id(70_001));
+        assert_eq!(
+            parse(json!("Rick")).unwrap(),
+            EntityRef::Name(DisplayName::new("Rick").unwrap())
+        );
+        assert!(parse(json!(-2)).is_err());
+        assert!(parse(json!("")).is_err());
+        assert_eq!("7".parse::<EntityRef>().unwrap(), EntityRef::Id(7));
+        assert_eq!(
+            serde_json::to_value(EntityRef::Name(DisplayName::new("Rick").unwrap())).unwrap(),
+            json!("Rick")
+        );
     }
 
     #[test]

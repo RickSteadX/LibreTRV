@@ -8,27 +8,51 @@
 //!
 //! | Cause | Event | Recipients |
 //! |---|---|---|
-//! | join | [`WorldEvent::Joined`], then [`WorldEvent::PlayerSpawned`] per present player, [`WorldEvent::CornerstonePlaced`] per placed cornerstone and [`WorldEvent::ObjectPlaced`] per placed object | the newcomer |
+//! | join | [`WorldEvent::Joined`], then [`WorldEvent::PlayerSpawned`] per present player and [`WorldEvent::CornerstonePlaced`] per placed cornerstone | the newcomer |
 //! | join | [`WorldEvent::PlayerSpawned`] | every other player |
 //! | leave | [`WorldEvent::PlayerDespawned`] | every other player |
 //! | move | [`WorldEvent::PlayerMoved`] | other players within the interest radius (and the mover, for players that just came into range) |
 //! | class switch | [`WorldEvent::ClassChanged`] | every other player |
 //! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
+//! | a hit of the block tool on blocks ([`crate::Registry::hit_blocks`]) or on placed objects ([`crate::Registry::hit_objects`]) | [`WorldEvent::BlockDamaged`] per block or object hit, player by player | every player present, the hitter included |
+//! | the block tool takes a block away ([`crate::Registry::break_block`]) | [`WorldEvent::BlockDamaged`] with the rest of its health, then [`WorldEvent::BlocksChanged`] | the hit to every player present, the change to every other player |
 //! | cornerstone placed or removed, admin reset | [`WorldEvent::BlocksChanged`], [`WorldEvent::CornerstonePlaced`], [`WorldEvent::CornerstoneRemoved`] | every player present, the owner included (its client cannot know the saved content) |
 //! | admin stamp, taking it back | [`WorldEvent::BlocksChanged`] | every player present, the admin included |
-//! | object placed or removed (by a player, an admin, a stamp, an admin reset) | [`WorldEvent::ObjectPlaced`], [`WorldEvent::ObjectRemoved`] | every player present, the one who acted included (its client does not spawn the object itself) |
+//! | object placed (by a player, an admin, a stamp) | [`WorldEvent::ObjectPlaced`] | every player present that holds its map column ([`crate::Instance::has_column`]), the one who acted included (its client does not spawn the object itself) |
+//! | object removed (by a player, an admin, an admin reset) | [`WorldEvent::ObjectRemoved`] | every player present |
+//! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob | every player present, the spawner included |
+//! | mobs activated ([`crate::Registry::activate_mobs`]) | [`WorldEvent::MobActivated`] per mob | the players told of their births who are still present |
+//! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`] and [`WorldEvent::MobHealth`] where it moved, is not idle or is hurt | that player |
+//! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::MobRemoved`] per mob | every player present |
+//! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::Knockout`] after it) per player hit | every player present, the attacker included |
+//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobHealed`]) in mob order, [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] per swing that lands | every player present |
+//! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
+//! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
+//! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`] and [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
+//! | a protection switch's re-send ([`crate::Registry::resend_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.
+//!
+//! Every entity id the registry hands out comes from one counter, [`EntityIds`]: players who join
+//! without an id of the host's, placed objects the first time a player is shown them
+//! ([`crate::ObjectView::entity`]), spawned mobs and their abilities
+//! ([`crate::Registry::spawn_mobs`]) and whatever the host draws itself
+//! ([`crate::Registry::next_entity_id`]).
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use trove_store::{Aabb, AccountId, ObjectId, WorldId, WorldKind};
 
 use crate::block::Block;
 use crate::class::ClassId;
+use crate::combat::HitKind;
 use crate::geom::{BlockPos, Position, Rotation};
+use crate::mobs::{MobState, MobView};
 use crate::objects::ObjectView;
+use crate::provisional;
 
 /// troved's handle for one connected client. Opaque to this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -40,16 +64,66 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// A player's entity id inside one instance, unique for the instance's lifetime and never 0
-/// ([`crate::provisional::FIRST_ENTITY_ID`]). A player gets a new id in every instance it joins:
-/// the instance's next one, or the one the host chose ([`crate::PlayerSeed::entity`]; troved draws
-/// its ids from one counter for the whole process).
+/// An entity id, never 0 ([`crate::provisional::FIRST_ENTITY_ID`]): a player's, a placed
+/// object's, or one the host drew for an entity of its own. The registry's ids come from one
+/// counter ([`EntityIds`]), so they are unique across its worlds. A player gets a new id in every
+/// instance it joins: the counter's next one, or the one the host chose
+/// ([`crate::PlayerSeed::entity`]; troved draws those from the same counter).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityId(pub u64);
 
 impl fmt::Display for EntityId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// The one counter of entity ids a registry hands out ([`crate::Registry::new`]), each once.
+///
+/// A clone shares the counter, so a host can draw ids where the registry does not run: troved
+/// gives each player its id, and those of the entities its own entity embeds, at the world login,
+/// before the player enters (module docs). The counter starts above every id the host gives
+/// entities of its own (troved: above every id its hub entry uses) and does not run out in
+/// practice: it holds 2^64 ids.
+#[derive(Clone, Debug)]
+pub struct EntityIds(Arc<AtomicU64>);
+
+impl EntityIds {
+    /// Ids from `first` on, and never below [`provisional::FIRST_ENTITY_ID`].
+    pub fn new(first: u64) -> Self {
+        Self(Arc::new(AtomicU64::new(
+            first.max(provisional::FIRST_ENTITY_ID),
+        )))
+    }
+
+    /// The next id.
+    pub fn next(&self) -> EntityId {
+        EntityId(self.0.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// The next id, or `None` once the counter is at its end.
+    pub(crate) fn try_next(&self) -> Option<EntityId> {
+        let mut next = self.0.load(Ordering::Relaxed);
+        loop {
+            let after = next.checked_add(1)?;
+            match self
+                .0
+                .compare_exchange_weak(next, after, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return Some(EntityId(next)),
+                Err(now) => next = now,
+            }
+        }
+    }
+
+    /// Whether the counter is at its end.
+    pub(crate) fn exhausted(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == u64::MAX
+    }
+
+    /// Moves the counter past `id`, an id the host chose, so that no later id equals it.
+    pub(crate) fn skip_past(&self, id: EntityId) {
+        self.0.fetch_max(id.0.saturating_add(1), Ordering::Relaxed);
     }
 }
 
@@ -138,7 +212,10 @@ pub enum WorldEvent {
         /// Its volume.
         volume: Aabb,
     },
-    /// A placed object is there: just placed, or present when the recipient joined.
+    /// A placed object is there for the recipient: just placed, there when the recipient entered
+    /// ([`crate::Registry::show_objects`]), or in a map column it was just sent
+    /// ([`WorldEvent::ColumnsDue`]); with the entity id it is shown with
+    /// ([`ObjectView::entity`]).
     ObjectPlaced(ObjectView),
     /// A placed object went away.
     ObjectRemoved {
@@ -146,6 +223,177 @@ pub enum WorldEvent {
         id: ObjectId,
         /// The cell it stood on.
         cell: BlockPos,
+        /// The entity id it was shown with ([`ObjectView::entity`]); `None` when it was never
+        /// shown, so that no client holds it.
+        entity: Option<EntityId>,
+    },
+    /// A mob came into being, as it was born: at its birth, or for a player who comes later.
+    MobSpawned(MobView),
+    /// The mob may act now: troved sends its activation (docs/refactor.md step 5.2).
+    MobActivated {
+        /// The mob.
+        mob: EntityId,
+    },
+    /// The mob turned to `yaw` and moves at `velocity` from `position`, or stopped there (a zero
+    /// velocity); for a player who comes later, where it is and how it moves now. A client that
+    /// misses it shows the mob walking on.
+    MobMoved {
+        /// The mob.
+        mob: EntityId,
+        /// Where it sets off or stops.
+        position: [f32; 3],
+        /// The way it faces.
+        yaw: f32,
+        /// Its velocity, in blocks per second.
+        velocity: [f32; 3],
+    },
+    /// Where a moving mob is now: a correction of the client's own reckoning, which may be
+    /// missed.
+    MobPosition {
+        /// The mob.
+        mob: EntityId,
+        /// Where it is.
+        position: [f32; 3],
+        /// Its velocity.
+        velocity: [f32; 3],
+        /// The way it faces.
+        yaw: f32,
+    },
+    /// The mob turned where it stands.
+    MobTurned {
+        /// The mob.
+        mob: EntityId,
+        /// The way it faces now.
+        yaw: f32,
+    },
+    /// The mob's AI state changed; for a player who comes later, its state when it is not idle.
+    MobState {
+        /// The mob.
+        mob: EntityId,
+        /// Its state.
+        state: MobState,
+    },
+    /// The mob swings its basic attack at the player entity `target`.
+    MobAttack {
+        /// The mob.
+        mob: EntityId,
+        /// The player it swings at.
+        target: EntityId,
+    },
+    /// The mob is home and whole again.
+    MobHealed {
+        /// The mob.
+        mob: EntityId,
+        /// Its health now, its most.
+        health: f64,
+    },
+    /// For a player who comes after a mob was hurt: its health now.
+    MobHealth {
+        /// The mob.
+        mob: EntityId,
+        /// Its health.
+        health: f64,
+    },
+    /// A player's hit on a mob.
+    MobHit {
+        /// The mob.
+        mob: EntityId,
+        /// The player entity that hit it.
+        attacker: EntityId,
+        /// What hit it.
+        kind: HitKind,
+        /// Its health after the hit, 0 when it died.
+        health_after: f64,
+        /// Whether the hit killed it; it goes away after
+        /// [`crate::combat::REMOVE_AFTER_DEATH`] ([`WorldEvent::MobRemoved`]).
+        died: bool,
+        /// Whether the hit made it chase the attacker (it was not chasing before).
+        provoked: bool,
+        /// The damage the hit did, critical or not.
+        amount: f64,
+        /// Whether the hit was critical.
+        critical: bool,
+        /// The way the mob faces.
+        yaw: f32,
+        /// Where a mob that was moving when it died stopped; `None` for one that stood, or lives.
+        stopped: Option<[f32; 3]>,
+    },
+    /// A mob went away: dead, or despawned.
+    MobRemoved {
+        /// The mob.
+        mob: EntityId,
+        /// Where it was.
+        position: [f32; 3],
+    },
+    /// A player was hurt: by a mob's swing ([`HitKind::Mob`]) or, in a PvP world, by another
+    /// player.
+    PlayerHurt {
+        /// The player entity hurt.
+        victim: EntityId,
+        /// The mob or player entity that hit it.
+        attacker: EntityId,
+        /// What hit it.
+        kind: HitKind,
+        /// Its health after the hit as the hit shows it: never below 1, and 1 for a knockout
+        /// ([`WorldEvent::Knockout`] follows it, with the health the player has again).
+        health_after: f64,
+        /// The health the hit took.
+        amount: f64,
+        /// Whether a player's hit was critical; a mob's never is.
+        critical: bool,
+        /// Whether the hit knocked the player out.
+        knocked_out: bool,
+    },
+    /// A hurt player's health came back by [`crate::combat::REGEN_SHARE`] of its maximum.
+    HealthRegenerated {
+        /// The player entity.
+        entity: EntityId,
+        /// Its health now.
+        health: f64,
+        /// Whether it is whole again, which ends its regeneration.
+        full: bool,
+    },
+    /// A player knocked out in a PvP world is whole again and goes to the world's spawn (after
+    /// its [`WorldEvent::PlayerHurt`]).
+    Knockout {
+        /// The player entity.
+        victim: EntityId,
+        /// Its health again, its most.
+        health: f64,
+        /// Where it goes: the world's spawn.
+        spawn: Position,
+    },
+    /// A hit of the block tool wore the block, or the placed object, at `pos` down by `amount`,
+    /// never 0 (the client takes a hit of 0 as the end of the block's crack): a hit the client's
+    /// gates let through ([`crate::Registry::hit_blocks`]) or on a placed object its hitter may
+    /// take ([`crate::Registry::hit_objects`]), or the last hit of the rest of a
+    /// block's health when the block tool takes it away ([`crate::Registry::break_block`]).
+    BlockDamaged {
+        /// The block, or the cell the placed object stands on.
+        pos: BlockPos,
+        /// The damage the hit did, at most what the block had left of its maximum.
+        amount: u32,
+        /// The player entity that hit it.
+        hitter: EntityId,
+    },
+    /// A worn block that still stands regrew: the damage it had is gone
+    /// ([`crate::wear::REGROW_AFTER`] after its last hit).
+    BlockRegrown {
+        /// The block.
+        pos: BlockPos,
+        /// The damage it had.
+        damage: u32,
+    },
+    /// Map columns the recipient is sent now, in this order, each as the world sends it
+    /// ([`crate::Instance::column`]: the world's edits inside it) in the variant `open` names:
+    /// streamed to it as it moves ([`crate::Registry::columns_due`]), or a protection switch's
+    /// re-send of the columns it holds ([`crate::Registry::resend_due`]). The placed objects in
+    /// them follow, as [`WorldEvent::ObjectPlaced`].
+    ColumnsDue {
+        /// The columns' origins, their minimum corners, nearest first.
+        origins: Vec<[i32; 2]>,
+        /// Whether they go out opened: the world's protection switch is off.
+        open: bool,
     },
 }
 

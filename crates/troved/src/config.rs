@@ -2,9 +2,14 @@
 //! refused, then validated with every problem reported by its key path.
 //!
 //! Sections `install`, `listen` and `world` are required, and so are `install.path`, both
-//! `listen` lists and `world.public_world_address`; every other key has the default the example
-//! file shows. `limits` and `timeouts` are troved's own tunables (connection safety, keepalive
-//! cadence, dead-peer detection), also documented in the example file.
+//! `listen` lists, `world.public_world_address` and `world.entry_content`; every other key has the
+//! default the example file shows. `limits` and `timeouts` are troved's own tunables (connection
+//! safety, keepalive cadence, dead-peer detection), also documented in the example file.
+//!
+//! troved builds every player itself (docs/refactor.md step 3.2), so the `world` keys of the
+//! other player sources are gone: a file that still has one is refused with its name
+//! ([`REMOVED_WORLD_KEYS`]). So is `world.map_unload` ([`REMOVED_STREAM_KEYS`]), since map
+//! streaming forgets the columns that leave its circle as the official server does.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -59,25 +64,23 @@ pub struct Config {
     pub timeouts: TimeoutsConfig,
 }
 
-/// `world.player`: how each player's own entity is made.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PlayerSource {
-    /// Rendered from `world.profile_template` (or the entry file's own entity without one).
-    #[default]
-    Template,
-    /// Built by troved ([`crate::world::content::PlayerBuilder`]).
-    Built,
-}
+/// The `world` keys of the player sources that went when troved came to build every player
+/// itself (docs/refactor.md step 3.2): `player` chose between the generic profile and the
+/// builder, `profile_template`, `component_stubs` and `class_templates` named the generic
+/// profile's files. [`Config::parse`] names each one a file still has.
+pub const REMOVED_WORLD_KEYS: [&str; 4] = [
+    "player",
+    "profile_template",
+    "component_stubs",
+    "class_templates",
+];
 
-impl std::fmt::Display for PlayerSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Template => "template",
-            Self::Built => "built",
-        })
-    }
-}
+/// The `world` key of map streaming that went when streaming came to forget a column that leaves
+/// its circle and send it again when it comes back, as the official server does (OBSERVED,
+/// docs/research/protocol-map/world.md section 2.4): `map_unload` sent `MAPDATA_COLUMN_NOTICE`
+/// past the radius plus 128 blocks, a notice that sets a column's owner and unloads nothing (FACT).
+/// [`Config::parse`] names it when a file still has it.
+pub const REMOVED_STREAM_KEYS: [&str; 1] = ["map_unload"];
 
 /// `install`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -110,72 +113,88 @@ pub struct WorldConfig {
     pub port_count: u16,
     /// Address (IP literal or host name) put in the world assignment sent to clients.
     pub public_world_address: String,
-    /// Where the block palette and the class table come from.
+    /// Where the block palette and the class table come from. troved builds its players from the
+    /// install's class and skin files, so it plays on `install` only: the placeholder serves dry
+    /// runs on an install without archives ([`crate::startup::load_hub_entry`]).
     #[serde(default)]
     pub content: ContentSource,
-    /// A world-entry content file written by `trovecap world-entry`, replayed to every player
-    /// entering a world ([`crate::world::content::CapturedEntryContent`]); absent (the default),
-    /// troved sends its minimal entry ([`crate::MinimalEntryContent`]).
-    #[serde(default)]
-    pub entry_content: Option<PathBuf>,
-    /// A profile template written by `trovecap profile-template`
-    /// ([`crate::world::content::ProfileTemplate`]): every player's own entity is rendered from
-    /// it, and `entry_content` must then name the `troveps-world-entry/2` file written with it
-    /// ([`crate::world::content::AssembledEntryContent`]). It makes classes owned: a new player
-    /// owns the template's starter class. Absent (the default), `entry_content` is sent as it is.
-    #[serde(default)]
-    pub profile_template: Option<PathBuf>,
-    /// How each player's own entity is made: `template` (the default) renders it from
-    /// `profile_template`; `built` builds it from the game's data and troved's records
-    /// ([`crate::world::content::PlayerBuilder`], PLAN.md milestone A), with no captured profile.
-    /// `built` needs `entry_content` (the `troveps-world-entry/2` file) and no `profile_template`.
-    #[serde(default)]
-    pub player: PlayerSource,
-    /// The class a new player owns and starts in when `player` is `built`: a class file stem
-    /// (`knight`, `gunslinger`, ...). Absent, `knight`.
-    #[serde(default)]
-    pub starter_class: Option<String>,
-    /// A component stub file written by `trovecap entity-census`
-    /// ([`crate::world::content::ComponentStubs`]): the bodies strangers' entities carried, which
-    /// the other players' view of each player takes for the private components
-    /// ([`crate::world::content::OtherView`]). Needs `profile_template`. Absent (the default),
-    /// the others' view holds the template's form of every component.
-    #[serde(default)]
-    pub component_stubs: Option<PathBuf>,
-    /// A spawn template file written by `trovecap spawn-templates`, the mob births an admin's
-    /// `!spawn` copies ([`crate::SpawnTemplates`]); absent (the default), `!spawn` answers that no
-    /// templates are loaded.
+    /// The hub entry: a `troveps-world-entry/2` file that `trovecap world-entry
+    /// --without-own-entity` cut from a redacted capture
+    /// ([`crate::world::content::CapturedEntryContent`]), replayed to every player entering a
+    /// world with troved's values put in and the player's own entity built by troved
+    /// ([`crate::world::content::HubEntry`], PLAN.md milestone A), with nothing of a captured
+    /// profile in it. Required.
+    pub entry_content: PathBuf,
+    /// The class a new player owns and starts in: a class file stem (`knight`, `gunslinger`,
+    /// ...). `knight` by default.
+    #[serde(default = "default_starter_class")]
+    pub starter_class: String,
+    /// A spawn template file written by `trovecap spawn-templates` ([`crate::SpawnTemplates`]):
+    /// read and checked, but no longer used. `!spawn` builds its mobs from the install's prefabs,
+    /// with or without the file (docs/refactor.md step 4.2); the key goes once those births have
+    /// shown themselves on the real client.
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
-    /// A product-book file written by `trovecap product-books`: the store's class page at 0
-    /// credits, and what buying a class grants ([`crate::world::content::ProductBooks`]); absent
-    /// (the default), product lists get an empty book and purchases no answer.
+    /// A product-book file written by `trovecap product-books`
+    /// ([`crate::world::content::ProductBooks`]): read and checked, but no longer used for
+    /// answers. The store sells the class page troved builds from its class table, with or without
+    /// the file (docs/refactor.md step 4.1); the key goes once that page has shown itself on the
+    /// real client.
     #[serde(default)]
     pub product_books: Option<PathBuf>,
-    /// A class-template file written by `trovecap class-templates`: the ability bar a class switch
-    /// sends ([`crate::world::content::ClassTemplates`]); absent (the default), a switch gets the
-    /// class-switch reply alone.
-    #[serde(default)]
-    pub class_templates: Option<PathBuf>,
     /// Streams the hub's map columns past the entry's as players walk, flat ground beyond them
-    /// ([`crate::world::columns`]); needs `entry_content`. Off by default.
+    /// ([`crate::world::columns`]). Off by default.
     #[serde(default)]
     pub map_stream: bool,
-    /// How far around a player columns are streamed, in blocks (Chebyshev); 16 to 512, 192 by
-    /// default (about what the official hub streamed).
+    /// How far around a player columns are streamed, in blocks, a circle of whole columns
+    /// ([`trove_world::stream::within_reach`]); a column that leaves it is forgotten and goes again
+    /// when it comes back. 16 to 512, 192 by default (the official hub's circle of 12 columns).
     #[serde(default = "default_map_stream_radius")]
     pub map_stream_radius: u32,
-    /// Whether columns far behind a player are unloaded (`MAPDATA_COLUMN_NOTICE`), past the
-    /// radius plus 128 blocks. Off by default: the official rule is not known yet.
-    #[serde(default)]
-    pub map_unload: bool,
     /// A map-column file written by `trovecap map-columns`: the official columns a capture's walk
-    /// around the hub received ([`crate::world::columns::CapturedColumns`]). Streaming sends them
-    /// where the file has a column, the flat column only where it has none, and the hub's terrain
-    /// takes their cells. Needs `entry_content` and `map_stream: true`. Absent (the default),
-    /// every column past the entry's is the flat one.
+    /// around the hub received ([`crate::world::columns::CapturedColumns`]). With generated ground
+    /// it brings the plaza's columns past the entry's, and its other columns are left out; with
+    /// `map_beyond: captured`, streaming sends them where the file has a column, the flat column
+    /// only where it has none, and the hub's terrain takes their cells. Needs `map_stream: true`.
+    /// Absent (the default), every column past the entry's plaza is generated (or flat).
     #[serde(default)]
     pub map_columns: Option<PathBuf>,
+    /// What lies past the hub's plaza ([`crate::world::columns::MapBeyond`]): `generated`, the
+    /// default, keeps the plaza's captured columns and generates the ground behind them
+    /// (docs/worldgen.md); `captured` sends the entry's columns, those of `map_columns` past them
+    /// and flat ground beyond, as before world generation.
+    #[serde(default)]
+    pub map_beyond: MapBeyondKind,
+    /// The seed of the generated ground; 0 by default. Another seed gives other hills, so the
+    /// world's stored edits behind the plaza then sit on other ground.
+    #[serde(default)]
+    pub map_seed: u64,
+}
+
+/// `world.map_beyond`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MapBeyondKind {
+    /// The plaza's columns as captured, generated ground behind them.
+    #[default]
+    Generated,
+    /// The entry's columns, the captured ones past them and flat ground beyond.
+    Captured,
+}
+
+impl WorldConfig {
+    /// `map_beyond` and `map_seed` as the server takes them.
+    #[must_use]
+    pub fn beyond(&self) -> crate::world::columns::MapBeyond {
+        match self.map_beyond {
+            MapBeyondKind::Generated => {
+                crate::world::columns::MapBeyond::Generated(trove_world::GenSettings {
+                    seed: self.map_seed,
+                })
+            }
+            MapBeyondKind::Captured => crate::world::columns::MapBeyond::Captured,
+        }
+    }
 }
 
 /// `store`.
@@ -406,6 +425,10 @@ fn default_map_stream_radius() -> u32 {
     crate::world::columns::STREAM_RADIUS
 }
 
+fn default_starter_class() -> String {
+    "knight".to_owned()
+}
+
 fn default_db_path() -> PathBuf {
     PathBuf::from("/var/lib/troved/troved.db")
 }
@@ -530,7 +553,8 @@ pub enum ConfigError {
         source: std::io::Error,
     },
     /// The YAML does not fit the configuration's shape (unknown key, wrong type, missing
-    /// required key). The message names the key path where the parser knows it.
+    /// required key). The message names the key path where the parser knows it, and every key of
+    /// [`REMOVED_WORLD_KEYS`] the file still has.
     #[error("{}: {message}", path.display())]
     Parse {
         /// The file.
@@ -592,9 +616,11 @@ impl Config {
     /// [`ConfigError::Parse`] or [`ConfigError::Invalid`].
     pub fn parse(text: &str, origin: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let origin = origin.as_ref();
+        // A removed key is an unknown field to serde, which names only the first one it meets and
+        // offers no reason: name them all, with what replaced them.
         let config: Self = serde_norway::from_str(text).map_err(|error| ConfigError::Parse {
             path: origin.to_owned(),
-            message: error.to_string(),
+            message: removed_keys(text).unwrap_or_else(|| error.to_string()),
         })?;
         let issues = config.issues();
         if issues.is_empty() {
@@ -621,19 +647,6 @@ impl Config {
         self.check_limits(&mut issues);
         self.check_timeouts(&mut issues);
         issues.0
-    }
-
-    /// The listen addresses (`listen.as` and `listen.world`) that are not on loopback, as text.
-    #[must_use]
-    pub fn non_loopback_listen(&self) -> Vec<String> {
-        self.listen
-            .as_addrs
-            .iter()
-            .map(SocketAddr::ip)
-            .chain(self.listen.world.iter().copied())
-            .filter(|ip| !ip.is_loopback())
-            .map(|ip| ip.to_string())
-            .collect()
     }
 
     /// Non-fatal observations worth logging at startup and printing in `check-config`.
@@ -678,8 +691,11 @@ impl Config {
                 );
             }
         }
-        if self.world.map_unload && !self.world.map_stream {
-            warnings.push("world.map_unload", "has no effect without world.map_stream");
+        if self.world.map_seed != 0 && self.world.map_beyond == MapBeyondKind::Captured {
+            warnings.push(
+                "world.map_seed",
+                "has no effect with world.map_beyond: captured, which generates no ground",
+            );
         }
         warnings.0
     }
@@ -785,14 +801,15 @@ impl Config {
         if let Err(message) = check_public_address(&world.public_world_address) {
             issues.push("world.public_world_address", message);
         }
-        if world
-            .entry_content
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
+        // Nothing of a captured profile reaches a player, so no listen address is refused for the
+        // entry. Two refusals wait for startup (crate::startup::load_hub_entry): a
+        // troveps-world-entry/1 file shows only when it is read, and the placeholder content,
+        // which builds no player, still serves a dry run on an install without archives.
+        if world.entry_content.as_os_str().is_empty() {
             issues.push(
                 "world.entry_content",
-                "must name a file written by trovecap world-entry, or be left out",
+                "must name the troveps-world-entry/2 file trovecap world-entry \
+                 --without-own-entity wrote",
             );
         }
         if world
@@ -805,109 +822,24 @@ impl Config {
                 "must name a file written by trovecap spawn-templates, or be left out",
             );
         }
-        for (key, path, tool) in [
-            (
+        if world
+            .product_books
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
                 "world.product_books",
-                &world.product_books,
-                "trovecap product-books",
-            ),
-            (
-                "world.class_templates",
-                &world.class_templates,
-                "trovecap class-templates",
-            ),
-        ] {
-            if path
-                .as_ref()
-                .is_some_and(|path| path.as_os_str().is_empty())
-            {
-                issues.push(
-                    key,
-                    format!("must name a file written by {tool}, or be left out"),
-                );
-            }
+                "must name a file written by trovecap product-books, or be left out",
+            );
         }
-        if world
-            .profile_template
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
+        let stem = &world.starter_class;
+        if !crate::world::classes::CLASS_NUMBERS
+            .iter()
+            .any(|(_, known)| known == stem)
         {
             issues.push(
-                "world.profile_template",
-                "must name a file written by trovecap profile-template, or be left out",
-            );
-        }
-        if world.profile_template.is_some() && world.entry_content.is_none() {
-            issues.push(
-                "world.profile_template",
-                "needs world.entry_content: the template completes the troveps-world-entry/2 file \
-                 trovecap profile-template wrote beside it",
-            );
-        }
-        if world
-            .component_stubs
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
-                "world.component_stubs",
-                "must name a file written by trovecap entity-census, or be left out",
-            );
-        } else if world.component_stubs.is_some() && world.profile_template.is_none() {
-            issues.push(
-                "world.component_stubs",
-                "needs world.profile_template: the stubs cut the generic profile's private \
-                 components for the other players",
-            );
-        }
-        if world.player == PlayerSource::Built {
-            if world.entry_content.is_none() {
-                issues.push(
-                    "world.player",
-                    "built needs world.entry_content: the troveps-world-entry/2 file gives the \
-                     world, troved builds the player",
-                );
-            }
-            if world.profile_template.is_some() {
-                issues.push(
-                    "world.profile_template",
-                    "must be left out with world.player: built, which builds every player \
-                     instead of rendering the template",
-                );
-            }
-            if world.component_stubs.is_some() {
-                issues.push(
-                    "world.component_stubs",
-                    "must be left out with world.player: built",
-                );
-            }
-            if world.content == ContentSource::Placeholder {
-                issues.push(
-                    "world.player",
-                    "built needs world.content: install, for the class and skin files",
-                );
-            }
-        }
-        if let Some(stem) = &world.starter_class {
-            if world.player != PlayerSource::Built {
-                issues.push(
-                    "world.starter_class",
-                    "only applies with world.player: built (a template's starter class is its own)",
-                );
-            } else if !crate::world::classes::CLASS_NUMBERS
-                .iter()
-                .any(|(_, known)| known == stem)
-            {
-                issues.push(
-                    "world.starter_class",
-                    format!("{stem:?} is not a class file stem (knight, gunslinger, ...)"),
-                );
-            }
-        }
-        if world.map_stream && world.entry_content.is_none() {
-            issues.push(
-                "world.map_stream",
-                "needs world.entry_content: streaming starts from the captured entry's map columns",
+                "world.starter_class",
+                format!("{stem:?} is not a class file stem (knight, gunslinger, ...)"),
             );
         }
         if world
@@ -919,21 +851,11 @@ impl Config {
                 "world.map_columns",
                 "must name a file written by trovecap map-columns, or be left out",
             );
-        } else if world.map_columns.is_some() {
-            if !world.map_stream {
-                issues.push(
-                    "world.map_columns",
-                    "needs world.map_stream: true: the captured columns are streamed past the \
-                     entry's",
-                );
-            }
-            if world.entry_content.is_none() {
-                issues.push(
-                    "world.map_columns",
-                    "needs world.entry_content: the entry's own columns and its ground level come \
-                     from it",
-                );
-            }
+        } else if world.map_columns.is_some() && !world.map_stream {
+            issues.push(
+                "world.map_columns",
+                "needs world.map_stream: true: the captured columns are streamed past the entry's",
+            );
         }
         let range = crate::world::columns::STREAM_RADIUS_RANGE;
         if !range.contains(&world.map_stream_radius) {
@@ -944,25 +866,6 @@ impl Config {
                     range.start(),
                     range.end(),
                     world.map_stream_radius
-                ),
-            );
-        }
-        // Without a template, every player who enters gets the file's profile as their own: it is
-        // for a test by the capture's owner, on this host. With one, the entry file must be the
-        // shared one and the template scrubbed, which only loading them shows
-        // (crate::startup::check_entry_exposure).
-        let open = self.non_loopback_listen();
-        if world.entry_content.is_some()
-            && world.profile_template.is_none()
-            && world.player == PlayerSource::Template
-            && !open.is_empty()
-        {
-            issues.push(
-                "world.entry_content",
-                format!(
-                    "needs every listen address on loopback (not {}): the file holds its owner's \
-                     profile, which every player who enters gets",
-                    open.join(", ")
                 ),
             );
         }
@@ -1130,6 +1033,51 @@ fn check_public_address(address: &str) -> Result<(), String> {
     }
 }
 
+/// What a configuration is told whose `world` section still has keys of [`REMOVED_WORLD_KEYS`]
+/// or [`REMOVED_STREAM_KEYS`], naming them in file order, the player keys first; `None` when it
+/// has none, or does not read as YAML.
+fn removed_keys(text: &str) -> Option<String> {
+    let value: serde_norway::Value = serde_norway::from_str(text).ok()?;
+    let keys: Vec<&str> = value
+        .get("world")?
+        .as_mapping()?
+        .keys()
+        .filter_map(serde_norway::Value::as_str)
+        .collect();
+    let named = |removed: &[&str]| -> Vec<String> {
+        keys.iter()
+            .filter(|key| removed.contains(key))
+            .map(|key| format!("world.{key}"))
+            .collect()
+    };
+    let words = |found: &[String]| match found.len() {
+        1 => ("key", "it"),
+        _ => ("keys", "them"),
+    };
+    let mut messages = Vec::new();
+    let players = named(&REMOVED_WORLD_KEYS);
+    if !players.is_empty() {
+        let (noun, pronoun) = words(&players);
+        messages.push(format!(
+            "{}: removed {noun}: troved builds every player itself, from the install's class and \
+             skin files; delete {pronoun}. world.entry_content names the troveps-world-entry/2 file \
+             (trovecap world-entry --without-own-entity), world.starter_class the class a new \
+             player starts in (knight when left out)",
+            players.join(", ")
+        ));
+    }
+    let stream = named(&REMOVED_STREAM_KEYS);
+    if !stream.is_empty() {
+        let (noun, pronoun) = words(&stream);
+        messages.push(format!(
+            "{}: removed {noun}: map streaming forgets a column that leaves world.map_stream_radius \
+             and sends it again when it comes back, as the official server does; delete {pronoun}",
+            stream.join(", ")
+        ));
+    }
+    (!messages.is_empty()).then(|| messages.join("; "))
+}
+
 #[derive(Default)]
 struct Issues(Vec<ConfigIssue>);
 
@@ -1154,6 +1102,7 @@ listen:
   world: [127.0.0.1]
 world:
   public_world_address: 127.0.0.1
+  entry_content: /srv/troveps/content/hub.world-shared.jsonl
 ";
 
     fn parse(text: &str) -> Result<Config, ConfigError> {
@@ -1184,13 +1133,18 @@ world:
         assert_eq!(config.limits, LimitsConfig::default());
         assert_eq!(config.timeouts, TimeoutsConfig::default());
         assert!(config.relay.upstream_as.is_empty());
-        assert_eq!(config.world.entry_content, None);
+        assert_eq!(
+            config.world.entry_content,
+            PathBuf::from("/var/lib/troved/hub.world-shared.jsonl")
+        );
+        assert_eq!(config.world.starter_class, "knight");
         assert!(config.admin.chat_accounts.is_empty(), "chat commands off");
         assert_eq!(config.world.spawn_templates, None);
         assert!(!config.world.map_stream, "map streaming off");
         assert_eq!(config.world.map_stream_radius, 192);
-        assert!(!config.world.map_unload);
         assert_eq!(config.world.map_columns, None);
+        assert_eq!(config.world.map_beyond, MapBeyondKind::Generated);
+        assert_eq!(config.world.map_seed, 0);
     }
 
     #[test]
@@ -1216,11 +1170,10 @@ world:
         assert_eq!(timeouts.dead_peer, Duration::from_secs(60));
         assert_eq!(timeouts.keepalive, Duration::from_secs(2));
         assert_eq!(config.world.content, ContentSource::Install);
-        assert_eq!(config.world.entry_content, None, "the minimal entry");
+        assert_eq!(config.world.starter_class, "knight", "the default starter");
         assert_eq!(config.world.spawn_templates, None, "no spawn templates");
         assert!(!config.world.map_stream, "no map streaming");
         assert_eq!(config.world.map_stream_radius, 192);
-        assert!(!config.world.map_unload, "no unloading");
         assert_eq!(config.world.map_columns, None, "no captured columns");
     }
 
@@ -1262,6 +1215,7 @@ world:
   port_base: 37001
   port_count: 99
   public_world_address: 0.0.0.0
+  entry_content: /srv/e.jsonl
 access:
   allowed_cidrs: []
 logging:
@@ -1431,44 +1385,26 @@ admin:
     }
 
     #[test]
-    fn product_books_and_class_templates_name_files() {
+    fn product_books_name_a_file() {
         let text = MINIMAL.replace(
             "world:\n",
-            "world:\n  product_books: /srv/troveps/content/s1.product-books.jsonl\n  \
-             class_templates: /srv/troveps/content/s1.class-templates.jsonl\n",
+            "world:\n  product_books: /srv/troveps/content/s1.product-books.jsonl\n",
         );
-        let config = parse(&text).unwrap();
         assert_eq!(
-            config.world.product_books,
+            parse(&text).unwrap().world.product_books,
             Some(PathBuf::from("/srv/troveps/content/s1.product-books.jsonl"))
         );
-        assert_eq!(
-            config.world.class_templates,
-            Some(PathBuf::from(
-                "/srv/troveps/content/s1.class-templates.jsonl"
-            ))
-        );
-        // Either alone, and neither, are fine; neither is the default.
-        let books = MINIMAL.replace("world:\n", "world:\n  product_books: /srv/p.jsonl\n");
-        assert_eq!(parse(&books).unwrap().world.class_templates, None);
-        let templates = MINIMAL.replace("world:\n", "world:\n  class_templates: /srv/c.jsonl\n");
-        assert_eq!(parse(&templates).unwrap().world.product_books, None);
-        let minimal = parse(MINIMAL).unwrap();
-        assert_eq!(
-            (minimal.world.product_books, minimal.world.class_templates),
-            (None, None)
-        );
-        // Not tied to loopback: the books are the store's catalogue, the templates scrubbed.
+        assert_eq!(parse(MINIMAL).unwrap().world.product_books, None);
+        // Not tied to loopback: the books are the store's catalogue.
         let lan = text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
         assert!(parse(&lan).is_ok());
-        for key in ["product_books", "class_templates"] {
-            let text = MINIMAL.replace("world:\n", &format!("world:\n  {key}: ''\n"));
-            assert_eq!(issue_keys(&text), [format!("world.{key}")]);
-        }
+        let text = MINIMAL.replace("world:\n", "world:\n  product_books: ''\n");
+        assert_eq!(issue_keys(&text), ["world.product_books"]);
     }
 
     #[test]
     fn world_content_names_its_source() {
+        // The placeholder passes here: that it builds no player is startup's to say.
         let text = MINIMAL.replace("world:\n", "world:\n  content: placeholder\n");
         assert_eq!(
             parse(&text).unwrap().world.content,
@@ -1479,137 +1415,88 @@ admin:
     }
 
     #[test]
-    fn world_entry_content_names_a_file() {
-        let text = MINIMAL.replace(
-            "world:\n",
-            "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n",
-        );
+    fn world_entry_content_is_required_and_names_a_file() {
+        const ENTRY: &str = "/srv/troveps/content/hub.world-shared.jsonl";
         assert_eq!(
-            parse(&text).unwrap().world.entry_content,
-            Some(PathBuf::from("/srv/troveps/content/s1.world-entry.jsonl"))
+            parse(MINIMAL).unwrap().world.entry_content,
+            PathBuf::from(ENTRY)
         );
-        let text = MINIMAL.replace("world:\n", "world:\n  entry_content: ''\n");
-        assert_eq!(issue_keys(&text), ["world.entry_content"]);
-        // Only on loopback: every player who enters would get the owner's profile.
-        let lan = "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n";
+        let empty = MINIMAL.replace(ENTRY, "''");
+        assert_eq!(issue_keys(&empty), ["world.entry_content"]);
+        let error =
+            parse(&MINIMAL.replace(&format!("  entry_content: {ENTRY}\n"), "")).unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+        assert!(error.to_string().contains("entry_content"), "{error}");
+        // Beyond loopback too: nothing of a captured profile reaches a player.
         for (from, to) in [
             ("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]"),
             ("world: [127.0.0.1]", "world: [127.0.0.1, 0.0.0.0]"),
         ] {
-            let text = MINIMAL.replace("world:\n", lan).replace(from, to);
-            assert_eq!(issue_keys(&text), ["world.entry_content"], "{to}");
-        }
-        let text = MINIMAL
-            .replace("world:\n", lan)
-            .replace("world: [127.0.0.1]", "world: [127.0.0.1, '::1']");
-        assert!(parse(&text).is_ok());
-    }
-
-    #[test]
-    fn a_profile_template_needs_the_entry_content_and_lifts_the_static_loopback_rule() {
-        let both = "world:\n  entry_content: /srv/troveps/content/s1b.world-shared.jsonl\n  \
-                    profile_template: /srv/troveps/content/s1b.profile-template.jsonl\n";
-        let config = parse(&MINIMAL.replace("world:\n", both)).unwrap();
-        assert_eq!(
-            config.world.profile_template,
-            Some(PathBuf::from(
-                "/srv/troveps/content/s1b.profile-template.jsonl"
-            ))
-        );
-        assert_eq!(parse(MINIMAL).unwrap().world.profile_template, None);
-        // Without the entry, or with an empty path.
-        let alone = MINIMAL.replace(
-            "world:\n",
-            "world:\n  profile_template: /srv/troveps/content/s1b.profile-template.jsonl\n",
-        );
-        assert_eq!(issue_keys(&alone), ["world.profile_template"]);
-        let empty = MINIMAL.replace(
-            "world:\n",
-            "world:\n  entry_content: /srv/e.jsonl\n  profile_template: ''\n",
-        );
-        assert_eq!(issue_keys(&empty), ["world.profile_template"]);
-        // Other addresses than loopback pass the static check with a template: loading the files
-        // decides (crate::startup::check_entry_exposure).
-        for (from, to) in [
-            ("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]"),
-            ("world: [127.0.0.1]", "world: [127.0.0.1, 0.0.0.0]"),
-        ] {
-            let text = MINIMAL.replace("world:\n", both).replace(from, to);
-            assert!(parse(&text).is_ok(), "{to}");
+            let config = parse(&MINIMAL.replace(from, to)).unwrap();
+            let listen = &config.listen;
+            assert!(
+                listen.as_addrs.iter().any(|addr| !addr.ip().is_loopback())
+                    || listen.world.iter().any(|ip| !ip.is_loopback()),
+                "{to}"
+            );
         }
     }
 
     #[test]
-    fn built_players_need_the_shared_entry_and_no_template() {
-        let built = "install:\n  path: /srv/trove/Live\nlisten:\n  as: [0.0.0.0:6560]\n  world: [10.0.0.2]\n\
-                     world:\n  public_world_address: 10.0.0.2\n  entry_content: /srv/e.jsonl\n  \
-                     player: built\n  starter_class: bard\n";
-        let config = parse(built).unwrap();
-        assert_eq!(config.world.player, PlayerSource::Built);
-        assert_eq!(config.world.starter_class.as_deref(), Some("bard"));
-        // Beyond loopback is fine: nothing of a captured profile reaches a player.
-        assert!(!config.non_loopback_listen().is_empty());
-        assert_eq!(parse(MINIMAL).unwrap().world.player, PlayerSource::Template);
-        // Without the entry file, with a template, with stubs, with an unknown class, on the
-        // placeholder content: refused.
-        let alone = format!("{MINIMAL}  player: built\n");
-        assert_eq!(issue_keys(&alone), ["world.player"]);
-        let template = format!(
-            "{MINIMAL}  entry_content: /srv/e.jsonl\n  player: built\n  profile_template: /srv/t.jsonl\n"
-        );
-        assert_eq!(issue_keys(&template), ["world.profile_template"]);
-        let unknown = format!(
-            "{MINIMAL}  entry_content: /srv/e.jsonl\n  player: built\n  starter_class: wizard\n"
-        );
-        assert_eq!(issue_keys(&unknown), ["world.starter_class"]);
-        let placeholder = format!(
-            "{MINIMAL}  entry_content: /srv/e.jsonl\n  player: built\n  content: placeholder\n"
-        );
-        assert_eq!(issue_keys(&placeholder), ["world.player"]);
-        // A starter class without built players means nothing.
-        let stray = format!("{MINIMAL}  starter_class: bard\n");
-        assert_eq!(issue_keys(&stray), ["world.starter_class"]);
+    fn the_starter_class_is_a_class_file_stem() {
+        assert_eq!(parse(MINIMAL).unwrap().world.starter_class, "knight");
+        let bard = format!("{MINIMAL}  starter_class: bard\n");
+        assert_eq!(parse(&bard).unwrap().world.starter_class, "bard");
+        for stem in ["wizard", "Knight", "''"] {
+            let text = format!("{MINIMAL}  starter_class: {stem}\n");
+            assert_eq!(issue_keys(&text), ["world.starter_class"], "{stem}");
+        }
     }
 
     #[test]
-    fn component_stubs_need_the_profile_template() {
-        let all = "world:\n  entry_content: /srv/troveps/content/s1b.world-shared.jsonl\n  \
-                   profile_template: /srv/troveps/content/s1b.profile-template.jsonl\n  \
-                   component_stubs: /srv/troveps/content/s1.component-stubs.jsonl\n";
-        let config = parse(&MINIMAL.replace("world:\n", all)).unwrap();
-        assert_eq!(
-            config.world.component_stubs,
-            Some(PathBuf::from(
-                "/srv/troveps/content/s1.component-stubs.jsonl"
-            ))
+    fn the_removed_player_keys_are_refused_by_name() {
+        // The built players' file of before docs/refactor.md step 3.2: the one key named.
+        let built = format!("{MINIMAL}  player: built\n  starter_class: bard\n");
+        let error = parse(&built).unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.starts_with("test.yaml: world.player: removed key: "),
+            "{message}"
         );
-        assert_eq!(parse(MINIMAL).unwrap().world.component_stubs, None);
-        // Without the template, or with an empty path.
-        let alone = MINIMAL.replace(
+        assert!(message.contains("delete it."), "{message}");
+        // The generic profile's: every one, in file order.
+        let generic = MINIMAL.replace(
             "world:\n",
-            "world:\n  entry_content: /srv/e.jsonl\n  \
-             component_stubs: /srv/troveps/content/s1.component-stubs.jsonl\n",
+            "world:\n  class_templates: /srv/c.jsonl\n  profile_template: /srv/t.jsonl\n  \
+             component_stubs: /srv/s.jsonl\n",
         );
-        assert_eq!(issue_keys(&alone), ["world.component_stubs"]);
-        let empty = MINIMAL.replace(
-            "world:\n",
-            "world:\n  entry_content: /srv/e.jsonl\n  profile_template: /srv/t.jsonl\n  \
-             component_stubs: ''\n",
+        let message = parse(&generic).unwrap_err().to_string();
+        assert!(
+            message.starts_with(
+                "test.yaml: world.class_templates, world.profile_template, \
+                 world.component_stubs: removed keys: "
+            ),
+            "{message}"
         );
-        assert_eq!(issue_keys(&empty), ["world.component_stubs"]);
+        assert!(message.contains("delete them."), "{message}");
+        // In another section the name is an unknown key like any other.
+        let elsewhere = format!("{MINIMAL}store:\n  player: built\n");
+        let message = parse(&elsewhere).unwrap_err().to_string();
+        assert!(
+            message.contains("player") && !message.contains("removed"),
+            "{message}"
+        );
     }
 
     #[test]
-    fn map_streaming_needs_entry_content_and_a_sane_radius() {
-        let entry = "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n";
-        let on = MINIMAL.replace("world:\n", &format!("{entry}  map_stream: true\n"));
+    fn map_streaming_needs_a_sane_radius() {
+        let on = MINIMAL.replace("world:\n", "world:\n  map_stream: true\n");
         let config = parse(&on).unwrap();
         assert!(config.world.map_stream);
         assert_eq!(config.world.map_stream_radius, 192);
         assert!(config.warnings().is_empty());
 
-        let alone = MINIMAL.replace("world:\n", "world:\n  map_stream: true\n");
-        assert_eq!(issue_keys(&alone), ["world.map_stream"]);
         for radius in [0, 15, 513] {
             let text = on.replace(
                 "map_stream: true\n",
@@ -1617,27 +1504,26 @@ admin:
             );
             assert_eq!(issue_keys(&text), ["world.map_stream_radius"], "{radius}");
         }
+        // The unloading of before the official circle is refused by name, with what replaced it.
         let text = on.replace(
             "map_stream: true\n",
-            "map_stream: true\n  map_unload: true\n",
+            "map_stream: true\n  map_unload: false\n",
         );
-        assert!(parse(&text).unwrap().world.map_unload);
-        // Unloading without streaming does nothing, which is worth a warning, not a refusal.
-        let idle = MINIMAL.replace("world:\n", "world:\n  map_unload: true\n");
-        let keys: Vec<String> = parse(&idle)
-            .unwrap()
-            .warnings()
-            .into_iter()
-            .map(|w| w.key)
-            .collect();
-        assert_eq!(keys, ["world.map_unload"]);
+        let message = parse(&text).unwrap_err().to_string();
+        assert!(
+            message.starts_with("test.yaml: world.map_unload: removed key: "),
+            "{message}"
+        );
+        assert!(message.contains("forgets a column"), "{message}");
     }
 
     #[test]
-    fn captured_map_columns_need_the_entry_and_streaming() {
-        let entry = "world:\n  entry_content: /srv/troveps/content/s1.world-entry.jsonl\n";
+    fn captured_map_columns_need_streaming() {
         let columns = "  map_columns: /srv/troveps/content/s2-conn5.map-columns.jsonl\n";
-        let on = MINIMAL.replace("world:\n", &format!("{entry}  map_stream: true\n{columns}"));
+        let on = MINIMAL.replace(
+            "world:\n",
+            &format!("world:\n  map_stream: true\n{columns}"),
+        );
         let config = parse(&on).unwrap();
         assert_eq!(
             config.world.map_columns.as_deref(),
@@ -1645,23 +1531,61 @@ admin:
         );
         assert!(config.warnings().is_empty());
 
-        // Without streaming, without the entry, or with an empty path: refused.
-        let no_stream = MINIMAL.replace("world:\n", &format!("{entry}{columns}"));
+        // Without streaming, or with an empty path: refused.
+        let no_stream = MINIMAL.replace("world:\n", &format!("world:\n{columns}"));
         assert_eq!(issue_keys(&no_stream), ["world.map_columns"]);
-        let alone = MINIMAL.replace("world:\n", &format!("world:\n{columns}"));
-        assert_eq!(
-            issue_keys(&alone),
-            ["world.map_columns", "world.map_columns"]
-        );
-        let streaming_alone = MINIMAL.replace(
-            "world:\n",
-            &format!("world:\n  map_stream: true\n{columns}"),
-        );
-        assert_eq!(
-            issue_keys(&streaming_alone),
-            ["world.map_stream", "world.map_columns"]
-        );
         let empty = on.replace(columns, "  map_columns: ''\n");
         assert_eq!(issue_keys(&empty), ["world.map_columns"]);
+    }
+
+    #[test]
+    fn the_ground_past_the_plaza_is_generated_unless_captured() {
+        use crate::world::columns::MapBeyond;
+        use trove_world::GenSettings;
+
+        // By default: generated, seed 0.
+        let config = parse(MINIMAL).unwrap();
+        assert_eq!(config.world.map_beyond, MapBeyondKind::Generated);
+        assert_eq!(config.world.map_seed, 0);
+        assert_eq!(
+            config.world.beyond(),
+            MapBeyond::Generated(GenSettings { seed: 0 })
+        );
+        let with = |keys: &str| MINIMAL.replace("world:\n", &format!("world:\n{keys}"));
+        let seeded = parse(&with(
+            "  map_beyond: generated\n  map_seed: 18446744073709551615\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            seeded.world.beyond(),
+            MapBeyond::Generated(GenSettings { seed: u64::MAX })
+        );
+        assert!(seeded.warnings().is_empty());
+        // Captured: today's path; a seed then does nothing, which the warnings say.
+        let captured = parse(&with("  map_beyond: captured\n")).unwrap();
+        assert_eq!(captured.world.beyond(), MapBeyond::Captured);
+        assert!(captured.warnings().is_empty());
+        let both = parse(&with("  map_beyond: captured\n  map_seed: 7\n")).unwrap();
+        let warnings: Vec<String> = both.warnings().iter().map(|w| w.key.clone()).collect();
+        assert_eq!(warnings, ["world.map_seed"]);
+        // Anything else is refused by name, a negative seed too.
+        for bad in [
+            "  map_beyond: flat\n",
+            "  map_beyond: true\n",
+            "  map_seed: -1\n",
+            "  map_seed: lots\n",
+        ] {
+            let error = parse(&with(bad)).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::Parse { .. }),
+                "{bad:?}: {error}"
+            );
+            let key = if bad.contains("seed") {
+                "map_seed"
+            } else {
+                "map_beyond"
+            };
+            assert!(error.to_string().contains(key), "{bad:?}: {error}");
+        }
     }
 }

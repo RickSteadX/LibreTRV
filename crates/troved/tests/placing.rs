@@ -11,10 +11,10 @@ mod support;
 use std::time::Duration;
 
 use trove_client::Event;
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Blob, Message, RawMessage};
 use trove_store::Store;
-use troved::protocol;
+use troved::reading;
 use troved::world::net_event::{self, Param};
 use troved::world::tables::PLACEHOLDER_OBJECTS;
 
@@ -50,7 +50,7 @@ fn client_event(actor: u64, name: &str, params: &[Param], component: Option<u32>
         params: Blob::new("NetEventParams", net_event::encode_params(params)),
         event_name: name.to_owned(),
         event_constant: component,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -108,7 +108,7 @@ fn place(actor: u64, counter: i64, pos: [i64; 3]) -> RawMessage {
 /// The next placed object spawned on a world connection: its entity, prefab and position.
 async fn expect_object(conn: &mut Client) -> (u64, String, [f32; 3]) {
     let message = conn.expect(wire::WorldSpawnEntity::TYPE_ID).await;
-    let shown = protocol::parse_object_spawn(&message).expect("a placed object");
+    let shown = reading::parse_object_spawn(&message).expect("a placed object");
     (
         shown.entity,
         shown.asset_path.unwrap_or_default(),
@@ -119,7 +119,7 @@ async fn expect_object(conn: &mut Client) -> (u64, String, [f32; 3]) {
 /// The next entity taken away on a world connection.
 async fn expect_gone(conn: &mut Client) -> u64 {
     let message = conn.expect(wire::WorldEntityPosition::TYPE_ID).await;
-    protocol::parse_object_despawn(&message).expect("an entity taken away")
+    reading::parse_object_despawn(&message).expect("an entity taken away")
 }
 
 /// The next spawn a trove-client reports, skipping its other events: entity, prefab, position.
@@ -220,7 +220,7 @@ async fn a_placed_object_reaches_both_players_outlives_a_restart_and_breaks() {
     assert_eq!(expect_gone(&mut a.world).await, station);
     assert_eq!(watched_gone(&mut watcher).await, station);
     let message = a.mapdata.expect(wire::MapdataBlockChange::TYPE_ID).await;
-    let (corner, cells) = protocol::parse_block_change(&message).expect("a block change");
+    let (corner, cells) = reading::parse_block_change(&message).expect("a block change");
     assert_eq!(cells.len(), 1);
     let i = i32::from(cells[0].cell);
     assert_eq!(

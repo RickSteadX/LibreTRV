@@ -12,7 +12,7 @@ use trove_codec::generated::p1_103_453::{
 };
 use trove_codec::{
     F32Bits, F64Bits, GlyphTicket, Message, Pseudonyms, RawField, RawMessage, RawValue,
-    RedactionReport, Redactor, ResultValue, decode, encode_fields, split_messages, wire,
+    RedactionReport, Redactor, ResultValue, Scope, decode, encode_fields, split_messages, wire,
 };
 
 // Fake but realistic-looking originals; none of them is a real account.
@@ -1141,4 +1141,60 @@ fn non_canonical_nested_sequences_are_counted() {
     let canonical = net_nm(CHAT_MESSAGE, &chat_fields("Zorbulax", "hello there", "#c"));
     let (_, report) = redact_all(set, std::slice::from_ref(&canonical));
     assert_eq!(report.non_canonical, 0);
+}
+
+/// The ticket-only scope (the owner's policy of 2026-10-23) takes the ticket away, its signature
+/// and `<token>` wherever they appear, and nothing else: account ids, the email, session tokens
+/// and every message without a ticket travel as they were; the placeholder ticket carries a
+/// placeholder identity, and the login's own account id field stays.
+#[test]
+fn the_ticket_only_scope_removes_the_ticket_and_nothing_else() {
+    let set = p1();
+    let messages = session();
+    let mut pseudonyms = Pseudonyms::with_scope(Scope::TicketOnly);
+    for raw in &messages {
+        Redactor::learn(set, raw, &mut pseudonyms);
+    }
+    let redacted: Vec<RawMessage> = messages
+        .iter()
+        .map(|raw| Redactor::apply(set, raw, &mut pseudonyms))
+        .collect();
+    let all = all_bytes(&redacted);
+    for (what, needle) in [
+        ("signature", SIGNATURE.as_bytes().to_vec()),
+        ("ticket token", TICKET_TOKEN.as_bytes().to_vec()),
+        ("ticket ip", IP.as_bytes().to_vec()),
+        ("ticket xml", ticket_xml().into_bytes()),
+    ] {
+        assert!(!contains(&all, &needle), "the {what} survived");
+    }
+    for (what, needle) in [
+        ("email", EMAIL.as_bytes().to_vec()),
+        ("account id digits", ACCOUNT_ID.to_string().into_bytes()),
+        ("account id varint", varint(ACCOUNT_ID)),
+        ("resp1 token varint", varint(RESP1_TOKEN as u64)),
+        ("finished token varint", varint(FINISHED_TOKEN as u64)),
+        ("resp2 secret varint", varint(RESP2_SECRET)),
+        ("resp2 bytes", b"resp2-token-bytes".to_vec()),
+    ] {
+        assert!(contains(&all, &needle), "the {what} was removed");
+    }
+    // Every message without the ticket is byte for byte as it was.
+    for (before, after) in messages.iter().zip(&redacted) {
+        let ticket = [AuthLogin::TYPE_ID, WorldLogin::TYPE_ID, 0x01AE_72B3];
+        if !ticket.contains(&before.type_id) {
+            assert_eq!(
+                before.encode().unwrap(),
+                after.encode().unwrap(),
+                "0x{:08X}",
+                before.type_id
+            );
+        }
+    }
+    // The placeholder ticket carries the placeholder identity; the login's account id stays.
+    let login = AuthLogin::from_raw(&redacted[1]).unwrap();
+    let identity = GlyphTicket::parse(login.ticket_xml.expose()).unwrap();
+    assert_eq!(identity.account_id, 10_000_001);
+    assert_eq!(identity.email.expose(), "player@example.invalid");
+    assert_eq!(login.account_id, ACCOUNT_ID);
 }

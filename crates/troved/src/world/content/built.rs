@@ -9,7 +9,9 @@
 //!
 //! | Component | Fields | Source |
 //! |---|---|---|
-//! | 0x2E transform | 0 position, 6 rotation | the player's place and facing |
+//! | 0x2E transform | 0 position, 3 gravity, 4 scale, 6 rotation | the player's place and facing; the official players' gravity and scale ([`PLAYER_GRAVITY`], [`PLAYER_SCALE`]) |
+//! | 0x2A bounds | 0 size | the official players' collision box ([`PLAYER_BOUNDS`]) |
+//! | 0x22 character motion | 2 | 2, as the official players had it ([`MOTION_MODE`]) |
 //! | 0x50 model rig | 0 skeleton, 1 parts | the class prefab's skeleton and the skin of its level ([`trove_content::tables::class_look`], [`trove_content::tables::skin`]) |
 //! | 0x52 animation player | 0 animation set | the class prefab's field 5 |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
@@ -43,15 +45,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 
-use tracing::error;
-use trove_codec::RawMessage;
 use trove_content::Install;
-use trove_content::tables::{self, ClassLook, Skin};
+use trove_content::tables::{self, ClassLook, Skin, SkinPart};
 use trove_entity::{Body, BuildError, EntityBuilder, Obj, ReadError, Val};
 
-use super::{CapturedEntryContent, EntryContext, OwnIds, PlayerProfile, WorldEntryContent};
+use super::{OwnIds, PlayerProfile};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
 
@@ -202,6 +201,31 @@ const MAX_HEALTH: usize = 2;
 const MAX_ENERGY: usize = 3;
 /// The kind byte of a player entity (OBSERVED: the own entity's).
 const PLAYER_KIND: u8 = 0;
+
+/// A player's gravity, in blocks per second squared: the transform's field 3, which the client's
+/// motion step pulls the player down with (FACT, `FUN_1408d7930`, `FUN_1408fb860`). It was -29 in
+/// every player entity of the four goldens, own and others' (OBSERVED, 2026-10-23), and the
+/// official relay's falls gained 29 blocks per second each second (OBSERVED, s10 section 5); the
+/// client's default, -10, made troved's players fall at a third of that speed.
+pub const PLAYER_GRAVITY: f32 = -29.0;
+
+/// A player's scale: the transform's field 4, at which the client draws the player (FACT,
+/// `FUN_14027c260` takes it for the model's node). 0.5 in every player entity of the goldens but
+/// one of 0.75 (OBSERVED); the client's default is 1.
+pub const PLAYER_SCALE: f32 = 0.5;
+
+/// A player's collision box, its width, height and depth in blocks, standing on its position:
+/// component 0x2A field 0, the box the client's movement sweeps against the blocks (FACT,
+/// `FUN_1408fb7b0`, `FUN_1405f28e0`). (0.43, 1.1, 0.43) in every player entity of the goldens but
+/// the one of scale 0.75, whose box was 1.5 times as large (OBSERVED); the client's default is
+/// (1, 1, 1).
+pub const PLAYER_BOUNDS: [f32; 3] = [0.43, 1.1, 0.43];
+
+/// Field 2 of the character motion 0x22: 2 in every player entity of the goldens (OBSERVED). With
+/// the client's default, 0, its motion step hurts a player that lands 20 blocks or more below
+/// where it began to fall (FACT, `FUN_1408d8790`, `FUN_1408d8870`); official players took no such
+/// damage.
+pub const MOTION_MODE: i64 = 2;
 /// The level a newly owned class starts at.
 pub const START_LEVEL: i64 = 1;
 /// The ability bar's slots (FACT, its constructor `FUN_140705b40`).
@@ -218,7 +242,9 @@ pub const BLOCK_BASE: i64 = 200;
 /// The generic blocks a player gets: the size of the official block inventory (OBSERVED, the s1b
 /// own entity's 55 slots).
 pub const BLOCK_SLOTS: usize = 55;
-/// A generic block stack (the template's choice, trove-tools `genericblocks::STACK`).
+/// A generic block stack: the one the scrubbed template of docs/showcase.md step P3 gave each
+/// block (INFERRED within what the client shows, docs/research/showcase-profile-template.md
+/// section 8).
 pub const BLOCK_STACK: i64 = 9_999;
 /// The slot type of a chosen block (Placeable).
 pub const PLACEABLE_SLOT_TYPE: usize = 9;
@@ -232,6 +258,13 @@ pub const GENERIC_ABILITIES: [&str; 6] = [
     "ability_reviver",
     "ability_friend_finder",
 ];
+/// The slot types of [`GENERIC_ABILITIES`], in their order (OBSERVED on the official bar), which
+/// [`PlayerBuilder::synthetic`] gives them; [`PlayerBuilder::load`] reads each from its prefab.
+const GENERIC_SLOT_TYPES: [usize; 6] = [20, 40, 10, 16, 21, 25];
+/// The string every made-up name of [`PlayerBuilder::synthetic`] carries (skeletons, animation
+/// sets, skins, abilities, weapons, blocks), so that a test can look for it where a class body
+/// must not go, such as the logs.
+pub const SYNTHETIC_MARK: &str = "zqsynthetic";
 
 /// An item the builder places: its prefab's short path and the slot type its prefab's 0x82 field 0
 /// names.
@@ -239,7 +272,7 @@ pub const GENERIC_ABILITIES: [&str; 6] = [
 pub struct Equippable {
     /// The prefab's path below `prefabs/`, without the extension.
     pub path: String,
-    /// The equipment slot type it binds to, when it names one below [`SLOT_TYPES`].
+    /// The equipment slot type it binds to, when it names one of the equipment's 53.
     pub slot_type: Option<usize>,
 }
 
@@ -459,6 +492,42 @@ impl PlayerBuilder {
         }
     }
 
+    /// A builder without an install, for tests: every class of [`CLASS_NUMBERS`] with a made-up
+    /// body named after its stem (a skeleton and an animation set, a level-1 skin of two parts,
+    /// the basic ability at slot type 17, a passive and a starter weapon), the generic abilities
+    /// at the slot types the official bar gives them, 55 made-up blocks (the official block
+    /// inventory's size) and troved's base stats. Every made-up name carries [`SYNTHETIC_MARK`].
+    /// Its players keep the client's rules in every class
+    /// ([`trove_entity::rules::check_own_player`]): the basic ability is bound at slot type 17
+    /// and the jump at 40, both on filled bar slots.
+    #[must_use]
+    pub fn synthetic() -> Self {
+        let classes = CLASS_NUMBERS
+            .iter()
+            .map(|(number, stem)| (*number, synthetic_class(stem)))
+            .collect();
+        let generic = GENERIC_ABILITIES
+            .iter()
+            .zip(GENERIC_SLOT_TYPES)
+            .map(|(path, slot_type)| Equippable {
+                path: (*path).to_owned(),
+                slot_type: Some(slot_type),
+            })
+            .collect();
+        let blocks = (0..BLOCK_SLOTS)
+            .map(|n| Equippable {
+                path: format!("placeable/block/{SYNTHETIC_MARK}/block_{n:02}"),
+                slot_type: Some(PLACEABLE_SLOT_TYPE),
+            })
+            .collect();
+        Self::from_parts(classes, generic, blocks, BaseStats::troved())
+    }
+
+    /// The wire numbers of the classes it builds, in order.
+    pub fn classes(&self) -> impl Iterator<Item = i64> + '_ {
+        self.classes.keys().copied()
+    }
+
     /// Whether global inventory slot `slot` holds one of a built player's blocks.
     #[must_use]
     pub fn holds_block(&self, slot: i64) -> bool {
@@ -517,6 +586,19 @@ impl PlayerBuilder {
             .max()
             .unwrap_or(0);
         (class + self.generic.len()).min(BAR_SLOTS + 1) + self.blocks.len()
+    }
+
+    /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order:
+    /// each ability's prefab path below `prefabs/` and the entity id its own entity, and so the
+    /// others' entity of it, gives the ability. A player shows its use of one to the others by
+    /// that id (`BeginInteraction`, s7-net-events section 7.4).
+    #[must_use]
+    pub fn bar(&self, class: i64, ids: &OwnIds) -> Vec<(String, u64)> {
+        self.layout(class, fresh_ids(ids))
+            .bar
+            .into_iter()
+            .map(|(item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
+            .collect()
     }
 
     /// The base stats.
@@ -614,6 +696,16 @@ impl PlayerBuilder {
                 }
                 0x2e => {
                     entity.push(&transform(profile.position, profile.facing)?);
+                }
+                0x2a => {
+                    let mut body = Body::new(0x2a)?;
+                    body.set(0, Val::Floats(PLAYER_BOUNDS.to_vec()))?;
+                    entity.push(&body);
+                }
+                0x22 => {
+                    let mut body = Body::new(0x22)?;
+                    body.set(2, Val::Int(MOTION_MODE))?;
+                    entity.push(&body);
                 }
                 0x02 => {
                     entity.push(&self.health(health)?);
@@ -744,185 +836,6 @@ impl PlayerBuilder {
     }
 }
 
-/// Why a shared entry and the builder do not go together.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BuiltEntryError {
-    /// The entry file carries the captured own entity (`troveps-world-entry/1`).
-    #[error(
-        "the entry file is a troveps-world-entry/1 file, which carries its owner's whole profile; \
-         world.player: built takes the troveps-world-entry/2 file, which has none"
-    )]
-    NotShared,
-    /// The starter class is not one the builder has.
-    #[error("the starter class {0} is not one of the builder's classes")]
-    UnknownStarter(i64),
-}
-
-/// A world entry from a shared entry file (`troveps-world-entry/2`) whose players troved builds
-/// ([`PlayerBuilder`]): every player gets the shared messages with troved's values filled in, and
-/// its own entity built for it as field 2 of its `WORLD_LOCAL_PLAYER_LOADED`. Nothing of a captured
-/// profile reaches any player, so it may be served beyond loopback.
-///
-/// The other players get each player's entity as [`PlayerBuilder::others_entity`] builds it, and
-/// its class switches as [`PlayerBuilder::class_change_components`] does
-/// ([`WorldEntryContent::others_entity`], [`WorldEntryContent::class_change_components`]).
-pub struct BuiltEntryContent {
-    shared: Arc<CapturedEntryContent>,
-    players: Arc<PlayerBuilder>,
-    starter_class: i64,
-}
-
-impl fmt::Debug for BuiltEntryContent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BuiltEntryContent")
-            .field("shared", &self.shared)
-            .field("players", &self.players.classes.len())
-            .field("starter_class", &self.starter_class)
-            .finish()
-    }
-}
-
-impl BuiltEntryContent {
-    /// The entry of `shared` with players built by `players`, new ones starting in
-    /// `starter_class` (a wire number).
-    ///
-    /// # Errors
-    ///
-    /// [`BuiltEntryError::NotShared`] for a `troveps-world-entry/1` file;
-    /// [`BuiltEntryError::UnknownStarter`] for a class the builder lacks.
-    pub fn new(
-        shared: Arc<CapturedEntryContent>,
-        players: Arc<PlayerBuilder>,
-        starter_class: i64,
-    ) -> Result<Self, BuiltEntryError> {
-        if !shared.is_shared() {
-            return Err(BuiltEntryError::NotShared);
-        }
-        if !players.classes.contains_key(&starter_class) {
-            return Err(BuiltEntryError::UnknownStarter(starter_class));
-        }
-        Ok(Self {
-            shared,
-            players,
-            starter_class,
-        })
-    }
-
-    /// The builder.
-    #[must_use]
-    pub fn players(&self) -> &PlayerBuilder {
-        &self.players
-    }
-
-    /// The profile of an entry troved did not fill in: no name, the starter class, standing on
-    /// the spawn block.
-    fn fallback(&self, entry: &EntryContext) -> PlayerProfile {
-        let [x, y, z] = entry.spawn_point;
-        #[allow(clippy::cast_precision_loss)]
-        let position = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
-        PlayerProfile::new("", self.starter_class, position)
-    }
-}
-
-impl WorldEntryContent for BuiltEntryContent {
-    fn map_data(&self, entry: &EntryContext) -> Vec<RawMessage> {
-        self.shared.map_data(entry)
-    }
-
-    fn world_data(&self, entry: &EntryContext) -> Vec<RawMessage> {
-        self.shared.world_data(entry)
-    }
-
-    fn player_loaded(&self, entry: &EntryContext) -> Vec<RawMessage> {
-        let fallback;
-        let profile = match &entry.profile {
-            Some(profile) => profile,
-            None => {
-                fallback = self.fallback(entry);
-                &fallback
-            }
-        };
-        let own = self
-            .players
-            .own(profile, &entry.own_ids(), entry.account_id)
-            .unwrap_or_else(|build| {
-                // The builder's bodies are checked by its tests; this is a bug.
-                error!(%build, "the player's own entity could not be built");
-                Vec::new()
-            });
-        self.shared.player_loaded_with(entry, own)
-    }
-
-    fn highest_entity_id(&self) -> u64 {
-        self.shared.highest_entity_id()
-    }
-
-    fn map_columns(&self) -> Vec<RawMessage> {
-        self.shared.map_columns()
-    }
-
-    fn player_health(&self) -> Option<f64> {
-        Some(f64::from(self.players.stats.max_health()))
-    }
-
-    fn starter_class(&self) -> Option<i64> {
-        Some(self.starter_class)
-    }
-
-    fn embedded_entities(&self) -> usize {
-        self.players.max_embedded()
-    }
-
-    fn equipment(&self, class: i64, placeable: Option<i64>) -> Option<Vec<u8>> {
-        self.players
-            .equipment_body(class, placeable)
-            .inspect_err(|build| error!(%build, "the equipment could not be built"))
-            .ok()
-    }
-
-    fn holds_block(&self, slot: i64) -> bool {
-        self.players.holds_block(slot)
-    }
-
-    fn class_switch(&self, profile: &PlayerProfile, ids: &OwnIds) -> Option<Vec<(u64, Vec<u8>)>> {
-        self.players
-            .class_switch(profile, ids)
-            .inspect_err(|build| error!(%build, "the class switch could not be built"))
-            .ok()
-    }
-
-    fn others_entity(
-        &self,
-        profile: &PlayerProfile,
-        ids: &OwnIds,
-        social_id: i64,
-    ) -> Option<Vec<u8>> {
-        self.players
-            .others_entity(profile, ids, social_id)
-            .inspect_err(
-                |error| error!(%error, "the others' entity of a player could not be built"),
-            )
-            .ok()
-    }
-
-    fn class_change_components(
-        &self,
-        profile: &PlayerProfile,
-        ids: &OwnIds,
-    ) -> Option<Vec<(u64, Vec<u8>)>> {
-        self.players
-            .class_change_components(profile, ids)
-            .inspect_err(|error| {
-                error!(%error, "the others' view of a class switch could not be built");
-            })
-            .ok()
-    }
-
-    fn builds_players(&self) -> bool {
-        true
-    }
-}
-
 /// The ids for a player's embedded entities: `ids.embedded`, then ids made from the entity id.
 fn fresh_ids(ids: &OwnIds) -> impl Iterator<Item = i64> + '_ {
     let id = i64::try_from(ids.entity).unwrap_or(i64::MAX);
@@ -937,11 +850,13 @@ fn ends(sections: usize) -> Vec<u8> {
     vec![0x1e; sections]
 }
 
-/// The transform: position and facing.
+/// The transform: position, gravity, scale and facing.
 fn transform(position: [f32; 3], yaw: f32) -> Result<Body, BuildError> {
     let mut body = Body::new(0x2e)?;
-    body.set(0, Val::Floats(position.to_vec()))?;
-    body.set(6, Val::Floats(protocol::yaw_quaternion(yaw).to_vec()))?;
+    body.set(0, Val::Floats(position.to_vec()))?
+        .set(3, Val::F32(PLAYER_GRAVITY))?
+        .set(4, Val::F32(PLAYER_SCALE))?
+        .set(6, Val::Floats(protocol::yaw_quaternion(yaw).to_vec()))?;
     Ok(body)
 }
 
@@ -1091,6 +1006,51 @@ fn equipment(layout: &Layout<'_>, placeable: Option<i64>) -> Result<Body, BuildE
     Ok(body)
 }
 
+/// The made-up body of class `stem` of [`PlayerBuilder::synthetic`], every name of it carrying
+/// [`SYNTHETIC_MARK`] and the stem: a skeleton and an animation set, a level-1 skin of two parts
+/// with the head at half scale, the basic ability at slot type 17 and a passive at 15, and a
+/// starter weapon at slot type 0.
+fn synthetic_class(stem: &str) -> ClassBody {
+    let name = format!("{SYNTHETIC_MARK}_{stem}");
+    let skeleton = format!("{name}_medium.skeleton.gr2");
+    let skin = format!("{name}_lvl1");
+    let part = |piece: &str, point: &str| SkinPart {
+        model: format!("C_P_{name}_{piece}"),
+        attach_point: point.to_owned(),
+        extra: String::new(),
+        scale: 1.0,
+        flag: true,
+        priorities: vec![(0, 2), (1, 2), (2, 3)],
+    };
+    let item = |path: &str, slot_type| Equippable {
+        path: path.to_owned(),
+        slot_type: Some(slot_type),
+    };
+    let basic = format!("abilities/{SYNTHETIC_MARK}/{stem}/basic");
+    let passive = format!("abilities/{SYNTHETIC_MARK}/{stem}/passive");
+    let weapon = format!("equipment/{SYNTHETIC_MARK}/starterweapon_{stem}");
+    ClassBody {
+        look: ClassLook {
+            skeleton: skeleton.clone(),
+            animation_set: format!("{name}_medium.gsf"),
+            starter_items: vec![format!("{weapon}.prefab")],
+            skins: [(1, skin.clone())].into(),
+            abilities: [(1, vec![basic.clone(), passive.clone()])].into(),
+        },
+        skins: [(
+            skin,
+            Skin {
+                skeleton,
+                parts: vec![part("torso", "AP_chest"), part("L_hand", "AP_l_hand")],
+                head_scale: Some(0.5),
+            },
+        )]
+        .into(),
+        abilities: vec![item(&basic, 17), item(&passive, 15)],
+        weapon: Some(item(&weapon, 0)),
+    }
+}
+
 /// Synthetic class bodies and builders for the tests of other modules: made-up values only, no
 /// install.
 #[cfg(test)]
@@ -1168,12 +1128,6 @@ pub(crate) mod testing {
     pub(crate) fn builder() -> PlayerBuilder {
         builder_of(&[0])
     }
-
-    /// The synthetic shared entry with players built by `players`, new ones starting as knights.
-    pub(crate) fn content(players: PlayerBuilder) -> BuiltEntryContent {
-        let shared = super::super::assembled::testing::shared_entry();
-        BuiltEntryContent::new(shared, Arc::new(players), 0).unwrap()
-    }
 }
 
 #[cfg(test)]
@@ -1248,6 +1202,87 @@ mod tests {
                     .is_some_and(|s| s.ends_with(".gsf")),
                 "{stem}"
             );
+        }
+    }
+
+    #[test]
+    fn the_synthetic_builder_keeps_the_clients_rules_in_every_class() {
+        // No install: every class of the exe's enum from a made-up body, and the player keeps
+        // the client's rules in each (R9 of docs/refactor.md: troved's test harness builds its
+        // players with it).
+        let players = PlayerBuilder::synthetic();
+        assert_eq!(players.classes.len(), CLASS_NUMBERS.len());
+        // Per player: the class's two abilities and weapon, the six generic abilities and the
+        // blocks.
+        assert_eq!(
+            players.max_embedded(),
+            3 + GENERIC_ABILITIES.len() + BLOCK_SLOTS
+        );
+        let contains = |haystack: &[u8], needle: &str| {
+            haystack
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
+        };
+        for (number, stem) in CLASS_NUMBERS {
+            let profile = PlayerProfile::new("Zq", number, [63.5, 85.0, 64.5]).with_owned([0]);
+            let ids = OwnIds {
+                entity: 9,
+                embedded: (100..100 + players.max_embedded() as u64).collect(),
+            };
+            let blob = players.own(&profile, &ids, 7).unwrap();
+            assert_eq!(trove_entity::rules::check_own_player(&blob), [], "{stem}");
+            assert!(contains(&blob, SYNTHETIC_MARK), "{stem}");
+            assert!(contains(&blob, stem), "{stem}");
+            let own = EntityView::parse(&blob).unwrap_or_else(|e| panic!("{stem}: {e}"));
+            let wires: Vec<u64> = OWN_COMPONENTS.iter().map(|(w, _)| *w).collect();
+            assert_eq!(own.wires().collect::<Vec<_>>(), wires, "{stem}");
+            // The bar: the class's basic ability first, bound at slot type 17, and the jump at
+            // 40; the class inventory holds the weapon, the block inventory every block.
+            let Some(Val::List(bindings)) = own.component(0x84).unwrap().get(0, 0) else {
+                panic!("{stem}: the bindings");
+            };
+            assert_eq!(bindings[17], Val::Int(BAR_BASE), "{stem}");
+            assert_eq!(bindings[40], Val::Int(BAR_BASE + 3), "{stem}");
+            let Some(Val::List(slots)) = own.component(0x194).unwrap().get(0, 0) else {
+                panic!("{stem}: the bar");
+            };
+            let prefab = |slot: &Val| match slot {
+                Val::Obj(obj) => match obj.get(0, 0) {
+                    Some(Val::Prefab { path, .. }) => Some(path.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            assert_eq!(
+                prefab(&slots[0]),
+                Some(format!("abilities/{SYNTHETIC_MARK}/{stem}/basic"))
+            );
+            assert_eq!(prefab(&slots[3]).as_deref(), Some("abilities/jump/multi"));
+            // The bar as the puppets read it: the same paths, with the ids the slots hold.
+            let bar = players.bar(number, &ids);
+            assert_eq!(bar.len(), 2 + GENERIC_ABILITIES.len(), "{stem}");
+            assert_eq!(
+                bar[0],
+                (format!("abilities/{SYNTHETIC_MARK}/{stem}/basic"), 100)
+            );
+            assert_eq!(bar[3], ("abilities/jump/multi".to_owned(), 103));
+            for (slot, (path, _)) in slots.iter().zip(&bar) {
+                assert_eq!(prefab(slot).as_ref(), Some(path), "{stem}");
+            }
+            let Some(Val::List(blocks)) = own.component(0x192).unwrap().get(0, 0) else {
+                panic!("{stem}: the blocks");
+            };
+            assert_eq!(blocks.len(), BLOCK_SLOTS, "{stem}");
+            // The others' entity reads whole, and a switch to the class builds.
+            let others = players.others_entity(&profile, &ids, 7).unwrap();
+            let others = EntityView::parse(&others).unwrap_or_else(|e| panic!("{stem}: {e}"));
+            assert_eq!(differing(&own, &others), [0x192, 0x14, 0x02], "{stem}");
+            for (wire, body) in players.class_switch(&profile, &ids).unwrap() {
+                assert!(
+                    binfab::parse_sections(&body).is_complete(),
+                    "{stem} {wire:#x}"
+                );
+            }
         }
     }
 
@@ -1407,6 +1442,32 @@ mod tests {
         assert_eq!(base.len(), STAT_COUNT);
         assert_eq!(base[MAX_HEALTH], Value::Fixed32(1000.0f32.to_bits()));
         assert_eq!(base[11], Value::Fixed32(1.0f32.to_bits()));
+    }
+
+    #[test]
+    fn a_player_falls_is_drawn_and_collides_as_the_official_players_did() {
+        // The gravity, scale, collision box and motion field every player entity of the goldens
+        // carried, own and others' (OBSERVED); the client's defaults are -10, 1, (1, 1, 1) and 0.
+        let profile = PlayerProfile::new("Zq", 0, [1.0, 2.0, 3.0]);
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let players = builder();
+        for blob in [
+            players.own(&profile, &ids, 7).unwrap(),
+            players.others_entity(&profile, &ids, 7).unwrap(),
+        ] {
+            let entity = EntityView::parse(&blob).unwrap();
+            let transform = entity.component(0x2e).unwrap();
+            assert_eq!(transform.field(3), Some(Val::F32(-29.0)));
+            assert_eq!(transform.field(4), Some(Val::F32(0.5)));
+            assert_eq!(transform.field(0), Some(Val::Floats(vec![1.0, 2.0, 3.0])));
+            let bounds = entity.component(0x2a).unwrap();
+            assert_eq!(bounds.field(0), Some(Val::Floats(vec![0.43, 1.1, 0.43])));
+            let motion = entity.component(0x22).unwrap();
+            assert_eq!(motion.field(2), Some(Val::Int(2)));
+        }
     }
 
     #[test]
@@ -1678,43 +1739,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn the_content_gives_the_others_what_the_builder_builds() {
-        let built = content(builder());
-        let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
-            .facing(1.0)
-            .with_health(Some(617.25));
-        let ids = OwnIds {
-            entity: 77,
-            embedded: vec![300, 301, 302, 303, 304, 305],
-        };
-        let players = built.players();
-        let blob = built.others_entity(&profile, &ids, 7).unwrap();
-        assert_eq!(blob, players.others_entity(&profile, &ids, 7).unwrap());
-        assert_eq!(
-            built.class_change_components(&profile, &ids).unwrap(),
-            players.class_change_components(&profile, &ids).unwrap()
-        );
-        // The others' entity carries the social id the own entity got at the entry: the local
-        // account id of the entry context.
-        let entry = EntryContext::new(
-            3,
-            "hub",
-            trove_store::WorldKind::Hub,
-            7,
-            900_000_000_000_077,
-            77,
-            [63, 91, 64],
-        )
-        .with_profile(profile.clone(), ids.embedded.clone());
-        let loaded = built.player_loaded(&entry);
-        let own_blob = loaded[0].field(2).unwrap().value.as_bytes().unwrap();
-        let own = EntityView::parse(own_blob).unwrap();
-        let others = EntityView::parse(&blob).unwrap();
-        let social = |entity: &EntityView<'_>| entity.component(0x00).unwrap().get(1, 3);
-        assert_eq!(social(&own), Some(Val::I64(7)));
-        assert_eq!(social(&others), social(&own));
     }
 }

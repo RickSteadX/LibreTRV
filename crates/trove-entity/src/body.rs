@@ -71,8 +71,9 @@ impl Val {
 
     /// As [`Val::prefab`], with component bodies the client then reads over the prefab's as
     /// deltas (FACT, the same reader; OBSERVED in the ability slots of mob spawns,
-    /// docs/research/s7-spawn-and-chat.md section 3.2). An override is not checked against the
-    /// schema: the spawns' 0x62 override sets a field the schema's 0x62 does not have.
+    /// docs/research/s7-spawn-and-chat.md section 3.2). An override is taken as given, not checked
+    /// against the schema: build it with [`crate::Body`] where the schema has its fields, as the
+    /// mobs' 0x62 override is built.
     pub fn prefab_with(path: &str, id: i64, overrides: Vec<(u64, Vec<u8>)>) -> Self {
         Self::Prefab {
             path: path.to_owned(),
@@ -157,6 +158,9 @@ pub enum BuildError {
     /// The schema has no such component.
     #[error("component {0:#x} is not in the schema")]
     UnknownComponent(u64),
+    /// The schema has no nested class of this name ([`crate::ObjectBuilder`]).
+    #[error("class {0:?} is not in the schema")]
+    UnknownClass(String),
     /// The component or class has no such field.
     #[error("{at}: no field {num} in section {section}")]
     NoSuchField {
@@ -260,22 +264,7 @@ impl Body {
 
     /// Sets field `num` in the one section that has it.
     pub fn set(&mut self, num: u64, value: Val) -> Result<&mut Self, BuildError> {
-        let def = self.def();
-        let mut sections = def
-            .sections
-            .iter()
-            .enumerate()
-            .filter(|(_, fields)| fields.iter().any(|f| f.num == num))
-            .map(|(i, _)| i);
-        let at = || format!("{:#x}", self.wire);
-        let section = sections.next().ok_or_else(|| BuildError::NoSuchField {
-            at: at(),
-            section: 0,
-            num,
-        })?;
-        if sections.next().is_some() {
-            return Err(BuildError::Ambiguous { at: at(), num });
-        }
+        let section = only_section(&self.def().sections, num, &format!("{:#x}", self.wire))?;
         self.set_in(section, num, value)
     }
 
@@ -307,16 +296,7 @@ impl Body {
 
     /// The body's bytes: each section's set fields in ascending number, each section closed by END.
     pub fn encode(&self) -> Vec<u8> {
-        let def = self.def();
-        let payloads = Payloads::of(self.obj.sections.iter().flatten().map(|(_, value)| value));
-        let sections: Vec<Object<'_>> = self
-            .obj
-            .sections
-            .iter()
-            .enumerate()
-            .map(|(i, fields)| object(fields, def.sections.get(i).map(Vec::as_slice), &payloads))
-            .collect();
-        binfab::encode_sections(&sections)
+        encode_obj(&self.obj, &self.def().sections)
     }
 
     fn def(&self) -> &'static crate::schema::ComponentDef {
@@ -324,6 +304,46 @@ impl Body {
             .component(self.wire)
             .expect("a body's component is in the schema")
     }
+}
+
+/// The one section of `sections` that has field `num`; `at` names the component or class in an
+/// error.
+pub(crate) fn only_section(
+    sections: &[Vec<FieldDef>],
+    num: u64,
+    at: &str,
+) -> Result<usize, BuildError> {
+    let mut found = sections
+        .iter()
+        .enumerate()
+        .filter(|(_, fields)| fields.iter().any(|f| f.num == num))
+        .map(|(i, _)| i);
+    let section = found.next().ok_or_else(|| BuildError::NoSuchField {
+        at: at.to_owned(),
+        section: 0,
+        num,
+    })?;
+    if found.next().is_some() {
+        return Err(BuildError::Ambiguous {
+            at: at.to_owned(),
+            num,
+        });
+    }
+    Ok(section)
+}
+
+/// An object's bytes, a component's body or a nested class's object: each section's set fields in
+/// ascending number, each section closed by END. `defs`, the class's sections, give a container
+/// left empty its element type.
+pub(crate) fn encode_obj(obj: &Obj, defs: &[Vec<FieldDef>]) -> Vec<u8> {
+    let payloads = Payloads::of(obj.sections.iter().flatten().map(|(_, value)| value));
+    let sections: Vec<Object<'_>> = obj
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(i, fields)| object(fields, defs.get(i).map(Vec::as_slice), &payloads))
+        .collect();
+    binfab::encode_sections(&sections)
 }
 
 /// Checks `value` against `field`, its elements and nested objects included.

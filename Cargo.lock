@@ -1476,6 +1476,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "trove-codec",
+ "trove-entity",
  "trove-frame",
  "zeroize",
 ]
@@ -1638,6 +1639,8 @@ dependencies = [
  "trove-content",
  "trove-frame",
  "trove-schema",
+ "trove-store",
+ "troved",
  "zeroize",
 ]
 

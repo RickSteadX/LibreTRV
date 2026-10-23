@@ -21,7 +21,7 @@ use trove_admin::results::{
     WorldSummary,
 };
 use trove_admin::{
-    Aabb, AccountAllowParams, AccountParams, AccountResetProfileParams, AdminClient,
+    Aabb, AccountAllowParams, AccountParams, AccountRef, AccountResetProfileParams, AdminClient,
     AllowPendingParams, AuditTailParams, ClientError, ImportApplyParams, ImportSkipParams,
     PuppetActParams, PuppetAddParams, PuppetParams, Request, WorldCreateParams, WorldParams,
     WorldProtectParams, WorldProtectionParams, WorldPvpParams, WorldResetParams,
@@ -416,7 +416,12 @@ where
         }
     }
 
-    let request = Request::ImportApply(params);
+    // An account named by its display name is applied by the id the dry run answered for, so
+    // that what was confirmed is what changes.
+    let request = Request::ImportApply(ImportApplyParams {
+        account: AccountRef::Id(report.account.id),
+        ..params
+    });
     let applied = call(client, &request).await?;
     if !json {
         writeln!(io.out)?;
@@ -440,7 +445,10 @@ fn check_preview(params: &ImportApplyParams, preview: Value) -> Result<ApplyRepo
              have applied it already; nothing more was sent, check `trovectl import status`",
         ));
     }
-    if report.account.id != params.account.id()
+    if params
+        .account
+        .id()
+        .is_some_and(|id| id != report.account.id)
         || report.mode != params.mode
         || report.include_cornerstone != params.include_cornerstone
     {

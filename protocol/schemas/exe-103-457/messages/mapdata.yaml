@@ -180,14 +180,15 @@ MAPDATA_COLUMN_NOTICE:
       int: i64
       optional: true
       notes: >-
-        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json):
+        the owner the column takes, an entity id; 0 without the field (FACT, handler FUN_1404ec1d0)
   examples:
     - hex: "0a 00 00 00 4a 2a 29 00 03 a0 01 0a 3f 0f"
       note: "fake: column (160, -32)"
   notes: >-
-    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). INFERRED: a column notice, perhaps an
-    unload (low).
+    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the
+    client holds, as WORLD_MAP_DATA fields 4 and 5 do (FACT, the 103-457 exe's handler FUN_1404ec1d0, see
+    types.yaml); it unloads nothing.
   cite: "S1: docs/research/s1-gameplay-messages.md sections 7 and 9"
 
 MAPDATA_COLUMN_REF:

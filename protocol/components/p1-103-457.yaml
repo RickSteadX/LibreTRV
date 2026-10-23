@@ -8724,12 +8724,28 @@ classes:
         - {num: 1, type: "string", flags: 0x0}
         - {num: 2, type: "float", flags: 0x0, default: 1.0}
         - {num: 3, type: "bool", flags: 0x0, default: false}
+  # Hand-written, not exported, like type 0 above: MTXEntitlement and MTXMetadataBook are the store's book
+  # classes, which no component holds, so the registry the exporter walks does not reach them. FACT from
+  # HandleProductBookResponse's handler FUN_1407bf0c0, which reads its string parameter into an
+  # MTXMetadataBook with the binfab reader (docs/research/showcase-store.md section 8): MTXEntitlement has
+  # constructor 0x1405a8390, vtable 0x1410fbec0 and visitor 0x1405abf30; MTXMetadataBook constructor
+  # 0x1405a8780, vtable 0x1410fc050 and visitor 0x1405f6300.
+  "MTXEntitlement":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0, meaning: "the product id the entitlement belongs to (OBSERVED in S1's class book)"}
+        - {num: 1, type: "bool", flags: 0x0, default: false, meaning: "UNKNOWN; false in every class entitlement of S1 (OBSERVED)"}
+        - {num: 2, type: "objectarray", flags: 0x0, element: {type: "object", class: "MTXGrant"}, meaning: "what the entitlement grants (INFERRED from the exe's string \"List of items granted by this entitlement.\" beside the class)"}
   "MTXGrant":
     sections:
-      - - {num: 0, type: "enum", flags: 0x0, default: 0}
-        - {num: 1, type: "string", flags: 0x0}
+      - - {num: 0, type: "enum", flags: 0x0, default: 0, meaning: "KGrantType (FACT, the enum table at 0x141352330): 0 None, 1 Recipe, 2 Pet, 3 Mount, 4 Unlock, 5 Item, 6 PlayerClass, 7 Equipment, 8 Skin, 9 Collectable, 10 Cart, 11 Flask, 12 Wings, 13 Tome, 14 Boat, 15 Sail, 16 FishingPole, 17 CornerstoneSlot, 18 FlaskEffect, 19 StatAdd, 20 StatMultiply, 21 ChaosFactor, 22 InventoryExpansion, 23 Aura, 24 AuctionSlot, 25 Badge, 26 Claim, and more"}
+        - {num: 1, type: "string", flags: 0x0, meaning: "what is granted; for PlayerClass the class's name in the exe's class enum KPlayerClass, `GunSlinger`, `IceMage`, ... (OBSERVED in S1's class book)"}
         - {num: 2, type: "float", flags: 0x0, default: 1.0}
         - {num: 3, type: "string", flags: 0x0}
+  "MTXMetadataBook":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0, meaning: "the book's category (OBSERVED: `PLAYERCLASS`, ...)"}
+        - {num: 1, type: "objectarray", flags: 0x0, element: {type: "object", class: "MTXProduct"}, meaning: "the products (INFERRED from the exe's string \"List of product metadata.\" beside the class)"}
+        - {num: 2, type: "objectarray", flags: 0x0, element: {type: "object", class: "MTXEntitlement"}, meaning: "the entitlements (INFERRED from the exe's string \"List of entitlements.\" beside the class)"}
   "MTXPrice":
     sections:
       - - {num: 0, type: "string", flags: 0x0}
@@ -8781,6 +8797,19 @@ classes:
         - {num: 44, type: "enum", flags: 0x20, default: -1}
         - {num: 45, type: "string", flags: 0x0}
         - {num: 46, type: "string", flags: 0x0}
+  # Hand-written, not exported, like MTXEntitlement and MTXMetadataBook above: the answer to a purchase, which
+  # no component holds. FACT from the 103-457 exe: vtable 0x1410fc138; constructor 0x1405a9e40, which builds f1
+  # with MTXPrice's constructor 0x1405a8b70 and starts the enums f2 and f3 at 0; visitor 0x1405acb90, whose
+  # field descriptors give every field the flag word 0x2 (the dword at +0x18 of a descriptor, which in
+  # MTXPrice's visitor 0x1406412f0 is 0x20 for its f2, as above). HandlePurchaseUpdate's string parameter is
+  # one such object (OBSERVED, docs/research/showcase-store.md section 5).
+  "MTXPurchaseUpdate":
+    sections:
+      - - {num: 0, type: "string", flags: 0x2, meaning: "the product (OBSERVED in S1's purchase updates)"}
+        - {num: 1, type: "object", flags: 0x2, class: "MTXPrice", meaning: "the price paid, in the request's currency, in S1's purchases that went through; empty in its refusal form (OBSERVED)"}
+        - {num: 2, type: "enum", flags: 0x2, default: 0, meaning: "KPurchaseStatus (FACT, the exe's name): 0 in S1's purchases that went through, 1 in its refusal form (OBSERVED); the values' meanings UNKNOWN"}
+        - {num: 3, type: "enum", flags: 0x2, default: 0, meaning: "KPurchaseFailureReason (FACT, the exe's name): 0 in S1's purchases that went through, 3 in its refusal form (OBSERVED); the values' meanings UNKNOWN"}
+        - {num: 5, type: "string", flags: 0x2, meaning: "a transaction id in UUID form in S1's purchases that went through, empty in a refusal (OBSERVED)"}
   "MTXRequestRecord":
     sections:
       - - {num: 0, type: "string", flags: 0x0}

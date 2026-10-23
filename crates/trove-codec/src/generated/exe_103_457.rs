@@ -41570,7 +41570,7 @@ impl ::core::fmt::Debug for MapdataColumnManifest {
 }
 /// `MAPDATA_COLUMN_NOTICE` (type 0x00292A4A), server to client on the mapdata connection.
 ///
-/// A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). INFERRED: a column notice, perhaps an unload (low).
+/// A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the client holds, as WORLD_MAP_DATA fields 4 and 5 do (FACT, the 103-457 exe's handler FUN_1404ec1d0, see types.yaml); it unloads nothing.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct MapdataColumnNotice {
     /// Field 0: i32, optional.
@@ -41579,7 +41579,7 @@ pub struct MapdataColumnNotice {
     pub z: ::core::option::Option<i32>,
     /// Field 2: i64, optional.
     ///
-    /// Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+    /// Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json): the owner the column takes, an entity id; 0 without the field (FACT, handler FUN_1404ec1d0)
     pub unknown_2: ::core::option::Option<i64>,
     /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
     pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
@@ -44929,10 +44929,10 @@ pub struct SdAtlasJoin {
     ///
     /// -1 (zigzag) in S1; meaning UNKNOWN
     pub unknown_8: ::core::option::Option<i32>,
-    /// Field 9: string.
+    /// Field 9: bytes.
     ///
-    /// 4 bytes in S1; meaning UNKNOWN. exe-103-457 takes the exe's kind (p1-103-455: bytes): String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json).
-    pub unknown_9: ::std::string::String,
+    /// 4 bytes in S1; meaning UNKNOWN. exe-103-457 keeps the kind of p1-103-455 against the exe's: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json), but the one value S1 shows, 4 bytes, is not UTF-8 (OBSERVED, counts only; docs/refactor.md, finding of step 1.5), which a string field refuses, so as bytes a world-change request always decodes.
+    pub unknown_9: ::trove_codec::__gen::Bytes,
     /// Field 10: bool, optional.
     ///
     /// 1 (wire 1) in S1
@@ -45047,7 +45047,7 @@ impl ::trove_codec::__gen::FieldSet for SdAtlasJoin {
                 }
                 9 if unknown_9.is_none() => {
                     unknown_9 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::text(M, "unknown_9", __field)?,
+                        ::trove_codec::__gen::bytes(M, "unknown_9", __field)?,
                     );
                 }
                 10 if unknown_10.is_none() => {
@@ -45230,7 +45230,7 @@ impl ::trove_codec::__gen::FieldSet for SdAtlasJoin {
                 );
         }
         let __value = &self.unknown_9;
-        __out.push(::trove_codec::__gen::bytes_field(9, __value.as_bytes()));
+        __out.push(::trove_codec::__gen::shared_bytes_field(9, __value));
         if let ::core::option::Option::Some(__value) = &self.unknown_10 {
             __out.push(::trove_codec::__gen::bool_field(10, *__value));
         }
@@ -46791,87 +46791,6 @@ impl ::core::fmt::Debug for UnlockAchievement {
             .finish()
     }
 }
-/// `VIEW_SETTINGS` (type 0x0E1B4265), client to server on an unknown connection.
-///
-/// Layout read from Trove_x64.exe of STABLE-103-457-A-339204: field numbers and kinds from the type's reader, writer and descriptors (FACT); meanings UNKNOWN. Strings, bytes and results are marked personal until a meaning is known.
-#[derive(Clone, PartialEq, Eq, Default)]
-pub struct ViewSettings {
-    /// Field 0: i32, optional.
-    pub unknown_0: ::core::option::Option<i32>,
-    /// Field 1: i32, optional.
-    pub unknown_1: ::core::option::Option<i32>,
-    /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
-    pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
-}
-impl ::trove_codec::__gen::FieldSet for ViewSettings {
-    fn from_source(
-        __source: ::trove_codec::__gen::FieldSource<'_>,
-        __budget: &mut ::trove_codec::__gen::FieldBudget,
-    ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
-        const M: &str = "VIEW_SETTINGS";
-        let mut unknown_0 = ::core::option::Option::None;
-        let mut unknown_1 = ::core::option::Option::None;
-        let __fields = __source.fields();
-        for __field in __fields {
-            match __field.num {
-                0 if unknown_0.is_none() => {
-                    unknown_0 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::int::<i32>(M, "unknown_0", __field)?,
-                    );
-                }
-                1 if unknown_1.is_none() => {
-                    unknown_1 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::int::<i32>(M, "unknown_1", __field)?,
-                    );
-                }
-                _ => {}
-            }
-        }
-        ::core::result::Result::Ok(Self {
-            unknown_0,
-            unknown_1,
-            unknown_fields: __source.into_unknown(&[(0, false), (1, false)]),
-        })
-    }
-    fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
-        let mut __out = ::std::vec::Vec::with_capacity(2 + self.unknown_fields.len());
-        if let ::core::option::Option::Some(__value) = &self.unknown_0 {
-            __out
-                .push(
-                    ::trove_codec::__gen::int_field(
-                        0,
-                        *__value,
-                        ::core::option::Option::None,
-                    ),
-                );
-        }
-        if let ::core::option::Option::Some(__value) = &self.unknown_1 {
-            __out
-                .push(
-                    ::trove_codec::__gen::int_field(
-                        1,
-                        *__value,
-                        ::core::option::Option::None,
-                    ),
-                );
-        }
-        __out.extend(self.unknown_fields.iter().cloned());
-        __out
-    }
-}
-impl ::trove_codec::__gen::Message for ViewSettings {
-    const NAME: &'static str = "VIEW_SETTINGS";
-    const TYPE_ID: u32 = 0x0E1B_4265;
-}
-impl ::core::fmt::Debug for ViewSettings {
-    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("ViewSettings")
-            .field("unknown_0", &self.unknown_0)
-            .field("unknown_1", &self.unknown_1)
-            .field("unknown_fields", &self.unknown_fields)
-            .finish()
-    }
-}
 /// `WORLD_004DBA16` (type 0x004DBA16), server to client on the world connection.
 ///
 /// Placeholder: every S1 payload was dropped by redaction (mixed parse failures, so probably a wire-5 field), so no field is known. Fields are treated as personal until a capture redacted with this set shows them. exe-103-457 declares the fields the 103-457 exe reads (FACT, protocol/seeds/exe-103-457/messages.json).
@@ -47229,6 +47148,91 @@ impl ::core::fmt::Debug for WorldChannelJoin2 {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("WorldChannelJoin2")
             .field("unknown_0", &self.unknown_0)
+            .field("unknown_fields", &self.unknown_fields)
+            .finish()
+    }
+}
+/// `WORLD_COLUMN_REQUEST` (type 0x0E1B4265), client to server on an unknown connection.
+///
+/// Layout read from Trove_x64.exe of STABLE-103-457-A-339204: field numbers and kinds from the type's reader, writer and descriptors (FACT); the meaning from its builder (FACT, see the type's notes in types.yaml): the client lacks the map column at (x, z) and holds the four beside it.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct WorldColumnRequest {
+    /// Field 0: i32, optional.
+    ///
+    /// the missing column's origin x, in blocks, a multiple of 16 (FACT, the builder)
+    pub unknown_0: ::core::option::Option<i32>,
+    /// Field 1: i32, optional.
+    ///
+    /// its origin z, in blocks
+    pub unknown_1: ::core::option::Option<i32>,
+    /// Fields this schema does not name, and repeats of non-repeated fields, in wire order.
+    pub unknown_fields: ::std::vec::Vec<::trove_codec::__gen::RawField>,
+}
+impl ::trove_codec::__gen::FieldSet for WorldColumnRequest {
+    fn from_source(
+        __source: ::trove_codec::__gen::FieldSource<'_>,
+        __budget: &mut ::trove_codec::__gen::FieldBudget,
+    ) -> ::core::result::Result<Self, ::trove_codec::__gen::TypedError> {
+        const M: &str = "WORLD_COLUMN_REQUEST";
+        let mut unknown_0 = ::core::option::Option::None;
+        let mut unknown_1 = ::core::option::Option::None;
+        let __fields = __source.fields();
+        for __field in __fields {
+            match __field.num {
+                0 if unknown_0.is_none() => {
+                    unknown_0 = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "unknown_0", __field)?,
+                    );
+                }
+                1 if unknown_1.is_none() => {
+                    unknown_1 = ::core::option::Option::Some(
+                        ::trove_codec::__gen::int::<i32>(M, "unknown_1", __field)?,
+                    );
+                }
+                _ => {}
+            }
+        }
+        ::core::result::Result::Ok(Self {
+            unknown_0,
+            unknown_1,
+            unknown_fields: __source.into_unknown(&[(0, false), (1, false)]),
+        })
+    }
+    fn to_fields(&self) -> ::std::vec::Vec<::trove_codec::__gen::RawField> {
+        let mut __out = ::std::vec::Vec::with_capacity(2 + self.unknown_fields.len());
+        if let ::core::option::Option::Some(__value) = &self.unknown_0 {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        0,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        if let ::core::option::Option::Some(__value) = &self.unknown_1 {
+            __out
+                .push(
+                    ::trove_codec::__gen::int_field(
+                        1,
+                        *__value,
+                        ::core::option::Option::None,
+                    ),
+                );
+        }
+        __out.extend(self.unknown_fields.iter().cloned());
+        __out
+    }
+}
+impl ::trove_codec::__gen::Message for WorldColumnRequest {
+    const NAME: &'static str = "WORLD_COLUMN_REQUEST";
+    const TYPE_ID: u32 = 0x0E1B_4265;
+}
+impl ::core::fmt::Debug for WorldColumnRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("WorldColumnRequest")
+            .field("unknown_0", &self.unknown_0)
+            .field("unknown_1", &self.unknown_1)
             .field("unknown_fields", &self.unknown_fields)
             .finish()
     }
@@ -48905,7 +48909,7 @@ impl ::core::fmt::Debug for WorldLogin {
 pub struct WorldLoginFinished {
     /// Field 0: result (wire 6, a code and a text), optional.
     ///
-    /// exactly 00 00 means the login failed and P1 exits; P1 treats a missing field 0 as success. exe-103-457 takes the exe's kind (p1-103-455: bytes): Result in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json). Read as the exe reads it, P1's 00 00 is code 1 with an empty text and then a stray field (INFERRED; docs/refactor.md, finding of step 1.3).
+    /// exactly 00 00 means the login failed and P1 exits; P1 treats a missing field 0 as success. exe-103-457 takes the exe's kind (p1-103-455: bytes): Result in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json). The client's handler FUN_14043b5d0 takes any code but 0 as a refused login and raises $GSRejectedLogin; code 0, or no field 0, goes on, and the text is never read (FACT; docs/refactor.md, finding of step 1.6). troved refuses with code 1 and no text. Read as the exe reads it, P1's 00 00 is code 1 with an empty text and then a stray field (INFERRED).
     pub status: ::core::option::Option<::trove_codec::__gen::ResultValue>,
     /// Field 1: i64, secret (masked in Debug).
     ///
@@ -51671,8 +51675,6 @@ pub enum AnyMessage {
     TeleportToLairPrompt(TeleportToLairPrompt),
     ///`UNLOCK_ACHIEVEMENT` (0x0448F780).
     UnlockAchievement(UnlockAchievement),
-    ///`VIEW_SETTINGS` (0x0E1B4265).
-    ViewSettings(ViewSettings),
     ///`WORLD_004DBA16` (0x004DBA16).
     World004dba16(World004dba16),
     ///`WORLD_AREA_TAG` (0x02A1978C).
@@ -51681,6 +51683,8 @@ pub enum AnyMessage {
     WorldChannelJoin(WorldChannelJoin),
     ///`WORLD_CHANNEL_JOIN2` (0x0E7F02AC).
     WorldChannelJoin2(WorldChannelJoin2),
+    ///`WORLD_COLUMN_REQUEST` (0x0E1B4265).
+    WorldColumnRequest(WorldColumnRequest),
     ///`WORLD_DATA` (0x019F2382).
     WorldData(WorldData),
     ///`WORLD_ENTITY_POSITION` (0x0460DFBC).
@@ -52857,9 +52861,6 @@ impl AnyMessage {
             Self::UnlockAchievement(_) => {
                 <UnlockAchievement as ::trove_codec::__gen::Message>::TYPE_ID
             }
-            Self::ViewSettings(_) => {
-                <ViewSettings as ::trove_codec::__gen::Message>::TYPE_ID
-            }
             Self::World004dba16(_) => {
                 <World004dba16 as ::trove_codec::__gen::Message>::TYPE_ID
             }
@@ -52871,6 +52872,9 @@ impl AnyMessage {
             }
             Self::WorldChannelJoin2(_) => {
                 <WorldChannelJoin2 as ::trove_codec::__gen::Message>::TYPE_ID
+            }
+            Self::WorldColumnRequest(_) => {
+                <WorldColumnRequest as ::trove_codec::__gen::Message>::TYPE_ID
             }
             Self::WorldData(_) => <WorldData as ::trove_codec::__gen::Message>::TYPE_ID,
             Self::WorldEntityPosition(_) => {
@@ -54838,11 +54842,6 @@ impl AnyMessage {
                     <UnlockAchievement as ::trove_codec::__gen::Message>::NAME,
                 )
             }
-            Self::ViewSettings(_) => {
-                ::core::option::Option::Some(
-                    <ViewSettings as ::trove_codec::__gen::Message>::NAME,
-                )
-            }
             Self::World004dba16(_) => {
                 ::core::option::Option::Some(
                     <World004dba16 as ::trove_codec::__gen::Message>::NAME,
@@ -54861,6 +54860,11 @@ impl AnyMessage {
             Self::WorldChannelJoin2(_) => {
                 ::core::option::Option::Some(
                     <WorldChannelJoin2 as ::trove_codec::__gen::Message>::NAME,
+                )
+            }
+            Self::WorldColumnRequest(_) => {
+                ::core::option::Option::Some(
+                    <WorldColumnRequest as ::trove_codec::__gen::Message>::NAME,
                 )
             }
             Self::WorldData(_) => {
@@ -55467,7 +55471,6 @@ impl AnyMessage {
             Self::UnlockAchievement(message) => {
                 ::trove_codec::__gen::Message::to_raw(message)
             }
-            Self::ViewSettings(message) => ::trove_codec::__gen::Message::to_raw(message),
             Self::World004dba16(message) => {
                 ::trove_codec::__gen::Message::to_raw(message)
             }
@@ -55476,6 +55479,9 @@ impl AnyMessage {
                 ::trove_codec::__gen::Message::to_raw(message)
             }
             Self::WorldChannelJoin2(message) => {
+                ::trove_codec::__gen::Message::to_raw(message)
+            }
+            Self::WorldColumnRequest(message) => {
                 ::trove_codec::__gen::Message::to_raw(message)
             }
             Self::WorldData(message) => ::trove_codec::__gen::Message::to_raw(message),
@@ -57438,11 +57444,6 @@ impl ::core::convert::From<UnlockAchievement> for AnyMessage {
         Self::UnlockAchievement(message)
     }
 }
-impl ::core::convert::From<ViewSettings> for AnyMessage {
-    fn from(message: ViewSettings) -> Self {
-        Self::ViewSettings(message)
-    }
-}
 impl ::core::convert::From<World004dba16> for AnyMessage {
     fn from(message: World004dba16) -> Self {
         Self::World004dba16(message)
@@ -57461,6 +57462,11 @@ impl ::core::convert::From<WorldChannelJoin> for AnyMessage {
 impl ::core::convert::From<WorldChannelJoin2> for AnyMessage {
     fn from(message: WorldChannelJoin2) -> Self {
         Self::WorldChannelJoin2(message)
+    }
+}
+impl ::core::convert::From<WorldColumnRequest> for AnyMessage {
+    fn from(message: WorldColumnRequest) -> Self {
+        Self::WorldColumnRequest(message)
     }
 }
 impl ::core::convert::From<WorldData> for AnyMessage {
@@ -60630,14 +60636,6 @@ pub fn decode_any_with(
                     )?,
                 )
             }
-            0x0E1B_4265 => {
-                AnyMessage::ViewSettings(
-                    <ViewSettings as ::trove_codec::__gen::Message>::from_raw_with(
-                        raw,
-                        limits,
-                    )?,
-                )
-            }
             0x004D_BA16 => {
                 AnyMessage::World004dba16(
                     <World004dba16 as ::trove_codec::__gen::Message>::from_raw_with(
@@ -60665,6 +60663,14 @@ pub fn decode_any_with(
             0x0E7F_02AC => {
                 AnyMessage::WorldChannelJoin2(
                     <WorldChannelJoin2 as ::trove_codec::__gen::Message>::from_raw_with(
+                        raw,
+                        limits,
+                    )?,
+                )
+            }
+            0x0E1B_4265 => {
+                AnyMessage::WorldColumnRequest(
+                    <WorldColumnRequest as ::trove_codec::__gen::Message>::from_raw_with(
                         raw,
                         limits,
                     )?,
@@ -63933,14 +63939,6 @@ pub fn decode_any_owned(
                     )?,
                 )
             }
-            0x0E1B_4265 => {
-                AnyMessage::ViewSettings(
-                    <ViewSettings as ::trove_codec::__gen::Message>::from_raw_owned(
-                        raw,
-                        limits,
-                    )?,
-                )
-            }
             0x004D_BA16 => {
                 AnyMessage::World004dba16(
                     <World004dba16 as ::trove_codec::__gen::Message>::from_raw_owned(
@@ -63968,6 +63966,14 @@ pub fn decode_any_owned(
             0x0E7F_02AC => {
                 AnyMessage::WorldChannelJoin2(
                     <WorldChannelJoin2 as ::trove_codec::__gen::Message>::from_raw_owned(
+                        raw,
+                        limits,
+                    )?,
+                )
+            }
+            0x0E1B_4265 => {
+                AnyMessage::WorldColumnRequest(
+                    <WorldColumnRequest as ::trove_codec::__gen::Message>::from_raw_owned(
                         raw,
                         limits,
                     )?,
@@ -64603,11 +64609,11 @@ pub fn type_name(type_id: u32) -> ::core::option::Option<&'static str> {
         0x0C8E_899C => ::core::option::Option::Some("SOCIAL_LIST_CHANGES"),
         0x0978_2BCB => ::core::option::Option::Some("TELEPORT_TO_LAIR_PROMPT"),
         0x0448_F780 => ::core::option::Option::Some("UNLOCK_ACHIEVEMENT"),
-        0x0E1B_4265 => ::core::option::Option::Some("VIEW_SETTINGS"),
         0x004D_BA16 => ::core::option::Option::Some("WORLD_004DBA16"),
         0x02A1_978C => ::core::option::Option::Some("WORLD_AREA_TAG"),
         0x0F99_AE77 => ::core::option::Option::Some("WORLD_CHANNEL_JOIN"),
         0x0E7F_02AC => ::core::option::Option::Some("WORLD_CHANNEL_JOIN2"),
+        0x0E1B_4265 => ::core::option::Option::Some("WORLD_COLUMN_REQUEST"),
         0x019F_2382 => ::core::option::Option::Some("WORLD_DATA"),
         0x0460_DFBC => ::core::option::Option::Some("WORLD_ENTITY_POSITION"),
         0x0C81_4638 => ::core::option::Option::Some("WORLD_ENTITY_UPDATE"),
@@ -65729,13 +65735,13 @@ pub mod net_events {
     pub static SIGNATURES: &[::trove_codec::__gen::NetEventSignature] = &[
         ::trove_codec::__gen::NetEventSignature {
             name: "AcceptOffer",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(113),
             handled: &[&[]],
             sent: &[&[]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "AddExternalVelocityLocal",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(23),
             handled: &[&[ParamKind::Vec3f]],
             sent: &[&[ParamKind::Vec3f]],
         },
@@ -65763,7 +65769,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "AddToDelveUsable",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(1027),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -65811,7 +65817,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "ApplyPreview",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -65943,7 +65949,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "CancelTrade",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(113),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -66149,7 +66155,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "DebugWings",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(81),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -66191,7 +66197,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "DiscardPreview",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -66209,7 +66215,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "DowngradeItem",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(441),
             handled: &[&[]],
             sent: &[&[ParamKind::Int, ParamKind::Int, ParamKind::Int64]],
         },
@@ -66437,13 +66443,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "HandleDealsExpirations",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(83),
             handled: &[&[ParamKind::String]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "HandleMTXScheduledEvent",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(83),
             handled: &[&[]],
             sent: &[],
         },
@@ -66455,25 +66461,25 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "HandlePaymentMethods",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(83),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "HandleProductBookResponse",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(83),
             handled: &[&[ParamKind::String]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "HandlePurchaseUpdate",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(83),
             handled: &[&[ParamKind::String]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "HandleStoreURL",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(83),
             handled: &[&[ParamKind::String]],
             sent: &[],
         },
@@ -66503,7 +66509,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "InitiateTrade",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(113),
             handled: &[&[]],
             sent: &[&[ParamKind::Int64]],
         },
@@ -66587,7 +66593,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "LockInventory",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(113),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -66734,19 +66740,19 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnActiveChanged",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(238),
             handled: &[&[ParamKind::UintOrBool]],
             sent: &[&[ParamKind::Bool]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnAddListingFailure",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnAddListingSuccess",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
@@ -66764,13 +66770,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnCancelListingFailure",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnCancelListingSuccess",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
@@ -66782,25 +66788,25 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnClaimExpiredListingFailure",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnClaimExpiredListingSuccess",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnClaimListingFailure",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnClaimListingSuccess",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
@@ -66836,13 +66842,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnDailyBonusGranted",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(296),
             handled: &[&[]],
             sent: &[&[]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnDailyReset",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(268),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -66898,13 +66904,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnEventEnded",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(268),
             handled: &[&[]],
             sent: &[&[ParamKind::String]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnEventStarted",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(268),
             handled: &[&[]],
             sent: &[&[ParamKind::String]],
         },
@@ -66922,13 +66928,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnGetListingsFailure",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnGetSpecificListingDetailsSuccess",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
@@ -66966,13 +66972,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnLevelCompleted",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(296),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnListingPurchased",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[ParamKind::String]],
             sent: &[],
         },
@@ -66996,7 +67002,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnNoTargetsFound",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(238),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -67038,13 +67044,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnPurchaseListingFailure",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnPurchaseListingSuccess",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(328),
             handled: &[&[]],
             sent: &[],
         },
@@ -67121,7 +67127,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OpenPortal",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(317),
             handled: &[&[]],
             sent: &[],
         },
@@ -67537,7 +67543,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "ResetUpgradeSlot",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(441),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -67563,7 +67569,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SelectModuleForSlot",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(430),
             handled: &[&[]],
             sent: &[&[ParamKind::Int]],
         },
@@ -67671,7 +67677,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetClientMounted",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(81),
             handled: &[&[]],
             sent: &[&[ParamKind::Bool, ParamKind::Int]],
         },
@@ -67725,7 +67731,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetDirty",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -67755,13 +67761,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetEyeColor",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[ParamKind::Color4]],
             sent: &[&[ParamKind::Color4]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetEyeModel",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[ParamKind::String]],
             sent: &[&[ParamKind::String]],
         },
@@ -67782,7 +67788,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetFixtureQuickSlotAndMode",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(47),
             handled: &[&[ParamKind::Int]],
             sent: &[&[ParamKind::Int]],
         },
@@ -67794,31 +67800,31 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetHairColor",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[ParamKind::Color4]],
             sent: &[&[ParamKind::Color4]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetHairModel",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[ParamKind::String]],
             sent: &[&[ParamKind::String]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetHasSeenChallengeAlert",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(296),
             handled: &[&[]],
             sent: &[&[]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetHead",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[ParamKind::Int]],
             sent: &[&[ParamKind::Int]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetHeadModel",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[ParamKind::String]],
             sent: &[&[ParamKind::String]],
         },
@@ -67874,7 +67880,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetLeapVelocity",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(60),
             handled: &[&[ParamKind::Vec3f]],
             sent: &[&[ParamKind::Vec3f]],
         },
@@ -67898,7 +67904,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetMode",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(47),
             handled: &[&[ParamKind::Int]],
             sent: &[&[ParamKind::Int]],
         },
@@ -67925,7 +67931,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetPositionTarget",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(60),
             handled: &[&[]],
             sent: &[&[ParamKind::Vec3f]],
         },
@@ -67937,13 +67943,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetPreviewMode",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[]],
             sent: &[&[]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetProjectileOrigin",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(273),
             handled: &[&[]],
             sent: &[
                 &[ParamKind::Vec3f],
@@ -67964,13 +67970,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetQuickSlot",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(47),
             handled: &[&[]],
             sent: &[&[ParamKind::Int]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetRace",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(110),
             handled: &[&[ParamKind::String]],
             sent: &[&[ParamKind::String]],
         },
@@ -67982,7 +67988,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetRotationLocal",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(23),
             handled: &[&[ParamKind::Quaternion]],
             sent: &[&[ParamKind::Quaternion]],
         },
@@ -68058,7 +68064,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetVelocity",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(23),
             handled: &[&[ParamKind::Vec3f]],
             sent: &[&[ParamKind::Vec3f]],
         },
@@ -68070,7 +68076,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetWeaponsVisible",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(81),
             handled: &[&[ParamKind::UintOrBool]],
             sent: &[&[ParamKind::Bool]],
         },
@@ -68132,7 +68138,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SpawnEffects",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(398),
             handled: &[&[]],
             sent: &[&[]],
         },
@@ -68168,7 +68174,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "StartEmote",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(44),
             handled: &[&[ParamKind::Int]],
             sent: &[&[ParamKind::Int]],
         },
@@ -68186,7 +68192,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "StartSpecial",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(44),
             handled: &[&[]],
             sent: &[&[ParamKind::String, ParamKind::Bool]],
         },
@@ -68458,7 +68464,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "UpgradeItem",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(441),
             handled: &[&[]],
             sent: &[
                 &[
@@ -68486,7 +68492,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "VerifySlot",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(162),
             handled: &[&[ParamKind::Int]],
             sent: &[&[ParamKind::Int]],
         },

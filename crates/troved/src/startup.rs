@@ -13,18 +13,23 @@
 //!    key files in `protocol.secrets_dir` and keep the first whose digests match the profile.
 //! 4. Read the block palette and the class table the worlds need, from the install unless
 //!    `world.content` names the placeholder ([`crate::world::tables`]).
-//! 5. Read the captured world-entry content `world.entry_content` names, if any
-//!    ([`CapturedEntryContent`]); without it players get troved's minimal entry. With
-//!    `world.profile_template`, read the template too ([`ProfileTemplate`]) and put the two
-//!    together ([`AssembledEntryContent`]); [`check_entry_exposure`] decides whether the pair (or
-//!    the entry alone) may be served on the configured listen addresses. With
-//!    `world.component_stubs`, read the stubs too ([`ComponentStubs`]): the other players' view of
-//!    each player takes them for the private components ([`crate::world::content::OtherView`]).
-//! 6. Read the spawn templates `world.spawn_templates` names, if any ([`SpawnTemplates`]); without
-//!    them an admin's `!spawn` answers that none are loaded.
-//! 7. Read the product books `world.product_books` names ([`ProductBooks`]) and the class
-//!    templates `world.class_templates` names ([`ClassTemplates`]), if any; without them the store
-//!    answers product lists with an empty book and a class switch gets its reply alone.
+//! 5. Read the hub entry `world.entry_content` names, a `troveps-world-entry/2` file
+//!    ([`CapturedEntryContent`]), into troved's model of it with the players troved builds from
+//!    the install's class and skin files ([`load_hub_entry`], [`HubEntry`]), a new player owning
+//!    `world.starter_class` only. A `troveps-world-entry/1` file, which carries its owner's whole
+//!    profile, is refused. The placeholder content has no class or skin files, so it builds no
+//!    player: the rest loads, for a dry run on an install without archives, and the binary does
+//!    not start ([`Prepared::world_entry`]).
+//! 6. Read the prefabs of the mobs an admin's `!spawn` brings into being from the install
+//!    ([`load_mobs`], [`MobCatalog`]): none on the placeholder content, which has no prefabs, and
+//!    a mob whose prefab does not fit the birth is refused with a warning. Read the spawn
+//!    templates `world.spawn_templates` names, if any ([`SpawnTemplates`]), and refuse a file that
+//!    cannot be used. `!spawn` no longer copies them, and the key goes once the births troved
+//!    builds have shown themselves on the real client (docs/refactor.md step 4.2).
+//! 7. Read the product books `world.product_books` names, if any ([`ProductBooks`]), and refuse a
+//!    file that cannot be used. The store does not answer from them: it sells the class page troved
+//!    builds from its class table (`crate::world::content::ClassPage`, docs/refactor.md step 4.1),
+//!    and the key goes once that page has shown itself on the real client.
 //! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
 //!
@@ -35,8 +40,7 @@
 //! opens, by counts).
 //!
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
-//! (it holds a player's profile), the profile template and the spawn templates are described by
-//! counts only.
+//! and the spawn templates, which come from private captures, are described by counts only.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -51,15 +55,15 @@ use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use trove_world::WorldContent;
 
-use crate::config::{Config, ContentSource, PlayerSource};
+use crate::config::{Config, ContentSource};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
-use crate::world::columns::{CapturedColumns, CapturedColumnsError, HubColumns};
+use crate::world::columns::{
+    CapturedColumns, CapturedColumnsError, ColumnsSummary, HubModel, MapBeyond,
+};
 use crate::world::content::{
-    AssembledEntryContent, AssembledError, BaseStats, BuiltEntryContent, CapturedEntryContent,
-    CapturedError, ClassTemplates, ClassTemplatesError, ComponentStubs, ComponentStubsError,
-    PlayerBuilder, ProductBooks, ProductBooksError, ProfileTemplate, ProfileTemplateError,
-    SpawnTemplates, SpawnTemplatesError, WorldEntryContent,
+    BaseStats, CapturedEntryContent, CapturedError, HubEntry, HubEntryError, MobCatalog,
+    PlayerBuilder, ProductBooks, ProductBooksError, SpawnTemplates, SpawnTemplatesError,
 };
 use crate::world::tables;
 
@@ -89,41 +93,32 @@ pub struct Prepared {
     pub key_source: KeySource,
     /// The block palette and the class table of the worlds.
     pub content: Arc<WorldContent>,
-    /// The captured world-entry content, when `world.entry_content` names one.
-    pub entry_content: Option<Arc<CapturedEntryContent>>,
-    /// The profile template, when `world.profile_template` names one.
-    pub profile_template: Option<Arc<ProfileTemplate>>,
-    /// The component stubs, when `world.component_stubs` names a file.
-    pub component_stubs: Option<Arc<ComponentStubs>>,
-    /// The entry content and the profile template together (with the stubs, when given), when
-    /// both are configured.
-    pub assembled: Option<Arc<AssembledEntryContent>>,
-    /// The entry content with players built by troved, with `world.player: built`.
-    pub built: Option<Arc<BuiltEntryContent>>,
+    /// The hub entry `world.entry_content` names, as the file holds it.
+    pub entry_content: Arc<CapturedEntryContent>,
+    /// The hub entry as troved serves it, with the players it builds ([`load_hub_entry`]);
+    /// `None` on the placeholder content, which builds none, so that the binary does not start
+    /// ([`Prepared::world_entry`]).
+    pub hub_entry: Option<Arc<HubEntry>>,
+    /// The mobs `!spawn` brings into being, born from the install's prefabs ([`load_mobs`]);
+    /// `None` on the placeholder content.
+    pub mobs: Option<Arc<MobCatalog>>,
     /// The spawn templates, when `world.spawn_templates` names a file.
     pub spawn_templates: Option<Arc<SpawnTemplates>>,
     /// The store's product books, when `world.product_books` names a file.
     pub product_books: Option<Arc<ProductBooks>>,
-    /// The class templates, when `world.class_templates` names a file.
-    pub class_templates: Option<Arc<ClassTemplates>>,
     /// The captured map columns past the entry's, when `world.map_columns` names a file.
     pub map_columns: Option<Arc<CapturedColumns>>,
 }
 
 impl Prepared {
-    /// What players get when they enter a world: the built entry with `world.player: built`, the
-    /// assembled entry when a profile template is configured, else the captured entry; `None` for
-    /// troved's minimal entry.
-    #[must_use]
-    pub fn world_entry(&self) -> Option<Arc<dyn WorldEntryContent>> {
-        if let Some(built) = &self.built {
-            return Some(Arc::clone(built) as Arc<dyn WorldEntryContent>);
-        }
-        match (&self.assembled, &self.entry_content) {
-            (Some(assembled), _) => Some(Arc::clone(assembled) as Arc<dyn WorldEntryContent>),
-            (None, Some(captured)) => Some(Arc::clone(captured) as Arc<dyn WorldEntryContent>),
-            (None, None) => None,
-        }
+    /// What players get when they enter a world: the hub entry with the players troved builds.
+    ///
+    /// # Errors
+    ///
+    /// [`StartupError::Placeholder`] on the placeholder content, which builds no player: troved
+    /// does not play on it.
+    pub fn world_entry(&self) -> Result<Arc<HubEntry>, StartupError> {
+        self.hub_entry.clone().ok_or(StartupError::Placeholder)
     }
 }
 
@@ -137,11 +132,10 @@ impl std::fmt::Debug for Prepared {
             .field("classes", &self.content.classes.len())
             .field("blocks", &self.content.blocks.len())
             .field("entry_content", &self.entry_content)
-            .field("profile_template", &self.profile_template)
-            .field("component_stubs", &self.component_stubs)
+            .field("hub_entry", &self.hub_entry)
+            .field("mobs", &self.mobs)
             .field("spawn_templates", &self.spawn_templates)
             .field("product_books", &self.product_books)
-            .field("class_templates", &self.class_templates)
             .field("map_columns", &self.map_columns)
             .finish()
     }
@@ -206,32 +200,30 @@ pub enum StartupError {
         /// Why it failed.
         error: String,
     },
-    /// The world-entry content file could not be used.
-    #[error("world.entry_content: {0}; remove the key to use the minimal entry")]
+    /// The hub entry file could not be read.
+    #[error(
+        "world.entry_content: {0}; write it again with trovecap world-entry --without-own-entity"
+    )]
     EntryContent(#[source] CapturedError),
-    /// The profile template could not be used.
+    /// The hub entry file does not make a hub entry with the player builder: a
+    /// `troveps-world-entry/1` file, which carries its owner's whole profile, or an own line
+    /// troved cannot build into ([`HubEntryError`]).
+    #[error("world.entry_content: {0}")]
+    HubEntry(#[source] HubEntryError),
+    /// The placeholder content has no class or skin files to build players from, so troved does
+    /// not start on it ([`Prepared::world_entry`]); `check-config` reports it.
     #[error(
-        "world.profile_template: {0}; write it again with trovecap profile-template, or remove \
-         the key"
+        "world.content placeholder: the player builder needs the install's class and skin files, \
+         which the placeholder does not have, so troved does not start; set world.content to \
+         install"
     )]
-    ProfileTemplate(#[source] ProfileTemplateError),
-    /// The component stub file could not be used.
-    #[error(
-        "world.component_stubs: {0}; write it again with trovecap entity-census, or remove the key"
-    )]
-    ComponentStubs(#[source] ComponentStubsError),
-    /// The entry content, the profile template and the listen addresses do not go together
-    /// ([`check_entry_exposure`]).
-    #[error("{key}: {reason}")]
-    EntryExposure {
-        /// The configuration key to change.
-        key: &'static str,
-        /// Why (fixed text and addresses).
-        reason: String,
-    },
-    /// The player builder could not load its game data (`world.player: built`).
-    #[error("world.player: built: {0}")]
+    Placeholder,
+    /// The player builder could not load its game data from the install.
+    #[error("the player builder: {0}")]
     PlayerBuilder(String),
+    /// The install could not be opened for the mobs' prefabs.
+    #[error("the mobs' prefabs: {0}")]
+    Mobs(String),
     /// The spawn template file could not be used.
     #[error(
         "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
@@ -242,12 +234,6 @@ pub enum StartupError {
         "world.product_books: {0}; write it again with trovecap product-books, or remove the key"
     )]
     ProductBooks(#[source] ProductBooksError),
-    /// The class-template file could not be used.
-    #[error(
-        "world.class_templates: {0}; write it again with trovecap class-templates, or remove the \
-         key"
-    )]
-    ClassTemplates(#[source] ClassTemplatesError),
     /// The captured map-column file could not be used.
     #[error("world.map_columns: {0}; write it again with trovecap map-columns, or remove the key")]
     MapColumns(#[source] CapturedColumnsError),
@@ -493,187 +479,93 @@ pub fn load_world_content(config: &Config) -> Result<Arc<WorldContent>, StartupE
     })
 }
 
-/// Step 5: the captured world-entry content `world.entry_content` names, if any.
+/// Step 5: the hub entry `world.entry_content` names, as the file holds it.
 ///
 /// # Errors
 ///
 /// [`StartupError::EntryContent`].
-pub fn load_entry_content(
-    config: &Config,
-) -> Result<Option<Arc<CapturedEntryContent>>, StartupError> {
-    config
-        .world
-        .entry_content
-        .as_deref()
-        .map(|path| {
-            CapturedEntryContent::load(path)
-                .map(Arc::new)
-                .map_err(StartupError::EntryContent)
-        })
-        .transpose()
+pub fn load_entry_content(config: &Config) -> Result<Arc<CapturedEntryContent>, StartupError> {
+    CapturedEntryContent::load(&config.world.entry_content)
+        .map(Arc::new)
+        .map_err(StartupError::EntryContent)
 }
 
-/// Step 5: the profile template `world.profile_template` names, if any.
+/// Step 5: the hub entry of the file `shared` as troved serves it ([`HubEntry`]), with the
+/// players troved builds from the install's class and skin files, a new player owning
+/// `world.starter_class` only. Nothing of a captured profile reaches a player, so no listen
+/// address is refused.
 ///
 /// # Errors
 ///
-/// [`StartupError::ProfileTemplate`].
-pub fn load_profile_template(
+/// [`StartupError::HubEntry`] for a `troveps-world-entry/1` file; then
+/// [`StartupError::Placeholder`] on the placeholder content, before the install is read;
+/// [`StartupError::PlayerBuilder`] when the install lacks a class or skin file;
+/// [`StartupError::HubEntry`] when the file's own line is one troved cannot build into.
+pub fn load_hub_entry(
     config: &Config,
-) -> Result<Option<Arc<ProfileTemplate>>, StartupError> {
-    config
-        .world
-        .profile_template
-        .as_deref()
-        .map(|path| {
-            ProfileTemplate::load(path)
-                .map(Arc::new)
-                .map_err(StartupError::ProfileTemplate)
-        })
-        .transpose()
-}
-
-/// Step 5: the component stubs `world.component_stubs` names, if any.
-///
-/// # Errors
-///
-/// [`StartupError::ComponentStubs`].
-pub fn load_component_stubs(config: &Config) -> Result<Option<Arc<ComponentStubs>>, StartupError> {
-    config
-        .world
-        .component_stubs
-        .as_deref()
-        .map(|path| {
-            ComponentStubs::load(path)
-                .map(Arc::new)
-                .map_err(StartupError::ComponentStubs)
-        })
-        .transpose()
-}
-
-/// Step 5, with `world.player: built`: the shared entry file with players built from the install's
-/// class and skin files ([`BuiltEntryContent`]); `None` for `world.player: template`. Nothing of a
-/// captured profile reaches a player, so no listen address is refused.
-///
-/// # Errors
-///
-/// [`StartupError::EntryExposure`] for a missing or `troveps-world-entry/1` entry file;
-/// [`StartupError::PlayerBuilder`] when the install lacks a class or skin file.
-pub fn load_built_entry(
-    config: &Config,
-    captured: Option<&Arc<CapturedEntryContent>>,
-) -> Result<Option<Arc<BuiltEntryContent>>, StartupError> {
-    if config.world.player != PlayerSource::Built {
-        return Ok(None);
+    shared: &CapturedEntryContent,
+) -> Result<Arc<HubEntry>, StartupError> {
+    if !shared.is_shared() {
+        return Err(StartupError::HubEntry(HubEntryError::NotShared));
     }
-    let Some(captured) = captured else {
-        return Err(StartupError::EntryExposure {
-            key: "world.entry_content",
-            reason: "world.player: built needs the troveps-world-entry/2 file".to_owned(),
-        });
-    };
-    let stem = config
-        .world
-        .starter_class
-        .as_deref()
-        .unwrap_or(DEFAULT_STARTER_CLASS);
+    if config.world.content == ContentSource::Placeholder {
+        return Err(StartupError::Placeholder);
+    }
+    let stem = &config.world.starter_class;
     let starter = CLASS_NUMBERS
         .iter()
-        .find(|(_, known)| *known == stem)
+        .find(|(_, known)| known == stem)
         .map(|(number, _)| *number)
-        .ok_or_else(|| StartupError::PlayerBuilder(format!("no class file stem {stem:?}")))?;
-    let install = Install::open(&config.install.path)
-        .map_err(|error| StartupError::PlayerBuilder(error.to_string()))?;
-    let players = PlayerBuilder::load(&install, BaseStats::troved())
-        .map_err(|error| StartupError::PlayerBuilder(error.to_string()))?;
-    BuiltEntryContent::new(Arc::clone(captured), Arc::new(players), starter)
-        .map(|built| Some(Arc::new(built)))
-        .map_err(|error| StartupError::EntryExposure {
-            key: "world.entry_content",
-            reason: error.to_string(),
-        })
+        .ok_or_else(|| {
+            StartupError::PlayerBuilder(format!(
+                "world.starter_class {stem:?} is not a class file stem"
+            ))
+        })?;
+    let unreadable = |error: &dyn std::fmt::Display| {
+        StartupError::PlayerBuilder(format!(
+            "install.path {}: {error}",
+            config.install.path.display()
+        ))
+    };
+    let install = Install::open(&config.install.path).map_err(|error| unreadable(&error))?;
+    let players =
+        PlayerBuilder::load(&install, BaseStats::troved()).map_err(|error| unreadable(&error))?;
+    HubEntry::new(shared, Arc::new(players), Some(starter))
+        .map(Arc::new)
+        .map_err(StartupError::HubEntry)
 }
 
-/// The class a built player starts in when `world.starter_class` is absent.
-pub const DEFAULT_STARTER_CLASS: &str = "knight";
-
-/// Step 5: whether the entry content and the profile template may be served on the configured
-/// listen addresses, and the two put together when both are there, the others' view cut to
-/// `stubs` when given.
-///
-/// - A `troveps-world-entry/1` file carries its owner's whole profile, which every player who
-///   enters gets: with a template it is refused, and without one every listen address must be on
-///   loopback (`config.rs` checks that before anything is read, with the same message).
-/// - A `troveps-world-entry/2` file has no own entity: it needs the template written beside it
-///   (their captured own entity ids must agree).
-/// - Other addresses than loopback need the `/2` file and a template whose meta record says
-///   `scrubbed: true`; a `--keep` variant keeps parts of the owner's profile.
+/// Step 6: the mobs an admin's `!spawn` brings into being, born from the install's prefabs
+/// ([`MobCatalog::load`], the mob table [`protocol::mobs`]); `None` on the placeholder content,
+/// which has no prefabs (R11 of docs/refactor.md).
 ///
 /// # Errors
 ///
-/// [`StartupError::EntryExposure`] naming the key to change.
-pub fn check_entry_exposure(
-    config: &Config,
-    captured: Option<&Arc<CapturedEntryContent>>,
-    template: Option<&Arc<ProfileTemplate>>,
-    stubs: Option<&ComponentStubs>,
-) -> Result<Option<Arc<AssembledEntryContent>>, StartupError> {
-    let refuse = |key, reason: String| StartupError::EntryExposure { key, reason };
-    let open = config.non_loopback_listen();
-    match (captured, template) {
-        (None, _) => Ok(None),
-        (Some(captured), None) => {
-            if captured.is_shared() {
-                return Err(refuse(
-                    "world.entry_content",
-                    "a troveps-world-entry/2 file has no own entity; set \
-                     world.profile_template to the template trovecap profile-template wrote \
-                     beside it"
-                        .to_owned(),
-                ));
-            }
-            if !open.is_empty() {
-                return Err(refuse(
-                    "world.entry_content",
-                    format!(
-                        "needs every listen address on loopback (not {}): the file holds its \
-                         owner's profile, which every player who enters gets",
-                        open.join(", ")
-                    ),
-                ));
-            }
-            Ok(None)
-        }
-        (Some(captured), Some(template)) => {
-            let key_of = |error: &AssembledError| match error {
-                AssembledError::NotShared => "world.entry_content",
-                AssembledError::Mismatch | AssembledError::Others(_) => "world.profile_template",
-            };
-            let mut assembled =
-                AssembledEntryContent::new(Arc::clone(captured), Arc::clone(template))
-                    .map_err(|error| refuse(key_of(&error), error.to_string()))?;
-            if let Some(stubs) = stubs {
-                assembled = assembled
-                    .with_stubs(stubs)
-                    .map_err(|error| refuse(key_of(&error), error.to_string()))?;
-            }
-            if !template.is_scrubbed() && !open.is_empty() {
-                return Err(refuse(
-                    "world.profile_template",
-                    format!(
-                        "needs every listen address on loopback (not {}): the template was \
-                         written with --keep (scrubbed: false) and keeps parts of its owner's \
-                         profile",
-                        open.join(", ")
-                    ),
-                ));
-            }
-            Ok(Some(Arc::new(assembled)))
-        }
+/// [`StartupError::Mobs`] when the install cannot be opened.
+pub fn load_mobs(config: &Config) -> Result<Option<Arc<MobCatalog>>, StartupError> {
+    if config.world.content == ContentSource::Placeholder {
+        return Ok(None);
+    }
+    let install = Install::open(&config.install.path).map_err(|error| {
+        StartupError::Mobs(format!(
+            "install.path {}: {error}",
+            config.install.path.display()
+        ))
+    })?;
+    Ok(Some(Arc::new(MobCatalog::load(&install, protocol::mobs()))))
+}
+
+/// The names of the mobs `mobs` can bring into being, for a log line: `none` when it has none.
+fn mob_names(mobs: &MobCatalog) -> String {
+    let names: Vec<&str> = mobs.spawnable().map(|mob| mob.name).collect();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
     }
 }
 
-/// Step 6: the spawn templates `world.spawn_templates` names, if any.
+/// Step 6 too: the spawn templates `world.spawn_templates` names, if any.
 ///
 /// # Errors
 ///
@@ -709,24 +601,6 @@ pub fn load_product_books(config: &Config) -> Result<Option<Arc<ProductBooks>>, 
         .transpose()
 }
 
-/// Step 7: the class templates `world.class_templates` names, if any.
-///
-/// # Errors
-///
-/// [`StartupError::ClassTemplates`].
-pub fn load_class_templates(config: &Config) -> Result<Option<Arc<ClassTemplates>>, StartupError> {
-    config
-        .world
-        .class_templates
-        .as_deref()
-        .map(|path| {
-            ClassTemplates::load(path)
-                .map(Arc::new)
-                .map_err(StartupError::ClassTemplates)
-        })
-        .transpose()
-}
-
 /// Step 8: the captured map columns `world.map_columns` names, if any.
 ///
 /// # Errors
@@ -751,38 +625,13 @@ fn map_columns_mode_warnings(path: &Path) -> Vec<String> {
     content_mode_warnings("world.map_columns", path, "it comes from a private capture")
 }
 
-/// The `!spawn` names whose template `templates` holds, and those whose it does not.
-fn mobs_with_templates(templates: &SpawnTemplates) -> (Vec<&'static str>, Vec<&'static str>) {
-    let (with, without): (Vec<&protocol::Mob>, Vec<&protocol::Mob>) = protocol::mobs()
-        .iter()
-        .partition(|mob| mob.templates.iter().any(|path| templates.contains(path)));
-    let names = |mobs: Vec<&protocol::Mob>| mobs.into_iter().map(|mob| mob.name).collect();
-    (names(with), names(without))
-}
-
 /// What startup and `check-config` note about the modes of the entry content file and its
-/// directory: the file holds a player's profile.
+/// directory: the file comes from a private capture.
 fn entry_content_mode_warnings(path: &Path) -> Vec<String> {
-    content_mode_warnings("world.entry_content", path, "it holds a player's profile")
-}
-
-/// What startup and `check-config` note about the modes of the profile template and its
-/// directory: the template is derived from a player's profile.
-fn profile_template_mode_warnings(path: &Path) -> Vec<String> {
     content_mode_warnings(
-        "world.profile_template",
+        "world.entry_content",
         path,
-        "it holds data derived from a player's profile",
-    )
-}
-
-/// What startup and `check-config` note about the modes of the component stub file and its
-/// directory: the stubs come from private captures.
-fn component_stubs_mode_warnings(path: &Path) -> Vec<String> {
-    content_mode_warnings(
-        "world.component_stubs",
-        path,
-        "it holds component bodies of private captures",
+        "it comes from a private capture",
     )
 }
 
@@ -817,7 +666,8 @@ fn content_mode_warnings(key: &str, path: &Path, holds: &str) -> Vec<String> {
     warnings
 }
 
-/// Steps 1 to 5 of the module docs.
+/// Steps 1 to 8 of the module docs. On the placeholder content the players are left unbuilt
+/// ([`Prepared::hub_entry`]), for a dry run.
 ///
 /// # Errors
 ///
@@ -849,8 +699,10 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     );
     let map_columns = load_map_columns(config)?;
     let mut entry_content = load_entry_content(config)?;
-    if let Some(captured) = entry_content.as_mut().and_then(Arc::get_mut) {
-        match captured.fill_manifest(map_columns.as_deref()) {
+    if let Some(captured) = Arc::get_mut(&mut entry_content) {
+        let fill =
+            captured.fill_manifest(map_columns.as_deref(), config.world.beyond().is_generated());
+        match (fill.added, fill.missing) {
             (0, 0) => {}
             (added, 0) => info!(
                 columns = added,
@@ -864,80 +716,54 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
                  has: the client waits for them at \"Entering World\""
             ),
         }
-    }
-    match (&entry_content, &config.world.entry_content) {
-        (Some(captured), Some(path)) => {
+        if fill.stubbed > 0 {
             info!(
-                file = %path.display(),
-                summary = %captured.summary(),
-                "captured world-entry content loaded"
-            );
-            for warning in entry_content_mode_warnings(path) {
-                warn!("{warning}");
-            }
-        }
-        _ => info!("world entry: troved's minimal content (no world.entry_content)"),
-    }
-    let profile_template = load_profile_template(config)?;
-    if let (Some(template), Some(path)) = (&profile_template, &config.world.profile_template) {
-        info!(
-            file = %path.display(),
-            summary = %template.summary(),
-            "profile template loaded: every player's own entity is rendered from it"
-        );
-        if !template.is_scrubbed() {
-            warn!(
-                "the profile template is a --keep variant (scrubbed: false): it keeps parts of \
-                 its owner's profile, so troved serves it on loopback only"
+                columns = fill.stubbed,
+                "the entry's column manifest lists columns no source holds: the hub's generated \
+                 ground fills them"
             );
         }
-        for warning in profile_template_mode_warnings(path) {
-            warn!("{warning}");
+    }
+    let path = &config.world.entry_content;
+    info!(
+        file = %path.display(),
+        summary = %entry_content.summary(),
+        "captured world-entry content loaded"
+    );
+    for warning in entry_content_mode_warnings(path) {
+        warn!("{warning}");
+    }
+    let hub_entry = match load_hub_entry(config, &entry_content) {
+        Ok(hub_entry) => {
+            info!(
+                classes = CLASS_NUMBERS.len(),
+                stats = ?hub_entry.players().stats(),
+                starter = %config.world.starter_class,
+                "players are built by troved from the game's data; a new player owns the starter \
+                 class only"
+            );
+            info!(model = %hub_entry.summary(), "the hub entry as troved serves it");
+            Some(hub_entry)
         }
-    }
-    let component_stubs = load_component_stubs(config)?;
-    if let (Some(stubs), Some(path)) = (&component_stubs, &config.world.component_stubs) {
-        info!(
-            file = %path.display(),
-            summary = %stubs.summary(),
-            "component stubs loaded: the other players' view of each player takes them"
-        );
-        for warning in component_stubs_mode_warnings(path) {
-            warn!("{warning}");
-        }
-    }
-    let built = load_built_entry(config, entry_content.as_ref())?;
-    if let Some(built) = &built {
-        info!(
-            classes = CLASS_NUMBERS.len(),
-            stats = ?built.players().stats(),
-            "players are built by troved from the game's data (world.player: built)"
-        );
-    }
-    let assembled = if built.is_some() {
-        None
-    } else {
-        check_entry_exposure(
-            config,
-            entry_content.as_ref(),
-            profile_template.as_ref(),
-            component_stubs.as_deref(),
-        )?
+        // A dry run: the rest is read, and Prepared::world_entry refuses to play.
+        Err(StartupError::Placeholder) => None,
+        Err(error) => return Err(error),
     };
-    if let Some(assembled) = &assembled {
+    let mobs = load_mobs(config)?;
+    if let Some(mobs) = &mobs {
         info!(
-            summary = %assembled.others().summary(),
-            "the other players see each player through the generic profile"
+            mobs = %mob_names(mobs),
+            "mobs are born from the install's prefabs: !spawn takes these"
         );
+        for (mob, refusal) in mobs.refused() {
+            warn!(mob = mob.name, %refusal, "a mob !spawn cannot bring into being");
+        }
     }
     let spawn_templates = load_spawn_templates(config)?;
     if let (Some(templates), Some(path)) = (&spawn_templates, &config.world.spawn_templates) {
-        let (with, without) = mobs_with_templates(templates);
         info!(
             file = %path.display(),
             summary = %templates.summary(),
-            mobs = %with.join(", "),
-            without = %without.join(", "),
             "spawn templates loaded"
         );
     }
@@ -952,21 +778,6 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             "world.product_books",
             path,
             "it comes from a private capture",
-        ) {
-            warn!("{warning}");
-        }
-    }
-    let class_templates = load_class_templates(config)?;
-    if let (Some(templates), Some(path)) = (&class_templates, &config.world.class_templates) {
-        info!(
-            file = %path.display(),
-            summary = %templates.summary(),
-            "class templates loaded"
-        );
-        for warning in content_mode_warnings(
-            "world.class_templates",
-            path,
-            "it holds data derived from a player's captured updates",
         ) {
             warn!("{warning}");
         }
@@ -988,15 +799,37 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         key_source,
         content,
         entry_content,
-        profile_template,
-        component_stubs,
-        assembled,
-        built,
+        hub_entry,
+        mobs,
         spawn_templates,
         product_books,
-        class_templates,
         map_columns,
     })
+}
+
+/// What `check-config` warns of about the plaza cut of the hub's model (docs/worldgen.md
+/// section 1): a spawn whose column is not protected, and origins next to the plaza the capture
+/// lacks.
+fn plaza_warnings(summary: &ColumnsSummary) -> Vec<String> {
+    let Some(plaza) = &summary.plaza else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    if !plaza.around_spawn {
+        warnings.push(
+            "the spawn's map column is not protected: the hub's plaza is the entry's columns, \
+             generated ground behind them"
+                .to_owned(),
+        );
+    }
+    if plaza.missing > 0 {
+        warnings.push(format!(
+            "the hub's plaza runs into {} map columns the capture lacks: generated ground cuts it \
+             there (world.map_columns may hold them)",
+            plaza.missing
+        ));
+    }
+    warnings
 }
 
 /// What `check-config` found about the store path; `Err` is a problem.
@@ -1156,178 +989,121 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         }
     }
     let mut loaded_entry = None;
-    match config.world.entry_content.as_deref() {
-        None => {
+    let path = &config.world.entry_content;
+    match CapturedEntryContent::load(path) {
+        Ok(mut captured) => {
+            let filled = captured.fill_manifest(
+                loaded_columns.as_ref(),
+                config.world.beyond().is_generated(),
+            );
+            let captured = Arc::new(captured);
+            loaded_entry = Some(Arc::clone(&captured));
             let _ = writeln!(
                 report,
-                "world entry content: minimal (built in; world.entry_content names no file)"
+                "world entry content {}: {}",
+                path.display(),
+                captured.summary()
             );
-        }
-        Some(path) => match CapturedEntryContent::load(path) {
-            Ok(mut captured) => {
-                let filled = captured.fill_manifest(loaded_columns.as_ref());
-                let captured = Arc::new(captured);
-                loaded_entry = Some(Arc::clone(&captured));
+            match (filled.added, filled.missing) {
+                (0, 0) => {}
+                (added, 0) => {
+                    let _ = writeln!(
+                        report,
+                        "the entry's column manifest lists {added} columns the entry lacks: taken \
+                         from world.map_columns"
+                    );
+                }
+                (added, missing) => problem(
+                    &mut report,
+                    format!(
+                        "the entry's column manifest lists {missing} columns neither the entry nor \
+                         world.map_columns has ({added} taken from world.map_columns): the client \
+                         waits for them at \"Entering World\""
+                    ),
+                ),
+            }
+            if filled.stubbed > 0 {
                 let _ = writeln!(
                     report,
-                    "world entry content {}: {}",
-                    path.display(),
-                    captured.summary()
+                    "the entry's column manifest lists {} columns no source holds: the hub's \
+                     generated ground fills them",
+                    filled.stubbed
                 );
-                match filled {
-                    (0, 0) => {}
-                    (added, 0) => {
+            }
+            for warning in entry_content_mode_warnings(path) {
+                let _ = writeln!(report, "warning: {warning}");
+            }
+            let messages = captured.map_columns();
+            if config.world.map_stream || !messages.is_empty() {
+                let beyond = config.world.beyond();
+                let model = match beyond {
+                    MapBeyond::Captured => HubModel::from_entry(&messages).map(|mut columns| {
+                        if config.world.map_stream
+                            && let Some(extra) = &loaded_columns
+                        {
+                            columns.add_captured(extra);
+                        }
+                        columns
+                    }),
+                    MapBeyond::Generated(settings) => HubModel::with_plaza(
+                        &messages,
+                        &captured.map_stubs(),
+                        loaded_columns.as_ref().filter(|_| config.world.map_stream),
+                        settings,
+                    ),
+                };
+                match model {
+                    Ok(columns) => {
+                        if config.world.map_stream {
+                            let _ = writeln!(
+                                report,
+                                "map streaming: on, radius {} blocks; {}",
+                                config.world.map_stream_radius,
+                                columns.summary()
+                            );
+                        } else if beyond.is_generated() {
+                            let _ = writeln!(report, "the hub's ground: {}", columns.summary());
+                        }
                         let _ = writeln!(
                             report,
-                            "the entry's column manifest lists {added} columns the entry lacks: \
-                             taken from world.map_columns"
+                            "the hub's official protection: {}; with `trovectl world protection \
+                             <hub> off` or `!protection off` the columns go out opened",
+                            columns.protection()
+                        );
+                        for warning in plaza_warnings(&columns.summary()) {
+                            let _ = writeln!(report, "warning: {warning}");
+                        }
+                    }
+                    Err(error) if config.world.map_stream => {
+                        problem(&mut report, format!("world.map_stream: {error}"));
+                    }
+                    Err(error) => {
+                        let _ = writeln!(
+                            report,
+                            "the entry's map columns are not used ({error}): the hub's terrain \
+                             stays flat"
                         );
                     }
-                    (added, missing) => problem(
-                        &mut report,
-                        format!(
-                            "the entry's column manifest lists {missing} columns neither the entry \
-                             nor world.map_columns has ({added} taken from world.map_columns): the \
-                             client waits for them at \"Entering World\""
-                        ),
-                    ),
-                }
-                for warning in entry_content_mode_warnings(path) {
-                    let _ = writeln!(report, "warning: {warning}");
-                }
-                let messages = captured.map_columns();
-                if config.world.map_stream || !messages.is_empty() {
-                    match HubColumns::from_entry(&messages) {
-                        Ok(mut columns) => {
-                            if config.world.map_stream {
-                                if let Some(extra) = &loaded_columns {
-                                    columns.add_captured(extra);
-                                }
-                                let _ = writeln!(
-                                    report,
-                                    "map streaming: on, radius {} blocks, unloading {}; {}",
-                                    config.world.map_stream_radius,
-                                    if config.world.map_unload { "on" } else { "off" },
-                                    columns.summary()
-                                );
-                            }
-                            let _ = writeln!(
-                                report,
-                                "the hub's official protection: {}; with `trovectl world \
-                                 protection <hub> off` or `!protection off` the columns go out \
-                                 opened",
-                                columns.protection()
-                            );
-                        }
-                        Err(error) if config.world.map_stream => {
-                            problem(&mut report, format!("world.map_stream: {error}"));
-                        }
-                        Err(error) => {
-                            let _ = writeln!(
-                                report,
-                                "the entry's map columns are not used ({error}): the hub's \
-                                 terrain stays flat"
-                            );
-                        }
-                    }
                 }
             }
-            Err(error) => problem(&mut report, StartupError::EntryContent(error).to_string()),
-        },
-    }
-    let mut loaded_template = None;
-    match config.world.profile_template.as_deref() {
-        None => {
-            let _ = writeln!(
-                report,
-                "profile template: none (world.profile_template names no file; the entry is sent \
-                 as it is, and every class is available)"
-            );
         }
-        Some(path) => match ProfileTemplate::load(path) {
-            Ok(template) => {
-                let _ = writeln!(
-                    report,
-                    "profile template {}: {}",
-                    path.display(),
-                    template.summary()
-                );
-                for warning in profile_template_mode_warnings(path) {
-                    let _ = writeln!(report, "warning: {warning}");
-                }
-                loaded_template = Some(Arc::new(template));
-            }
-            Err(error) => problem(
-                &mut report,
-                StartupError::ProfileTemplate(error).to_string(),
-            ),
-        },
+        Err(error) => problem(&mut report, StartupError::EntryContent(error).to_string()),
     }
-    let mut loaded_stubs = None;
-    match config.world.component_stubs.as_deref() {
-        None if config.world.profile_template.is_some() => {
-            let _ = writeln!(
-                report,
-                "component stubs: none (world.component_stubs names no file; the other players \
-                 see each player's whole template form)"
-            );
-        }
-        None => {}
-        Some(path) => match ComponentStubs::load(path) {
-            Ok(stubs) => {
-                let _ = writeln!(
-                    report,
-                    "component stubs {}: {}",
-                    path.display(),
-                    stubs.summary()
-                );
-                for warning in component_stubs_mode_warnings(path) {
-                    let _ = writeln!(report, "warning: {warning}");
-                }
-                loaded_stubs = Some(stubs);
-            }
-            Err(error) => problem(&mut report, StartupError::ComponentStubs(error).to_string()),
-        },
-    }
-    // Only when what is configured loaded: a file that did not load is reported above.
-    let entry_loaded = config.world.entry_content.is_none() || loaded_entry.is_some();
-    let template_loaded = config.world.profile_template.is_none() || loaded_template.is_some();
-    let stubs_loaded = config.world.component_stubs.is_none() || loaded_stubs.is_some();
-    if entry_loaded && config.world.player == PlayerSource::Built {
-        match load_built_entry(&config, loaded_entry.as_ref()) {
-            Ok(Some(built)) => {
+    // Only when the entry file loaded: a file that did not load is reported above. On the
+    // placeholder content this says that the builder needs the install.
+    if let Some(captured) = &loaded_entry {
+        match load_hub_entry(&config, captured) {
+            Ok(hub_entry) => {
                 let _ = writeln!(
                     report,
                     "players: built by troved from the game's data ({} classes, base stats {:?}); \
                      a new player owns {} only",
                     CLASS_NUMBERS.len(),
-                    built.players().stats(),
-                    config
-                        .world
-                        .starter_class
-                        .as_deref()
-                        .unwrap_or(DEFAULT_STARTER_CLASS)
+                    hub_entry.players().stats(),
+                    config.world.starter_class
                 );
+                let _ = writeln!(report, "hub entry: {}", hub_entry.summary());
             }
-            Ok(None) => {}
-            Err(error) => problem(&mut report, error.to_string()),
-        }
-    } else if entry_loaded && template_loaded && stubs_loaded {
-        match check_entry_exposure(
-            &config,
-            loaded_entry.as_ref(),
-            loaded_template.as_ref(),
-            loaded_stubs.as_ref(),
-        ) {
-            Ok(Some(assembled)) => {
-                let _ = writeln!(
-                    report,
-                    "generic profile: on; every player's own entity is rendered from the \
-                     template, and a new player owns its starter class only"
-                );
-                let _ = writeln!(report, "other players: {}", assembled.others().summary());
-            }
-            Ok(None) => {}
             Err(error) => problem(&mut report, error.to_string()),
         }
     }
@@ -1335,76 +1111,64 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         let _ = writeln!(report, "map streaming: off (world.map_stream)");
     }
 
-    match config.world.spawn_templates.as_deref() {
-        None => {
+    match load_mobs(&config) {
+        Ok(None) => {
             let _ = writeln!(
                 report,
-                "spawn templates: none (world.spawn_templates names no file; !spawn answers that \
-                 none are loaded)"
+                "mobs: none on the placeholder content (!spawn builds mobs from the install's \
+                 prefabs)"
             );
         }
-        Some(path) => match SpawnTemplates::load(path) {
-            Ok(templates) => {
-                let (with, without) = mobs_with_templates(&templates);
+        Ok(Some(mobs)) => {
+            let _ = writeln!(
+                report,
+                "mobs: !spawn builds {} from the install's prefabs",
+                mob_names(&mobs)
+            );
+            for (mob, refusal) in mobs.refused() {
                 let _ = writeln!(
                     report,
-                    "spawn templates {}: {}; !spawn names with a template: {}; without: {}",
+                    "warning: mob {}: {refusal}; !spawn refuses it",
+                    mob.name
+                );
+            }
+        }
+        Err(error) => problem(&mut report, error.to_string()),
+    }
+    if let Some(path) = config.world.spawn_templates.as_deref() {
+        match SpawnTemplates::load(path) {
+            Ok(templates) => {
+                let _ = writeln!(
+                    report,
+                    "spawn templates {}: {}; not used: !spawn builds its mobs from the install's \
+                     prefabs",
                     path.display(),
-                    templates.summary(),
-                    if with.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        with.join(", ")
-                    },
-                    if without.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        without.join(", ")
-                    }
+                    templates.summary()
                 );
             }
             Err(error) => problem(&mut report, StartupError::SpawnTemplates(error).to_string()),
-        },
+        }
     }
 
     match config.world.product_books.as_deref() {
         None => {
             let _ = writeln!(
                 report,
-                "product books: none (world.product_books names no file; product lists get an \
-                 empty book, purchases no answer)"
+                "product books: none (world.product_books names no file; the store sells the class \
+                 page troved builds from its class table)"
             );
         }
         Some(path) => match ProductBooks::load(path) {
             Ok(books) => {
                 let _ = writeln!(
                     report,
-                    "product books {}: {}",
+                    "product books {}: {}; not used for answers: the store sells the class page \
+                     troved builds from its class table",
                     path.display(),
                     books.summary()
                 );
             }
             Err(error) => problem(&mut report, StartupError::ProductBooks(error).to_string()),
-        },
-    }
-    match config.world.class_templates.as_deref() {
-        None => {
-            let _ = writeln!(
-                report,
-                "class templates: none (world.class_templates names no file; a class switch gets \
-                 its reply alone)"
-            );
-        }
-        Some(path) => match ClassTemplates::load(path) {
-            Ok(templates) => {
-                let _ = writeln!(
-                    report,
-                    "class templates {}: {}",
-                    path.display(),
-                    templates.summary()
-                );
-            }
-            Err(error) => problem(&mut report, StartupError::ClassTemplates(error).to_string()),
         },
     }
 

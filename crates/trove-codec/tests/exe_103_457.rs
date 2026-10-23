@@ -592,8 +592,10 @@ fn net_events_are_generated() {
         (net_events::names::SET_INPUT, Some(18)),
         (net_events::names::FINISH_PING, Some(84)),
         (net_events::names::MOVEMENT_UPDATE, Some(28)),
-        (net_events::names::SET_ROTATION_LOCAL, None),
-        (net_events::names::SET_MODE, None),
+        // One component each since step 1.9 dropped the owners of overlapping vtables.
+        (net_events::names::SET_ROTATION_LOCAL, Some(23)),
+        (net_events::names::SET_MODE, Some(47)),
+        (net_events::names::COOLDOWN_COMPLETE, None),
     ] {
         assert_eq!(net_events::component(name), component, "{name}");
     }

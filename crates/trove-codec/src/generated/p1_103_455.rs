@@ -1826,7 +1826,7 @@ impl ::core::fmt::Debug for MapdataColumnManifest {
 }
 /// `MAPDATA_COLUMN_NOTICE` (type 0x00292A4A), server to client on the mapdata connection.
 ///
-/// A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). INFERRED: a column notice, perhaps an unload (low).
+/// A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the client holds, as WORLD_MAP_DATA fields 4 and 5 do (FACT, the 103-457 exe's handler FUN_1404ec1d0, see types.yaml); it unloads nothing.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct MapdataColumnNotice {
     /// Field 0: i32, optional.

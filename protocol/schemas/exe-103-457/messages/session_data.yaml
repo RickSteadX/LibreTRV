@@ -80,10 +80,12 @@ SD_ATLAS_JOIN:
       notes: "-1 (zigzag) in S1; meaning UNKNOWN"
     - num: 9
       name: unknown_9
-      kind: string
+      kind: bytes
       notes: >-
-        4 bytes in S1; meaning UNKNOWN. exe-103-457 takes the exe's kind (p1-103-455: bytes): String in the
-        103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json).
+        4 bytes in S1; meaning UNKNOWN. exe-103-457 keeps the kind of p1-103-455 against the exe's: String in
+        the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json), but the one
+        value S1 shows, 4 bytes, is not UTF-8 (OBSERVED, counts only; docs/refactor.md, finding of step 1.5),
+        which a string field refuses, so as bytes a world-change request always decodes.
     - num: 10
       name: unknown_10
       kind: bool

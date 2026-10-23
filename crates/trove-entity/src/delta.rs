@@ -16,17 +16,21 @@ use crate::schema::{ComponentDef, ElementDef, FieldDef, FieldType, Schema};
 use crate::wires;
 
 /// The never-sent fields (flag 0x1) [`Delta::set_observed`] takes, by wire, section and number:
-/// the two the official server sends and troved sends after it (F2 of docs/refactor.md). The
+/// the three the official server sends and troved sends after it (F2 of docs/refactor.md). The
 /// client's writer leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2
 /// of docs/refactor.md reads the visitor of the component reader `FUN_1408c5f30` (R1), and its
 /// answer lands here.
-const OBSERVED: [(u64, usize, u64); 2] = [
+const OBSERVED: [(u64, usize, u64); 3] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
     (wires::LOCOMOTION, 0, 0),
     // The key of the state a mob's behaviour is in, in every state change and in the activation
     // after its birth (OBSERVED, s8-mob-motion.md section 3.3, s7-spawn-and-chat.md section 4.1).
     (wires::BEHAVIOUR, 0, 0),
+    // A player's movement keys, in the official updates of other players' input with their
+    // locomotion state (OBSERVED 4,905 times over 50 players in the hub capture of 2026-10-21,
+    // docs/research/s7-net-events.md section 3.5).
+    (wires::INPUT, 0, 0),
 ];
 
 /// A component delta under construction: a component's body as `WORLD_ENTITY_UPDATE` field 1 and
@@ -219,11 +223,11 @@ impl Delta {
 
     /// Sets field `num` of section `section` whole, a field the client never writes (flag 0x1)
     /// that the official server sends: the audited way past the never-sent flag (F2 of
-    /// docs/refactor.md), for the two such fields troved sends after the official server, each
-    /// section 0's field 0: 0x58's locomotion state and 0x76's state key. The client's writer
+    /// docs/refactor.md), for the three such fields troved sends after the official server, each
+    /// section 0's field 0: 0x58's locomotion state, 0x76's state key and 0x24's movement keys. The client's writer
     /// leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2 of
     /// docs/refactor.md reads the component reader's visitor (R1). Every caller says at the call
-    /// which of the two it sets and where the official server sent it.
+    /// which of the three it sets and where the official server sent it.
     ///
     /// Every other field is refused ([`BuildError::NotObserved`]): one the client writes goes
     /// through [`Delta::set`], and a never-sent field the official server was not seen sending is

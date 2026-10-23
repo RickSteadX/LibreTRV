@@ -79,15 +79,15 @@ fn test_dirs(key: [u8; 16], iv: [u8; 16], file_key: [u8; 16]) -> TestDirs {
     let root = tempfile::tempdir().expect("tempdir");
     let protocol = root.path().join("protocol");
     copy_dir(
-        &workspace().join("protocol/schemas/p1-103-455"),
-        &protocol.join("schemas/p1-103-455"),
+        &workspace().join("protocol/schemas/exe-103-457"),
+        &protocol.join("schemas/exe-103-457"),
     );
     let material = FramingKeyMaterial::new(key, iv);
     let profile = format!(
         "build: TEST-1-2-A-3\n\
          manifest_version: TEST-1-2-A-3\n\
          status: provisional\n\
-         schema_set: p1-103-455\n\
+         schema_set: exe-103-457\n\
          executables:\n  Trove_x64.exe: {exe}\n\
          version_check:\n  value: STABLE-103-455\n  status: inferred\n  rule: test profile\n\
          framing:\n  cipher: aes-128-cfb128\n  padding: x923-16\n  compression: zlib-per-direction-sync-flush\n\
@@ -386,11 +386,11 @@ async fn walk_sends_a_square_and_prints_its_steps() {
             let got = seen.world.expect(msgs::WorldNetEvent::TYPE_ID).await;
             let event = msgs::WorldNetEvent::from_raw(&got.raw).expect("typed");
             assert_eq!(event.event_name, "MovementUpdate");
-            let params = choices::parse_net_event_params(&event.params.bytes).expect("params");
+            let params = trove_codec::netevent::parse_params(&event.params.bytes).expect("params");
             let Some(NetParam::Vec3f(position)) = params.first() else {
                 panic!("a position first: {params:?}");
             };
-            positions.push((event.entity_id, *position));
+            positions.push((event.entity_id, Vec3::from_array(*position)));
         }
         (server, seen, positions)
     });
@@ -482,8 +482,8 @@ async fn class_sends_set_class_and_prints_the_others_events() {
         (ENTITY, "SetClass")
     );
     assert_eq!(
-        choices::parse_net_event_params(&event.params.bytes),
-        Some(vec![NetParam::Int(11), NetParam::Uint(0)])
+        trove_codec::netevent::parse_params(&event.params.bytes),
+        Ok(vec![NetParam::Int(11), NetParam::Uint(0)])
     );
     let lines = json_lines(&output);
     let class = lines

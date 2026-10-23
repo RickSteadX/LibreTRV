@@ -92,7 +92,7 @@ async fn last_audit(admin: &mut AdminClient) -> AuditEntry {
 
 fn account(id: u64) -> AccountParams {
     AccountParams {
-        account: AccountRef(AccountId(id)),
+        account: AccountRef::Id(AccountId(id)),
     }
 }
 
@@ -187,7 +187,7 @@ async fn every_method_end_to_end_with_audit_rows() {
     assert_eq!(status.staged_rows.get("profile_meta"), Some(&1));
     let apply = |dry_run| {
         Request::ImportApply(ImportApplyParams {
-            account: AccountRef(staged_id),
+            account: AccountRef::Id(staged_id),
             mode: MergeMode::Merge,
             include_cornerstone: false,
             dry_run,
@@ -235,7 +235,7 @@ async fn every_method_end_to_end_with_audit_rows() {
     // import.skip on the never-imported account.
     let skipped: ImportStatus = admin
         .call_as(&Request::ImportSkip(ImportSkipParams {
-            account: AccountRef(other_id),
+            account: AccountRef::Id(other_id),
             confirm: true,
         }))
         .await
@@ -256,7 +256,7 @@ async fn every_method_end_to_end_with_audit_rows() {
     let audit_before = audit(&mut admin, 1000, None).await.len();
     for request in [
         Request::ImportSkip(ImportSkipParams {
-            account: AccountRef(allowed.id),
+            account: AccountRef::Id(allowed.id),
             confirm: true,
         }),
         Request::ImportArm(account(allowed.id.0)),
@@ -543,7 +543,7 @@ async fn denying_an_account_closes_its_session() {
     let mut admin = harness.admin().await;
     let _: AccountSummary = admin
         .call_as(&Request::AccountDeny(AccountParams {
-            account: AccountRef(AccountId(account)),
+            account: AccountRef::Id(AccountId(account)),
         }))
         .await
         .unwrap();
@@ -558,6 +558,7 @@ async fn the_world_port_range_caps_world_creation() {
     let store = Store::open(dir.path().join("troved.db")).unwrap();
     let server = troved::ServerBuilder::new(keys(), VERSION)
         .store(store)
+        .hub_entry(synthetic_entry())
         .world_ports(0, 1)
         .admin_socket(dir.path().join("a.sock"), None)
         .start()
@@ -580,4 +581,59 @@ async fn the_world_port_range_caps_world_creation() {
     let worlds: Vec<WorldSummary> = admin.call_as(&Request::WorldList).await.unwrap();
     assert_eq!(worlds.len(), 1, "nothing was created");
     server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_may_be_named_by_its_display_name() {
+    let mut harness = Harness::start_with(Options {
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    let mut admin = harness.admin().await;
+    let named = |name: &str| AccountParams {
+        account: AccountRef::Name(DisplayName::new(name).unwrap()),
+    };
+    // "Staged" in any case names the staged account, as its id does.
+    let accounts: Vec<AccountSummary> = admin.call_as(&Request::AccountList).await.unwrap();
+    let by_name: ImportStatus = admin
+        .call_as(&Request::ImportStatus(named("sTAGED")))
+        .await
+        .unwrap();
+    assert_eq!(by_name.account.id, accounts[0].id);
+    assert_eq!(by_name.state, ImportState::Staged);
+
+    // No account with the name: not found, and the refusal does not repeat it.
+    let missing = admin
+        .call(&Request::AccountDeny(named("Zqnobody")))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missing.contains("no account has that display name"),
+        "{missing}"
+    );
+    assert!(!missing.contains("Zqnobody"), "{missing}");
+
+    // Two accounts with one name: refused, naming neither; by id each still works.
+    let second: AccountSummary = admin
+        .call_as(&Request::AccountAllow(AccountAllowParams {
+            glyph_account_id: GlyphAccountId::new("800000000000309").unwrap(),
+            display_name: Some(DisplayName::new("other").unwrap()),
+        }))
+        .await
+        .unwrap();
+    let shared = admin
+        .call(&Request::AccountDeny(named("Other")))
+        .await
+        .unwrap_err();
+    let shared = shared.rpc().unwrap();
+    assert_eq!(shared.code, AdminError::INVALID_PARAMS);
+    assert!(shared.message.contains("2 accounts"), "{shared}");
+    let denied: AccountSummary = admin
+        .call_as(&Request::AccountDeny(account(second.id.0)))
+        .await
+        .unwrap();
+    assert!(!denied.allowed);
+    harness.stop().await;
 }

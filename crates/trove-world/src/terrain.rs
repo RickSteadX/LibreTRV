@@ -25,6 +25,13 @@ pub trait TerrainGenerator: Send + Sync {
 
     /// Where players appear when they join.
     fn spawn(&self) -> Position;
+
+    /// The map columns the terrain is made of, when it is made of them
+    /// ([`crate::ColumnTerrain`]): the cells the client is shown and the columns it is sent
+    /// ([`crate::Instance::cell_at`], [`crate::Instance::column`]). `None` for other terrain.
+    fn columns(&self) -> Option<&crate::ColumnTerrain> {
+        None
+    }
 }
 
 /// Flat ground with an optional square plaza around spawn: the hub's terrain.

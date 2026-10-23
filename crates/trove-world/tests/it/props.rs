@@ -8,7 +8,7 @@ use trove_world::{
     RejectReason, Rotation, SessionId, WorldError, WorldFactory, WorldSpec,
 };
 
-use crate::common::{GLASS, Harness, RED, admin, content, options};
+use crate::common::{GLASS, Harness, RED, admin, content, ids, options};
 
 /// A hub spanning the whole `i32` range, without a protected centre, with small cornerstones.
 fn full_range_factory() -> Box<dyn WorldFactory> {
@@ -165,7 +165,7 @@ fn edits_at_the_corners_of_the_coordinate_range_survive_a_reload() {
     assert_eq!(t.store.chunk_edits().load_all(t.hub).unwrap().len(), 8);
 
     let content = content();
-    let mut registry = Registry::new(content, full_range_factory(), options());
+    let mut registry = Registry::new(content, full_range_factory(), options(), ids());
     let hub = registry.ensure_hub(&mut t.store).unwrap();
     let instance = registry.instance(hub).unwrap();
     for pos in corners {

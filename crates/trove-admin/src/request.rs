@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::types::{
-    Aabb, AccountRef, AreaId, DisplayName, GlyphAccountId, InvalidValue, MergeMode, MobName,
-    PendingToken, WorldKind, WorldName, WorldRef, check_free_text,
+    Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, DisplayName, Emote, EntityRef,
+    GlyphAccountId, InvalidValue, MergeMode, MobName, PendingToken, WorldKind, WorldName, WorldRef,
+    check_free_text,
 };
 use crate::wire::AdminError;
 
@@ -25,6 +26,9 @@ pub const PUPPET_ATTACK_MAX_SECONDS: f32 = 60.0;
 
 /// Most mobs one `puppet.act` `spawn` places, as an admin's `!spawn`.
 pub const PUPPET_SPAWN_MAX: u32 = 5;
+
+/// Largest radius of `puppet.act` `wander`, in blocks; ours.
+pub const PUPPET_WANDER_MAX: f32 = 32.0;
 
 /// Every method name, as it appears on the wire.
 pub const METHODS: [&str; 26] = [
@@ -405,10 +409,10 @@ pub enum PuppetAction {
     Shoot,
     /// Seek the nearest living mob it was shown and fight it, then the next, until told to stop.
     Fight,
-    /// Walk after an entity (a player or a mob).
+    /// Walk after an entity (a player or a mob), or a player by name.
     Follow {
-        /// The entity's id in the puppet's world.
-        entity: u64,
+        /// The entity's id in the puppet's world, or the name a player there is shown under.
+        entity: EntityRef,
     },
     /// Spawn mobs beside it, as an admin's `!spawn <mob> <count>`.
     Spawn {
@@ -419,6 +423,32 @@ pub enum PuppetAction {
     },
     /// Remove the spawned mobs of its world, as `!despawn`.
     Despawn,
+    /// Say a chat line to the real players of its world.
+    Say {
+        /// The line. troved never logs it.
+        text: ChatText,
+        /// The channel; `say` when absent.
+        #[serde(default)]
+        channel: ChatChannel,
+    },
+    /// Jump where it stands.
+    Jump,
+    /// Play an emote where it stands.
+    Emote {
+        /// The emote.
+        emote: Emote,
+    },
+    /// Switch to a class, by its file stem, granting it to the puppet's account first when it
+    /// does not own it.
+    Class {
+        /// The class.
+        class: ClassName,
+    },
+    /// Walk about at random within a radius of where it stands, until told otherwise.
+    Wander {
+        /// The radius, in blocks, above 0 and at most [`PUPPET_WANDER_MAX`].
+        radius: f32,
+    },
 }
 
 /// The wire form [`PuppetAction`] decodes from. Its actions without arguments are empty structs
@@ -427,17 +457,49 @@ pub enum PuppetAction {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ActionWire {
-    Goto { x: f32, y: f32, z: f32 },
-    Teleport { x: f32, y: f32, z: f32 },
-    Face { yaw_degrees: f32 },
+    Goto {
+        x: f32,
+        y: f32,
+        z: f32,
+    },
+    Teleport {
+        x: f32,
+        y: f32,
+        z: f32,
+    },
+    Face {
+        yaw_degrees: f32,
+    },
     Stop {},
-    Attack { seconds: f32 },
+    Attack {
+        seconds: f32,
+    },
     Ability {},
     Shoot {},
     Fight {},
-    Follow { entity: u64 },
-    Spawn { mob: MobName, count: u32 },
+    Follow {
+        entity: EntityRef,
+    },
+    Spawn {
+        mob: MobName,
+        count: u32,
+    },
     Despawn {},
+    Say {
+        text: ChatText,
+        #[serde(default)]
+        channel: ChatChannel,
+    },
+    Jump {},
+    Emote {
+        emote: Emote,
+    },
+    Class {
+        class: ClassName,
+    },
+    Wander {
+        radius: f32,
+    },
 }
 
 impl From<ActionWire> for PuppetAction {
@@ -454,6 +516,11 @@ impl From<ActionWire> for PuppetAction {
             ActionWire::Follow { entity } => Self::Follow { entity },
             ActionWire::Spawn { mob, count } => Self::Spawn { mob, count },
             ActionWire::Despawn {} => Self::Despawn,
+            ActionWire::Say { text, channel } => Self::Say { text, channel },
+            ActionWire::Jump {} => Self::Jump,
+            ActionWire::Emote { emote } => Self::Emote { emote },
+            ActionWire::Class { class } => Self::Class { class },
+            ActionWire::Wander { radius } => Self::Wander { radius },
         }
     }
 }
@@ -473,12 +540,18 @@ impl PuppetAction {
             Self::Follow { .. } => "follow",
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
+            Self::Say { .. } => "say",
+            Self::Jump => "jump",
+            Self::Emote { .. } => "emote",
+            Self::Class { .. } => "class",
+            Self::Wander { .. } => "wander",
         }
     }
 
     /// Checks the ranges the types cannot express: finite coordinates within
     /// [`PUPPET_COORDINATE_MAX`] of 0, a finite yaw, an attack of [`PUPPET_ATTACK_MIN_SECONDS`]
-    /// to [`PUPPET_ATTACK_MAX_SECONDS`], a spawn of 1 to [`PUPPET_SPAWN_MAX`] mobs.
+    /// to [`PUPPET_ATTACK_MAX_SECONDS`], a spawn of 1 to [`PUPPET_SPAWN_MAX`] mobs, a wander
+    /// radius above 0 and at most [`PUPPET_WANDER_MAX`].
     ///
     /// # Errors
     ///
@@ -510,6 +583,11 @@ impl PuppetAction {
             Self::Spawn { count, .. } if !(1..=PUPPET_SPAWN_MAX).contains(count) => Err(
                 InvalidValue::new(format!("count must be between 1 and {PUPPET_SPAWN_MAX}")),
             ),
+            Self::Wander { radius } if !(*radius > 0.0 && *radius <= PUPPET_WANDER_MAX) => {
+                Err(InvalidValue::new(format!(
+                    "radius must be above 0 and at most {PUPPET_WANDER_MAX}"
+                )))
+            }
             _ => Ok(()),
         }
     }
@@ -778,7 +856,7 @@ mod tests {
 
     fn account(id: u64) -> AccountParams {
         AccountParams {
-            account: AccountRef(AccountId(id)),
+            account: AccountRef::Id(AccountId(id)),
         }
     }
 
@@ -816,7 +894,7 @@ mod tests {
             ),
             (
                 Request::AccountResetProfile(AccountResetProfileParams {
-                    account: AccountRef(AccountId(3)),
+                    account: AccountRef::Id(AccountId(3)),
                     confirm: true,
                 }),
                 json!({"method": "account.reset_profile",
@@ -836,7 +914,7 @@ mod tests {
             ),
             (
                 Request::ImportApply(ImportApplyParams {
-                    account: AccountRef(AccountId(3)),
+                    account: AccountRef::Id(AccountId(3)),
                     mode: MergeMode::RemoteWins,
                     include_cornerstone: true,
                     dry_run: false,
@@ -847,7 +925,7 @@ mod tests {
             ),
             (
                 Request::ImportSkip(ImportSkipParams {
-                    account: AccountRef(AccountId(4)),
+                    account: AccountRef::Id(AccountId(4)),
                     confirm: true,
                 }),
                 json!({"method": "import.skip", "params": {"account": 4, "confirm": true}}),
@@ -909,7 +987,7 @@ mod tests {
             ),
             (
                 Request::PuppetAdd(PuppetAddParams {
-                    account: AccountRef(AccountId(3)),
+                    account: AccountRef::Id(AccountId(3)),
                     world: Some(WorldRef::Name(world_name("hub"))),
                     name: Some(DisplayName::new("Dummy").unwrap()),
                     visible: true,
@@ -1022,7 +1100,7 @@ mod tests {
         assert_eq!(mutating, expected);
 
         let dry_run = Request::ImportApply(ImportApplyParams {
-            account: AccountRef(AccountId(1)),
+            account: AccountRef::Id(AccountId(1)),
             mode: MergeMode::Merge,
             include_cornerstone: false,
             dry_run: true,
@@ -1050,7 +1128,7 @@ mod tests {
             Some(Value::Null),
             Some(json!({})),
             Some(json!({"account": 3, "dry_run": true})),
-            Some(json!({"account": "3"})),
+            Some(json!({"account": "me@example.com"})),
         ] {
             let err = Request::from_method_params("account.deny", params.clone()).unwrap_err();
             assert_eq!(err.code, AdminError::INVALID_PARAMS, "{params:?}");
@@ -1086,7 +1164,7 @@ mod tests {
         );
         let skip = |confirm| {
             Request::ImportSkip(ImportSkipParams {
-                account: AccountRef(AccountId(1)),
+                account: AccountRef::Id(AccountId(1)),
                 confirm,
             })
         };
@@ -1096,7 +1174,7 @@ mod tests {
         assert!(skip(true).validate().is_ok());
         let reset_profile = |confirm| {
             Request::AccountResetProfile(AccountResetProfileParams {
-                account: AccountRef(AccountId(1)),
+                account: AccountRef::Id(AccountId(1)),
                 confirm,
             })
         };
@@ -1185,7 +1263,9 @@ mod tests {
             (PuppetAction::Shoot, json!({"kind": "shoot"})),
             (PuppetAction::Fight, json!({"kind": "fight"})),
             (
-                PuppetAction::Follow { entity: 70_001 },
+                PuppetAction::Follow {
+                    entity: EntityRef::Id(70_001),
+                },
                 json!({"kind": "follow", "entity": 70_001}),
             ),
             (
@@ -1196,6 +1276,30 @@ mod tests {
                 json!({"kind": "spawn", "mob": "tortoise_small", "count": 2}),
             ),
             (PuppetAction::Despawn, json!({"kind": "despawn"})),
+            (
+                PuppetAction::Say {
+                    text: ChatText::new("hello there").unwrap(),
+                    channel: ChatChannel::World,
+                },
+                json!({"kind": "say", "text": "hello there", "channel": "world"}),
+            ),
+            (PuppetAction::Jump, json!({"kind": "jump"})),
+            (
+                PuppetAction::Emote {
+                    emote: Emote::Dance,
+                },
+                json!({"kind": "emote", "emote": "dance"}),
+            ),
+            (
+                PuppetAction::Class {
+                    class: ClassName::new("knight").unwrap(),
+                },
+                json!({"kind": "class", "class": "knight"}),
+            ),
+            (
+                PuppetAction::Wander { radius: 6.0 },
+                json!({"kind": "wander", "radius": 6.0}),
+            ),
         ]
     }
 
@@ -1219,7 +1323,30 @@ mod tests {
             assert_eq!(decode_request(&line).unwrap(), (7, request));
             assert!(names.insert(kind), "{kind} sampled twice");
         }
-        assert_eq!(names.len(), 11, "every action is sampled");
+        assert_eq!(names.len(), 16, "every action is sampled");
+
+        // A player to follow by name.
+        assert_eq!(
+            serde_json::from_value::<PuppetAction>(json!({"kind": "follow", "entity": "Rick"}))
+                .unwrap(),
+            PuppetAction::Follow {
+                entity: EntityRef::Name(DisplayName::new("Rick").unwrap())
+            }
+        );
+
+        // A line goes on the say channel unless told otherwise, and its Debug keeps the text out.
+        let said =
+            serde_json::from_value::<PuppetAction>(json!({"kind": "say", "text": " hi "})).unwrap();
+        assert_eq!(
+            said,
+            PuppetAction::Say {
+                text: ChatText::new("hi").unwrap(),
+                channel: ChatChannel::Say,
+            }
+        );
+        let text = format!("{said:?}");
+        assert!(!text.contains("hi\""), "{text}");
+        assert!(text.contains("2 chars"), "{text}");
 
         // Whole numbers are coordinates too.
         assert_eq!(
@@ -1288,6 +1415,34 @@ mod tests {
                 "puppet.act",
                 json!({"puppet": 1, "action": {"kind": "follow", "entity": -2}}),
             ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "say", "text": "   "}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "say", "text": "a\u{1b}b"}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "say", "text": "x".repeat(201)}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "say", "text": "hi", "channel": "global"}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "emote", "emote": "moonwalk"}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "class", "class": "Knight"}}),
+            ),
+            (
+                "puppet.act",
+                json!({"puppet": 1, "action": {"kind": "jump", "height": 3}}),
+            ),
             ("puppet.list", json!({"all": true})),
         ] {
             let error = Request::from_method_params(method, Some(params.clone())).unwrap_err();
@@ -1298,7 +1453,7 @@ mod tests {
         assert_eq!(
             Request::from_method_params("puppet.add", Some(json!({"account": "#3"}))).unwrap(),
             Request::PuppetAdd(PuppetAddParams {
-                account: AccountRef(AccountId(3)),
+                account: AccountRef::Id(AccountId(3)),
                 world: None,
                 name: None,
                 visible: false,
@@ -1340,6 +1495,9 @@ mod tests {
         }
 
         for (bad, rule) in [
+            (act(PuppetAction::Wander { radius: 0.0 }), "radius"),
+            (act(PuppetAction::Wander { radius: 32.5 }), "radius"),
+            (act(PuppetAction::Wander { radius: f32::NAN }), "radius"),
             (goto(f32::NAN, 0.0, 0.0), "x must be"),
             (goto(0.0, f32::INFINITY, 0.0), "y must be"),
             (goto(0.0, 0.0, 1.0e6 + 1.0), "z must be"),

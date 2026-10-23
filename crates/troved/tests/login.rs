@@ -12,7 +12,7 @@ use trove_admin::{
     AccountParams, AccountRef, AdminError, AllowPendingParams, DisplayName, ImportSkipParams,
     ImportState, PendingToken, Request,
 };
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
 
 use support::*;
@@ -89,7 +89,7 @@ async fn unknown_then_pending_then_allowed_then_import_needed_then_skipped_then_
     // import.skip: imported with an empty profile, so the login is local.
     let status: ImportStatus = admin
         .call_as(&Request::ImportSkip(ImportSkipParams {
-            account: AccountRef(allowed.id),
+            account: AccountRef::Id(allowed.id),
             confirm: true,
         }))
         .await
@@ -112,7 +112,7 @@ async fn unknown_then_pending_then_allowed_then_import_needed_then_skipped_then_
     // A second skip is refused by the state machine.
     let error = admin
         .call(&Request::ImportSkip(ImportSkipParams {
-            account: AccountRef(allowed.id),
+            account: AccountRef::Id(allowed.id),
             confirm: true,
         }))
         .await
@@ -134,7 +134,7 @@ async fn an_armed_reimport_also_needs_the_relay() {
     let mut admin = harness.admin().await;
     let status: ImportStatus = admin
         .call_as(&Request::ImportArm(AccountParams {
-            account: AccountRef(trove_admin::AccountId(account)),
+            account: AccountRef::Id(trove_admin::AccountId(account)),
         }))
         .await
         .unwrap();
@@ -145,7 +145,7 @@ async fn an_armed_reimport_also_needs_the_relay() {
         .expect("an armed account is refused");
     let _: ImportStatus = admin
         .call_as(&Request::ImportCancel(AccountParams {
-            account: AccountRef(trove_admin::AccountId(account)),
+            account: AccountRef::Id(trove_admin::AccountId(account)),
         }))
         .await
         .unwrap();
@@ -160,7 +160,7 @@ async fn denied_accounts_are_refused() {
     let mut admin = harness.admin().await;
     let denied: AccountSummary = admin
         .call_as(&Request::AccountDeny(AccountParams {
-            account: AccountRef(trove_admin::AccountId(account)),
+            account: AccountRef::Id(trove_admin::AccountId(account)),
         }))
         .await
         .unwrap();
@@ -480,6 +480,7 @@ async fn ipv6_loopback_peers_are_checked_against_ipv6_networks() {
     let start = |db: &str, cidrs: Vec<ipnet::IpNet>| {
         troved::ServerBuilder::new(keys(), VERSION)
             .store_path(dir.path().join(db))
+            .hub_entry(synthetic_entry())
             .as_listen(vec!["[::1]:0".parse().unwrap()])
             .world_listen(vec!["::1".parse().unwrap()])
             .public_world_address("::1")

@@ -282,6 +282,11 @@ impl Position {
         Self { x, y, z }
     }
 
+    /// The coordinates as `[x, y, z]`.
+    pub const fn to_array(self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+
     /// Whether every coordinate is finite.
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()

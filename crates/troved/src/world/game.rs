@@ -13,20 +13,21 @@
 //!                                              or {0: 00 00, 1: 0} refused, closed
 //!   ... map-data connection, see mapdata.rs: WORLD_POST_LOGIN_ACK_ACK ...
 //!   WORLD_CHANNEL_JOIN {0: world id}, WORLD_CHANNEL_JOIN2 {0: 192}  ->
-//!                                          <-  WorldEntryContent::world_data (WORLD_DATA)
+//!                                          <-  HubEntry::world_data_messages (WORLD_DATA, spawns)
 //!   ... then the map data, on the map-data connection ...
 //!   WORLD_READY                            ->   the player enters the world (trove-world)
-//!                                          <-  WorldEntryContent::player_loaded (WORLD_LOCAL_PLAYER_LOADED)
+//!                                          <-  HubEntry::player_loaded_messages (services, WORLD_LOCAL_PLAYER_LOADED)
 //!                                          <-  WORLD_PLAYER_FULL_DATA of each player present
 //!   in game: MovementUpdate (answered by Confirm), SetClass (answered by the class-switch reply
-//!            and the own update with the class's abilities: a built player's rebuilt class, or
-//!            the class template's bar), the store's events of shop.rs, the game actions of
-//!            actions.rs (Ping, jumps, SetInput, mounts, interactions)
+//!            and the own update with the player's class rebuilt), the store's events of
+//!            shop.rs, the game actions of actions.rs (Ping, jumps, SetInput, mounts,
+//!            interactions), WORLD_COLUMN_REQUEST (the map column goes again, on the map data)
 //! ```
 //!
 //! troved sends `WORLD_DATA` at the first join, or at `WORLD_READY` if no join came, so it always
 //! precedes `WORLD_LOCAL_PLAYER_LOADED`. The map-data connection sends its map data only once
-//! `WORLD_DATA` and the rest of [`super::content::WorldEntryContent::world_data`] are out
+//! `WORLD_DATA` and the rest of the hub entry's world data
+//! ([`super::content::HubEntry::world_data_messages`]) are out
 //! ([`crate::sessions::WorldGrant::world_data_sent`]): in all three S1 world logins the official
 //! server sent `WORLD_DATA` about a second before the first map batch, and the client's
 //! `WORLD_READY` followed that batch (docs/research/s2b-s7a-login-anatomy.md section 4.1). The
@@ -62,7 +63,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace};
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
 use trove_entity::UpdateBuilder;
 use trove_store::{AccountId, mask_glyph_id};
@@ -70,7 +71,7 @@ use trove_world::{EntityId, SessionId};
 use zeroize::Zeroize;
 
 use super::actions::{self, Actions};
-use super::content::{PlayerProfile, WorldEntryContent};
+use super::content::{HubEntry, PlayerProfile};
 use super::host::{self, ClassRefusal, ClassSwitch, Join, TickGate};
 use super::{Instance, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
@@ -379,6 +380,7 @@ async fn handle(
             }
         }
         wire::WorldNetEvent::TYPE_ID => net_event(player, conn, entry, message).await?,
+        wire::WorldColumnRequest::TYPE_ID => column_request(player, conn, entry, &message),
         wire::WorldXcResponse::TYPE_ID => {
             debug!("WORLD_XC_RESPONSE although troved never challenges; ignored");
         }
@@ -388,10 +390,11 @@ async fn handle(
     Ok(())
 }
 
-/// The player enters its world at `WORLD_READY`: trove-world takes it in, then the entry
-/// content (`WORLD_LOCAL_PLAYER_LOADED`) and the players already there go out. The entry's own
-/// entity gets the player as trove-world took it in (name, class, position, owned classes) and
-/// fresh entity ids for what it embeds (the abilities of a generic profile).
+/// The player enters its world at `WORLD_READY`: trove-world takes it in, then the hub entry's
+/// messages after `WORLD_READY` (`WORLD_LOCAL_PLAYER_LOADED` among them) and the players already
+/// there go out. The own entity troved builds into the entry gets the player as trove-world took
+/// it in (name, class, position, owned classes) and fresh entity ids for what it embeds (its
+/// abilities, weapon and blocks).
 async fn enter(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -399,9 +402,9 @@ async fn enter(
     outbox: host::Outbox,
 ) -> Result<(), ConnError> {
     let shared = player.shared;
-    // The own entity's embedded entities (a generic profile's abilities) get their ids before the
-    // join, so that the others' view of the player names the same ones.
-    let embedded: Vec<u64> = (0..shared.content.embedded_entities())
+    // The own entity's embedded entities (its abilities, weapon and blocks) get their ids before
+    // the join, so that the others' view of the player names the same ones.
+    let embedded: Vec<u64> = (0..shared.hub_entry.embedded_entities())
         .map(|_| shared.next_entity_id())
         .collect();
     let join = Join {
@@ -446,7 +449,7 @@ async fn enter(
     entry.class = profile.as_ref().map(|p| p.active_class);
     context.profile = profile;
     context.embedded_ids = embedded;
-    conn.send_all(&shared.content.player_loaded(&context))
+    conn.send_all(&shared.hub_entry.player_loaded_messages(&context))
         .await?;
     conn.send_all(&present).await?;
     info!(
@@ -542,13 +545,13 @@ async fn game_action(
     for frame in &answer.own {
         conn.send_frame(frame).await?;
     }
-    // Leaving build mode puts the chosen block away for a player troved builds: no Placeable is
-    // bound outside build mode, as on the official entry (OBSERVED: slot type 9 at -1).
+    // Leaving build mode puts the chosen block away: no Placeable is bound outside build mode, as
+    // on the official entry (OBSERVED: slot type 9 at -1).
     if event.event_name == net_event::SET_MODE
         && params.first().and_then(net_event::Param::as_i64) == Some(0)
         && entry.placeable.take().is_some()
         && let Some(class) = entry.class
-        && let Some(body) = player.shared.content.equipment(class, None)
+        && let Some(body) = player.shared.hub_entry.equipment(class, None)
     {
         conn.send_all(&[equipment_update(player.entity.0, body)])
             .await?;
@@ -556,8 +559,8 @@ async fn game_action(
     Ok(())
 }
 
-/// `WORLD_ENTITY_UPDATE` of `entity` with the whole equipment component `body` (a built player's,
-/// [`WorldEntryContent::equipment`]).
+/// `WORLD_ENTITY_UPDATE` of `entity` with the whole equipment component `body`
+/// ([`HubEntry::equipment`]).
 fn equipment_update(entity: u64, body: Vec<u8>) -> RawMessage {
     let mut run = UpdateBuilder::new();
     run.push_raw(protocol::EQUIPMENT_COMPONENT, body);
@@ -582,6 +585,31 @@ async fn actions_due(
         conn.send_frame(&frame).await?;
     }
     Ok(())
+}
+
+/// `WORLD_COLUMN_REQUEST {0: x, 1: z}`: the client lacks the map column at that origin while it
+/// holds the four beside it (FACT, docs/research/protocol-map/world.md section 2.4). Posted to the
+/// world host without waiting, under the actions' bound, which sends the column again if the
+/// player holds it ([`super::host::WorldHost::column_requested`]); a request that does not decode
+/// or comes before the player entered its world is ignored, and the client asks again.
+fn column_request(player: &Player<'_>, conn: &Conn, entry: &mut Entry, message: &RawMessage) {
+    if !entry.joined {
+        trace!("WORLD_COLUMN_REQUEST before the player entered its world; ignored");
+        return;
+    }
+    match wire::WorldColumnRequest::from_raw_with(message, conn.parse_limits()) {
+        Ok(request) => {
+            // Fields 0 and 1: the origin's x and z (the schema keeps an extracted type's field names).
+            let origin = [
+                request.unknown_0.unwrap_or(0),
+                request.unknown_1.unwrap_or(0),
+            ];
+            entry
+                .actions
+                .post_column_request(player.shared, player.session, origin);
+        }
+        Err(error) => debug!(%error, "WORLD_COLUMN_REQUEST does not decode; ignored"),
+    }
 }
 
 /// A `MovementUpdate`: confirmed to the client with its own time, and posted to the world host
@@ -618,11 +646,10 @@ async fn movement(
         .await
 }
 
-/// `EquipItem (int global slot)`: the player chose the item in that inventory slot. For a player
-/// troved builds, a block of its block inventory becomes its Placeable binding and the player gets
-/// its equipment component with it (FACT: the client only asks, the authority writes 0x84;
-/// `FUN_1407c13f0`, docs/research/protocol-map/player-build.md section 2.5). Anything else is
-/// noted and ignored.
+/// `EquipItem (int global slot)`: the player chose the item in that inventory slot. A block of its
+/// block inventory becomes its Placeable binding and the player gets its equipment component with
+/// it (FACT: the client only asks, the authority writes 0x84; `FUN_1407c13f0`,
+/// docs/research/protocol-map/player-build.md section 2.5). Anything else is noted and ignored.
 async fn equip_item(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -637,7 +664,7 @@ async fn equip_item(
             None
         }
     };
-    let content = &player.shared.content;
+    let hub_entry = &player.shared.hub_entry;
     let (Some(slot), Some(class)) = (slot, entry.class) else {
         note_event(
             entry,
@@ -646,7 +673,7 @@ async fn equip_item(
         );
         return Ok(());
     };
-    if !content.holds_block(slot) {
+    if !hub_entry.holds_block(slot) {
         note_event(
             entry,
             name,
@@ -654,7 +681,7 @@ async fn equip_item(
         );
         return Ok(());
     }
-    let Some(body) = content.equipment(class, Some(slot)) else {
+    let Some(body) = hub_entry.equipment(class, Some(slot)) else {
         return Ok(());
     };
     entry.placeable = Some(slot);
@@ -666,8 +693,7 @@ async fn equip_item(
 
 /// A `SetClass`: the class is switched through the world host, and the switcher gets the
 /// class-switch reply ([`protocol::class_switch_reply`]) with the update of its own entity the
-/// switch makes: a built player's rebuilt class ([`built_class_update`]), otherwise the class
-/// template's ability bar where one exists ([`class_bar`], [`protocol::own_class_update`]).
+/// switch makes, its class rebuilt ([`built_class_update`]).
 async fn set_class(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -697,30 +723,19 @@ async fn set_class(
         return Ok(());
     };
     let session = player.session;
-    let content = &player.shared.content;
-    let builds = content.builds_players();
     let switched = player
         .shared
         .store
         .call_world(move |store, world| {
             let switch = world.switch_class(store, session, number)?;
-            // A built player's class is rebuilt from the player as the switch left it.
-            let profile = if builds {
-                world.player_profile(store, session)
-            } else {
-                None
-            };
+            // The class is rebuilt from the player as the switch left it.
+            let profile = world.player_profile(store, session);
             Ok::<_, ClassRefusal>((switch, profile))
         })
         .await;
     match switched {
         Ok(Ok((switch, profile))) => {
-            let update = if builds {
-                built_class_update(&**content, &switch, profile.as_ref())
-            } else {
-                class_bar(player, number)
-                    .map(|bar| protocol::own_class_update(player.entity.0, number, Some(&bar)))
-            };
+            let update = built_class_update(&player.shared.hub_entry, &switch, profile.as_ref());
             info!(
                 account = %player.account,
                 class = number,
@@ -745,44 +760,23 @@ async fn set_class(
     Ok(())
 }
 
-/// For a player troved builds, the update of its own entity after `switch`, a class switch or a
-/// purchase that made `profile.active_class` its class: the class's progression, body, animation
-/// set, head scale, ability bar, weapon and bindings ([`WorldEntryContent::class_switch`]), the
-/// abilities and the weapon with the ids [`ClassSwitch::ids`] names, which the others' view of
-/// the switch names too, in the order of the official update ([`host::class_switch_update`]).
-/// `None` for other content, without the player's profile, and when the class did not change:
-/// nothing is rebuilt then, so the client gets no id it holds already.
+/// The update of the player's own entity after `switch`, a class switch or a purchase that made
+/// `profile.active_class` its class: the class's progression, body, animation set, head scale,
+/// ability bar, weapon and bindings ([`HubEntry::class_switch`]), the abilities and the weapon
+/// with the ids [`ClassSwitch::ids`] names, which the others' view of the switch names too, in
+/// the order of the official update ([`host::class_switch_update`]). `None` without the player's
+/// profile, when the builder fails (a bug, logged), and when the class did not change: nothing
+/// is rebuilt then, so the client gets no id it holds already.
 fn built_class_update(
-    content: &dyn WorldEntryContent,
+    hub_entry: &HubEntry,
     switch: &ClassSwitch,
     profile: Option<&PlayerProfile>,
 ) -> Option<RawMessage> {
     if !switch.changed {
         return None;
     }
-    let components = content.class_switch(profile?, &switch.ids)?;
+    let components = hub_entry.class_switch(profile?, &switch.ids)?;
     Some(host::class_switch_update(switch.ids.entity, components))
-}
-
-/// The ability bar of class `class` for this player, with fresh ability ids
-/// ([`crate::world::content::ClassTemplates`]); `None` without class templates or without one
-/// for the class (logged once per process, without the class: the templates' classes are the
-/// capture's).
-fn class_bar(player: &Player<'_>, class: i64) -> Option<Vec<u8>> {
-    let templates = player.shared.class_templates.as_ref()?;
-    let Some(template) = templates.get(class) else {
-        if templates.first_miss() {
-            info!(
-                "a class switched to or bought that the class templates hold no ability bar for: \
-                 the player gets no abilities with it (logged once)"
-            );
-        }
-        return None;
-    };
-    let ids: Vec<u64> = (0..template.abilities())
-        .map(|_| player.shared.next_entity_id())
-        .collect();
-    templates.render(class, player.entity.0, &ids)
 }
 
 /// A store event ([`shop`]): lists and payment methods are answered at once, a purchase goes
@@ -805,11 +799,10 @@ async fn store_event(
         note_event(entry, name, "store event in another layout; ignored");
         return Ok(());
     };
-    let books = player.shared.product_books.as_deref();
     if let shop::Request::Purchase { product, currency } = &request {
         return purchase(player, conn, entry, product, currency).await;
     }
-    let answer = shop::answer(&request, books, player.entity.0);
+    let answer = shop::answer(&request, &player.shared.class_page, player.entity.0);
     if answer.is_empty() {
         note_event(
             entry,
@@ -822,12 +815,10 @@ async fn store_event(
     conn.send_all(&answer).await
 }
 
-/// `RequestPurchase` (module docs of [`shop`]): a class product grants and activates its class
-/// through the world host, and the buyer gets the grant's frames with the update of its own
-/// entity: a built player's rebuilt class, as after a switch ([`built_class_update`]), otherwise
-/// the class marked owned with the class template's ability bar where one exists ([`class_bar`],
-/// [`protocol::bought_class_update`]). Anything else gets the refusal form when the product books
-/// carry one.
+/// `RequestPurchase` (module docs of [`shop`]): a class product of the class page grants and
+/// activates its class through the world host, and the buyer gets the grant's frames with the
+/// update of its own entity, its class rebuilt as after a switch ([`built_class_update`]).
+/// Anything else gets S1's refusal form ([`shop::refusal`]).
 async fn purchase(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -836,23 +827,16 @@ async fn purchase(
     currency: &bytes::Bytes,
 ) -> Result<(), ConnError> {
     let own = player.entity.0;
-    let books = player.shared.product_books.as_deref();
-    let Some(key) = books.and_then(|books| books.class_of(product)) else {
-        let refused = books.and_then(|books| books.refused(product));
+    let Some(key) = player.shared.class_page.class_of(product) else {
         note_event(
             entry,
             shop::REQUEST_PURCHASE,
             "a purchase of something troved does not sell; refused",
         );
-        if let Some(refused) = refused {
-            conn.send(&protocol::purchase_update(own, refused)).await?;
-        }
-        return Ok(());
+        return conn.send(&shop::refusal(own, product)).await;
     };
     let key = key.to_owned();
     let session = player.session;
-    let content = &player.shared.content;
-    let builds = content.builds_players();
     let granted = player
         .shared
         .store
@@ -860,12 +844,8 @@ async fn purchase(
             let Some(switch) = world.purchase_class(store, session, &key)? else {
                 return Ok(None);
             };
-            // A built player's class is rebuilt from the player as the purchase left it.
-            let profile = if builds {
-                world.player_profile(store, session)
-            } else {
-                None
-            };
+            // The class is rebuilt from the player as the purchase left it.
+            let profile = world.player_profile(store, session);
             Ok::<_, ClassRefusal>(Some((switch, profile)))
         })
         .await;
@@ -883,15 +863,8 @@ async fn purchase(
     let bought = match granted {
         Some((switch, profile)) => {
             let class = switch.wire;
-            let (update, abilities) = if builds {
-                let update = built_class_update(&**content, &switch, profile.as_ref());
-                let abilities = update.is_some();
-                (update, abilities)
-            } else {
-                let bar = class_bar(player, class);
-                let update = protocol::bought_class_update(own, class, bar.as_deref());
-                (Some(update), bar.is_some())
-            };
+            let update = built_class_update(&player.shared.hub_entry, &switch, profile.as_ref());
+            let abilities = update.is_some();
             entry.class = Some(class);
             info!(
                 account = %player.account,
@@ -946,15 +919,15 @@ fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
     }
 }
 
-/// The entry content's world data, once per connection; the map-data connection's map data
-/// follows it (module docs).
+/// The hub entry's world data, once per connection; the map-data connection's map data follows
+/// it (module docs).
 async fn send_world_data(
     player: &Player<'_>,
     conn: &mut Conn,
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
     if !entry.world_data_sent {
-        conn.send_all(&player.shared.content.world_data(&player.context))
+        conn.send_all(&player.shared.hub_entry.world_data_messages(&player.context))
             .await?;
         entry.world_data_sent = true;
         player.world_data_sent.cancel();
@@ -969,8 +942,8 @@ mod tests {
     use trove_world::ClassId;
 
     use super::*;
-    use crate::world::content::testing::built;
-    use crate::world::content::{MinimalEntryContent, OwnIds};
+    use crate::world::content::OwnIds;
+    use crate::world::content::testing::{built, entry};
 
     /// A switch of entity 41 to the ice mage (wire number 6), its own entity embedding `embedded`.
     fn to_icemage(embedded: Vec<u64>, changed: bool) -> ClassSwitch {
@@ -1018,11 +991,11 @@ mod tests {
 
     #[test]
     fn a_built_players_own_update_is_ordered_and_named_as_the_others_see_it() {
-        let content = built::content(built::builder_of(&[0, 6]));
+        let hub_entry = entry::hub(built::builder_of(&[0, 6]));
         let profile = PlayerProfile::new("Zq", 6, [63.5, 85.0, 64.5]).with_owned(vec![0, 6]);
-        let embedded = content.embedded_entities() as u64;
+        let embedded = hub_entry.embedded_entities() as u64;
         let switch = to_icemage((900..900 + embedded).collect(), true);
-        let update = built_class_update(&content, &switch, Some(&profile)).unwrap();
+        let update = built_class_update(&hub_entry, &switch, Some(&profile)).unwrap();
 
         // The builder's bodies of the class, whole, in the official update's order: the bar first,
         // the class progression after the class inventory, the animation, the rig and the
@@ -1031,7 +1004,7 @@ mod tests {
         assert_eq!(entity, Some(41));
         let wires: Vec<u64> = own.iter().map(|(wire, _)| *wire).collect();
         assert_eq!(wires, [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178]);
-        let rebuilt = content.class_switch(&profile, &switch.ids).unwrap();
+        let rebuilt = hub_entry.class_switch(&profile, &switch.ids).unwrap();
         for (wire, body) in &own {
             let built = rebuilt.iter().find(|(w, _)| w == wire).unwrap();
             assert_eq!(body, &built.1, "{wire:#x}");
@@ -1051,7 +1024,7 @@ mod tests {
         // abilities and weapon: the switch's fresh ids.
         let others = host::class_switch_update(
             41,
-            content
+            hub_entry
                 .class_change_components(&profile, &switch.ids)
                 .unwrap(),
         );
@@ -1068,19 +1041,16 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_rebuilt_without_a_new_class_a_profile_or_a_builder() {
-        let content = built::content(built::builder_of(&[0, 6]));
+    fn nothing_is_rebuilt_without_a_new_class_or_a_profile() {
+        let hub_entry = entry::hub(built::builder_of(&[0, 6]));
         let profile = PlayerProfile::new("Zq", 6, [63.5, 85.0, 64.5]);
         let embedded: Vec<u64> = (900..908).collect();
         // The class the player had: the client holds these ids already.
         let same = to_icemage(embedded.clone(), false);
-        assert_eq!(built_class_update(&content, &same, Some(&profile)), None);
+        assert_eq!(built_class_update(&hub_entry, &same, Some(&profile)), None);
         let switch = to_icemage(embedded, true);
-        assert_eq!(built_class_update(&content, &switch, None), None);
-        assert_eq!(
-            built_class_update(&MinimalEntryContent, &switch, Some(&profile)),
-            None
-        );
+        assert_eq!(built_class_update(&hub_entry, &switch, None), None);
+        assert!(built_class_update(&hub_entry, &switch, Some(&profile)).is_some());
     }
 
     #[test]

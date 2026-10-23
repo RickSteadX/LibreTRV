@@ -1,18 +1,17 @@
-//! Synthetic map columns: flat ground columns built with trove-content's kiwi codec, a hub entry
-//! file (`troveps-world-entry/1`) that sends some of them, and a captured map-column file
-//! (`troveps-map-columns/1`) in the form `trovecap map-columns` writes. Every value is made up;
-//! nothing comes from a capture.
+//! Synthetic map columns: flat ground columns built with trove-content's kiwi codec, a shared hub
+//! entry file (`troveps-world-entry/2`, without the own entity, which troved builds) that sends
+//! some of them, and a captured map-column file (`troveps-map-columns/1`) in the form `trovecap
+//! map-columns` writes. Every value is made up; nothing comes from a capture.
 
 use std::path::Path;
 
 use bytes::Bytes;
-use trove_codec::generated::p1_103_455 as wire;
-use trove_codec::wire::{put_varint, zigzag_encode};
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage};
 use trove_content::kiwi::{self, Cell, ChunkCells, KiwiChunk, KiwiColumn};
 
 use super::base64;
-use super::profile::write_lines;
+use super::entry::write_lines;
 
 /// The own entity and the world of the synthetic entry.
 pub const OWN: u64 = 424_242;
@@ -117,29 +116,32 @@ fn message_line(phase: &str, message: &RawMessage, subst: &str) -> String {
     )
 }
 
-/// An entity blob: kind byte, zigzag id, then `rest`.
-fn blob(kind: u8, id: u64, rest: &[u8]) -> Vec<u8> {
-    let mut out = vec![kind];
-    put_varint(&mut out, zigzag_encode(id as i64));
-    out.extend_from_slice(rest);
-    out
+/// The shared hub entry file (`troveps-world-entry/2`) of ground columns at `ground` on `origins`
+/// (with owner 1 in field 4, without field 5), as [`write_shared_entry_columns`] writes it.
+pub fn write_shared_entry(path: &Path, origins: &[(i32, i32)], ground: usize) {
+    write_shared_entry_columns(path, &ground_columns(origins, ground));
 }
 
-/// A hub entry file: ground columns at `ground` on `origins` (with owner 1 in field 4, without
-/// field 5), the world object, the own entity.
-pub fn write_entry(path: &Path, origins: &[(i32, i32)], ground: usize) {
+/// Ground columns at `ground` on `origins`, with owner 1 in field 4, without field 5.
+fn ground_columns(origins: &[(i32, i32)], ground: usize) -> Vec<RawMessage> {
     let column = ground_blob(ground);
-    let columns: Vec<RawMessage> = origins
+    origins
         .iter()
         .map(|&(x, z)| troved::protocol::map_column(x, z, column.clone(), None, true))
-        .collect();
-    write_entry_columns(path, &columns);
+        .collect()
 }
 
-/// A hub entry file: the map columns `columns`, the world object, the own entity.
-pub fn write_entry_columns(path: &Path, columns: &[RawMessage]) {
+/// The shared hub entry file (`troveps-world-entry/2`) of the map columns `columns`, as `trovecap
+/// world-entry --without-own-entity` writes it: the columns, the world object, then the own
+/// `WORLD_LOCAL_PLAYER_LOADED` without its entity, marked as built by troved.
+pub fn write_shared_entry_columns(path: &Path, columns: &[RawMessage]) {
+    write_lines(path, &entry_lines(columns));
+}
+
+/// The lines of the shared hub entry file of `columns`.
+fn entry_lines(columns: &[RawMessage]) -> Vec<String> {
     let mut lines = vec![format!(
-        r#"{{"type":"meta","format":"troveps-world-entry/1","own_entity":{OWN},"complete":true,"missing":[]}}"#
+        r#"{{"type":"meta","format":"troveps-world-entry/2","own_entity":{OWN},"own_entity_source":"built","complete":true,"missing":[]}}"#
     )];
     for message in columns {
         lines.push(message_line("map_data", message, ""));
@@ -156,26 +158,19 @@ pub fn write_entry_columns(path: &Path, columns: &[RawMessage]) {
         &data,
         r#"{"field":0,"kind":"world"},{"field":1,"kind":"world_fixed64","at":1}"#,
     ));
-    let mut own = blob(0x00, OWN, b"\x09");
-    let at = own.len();
-    own.extend(OWN.to_le_bytes());
-    own.push(0x1e);
     let loaded = RawMessage {
         type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
-        fields: vec![RawField::uint(0, OWN), RawField::bytes(2, own)],
+        fields: vec![RawField::uint(0, OWN)],
     };
-    lines.push(message_line(
-        "player_loaded",
-        &loaded,
-        &format!(
-            r#"{{"field":0,"kind":"entity"}},{{"field":2,"kind":"entity_header"}},{{"field":2,"kind":"entity_fixed64","at":{at}}}"#
-        ),
-    ));
+    let mut line = message_line("player_loaded", &loaded, r#"{"field":0,"kind":"entity"}"#);
+    line.pop();
+    line.push_str(r#","own_entity":"built"}"#);
+    lines.push(line);
     lines.push(format!(
         r#"{{"type":"end","messages":{},"bytes":0}}"#,
         lines.len() - 1
     ));
-    write_lines(path, &lines);
+    lines
 }
 
 /// The `column` line of a captured ground column at `ground` on `(x, z)`, as `trovecap

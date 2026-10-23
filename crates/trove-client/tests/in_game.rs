@@ -206,10 +206,10 @@ async fn movement_goes_out_as_movement_update() {
         assert_eq!(event.entity_id, ENTITY);
         assert_eq!(event.event_name, "MovementUpdate");
         assert_eq!(event.event_constant, Some(28));
-        let params = choices::parse_net_event_params(&event.params.bytes).expect("params");
+        let params = trove_codec::netevent::parse_params(&event.params.bytes).expect("params");
         assert_eq!(params.len(), 4);
-        assert_eq!(params[0], NetParam::Vec3f(step.position));
-        assert_eq!(params[1], NetParam::Vec3f(step.velocity));
+        assert_eq!(params[0], NetParam::Vec3f(step.position.to_array()));
+        assert_eq!(params[1], NetParam::Vec3f(step.velocity.to_array()));
         let (NetParam::F64(clock), NetParam::F32(interval)) = (&params[2], &params[3]) else {
             panic!("clock and interval: {params:?}");
         };

@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::time::Instant;
-use trove_codec::{Anomaly, FieldsError, split_messages_with};
+use trove_codec::{Anomaly, FieldsError, split_messages_hinted_with};
 use trove_frame::{FrameConfig, FrameError, FramingKeys, Segment, Strictness};
 
 use crate::choices::{self, Logout, Movement, NetEvent, Vec3, WorldAddress};
@@ -494,6 +494,29 @@ impl Session {
         result
     }
 
+    /// Asks for the map column at `(x, z)`, its origin in blocks, as the real client asks for a
+    /// column it lacks while it holds the four beside it (`WORLD_COLUMN_REQUEST`,
+    /// [`choices::column_request`]); the server sends it again on the map-data connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn request_column(&mut self, x: i32, z: i32) -> Result<(), ClientError> {
+        if self.failed {
+            return Err(ClientError::Ended);
+        }
+        self.machine.queue_column_request(x, z, Instant::now())?;
+        let result = async {
+            self.seal_outgoing()?;
+            self.flush_all().await
+        }
+        .await;
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
     /// Switches the player's class: `SetClass` with `(int class, uint 0)` ([`NetEvent::set_class`]),
     /// the class as its wire number ([`choices::CLASS_NUMBERS`]). The official server answers the
     /// switcher with `PlayInitSound`, `OnClassChangeComplete` and `OnSubclassChangeComplete`, which
@@ -681,8 +704,10 @@ impl Session {
         let flag = segment.flag;
         let mut count = 0usize;
         // The split counts each message's fields before it allocates them and stops after the
-        // frame's message limit, so a hostile payload costs at most the configured limits.
-        for split in split_messages_with(segment.payload, self.limits.parse_limits()) {
+        // frame's message limit, so a hostile payload costs at most the configured limits. It reads
+        // the Floats and Results the schema set names (`choices::msgs::HINTS`).
+        let limits = self.limits.parse_limits();
+        for split in split_messages_hinted_with(segment.payload, &choices::msgs::HINTS, limits) {
             count += 1;
             if count > self.limits.max_messages_per_frame {
                 return Err(ClientError::Limit {

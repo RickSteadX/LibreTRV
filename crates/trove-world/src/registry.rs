@@ -3,12 +3,20 @@
 //!
 //! The registry is the one place that changes instances, so it also keeps the invariants that span
 //! them: a session and an account are in at most one world, an account's cornerstone is placed in
-//! at most one world, and events never leave the instance they concern. Instances are loaded on
-//! demand through a [`WorldFactory`] (which supplies terrain and settings) and the store.
+//! at most one world, every entity id comes from one counter ([`EntityIds`]), and events never
+//! leave the instance they concern. Instances are loaded on demand through a [`WorldFactory`]
+//! (which supplies terrain and settings) and the store.
+//!
+//! It also holds each player's health ([`Registry::player_health`]) and keeps each loaded world's
+//! PvP and protection switches in force as the store holds them ([`Registry::set_pvp`],
+//! [`Registry::set_protection`]). The simulation runs here too (docs/refactor.md step 5.2): spawned
+//! mobs ([`Registry::spawn_mobs`], [`crate::mobs`]), the hits of a strike
+//! ([`Registry::strike`], [`crate::combat`]), and the tick that moves the mobs, lands their
+//! swings, heals hurt players and regrows worn blocks ([`Registry::tick`], [`crate::wear`]).
 //!
 //! Every method that touches the store takes `&mut Store`; troved holds the store behind its mutex
 //! and runs the registry off the async runtime (trove-store's crate docs), so blocking SQLite
-//! calls are fine here.
+//! calls are fine here. Time is an input: the methods that need it take `now`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -23,19 +31,23 @@ use trove_store::{
 
 use crate::block::{Block, BlockCatalog};
 use crate::class::ClassId;
+use crate::columns::COLUMN_EDGE;
+use crate::combat::{Dice, Strike, StrikeOutcome};
 use crate::content::WorldContent;
 use crate::cornerstone;
 use crate::error::{CornerstoneRejection, WorldError};
-use crate::events::{BlockChange, EntityId, Outgoing, SessionId};
+use crate::events::{BlockChange, EntityId, EntityIds, Outgoing, SessionId};
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::guard::Protection;
 use crate::instance::{
-    Arrival, EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
+    Arrival, EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };
+use crate::mobs::{MobSeed, MobView};
 use crate::objects::{ObjectSpec, ObjectView};
 use crate::provisional;
 use crate::terrain::FlatTerrain;
 use crate::voxels::{self, VoxelSet};
+use crate::wear::BlockTool;
 
 /// What a [`WorldFactory`] is asked to set up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +166,7 @@ impl Default for RegistryOptions {
 const MAX_NAME_CHARS: usize = 64;
 
 /// Who joins a world.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlayerSeed {
     /// The local account (troved resolves it from the login; never a Glyph id here).
     pub account: AccountId,
@@ -162,13 +174,23 @@ pub struct PlayerSeed {
     /// trove-store's display names it must be 1 to 64 characters, not blank, without `@` (never an
     /// email) and without control characters.
     pub name: Option<String>,
-    /// The entity id the player gets, when the host chooses it; `None` takes the instance's next
-    /// id. troved hands entity ids out at the world login, before the player enters, from one
-    /// counter for the whole process, so the id is known to the entry messages and unique across
-    /// worlds. A chosen id must not be 0 nor held by a player present
-    /// ([`WorldError::EntityInUse`]); the instance's own ids continue above the highest chosen one.
-    /// Keeping chosen ids unique over the instance's lifetime is the host's job.
+    /// The entity id the player gets, when the host chooses it; `None` takes the registry's next
+    /// id ([`EntityIds`]). troved hands entity ids out at the world login, before the player
+    /// enters, from a clone of the registry's counter, so the id is known to the entry messages
+    /// and unique across worlds. A chosen id must not be 0 nor held by a player present
+    /// ([`WorldError::EntityInUse`]); the registry's own ids continue above the highest chosen
+    /// one. Keeping chosen ids unique over the registry's lifetime is the host's job.
     pub entity: Option<EntityId>,
+    /// The player's maximum health, and its health on arrival ([`Registry::player_health`]):
+    /// finite and above 0 ([`WorldError::InvalidMaxHealth`]). [`PlayerSeed::new`] gives
+    /// [`provisional::DEFAULT_MAX_HEALTH`]; troved gives the maximum its hub entry's players have.
+    pub max_health: f64,
+    /// Whether the player receives map columns (troved: a player with a map-data connection; a
+    /// puppet has none). In a world that keeps column views ([`InstanceConfig::column_views`])
+    /// the registry keeps which columns such a player holds ([`crate::stream`]); a player that
+    /// receives none counts as holding every column ([`Instance::has_column`]). True by
+    /// [`PlayerSeed::new`].
+    pub columns: bool,
 }
 
 /// Checks an in-game name; the error does not repeat it, since a name that fails may be an email.
@@ -185,13 +207,23 @@ fn check_name(name: &str) -> Result<(), WorldError> {
 }
 
 impl PlayerSeed {
-    /// A seed with the account's display name and the instance's next entity id.
+    /// A seed with the account's display name, the registry's next entity id and
+    /// [`provisional::DEFAULT_MAX_HEALTH`], receiving map columns.
     pub fn new(account: AccountId) -> Self {
         Self {
             account,
             name: None,
             entity: None,
+            max_health: provisional::DEFAULT_MAX_HEALTH,
+            columns: true,
         }
+    }
+
+    /// This seed receiving map columns or not (see [`PlayerSeed::columns`]).
+    #[must_use]
+    pub fn with_columns(mut self, columns: bool) -> Self {
+        self.columns = columns;
+        self
     }
 
     /// This seed with an entity id the host chose (see [`PlayerSeed::entity`]).
@@ -200,6 +232,26 @@ impl PlayerSeed {
         self.entity = Some(entity);
         self
     }
+
+    /// This seed with the maximum health `max` (see [`PlayerSeed::max_health`]).
+    #[must_use]
+    pub fn with_max_health(mut self, max: f64) -> Self {
+        self.max_health = max;
+        self
+    }
+}
+
+/// What a protection switch changed ([`Registry::set_protection`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProtectionSwitch {
+    /// Whether the stored switch changed; an unchanged one writes no audit row.
+    pub changed: bool,
+    /// The sessions whose map columns go to them again, in the variant now in force, queued for
+    /// [`Registry::resend_due`]: every player of the world that receives map columns
+    /// ([`PlayerSeed::columns`]), in session order, when the switch in force changed and the world
+    /// keeps column views ([`InstanceConfig::column_views`], a terrain of map columns); none
+    /// otherwise.
+    pub resend: Vec<SessionId>,
 }
 
 /// Where a player asks to go.
@@ -309,9 +361,10 @@ pub struct ResetOutcome {
 /// The result of a player's placement of an object ([`Registry::place_object`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectPlacement {
-    /// The object, as stored.
+    /// The object, as stored, with the entity id it is shown with when a player was shown it.
     pub object: ObjectView,
-    /// [`crate::WorldEvent::ObjectPlaced`] for every player of the world, the placer included.
+    /// [`crate::WorldEvent::ObjectPlaced`] for every player of the world that holds its column,
+    /// the placer included.
     pub events: Vec<Outgoing>,
 }
 
@@ -333,7 +386,7 @@ pub struct ObjectsPlaced {
     /// block or an object, past [`crate::MAX_WORLD_OBJECTS`], or a path or rotation that cannot
     /// be stored.
     pub refused: usize,
-    /// The objects for every player of the world.
+    /// The objects for every player of the world that holds their columns.
     pub events: Vec<Outgoing>,
 }
 
@@ -382,6 +435,42 @@ pub struct UnstampOutcome {
     pub events: Vec<Outgoing>,
 }
 
+/// The result of [`Registry::spawn_mobs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobsSpawned {
+    /// The world they were born in.
+    pub world: WorldId,
+    /// The mobs, in spawn order.
+    pub mobs: Vec<MobView>,
+    /// The players told, in session order: their activations go to them
+    /// ([`Registry::activate_mobs`]).
+    pub told: Vec<SessionId>,
+    /// [`crate::WorldEvent::MobSpawned`] per mob for every player of the world.
+    pub events: Vec<Outgoing>,
+}
+
+/// The result of [`Registry::despawn_mobs`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobsRemoved {
+    /// How many mobs went, the dead ones not yet gone among them.
+    pub removed: usize,
+    /// [`crate::WorldEvent::MobRemoved`] per mob for every player of the world.
+    pub events: Vec<Outgoing>,
+}
+
+/// The result of one hit of the block tool on blocks ([`Registry::hit_blocks`]) or on placed
+/// objects ([`Registry::hit_objects`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolHits {
+    /// [`crate::WorldEvent::BlockDamaged`] per block or object hit, in the order asked, for every
+    /// player of the world, player by player.
+    pub events: Vec<Outgoing>,
+    /// What the hit wore out, in the order asked: it goes, as the authority's own tally makes it
+    /// go (troved takes a block away with [`Registry::break_block`], an object as its owner's or
+    /// an admin's). An object worn out before is worn out still.
+    pub worn_out: Vec<BlockPos>,
+}
+
 /// What a flush wrote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlushReport {
@@ -404,6 +493,10 @@ pub struct Registry {
     /// Cornerstone blobs whose save failed when their owner left; retried by every flush and
     /// used instead of the store's latest revision if the owner places the cornerstone first.
     pending_saves: BTreeMap<AccountId, Vec<u8>>,
+    /// Where every entity id comes from.
+    ids: EntityIds,
+    /// The dice for critical hits, one for every world ([`crate::combat`]).
+    dice: Dice,
 }
 
 impl fmt::Debug for Registry {
@@ -488,11 +581,14 @@ fn persist_class(store: &mut Store, account: AccountId, class: ClassId) -> Resul
 }
 
 impl Registry {
-    /// A registry with no instance loaded yet; call [`Registry::ensure_hub`] next.
+    /// A registry with no instance loaded yet; call [`Registry::ensure_hub`] next. Every entity id
+    /// it hands out comes from `ids`; a host that draws ids of its own keeps a clone of it, so
+    /// that they share one counter.
     pub fn new(
         content: Arc<WorldContent>,
         factory: Box<dyn WorldFactory>,
         options: RegistryOptions,
+        ids: EntityIds,
     ) -> Self {
         Self {
             content,
@@ -503,6 +599,8 @@ impl Registry {
             hub: None,
             cornerstone_hosts: BTreeMap::new(),
             pending_saves: BTreeMap::new(),
+            ids,
+            dice: Dice::default(),
         }
     }
 
@@ -511,6 +609,30 @@ impl Registry {
     /// The shared content tables.
     pub fn content(&self) -> &Arc<WorldContent> {
         &self.content
+    }
+
+    /// A fresh entity id from the registry's counter, for an entity the host keeps itself
+    /// (troved: the entities a class switch rebuilds).
+    pub fn next_entity_id(&self) -> EntityId {
+        self.ids.next()
+    }
+
+    /// The health of the player of `session`; `None` when it is in no world. Its maximum is the
+    /// one it joined with ([`PlayerSeed::max_health`]), and its current health is what the
+    /// others are shown of it (troved: field 22 of the health component in its arrival). The
+    /// registry changes it ([`Registry::strike`], [`Registry::tick`]).
+    pub fn player_health(&self, session: SessionId) -> Option<Health> {
+        let (_, instance) = self.located(session).ok()?;
+        instance.player_state(session).map(|player| player.health)
+    }
+
+    /// The entity id the placed object `id` of `world` is shown with ([`ObjectView::entity`]): the
+    /// one drawn from the registry's counter when a player was first shown it, else drawn now,
+    /// then the same while the object stands; its removal carries it
+    /// ([`crate::WorldEvent::ObjectRemoved`]). `None` when the world is not loaded or holds no
+    /// such object.
+    pub fn object_entity(&mut self, world: WorldId, id: ObjectId) -> Option<EntityId> {
+        self.instances.get_mut(&world)?.object_entity(id)
     }
 
     /// The hub, once [`Registry::ensure_hub`] has run.
@@ -748,6 +870,7 @@ impl Registry {
             setup.config,
             setup.generator,
             Arc::clone(&self.content),
+            self.ids.clone(),
         )?;
         self.instances.insert(world, instance);
         Ok(())
@@ -856,9 +979,16 @@ impl Registry {
     }
 
     /// Puts a session's player into a world (loading it if needed) with the class stored in its
-    /// profile (`profile_meta.active_class_id`), else the default class. The account must exist
-    /// and be allowed, neither the session nor the account may be in a world already, and a name
-    /// given in the seed must pass [`PlayerSeed`]'s rules.
+    /// profile (`profile_meta.active_class_id`), else the default class, and full health of the
+    /// seed's maximum. The account must exist and be allowed, neither the session nor the account
+    /// may be in a world already, and a name and a maximum health given in the seed must pass
+    /// [`PlayerSeed`]'s rules.
+    ///
+    /// The newcomer is told of the players present and the cornerstones placed; the placed objects
+    /// it is shown come after, from [`Registry::show_objects`]. In a world that keeps column views
+    /// it holds the entry's map columns from now on, and when its entry went out in the variant a
+    /// protection switch replaced since ([`Registry::entry_columns`]), those columns are queued to
+    /// go to it again ([`Registry::resend_due`]).
     pub fn join(
         &mut self,
         store: &mut Store,
@@ -868,6 +998,9 @@ impl Registry {
     ) -> Result<Vec<Outgoing>, WorldError> {
         if let Some(name) = &seed.name {
             check_name(name)?;
+        }
+        if !(seed.max_health.is_finite() && seed.max_health > 0.0) {
+            return Err(WorldError::InvalidMaxHealth);
         }
         if let Some(current) = self.world_of(session) {
             return Err(WorldError::SessionInUse {
@@ -902,6 +1035,8 @@ impl Registry {
                 name: seed.name.or(account.display_name),
                 class,
                 entity: seed.entity,
+                health: Health::full(seed.max_health),
+                columns: seed.columns,
             },
         )?;
         self.sessions.insert(session, world);
@@ -1109,7 +1244,8 @@ impl Registry {
     /// the world's bounds, inside a protected area or another player's cornerstone, on a cell
     /// that holds a block or an object, past [`crate::MAX_WORLD_OBJECTS`], or for a path or
     /// rotation that cannot be stored. The object is stored at once (a gameplay write, not
-    /// audited) and shown to every player of the world.
+    /// audited) and shown to every player of the world that holds its column
+    /// ([`Instance::has_column`]), with its entity id drawn when one does ([`ObjectView::entity`]).
     pub fn place_object(
         &mut self,
         store: &mut Store,
@@ -1140,8 +1276,7 @@ impl Registry {
                 owner: Some(account),
             },
         )?;
-        let object = ObjectView::from(stored);
-        let events = instance.add_object(object.clone());
+        let (object, events) = instance.add_object(ObjectView::from(stored));
         Ok(ObjectPlacement { object, events })
     }
 
@@ -1169,6 +1304,303 @@ impl Registry {
             .take_object(id)
             .ok_or(WorldError::UnknownSession(session))?;
         Ok(ObjectRemoval { object, events })
+    }
+
+    /// The placed objects of the world of `session`'s player that it is shown when it enters
+    /// (troved: right after its join and the players present): [`crate::WorldEvent::ObjectPlaced`]
+    /// per object in the columns it holds ([`Instance::has_column`]), in id order, each with its
+    /// entity id, drawn now for one never shown before ([`ObjectView::entity`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn show_objects(&mut self, session: SessionId) -> Result<Vec<Outgoing>, WorldError> {
+        Ok(self.located_mut(session)?.show_objects(session))
+    }
+
+    // ----- map columns (crate::stream) -----
+
+    /// troved's map-data connection sends the entry's map columns of `world` to the player of
+    /// `entity` before it joins: the variant they go out in, whether open (the protection switch
+    /// in force now), which the registry records for the player's join, so that a switch before
+    /// the join sends the player its columns again ([`crate::stream`]). `None`, and nothing
+    /// recorded, where the world is not loaded or keeps no column views.
+    pub fn entry_columns(&mut self, world: WorldId, entity: EntityId) -> Option<bool> {
+        self.instances
+            .get_mut(&world)?
+            .entry_columns(entity, None)
+            .map(|(open, _)| open)
+    }
+
+    /// The entry's map columns of `world` went to the player of `entity` in the variant `open`
+    /// names without [`Registry::entry_columns`] (troved: its map-data connection gave up waiting
+    /// for the store thread and sent the entry as captured, the protected variant). Recorded for
+    /// the player's join as [`Registry::entry_columns`] records; for a player that joined already
+    /// and holds columns, a variant other than the one in force queues its columns to go again,
+    /// and its session is returned ([`Registry::resend_due`]).
+    pub fn entry_columns_sent(
+        &mut self,
+        world: WorldId,
+        entity: EntityId,
+        open: bool,
+    ) -> Option<SessionId> {
+        self.instances
+            .get_mut(&world)?
+            .entry_columns(entity, Some(open))
+            .and_then(|(_, stale)| stale)
+    }
+
+    /// The next map columns the player of `session` is sent again after a protection switch
+    /// ([`Registry::set_protection`]) or a switch while it entered ([`Registry::join`]), at most
+    /// `budget` of them, nearest first: [`crate::WorldEvent::ColumnsDue`] in the variant in force,
+    /// then [`crate::WorldEvent::ObjectPlaced`] per placed object in them. A column it no longer
+    /// holds is left out. Nothing when nothing is queued, `budget` is 0 or the player is in no
+    /// world. troved asks for these before [`Registry::columns_due`].
+    pub fn resend_due(&mut self, session: SessionId, budget: usize) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.resend_due(session, budget))
+            .unwrap_or_default()
+    }
+
+    /// The player of `session` lacks the map column at `origin` (troved: the client's
+    /// `WORLD_COLUMN_REQUEST`, which it sends for a column within its view that it does not hold
+    /// while it holds the four beside it, FACT, docs/research/protocol-map/world.md section 2.4): a
+    /// column the player holds ([`crate::stream`]) is queued to go to it again ahead of the rest of
+    /// its re-send queue, and [`Registry::resend_due`] names it next. Returns whether it was
+    /// queued: not for an origin off the 16-block grid, a column the player does not hold (which
+    /// streaming sends when it is due), a player in no world or a world that keeps no column
+    /// views.
+    pub fn column_requested(&mut self, session: SessionId, origin: [i32; 2]) -> bool {
+        if origin.iter().any(|v| v.rem_euclid(COLUMN_EDGE) != 0) {
+            return false;
+        }
+        self.located_mut(session)
+            .is_ok_and(|instance| instance.column_requested(session, origin))
+    }
+
+    /// What map streaming sends the player of `session` now ([`crate::stream`];
+    /// [`InstanceConfig::stream`]): it forgets the columns it holds outside the circle of the
+    /// radius around its column, without an event, then gets the columns inside the circle it does
+    /// not hold, nearest first, at most `budget` of them ([`crate::WorldEvent::ColumnsDue`]), which
+    /// it holds from now on, then [`crate::WorldEvent::ObjectPlaced`] per placed object in them.
+    /// Nothing while it stands in the column where every column within the circle was sent,
+    /// without streaming, or for a player in no world. A `budget` of 0 (troved: its map-data
+    /// connection has no room) sends no column and keeps the player unsettled, so the next call
+    /// goes on.
+    pub fn columns_due(&mut self, session: SessionId, budget: usize) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.columns_due(session, budget))
+            .unwrap_or_default()
+    }
+
+    // ----- spawned mobs (crate::mobs) -----
+
+    /// Brings `count` mobs of `seed`'s kind into being at `now` beside the player of `session`
+    /// (troved: an admin's `!spawn`): at most one per offset of [`crate::mobs::MOB_OFFSETS`], each
+    /// on its block centre facing the player ([`crate::mobs::mob_place`]), with an entity id from
+    /// the registry's counter and the next one for its ability. Every player of the world is told
+    /// ([`crate::WorldEvent::MobSpawned`]); the mobs live in memory with the instance.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidMaxHealth`] for a seed whose health is not finite and above 0,
+    /// [`WorldError::UnknownSession`] for a player in no world, [`WorldError::TooManyMobs`] when
+    /// the world would keep more than [`crate::mobs::MAX_WORLD_MOBS`]; no id is drawn then.
+    pub fn spawn_mobs(
+        &mut self,
+        session: SessionId,
+        seed: MobSeed,
+        count: usize,
+        now: Instant,
+    ) -> Result<MobsSpawned, WorldError> {
+        if !(seed.max_health.is_finite() && seed.max_health > 0.0) {
+            return Err(WorldError::InvalidMaxHealth);
+        }
+        self.located_mut(session)?
+            .spawn_mobs(session, &seed, count, now)
+    }
+
+    /// The mobs `mobs` of `world` may act now (troved: their activation, sent 40 ms after their
+    /// births): [`crate::WorldEvent::MobActivated`] of each the world still keeps, to each of
+    /// `told` ([`MobsSpawned::told`]) still in it. A player who entered since was shown the mobs
+    /// activated already ([`Registry::show_mobs`]). Nothing for a world not loaded.
+    pub fn activate_mobs(
+        &self,
+        world: WorldId,
+        mobs: &[EntityId],
+        told: &[SessionId],
+    ) -> Vec<Outgoing> {
+        self.instances
+            .get(&world)
+            .map(|instance| instance.activate_mobs(mobs, told))
+            .unwrap_or_default()
+    }
+
+    /// The live mobs of the world of `session`'s player as a player who comes after their births
+    /// is shown them at `now` (troved: right after the players present, at its entry): per mob in
+    /// spawn order its birth ([`crate::WorldEvent::MobSpawned`]), its activation, then
+    /// [`crate::WorldEvent::MobMoved`] where it moved or moves, [`crate::WorldEvent::MobState`]
+    /// when it is not idle and [`crate::WorldEvent::MobHealth`] when it is hurt.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn show_mobs(&self, session: SessionId, now: Instant) -> Result<Vec<Outgoing>, WorldError> {
+        let (_, instance) = self.located(session)?;
+        Ok(instance.show_mobs(session, now))
+    }
+
+    /// Takes every spawned mob of the world of `session`'s player away (troved: `!despawn`), the
+    /// dead ones not yet gone among them, and tells every player of it where each was at `now`
+    /// ([`crate::WorldEvent::MobRemoved`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn despawn_mobs(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<MobsRemoved, WorldError> {
+        let (removed, events) = self.located_mut(session)?.despawn_mobs(now);
+        Ok(MobsRemoved { removed, events })
+    }
+
+    // ----- combat (crate::combat) -----
+
+    /// A strike of the player of `session` at `now` ([`crate::combat`]): the live mobs of its
+    /// world it reaches lose health, chase the attacker or die; in a world whose PvP switch is on,
+    /// the other players it reaches are hurt too, those `sees` accepts (troved: a hidden puppet is
+    /// no target of a client's). Each hit rolls the registry's dice for a critical hit, the mobs'
+    /// first, in spawn order, then the players', in session order. Every player of the world is
+    /// told ([`StrikeOutcome::events`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn strike(
+        &mut self,
+        session: SessionId,
+        strike: Strike,
+        now: Instant,
+        sees: &dyn Fn(EntityId) -> bool,
+    ) -> Result<StrikeOutcome, WorldError> {
+        let world = self
+            .world_of(session)
+            .ok_or(WorldError::UnknownSession(session))?;
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownSession(session))?;
+        instance.strike(session, strike, now, &mut self.dice, sees)
+    }
+
+    // ----- the tick -----
+
+    /// troved's tick, every [`crate::mobs::TICK`]: in every loaded world, each mob thinks and its
+    /// players are told what it does, the dead mobs whose time is up go away, the mobs' swings
+    /// land on players, hurt players heal and worn blocks regrow (the table at the top of
+    /// `events.rs` gives the events and their order).
+    pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
+        self.instances
+            .values_mut()
+            .flat_map(|instance| instance.tick(now))
+            .collect()
+    }
+
+    // ----- block wear (crate::wear) -----
+
+    /// A hit of the block tool at `now` on the block at `pos` of `world`, of `damage`, against the
+    /// block's maximum health `max`, both as troved works them out: the damage it does, at most
+    /// what the block has left (0 when it is worn out, `damage` is 0 or the world is not loaded).
+    /// The block regrows [`crate::wear::REGROW_AFTER`] after its last hit unless it goes first.
+    pub fn wear_block(
+        &mut self,
+        world: WorldId,
+        pos: BlockPos,
+        max: u32,
+        damage: u32,
+        now: Instant,
+    ) -> u32 {
+        self.instances
+            .get_mut(&world)
+            .map_or(0, |instance| instance.wear_block(pos, max, damage, now))
+    }
+
+    /// The block at `pos` of `world` was placed or taken away, or an object took its cell: its
+    /// wear ends without a regrowth.
+    pub fn forget_wear(&mut self, world: WorldId, pos: BlockPos) {
+        if let Some(instance) = self.instances.get_mut(&world) {
+            instance.forget_wear(pos);
+        }
+    }
+
+    /// One hit of the block tool `tool` at `now` by the player of `session` on the blocks at
+    /// `positions` (troved: `DamageBlocks`, within the host's reach; [`crate::wear`]). A cell a
+    /// placed object stands on is left to [`Registry::hit_objects`]. Every other block takes the
+    /// hit where the client's gates let the tool hit it, in the variant the world's protection
+    /// switch puts in force (FACT, docs/research/protocol-map/mining.md section 2.2): a block, not
+    /// air, whose kind's hardness the tool's power reaches, whose cell lacks wire bit 30, in a
+    /// column owned by no entity or by the player's. A hit does at most what the block has left of
+    /// its kind's maximum health ([`crate::block_kinds::max_health`]), a hit of nothing is no
+    /// event, and a block that reaches its maximum is worn out ([`ToolHits`]). Each regrows
+    /// [`crate::wear::REGROW_AFTER`] after its last hit unless it goes first. The world's
+    /// protected areas and cornerstones are no gate of the client's: they refuse the block's
+    /// removal ([`Registry::break_block`]), not its hits.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn hit_blocks(
+        &mut self,
+        session: SessionId,
+        positions: &[BlockPos],
+        tool: BlockTool,
+        now: Instant,
+    ) -> Result<ToolHits, WorldError> {
+        self.located_mut(session)?
+            .hit_blocks(session, positions, tool, now)
+    }
+
+    /// One hit of the block tool `tool` at `now` by the player of `session` on the placed objects
+    /// standing on `positions` (troved: the cells of a `DamageBlocks` that hold one, after their
+    /// blocks' part, [`Registry::hit_blocks`]): each the player may take, its own or any when
+    /// `takes_any` (troved: an admin's), wears down as a block does against
+    /// [`crate::wear::OBJECT_MAX_HEALTH`], until capture D5 shows the official pick-up. Whatever
+    /// reaches the maximum is worn out ([`ToolHits`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn hit_objects(
+        &mut self,
+        session: SessionId,
+        positions: &[BlockPos],
+        tool: BlockTool,
+        takes_any: bool,
+        now: Instant,
+    ) -> Result<ToolHits, WorldError> {
+        self.located_mut(session)?
+            .hit_objects(session, positions, tool, takes_any, now)
+    }
+
+    /// The block tool of `tool`'s power in the hands of the player of `session` takes the block at
+    /// `pos` away (troved: the client confirmed it broken, or [`Registry::hit_blocks`] wore it
+    /// out): an edit to air, refused as any edit is ([`Registry::edit_block`]). When the block
+    /// goes, the rest of its health goes to every player of the world as one last hit before the
+    /// change ([`crate::WorldEvent::BlockDamaged`], where the client's gates let the tool hit the
+    /// block and something was left), and its wear ends without a regrowth.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::edit_block`].
+    pub fn break_block(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        tool: BlockTool,
+    ) -> Result<EditApplied, WorldError> {
+        self.located_mut(session)?.break_block(session, pos, tool)
     }
 
     // ----- cornerstones -----
@@ -1337,7 +1769,7 @@ impl Registry {
     }
 
     /// Carries out a decision in one step for the same session: leaves the old world (with its
-    /// saves, as [`Registry::leave`]) and joins the new one with the same class and name.
+    /// saves, as [`Registry::leave`]) and joins the new one with the same class, name and health.
     pub fn transfer(
         &mut self,
         store: &mut Store,
@@ -1372,18 +1804,21 @@ impl Registry {
             .instances
             .get_mut(&decision.to)
             .ok_or(WorldError::UnknownWorld(decision.to))?;
-        // A transfer takes the target instance's next entity id: troved does not transfer yet
-        // (world changes wait for S7c), and a host that does passes its own id through a leave
-        // and a join instead.
-        let events = target.join(
+        // A transfer takes the registry's next entity id: troved does not transfer yet (world
+        // changes wait for S7c), and a host that does passes its own id through a leave and a
+        // join instead.
+        let mut events = target.join(
             session,
             Arrival {
                 account: player.account,
                 name: player.name,
                 class: player.class,
                 entity: None,
+                health: player.health,
+                columns: player.columns,
             },
         )?;
+        events.extend(target.show_objects(session));
         self.sessions.insert(session, decision.to);
         info!(session = %session, from = %decision.from, to = %decision.to, "player transferred");
         Ok(TransferOutcome { departure, events })
@@ -1483,6 +1918,61 @@ impl Registry {
         }
         self.retry_pending_saves(store, &mut report, &mut failure);
         failure.map_or(Ok(report), Err)
+    }
+
+    // ----- switches -----
+
+    /// Turns PvP on or off for `world`: stored first (trove-store audits it as `world.pvp` with
+    /// `actor` and `note`; the caller vouches for the actor, as for [`Registry::admin_stamp`]),
+    /// then in force in the loaded instance's row ([`Instance::world`]); a world not loaded takes
+    /// it from the store when it loads. Returns whether it changed; an unchanged switch writes no
+    /// audit row.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::Store`] when the world does not exist or the write fails; nothing changes
+    /// then.
+    pub fn set_pvp(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<bool, WorldError> {
+        let changed = store.worlds().set_pvp(actor, world, on, note)?;
+        if let Some(instance) = self.instances.get_mut(&world) {
+            instance.set_pvp(on);
+        }
+        Ok(changed)
+    }
+
+    /// Turns the official protection of `world` on or off as [`Registry::set_pvp`] turns PvP
+    /// (audited as `world.protection`). A world whose terrain is made of map columns goes to the
+    /// clients protected or opened as the switch says (troved: docs/flows.md section 3, step 6),
+    /// so when the switch in force changes, every column each of its players holds is queued to
+    /// go to it again, the nearest first ([`Registry::resend_due`]), and those players are named
+    /// ([`ProtectionSwitch::resend`]). The protected areas refuse edits either way.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::set_pvp`].
+    pub fn set_protection(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<ProtectionSwitch, WorldError> {
+        let changed = store.worlds().set_protection(actor, world, on, note)?;
+        let mut resend = Vec::new();
+        if let Some(instance) = self.instances.get_mut(&world)
+            && instance.set_protection(on)
+        {
+            resend = instance.queue_resends();
+        }
+        Ok(ProtectionSwitch { changed, resend })
     }
 
     // ----- admin -----
@@ -1682,7 +2172,8 @@ impl Registry {
         let mut placed = Vec::with_capacity(stored.len());
         let mut events = Vec::new();
         for object in stored.into_iter().map(ObjectView::from) {
-            events.extend(instance.add_object(object.clone()));
+            let (object, shown) = instance.add_object(object);
+            events.extend(shown);
             placed.push(object);
         }
         info!(world = %world, placed = placed.len(), refused, "objects placed for an admin");

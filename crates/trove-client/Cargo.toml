@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 trove-codec.workspace = true
+trove-entity.workspace = true
 trove-frame.workspace = true
 flate2.workspace = true
 tokio.workspace = true

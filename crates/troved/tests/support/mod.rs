@@ -1,6 +1,8 @@
 //! Shared test support: troved in-process on loopback with OS-assigned ports and arbitrary test
-//! keys, and a small protocol client built from trove-frame and trove-codec (not trove-client).
-//! The end-to-end tests drive troved with trove-client instead ([`e2e`]).
+//! keys, serving a synthetic hub entry whose players it builds from made-up class bodies unless a
+//! test brings its own entry ([`synthetic_entry`]), and a small protocol client built from
+//! trove-frame and trove-codec (not trove-client). The end-to-end tests drive troved with
+//! trove-client instead ([`e2e`]).
 //!
 //! Every value here is obviously fake: tickets are minted with `mint_local_ticket`, emails end
 //! in `example.invalid`, and the framing keys are made-up bytes.
@@ -9,7 +11,7 @@
 
 pub mod columns;
 pub mod e2e;
-pub mod profile;
+pub mod entry;
 pub mod store;
 
 use std::collections::VecDeque;
@@ -29,11 +31,14 @@ use trove_admin::{
     AccountAllowParams, AccountRef, AdminClient, DisplayName, GlyphAccountId, ImportSkipParams,
     Request,
 };
-use trove_codec::generated::p1_103_455 as wire;
-use trove_codec::{LocalTicket, Message, RawMessage, Secret, mint_local_ticket, split_messages};
+use trove_codec::generated::exe_103_457 as wire;
+use trove_codec::{
+    LocalTicket, Message, RawMessage, Secret, mint_local_ticket, split_messages_hinted,
+};
 use trove_frame::{Flag, FrameCodec, FramingKeys, OutFrame, Role};
 use trove_store::Store;
-use troved::protocol::{self, WorldAssignment};
+use troved::protocol;
+use troved::reading::{self, WorldAssignment};
 use troved::{Limits, RecordingNotifier, RunningServer, ServerBuilder, Timeouts};
 
 /// Upper bound for any single wait in a test.
@@ -91,23 +96,30 @@ pub struct Options {
     pub limits: Limits,
     pub allowed_cidrs: Option<Vec<IpNet>>,
     pub prepare: Option<Prepare>,
-    pub content: Option<Arc<dyn troved::WorldEntryContent>>,
+    /// The hub entry and the players troved builds into it; the synthetic one
+    /// ([`synthetic_entry`]) when `None`.
+    pub content: Option<Arc<troved::HubEntry>>,
     /// The class numbering; troved's default (the exe's class enum) when `None`.
     pub class_numbering: Option<troved::ClassNumbering>,
     /// Local account ids whose `!` chat lines are commands (`admin.chat_accounts`); none by
     /// default. A fresh store gives the first account it allows id 1.
     pub chat_accounts: Vec<i64>,
-    /// The mob births `!spawn` copies ([`spawn_templates`]); none by default.
+    /// The mobs `!spawn` brings into being (`troved::world::content::MobCatalog::synthetic` for
+    /// the observed births without an install); none by default, as on the placeholder content.
+    pub mobs: Option<Arc<troved::world::content::MobCatalog>>,
+    /// The mob births `!spawn` copied before docs/refactor.md step 4.2 ([`spawn_templates`]),
+    /// loaded but not used; none by default.
     pub spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     /// Map streaming (`world.map_stream`); off by default. Needs `content` with map columns.
     pub map_stream: Option<troved::MapStreamSettings>,
     /// The captured map columns past the entry's (`world.map_columns`); none by default. Needs
     /// `map_stream`.
     pub map_columns: Option<Arc<troved::CapturedColumns>>,
+    /// What lies past the hub's plaza (`world.map_beyond`, `world.map_seed`); troved's default,
+    /// ground generated with seed 0, when `None`.
+    pub map_beyond: Option<troved::MapBeyond>,
     /// The store's product books (`world.product_books`); none by default.
     pub product_books: Option<Arc<troved::world::content::ProductBooks>>,
-    /// The class templates (`world.class_templates`); none by default.
-    pub class_templates: Option<Arc<troved::world::content::ClassTemplates>>,
     /// The blueprints `!stamp` places; none by default.
     pub blueprints: Option<Arc<troved::Blueprints>>,
 }
@@ -122,11 +134,12 @@ impl Default for Options {
             content: None,
             class_numbering: None,
             chat_accounts: Vec::new(),
+            mobs: None,
             spawn_templates: None,
             map_stream: None,
             map_columns: None,
+            map_beyond: None,
             product_books: None,
-            class_templates: None,
             blueprints: None,
         }
     }
@@ -137,15 +150,23 @@ struct Settings {
     timeouts: Timeouts,
     limits: Limits,
     allowed_cidrs: Option<Vec<IpNet>>,
-    content: Option<Arc<dyn troved::WorldEntryContent>>,
+    content: Arc<troved::HubEntry>,
     class_numbering: Option<troved::ClassNumbering>,
     chat_accounts: Vec<i64>,
+    mobs: Option<Arc<troved::world::content::MobCatalog>>,
     spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     map_stream: Option<troved::MapStreamSettings>,
     map_columns: Option<Arc<troved::CapturedColumns>>,
+    map_beyond: Option<troved::MapBeyond>,
     product_books: Option<Arc<troved::world::content::ProductBooks>>,
-    class_templates: Option<Arc<troved::world::content::ClassTemplates>>,
     blueprints: Option<Arc<troved::Blueprints>>,
+}
+
+/// The hub entry troved's tests serve unless they bring their own: the synthetic one, whose
+/// players troved builds from made-up class bodies without an install, every class available
+/// (`HubEntry::synthetic`).
+pub fn synthetic_entry() -> Arc<troved::HubEntry> {
+    Arc::new(troved::HubEntry::synthetic(None).unwrap())
 }
 
 /// A running troved with a file database and an admin socket in temporary directories.
@@ -180,14 +201,15 @@ impl Harness {
                 timeouts: options.timeouts,
                 limits: options.limits,
                 allowed_cidrs: options.allowed_cidrs,
-                content: options.content,
+                content: options.content.unwrap_or_else(synthetic_entry),
                 class_numbering: options.class_numbering,
                 chat_accounts: options.chat_accounts,
+                mobs: options.mobs,
                 spawn_templates: options.spawn_templates,
                 map_stream: options.map_stream,
                 map_columns: options.map_columns,
+                map_beyond: options.map_beyond,
                 product_books: options.product_books,
-                class_templates: options.class_templates,
                 blueprints: options.blueprints,
             },
         };
@@ -211,15 +233,16 @@ impl Harness {
                     .map(|&id| trove_store::AccountId(id))
                     .collect(),
             )
+            .hub_entry(Arc::clone(&settings.content))
             .notifier(self.notifier.clone());
         if let Some(cidrs) = &settings.allowed_cidrs {
             builder = builder.allowed_cidrs(cidrs.clone());
         }
-        if let Some(content) = &settings.content {
-            builder = builder.entry_content(Arc::clone(content));
-        }
         if let Some(numbering) = &settings.class_numbering {
             builder = builder.class_numbering(numbering.clone());
+        }
+        if let Some(mobs) = &settings.mobs {
+            builder = builder.mobs(Arc::clone(mobs));
         }
         if let Some(templates) = &settings.spawn_templates {
             builder = builder.spawn_templates(Arc::clone(templates));
@@ -230,11 +253,11 @@ impl Harness {
         if let Some(columns) = &settings.map_columns {
             builder = builder.map_columns(Arc::clone(columns));
         }
+        if let Some(beyond) = settings.map_beyond {
+            builder = builder.map_beyond(beyond);
+        }
         if let Some(books) = &settings.product_books {
             builder = builder.product_books(Arc::clone(books));
-        }
-        if let Some(templates) = &settings.class_templates {
-            builder = builder.class_templates(Arc::clone(templates));
         }
         if let Some(blueprints) = &settings.blueprints {
             builder = builder.blueprints(Arc::clone(blueprints));
@@ -292,7 +315,7 @@ impl Harness {
             .unwrap();
         let status: ImportStatus = admin
             .call_as(&Request::ImportSkip(ImportSkipParams {
-                account: AccountRef(account.id),
+                account: AccountRef::Id(account.id),
                 confirm: true,
             }))
             .await
@@ -496,8 +519,8 @@ pub fn login_followup(glyph: u64, followup: u64) -> RawMessage {
         account_id: Some(glyph),
         followup_token: Some(followup),
         client_constant: Some(CLIENT_CONSTANT),
-        unknown_4: Some(true),
-        unknown_fields: Vec::new(),
+        unknown_4: Some(1),
+        ..Default::default()
     })
 }
 
@@ -528,7 +551,7 @@ pub fn world_login(glyph: u64, token: i64, nonce: i64, ticket: &LocalTicket) -> 
         session_nonce: nonce,
         signature: ticket.signature().clone(),
         ticket_xml: ticket.xml().clone(),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -555,7 +578,9 @@ pub struct Client {
     framed: Box<Framed<TcpStream, FrameCodec>>,
     inbox: VecDeque<RawMessage>,
     /// Mobs this client was shown ([`expect_mobs`]): what they do while alive (their net events
-    /// and entity updates, activations aside) is passed over, as their AI runs on its own clock.
+    /// and entity updates, activations aside) is passed over, as their AI runs on its own clock,
+    /// and so is what their hits do to the players, who always have health: the hit's health
+    /// events and the health updates while it comes back.
     pub mobs: std::collections::HashSet<u64>,
 }
 
@@ -649,7 +674,7 @@ impl Client {
                 None | Some(Err(_)) => return Some(Read::Closed),
                 Some(Ok(segment)) => {
                     assert!(segment.anomalies.is_empty(), "{:?}", segment.anomalies);
-                    for split in split_messages(segment.payload) {
+                    for split in split_messages_hinted(segment.payload, &wire::HINTS) {
                         self.inbox
                             .push_back(split.message.expect("server sent a malformed message"));
                     }
@@ -671,9 +696,10 @@ impl Client {
                 None | Some(Err(_)) => return None,
                 Some(Ok(segment)) => {
                     assert!(segment.anomalies.is_empty(), "{:?}", segment.anomalies);
-                    let messages: Vec<RawMessage> = split_messages(segment.payload)
-                        .map(|split| split.message.expect("server sent a malformed message"))
-                        .collect();
+                    let messages: Vec<RawMessage> =
+                        split_messages_hinted(segment.payload, &wire::HINTS)
+                            .map(|split| split.message.expect("server sent a malformed message"))
+                            .collect();
                     if !messages.is_empty() {
                         return Some(messages);
                     }
@@ -707,8 +733,13 @@ impl Client {
         }
     }
 
-    /// Whether `message` is something a shown mob does on its own (see [`Client::mobs`]).
+    /// Whether `message` is something a shown mob does on its own, or what its hits do to a
+    /// player (see [`Client::mobs`]).
     fn mob_chatter(&self, message: &RawMessage) -> bool {
+        use troved::world::net_event::{CANCEL_FISHING, DAMAGE_RECEIVED, SET_HEALTH_LOCAL};
+        if self.mobs.is_empty() {
+            return false;
+        }
         let about_mob = || {
             message
                 .field(0)
@@ -716,10 +747,17 @@ impl Client {
                 .and_then(|entity| u64::try_from(entity).ok())
                 .is_some_and(|entity| self.mobs.contains(&entity))
         };
+        let a_hit = || {
+            wire::WorldNetEvent::from_raw(message).is_ok_and(|event| {
+                [SET_HEALTH_LOCAL, DAMAGE_RECEIVED, CANCEL_FISHING]
+                    .contains(&event.event_name.as_str())
+            })
+        };
         match message.type_id {
-            wire::WorldNetEvent::TYPE_ID => about_mob(),
+            wire::WorldNetEvent::TYPE_ID => about_mob() || a_hit(),
             wire::WorldEntityUpdate::TYPE_ID => {
-                about_mob() && protocol::parse_object_activation(message).is_none()
+                (about_mob() && reading::parse_object_activation(message).is_none())
+                    || reading::parse_health_update(message).is_some()
             }
             _ => false,
         }
@@ -824,7 +862,7 @@ pub async fn as_login(harness: &Harness, glyph: u64, email: &str) -> Result<AsSe
             .read_frame_messages(TIMEOUT)
             .await
             .expect("the NET_NM messages of the login");
-        let assignment = frame.iter().find_map(protocol::parse_world_assignment);
+        let assignment = frame.iter().find_map(reading::parse_world_assignment);
         for message in &frame {
             assert_eq!(message.type_id, wire::NetNm::TYPE_ID, "only NET_NM");
         }
@@ -880,7 +918,8 @@ pub async fn world_login_flow(
         .await;
     let finished = conn.expect(wire::WorldLoginFinished::TYPE_ID).await;
     let typed = wire::WorldLoginFinished::from_raw(&finished).unwrap();
-    if typed.status.is_some() {
+    // The client fails the login on any result code but 0 (FACT, `protocol::world_login_refused`).
+    if typed.status.as_ref().is_some_and(|status| status.code != 0) {
         return Err((conn, finished));
     }
     Ok(WorldSession {
@@ -914,7 +953,7 @@ pub async fn mapdata_flow(
 /// Reads another player's arrival: `(entity, position, class)`.
 pub async fn expect_arrival(conn: &mut Client) -> (u64, [f32; 3], Option<i64>) {
     let message = conn.expect(wire::WorldPlayerFullData::TYPE_ID).await;
-    let shown = protocol::parse_player_full_data(&message).expect("a player");
+    let shown = reading::parse_player_full_data(&message).expect("a player");
     (
         shown.entity,
         shown.position.expect("a position"),
@@ -925,23 +964,49 @@ pub async fn expect_arrival(conn: &mut Client) -> (u64, [f32; 3], Option<i64>) {
 /// Reads a system line on the AS connection: its text.
 pub async fn expect_system_line(conn: &mut Client) -> String {
     let message = conn.expect(wire::NetNm::TYPE_ID).await;
-    protocol::parse_system_line(&message).expect("a system line")
+    reading::parse_system_line(&message).expect("a system line")
 }
 
 /// Reads `count` mob births: `(entity, asset path, position)` each, in order.
 pub async fn expect_mobs(conn: &mut Client, count: usize) -> Vec<(u64, String, [f32; 3])> {
-    let mut mobs = Vec::new();
+    expect_births(conn, count)
+        .await
+        .into_iter()
+        .map(|birth| (birth.entity, birth.asset_path, birth.position))
+        .collect()
+}
+
+/// A mob's birth as a test client reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Birth {
+    pub entity: u64,
+    pub asset_path: String,
+    /// Where its transform puts it.
+    pub position: [f32; 3],
+    /// The override list, field 1.
+    pub overrides: Vec<u8>,
+}
+
+/// Reads `count` mob births, in order, and remembers the mobs (see [`Client::mobs`]).
+pub async fn expect_births(conn: &mut Client, count: usize) -> Vec<Birth> {
+    let mut births = Vec::new();
     for _ in 0..count {
         let message = conn.expect(wire::WorldSpawnEntity::TYPE_ID).await;
-        let mob = protocol::parse_object_spawn(&message).expect("a mob");
+        let mob = reading::parse_object_spawn(&message).expect("a mob");
         conn.mobs.insert(mob.entity);
-        mobs.push((
-            mob.entity,
-            mob.asset_path.expect("an asset path"),
-            mob.position.expect("a position"),
-        ));
+        let overrides = message
+            .field(1)
+            .and_then(|field| field.value.as_bytes())
+            .expect("an override list")
+            .to_vec();
+        births.push(Birth {
+            entity: mob.entity,
+            asset_path: mob.asset_path.expect("an asset path"),
+            position: mob.position.expect("a position"),
+            overrides,
+        });
     }
-    mobs
+    births
 }
 
 /// Reads `count` activation updates: their entities, in order.
@@ -950,7 +1015,7 @@ pub async fn expect_activations(conn: &mut Client, count: usize) -> Vec<u64> {
     for _ in 0..count {
         let message = conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
         entities.push(
-            protocol::parse_object_activation(&message)
+            reading::parse_object_activation(&message)
                 .expect("an activation")
                 .0,
         );
@@ -963,7 +1028,7 @@ pub async fn expect_despawns(conn: &mut Client, count: usize) -> Vec<u64> {
     let mut entities = Vec::new();
     for _ in 0..count {
         let message = conn.expect(wire::WorldEntityPosition::TYPE_ID).await;
-        let entity = protocol::parse_object_despawn(&message).expect("an entity");
+        let entity = reading::parse_object_despawn(&message).expect("an entity");
         conn.mobs.remove(&entity);
         entities.push(entity);
     }
@@ -973,19 +1038,34 @@ pub async fn expect_despawns(conn: &mut Client, count: usize) -> Vec<u64> {
 /// Reads another player's class switch: `(entity, class)`.
 pub async fn expect_class_update(conn: &mut Client) -> (u64, i64) {
     let message = conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
-    protocol::parse_class_update(&message).expect("a class update")
+    reading::parse_class_update(&message).expect("a class update")
 }
 
 /// Reads another player's departure: its entity.
 pub async fn expect_departure(conn: &mut Client) -> u64 {
     let message = conn.expect(wire::WorldPlayerRemoved::TYPE_ID).await;
-    protocol::parse_player_removed(&message).expect("an entity")
+    reading::parse_player_removed(&message).expect("an entity")
 }
 
-/// Reads a transform update: `(entity, position, velocity)`.
+/// Reads a transform update: `(entity, position, velocity)`, after the `SetVelocity` of the same
+/// entity that goes before it when its velocity changed.
 pub async fn expect_moved(conn: &mut Client) -> (u64, [f32; 3], Option<[f32; 3]>) {
-    let message = conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
-    protocol::parse_transform_update(&message).expect("a transform update")
+    let mut message = conn.next().await;
+    let mut told = None;
+    if message.type_id == wire::WorldNetEvent::TYPE_ID {
+        let (entity, name, _) = server_event(&message);
+        assert_eq!(name, "SetVelocity", "a velocity before the transform");
+        told = Some(entity);
+        message = conn.next().await;
+    }
+    let moved = reading::parse_transform_update(&message).expect("a transform update");
+    if let Some(entity) = told {
+        assert_eq!(
+            entity, moved.0,
+            "the velocity and the transform of one entity"
+        );
+    }
+    moved
 }
 
 /// A server net event: `(actor, name, params)`, the actor checked to travel as a wire-3 varint.
@@ -1038,7 +1118,7 @@ pub fn set_class(actor: u64, class: i64) -> RawMessage {
         ),
         event_name: troved::world::net_event::SET_CLASS.to_owned(),
         event_constant: Some(troved::world::net_event::SET_CLASS_CONSTANT),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -1065,7 +1145,7 @@ pub fn movement_update_with(actor: u64, at: [f32; 3], velocity: [f32; 3], time: 
         ),
         event_name: troved::world::net_event::MOVEMENT_UPDATE.to_owned(),
         event_constant: Some(troved::world::net_event::MOVEMENT_CONSTANT),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -1127,7 +1207,7 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
     conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
-    let entity = protocol::parse_local_player_loaded(&loaded).unwrap();
+    let entity = reading::parse_local_player_loaded(&loaded).unwrap();
     assert_ne!(entity, 0);
     Player {
         glyph,

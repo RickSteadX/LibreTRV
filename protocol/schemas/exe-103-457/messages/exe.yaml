@@ -8863,22 +8863,24 @@ UNLOCK_ACHIEVEMENT:
     meaning is known.
   cite: "protocol/seeds/exe-103-457/messages.json; docs/research/protocol-map/messages.md"
 
-VIEW_SETTINGS:
+WORLD_COLUMN_REQUEST:
   fields:
     - num: 0
       name: unknown_0
       kind: int
       int: i32
       optional: true
+      notes: "the missing column's origin x, in blocks, a multiple of 16 (FACT, the builder)"
     - num: 1
       name: unknown_1
       kind: int
       int: i32
       optional: true
+      notes: "its origin z, in blocks"
   notes: >-
     Layout read from Trove_x64.exe of STABLE-103-457-A-339204: field numbers and kinds from the type's reader,
-    writer and descriptors (FACT); meanings UNKNOWN. Strings, bytes and results are marked personal until a
-    meaning is known.
+    writer and descriptors (FACT); the meaning from its builder (FACT, see the type's notes in types.yaml):
+    the client lacks the map column at (x, z) and holds the four beside it.
   cite: "protocol/seeds/exe-103-457/messages.json; docs/research/protocol-map/messages.md"
 
 WORLD_FULL:

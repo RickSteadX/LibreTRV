@@ -9,10 +9,10 @@ mod support;
 
 use std::time::Duration;
 
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Blob, Message, RawMessage};
-use troved::protocol;
 use troved::world::net_event::{self, Param};
+use troved::{protocol, reading};
 
 use support::*;
 
@@ -45,7 +45,7 @@ fn client_event(actor: u64, name: &str, params: &[Param], component: Option<u32>
         params: Blob::new("NetEventParams", net_event::encode_params(params)),
         event_name: name.to_owned(),
         event_constant: component,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -106,7 +106,7 @@ type Changed = ([i32; 3], (u16, u32, u16));
 /// The next `MAPDATA_BLOCK_CHANGE` on a map-data connection, cell by cell.
 async fn expect_block_change(conn: &mut Client) -> Vec<Changed> {
     let message = conn.expect(wire::MapdataBlockChange::TYPE_ID).await;
-    let (corner, cells) = protocol::parse_block_change(&message).expect("a block change");
+    let (corner, cells) = reading::parse_block_change(&message).expect("a block change");
     cells
         .into_iter()
         .map(|cell| {
@@ -180,7 +180,9 @@ async fn blocks_placed_and_broken_reach_both_players_and_the_plaza_puts_them_bac
         );
     }
 
-    // The block tool wears it down, both see the hit, then takes it away.
+    // The block tool wears it down and takes it away: the colour block holds 50 (FACT,
+    // docs/research/protocol-map/mining.md section 2.1), less than one hit of the tool (100 at
+    // troved's stat 14), so both see the hit of its 50 with the tool's power, then air.
     a.world
         .send(&begin(a.entity, 2, net_event::DELETE_BLOCK_ITEM))
         .await;
@@ -192,8 +194,14 @@ async fn blocks_placed_and_broken_reach_both_players_and_the_plaza_puts_them_bac
     let builder = a.entity;
     for player in [&mut a, &mut b] {
         let damage = expect_block_damage(&mut player.mapdata).await;
-        assert_eq!(damage, (placed, 60, Some(200), Some(builder)));
+        assert_eq!(damage, (placed, 50, Some(300), Some(builder)));
+        assert_eq!(
+            expect_block_change(&mut player.mapdata).await,
+            [(placed, AIR_CELL)]
+        );
     }
+    // The client's own confirm then finds air: the builder gets the cell again, nothing breaks
+    // twice.
     let target = [Param::Vec3([105, 85, 64])];
     a.world
         .send(&item_rpc(
@@ -205,12 +213,10 @@ async fn blocks_placed_and_broken_reach_both_players_and_the_plaza_puts_them_bac
             202,
         ))
         .await;
-    for player in [&mut a, &mut b] {
-        assert_eq!(
-            expect_block_change(&mut player.mapdata).await,
-            [(placed, AIR_CELL)]
-        );
-    }
+    assert_eq!(
+        expect_block_change(&mut a.mapdata).await,
+        [(placed, AIR_CELL)]
+    );
 
     // In the protected plaza: the builder alone gets the cell back, air where it placed, the
     // floor where it broke one.

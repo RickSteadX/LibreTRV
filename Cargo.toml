@@ -19,6 +19,7 @@ trove-proto-gen = { path = "crates/trove-proto-gen" }
 trove-schema = { path = "crates/trove-schema" }
 trove-store = { path = "crates/trove-store" }
 trove-world = { path = "crates/trove-world" }
+troved = { path = "crates/troved" }
 
 # runtime
 tokio = { version = "1.53", features = ["full"] }

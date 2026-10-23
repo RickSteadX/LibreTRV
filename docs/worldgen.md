@@ -1,0 +1,288 @@
+# World generation behind the plaza: a design
+
+A read-only design study (2026-10-23) for [refactor.md](refactor.md), "After the refactor". A scratch probe
+(kept outside the repository) read the live install's materials (103-457) and timed a prototype generator
+on synthetic columns. Markers as in the docs. The choices D1 to D5 at the end have defaults, chosen in
+refactor.md; the owner can change them.
+
+Status, 2026-10-23: built as written, with the defaults of refactor.md (D1 column edges, D3 the relief
+below, D4 no water and the hub's own look, D5 old edits stay). trove-world has the `worldgen` module and
+`ColumnSet::with_plaza`; troved builds the hub's model with it when `world.map_beyond` is `generated`, the
+default. `captured` keeps the path from before (D2), byte for byte: a unit test pins its output against
+the tree before this work. Tested on synthetic columns only. M1 to M10 have not run on the owner's capture
+yet (the env-gated test `private_plaza_measurements` in `crates/troved/src/world/columns.rs`), and the
+owner's check of section 4 is pending. Where the build differs from the text:
+
+- The recipe counts only solid cells without protection at the depths, the deep cell and the bottom
+  layers, so an air pocket or a plaza cell under the edge's ground never becomes a layer. A depth without
+  such cells takes the default recipe's cell, a bottom layer the deep cell.
+- `ColumnSet::with_plaza` takes the entry's origins without a column (the manifest's stubs) beside the
+  entry's and the file's columns.
+- `H0` is the lower median of the edge's ground heights. A mode's tie goes to the smallest (kind, data,
+  light).
+- Above the chunk that holds a column's highest ground, a generated column has no cells, as the flat
+  column has none there: those cells read as `AIR_CELL` (sky light 15), not as the copied air cell.
+- The summary's missing origins are the origins no captured column holds among the 8-neighbours of the
+  plaza's columns, and the holes no captured column holds.
+- When the entry's map data goes out as captured (the 1 s fallback of flows.md section 3, step 3), its
+  columns outside the plaza go out as captured too. An unfilled stub is left out then, so the client waits
+  for that column as before. The spawn-burst filter of section 1 is not built: M9 counts the entities first.
+
+## In short
+
+- The plaza is the connected block of protected captured columns around the spawn, holes included;
+  every other origin is generated.
+- The generator is a pure function of seed, plaza and position: a noise heightmap that meets the plaza's
+  outer ground at the seam, layers and light copied from the plaza's edge, the flat column's shells.
+- It takes the flat column's place in `ColumnSet`; a column is made on a memo miss.
+- New keys: `world.map_beyond` (`generated` by default) and `world.map_seed` (0 by default).
+
+## 1. The boundary
+
+What a capture holds (OBSERVED, hub capture of 2026-10-21, mining.md 2.4): of the entry's 62 columns, 49
+carry field 4 = 1 with field 5, each with cells of bit 30 or kind 23; 13 carry field 5 alone and no such
+cell. The entry holds 315,977 bit-30 and 272,583 kind-23 cells, the 931 captured columns past it 93,673
+and 79,919 more, so the protected area reaches past the entry (INFERRED); that file kept no owners. FACT
+(mining.md 2.2, 2.3): the client damages no cell with bit 30, no block harder than 300 (kind 23 has
+500), nothing in a column another id owns.
+
+troved's rule, at startup, over the entry's columns and those of `world.map_columns`:
+
+1. A column is protected when it applies an owner other than 0 or holds a cell with bit 30 or of kind
+   23. The cells decide where a file lacks field 4.
+2. The plaza is the 8-connected component of protected columns that holds the spawn's column (origin 48,
+   64 for `HUB_SPAWN_COLUMN`), plus every origin the outside cannot reach in 4-connected steps (holes).
+3. When the spawn's column is not protected (another hub, a synthetic entry), the plaza is the entry's
+   columns, as today, with a warning.
+4. Protected components away from the spawn's are generated over, and counted.
+
+The seam runs along column edges. Heights meet block by block (section 2). The plaza's records
+(placeables, block entities) stop with its columns. The entry's captured block changes (5 in the hub
+capture's entry) and block-entity updates (field 3, list 4) at generated origins are dropped, since they
+would write captured cells into generated ground. Spawn-burst entities standing in a generated column
+would float or sink; M9 counts them, and any there are left out. A manifest origin that no source holds
+gets a generated column, so the client no longer waits for it at "Entering World". Where the plaza runs
+into an origin the capture lacks, generated ground cuts it; the summary counts such origins and
+check-config warns.
+
+A boundary column keeps up to 15 blocks of the captured surroundings outside the wall. A cut at the
+wall's foot can come later (D1): flood from the generated side through the outer columns' cell columns
+without a protected cell, generate what it reaches, filter those records by position. M8 sizes it.
+
+## 2. The generator
+
+Deterministic on every run and machine: integer hashing (splitmix64), `f64` with add, subtract,
+multiply, divide, floor and round only (exact under IEEE 754; no `sin`, `exp`, `powf`, `mul_add`), loops
+over sorted coordinates. A change to the algorithm bumps the version in the profile id.
+
+The height at block column (x, z):
+
+    h = round(Hs + s * (H0 + A * n(x, z) - Hs)),   s = smoothstep(min(d, R) / R)
+
+- n: value noise with a quintic fade, 3 octaves (wavelengths λ, λ/2, λ/4; weights 1, 1/2, 1/4), in -1
+  to 1. Ours: λ 96 blocks, amplitude A 16 blocks, ramp R 48 blocks, h kept between the bottom layers + 4
+  and 240.
+- H0: the median ground height of the plaza's edge cells (M5); today's flat top when fewer than 32 have
+  ground.
+- d and Hs: the distance to the plaza and the seam height there, from the seam field.
+
+In the probe (synthetic, release; OBSERVED) far heights run 75 to 101 around H0 = 88, neighbours differ
+by 1 block at most, and a height costs about 90 ns.
+
+The seam field, made once at startup:
+
+1. Edge cells: the plaza's block columns with a 4-neighbour in a generated column.
+2. Their ground: the top solid cell after skipping air and the small deco kinds 8, 9, 34 and 106, when
+   it is unprotected and of a ground kind (1 dirt, 2 grass, 3 stone, 20 sand, 100 snow, 104 glowing
+   grass); otherwise none (the wall, a building).
+3. g: that ground clamped to H0 ± 16, or H0 without one, then averaged over the edge cells within 4
+   blocks, which smooths steps along the seam.
+4. A raster over the plaza's box widened by R holds per block column d (breadth-first from all edge
+   cells, 8 neighbours, so Chebyshev) and the g of the edge cell that reached it first (ties to the
+   lowest x, then z). Outside it s is 1. About 100,000 cells of 4 bytes.
+
+Layers are copied from the plaza's edge, as the flat column copies its layers; nothing from the capture
+goes into the code. Over the edge cells with ground the generator takes the most common cell (kind,
+data, light) at depth 0, at each depth 1 to 8, over depths 9 to 30 (the deep cell) and at each y from 0
+to 3, and the most common air cell 1 to 8 above the ground. A generated cell column is air above h, the
+depth cells down to the first depth whose mode is the deep cell, the deep cell, and at y 0 to 3 the bottom
+cells where they differ from it (bedrock if the hub has it; kind 15 is the third most common kind of the
+captures, OBSERVED s9 section 3). Data words keep bits 0 to 23 only, so no bit 30 and no rotation (FACT
+for the bit order, world.md 2.1). Without edge ground (synthetic tests): grass, three dirt, stone, all
+value 0 (the highlands variants), and air with light 0x0F.
+
+Light: open air takes the copied air cell, solids 0 (OBSERVED: low nibble 15 in 29.9 of 35.5 million air
+cells, 0 in all but 60,798 of 141 million solid ones, s9 section 3). A heightmap has no overhang; caves
+or trees later take what M7 shows for covered air.
+
+Shells come from `ColumnData::generated`, as for the flat column: version 29, stamp 0, no anchors, no
+records; each chunk gets the 78-byte fixed part of a captured chunk of its height and sort
+(`ShellTemplate::from_shells`, no records first, the plaza column with the most edge ground first) with
+its cell count set to its blocks (FACT: the client reads cells when that count is not 0).
+
+The tint (since 2026-10-23): a fixed part's first sixteen floats are two fields at the chunk's 8
+corners, first one field, then the other, corner `4 bx + 2 by + bz` (OBSERVED: neighbouring captured
+chunks hold the same values where they meet, M12), which the client takes into the chunk's look (FACT,
+research/protocol-map/world.md section 2.4). Copied, they broke the tint into squares at chunk edges
+(owner check O7 again, 2026-10-23, OBSERVED on a screenshot). A generated chunk takes them from
+`TintField`: per corner height, the plaza's value where the plaza has the corner, else the mean of the
+plaza's values at that height weighted by `1/d^4`, `d` the distance in corners. So the tint meets the
+plaza exactly and runs on smoothly, its neighbours agreeing at every shared corner. Not for the flat
+column of `map_beyond: captured`, which is one blob for every origin.
+
+Optional, both cheap:
+
+- Water at H0 - 6 in valleys, sand (kind 20, value 1: `natural/piratesand`, the install's only sand)
+  within 1 above it. Still water's data word and light are UNKNOWN (install: `gameplay/water` type 19
+  value 0, `deepwater` 0x10), so it waits for M11.
+- A biome look (D4). A terrain kind's data word is a variant the client indexes (FACT, mining.md 2.1,
+  health per variant), and the install's `placeable/block/natural/` items name one per biome (FACT,
+  read 2026-10-23), grass/dirt/stone: highlands 0/0/0, undead 1/1/1, peaceful 2/2/2, fae 4/3/3, dragon
+  5/4/4, frontier 6/5/5, candy 7/6/7, radiant 9/8/9, dino 12/10/15; tundra has stone 6 and snow (kind
+  100). The names match the exe's 18 `biome_*` world types and, as a cross-check only, the third-party
+  project's challenge biomes. The default copies the hub's own words.
+
+## 3. Integration
+
+trove-world:
+
+- A module `worldgen`: `GenSettings {seed}` with the constants above as consts, `Recipe`, `SeamField`,
+  and `Generator {settings, recipe, ground, seam, template}` with `height(x, z)`, `cell(x, y, z)`,
+  `column(origin) -> ColumnData` (its 16 × 16 heights, then `ColumnData::generated`) and `profile()`;
+  beside it a pure `plaza(columns, spawn) -> PlazaCut {kept, components, holes, missing}`.
+- `ColumnSet`: `beyond` becomes `enum Beyond {Flat(Arc<ColumnData>), Generated(Arc<Generator>)}`.
+  `ColumnSet::with_plaza(entry, captured, spawn, settings)` keeps the plaza's columns only, keeps every
+  entry origin in `entry_origins` (all go out at the entry) and returns a `PlazaSummary` of counts and
+  heights. `column()` and `columns()` stay the plaza's, so `tool_max_health` finds owner 0 behind it.
+- `ColumnTerrain`: `cell_at` asks the generator at an origin the set lacks, `top_solid_y` its `height`;
+  the spawn stays on the plaza. `encode_column` looks in the memo first and makes the column only on a
+  miss. A generated column has one memo key for both variants (`open_cell` changes none of its cells and
+  baked cells ignore the variant) and no owner (field 4 out, field 5 false). The profile id becomes
+  `columns/2 ... beyond=gen/1 seed=... h0=... recipe=<hash> seam=<hash>`.
+- Memory: the seam raster, recipe and template; columns live as blobs in the 64 MiB memo, about 1 KB
+  each in the probe. A column takes about 0.55 ms to make and 0.42 ms to encode (probe, release;
+  OBSERVED): a tick's 16 cost some 16 ms of the store thread on misses.
+- Optional: `ColumnViews::queue_resend` skips generated origins, whose bytes no switch changes.
+
+troved:
+
+- `HubModel` decodes the entry's and the file's columns as now and builds the set with `with_plaza`;
+  the block-entity updates of generated origins go.
+- `columns::entry_map_data` encodes every entry `WORLD_MAP_DATA` from the model (today an origin the
+  model lacks goes out as captured) and drops captured block changes at generated origins;
+  `fill_manifest` adds an empty `WORLD_MAP_DATA {x, z}` for a manifest origin no source holds, which the
+  model then fills.
+- `warm` also encodes the generated origins within the streaming radius of the spawn column, about 525
+  at 192, on up to 8 threads; tests use small radii.
+- Configuration: `world.map_beyond` (`generated` by default; `captured` keeps today's captured columns
+  and flat ground) and `world.map_seed` (an integer, 0 by default). `world.map_columns` stays: it brings
+  the plaza's columns past the entry; its other columns are counted and dropped. Startup and
+  check-config print the `PlazaSummary`.
+- Unchanged: streaming and unloading (origins only; a column sent again is the same bytes); the
+  protection switch (generated ground is open in both variants); edits and placed objects (baked in as
+  for the flat column); the spawn. Old edits behind the plaza keep their positions on the new ground;
+  the profile id changes and the world logs its warning (D5).
+
+Order: after O7 and the column deletion, M1 to M10, then trove-world, troved and the owner check;
+`captured` and the flat column go afterwards if the owner agrees (D2).
+
+## 4. Tests
+
+Synthetic only. trove-world:
+
+- `the_plaza_is_the_protected_columns_around_the_spawn`: a protected 3 × 3 (bit 30, kind 23, or an owner
+  alone), a hole, a ring outside, an island away; the 3 × 3 and the hole are kept; an unprotected spawn
+  falls back to the entry.
+- `generated_ground_is_deterministic`: same heights and blob twice, at negative and ±4096 origins;
+  another seed changes heights and the profile id.
+- `the_ground_meets_the_plaza_at_the_seam`: edge ground at 70 and 90; next to the plaza the height is
+  within 1 of the smoothed g, past R it varies within H0 ± A.
+- `generated_columns_follow_the_recipe`: cells by depth, light, no bit 30 or kind 23, cell counts, no
+  anchors or records, the template's fixed parts; the blob decodes to `to_kiwi`.
+- `cell_at_and_the_encoded_column_agree`, `one_blob_in_both_variants_without_an_owner`,
+  `the_memo_stays_within_its_budget`, `edits_in_generated_ground_are_baked_in`.
+
+troved: `map_stream.rs` walks a trove-client 400 blocks east from a synthetic plaza: the plaza's columns
+as the model encodes them, the rest generated, heights varying, the same bytes on a second connection;
+host tests for a refusal in generated ground and a protection switch; an `entry_map_data` test for the
+dropped block change and the manifest stub; config tests for both keys.
+
+Owner check: "Walk from the spawn out past the plaza's wall and keep going for a minute: is there grassy,
+rolling land behind the wall that meets it without a gap or a cliff, while the plaza looks as before?"
+
+## 5. Unknowns and measurements
+
+Results, run by hand on 2026-10-23 on the owner's hub capture (`private_plaza_measurements`; counts,
+heights and kinds only, OBSERVED):
+
+- M1: the entry's 64 columns are 51 owned with protected cells and 13 neither; of the map-column file's
+  931, 64 lie at the entry's origins, 64 more are owned with protected cells, 22 owned without, 292
+  neither, and 553 hold no owner fields.
+- M2, M3: 18 protected components; the spawn's has 68 columns (a 10 by 10 box, no holes), the other 17
+  are 1 or 2 columns each, 5 to 13 columns from the spawn's, and are generated over. No plaza column has a
+  neighbour the capture lacks. Of the entry, 51 columns stay and 13 are generated over; of the file, 17
+  stay and 850 go.
+- M4: the entry's manifest names 2 origins the entry lacks, both in the file; none is missing.
+- M5: 659 edge cells, 461 with ground, at heights 73 to 85 (p10 82, median 83, p90 84): H0 is 83, the flat
+  column's top. The edge cells without ground stand on kinds 6, 21 and 24 (the wall and its trim).
+- M6: grass (kind 2) at depth 0, dirt (1) at depths 1 to 6, stone (3) from depth 7 and as the deep cell,
+  kind 15 at y 0 and 1, kind 35 at y 2, stone at y 3; open air above the ground has sky light 15.
+- M7: covered air spreads its light from 0 to 15, 0 the most common.
+- M8: the plaza's 30 edge columns keep 1,719 cell columns of captured ground outside the wall (26 columns
+  1 to 63 each, 4 whole), which a cut at the wall's foot (D1) would replace.
+- M9: none of the entry's 5 block changes lies in generated ground; 519 of its 892 block-entity updates
+  do and are left out; 107 of the 385 spawned entities stand there and are left out (72 name no cell).
+- M10: every chunk height has one fixed part's colour and word among the plaza's chunks.
+- M12 (2026-10-23): the plaza's chunks agree at every shared corner, side by side 1,840 of 1,840 and
+  stacked 1,020 of 1,020, and the generated side of all 672 plaza faces against generated ground agrees
+  too. Over all 14,896 chunks of the hub capture: 99.6 % of the sideways pairs agree, every stacked one;
+  both fields spread over 0 to 1 (median 0.50 and 0.52), change 0.02 to 0.03 per corner sideways and up
+  to 0.24 between two heights.
+- Cost (release): the model in 0.07 s, the 693 columns within 192 blocks of the spawn encoded in 0.09 s.
+
+
+- U1, answered by the client's code (2026-10-23, research/protocol-map/world.md section 2.4): a chunk's
+  fixed part is two groups of eight floats and a colour copied into the chunk's look, a byte that picks
+  the default cells of a chunk without cells, a word and the cell count, which is only tested for zero;
+  none of it decides whether a chunk is drawn (INFERRED), so copied fixed parts read like captured ones.
+  The holes O7 found came from streaming (section 2.4 there: troved never sent a column twice, and
+  ignored the client's request for one). The floats are the tint, though, which copies broke into
+  squares; generated chunks take them from the plaza's corners now (the tint, section 2 above).
+- U2, UNKNOWN: whether the client uses the light word as sent, and what its upper 12 bits mean.
+- U3, UNKNOWN: what anchors do; if they place ground clutter, generated land looks bare.
+- U4, UNKNOWN: still water's data word and light (M11).
+- U5, INFERRED: the wall is made of protected cells (M5, M8).
+- U6, UNKNOWN: whether the capture holds the whole plaza (M2).
+- U7, INFERRED: a manifest origin takes any column at its position.
+- U8, INFERRED: the variant word sets a terrain kind's look (FACT for its health).
+- U9, UNKNOWN: the cost in a debug build with several walkers.
+
+Private measurements on the owner's hub capture (entry file and map-column file, read in place by an
+extension of the env-gated `private_entry_columns` and `private_map_columns`, run by hand): counts,
+heights and kinds only, no positions or data words, output to the terminal or `/dev/shm`.
+
+- M1: columns by source (entry, file) × owner (applied and not 0, not, unknown) × protected cells.
+- M2: protected components: count, sizes, Chebyshev distance in columns from the spawn's column; plaza
+  columns with a neighbour origin the capture lacks.
+- M3: holes filled; the plaza's box in columns; plaza columns; entry and file columns replaced.
+- M4: manifest origins no source holds.
+- M5: edge cells and how many have ground; ground heights (minimum, p10, median, p90, maximum) against
+  today's flat top; the tops of edge cells without ground.
+- M6: the recipe: kind of the most common cell at depths 0 to 8, 9 to 30 and at y 0 to 3, with counts and
+  whether each data word equals its depth's mode; the air light's low nibble and high bits.
+- M7: covered air (a solid above it): its low nibble and high bits.
+- M8: per plaza edge column, the cell columns the outside reaches without crossing a protected one.
+- M9: in generated columns: the entry's block changes, block-entity updates, spawn-burst entities.
+- M10: per height, plaza chunks with and without cells and with records; distinct colours and words of
+  their fixed parts.
+- M12: plaza chunks side by side and stacked that agree at their shared corners, and plaza faces
+  against generated ground whose generated side agrees.
+- M11 (water only): in S1's adventure-world columns (conn 255), kind-19 cells, their data words by count,
+  light nibbles and the kinds below; kind 20's data words.
+
+M5 checks H0 and sets A, M1 to M3 and M8 confirm the rule, M9 decides the entity filter.
+
+Decisions the owner may want a say in: D1, the cut at column edges or at the wall's foot; D2, whether the
+captured surroundings stay as an option once the check passes; D3, the relief (16 blocks up and down,
+hills about 100 blocks apart, 48 blocks of gentle ground next to the wall); D4, water and a biome look;
+D5, what happens to old edits behind the plaza.

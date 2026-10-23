@@ -29,7 +29,7 @@ sudo install -m 0640 -o root -g troved deploy/troved.example.yaml /etc/troved/tr
 sudoedit /etc/troved/troved.yaml
 ```
 
-Set at least `install.path`, the `listen` addresses and `world.public_world_address`. Every key is commented in `deploy/troved.example.yaml`. troved also reads the worlds' block palette and class table from the install at startup (`world.content: install`, read-only) and refuses to start when it cannot; `world.content: placeholder` exists for test installs without archives and is never for play.
+Set at least `install.path`, the `listen` addresses, `world.public_world_address` and `world.entry_content`, the hub entry: the `troveps-world-entry/2` file that `trovecap world-entry --without-own-entity` cuts from a redacted capture. Every key is commented in `deploy/troved.example.yaml`. troved also reads the worlds' block palette and class table from the install at startup (`world.content: install`, read-only) and refuses to start when it cannot; `world.content: placeholder` exists for test installs without archives and is never for play.
 
 The service can't see anything under `/home` except the game install, so the protocol files and the key material are installed outside it:
 
@@ -116,7 +116,7 @@ An allowed account's first entrance runs through the relay import (docs/03 §2.6
 
 The current troved build has no relay yet: it refuses a first entrance and logs why. For a test account, or to reach the hub before the relay exists (spike S4), `trovectl import skip <account> --yes` marks the account imported with an empty profile; a real import can follow later through `import arm` and `import apply`, whose merge policy keeps what was played locally in between.
 
-With the generic profile (`world.entry_content` and `world.profile_template` in `troved.yaml`, see the example file), every player enters with a scrubbed copy of a captured profile and owns one starter class. `trovectl account reset-profile <account> --yes` wipes an account's characters, inventory, collections and owned classes, after saving a snapshot in the database; its cornerstone stays. troved refuses it while the account is online. The account's next login starts from the starter class again.
+troved builds every player from the install's class files and its own records, into the hub entry of `world.entry_content`; a new player owns one starter class, `world.starter_class` (the knight by default). `trovectl account reset-profile <account> --yes` wipes an account's characters, inventory, collections and owned classes, after saving a snapshot in the database; its cornerstone stays. troved refuses it while the account is online. The account's next login starts from the starter class again.
 
 No timeout needs changing for S4. troved never drops a client for saying nothing (`timeouts.idle` is 0): the game client may send nothing at all once logged in. A client that vanished is found through TCP after `timeouts.dead_peer` (60 s). docs/flows.md section 6 lists what S4 checks.
 

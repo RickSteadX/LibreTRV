@@ -10,9 +10,9 @@ use std::sync::Arc;
 use trove_content::tables::{BlockPalette, ClassInfo, PaletteEntry};
 use trove_store::{AccountId, Actor, Store, WorldId};
 use trove_world::{
-    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EditApplied, EntityId, FlatWorlds,
-    Instance, Outgoing, PlayerSeed, Registry, RegistryOptions, SessionId, WorldContent, WorldError,
-    WorldEvent, WorldFactory,
+    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EditApplied, EntityId, EntityIds,
+    FlatWorlds, Instance, Outgoing, PlayerSeed, Registry, RegistryOptions, SessionId, WorldContent,
+    WorldError, WorldEvent, WorldFactory,
 };
 
 /// The 20 class file stems of build 103-455 (docs/research/s6-content-census.md §4).
@@ -138,6 +138,11 @@ pub fn options() -> RegistryOptions {
     }
 }
 
+/// A fresh counter of entity ids, from the first one the registry hands out.
+pub fn ids() -> EntityIds {
+    EntityIds::new(trove_world::provisional::FIRST_ENTITY_ID)
+}
+
 /// A store, a registry with the hub loaded, and helpers.
 pub struct Harness {
     pub store: Store,
@@ -172,7 +177,7 @@ impl Harness {
         factory: Box<dyn WorldFactory>,
         options: RegistryOptions,
     ) -> Self {
-        let mut registry = Registry::new(content, factory, options);
+        let mut registry = Registry::new(content, factory, options, ids());
         let hub = registry.ensure_hub(&mut store).unwrap();
         let next_glyph = store.accounts().list().unwrap().len() as u32 + 1;
         Self {

@@ -1,0 +1,101 @@
+//! A player as the hub entry gets it from troved's records ([`PlayerProfile`]), and the ids of its
+//! own entity ([`OwnIds`]).
+
+use std::fmt;
+
+/// A player as its own entity shows it ([`super::HubEntry::player_loaded_messages`]), and as the
+/// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name and the
+/// health out.
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PlayerProfile {
+    /// The in-game name (the account's display name); empty for an entry troved did not fill in.
+    pub name: String,
+    /// The active class's wire number (crate::world::classes).
+    pub active_class: i64,
+    /// The wire numbers of the classes the player owns, the active one included.
+    pub owned_classes: Vec<i64>,
+    /// Where the player stands.
+    pub position: [f32; 3],
+    /// Its facing, a yaw in radians.
+    pub facing: f32,
+    /// Its current health, for the others' view; `None` gives the content's maximum.
+    pub health: Option<f64>,
+}
+
+impl PlayerProfile {
+    /// A player named `name` in class `active_class` (a wire number), owning that class only,
+    /// at `position`, facing yaw 0, with no current health given.
+    #[must_use]
+    pub fn new(name: impl Into<String>, active_class: i64, position: [f32; 3]) -> Self {
+        Self {
+            name: name.into(),
+            active_class,
+            owned_classes: vec![active_class],
+            position,
+            facing: 0.0,
+            health: None,
+        }
+    }
+
+    /// This profile facing `yaw` (radians).
+    #[must_use]
+    pub fn facing(mut self, yaw: f32) -> Self {
+        self.facing = yaw;
+        self
+    }
+
+    /// This profile with `health` as its current health (`None`: the content's maximum).
+    #[must_use]
+    pub fn with_health(mut self, health: Option<f64>) -> Self {
+        self.health = health;
+        self
+    }
+
+    /// This profile owning `owned` (wire numbers) besides its active class.
+    #[must_use]
+    pub fn with_owned(mut self, owned: impl IntoIterator<Item = i64>) -> Self {
+        for class in owned {
+            if !self.owned_classes.contains(&class) {
+                self.owned_classes.push(class);
+            }
+        }
+        self
+    }
+}
+
+impl fmt::Debug for PlayerProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlayerProfile")
+            .field("name_chars", &self.name.chars().count())
+            .field("active_class", &self.active_class)
+            .field("owned_classes", &self.owned_classes.len())
+            .field("position", &self.position)
+            .field("facing", &self.facing)
+            .field("health", &self.health.map(|_| "given"))
+            .finish()
+    }
+}
+
+/// The ids of a player's own entity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnIds {
+    /// The player's entity id.
+    pub entity: u64,
+    /// Fresh ids for the entities its components embed (a built player's abilities, weapon and
+    /// blocks), [`super::HubEntry::embedded_entities`] of them, from troved's entity
+    /// counter; where one is missing, the builder makes one from the entity id.
+    pub embedded: Vec<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_of_a_profile_leaves_the_name_out() {
+        let text = format!("{:?}", PlayerProfile::new("Zqnamemarker", 3, [0.0; 3]));
+        assert!(!text.contains("Zqnamemarker"), "{text}");
+        assert!(text.contains("name_chars: 12"), "{text}");
+    }
+}

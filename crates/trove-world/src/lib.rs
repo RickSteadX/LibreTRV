@@ -1,7 +1,8 @@
 //! Game-world logic for troved: world instances (the hub and adventure worlds) and the registry
 //! that routes players between them, player presence, generated terrain, block edits and placed
 //! objects with protected areas, cornerstones and class switching (PLAN.md MVP criteria 2 to 5;
-//! requirements R2 to R5).
+//! requirements R2 to R5), and the simulation: spawned mobs, combat, players' health and the wear
+//! of damaged blocks.
 //!
 //! # Sans-IO and protocol-agnostic
 //!
@@ -14,7 +15,8 @@
 //! from the documents, each item marked with its source and INFERRED where the documents do not
 //! settle it, and every such choice lives in [`provisional`].
 //!
-//! Time is an input: [`Registry::flush_due`] takes `now`, so tests drive the clock.
+//! Time is an input: [`Registry::flush_due`], [`Registry::tick`] and the other methods that need
+//! it take `now`, so tests drive the clock.
 //!
 //! # What is verified
 //!
@@ -75,8 +77,42 @@
 //!
 //! Every type is `Send`. troved owns one [`Registry`] and runs it off the async runtime, on the
 //! thread that owns the store (blocking SQLite), with the outboxes that carry each session's
-//! events to its connection. It chooses the players' entity ids itself ([`PlayerSeed::entity`]),
+//! events to its connection. Every entity id comes from the registry's one counter
+//! ([`EntityIds`], given to [`Registry::new`]): placed objects draw theirs inside the registry
+//! when a player is first shown them ([`ObjectView::entity`]), mobs at their birth, and troved
+//! draws the players' from a clone of it at the world login ([`PlayerSeed::entity`]),
 //! so they are known before a player enters and unique across worlds.
+//!
+//! # Players' health and the switches
+//!
+//! A player's health lives with the player ([`Registry::player_health`]), full of the maximum its
+//! seed names when it joins ([`PlayerSeed::max_health`]). A world's PvP and protection switches are
+//! written to the store and put in force at once ([`Registry::set_pvp`],
+//! [`Registry::set_protection`]).
+//!
+//! # Mobs, combat and the tick
+//!
+//! The simulation troved's world host ran until docs/refactor.md step 5.2 lives here, and troved
+//! only turns its events into messages. An admin's mobs are born beside its player
+//! ([`Registry::spawn_mobs`], [`mobs`]) and live with their instance in memory. A player's strike
+//! hits them, and in a PvP world the other players ([`Registry::strike`], [`combat`]). The tick
+//! ([`Registry::tick`], every [`mobs::TICK`]) moves the mobs and lands their swings, heals hurt
+//! players and regrows the blocks the block tool wore. The registry decides the block tool's hits
+//! too, as the client does: which blocks and placed objects a hit wears and by how much, which it
+//! wears out, and the last hit of a block taken away ([`Registry::hit_blocks`],
+//! [`Registry::hit_objects`], [`Registry::break_block`], [`wear`]). The events say what happens
+//! ([`WorldEvent::MobSpawned`] and the variants after it); how it goes out on the wire, and which
+//! messages a client may miss, is troved's.
+//!
+//! # Map columns and streaming
+//!
+//! A world whose terrain is made of map columns ([`ColumnTerrain`]: the hub with its entry's
+//! columns) sends each column as its instance encodes it ([`Instance::column`]: the world's edits
+//! inside it, in the variant its protection switch puts in force), and keeps which columns each
+//! player holds ([`stream`], docs/refactor.md step 5.3). It decides which go to a player as it
+//! moves ([`Registry::columns_due`]) and which go again after a protection switch
+//! ([`Registry::resend_due`]), and placed objects reach the players who hold their column
+//! ([`Instance::has_column`]). troved encodes each column and keeps the flow control.
 //!
 //! # Example
 //!
@@ -87,8 +123,8 @@
 //! use trove_content::tables::ClassInfo;
 //! use trove_store::{Actor, Store};
 //! use trove_world::{
-//!     Block, BlockCatalog, BlockId, BlockKey, BlockPos, ClassCatalog, FlatWorlds, PlayerSeed,
-//!     Registry, RegistryOptions, SessionId, WorldContent, WorldEvent,
+//!     Block, BlockCatalog, BlockId, BlockKey, BlockPos, ClassCatalog, EntityIds, FlatWorlds,
+//!     PlayerSeed, Registry, RegistryOptions, SessionId, WorldContent, WorldEvent,
 //! };
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -103,7 +139,8 @@
 //! };
 //! let content = Arc::new(WorldContent::new(blocks, ClassCatalog::from_classes(&[knight])?));
 //! let factory = FlatWorlds::new(&content.blocks)?;
-//! let mut registry = Registry::new(content, Box::new(factory), RegistryOptions::default());
+//! let ids = EntityIds::new(1); // troved: above every id its hub entry uses
+//! let mut registry = Registry::new(content, Box::new(factory), RegistryOptions::default(), ids);
 //! registry.ensure_hub(&mut store)?;
 //!
 //! // An allow-listed account (trovectl, with the operator's peer credentials).
@@ -125,8 +162,10 @@
 #![warn(missing_docs)]
 
 mod block;
+pub mod block_kinds;
 mod class;
 mod columns;
+pub mod combat;
 mod content;
 mod cornerstone;
 mod edits;
@@ -135,39 +174,53 @@ mod events;
 mod geom;
 mod guard;
 mod instance;
+pub mod mobs;
 mod objects;
 pub mod provisional;
 mod registry;
+pub mod stream;
 mod terrain;
 pub mod voxels;
+pub mod wear;
+pub mod worldgen;
 
 pub use block::{
     BLOCK_ITEM_PREFIX, Block, BlockCatalog, BlockEntry, BlockId, BlockKey, COLOUR_TYPE, GLASS_TYPE,
     GLOW_TYPE, METAL_FLAGS, NearestBlock, colour_distance, stand_in, voxel_material,
 };
 pub use class::{ClassCatalog, ClassEntry, ClassId};
-pub use columns::{BaseColumn, COLUMN_EDGE, COLUMN_HEIGHT, ColumnTerrain, column_origin};
+pub use columns::{
+    AIR_CELL, BaseColumn, Beyond, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ColumnOverride,
+    ColumnSet, ColumnTerrain, ENCODED_COLUMNS_BYTES, EncodedColumn, FlatSummary, HARD_PLAZA_KIND,
+    KiwiShell, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, SKY_LIGHT, SOLID_LIGHT, ShellTemplate,
+    block_cell, column_index, column_origin, material_cell, open_cell,
+};
+pub use combat::{HitKind, Strike, StrikeOutcome};
 pub use content::WorldContent;
 pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE};
 pub use edits::FlushPolicy;
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
-pub use events::{BlockChange, EntityId, Outgoing, PlayerView, SessionId, WorldEvent};
+pub use events::{BlockChange, EntityId, EntityIds, Outgoing, PlayerView, SessionId, WorldEvent};
 pub use geom::{
     BlockPos, ChunkGeometry, ChunkPos, InvalidChunkGeometry, MAX_CHUNK_EDGE, Position, Rotation,
 };
 pub use guard::{EditTarget, Protection};
 pub use instance::{
-    EditApplied, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
+    EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };
+pub use mobs::{MobSeed, MobState, MobView};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use registry::{
     CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds, FlushReport,
-    MAX_STAMP_CELLS, ObjectPlacement, ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed,
-    Registry, RegistryOptions, ResetOutcome, SaveSummary, StampOutcome, TransferDecision,
-    TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget,
+    MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement, ObjectRemoval, ObjectsPlaced,
+    ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry, RegistryOptions, ResetOutcome,
+    SaveSummary, StampOutcome, ToolHits, TransferDecision, TransferOutcome, UnstampOutcome,
+    WorldFactory, WorldSpec, WorldTarget,
 };
+pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};
 pub use trove_store::ObjectId;
+pub use worldgen::{GenSettings, Generator, PlazaCut, PlazaSummary, TintField, plaza};
 
 #[cfg(test)]
 mod tests {
@@ -182,5 +235,9 @@ mod tests {
         assert_send::<Departure>();
         assert_send::<WorldContent>();
         assert_send::<ColumnTerrain>();
+        assert_send::<EntityIds>();
+        assert_send::<Health>();
+        assert_send::<MobView>();
+        assert_send::<StrikeOutcome>();
     }
 }

@@ -3,7 +3,7 @@
 //! It plays the server side of the conversation as the official server did in the S1 capture
 //! (docs/research/s2b-s7a-login-anatomy.md sections 1 to 5, docs/research/s1-gameplay-messages.md
 //! sections 3 to 5), built from `trove-frame` (`Role::Server`) and the generated messages of
-//! `trove-codec`'s `p1-103-455` set: the AS sends flag-0 frames only, the `NET_NM` sequence comes
+//! `trove-codec`'s `exe-103-457` set: the AS sends flag-0 frames only, the `NET_NM` sequence comes
 //! after the client's follow-up, world and map data send flag-1 frames except `WORLD_MAP_DATA` and
 //! `WORLD_PLAYER_FULL_DATA`, and there is no keepalive on world or map data. It never sends
 //! `WORLD_XC_CHALLENGE` except where a test checks that the client refuses one. It listens on
@@ -26,7 +26,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::codec::{Encoder, Framed};
 use trove_client::choices::{self, msgs};
 use trove_client::{ClientConfig, FramingKeys, NetEvent, NetParam, TestIdentity, Timeouts, Vec3};
-use trove_codec::{GlyphTicket, Message, RawField, RawMessage, RawValue, split_messages};
+use trove_codec::{GlyphTicket, Message, RawField, RawMessage, RawValue, split_messages_hinted};
 use trove_frame::{Flag, FrameCodec, FrameError, OutFrame, Role};
 
 /// Account id used by the tests (an obviously fake value).
@@ -172,7 +172,7 @@ impl ServerConn {
                 self.zlib_header = Some([head[0], head[1]]);
             }
             let mut types = Vec::new();
-            for split in split_messages(segment.payload.clone()) {
+            for split in split_messages_hinted(segment.payload.clone(), &msgs::HINTS) {
                 let raw = split
                     .message
                     .expect("server: client message is well formed");
@@ -399,7 +399,7 @@ pub fn resp2() -> RawMessage {
     msgs::AuthResp2 {
         followup_token: Some(FOLLOWUP_TOKEN),
         unknown_2: Some(RESP2_OTHER),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -425,7 +425,7 @@ pub fn world_info_for(address: &str, world_id: Option<i64>) -> RawMessage {
         world_kind: Some(HUB_KIND),
         unknown_6: Some(-1),
         unknown_7: Some(32),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -439,7 +439,7 @@ pub fn channel_joined(instance: &str, class: &str) -> RawMessage {
     nm(msgs::ChannelJoin {
         channel_name: instance.to_owned(),
         channel_class: Some(class.to_owned()),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -462,7 +462,7 @@ pub fn system_line() -> RawMessage {
         text: "$LS_MarkedOnline".into(),
         channel: "#INFO".to_owned(),
         unknown_10: None,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -472,9 +472,9 @@ pub fn social_list() -> RawMessage {
         entries: vec![msgs::SocialEntry {
             name: "player2".into(),
             id: Some(5),
-            unknown_7: Some(true),
+            unknown_7: Some(1),
             unknown_8: Some(6),
-            unknown_fields: Vec::new(),
+            ..Default::default()
         }],
         unknown_fields: Vec::new(),
     })
@@ -515,7 +515,7 @@ pub fn world_data() -> RawMessage {
     msgs::WorldData {
         world_id: Some(WORLD_ID),
         world: Bytes::from_static(&[0x00, 0x1e]),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -586,7 +586,7 @@ pub fn local_player_loaded(entity: u64) -> RawMessage {
             "ReflectionBody",
             entity_blob(entity, SPAWN),
         )),
-        unknown_fields: vec![],
+        ..Default::default()
     }
     .to_raw()
 }
@@ -624,7 +624,7 @@ pub fn entry_frame(entity: u64) -> Vec<RawMessage> {
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: components}`.
 pub fn entity_update(entity: u64, components: Vec<u8>) -> RawMessage {
     msgs::WorldEntityUpdate {
-        entity_or_container_id: RawValue::Varint(entity),
+        entity_or_container_id: i64::try_from(entity).expect("entity ids fit an i64"),
         state: Bytes::from(components),
         unknown_fields: Vec::new(),
     }
@@ -751,13 +751,13 @@ pub async fn as_login(conn: &mut ServerConn, assignment: &RawMessage) -> AsSeen 
                 unknown_fields: Vec::new(),
             }),
             nm(msgs::NmLoginQueue {
-                unknown_0: Some(true),
+                unknown_0: Some(1),
                 unknown_2: Some(-1),
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
             nm(msgs::NmRecvLogin {
                 cluster_name: CLUSTER.to_owned(),
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
         ],
     )
@@ -777,10 +777,10 @@ pub async fn as_login(conn: &mut ServerConn, assignment: &RawMessage) -> AsSeen 
             nm(msgs::NmUsername {
                 name: "player1".into(),
                 unknown_1: Some(77),
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
             nm(msgs::NmAck {
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
         ],
     )

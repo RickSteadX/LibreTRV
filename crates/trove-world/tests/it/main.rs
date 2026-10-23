@@ -2,16 +2,22 @@
 //! and, when present, the user's install (read-only).
 
 mod admin;
+mod block_tool;
 mod blueprint_colours;
 mod classes;
+mod columns;
+mod combat;
 mod common;
 mod cornerstones;
 mod edits;
 mod hub_layout;
+mod mobs;
 mod model;
 mod objects;
 mod persistence;
 mod presence;
 mod props;
 mod stamps;
+mod streaming;
+mod switches;
 mod transfer;

@@ -1,0 +1,773 @@
+//! The world host's pass-throughs: the admin socket's operations, troved's domain operations
+//! without a wire binding (`crate::world::ops`), and the admin chat commands (`crate::chat`).
+//!
+//! # Blueprint stamps
+//!
+//! An admin's `!stamp` ([`crate::chat`]) reaches [`WorldHost::stamp`] with a decoded blueprint:
+//! [`stamp::plan_stamp`] picks a block for each voxel and places the blueprint in front of the
+//! admin, and trove-world's [`Registry::admin_stamp`] writes the blocks through its guard as
+//! world edits, audited as the server with a note naming the account. The blueprint's entities
+//! become placed objects of the server ([`stamp::plan_stamp`], [`Registry::admin_place_objects`]),
+//! through the same guard. Every player of the world gets the changes as for an edit. The admin's
+//! last stamp is kept in memory for `!unstamp`
+//! ([`WorldHost::unstamp`], [`Registry::admin_unstamp`]), which puts back what each block held
+//! where nobody changed it since: the entry's own map cell where the terrain shows again, and
+//! removes the stamp's objects still there.
+//!
+//! # Spawned mobs
+//!
+//! An admin's `!spawn` ([`crate::chat`]) brings mobs into being beside its player
+//! ([`WorldHost::spawn_objects`]): trove-world decides where they stand, their ids (from its one
+//! counter of entity ids) and the bound per world ([`Registry::spawn_mobs`],
+//! [`trove_world::mobs`]), and the host builds each birth from the mob's prefab in the install as
+//! the mob catalog makes it ([`MobCatalog`], docs/refactor.md step 4.2; [`WorldHost::set_mobs`]),
+//! with the hub's biome tag in every world: troved's worlds have no biome of their own (the
+//! official adventure world's mobs carried theirs). The form-A [`protocol::object_spawn`] goes to
+//! every player of that world as a message that must not be missed, and the activation update
+//! ([`protocol::object_activation`]) follows [`protocol::ACTIVATION_DELAY`] later to the same
+//! players ([`WorldHost::activate_objects`], [`Registry::activate_mobs`]), as the official server
+//! sent them (docs/research/s7-spawn-and-chat.md sections 4 and 5). A player who enters later gets
+//! each birth and activation right after the players present, with where the mob is, its state
+//! and its health ([`Registry::show_mobs`]). `!despawn` ([`WorldHost::despawn_objects`]) takes
+//! them away and tells the players with [`protocol::object_despawn`]. The mobs live with their
+//! instance in memory and do not survive a restart.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use tracing::{debug, error, warn};
+use trove_content::blueprint::Blueprint;
+use trove_content::kiwi::Cell;
+use trove_store::{Aabb, AccountId, Actor, AreaId, ProtectedArea, Store, WorldId, WorldKind};
+use trove_world::{
+    Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
+    MobSeed, ObjectId, ObjectView, PlayerView, Position, Protection, SessionId, StampedCell,
+    TransferDecision, WorldError, WorldTarget,
+};
+
+use super::{Delivery, HostedWorld, WorldHost, block_of};
+use crate::protocol;
+use crate::world::build;
+use crate::world::content::{MOB_HEALTH, MobCatalog};
+use crate::world::stamp::{self, PlanError, QuarterTurn};
+
+/// Where a player stands, as `!where` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Whereabouts {
+    pub(crate) world: WorldId,
+    /// The world's name (the store's, safe to show).
+    pub(crate) name: String,
+    pub(crate) position: Position,
+    /// Players in the world, this one included.
+    pub(crate) players: usize,
+    /// Spawned mobs the world keeps.
+    pub(crate) objects: usize,
+}
+
+/// Why spawned objects were not placed or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ObjectRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("the world keeps {held} spawned objects, the most it keeps")]
+    Full { held: usize },
+    #[error("{mob} cannot be born from its prefab")]
+    Unspawnable { mob: &'static str },
+}
+
+/// Why `!pvp` or `!protection` did not answer or switch.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SwitchRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("the switch could not be stored: {0}")]
+    Store(WorldError),
+}
+
+/// An admin's last blueprint stamp, kept for `!unstamp` ([`WorldHost::stamp`]).
+#[derive(Debug, Clone)]
+pub(super) struct LastStamp {
+    world: WorldId,
+    /// The blueprint's name as the admin gave it (it passed the chat command's name check).
+    name: String,
+    /// What each changed block held before.
+    cells: Vec<StampedCell>,
+    /// The objects it placed.
+    objects: Vec<ObjectId>,
+}
+
+/// What a `!stamp` did ([`WorldHost::stamp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamped {
+    /// Where the blueprint's model origin went.
+    pub(crate) origin: [i32; 3],
+    pub(crate) rotation: QuarterTurn,
+    /// Blocks placed.
+    pub(crate) changed: usize,
+    /// Positions that held their block already.
+    pub(crate) unchanged: usize,
+    /// Blocks refused: protected, outside the world, or in a cornerstone.
+    pub(crate) refused: usize,
+    /// Anchor and marker voxels left out.
+    pub(crate) skipped: usize,
+    /// Voxels no block stands for.
+    pub(crate) unmapped: usize,
+    /// The blueprint's entities placed as objects.
+    pub(crate) objects: usize,
+    /// Its entities not placed: refused by the guard or on a taken cell, or naming no prefab.
+    pub(crate) objects_left: usize,
+    /// Players of the world who were sent the blocks, the admin included.
+    pub(crate) players: usize,
+}
+
+/// What a `!unstamp` did ([`WorldHost::unstamp`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unstamped {
+    /// The blueprint's name as the admin gave it.
+    pub(crate) name: String,
+    /// Blocks put back.
+    pub(crate) restored: usize,
+    /// Blocks changed since the stamp, left as they are.
+    pub(crate) kept: usize,
+    /// Earlier blocks the guard now refuses.
+    pub(crate) refused: usize,
+    /// The stamp's objects removed.
+    pub(crate) objects: usize,
+}
+
+/// What a `!pickup` took ([`WorldHost::pickup`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PickedUp {
+    /// The prefab the object was spawned from (the game's content path, safe to show).
+    pub(crate) path: String,
+    /// The cell it stood on.
+    pub(crate) cell: [i32; 3],
+}
+
+/// Why `!pickup` took nothing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PickupRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("no placed object is within reach")]
+    NothingNear,
+    #[error("the world refused: {0}")]
+    World(WorldError),
+}
+
+/// Why `!stamp` or `!unstamp` did nothing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StampRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("the blueprint has no blocks or objects to place")]
+    Empty,
+    #[error("the blueprint has {voxels} blocks to place, more than a stamp takes")]
+    TooLarge { voxels: usize },
+    #[error("the stamp would lie outside the coordinate range")]
+    OutOfRange,
+    #[error("there is no stamp to take back")]
+    NothingToTakeBack,
+    #[error("the world of the last stamp is not loaded")]
+    NotLoaded,
+    #[error("the world refused: {0}")]
+    World(WorldError),
+}
+
+/// Mobs one `!spawn` placed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ObjectsSpawned {
+    pub(crate) world: WorldId,
+    /// Each mob's entity id and position.
+    pub(crate) entities: Vec<(u64, [f32; 3])>,
+    /// The players who were sent them, the admin included: the activation goes to them.
+    pub(crate) told: Vec<SessionId>,
+}
+
+impl WorldHost {
+    /// Whether every player of `world` can damage every other: the switch trove-world holds in
+    /// force for the world ([`Registry::set_pvp`]); off for a world not loaded.
+    pub(crate) fn pvp(&self, world: WorldId) -> bool {
+        self.registry
+            .instance(world)
+            .is_some_and(|instance| instance.world().pvp)
+    }
+
+    /// Turns PvP on or off for `world` ([`Registry::set_pvp`]): stored first (audited as
+    /// `world.pvp` with `note`), then in force for the next hit. Returns whether it changed.
+    pub(crate) fn set_pvp(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<bool, WorldError> {
+        self.registry.set_pvp(store, actor, world, on, note)
+    }
+
+    /// `!pvp`: the PvP switch of `account`'s player's world, set to `on` when given, audited as the
+    /// server with a note naming the account. Returns the world's name and its switch.
+    pub(crate) fn pvp_command(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        on: Option<bool>,
+    ) -> Result<(String, bool), SwitchRefusal> {
+        let (world, _) = self.locate(account).ok_or(SwitchRefusal::NotInWorld)?;
+        let name = self
+            .registry
+            .instance(world)
+            .map(|instance| instance.world().name.clone())
+            .ok_or(SwitchRefusal::NotInWorld)?;
+        if let Some(on) = on {
+            // The store's form for an account in the audit log.
+            let note = format!("asked in chat by account:{}", account.0);
+            self.set_pvp(store, Actor::server(), world, on, Some(&note))
+                .map_err(SwitchRefusal::Store)?;
+        }
+        Ok((name, self.pvp(world)))
+    }
+
+    /// `!protection`: the protection switch of `account`'s player's world, set to `on` when
+    /// given, audited as the server with a note naming the account. Returns the world's name and
+    /// its switch.
+    pub(crate) fn protection_command(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        on: Option<bool>,
+    ) -> Result<(String, bool), SwitchRefusal> {
+        let (world, _) = self.locate(account).ok_or(SwitchRefusal::NotInWorld)?;
+        let name = self
+            .registry
+            .instance(world)
+            .map(|instance| instance.world().name.clone())
+            .ok_or(SwitchRefusal::NotInWorld)?;
+        if let Some(on) = on {
+            let note = format!("asked in chat by account:{}", account.0);
+            self.set_protection(store, Actor::server(), world, on, Some(&note))
+                .map_err(SwitchRefusal::Store)?;
+        }
+        Ok((name, self.protection(world)))
+    }
+
+    /// The mob catalog that builds every birth the players are shown of `!spawn`'s mobs, at their
+    /// birth and when a player enters later (module docs; [`MobCatalog::birth`]). Without one, as
+    /// on content without the install's prefabs, no mob can be spawned.
+    pub(crate) fn set_mobs(&mut self, mobs: Arc<MobCatalog>) {
+        self.mobs = Some(mobs);
+    }
+
+    // ----- spawned objects (admin chat commands) ----------------------------------------------
+
+    /// The world and position of `account`'s player, when it is in a world.
+    fn locate(&self, account: AccountId) -> Option<(WorldId, Position)> {
+        let session = self.session_of_account(account)?;
+        let world = self.registry.world_of(session)?;
+        let player = self.registry.instance(world)?.player(session)?;
+        Some((world, player.position))
+    }
+
+    /// Where `account`'s player stands (`!where`).
+    pub(crate) fn whereabouts(&self, account: AccountId) -> Option<Whereabouts> {
+        let (world, position) = self.locate(account)?;
+        let instance = self.registry.instance(world)?;
+        Some(Whereabouts {
+            world,
+            name: instance.world().name.clone(),
+            position,
+            players: instance.player_count(),
+            objects: instance.mob_count(),
+        })
+    }
+
+    /// `!spawn`: `count` mobs of `mob` beside `account`'s player, as trove-world brings them into
+    /// being ([`Registry::spawn_mobs`]: at most one per offset of
+    /// [`trove_world::mobs::MOB_OFFSETS`], each with an entity id from the one counter and its
+    /// ability the next), born from its prefab as the mob catalog builds the birth
+    /// ([`WorldHost::set_mobs`], [`MobCatalog::birth`]), sent to every player of its world and
+    /// shown to those who enter later (module docs). The prefab is checked before the world's
+    /// bound, and a spawn refused draws no id. The activation follows with
+    /// [`WorldHost::activate_objects`].
+    pub(crate) fn spawn_objects(
+        &mut self,
+        account: AccountId,
+        mob: &'static protocol::Mob,
+        count: usize,
+    ) -> Result<ObjectsSpawned, ObjectRefusal> {
+        let session = self
+            .locate(account)
+            .and_then(|_| self.session_of_account(account))
+            .ok_or(ObjectRefusal::NotInWorld)?;
+        let unspawnable = ObjectRefusal::Unspawnable { mob: mob.name };
+        let usable = self
+            .mobs
+            .as_deref()
+            .is_some_and(|mobs| mobs.prefab(mob).is_ok());
+        if !usable {
+            return Err(unspawnable);
+        }
+        let seed = MobSeed::new(mob.name, MOB_HEALTH);
+        let spawned = self
+            .registry
+            .spawn_mobs(session, seed, count, Instant::now())
+            .map_err(|error| match error {
+                WorldError::TooManyMobs { held, .. } => ObjectRefusal::Full { held },
+                _ => ObjectRefusal::NotInWorld,
+            })?;
+        let entities = spawned
+            .mobs
+            .iter()
+            .map(|view| (view.entity.0, view.position))
+            .collect();
+        self.route(spawned.events, None);
+        Ok(ObjectsSpawned {
+            world: spawned.world,
+            entities,
+            told: spawned.told,
+        })
+    }
+
+    /// Sends the activation updates of the mobs `entities` of `world` to the players of `told`
+    /// still there ([`Registry::activate_mobs`]). A mob despawned meanwhile gets none. Returns how
+    /// many updates went out.
+    pub(crate) fn activate_objects(
+        &mut self,
+        world: WorldId,
+        entities: &[u64],
+        told: &[SessionId],
+    ) -> usize {
+        let mobs: Vec<EntityId> = entities.iter().copied().map(EntityId).collect();
+        let events = self.registry.activate_mobs(world, &mobs, told);
+        let sent = events.len();
+        self.route(events, None);
+        sent
+    }
+
+    /// `!despawn`: every spawned mob of `account`'s world goes and its players are told
+    /// ([`Registry::despawn_mobs`]); returns how many there were.
+    pub(crate) fn despawn_objects(&mut self, account: AccountId) -> Result<usize, ObjectRefusal> {
+        let session = self
+            .locate(account)
+            .and_then(|_| self.session_of_account(account))
+            .ok_or(ObjectRefusal::NotInWorld)?;
+        let removed = self
+            .registry
+            .despawn_mobs(session, Instant::now())
+            .map_err(|_| ObjectRefusal::NotInWorld)?;
+        self.route(removed.events, None);
+        Ok(removed.removed)
+    }
+
+    // ----- persistence -----------------------------------------------------------------------
+
+    /// The store thread's timer: writes the edits that are due.
+    pub(crate) fn flush_due(&mut self, store: &mut Store, now: Instant) {
+        if let Err(error) = self.registry.flush_due(store, now) {
+            warn!(%error, "writing world edits failed; they stay pending");
+        }
+    }
+
+    /// Writes everything unsaved (shutdown, and the `flush` operation).
+    pub(crate) fn flush_all(&mut self, store: &mut Store) -> Result<FlushReport, WorldError> {
+        let report = self.registry.flush_all(store);
+        match &report {
+            Ok(report) => debug!(
+                chunks = report.chunks_written,
+                cornerstones = report.cornerstones_saved,
+                "world state written"
+            ),
+            Err(error) => error!(%error, "writing world state failed"),
+        }
+        report
+    }
+
+    // ----- admin -----------------------------------------------------------------------------
+
+    /// `world.create`: creates the world (audited with the admin), then loads it.
+    pub(crate) fn create_world(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        name: &str,
+        kind: WorldKind,
+        seed: Option<i64>,
+    ) -> Result<HostedWorld, WorldError> {
+        let world = self
+            .registry
+            .admin_create_world(store, actor, name, kind, seed)?;
+        let spawn = match self.registry.load(store, world.id) {
+            Ok(()) => self
+                .registry
+                .instance(world.id)
+                .map(|instance| block_of(instance.spawn())),
+            Err(error) => {
+                error!(world = %world.id, %error, "the new world cannot be loaded");
+                None
+            }
+        };
+        Ok(HostedWorld { world, spawn })
+    }
+
+    /// `world.protect`: defines the area and enforces it at once on a loaded world.
+    pub(crate) fn protect(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        bounds: Aabb,
+        label: Option<&str>,
+    ) -> Result<AreaId, WorldError> {
+        self.registry
+            .admin_protect(store, actor, world, bounds, label)
+    }
+
+    /// `world.unprotect`: removes the area and lifts it at once on a loaded world.
+    pub(crate) fn unprotect(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        area: AreaId,
+    ) -> Result<ProtectedArea, WorldError> {
+        self.registry.admin_unprotect(store, actor, area)
+    }
+
+    /// `world.reset`: discards every edit, the unsaved ones in memory included, so the next flush
+    /// writes nothing back, and every placed object, which its players see go. Returns the number
+    /// of edit cells and of objects the store discarded.
+    pub(crate) fn reset(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+    ) -> Result<(usize, usize), WorldError> {
+        let outcome = self.registry.admin_reset(store, actor, world)?;
+        self.route(outcome.events, None);
+        Ok((outcome.removed_chunks, outcome.removed_objects))
+    }
+
+    // ----- domain operations without a wire binding (S7b, S7c) -------------------------------
+
+    /// A block edit by the player of `session` (the host's module docs).
+    pub(crate) fn edit_block(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        block: Block,
+    ) -> Result<EditApplied, WorldError> {
+        let applied = self.registry.edit_block(session, pos, block)?;
+        self.route(applied.events.clone(), None);
+        Ok(applied)
+    }
+
+    /// Places the player's cornerstone with its anchor at `anchor`.
+    pub(crate) fn place_cornerstone(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        anchor: BlockPos,
+    ) -> Result<CornerstonePlacement, WorldError> {
+        let placement = self.registry.place_cornerstone(store, session, anchor)?;
+        self.route(placement.events.clone(), None);
+        Ok(placement)
+    }
+
+    /// Saves the player's placed cornerstone; returns the revision.
+    pub(crate) fn save_cornerstone(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+    ) -> Result<u32, WorldError> {
+        self.registry.save_cornerstone(store, session)
+    }
+
+    /// Picks the player's cornerstone up (saving it first if it changed).
+    pub(crate) fn remove_cornerstone(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+    ) -> Result<CornerstoneRemoval, WorldError> {
+        let removal = self.registry.remove_cornerstone(store, session)?;
+        self.route(removal.events.clone(), None);
+        Ok(removal)
+    }
+
+    /// Where a world change would send the player (loading the target); nothing moves.
+    pub(crate) fn request_world_change(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        target: &WorldTarget,
+    ) -> Result<TransferDecision, WorldError> {
+        self.registry.request_world_change(store, session, target)
+    }
+
+    /// The protected areas a loaded world enforces right now.
+    pub(crate) fn live_areas(&self, world: WorldId) -> Option<Vec<Protection>> {
+        self.registry
+            .instance(world)
+            .map(|instance| instance.protected_areas().to_vec())
+    }
+
+    /// The players of a loaded world.
+    pub(crate) fn players(&self, world: WorldId) -> Vec<PlayerView> {
+        self.registry
+            .instance(world)
+            .map(|instance| instance.players().map(|(_, view)| view).collect())
+            .unwrap_or_default()
+    }
+
+    // ----- block edits (crate::world::build) -------------------------------------------------
+
+    /// `!pickup`: the placed object nearest `account`'s player within [`build::BUILD_REACH`] of
+    /// its feet is taken away, whoever placed it, audited as the server naming the account
+    /// ([`Registry::admin_remove_objects`]). The inventory is not credited (the host's module
+    /// docs).
+    pub(crate) fn pickup(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<PickedUp, PickupRefusal> {
+        let (world, at) = self.locate(account).ok_or(PickupRefusal::NotInWorld)?;
+        let at = [at.x, at.y, at.z];
+        let instance = self
+            .registry
+            .instance(world)
+            .ok_or(PickupRefusal::NotInWorld)?;
+        let away = |object: &ObjectView| {
+            let pos = object.cell.to_array();
+            (0..3)
+                .map(|i| {
+                    let d = f64::from(pos[i]) + 0.5 - f64::from(at[i]);
+                    d * d
+                })
+                .sum::<f64>()
+        };
+        let nearest = instance
+            .objects()
+            .filter(|object| build::within_reach(at, object.cell.to_array()))
+            .min_by(|a, b| away(a).total_cmp(&away(b)).then(a.id.cmp(&b.id)))
+            .cloned()
+            .ok_or(PickupRefusal::NothingNear)?;
+        // The store's form for an account in the audit log.
+        let note = format!("picked up in chat by account:{}", account.0);
+        let removed = self
+            .registry
+            .admin_remove_objects(store, Actor::server(), world, &[nearest.id], Some(&note))
+            .map_err(PickupRefusal::World)?;
+        self.registry.forget_wear(world, nearest.cell);
+        self.route(removed.events, None);
+        Ok(PickedUp {
+            path: nearest.path,
+            cell: nearest.cell.to_array(),
+        })
+    }
+
+    /// `!probe`: a block change of one cell, `cell`, 2 blocks in front of the player of `account`
+    /// and 1 above its feet, to that player alone (to see a cell the override lists carry in game,
+    /// [`protocol::override_lists`]). Returns where, `None` when the player is not in a world.
+    pub(crate) fn probe(&mut self, account: AccountId, cell: Cell) -> Option<[i32; 3]> {
+        let session = self.session_of_account(account)?;
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let (at, yaw) = (view.position, f64::from(view.rotation.yaw));
+        // INFERRED: yaw 0 faces +z and grows towards +x (as `object_place`).
+        let x = (f64::from(at.x) + 2.0 * yaw.sin()).floor();
+        let z = (f64::from(at.z) + 2.0 * yaw.cos()).floor();
+        let y = f64::from(at.y).floor() + 1.0;
+        // Inside the world's bounds, so far inside the `i32` range (`as` saturates anyway).
+        let pos = [x as i32, y as i32, z as i32];
+        for change in build::block_changes([(pos, cell)]) {
+            self.send_map(session, vec![change], Delivery::Reliable);
+        }
+        Some(pos)
+    }
+
+    // ----- blueprint stamps (crate::world::stamp) ---------------------------------------------
+
+    /// `!stamp`: `blueprint`, named `name`, stamped at the feet of `account`'s player, turned by
+    /// `rotation` or else with the player's facing, in front of it ([`stamp`] module docs).
+    /// trove-world places the blocks through its guard, audited as the server with a note naming
+    /// the blueprint, where it went and the account ([`Registry::admin_stamp`]); every player of
+    /// the world gets the block changes on its map-data connection. The blueprint's entities whose
+    /// prefab `spawnable` accepts (the install has it) become objects of the server through the
+    /// same guard ([`Registry::admin_place_objects`], audited the same way) and are shown to every
+    /// player. The stamp is kept, in memory only, as the admin's last for [`WorldHost::unstamp`].
+    pub(crate) fn stamp(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        name: &str,
+        blueprint: &Blueprint,
+        rotation: Option<QuarterTurn>,
+        spawnable: &dyn Fn(&str) -> bool,
+    ) -> Result<Stamped, StampRefusal> {
+        let session = self
+            .session_of_account(account)
+            .ok_or(StampRefusal::NotInWorld)?;
+        let world = self
+            .registry
+            .world_of(session)
+            .ok_or(StampRefusal::NotInWorld)?;
+        let view = self
+            .registry
+            .instance(world)
+            .and_then(|instance| instance.player(session))
+            .ok_or(StampRefusal::NotInWorld)?;
+        let facing = QuarterTurn::of_yaw(view.rotation.yaw);
+        let rotation = rotation.unwrap_or(facing);
+        let extent = stamp::turned_extent(blueprint, rotation).ok_or(StampRefusal::Empty)?;
+        let origin = stamp::front_origin(block_of(view.position), facing, extent)
+            .ok_or(StampRefusal::OutOfRange)?;
+        let mut plan =
+            stamp::plan_stamp(blueprint, origin, rotation, &self.registry.content().blocks)
+                .map_err(|error| match error {
+                    PlanError::TooLarge { voxels } => StampRefusal::TooLarge { voxels },
+                    PlanError::OutOfRange => StampRefusal::OutOfRange,
+                })?;
+        plan.objects.retain(|object| spawnable(&object.path));
+        if plan.cells.is_empty() && plan.objects.is_empty() {
+            return Err(StampRefusal::Empty);
+        }
+        let [x, y, z] = origin;
+        // The store's form for an account in the audit log.
+        let note = format!(
+            "{name} at {x}, {y}, {z} turned {}; asked in chat by account:{}",
+            rotation.degrees(),
+            account.0
+        );
+        let outcome = self
+            .registry
+            .admin_stamp(store, Actor::server(), world, &plan.cells, Some(&note))
+            .map_err(StampRefusal::World)?;
+        for cell in &outcome.previous {
+            self.registry.forget_wear(world, cell.pos);
+        }
+        let players = outcome.events.len();
+        self.route(outcome.events, None);
+        // The blueprint's entities as the server's objects, through the same guard.
+        let objects = if plan.objects.is_empty() {
+            Vec::new()
+        } else {
+            match self.registry.admin_place_objects(
+                store,
+                Actor::server(),
+                world,
+                &plan.objects,
+                None,
+                Some(&note),
+            ) {
+                Ok(placed) => {
+                    self.route(placed.events, None);
+                    placed.placed.iter().map(|object| object.id).collect()
+                }
+                Err(error) => {
+                    warn!(%error, "the stamp's objects could not be placed; its blocks stay");
+                    Vec::new()
+                }
+            }
+        };
+        debug!(
+            account = %account,
+            stand_ins = plan.stand_ins,
+            unmapped = plan.unmapped,
+            entities = plan.entities,
+            objects = objects.len(),
+            "blueprint stamp planned and placed"
+        );
+        let objects_placed = objects.len();
+        if !outcome.previous.is_empty() || !objects.is_empty() {
+            self.stamps.insert(
+                account,
+                LastStamp {
+                    world,
+                    name: name.to_owned(),
+                    cells: outcome.previous,
+                    objects,
+                },
+            );
+        }
+        Ok(Stamped {
+            origin,
+            rotation,
+            changed: outcome.changed,
+            unchanged: outcome.unchanged,
+            refused: outcome.refused,
+            skipped: plan.skipped,
+            unmapped: plan.unmapped,
+            objects: objects_placed,
+            objects_left: plan.entities - objects_placed,
+            players,
+        })
+    }
+
+    /// `!unstamp`: takes back the last stamp of `account` ([`Registry::admin_unstamp`]), audited
+    /// like the stamp, and shows every player of its world the blocks as they are now: the
+    /// entry's own map cells where the terrain shows again. The stamp is forgotten unless the
+    /// world refused.
+    pub(crate) fn unstamp(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<Unstamped, StampRefusal> {
+        let last = self
+            .stamps
+            .remove(&account)
+            .ok_or(StampRefusal::NothingToTakeBack)?;
+        if self.registry.instance(last.world).is_none() {
+            self.stamps.insert(account, last);
+            return Err(StampRefusal::NotLoaded);
+        }
+        let note = format!(
+            "{} taken back; asked in chat by account:{}",
+            last.name, account.0
+        );
+        match self.registry.admin_unstamp(
+            store,
+            Actor::server(),
+            last.world,
+            &last.cells,
+            Some(&note),
+        ) {
+            Ok(outcome) => {
+                for cell in &last.cells {
+                    self.registry.forget_wear(last.world, cell.pos);
+                }
+                self.route(outcome.events, None);
+                let objects = if last.objects.is_empty() {
+                    0
+                } else {
+                    match self.registry.admin_remove_objects(
+                        store,
+                        Actor::server(),
+                        last.world,
+                        &last.objects,
+                        Some(&note),
+                    ) {
+                        Ok(removed) => {
+                            let count = removed.removed.len();
+                            self.route(removed.events, None);
+                            count
+                        }
+                        Err(error) => {
+                            warn!(%error, "the stamp's objects could not be removed");
+                            0
+                        }
+                    }
+                };
+                Ok(Unstamped {
+                    name: last.name,
+                    restored: outcome.restored,
+                    kept: outcome.kept,
+                    refused: outcome.refused,
+                    objects,
+                })
+            }
+            Err(error) => {
+                self.stamps.insert(account, last);
+                Err(StampRefusal::World(error))
+            }
+        }
+    }
+}

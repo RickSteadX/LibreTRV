@@ -269,6 +269,37 @@ fn profile_lookups() {
     assert_eq!(named_present.len() + registry.unnamed.len(), 429);
 }
 
+/// The 103-457 profile, which the real client patched to on 2026-10-21, resolves to schema set
+/// exe-103-457 since step 1.6 of docs/refactor.md, by its exe digest and its version check; that
+/// set names every id the exe registers, so the profile's registry lists none unnamed.
+#[test]
+fn the_457_profile_resolves_to_exe_103_457() {
+    let catalog = catalog();
+    let build = "STABLE-103-457-A-339204";
+    let profile = catalog.profile(build).expect("profile");
+    assert_eq!(profile.schema_set, "exe-103-457");
+    assert_eq!(profile.version_check.value, "STABLE-103-457");
+    let exe = "9b482316d5512f196fbe4d49288167e3479e13a6a335791cce10152a3a2828a0";
+    assert_eq!(
+        catalog.profile_by_exe_sha256(exe).map(|p| p.build.as_str()),
+        Some(build)
+    );
+    assert_eq!(
+        catalog
+            .profile_by_version_check("STABLE-103-457")
+            .map(|p| p.build.as_str()),
+        Some(build)
+    );
+    let (_, set) = catalog.resolve(build).expect("resolve");
+    assert_eq!(set.name(), "exe-103-457");
+    let registry = profile.exe_registry.as_ref().expect("registry");
+    assert!(registry.unnamed.is_empty());
+    assert_eq!(registry.total, 429);
+    // The 103-455 profile keeps its own set and registry.
+    let (_, old) = catalog.resolve("STABLE-103-455-A-339046").expect("resolve");
+    assert_eq!(old.name(), "p1-103-455");
+}
+
 #[test]
 fn connections_follow_the_seed() {
     let catalog = catalog();

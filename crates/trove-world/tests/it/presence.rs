@@ -413,9 +413,8 @@ fn a_player_with_a_name_override_shows_that_name() {
             &mut t.store,
             SessionId(2),
             PlayerSeed {
-                account: bob,
                 name: Some("Bobby".into()),
-                entity: None,
+                ..PlayerSeed::new(bob)
             },
         )
         .unwrap();
@@ -441,9 +440,8 @@ fn names_that_could_be_emails_or_break_displays_are_refused() {
             &mut t.store,
             SessionId(2),
             PlayerSeed {
-                account: bob,
                 name: Some(name.to_owned()),
-                entity: None,
+                ..PlayerSeed::new(bob)
             },
         );
         match refused {
@@ -460,9 +458,8 @@ fn names_that_could_be_emails_or_break_displays_are_refused() {
             &mut t.store,
             SessionId(2),
             PlayerSeed {
-                account: bob,
                 name: Some(longest.clone()),
-                entity: None,
+                ..PlayerSeed::new(bob)
             },
         )
         .unwrap();
@@ -532,7 +529,7 @@ fn a_host_chosen_entity_id_is_used_and_checked() {
     }
     assert_eq!(t.hub().player_count(), 1);
 
-    // The instance's own ids continue above the chosen one.
+    // The registry's own ids continue above the chosen one.
     let events = t.join(2, bob);
     assert_eq!(joined_entity(&events, 2), EntityId(1001));
     // A lower chosen id that nobody holds is fine.
@@ -550,4 +547,162 @@ fn a_host_chosen_entity_id_is_used_and_checked() {
         to_alice.as_slice(),
         [WorldEvent::PlayerSpawned(view)] if view.entity == EntityId(7)
     ));
+}
+
+#[test]
+fn every_world_takes_its_ids_from_the_registrys_one_counter() {
+    use trove_store::Store;
+    use trove_world::{EntityId, EntityIds, Registry};
+
+    // The host keeps a clone of the counter it gives the registry, as troved does to hand players
+    // their ids at the world login.
+    let ids = EntityIds::new(500);
+    let content = crate::common::content();
+    let mut registry = Registry::new(
+        content.clone(),
+        Box::new(crate::common::flat_worlds(&content.blocks)),
+        crate::common::options(),
+        ids.clone(),
+    );
+    let mut store = Store::open_in_memory().unwrap();
+    registry.ensure_hub(&mut store).unwrap();
+    let adventure = registry
+        .create_world(&mut store, "adventure-1", WorldKind::Adventure, None)
+        .unwrap()
+        .id;
+    let [alice, bob, carol] =
+        [("0001", "Alice"), ("0002", "Bob"), ("0003", "Carol")].map(|(glyph, name)| {
+            store
+                .accounts()
+                .allow(
+                    crate::common::admin(),
+                    &format!("test-glyph-{glyph}"),
+                    Some(name),
+                )
+                .unwrap()
+                .id
+        });
+
+    // Alice in the hub takes the first id, the host draws the next itself, and Bob in the
+    // adventure world takes the one after: one counter for every world.
+    let joined = registry
+        .join_hub(&mut store, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    assert_eq!(joined_entity(&joined, 1), EntityId(500));
+    assert_eq!(ids.next(), EntityId(501));
+    let joined = registry
+        .join(&mut store, adventure, SessionId(2), PlayerSeed::new(bob))
+        .unwrap();
+    assert_eq!(joined_entity(&joined, 2), EntityId(502));
+    // The registry draws from it for the host too.
+    assert_eq!(registry.next_entity_id(), EntityId(503));
+    // An id the host chose above the counter moves it on, for every world.
+    registry
+        .join(
+            &mut store,
+            adventure,
+            SessionId(3),
+            PlayerSeed::new(carol).with_entity(EntityId(900)),
+        )
+        .unwrap();
+    assert_eq!(ids.next(), EntityId(901));
+    // A counter never starts at 0.
+    assert_eq!(EntityIds::new(0).next(), EntityId(1));
+}
+
+#[test]
+fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
+    use trove_world::{Health, WorldTarget};
+
+    let mut t = Harness::new();
+    let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
+    // Made-up maxima: the default seed's, and one the host names.
+    t.join(1, alice);
+    let full = Health::full(trove_world::provisional::DEFAULT_MAX_HEALTH);
+    assert_eq!(t.registry.player_health(SessionId(1)), Some(full));
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(2),
+            PlayerSeed::new(bob).with_max_health(250.0),
+        )
+        .unwrap();
+    assert_eq!(
+        t.registry.player_health(SessionId(2)),
+        Some(Health {
+            now: 250.0,
+            max: 250.0,
+            regen_at: None
+        })
+    );
+
+    // A hit and its regeneration's schedule stay with the player, and with it alone: Alice's
+    // ability in a PvP world, both on the spawn.
+    let at = std::time::Instant::now();
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, crate::common::server(), hub, true, None)
+        .unwrap();
+    let hit = t
+        .registry
+        .strike(SessionId(1), trove_world::Strike::Ability, at, &|_| true)
+        .unwrap();
+    let after = hit
+        .events
+        .iter()
+        .find_map(|outgoing| match outgoing.event {
+            WorldEvent::PlayerHurt { health_after, .. } => Some(health_after),
+            _ => None,
+        })
+        .unwrap();
+    let hurt = Health {
+        now: after,
+        max: 250.0,
+        regen_at: Some(at + trove_world::combat::REGEN_PERIOD),
+    };
+    assert!(after < 250.0);
+    assert_eq!(t.registry.player_health(SessionId(2)), Some(hurt));
+    assert_eq!(t.registry.player_health(SessionId(1)), Some(full));
+
+    // A maximum that is not finite and above 0 is refused, and nobody joins.
+    for refused in [f64::NAN, f64::INFINITY, 0.0, -5.0] {
+        assert!(matches!(
+            t.registry.join_hub(
+                &mut t.store,
+                SessionId(3),
+                PlayerSeed::new(carol).with_max_health(refused)
+            ),
+            Err(WorldError::InvalidMaxHealth)
+        ));
+    }
+    assert!(t.registry.player_health(SessionId(3)).is_none());
+    assert_eq!(t.hub().player_count(), 2);
+
+    // A transfer keeps it; a leave forgets it, and the next join is full again.
+    let adventure = t
+        .registry
+        .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, None)
+        .unwrap()
+        .id;
+    let decision = t
+        .registry
+        .request_world_change(&mut t.store, SessionId(2), &WorldTarget::Id(adventure))
+        .unwrap();
+    t.registry.transfer(&mut t.store, &decision).unwrap();
+    assert_eq!(t.registry.player_health(SessionId(2)), Some(hurt));
+    t.registry.leave(&mut t.store, SessionId(2)).unwrap();
+    assert!(t.registry.player_health(SessionId(2)).is_none());
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(2),
+            PlayerSeed::new(bob).with_max_health(250.0),
+        )
+        .unwrap();
+    assert_eq!(
+        t.registry
+            .player_health(SessionId(2))
+            .map(|health| health.now),
+        Some(250.0)
+    );
 }

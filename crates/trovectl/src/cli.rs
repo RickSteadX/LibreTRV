@@ -9,13 +9,14 @@ use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use trove_admin::{
-    AUDIT_TAIL_MAX, AccountRef, AreaId, DEFAULT_SOCKET_PATH, DisplayName, GlyphAccountId,
-    InvalidValue, MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PuppetAction, WorldKind,
-    WorldName, WorldRef,
+    AUDIT_TAIL_MAX, AccountRef, AreaId, ChatChannel, ChatText, ClassName, DEFAULT_SOCKET_PATH,
+    DisplayName, Emote, EntityRef, GlyphAccountId, InvalidValue, MergeMode, MobName,
+    PUPPET_SPAWN_MAX, PendingToken, PuppetAction, WorldKind, WorldName, WorldRef,
 };
 
 const AFTER_HELP: &str = "\
-ACCOUNT is a local account id (3, or '#3' quoted for the shell), WORLD a world id or name,
+ACCOUNT is a local account id (3, or '#3' quoted for the shell) or, failing that, the account's
+display name (matched without regard to case; quote it if it has spaces), WORLD a world id or name,
 PUPPET a puppet id from `puppet add` or `puppet list`.
 
 Exit codes: 0 success, 1 RPC error or import apply not confirmed, 2 usage error,
@@ -83,7 +84,7 @@ pub enum AccountCommand {
     },
     /// Take an account off the allow-list (its local data is kept).
     Deny {
-        /// Local account id.
+        /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
@@ -103,7 +104,7 @@ pub enum AccountCommand {
     /// with the starter class. Cornerstones are kept; refused while the account is online.
     /// Requires --yes.
     ResetProfile {
-        /// Local account id.
+        /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
         /// Confirm the reset.
@@ -117,21 +118,21 @@ pub enum AccountCommand {
 pub enum ImportCommand {
     /// Show an account's import state and staged rows.
     Status {
-        /// Local account id.
+        /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
     /// Re-import on the account's next login: it is relayed to the official servers and its
     /// profile lands in staging only.
     Arm {
-        /// Local account id.
+        /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
     /// Disarm a re-import, or discard staged rows (getting them back takes another relayed
     /// login on the official servers).
     Cancel {
-        /// Local account id.
+        /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
@@ -139,7 +140,7 @@ pub enum ImportCommand {
     /// next login is local. For test accounts, or to reach the local hub before the import relay
     /// exists; a real import can follow with `import arm` and `import apply`. Requires --yes.
     Skip {
-        /// Local account id (import state `never`).
+        /// Local account id, or else its display name (import state `never`).
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
         /// Confirm the skip.
@@ -148,7 +149,7 @@ pub enum ImportCommand {
     },
     /// Apply staged rows to the account. Shows a dry run first and asks for confirmation.
     Apply {
-        /// Local account id.
+        /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
         /// How staged rows meet local ones.
@@ -292,7 +293,7 @@ impl From<KindArg> for WorldKind {
 pub enum PuppetCommand {
     /// Put a puppet into a world, playing an allowed local account that is not in a world.
     Add {
-        /// Local account id the puppet plays.
+        /// Local account id the puppet plays, or else its display name.
         #[arg(long, value_parser = quiet::<AccountRef>())]
         account: AccountRef,
         /// World id or name (the hub when omitted).
@@ -376,10 +377,12 @@ pub enum ActionArg {
     Shoot,
     /// Fight the nearest living mob it sees, then the next, until told to stop.
     Fight,
-    /// Walk after an entity (a player or a mob).
+    /// Walk after an entity (a player or a mob), or a player by name.
     Follow {
-        /// Entity id in the puppet's world (see `puppet status`).
-        entity: u64,
+        /// Entity id in the puppet's world (see `puppet status`), or else the name a player there
+        /// is shown under.
+        #[arg(value_name = "ENTITY", value_parser = quiet::<EntityRef>())]
+        entity: EntityRef,
     },
     /// Spawn mobs beside it, as an admin's `!spawn`.
     Spawn {
@@ -394,6 +397,37 @@ pub enum ActionArg {
     },
     /// Remove the spawned mobs of its world, as `!despawn`.
     Despawn,
+    /// Say a chat line to the real players it is shown to; on the say channel it shows over its
+    /// head for those within 40 blocks.
+    Say {
+        /// The line, quoted: 1 to 200 characters.
+        #[arg(value_name = "TEXT", value_parser = quiet::<ChatText>())]
+        text: ChatText,
+        /// Say it on the world channel (in every player's chat, never over its head).
+        #[arg(long)]
+        world: bool,
+    },
+    /// Jump where it stands.
+    Jump,
+    /// Play an emote: sit, stand, wave, sleep, dance, laugh, shrug, cry, pose or bow.
+    Emote {
+        /// The emote.
+        #[arg(value_name = "EMOTE", value_parser = quiet::<Emote>())]
+        emote: Emote,
+    },
+    /// Switch to a class, by its file stem (knight, icemage, ...), granting it to the account
+    /// first when it does not own it.
+    Class {
+        /// The class.
+        #[arg(value_name = "CLASS", value_parser = quiet::<ClassName>())]
+        class: ClassName,
+    },
+    /// Walk about at random near where it stands, until told otherwise.
+    Wander {
+        /// How far from its spot, in blocks (above 0, at most 32).
+        #[arg(value_name = "BLOCKS", default_value_t = 6.0)]
+        radius: f32,
+    },
 }
 
 impl From<ActionArg> for PuppetAction {
@@ -412,6 +446,18 @@ impl From<ActionArg> for PuppetAction {
             ActionArg::Follow { entity } => Self::Follow { entity },
             ActionArg::Spawn { mob, count } => Self::Spawn { mob, count },
             ActionArg::Despawn => Self::Despawn,
+            ActionArg::Say { text, world } => Self::Say {
+                text,
+                channel: if world {
+                    ChatChannel::World
+                } else {
+                    ChatChannel::Say
+                },
+            },
+            ActionArg::Jump => Self::Jump,
+            ActionArg::Emote { emote } => Self::Emote { emote },
+            ActionArg::Class { class } => Self::Class { class },
+            ActionArg::Wander { radius } => Self::Wander { radius },
         }
     }
 }
@@ -554,7 +600,7 @@ mod tests {
         let cli = Cli::try_parse_from(["trovectl", "import", "arm", "#3"]).unwrap();
         assert!(matches!(
             cli.command,
-            Command::Import(ImportCommand::Arm { account }) if account.id().0 == 3
+            Command::Import(ImportCommand::Arm { account }) if account.id().unwrap().0 == 3
         ));
     }
 
@@ -599,7 +645,7 @@ mod tests {
                 name,
                 visible,
             } => {
-                assert_eq!(account.id().0, 3);
+                assert_eq!(account.id().unwrap().0, 3);
                 assert_eq!(world, Some("hub".parse().unwrap()));
                 assert_eq!(name.unwrap().as_str(), "Dummy");
                 assert!(visible);
@@ -673,7 +719,15 @@ mod tests {
         );
         assert_eq!(
             action(&["follow", "70001"]).unwrap(),
-            ActionArg::Follow { entity: 70_001 }
+            ActionArg::Follow {
+                entity: EntityRef::Id(70_001)
+            }
+        );
+        assert_eq!(
+            action(&["follow", "Rick"]).unwrap(),
+            ActionArg::Follow {
+                entity: EntityRef::Name(DisplayName::new("Rick").unwrap())
+            }
         );
         assert_eq!(
             action(&["spawn", "tortoise_small"]).unwrap(),
@@ -689,7 +743,45 @@ mod tests {
                 count: 5
             }
         );
+        assert_eq!(
+            action(&["say", "hello there"]).unwrap(),
+            ActionArg::Say {
+                text: ChatText::new("hello there").unwrap(),
+                world: false
+            }
+        );
+        assert_eq!(
+            action(&["say", "--world", "hi"]).unwrap(),
+            ActionArg::Say {
+                text: ChatText::new("hi").unwrap(),
+                world: true
+            }
+        );
+        assert_eq!(
+            action(&["emote", "wave"]).unwrap(),
+            ActionArg::Emote { emote: Emote::Wave }
+        );
+        assert_eq!(
+            action(&["class", "icemage"]).unwrap(),
+            ActionArg::Class {
+                class: ClassName::new("icemage").unwrap()
+            }
+        );
+        assert_eq!(
+            action(&["wander"]).unwrap(),
+            ActionArg::Wander { radius: 6.0 }
+        );
+        // A refused line or emote is not echoed back.
+        for bad in [
+            &["say", "   "][..],
+            &["emote", "zqmoonwalk"],
+            &["class", "ZqKnight"],
+        ] {
+            let error = action(bad).unwrap_err().render().to_string();
+            assert!(!error.contains("zq") && !error.contains("Zq"), "{error}");
+        }
         for (args, expected) in [
+            (&["jump"][..], ActionArg::Jump),
             (&["stop"][..], ActionArg::Stop),
             (&["ability"], ActionArg::Ability),
             (&["shoot"], ActionArg::Shoot),

@@ -1,7 +1,8 @@
 # Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
 # Types p1-103-455 does not name come from the 103-457 exe: EXE_<type id>, or a name proposed
-# from the client's code (INFERRED, in their notes); their exe_hits are the 103-457 counts of
-# profiles/STABLE-103-457-A-339204.yaml. The other entries keep their 103-455 counts.
+# from the client's code (INFERRED, in their notes); their exe_hits are the 103-457 counts, which
+# profiles/STABLE-103-457-A-339204.yaml listed until step 1.6 of docs/refactor.md and a rerun
+# carries over from this file. The other entries keep their 103-455 counts.
 # Top-level message types of schema set p1-103-455: name -> 32-bit type id (little-endian on the wire).
 # Keep entries sorted by name. Ids are "0x" and eight hex digits. exe_hits counts little-endian
 # occurrences in Trove_x64.exe of STABLE-103-455-A-339046 (docs/research/s2-static-exe-check.md and the
@@ -7336,8 +7337,11 @@ MAPDATA_COLUMN_NOTICE:
       handlers: ["0x1404ec1d0"]
       builders: []
   notes: >-
-    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). INFERRED: a column notice, perhaps an
-    unload (low).
+    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the
+    client holds (FACT, the 103-457 exe's handler FUN_1404ec1d0): it finds the column at (x, 0, z) and
+    calls the column's vtable +0x40 with field 2, the call the column reader makes with the column
+    header's 8-byte word and the map-data job with WORLD_MAP_DATA field 4 when field 5 is set; without
+    field 2 the owner is 0. It unloads nothing.
 
 MAPDATA_PING:
   id: "0x0D5E6671"
@@ -7844,7 +7848,7 @@ UNLOCK_ACHIEVEMENT:
     SteamUserStats). The direction is from the client's code: the client registers a receive handler for it
     (FACT).
 
-VIEW_SETTINGS:
+WORLD_COLUMN_REQUEST:
   id: "0x0E1B4265"
   direction: c2s
   connection: unknown
@@ -7862,8 +7866,17 @@ VIEW_SETTINGS:
       handlers: []
       builders: ["0x140525c60"]
   notes: >-
-    Name proposed from the client's code (INFERRED: builder near gameTime, gViewDistance). The direction is
-    from the client's code: the client builds it (FACT).
+    Name proposed from the client's code (INFERRED; what it does is FACT, from its builder FUN_140525c60, the
+    routine that logs "ChunkTransition ViewedColumnIndexOutOfRange"): the client's request for a map column it
+    lacks. About once a second it marks the columns it holds within its view distance (at least 96 blocks)
+    on a grid of 27 by 27 columns around the player's column, and a column inside the view circle that it
+    does not hold while it holds the four beside it waits in a set with the time it was found; one that
+    waits more than 2.5 s (the double at 0x1410e4cb8) goes out as this message, fields 0 and 1 its origin
+    in blocks, and leaves the set, so it is asked for again while it is still missing. Sent on the world
+    connection (OBSERVED: troved's logs of 2026-10-21 to 2026-10-23, about every 4 s while one column was
+    missing). Not in S1 or s1b, so how the official server answers is UNKNOWN; INFERRED: with the column's
+    WORLD_MAP_DATA. Named VIEW_SETTINGS before 2026-10-23 from where its builder reads the view distance
+    (INFERRED then).
 
 WORLD_004DBA16:
   id: "0x004DBA16"

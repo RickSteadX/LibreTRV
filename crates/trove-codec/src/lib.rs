@@ -19,6 +19,8 @@
 //! - [`typed`] and [`generated`]: one Rust type per message, generated from `protocol/` by
 //!   `cargo xtask gen-proto`, with each set's `HINTS` for the hinted parsers and its net events
 //!   ([`NetEventSignature`]);
+//! - [`netevent`]: the parameters of a net event (`WORLD_NET_EVENT` field 1), the one codec troved,
+//!   trove-client and trove-tools read and write them with;
 //! - [`redact`]: per-message capture redaction with capture-wide [`Pseudonyms`];
 //! - [`ticket`]: Glyph ticket parsing and placeholder tickets for our own test client;
 //! - [`keys`]: the frame layer's AES key and IV, read from the user's install and checked against the
@@ -41,6 +43,7 @@ pub mod decode;
 pub mod generated;
 pub mod keys;
 pub mod limits;
+pub mod netevent;
 pub mod raw;
 pub mod redact;
 pub mod secret;
@@ -69,7 +72,7 @@ pub use raw::{
     scan_fields_hinted, scan_fields_hinted_with, scan_fields_with, split_messages,
     split_messages_hinted, split_messages_hinted_with, split_messages_with,
 };
-pub use redact::{Pseudonyms, RedactionReport, Redactor};
+pub use redact::{Pseudonyms, RedactionReport, Redactor, Scope};
 pub use secret::Secret;
 pub use ticket::{
     GlyphTicket, LocalTicket, TicketError, TicketIdentity, TicketParts, mint_local_ticket,

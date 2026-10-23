@@ -1,0 +1,444 @@
+//! Net events: the `WORLD_NET_EVENT`s troved sends, the answers to movement and to a class
+//! switch, and those of the game actions and of mobs and combat.
+//!
+//! # Game actions
+//!
+//! What troved sends when a player acts in game, to the player and to the others
+//! (docs/research/s7-net-events.md for the wire forms, sections 5 to 8 and 15;
+//! docs/research/s7-action-content.md for the game data behind them). `crate::world::actions`
+//! decides when each goes out, and its module docs list what answers what.
+//!
+//! Every event is `WORLD_NET_EVENT {0: actor (wire 3), 1: params, 2: name, 4: component id}`, where
+//! field 4 is the id of the actor's component that handles the event, the component's type halved,
+//! and is left out when the event acts on the entity itself (OBSERVED, s7-net-events section 3.2).
+//! A component delta travels in `WORLD_ENTITY_UPDATE {0: entity, 1: components}`, each component
+//! `[uleb type][uleb body length][body ending 1e]` in the binfab grammar, a field missing from a
+//! delta being unchanged (OBSERVED, section 3.3). The tests of these builders are in
+//! `crate::world::actions`.
+//!
+//! # Mobs and combat
+//!
+//! What troved sends while a spawned mob moves and fights, and when players and mobs hit each other
+//! (trove-world decides what happens and when, `Registry::tick` and `Registry::strike` since
+//! docs/refactor.md step 5.2; `crate::world::host` encodes its events, to whom and with which
+//! delivery). The forms are those the official server used: docs/research/s8-mob-motion.md for
+//! motion and AI state, docs/research/s8-combat.md for hits on mobs and their deaths, and
+//! docs/research/s8-mob-attacks.md for hits on players and their health. In every official frame
+//! the net events come before the entity updates (OBSERVED, 46,732 of 46,732 frames), and the
+//! frames these builders make keep that order.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use trove_codec::generated::exe_103_457 as wire;
+use trove_codec::{Blob, Message, RawField, RawMessage, RawValue};
+
+use super::entities::{entity_update, mob_motion_component, mob_position, yaw_quaternion};
+use crate::world::net_event::{self, Param};
+
+/// A `WORLD_NET_EVENT {0: actor, 1: params, 2: name, 4: constant}` from the server, the actor
+/// as a wire-3 varint whatever its value (the only form P1 reads there, section 3.2).
+#[must_use]
+pub fn net_event_message(actor: u64, name: &str, params: &[Param], constant: u32) -> RawMessage {
+    let event = wire::WorldNetEvent {
+        entity_id: actor,
+        params: Blob::new("NetEventParams", net_event::encode_params(params)),
+        event_name: name.to_owned(),
+        event_constant: Some(constant),
+        ..wire::WorldNetEvent::default()
+    };
+    let mut message = event.to_raw();
+    for field in &mut message.fields {
+        if field.num == 0 {
+            *field = RawField::new(0, RawValue::Varint(actor));
+        }
+    }
+    message
+}
+
+/// `Confirm`, the server's answer to each `MovementUpdate`, to the mover only:
+/// `WORLD_NET_EVENT {0: mover, 1: (f64 time), 2: "Confirm", 4: 28}`, repeating the
+/// `MovementUpdate`'s time (OBSERVED: all 11,561 of S1, 35 bytes each; s1-gameplay-messages
+/// section 3.1).
+#[must_use]
+pub fn confirm_event(mover: u64, time: f64) -> RawMessage {
+    net_event_message(
+        mover,
+        net_event::CONFIRM,
+        &[Param::F64(time)],
+        net_event::MOVEMENT_CONSTANT,
+    )
+}
+
+/// The server's answer to a class switch, to the switcher only, all on its own entity with field
+/// 4 = 10: `PlayInitSound(int class)`, `OnClassChangeComplete()`, `OnSubclassChangeComplete(int
+/// 0)` (OBSERVED: 90 to 160 ms after each `SetClass`, 34, 40 and 45 bytes; s1-gameplay-messages
+/// section 4.3). The official server also sends the switcher an update of its entity with the new
+/// class's abilities, which troved builds for the players it builds (`crate::world::game`); the
+/// other players get the entry content's view of the switch (`crate::world::host`).
+#[must_use]
+pub fn class_switch_reply(entity: u64, class: i64) -> Vec<RawMessage> {
+    let constant = net_event::SET_CLASS_CONSTANT;
+    vec![
+        net_event_message(
+            entity,
+            net_event::PLAY_INIT_SOUND,
+            &[Param::Int(class)],
+            constant,
+        ),
+        net_event_message(entity, net_event::ON_CLASS_CHANGE_COMPLETE, &[], constant),
+        net_event_message(
+            entity,
+            net_event::ON_SUBCLASS_CHANGE_COMPLETE,
+            &[Param::Int(0)],
+            constant,
+        ),
+    ]
+}
+
+/// A server net event with field 4 = `component`, the field left out when it is 0, as the official
+/// encoder leaves out every zero (OBSERVED, s7-net-events section 3.2).
+fn action_event(actor: u64, name: &str, params: &[Param], component: u32) -> RawMessage {
+    let mut message = net_event_message(actor, name, params, component);
+    if component == 0 {
+        message.fields.retain(|field| field.num != 4);
+    }
+    message
+}
+
+/// The answer to the client's world `Ping (f64 client time, f64 0.0)`: `{0: own, 1: (f64 client
+/// time, f64 world time), 2: "Ping", 4: 84}`, 41 B with a three-byte entity id, which the client
+/// closes with `FinishPing`.
+///
+/// OBSERVED form, one answer per ping about 109 ms after it (s7-net-events section 5.1). The
+/// official first value is the client's time minus 15 to 22 ms, for a reason UNKNOWN; troved
+/// echoes the client's time and answers at once (INFERRED, section 15 item 2). The second value is
+/// the world clock of the player's instance (`crate::world::actions`); the official one runs at
+/// the same rate on an epoch the capture cannot tell.
+#[must_use]
+pub fn ping_answer(own: u64, client_time: f64, world_time: f64) -> RawMessage {
+    action_event(
+        own,
+        net_event::PING,
+        &[Param::F64(client_time), Param::F64(world_time)],
+        net_event::PING_COMPONENT,
+    )
+}
+
+/// The actor of `ReceiveWorldTimeSynchronization`: entity 12, the world service the official
+/// `WORLD_SERVICE_STATE` names `worldhealthservice` (OBSERVED, s7-net-events section 5.2). A
+/// captured hub entry spawns it; an entry without it, such as troved's synthetic one, has no such
+/// entity.
+pub const WORLD_SERVICE_ENTITY: u64 = 12;
+
+/// How often the world clock is sent again: every 60.0 s (OBSERVED, p10 59.98 s, p90 61.51 s;
+/// s7-net-events section 5.2). The default of `timeouts.world_time_sync`.
+pub const WORLD_TIME_SYNC_PERIOD: Duration = Duration::from_secs(60);
+
+/// `ReceiveWorldTimeSynchronization {0: 12, 1: (f64 world seconds), 4: 359}`, 58 B: the world
+/// clock that `MovementUpdate` and `Confirm` carry (OBSERVED, s7-net-events section 5.2).
+#[must_use]
+pub fn world_time_sync(world_time: f64) -> RawMessage {
+    action_event(
+        WORLD_SERVICE_ENTITY,
+        net_event::RECEIVE_WORLD_TIME_SYNCHRONIZATION,
+        &[Param::F64(world_time)],
+        net_event::WORLD_TIME_COMPONENT,
+    )
+}
+
+/// `CooldownComplete {0: own, 1: (string path, "", ""), 4: 137}`: the item's cooldown ended, the
+/// path being the one its `BeginOrQueueInteraction` named. OBSERVED 0.46 to 0.65 s after each
+/// mount, magrider and wings use (s7-net-events section 8).
+#[must_use]
+pub fn cooldown_complete(own: u64, path: Bytes) -> RawMessage {
+    action_event(
+        own,
+        net_event::COOLDOWN_COMPLETE,
+        &[Param::text(path), Param::text(""), Param::text("")],
+        net_event::COOLDOWN_COMPONENT_ID,
+    )
+}
+
+/// `CancelInteractionRPC {0: player, 1: (i64 counter)}`, no field 4, 46 B: the server ends the
+/// interaction the counter names, to the player and the others (OBSERVED 0.19 to 0.28 s after the
+/// begin, 3 times to the player and 8 times for other players; s7-net-events section 7.2). troved
+/// sends it at once for every subject it does not serve; that the client takes it as a refusal is
+/// INFERRED.
+#[must_use]
+pub fn cancel_interaction(player: u64, counter: i64) -> RawMessage {
+    action_event(
+        player,
+        net_event::CANCEL_INTERACTION_RPC,
+        &[Param::Int64(counter)],
+        0,
+    )
+}
+
+/// `BeginInteraction {0: player, 1: (i64 subject)}`, no field 4, 42 B: how the others see a
+/// `BeginOrQueueInteraction`, without its counter and path (OBSERVED, s7-net-events section 7.4).
+#[must_use]
+pub fn begin_interaction(player: u64, subject: i64) -> RawMessage {
+    action_event(
+        player,
+        net_event::BEGIN_INTERACTION,
+        &[Param::Int64(subject)],
+        0,
+    )
+}
+
+/// `EndInteraction {0: player, 1: ()}`, no field 4, 31 B: how the others see an
+/// `EndOrQueueInteraction` (OBSERVED, s7-net-events section 7.4).
+#[must_use]
+pub fn end_interaction(player: u64) -> RawMessage {
+    action_event(player, net_event::END_INTERACTION, &[], 0)
+}
+
+/// `DisableWingsMovement {}` (294, 40 B) and `BeginJumpWithId (i64 jump)` (no field 4, 41 B), to
+/// share one frame: how the others see a jump, with the jumper's own counter (OBSERVED in 3,059 of
+/// 3,060 relayed jumps; s7-net-events section 6).
+#[must_use]
+pub fn jump_begin_relay(jumper: u64, jump: i64) -> Vec<RawMessage> {
+    vec![
+        wings_movement(jumper, false),
+        action_event(
+            jumper,
+            net_event::BEGIN_JUMP_WITH_ID,
+            &[Param::Int64(jump)],
+            0,
+        ),
+    ]
+}
+
+/// `EndJumpWithId (i64 jump)`, no field 4, 39 B, relayed to the others (OBSERVED, a median of
+/// 160 ms after the begin; s7-net-events section 6).
+#[must_use]
+pub fn jump_end_relay(jumper: u64, jump: i64) -> RawMessage {
+    action_event(
+        jumper,
+        net_event::END_JUMP_WITH_ID,
+        &[Param::Int64(jump)],
+        0,
+    )
+}
+
+/// `EnableWingsMovement {}` (39 B) or `DisableWingsMovement {}` (40 B), field 4 = 294, relayed to
+/// the others under the player's id (OBSERVED, s7-net-events section 6).
+#[must_use]
+pub fn wings_movement(player: u64, enabled: bool) -> RawMessage {
+    let name = if enabled {
+        net_event::ENABLE_WINGS_MOVEMENT
+    } else {
+        net_event::DISABLE_WINGS_MOVEMENT
+    };
+    action_event(player, name, &[], net_event::WINGS_COMPONENT)
+}
+
+/// `SetRotationLocal {0: player, 1: (quaternion), 4: 23}`: how the others see a player's facing
+/// (OBSERVED form, a median of 0.25 s apart; s7-net-events section 5.3).
+#[must_use]
+pub fn rotation_local(player: u64, yaw: f32) -> RawMessage {
+    action_event(
+        player,
+        net_event::SET_ROTATION_LOCAL,
+        &[Param::Quat(yaw_quaternion(yaw))],
+        net_event::TRANSFORM_COMPONENT_ID,
+    )
+}
+
+/// The emotes the client plays, by `StartEmote`'s number (FACT, the name table `FUN_1405c0c50`;
+/// 11 is `sleep` too): `(number, name)`, in number order.
+pub const EMOTES: [(i64, &str); 10] = [
+    (1, "sit"),
+    (2, "stand"),
+    (3, "wave"),
+    (4, "sleep"),
+    (5, "dance"),
+    (6, "laugh"),
+    (7, "shrug"),
+    (8, "cry"),
+    (9, "pose"),
+    (10, "bow"),
+];
+
+/// `StartEmote {0: player, 1: (int emote), 4: 44}`: how the others see a player emote, the
+/// animation [`EMOTES`] names (OBSERVED event on other players, s7-net-events section 14; the
+/// handler and the numbers FACT, [`net_event::START_EMOTE`]).
+#[must_use]
+pub fn start_emote(player: u64, emote: i64) -> RawMessage {
+    action_event(
+        player,
+        net_event::START_EMOTE,
+        &[Param::Int(emote)],
+        net_event::EMOTE_COMPONENT_ID,
+    )
+}
+
+/// `TeleportTo {0: own, 1: (vec3f position, f32 0.0)}`, no field 4, 45 B, which the client
+/// confirms with `FinishTeleport (vec3f position)` (OBSERVED: 2.115 and 2.128 s after an
+/// `ability_homeworld` begin, to the hub's spawn; s7-net-events section 7.3).
+#[must_use]
+pub fn teleport_to(own: u64, position: [f32; 3]) -> RawMessage {
+    action_event(
+        own,
+        net_event::TELEPORT_TO,
+        &[Param::Vec3f(position), Param::F32(0.0)],
+        0,
+    )
+}
+
+/// Field 4 of the health component's events (`SetHealthLocal`, `DamageReceived`,
+/// `OnDamageDealt`).
+pub const HEALTH_COMPONENT_ID: u32 = 1;
+/// Field 4 of `QueueCombatText`.
+pub const COMBAT_TEXT_COMPONENT_ID: u32 = 308;
+/// Field 4 of `PlayDyingEffects`.
+pub const DYING_EFFECTS_COMPONENT_ID: u32 = 32;
+/// Field 4 of `CancelFishing`.
+pub const FISHING_COMPONENT_ID: u32 = 257;
+
+/// `SetVelocity {0: entity, 1: (vec3f velocity), 4: 23}`: the entity moves at `velocity` from
+/// where it is, until told otherwise; the client carries it along (OBSERVED form and dead
+/// reckoning, s8-mob-motion sections 3.1 and 8).
+#[must_use]
+pub fn set_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
+    action_event(
+        entity,
+        net_event::SET_VELOCITY,
+        &[Param::Vec3f(velocity)],
+        net_event::TRANSFORM_COMPONENT_ID,
+    )
+}
+
+/// A mob sets off from `position` facing `yaw` at `velocity`, or stops there (a zero velocity), in
+/// one frame: `SetRotationLocal`, `SetVelocity`, then an update of 0x58 and one of its transform.
+/// The official server sent the facing a tick before the velocity and the first transform about a
+/// second later (OBSERVED, s8-mob-motion section 4.1); troved sends all at once, with the position,
+/// so that every client starts the mob from the same place (ours).
+#[must_use]
+pub fn mob_motion(
+    entity: u64,
+    position: [f32; 3],
+    yaw: f32,
+    velocity: [f32; 3],
+) -> Vec<RawMessage> {
+    let moving = velocity != [0.0; 3];
+    vec![
+        rotation_local(entity, yaw),
+        set_velocity(entity, velocity),
+        entity_update(entity, &[mob_motion_component(moving)]),
+        mob_position(entity, position, velocity, yaw),
+    ]
+}
+
+/// `UseItemInSlot {0: mob, 1: (uint slot)}`, no field 4: the mob uses the ability of its slot
+/// `slot` (0, the basic attack), which shows its swing (OBSERVED, 16 in S1; s8-mob-attacks section
+/// 2.1).
+#[must_use]
+pub fn mob_attack(mob: u64, slot: u64) -> RawMessage {
+    action_event(mob, net_event::USE_ITEM_IN_SLOT, &[Param::Uint(slot)], 0)
+}
+
+/// `SetHealthLocal {0: entity, 1: (i64 health), 4: 1}`: the health after a hit, whole (OBSERVED on
+/// mobs and players, s8-combat section 4.1, s8-mob-attacks section 4.1).
+#[must_use]
+pub fn set_health_local(entity: u64, health: i64) -> RawMessage {
+    action_event(
+        entity,
+        net_event::SET_HEALTH_LOCAL,
+        &[Param::Int64(health)],
+        HEALTH_COMPONENT_ID,
+    )
+}
+
+/// How a hit came, as `DamageReceived`'s two ints show it (OBSERVED: a melee hit on a mob
+/// `(1, 0)`, a projectile's or a mob's hit `(0, 0)`; meanings UNKNOWN, s8-combat section 4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitKind {
+    /// A player's melee swing.
+    Melee,
+    /// A projectile, or a mob's attack on a player.
+    Other,
+}
+
+/// `DamageReceived {0: entity, 1: (int a, i64 attacker, i64 source, int b), 4: 1}`, with the
+/// attacker as source (OBSERVED, s8-combat section 8.3, s8-mob-attacks section 4.1).
+#[must_use]
+pub fn damage_received(entity: u64, attacker: u64, kind: HitKind) -> RawMessage {
+    let a = match kind {
+        HitKind::Melee => 1,
+        HitKind::Other => 0,
+    };
+    let attacker = i64::try_from(attacker).unwrap_or(0);
+    action_event(
+        entity,
+        net_event::DAMAGE_RECEIVED,
+        &[
+            Param::Int(a),
+            Param::Int64(attacker),
+            Param::Int64(attacker),
+            Param::Int(0),
+        ],
+        HEALTH_COMPONENT_ID,
+    )
+}
+
+/// `PlayDyingEffects {0: mob, 1: (uint 2, vec3f facing, f32 1.0, f32 4.0), 4: 32}`, after the
+/// killing blow's `DamageReceived`; the facing is the dying mob's forward vector (OBSERVED form,
+/// 44 deaths; the meaning of 2, 1.0 and 4.0 UNKNOWN; s8-combat section 5).
+#[must_use]
+pub fn play_dying_effects(mob: u64, yaw: f32) -> RawMessage {
+    action_event(
+        mob,
+        net_event::PLAY_DYING_EFFECTS,
+        &[
+            Param::Uint(2),
+            Param::Vec3f([yaw.sin(), 0.0, yaw.cos()]),
+            Param::F32(1.0),
+            Param::F32(4.0),
+        ],
+        DYING_EFFECTS_COMPONENT_ID,
+    )
+}
+
+/// `QueueCombatText {0: attacker, 1: (i64 attacker, i64 target, i64 amount, int kind), 4: 308}`,
+/// to the attacker only: the number over the target. Kind 3 on about a fifth of the hits
+/// (INFERRED: a critical hit), 1 otherwise (OBSERVED, s8-combat sections 4.1 and 4.2).
+#[must_use]
+pub fn queue_combat_text(attacker: u64, target: u64, amount: i64, critical: bool) -> RawMessage {
+    let signed = |id: u64| i64::try_from(id).unwrap_or(0);
+    action_event(
+        attacker,
+        net_event::QUEUE_COMBAT_TEXT,
+        &[
+            Param::Int64(signed(attacker)),
+            Param::Int64(signed(target)),
+            Param::Int64(amount),
+            Param::Int(if critical { 3 } else { 1 }),
+        ],
+        COMBAT_TEXT_COMPONENT_ID,
+    )
+}
+
+/// `OnDamageDealt {0: dealer, 1: (i64 target, i64 amount), 4: 1}`, to the dealer's player only: a
+/// player that hit a mob, or a mob's hit to the player it hit (OBSERVED, s8-combat section 4.1,
+/// s8-mob-attacks section 4.1).
+#[must_use]
+pub fn on_damage_dealt(dealer: u64, target: u64, amount: i64) -> RawMessage {
+    action_event(
+        dealer,
+        net_event::ON_DAMAGE_DEALT,
+        &[
+            Param::Int64(i64::try_from(target).unwrap_or(0)),
+            Param::Int64(amount),
+        ],
+        HEALTH_COMPONENT_ID,
+    )
+}
+
+/// `CancelFishing {0: player, 1: (), 4: 257}`, with every hit on a player, fishing or not
+/// (OBSERVED, 46 of 46; s8-mob-attacks section 4.1).
+#[must_use]
+pub fn cancel_fishing(player: u64) -> RawMessage {
+    action_event(player, net_event::CANCEL_FISHING, &[], FISHING_COMPONENT_ID)
+}

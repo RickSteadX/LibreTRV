@@ -52,8 +52,12 @@ fn run(cli: &Cli) -> ExitCode {
     }
     let notifier: Arc<dyn Notifier> = Arc::new(SystemdNotifier);
     notifier.status("starting: checking the install and the protocol profile");
-    let prepared = match startup::prepare(&config) {
-        Ok(prepared) => prepared,
+    // The hub entry with the players troved builds: refused on the placeholder content, which
+    // builds none.
+    let loaded = startup::prepare(&config)
+        .and_then(|prepared| prepared.world_entry().map(|entry| (prepared, entry)));
+    let (prepared, entry) = match loaded {
+        Ok(loaded) => loaded,
         Err(error) => {
             error!("{error}");
             notifier.status(&format!("failed: {error}"));
@@ -73,23 +77,20 @@ fn run(cli: &Cli) -> ExitCode {
     };
     let version_check = prepared.profile.version_check.value.clone();
     let build = prepared.profile.build.clone();
-    let entry = prepared.world_entry();
     let outcome = runtime.block_on(async move {
         let mut builder =
             ServerBuilder::from_config(&config, prepared.keys, version_check, Some(build))?
                 .world_content(prepared.content)
+                .hub_entry(entry)
                 .notifier(Arc::clone(&notifier));
-        if let Some(entry) = entry {
-            builder = builder.entry_content(entry);
+        if let Some(mobs) = prepared.mobs {
+            builder = builder.mobs(mobs);
         }
         if let Some(templates) = prepared.spawn_templates {
             builder = builder.spawn_templates(templates);
         }
         if let Some(books) = prepared.product_books {
             builder = builder.product_books(books);
-        }
-        if let Some(templates) = prepared.class_templates {
-            builder = builder.class_templates(templates);
         }
         if let Some(columns) = prepared.map_columns {
             builder = builder.map_columns(columns);

@@ -496,6 +496,18 @@ impl Machine {
         Ok(())
     }
 
+    /// Queues a request for the map column at `(x, z)` (in game only, [`choices::column_request`]).
+    pub(crate) fn queue_column_request(
+        &mut self,
+        x: i32,
+        z: i32,
+        now: Instant,
+    ) -> Result<(), ClientError> {
+        self.in_game_entity("column requests are sent in game only")?;
+        self.send(Outgoing::ColumnRequest, choices::column_request(x, z), now);
+        Ok(())
+    }
+
     /// Queues the logout notice, when there is an AS connection whose login went out. Returns
     /// whether it was queued.
     pub(crate) fn queue_logout(&mut self, how: Logout, now: Instant) -> bool {
@@ -721,7 +733,7 @@ impl Machine {
                     LoginFinished::Refused => {
                         return Err(ClientError::LoginRefused {
                             conn: Conn::World,
-                            detail: "WORLD_LOGIN_FINISHED with status 00 00",
+                            detail: "WORLD_LOGIN_FINISHED with a result code other than 0",
                         });
                     }
                     LoginFinished::Accepted { token } => {
@@ -918,7 +930,7 @@ impl Machine {
     }
 
     /// Any other message: an event in game, a trace record (already made) during login.
-    /// A column, unload notice or block change in game as its event ([`choices::map_event`]);
+    /// A column, owner notice or block change in game as its event ([`choices::map_event`]);
     /// one that does not parse as a plain message.
     fn map_message(&mut self, raw: &RawMessage, len: usize) {
         if !self.in_game() {
@@ -1260,7 +1272,7 @@ mod tests {
             world_kind: Some(10),
             unknown_6: Some(-1),
             unknown_7: Some(32),
-            unknown_fields: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -1268,7 +1280,7 @@ mod tests {
         msgs::AuthResp2 {
             followup_token: Some(5),
             unknown_2: Some(6),
-            unknown_fields: Vec::new(),
+            ..Default::default()
         }
         .to_raw()
     }
@@ -1334,9 +1346,9 @@ mod tests {
             m,
             Conn::As,
             nm(msgs::NmLoginQueue {
-                unknown_0: Some(true),
+                unknown_0: Some(1),
                 unknown_2: Some(-1),
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
         )
         .expect("queue");
@@ -1346,7 +1358,7 @@ mod tests {
             Conn::As,
             nm(msgs::NmRecvLogin {
                 cluster_name: "cluster-a".to_owned(),
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
         )
         .expect("recv login");
@@ -1367,7 +1379,7 @@ mod tests {
             nm(msgs::NmUsername {
                 name: "player1".into(),
                 unknown_1: Some(77),
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
         )
         .expect("username");
@@ -1378,7 +1390,7 @@ mod tests {
             m,
             Conn::As,
             nm(msgs::NmAck {
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }),
         )
         .expect("ack");
@@ -1389,7 +1401,7 @@ mod tests {
                 nm(msgs::ChannelJoin {
                     channel_name: channel.to_owned(),
                     channel_class: Some(channel[..channel.len() - 4].to_owned()),
-                    unknown_fields: Vec::new(),
+                    ..Default::default()
                 }),
             )
             .expect("channel");
@@ -1746,11 +1758,15 @@ mod tests {
             vec![],
         )
         .expect("pre");
+        let refusal = RawValue::Result(Box::new(trove_codec::ResultValue {
+            code: 1,
+            text: Bytes::new(),
+        }));
         let err = feed(
             &mut m,
             Conn::World,
             msgs::WorldLoginFinished::TYPE_ID,
-            vec![RawField::bytes(0, vec![0u8, 0])],
+            vec![RawField::new(0, refusal), RawField::uint(1, 0)],
         )
         .expect_err("refused");
         assert!(matches!(
@@ -2073,11 +2089,17 @@ mod tests {
                 assert_eq!(event.entity_id, 4242);
                 assert_eq!(event.event_name, "MovementUpdate");
                 assert_eq!(event.event_constant, Some(28));
-                choices::parse_net_event_params(&event.params.bytes).expect("params")
+                trove_codec::netevent::parse_params(&event.params.bytes).expect("params")
             })
             .collect();
-        assert_eq!(params[0][0], choices::NetParam::Vec3f(step.position));
-        assert_eq!(params[0][1], choices::NetParam::Vec3f(step.velocity));
+        assert_eq!(
+            params[0][0],
+            choices::NetParam::Vec3f(step.position.to_array())
+        );
+        assert_eq!(
+            params[0][1],
+            choices::NetParam::Vec3f(step.velocity.to_array())
+        );
         let (choices::NetParam::F64(first), choices::NetParam::F64(second)) =
             (&params[0][2], &params[1][2])
         else {

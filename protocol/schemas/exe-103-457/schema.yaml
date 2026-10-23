@@ -17,9 +17,10 @@ notes: >-
   Ids, names and every p1-103-455 entry are kept; the fields the exe has and p1-103-455 lacks are added as
   unknown_<n>, optional, since the exe's writers leave out a field equal to its default (FACT), whatever that
   default is. Where p1-103-455 gives a field another kind than the exe reads, the set takes the exe's and
-  keeps the mark: six `any` and `bool` fields tightened, and WORLD_LOGIN_FINISHED 0, SD_ATLAS_JOIN 9 and
-  WORLD_XC_CHALLENGE 1, whose notes cite the exe. Wire 5 holds 4 bytes for an f32 and 8 for an f64, and a
-  result is a zigzag code, a varint length and the text on wire 6 (FACT,
+  keeps the mark: six `any` and `bool` fields tightened, and WORLD_LOGIN_FINISHED 0 and WORLD_XC_CHALLENGE 1,
+  whose notes cite the exe. SD_ATLAS_JOIN 9 alone keeps p1-103-455's bytes against the exe's String, since the
+  one value a capture shows is not UTF-8 (OBSERVED); its notes cite both. Wire 5 holds 4 bytes for an f32 and
+  8 for an f64, and a result is a zigzag code, a varint length and the text on wire 6 (FACT,
   docs/research/protocol-map/encoding.md section 2); the generated HINTS name every f32 and result field. The
   marks of the added fields follow the policy of docs/refactor.md step 1.4: strings, bytes and results of
   unnamed types personal, the rest none; the Part B questions as the export flags chose them.

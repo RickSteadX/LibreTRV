@@ -222,12 +222,15 @@ fn every_seed_type_is_present_once() {
     }
 }
 
-/// Every field of the seed is in its type's message with a kind that reads the exe's kind.
+/// Every field of the seed is in its type's message with a kind that reads the exe's kind, but one:
+/// SD_ATLAS_JOIN 9, a String in the exe, keeps p1-103-455's bytes, since the one value S1 shows is not
+/// UTF-8, which a typed string refuses (OBSERVED; docs/refactor.md, finding of step 1.5).
 #[test]
 fn every_seed_field_has_the_exe_kind() {
     let catalog = catalog();
     let set = set(&catalog);
     let mut checked = 0;
+    let mut kept_bytes = 0;
     for st in seed_types() {
         let name = &type_with_id(set, st.id).name;
         let msg = set.message(name).expect("message");
@@ -239,29 +242,39 @@ fn every_seed_field_has_the_exe_kind() {
             // 2.1 names their type INFERRED only); a list still reads a Vector.
             let kept_any = (name.as_str(), *num) == ("MAPDATA_CHUNK_OVERRIDES", 4)
                 && fd.kind == list(FieldKind::Any);
-            assert!(
-                fits(&fd.kind, exe) || kept_any,
-                "{name} field {num}: {:?}, the exe {exe}",
-                fd.kind
-            );
+            if (name.as_str(), *num, exe.as_str(), &fd.kind)
+                == ("SD_ATLAS_JOIN", 9, "String", &FieldKind::Bytes)
+            {
+                kept_bytes += 1;
+            } else {
+                assert!(
+                    fits(&fd.kind, exe) || kept_any,
+                    "{name} field {num}: {:?}, the exe {exe}",
+                    fd.kind
+                );
+            }
             checked += 1;
         }
     }
     assert_eq!(checked, 1487);
+    assert_eq!(kept_bytes, 1, "SD_ATLAS_JOIN 9 is bytes, the one exception");
 }
 
 /// The types p1-103-455 does not name: 40 names proposed from the client's code, the others `EXE_` and
 /// their id, every field `unknown_<n>` and optional, the direction from the client's code, the
-/// connection unknown and the exe hit counts of the 103-457 profile.
+/// connection unknown and the exe hit counts of the 103-457 exe.
 #[test]
 fn the_types_p1_103_455_does_not_name() {
     let catalog = catalog();
     let set = set(&catalog);
     let base = base(&catalog);
+    // Their exe hit counts are the 103-457 ones, which the 103-457 profile listed until the profile
+    // switch (step 1.6): the 103-455 profile's, but for the three its registry note names.
     let registry = catalog
-        .profile(BUILD)
+        .profile("STABLE-103-455-A-339046")
         .and_then(|p| p.exe_registry.as_ref())
-        .expect("the 103-457 profile's exe registry");
+        .expect("the 103-455 profile's exe registry");
+    let recounted = BTreeMap::from([(0x0023_4EE2, 3), (0x0083_A32F, 3), (0x008C_7CE0, 2)]);
     let (mut proposed, mut exe_named) = (0, 0);
     for st in seed_types() {
         if base
@@ -298,7 +311,10 @@ fn the_types_p1_103_455_does_not_name() {
         assert!(t.also_on.is_empty(), "{}", t.name);
         assert_eq!(
             t.provenance.exe_hits,
-            registry.unnamed.get(&st.id).copied(),
+            recounted
+                .get(&st.id)
+                .or_else(|| registry.unnamed.get(&st.id))
+                .copied(),
             "{}",
             t.name
         );
@@ -443,7 +459,8 @@ fn part_b_kinds() {
 }
 
 /// SD_ATLAS_JOIN, the request to change world, has the exe's nineteen fields: p1-103-455's five and
-/// fourteen added, the Int64 ids among them secret (the Part B questions at their defaults).
+/// fourteen added, the Int64 ids among them secret (the Part B questions at their defaults), and field
+/// 9 bytes as in p1-103-455 (`one_kind_keeps_p1_103_455s_bytes`).
 #[test]
 fn sd_atlas_join_fields() {
     let catalog = catalog();
@@ -466,7 +483,7 @@ fn sd_atlas_join_fields() {
             FieldKind::F32,
             int(IntType::I64),
             int(IntType::I32),
-            FieldKind::String,
+            FieldKind::Bytes,
             FieldKind::Bool,
             int(IntType::I32),
             int(IntType::I32),
@@ -500,7 +517,8 @@ fn sd_atlas_join_fields() {
 }
 
 /// Where p1-103-455 reads a field otherwise than the exe, the set takes the exe's kind and keeps the
-/// mark: the six tightenings of schema-proposal.md Part A, and three fields the 1.3 export found.
+/// mark: the six tightenings of schema-proposal.md Part A, and two of the three fields the 1.3 export
+/// found (the third is `one_kind_keeps_p1_103_455s_bytes`).
 #[test]
 fn kinds_follow_the_exe() {
     let catalog = catalog();
@@ -514,7 +532,6 @@ fn kinds_follow_the_exe() {
         ("SD_LOGIN_FOLLOWUP", 4, int(IntType::I32)),
         ("SOCIAL_ENTRY", 7, int(IntType::I32)),
         ("WORLD_LOGIN_FINISHED", 0, FieldKind::Result),
-        ("SD_ATLAS_JOIN", 9, FieldKind::String),
         ("WORLD_XC_CHALLENGE", 1, FieldKind::Bytes),
     ] {
         let (ours, theirs) = (field(set, message, num), field(base, message, num));
@@ -526,11 +543,7 @@ fn kinds_follow_the_exe() {
             "{message} {num}"
         );
     }
-    for (message, num) in [
-        ("WORLD_LOGIN_FINISHED", 0),
-        ("SD_ATLAS_JOIN", 9),
-        ("WORLD_XC_CHALLENGE", 1),
-    ] {
+    for (message, num) in [("WORLD_LOGIN_FINISHED", 0), ("WORLD_XC_CHALLENGE", 1)] {
         let (ours, theirs) = (field(set, message, num), field(base, message, num));
         assert!(
             ours.notes.starts_with(&theirs.notes)
@@ -541,6 +554,44 @@ fn kinds_follow_the_exe() {
             ours.notes
         );
     }
+}
+
+/// SD_ATLAS_JOIN 9 is a String in the exe, but the one value S1 shows is 4 bytes that are not UTF-8
+/// (OBSERVED, counts only; docs/refactor.md, finding of step 1.5), which a typed string refuses. So
+/// the set keeps p1-103-455's bytes, and the client's world-change request always decodes; its notes
+/// cite the exe's kind and the observation, and its name and mark are p1-103-455's.
+#[test]
+fn one_kind_keeps_p1_103_455s_bytes() {
+    let catalog = catalog();
+    let set = set(&catalog);
+    let base = base(&catalog);
+    let seed = seed_types();
+    let atlas = seed
+        .iter()
+        .find(|t| t.id == 0x0354_E120)
+        .expect("SD_ATLAS_JOIN in the seed");
+    assert!(atlas.fields.contains(&(9, "String".to_owned())));
+    let (ours, theirs) = (
+        field(set, "SD_ATLAS_JOIN", 9),
+        field(base, "SD_ATLAS_JOIN", 9),
+    );
+    assert_eq!(
+        (&ours.kind, &theirs.kind),
+        (&FieldKind::Bytes, &FieldKind::Bytes)
+    );
+    assert_eq!(
+        (&ours.name, ours.sensitive, ours.optional),
+        (&theirs.name, theirs.sensitive, theirs.optional)
+    );
+    assert!(
+        ours.notes.starts_with(&theirs.notes)
+            && ours
+                .notes
+                .contains("String in the 103-457 exe's descriptors")
+            && ours.notes.contains("not UTF-8 (OBSERVED"),
+        "{}",
+        ours.notes
+    );
 }
 
 /// The fields added to the types p1-103-455 names: 75 in all, of which 25 carry a mark (13 personal, 12
@@ -676,7 +727,8 @@ fn the_layouts_p1_103_455_left_empty() {
 }
 
 /// Every entry of p1-103-455 is kept: its types (provenance.exe added), its messages' fields (bar the
-/// nine kinds the exe corrects), examples, envelopes, marks, notes and citations.
+/// eight kinds the exe corrects, and the notes of SD_ATLAS_JOIN 9, whose kind stays), examples,
+/// envelopes, marks, notes and citations.
 #[test]
 fn p1_103_455_is_kept() {
     let catalog = catalog();
@@ -888,8 +940,8 @@ fn net_events() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("handled by one component", 200),
-            ("handled by several components", 91),
+            ("handled by one component", 264),
+            ("handled by several components", 27),
             ("handled, no component", 31),
             ("sent only, component from S7", 10),
             ("sent only, no component", 105),
@@ -915,7 +967,8 @@ fn net_events() {
         assert!(set.net_event(name).is_none(), "{name}");
     }
     // troved's own field-4 literals (crates/troved/src/world/net_event.rs): where the set gives a
-    // component it is troved's; the others keep their literals (docs/refactor.md step 1.7).
+    // component it is troved's, the value S7 showed on the wire; the one event the exe does not
+    // handle keeps its literal (docs/refactor.md steps 1.7 and 1.9).
     let component = |name: &str| set.net_event(name).expect(name).component;
     for (name, literal) in [
         ("FinishPing", 84),
@@ -925,35 +978,30 @@ fn net_events() {
         ("DisableWingsMovement", 294),
         ("HideEquipmentSlot", 66),
         ("SetClass", 10),
+        ("SetRotationLocal", 23),
+        ("SetVelocity", 23),
+        ("SetMode", 47),
+        ("SetQuickSlot", 47),
+        ("SetClientMounted", 81),
     ] {
         assert_eq!(component(name), Some(literal), "{name}");
     }
-    for name in [
-        "SetRotationLocal",
-        "SetVelocity",
-        "SetMode",
-        "SetQuickSlot",
-        "SetClientMounted",
-        "CooldownComplete",
-    ] {
-        assert_eq!(component(name), None, "{name}");
-    }
+    assert_eq!(component("CooldownComplete"), None);
 }
 
-/// Until the profile switch (step 1.6) the 103-457 profile keeps p1-103-455 and its registry of the
-/// ids that set does not name; exe-103-457 names every one of them, with the same hit counts.
+/// Since the profile switch (step 1.6) the 103-457 profile names exe-103-457, which names every id
+/// the exe registers, so the profile's registry lists none unnamed; their hit counts moved into the
+/// set (`the_types_p1_103_455_does_not_name`).
 #[test]
-fn the_457_profile_keeps_p1_103_455_until_the_switch() {
+fn the_457_profile_names_exe_103_457() {
     let catalog = catalog();
     let set = set(&catalog);
     let profile = catalog.profile(BUILD).expect("profile");
-    assert_eq!(profile.schema_set, "p1-103-455");
+    assert_eq!(profile.schema_set, SET);
     let registry = profile.exe_registry.as_ref().expect("registry");
-    assert_eq!(registry.unnamed.len(), 359);
-    for (id, hits) in &registry.unnamed {
-        let t = type_with_id(set, *id);
-        assert_eq!(t.provenance.exe_hits, Some(*hits), "{}", t.name);
-    }
+    assert!(registry.unnamed.is_empty());
+    let ids: BTreeSet<u32> = set.types().chain(set.inner_types()).map(|t| t.id).collect();
+    assert_eq!(usize::try_from(registry.total).ok(), Some(ids.len()));
     let (_, resolved) = catalog.resolve(BUILD).expect("resolve");
-    assert_eq!(resolved.name(), "p1-103-455");
+    assert_eq!(resolved.name(), SET);
 }

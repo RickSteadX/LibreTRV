@@ -27,14 +27,16 @@
 //! block's rotation, docs/research/protocol-map/world.md section 2.1;
 //! docs/research/s9-map-columns.md section 14). Until capture D5 shows
 //! the official pick-up request, the block tool picks an object up: `DamageBlocks` on its cell
-//! wears it like a block and takes it at [`BLOCK_MAX_HEALTH`], `ConfirmBlockDestruction` at once,
-//! for its owner or an admin only. No inventory delta follows either way (D5).
+//! wears it like a block and takes it at [`trove_world::wear::OBJECT_MAX_HEALTH`],
+//! `ConfirmBlockDestruction` at once, for its owner or an admin only. No inventory delta follows
+//! either way (D5).
 //!
 //! # Blocks as map cells
 //!
 //! A map cell holds a block kind, a data word and a light word ([`trove_content::kiwi::Cell`]).
-//! [`material_cell`] is the one place where a block's material becomes a cell; the study behind it
-//! is docs/research/s9-map-columns.md section 12:
+//! [`trove_world::material_cell`] is the one place where a block's material becomes a cell, and
+//! [`trove_world::Instance::cell_at`] the one place that says which cell the client is shown at a
+//! position; the study behind the first is docs/research/s9-map-columns.md section 12:
 //!
 //! - kind: the material's block type. OBSERVED: in 22 kinds of the captured maps (dirt, grass,
 //!   stone and 19 more), solid cells hold data words that equal a value of a block item or palette
@@ -52,23 +54,34 @@
 //!
 //! # Wear
 //!
-//! `DamageBlocks` wears a block down: each hit costs [`HIT_DAMAGE`] up to the block's maximum
-//! health, [`BLOCK_MAX_HEALTH`], and goes to the players of the world as `MAPDATA_BLOCK_DAMAGE`
-//! with the maximum and the hitter ([`protocol::block_damage`]). [`REGROW_AFTER`] after its last
-//! hit, a block that still stands regrows: one damage message with the negative amount, without
-//! maximum or hitter (OBSERVED form and delay, docs/research/s1-gameplay-messages.md section 6.2;
-//! the official server sometimes split it in steps). The block goes when the client confirms its
-//! destruction (`ConfirmBlockDestruction`), as the client decides that itself; troved does not wait
-//! for the wear to reach the maximum (ours). Wear is kept in memory, per world.
+//! `DamageBlocks` wears a block down as the client does (FACT, docs/research/protocol-map/mining.md
+//! sections 1 and 2): each hit of the block tool does [`hit_damage`] of the player's stat 14,
+//! `trunc(stat14 × 0.1)`, up to what the block has left of the maximum health of its kind
+//! ([`trove_world::block_kinds::max_health`]), and goes to the players of the world as
+//! `MAPDATA_BLOCK_DAMAGE` with the tool's power ([`BLOCK_TOOL_POWER`], which the client never
+//! reads) and the hitter ([`protocol::block_damage`]). A hit of 0 is never sent: it would clear the
+//! block's crack (mining.md section 1.4). No hit is taken that the client would refuse (section
+//! 2.2): on a block harder than the tool's power, on a cell with wire bit 30, or in a column
+//! another id owns. A block whose wear reaches its maximum goes, as the authority's own tally makes
+//! it go (section 1.5), and so does a block the client confirms broken
+//! (`ConfirmBlockDestruction`, accepted whatever the wear, ours; the official rule takes a confirm
+//! within two hits of the maximum): either way the rest of its health goes to every player as one
+//! last hit with the hitter, then the block change to air, as the official server sent them.
+//! trove-world decides each hit and keeps the wear, in memory per world, and regrows it on its
+//! tick ([`trove_world::wear`]; `Registry::hit_blocks`, `Registry::hit_objects`,
+//! `Registry::break_block`, docs/refactor.md steps 5.2 and 5.4): troved gives it the tool,
+//! [`BLOCK_TOOL_POWER`] and [`hit_damage`], keeps the reach and sends its events
+//! (`crate::world::host`). [`trove_world::wear::REGROW_AFTER`] after its last hit, a block that
+//! still stands regrows, one damage message with the negative amount, without power or hitter
+//! (OBSERVED form and delay, docs/research/s1-gameplay-messages.md section 6.2; the official server
+//! sometimes split it in steps).
 
-use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
+use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use trove_codec::RawMessage;
 use trove_content::kiwi::Cell;
-use trove_content::tables::PlacementMaterial;
-use trove_world::{Block, BlockCatalog, BlockId, BlockPos};
+use trove_world::{BlockCatalog, BlockId, BlockPos};
 
 use super::net_event::{self, Param};
 use crate::protocol::{self, CellOverride};
@@ -85,23 +98,38 @@ pub(crate) const BREAK_REACH: f32 = 64.0;
 /// Most blocks one `DamageBlocks` names that are taken; ours (S1's carried one each).
 pub(crate) const MAX_DAMAGE_CELLS: usize = 16;
 
-/// A block's maximum health. OBSERVED: the maximum S1's hits carried most often on dirt, grass and
-/// stone (200; all hits: 100 to 1,000; docs/research/s9-map-columns.md section 12).
-pub(crate) const BLOCK_MAX_HEALTH: u32 = 200;
+/// The stat the block tool's damage reads: 14, the exe's Mining, the game's Lasermancy (FACT, the
+/// stat getter `FUN_1408f2530(stats, 0xE)`, docs/research/protocol-map/mining.md section 1.1).
+pub(crate) const MINING_STAT: usize = 14;
 
-/// What one `DamageBlocks` hit costs a block; ours (60 was the most common amount above 1 in S1).
-pub(crate) const HIT_DAMAGE: u32 = 60;
+/// The block tool's power, its `DamageParameters` field 2: a block of a higher hardness takes no
+/// damage (OBSERVED in the install's `prefabs/ability_delete_block.binfab`, component 0x8A; the
+/// rule FACT, mining.md section 2.2). troved sends it as `MAPDATA_BLOCK_DAMAGE` field 4, where the
+/// official server put it (OBSERVED, mining.md section 1.5).
+pub(crate) const BLOCK_TOOL_POWER: u32 = 300;
 
-/// A damaged block regrows this long after its last hit (OBSERVED about 5 s).
-pub(crate) const REGROW_AFTER: Duration = Duration::from_secs(5);
+/// The block tool's factor of the Mining term, `DamageParameters` field 12 (OBSERVED: 1.0 in the
+/// tool's prefab, mining.md section 1).
+const BLOCK_TOOL_FACTOR: f32 = 1.0;
 
-/// Most damaged blocks one world keeps; a hit on another block beyond them is shown but not kept,
-/// so it does not regrow (ours).
-pub(crate) const MAX_WORN_BLOCKS: usize = 256;
+/// The block tool's own damage, `DamageParameters` field 31 (OBSERVED: 0 in the tool's prefab).
+const BLOCK_TOOL_DAMAGE: f32 = 0.0;
 
-/// The light of a cell that holds a block, and of air: sky light 15 (OBSERVED, s9 section 3).
-pub(crate) const SOLID_LIGHT: u16 = 0;
-pub(crate) const AIR_LIGHT: u16 = 0x0F;
+/// What one hit of the block tool does to a block for a player whose stat 14 is `stat14`: the
+/// client's own amount, `trunc((float)(stat14 × f12) × 0.1 + f31)`, 0 when that is not above 0
+/// (FACT, `FUN_140765c00`, mining.md section 1.1). Stat 14 at 1,000, troved's
+/// (`crate::world::content::BaseStats::troved`), does 100 a hit.
+pub(crate) fn hit_damage(stat14: f32) -> u32 {
+    // The client multiplies in single precision, by the double 0.1, and goes back to a float.
+    let damage =
+        (f64::from(stat14 * BLOCK_TOOL_FACTOR) * 0.1 + f64::from(BLOCK_TOOL_DAMAGE)) as f32;
+    if damage > 0.0 && damage.is_finite() {
+        // Finite and positive: `as` truncates, saturating at u32::MAX.
+        damage.trunc() as u32
+    } else {
+        0
+    }
+}
 
 /// Most stored edits sent to a player when it enters a world (nearest first): one full blueprint
 /// stamp ([`super::stamp::MAX_STAMP_VOXELS`]); ours. They share frames ([`frames`]), about 0.6 MB
@@ -216,36 +244,9 @@ pub(crate) fn target_block(payload: &[u8]) -> Option<[i32; 3]> {
     }
 }
 
-/// The map cell a block of `material` is (module docs; the one place of this guess). `None` when
-/// the block type does not fit a cell kind.
-pub(crate) fn material_cell(material: PlacementMaterial) -> Option<Cell> {
-    let kind = u16::try_from(material.block_type)
-        .ok()
-        .filter(|&k| k != 0)?;
-    let value = u32::try_from(material.value).unwrap_or_default() & 0x00FF_FFFF;
-    Some(Cell {
-        kind,
-        data: value,
-        light: SOLID_LIGHT,
-    })
-}
-
 /// The block the held item at `path` places, if it places one ([`BlockCatalog::item_block`]).
 pub(crate) fn item_block(blocks: &BlockCatalog, path: &[u8]) -> Option<BlockId> {
     blocks.item_block(std::str::from_utf8(path).ok()?)
-}
-
-/// The map cell of `block` (module docs): air with sky light, or its material's cell. `None` for a
-/// block whose catalog entry has no material.
-pub(crate) fn block_cell(blocks: &BlockCatalog, block: Block) -> Option<Cell> {
-    match block {
-        Block::Air => Some(Cell {
-            kind: 0,
-            data: 0,
-            light: AIR_LIGHT,
-        }),
-        Block::Palette(id) => material_cell(blocks.material(id)?),
-    }
 }
 
 /// The minimum corner of the 16³ chunk holding `pos`, and the cell's index in it,
@@ -332,77 +333,13 @@ pub(crate) fn block_pos(pos: [i32; 3]) -> BlockPos {
     BlockPos::new(x, y, z)
 }
 
-/// One damaged block.
-#[derive(Debug, Clone, Copy)]
-struct Wear {
-    damage: u32,
-    last_hit: Instant,
-}
-
-/// The damaged blocks of one world (module docs).
-#[derive(Debug, Default)]
-pub(crate) struct BlockWear {
-    blocks: HashMap<[i32; 3], Wear>,
-}
-
-impl BlockWear {
-    /// A hit on the block at `pos` at `now`: the damage it does (at most what the block has
-    /// left; 0 when it is worn down already).
-    pub(crate) fn hit(&mut self, pos: [i32; 3], now: Instant) -> u32 {
-        let full = self.blocks.len() >= MAX_WORN_BLOCKS;
-        let wear = match self.blocks.get_mut(&pos) {
-            Some(wear) => wear,
-            None if full => return HIT_DAMAGE.min(BLOCK_MAX_HEALTH),
-            None => self.blocks.entry(pos).or_insert(Wear {
-                damage: 0,
-                last_hit: now,
-            }),
-        };
-        let amount = HIT_DAMAGE.min(BLOCK_MAX_HEALTH.saturating_sub(wear.damage));
-        wear.damage += amount;
-        wear.last_hit = now;
-        amount
-    }
-
-    /// The damage the block at `pos` has taken (0 when it is not worn).
-    pub(crate) fn damage(&self, pos: [i32; 3]) -> u32 {
-        self.blocks.get(&pos).map_or(0, |wear| wear.damage)
-    }
-
-    /// The block at `pos` was placed or taken away: its wear ends without a regrowth.
-    pub(crate) fn forget(&mut self, pos: [i32; 3]) {
-        self.blocks.remove(&pos);
-    }
-
-    /// The blocks whose last hit was [`REGROW_AFTER`] before `now`, with the damage they regrow,
-    /// in position order; they are forgotten.
-    pub(crate) fn regrown(&mut self, now: Instant) -> Vec<([i32; 3], u32)> {
-        let mut due: Vec<([i32; 3], u32)> = self
-            .blocks
-            .iter()
-            .filter(|(_, wear)| now.saturating_duration_since(wear.last_hit) >= REGROW_AFTER)
-            .map(|(pos, wear)| (*pos, wear.damage))
-            .collect();
-        due.sort_unstable();
-        for (pos, _) in &due {
-            self.blocks.remove(pos);
-        }
-        due.retain(|(_, damage)| *damage > 0);
-        due
-    }
-
-    /// Whether no block is worn.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use trove_codec::generated::p1_103_455 as wire;
+    use trove_codec::generated::exe_103_457 as wire;
     use trove_codec::typed::Message;
 
     use super::*;
+    use crate::reading;
 
     fn payload(params: &[Param]) -> Vec<u8> {
         let mut bytes = net_event::encode_params(params);
@@ -450,49 +387,7 @@ mod tests {
             target_block(&payload(&[Param::Vec3([i64::from(i32::MAX) + 1, 0, 0])])),
             None
         );
-        assert_eq!(target_block(&payload(&[Param::Text(Bytes::new())])), None);
-    }
-
-    #[test]
-    fn materials_become_cells_with_their_values_as_they_are() {
-        let blue = PlacementMaterial {
-            block_type: 24,
-            flags: 0,
-            value: 0x00_16_38,
-        };
-        assert_eq!(
-            material_cell(blue),
-            Some(Cell {
-                kind: 24,
-                data: 0x00_16_38,
-                light: SOLID_LIGHT
-            })
-        );
-        // A dirt item's dark value 0x000001 is the captured dirt's data word, 1, as in the captured
-        // overrides (s9 section 6).
-        let dirt = PlacementMaterial {
-            block_type: 1,
-            flags: 0,
-            value: 1,
-        };
-        assert_eq!(material_cell(dirt).unwrap().data, 1);
-        // Flags do not reach the cell; air and odd types make none.
-        let glass = PlacementMaterial {
-            block_type: 18,
-            flags: 3,
-            value: 0x2d_3b_92,
-        };
-        assert_eq!(material_cell(glass).unwrap().data >> 24, 0);
-        for block_type in [0, -1, 70_000] {
-            assert_eq!(
-                material_cell(PlacementMaterial {
-                    block_type,
-                    flags: 0,
-                    value: 0
-                }),
-                None
-            );
-        }
+        assert_eq!(target_block(&payload(&[Param::text("")])), None);
     }
 
     #[test]
@@ -514,10 +409,10 @@ mod tests {
             ([-1, 0, 15], cell(0)),
         ]);
         assert_eq!(changes.len(), 2);
-        let (corner, cells) = protocol::parse_block_change(&changes[0]).unwrap();
+        let (corner, cells) = reading::parse_block_change(&changes[0]).unwrap();
         assert_eq!(corner, [-16, 0, 0]);
         assert_eq!(cells.len(), 1);
-        let (corner, cells) = protocol::parse_block_change(&changes[1]).unwrap();
+        let (corner, cells) = reading::parse_block_change(&changes[1]).unwrap();
         assert_eq!(corner, [64, 80, -16]);
         let kinds: Vec<(u16, u16)> = cells.iter().map(|c| (c.cell, c.kind)).collect();
         assert_eq!(kinds, [(2886, 3), (2887, 2)], "the last of a cell wins");
@@ -575,32 +470,19 @@ mod tests {
     }
 
     #[test]
-    fn worn_blocks_regrow_after_their_last_hit() {
-        let start = Instant::now();
-        let mut wear = BlockWear::default();
-        let pos = [1, 2, 3];
-        assert_eq!(wear.hit(pos, start), HIT_DAMAGE);
-        let later = start + Duration::from_secs(3);
-        assert_eq!(wear.hit(pos, later), HIT_DAMAGE);
-        assert_eq!(wear.hit(pos, later), HIT_DAMAGE);
-        // Worn down: the last hit does what is left, then nothing.
-        assert_eq!(wear.hit(pos, later), BLOCK_MAX_HEALTH - 3 * HIT_DAMAGE);
-        assert_eq!(wear.hit(pos, later), 0);
-        // Five seconds after the first hit is not five after the last.
-        assert!(wear.regrown(start + REGROW_AFTER).is_empty());
+    fn the_block_tool_does_the_clients_own_damage() {
+        // troved's stat 14 of 1,000 does 100 a hit; under 10 does nothing (mining.md section 1.1).
+        assert_eq!(hit_damage(1000.0), 100);
+        assert_eq!(hit_damage(250.0), 25);
+        assert_eq!(hit_damage(1001.0), 100, "truncated");
+        assert_eq!(hit_damage(10.0), 1);
+        assert_eq!(hit_damage(9.0), 0);
+        assert_eq!(hit_damage(0.0), 0);
+        assert_eq!(hit_damage(-50.0), 0);
+        assert_eq!(hit_damage(f32::NAN), 0);
         assert_eq!(
-            wear.regrown(later + REGROW_AFTER),
-            [(pos, BLOCK_MAX_HEALTH)]
+            hit_damage(crate::world::content::BaseStats::troved().0[MINING_STAT]),
+            100
         );
-        assert!(wear.is_empty());
-        // A destroyed or replaced block does not regrow.
-        wear.hit(pos, start);
-        wear.forget(pos);
-        assert!(wear.regrown(start + REGROW_AFTER).is_empty());
-        // Bounded: hits beyond the kept blocks do damage but are not kept.
-        for i in 0..MAX_WORN_BLOCKS as i32 + 10 {
-            assert_eq!(wear.hit([i, 0, 0], start), HIT_DAMAGE);
-        }
-        assert_eq!(wear.regrown(start + REGROW_AFTER).len(), MAX_WORN_BLOCKS);
     }
 }

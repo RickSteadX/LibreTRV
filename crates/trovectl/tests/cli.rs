@@ -116,7 +116,10 @@ impl AdminBackend for Fake {
                         let other = matches!(fault, ApplyFault::OtherAccount);
                         to_result(&ApplyReport {
                             account: AccountLabel {
-                                id: AccountId(params.account.id().0 + u64::from(other)),
+                                id: AccountId(
+                                    params.account.id().unwrap_or(AccountId(3)).0
+                                        + u64::from(other),
+                                ),
                                 label: None,
                             },
                             dry_run: params.dry_run && other,
@@ -148,7 +151,7 @@ impl AdminBackend for Fake {
             ))),
             Request::ImportApply(params) => to_result(&ApplyReport {
                 account: AccountLabel {
-                    id: params.account.id(),
+                    id: params.account.id().unwrap_or(AccountId(3)),
                     label: Some("Rick".to_owned()),
                 },
                 dry_run: params.dry_run,
@@ -179,7 +182,7 @@ impl AdminBackend for Fake {
             }),
             Request::ImportSkip(params) => to_result(&ImportStatus {
                 account: AccountLabel {
-                    id: params.account.id(),
+                    id: params.account.id().unwrap_or(AccountId(3)),
                     label: Some("Tester".to_owned()),
                 },
                 state: ImportState::Imported,
@@ -189,7 +192,7 @@ impl AdminBackend for Fake {
             }),
             Request::AccountResetProfile(params) => to_result(&ProfileResetReport {
                 account: AccountLabel {
-                    id: params.account.id(),
+                    id: params.account.id().unwrap_or(AccountId(3)),
                     label: Some("Tester".to_owned()),
                 },
                 snapshot: 12,
@@ -491,6 +494,25 @@ async fn import_apply_with_yes_skips_the_prompt() {
 }
 
 #[tokio::test]
+async fn import_apply_by_display_name_applies_the_account_the_dry_run_named() {
+    let h = Harness::start().await;
+    let result = h.run(&["import", "apply", "Rick", "--yes"]).await;
+    assert_eq!(result.code, EXIT_OK, "{}", result.err);
+    let by_name = Request::ImportApply(ImportApplyParams {
+        account: "Rick".parse().unwrap(),
+        mode: MergeMode::Merge,
+        include_cornerstone: false,
+        dry_run: true,
+    });
+    // The dry run names the account by its name; the apply by the id it answered for.
+    assert_eq!(
+        h.seen(),
+        [by_name, apply_request(false, MergeMode::Merge, false)]
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn import_apply_dry_run_sends_only_the_dry_run() {
     let h = Harness::start().await;
     let result = h.run(&["import", "apply", "3", "--dry-run"]).await;
@@ -546,7 +568,7 @@ async fn import_skip_needs_yes() {
     let Request::ImportSkip(params) = &h.seen()[0] else {
         panic!("expected import.skip");
     };
-    assert_eq!(params.account.id(), AccountId(5));
+    assert_eq!(params.account.id(), Some(AccountId(5)));
     assert!(params.confirm);
     h.stop().await;
 }
@@ -570,7 +592,7 @@ async fn account_reset_profile_needs_yes() {
     let Request::AccountResetProfile(params) = &h.seen()[0] else {
         panic!("expected account.reset_profile");
     };
-    assert_eq!(params.account.id(), AccountId(5));
+    assert_eq!(params.account.id(), Some(AccountId(5)));
     assert!(params.confirm);
     h.stop().await;
 }

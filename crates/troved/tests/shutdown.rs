@@ -103,6 +103,7 @@ async fn a_restart_reuses_the_hub_and_its_slot() {
     for round in 0..2 {
         let server = troved::ServerBuilder::new(keys(), VERSION)
             .store_path(&db)
+            .hub_entry(synthetic_entry())
             .start()
             .await
             .unwrap();
@@ -125,6 +126,7 @@ async fn startup_errors_name_what_failed() {
     let addr = taken.local_addr().unwrap();
     let error = troved::ServerBuilder::new(keys(), VERSION)
         .store_path(dir.path().join("a.db"))
+        .hub_entry(synthetic_entry())
         .as_listen(vec![addr])
         .start()
         .await
@@ -132,13 +134,26 @@ async fn startup_errors_name_what_failed() {
     assert!(error.to_string().contains(&addr.to_string()), "{error}");
 
     let error = troved::ServerBuilder::new(keys(), VERSION)
+        .hub_entry(synthetic_entry())
         .start()
         .await
         .unwrap_err();
     assert!(matches!(error, troved::StartError::NoStore), "{error}");
 
+    // Without the hub entry, which troved builds its players into: refused before the store opens.
+    let never = dir.path().join("never.db");
+    let error = troved::ServerBuilder::new(keys(), VERSION)
+        .store_path(&never)
+        .start()
+        .await
+        .unwrap_err();
+    assert!(matches!(error, troved::StartError::NoHubEntry), "{error}");
+    assert!(error.to_string().contains("world.entry_content"), "{error}");
+    assert!(!never.exists(), "the store was not created");
+
     let error = troved::ServerBuilder::new(keys(), VERSION)
         .store_path(dir.path().join("b.db"))
+        .hub_entry(synthetic_entry())
         .timeouts(troved::Timeouts {
             keepalive: Duration::ZERO,
             ..troved::Timeouts::default()

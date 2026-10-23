@@ -11,6 +11,8 @@
 //!   the client's default.
 //! - [`Delta`] is one component's change: what an update or a form-A spawn changes of a component
 //!   the client holds, fields whole and vectors and maps in part, under the same checks.
+//! - [`ObjectBuilder`] is one object of a nested class, built under the same checks: an object no
+//!   component holds, such as the store's book and its answer to a purchase.
 //! - [`EntityBuilder`] frames bodies into an entity as `WORLD_LOCAL_PLAYER_LOADED` and the spawn
 //!   messages carry it; [`UpdateBuilder`] frames bodies and deltas into the component run
 //!   `WORLD_ENTITY_UPDATE` field 1 carries.
@@ -27,6 +29,7 @@
 
 mod body;
 mod delta;
+mod object;
 mod project;
 pub mod rules;
 mod schema;
@@ -35,6 +38,7 @@ pub mod wires;
 
 pub use body::{Body, BuildError, EmbeddedEntity, Obj, Val};
 pub use delta::{Delta, UpdateBuilder};
+pub use object::ObjectBuilder;
 pub use project::{PRIVATE_SLOTS, others_body, others_view};
 pub use schema::{
     ClassDef, ComponentDef, ElementDef, FLAG_NEVER_SENT, FLAG_OWNER_ONLY, FORMAT, FieldDef,

@@ -1,0 +1,138 @@
+//! The hub entry on the real file (docs/refactor.md step 4.3): the shared hub entry
+//! (`troveps-world-entry/2`) that troved builds its players into, rendered for a made-up player as
+//! troved serves it ([`HubEntry`]).
+//!
+//! The file comes from a private capture and stays outside the repository: the test runs only when
+//! `TROVEPS_PRIVATE_ENTRY` names it, reads it in place and prints message type ids, counts and
+//! sizes only, never a value, so that the same run on another tree compares line by line. The
+//! players are the synthetic builder's, so no install is needed. Without the variable it prints a
+//! note and skips; `the_report_reads_a_made_up_entry` runs the same report on a made-up file.
+//!
+//! ```sh
+//! TROVEPS_PRIVATE_ENTRY=~/.local/share/troveps/content/<name>.world-shared.jsonl \
+//!   cargo test -p troved --test private_entry -- --nocapture
+//! ```
+
+mod support;
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use trove_codec::RawMessage;
+use trove_store::WorldKind;
+use troved::EntryContext;
+use troved::world::content::{CapturedEntryContent, HubEntry, PlayerBuilder, PlayerProfile};
+
+/// The knight's wire number: the starter class of troved's configuration by default.
+const KNIGHT: i64 = 0;
+/// The ice mage: the made-up player's class.
+const ICEMAGE: i64 = 6;
+
+/// The messages of one phase: per message its type id and size, in the order sent, then the
+/// count and the bytes.
+fn phase(report: &mut String, name: &str, messages: &[RawMessage]) {
+    let mut total = 0;
+    for (index, message) in messages.iter().enumerate() {
+        let size = message.encode().expect("the message encodes").len();
+        total += size;
+        let _ = writeln!(
+            report,
+            "{name} #{index}: 0x{:08X}, {size} bytes",
+            message.type_id
+        );
+    }
+    let _ = writeln!(report, "{name}: {} messages, {total} bytes", messages.len());
+}
+
+/// Components as `wire:size` pairs.
+fn components(components: &[(u64, Vec<u8>)]) -> String {
+    components
+        .iter()
+        .map(|(wire, body)| format!("{wire:#x}:{}", body.len()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The report on the shared entry file at `path`: what it holds, then what a made-up player
+/// entering gets, by type ids, counts and sizes.
+fn report(path: &Path) -> String {
+    let mut report = String::new();
+    // Errors name the path, line numbers, field numbers and type ids only.
+    let file = CapturedEntryContent::load(path).unwrap_or_else(|e| panic!("{e}"));
+    let _ = writeln!(report, "file: {}", file.summary());
+    let entry = HubEntry::new(&file, Arc::new(PlayerBuilder::synthetic()), Some(KNIGHT))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = writeln!(report, "model: {}", entry.summary());
+
+    let entity = entry.highest_entity_id() + 1;
+    let embedded: Vec<u64> = (0..entry.embedded_entities() as u64)
+        .map(|n| entity + 1 + n)
+        .collect();
+    let player = PlayerProfile::new("Zq Madeup", ICEMAGE, [63.5, 85.0, 64.5]).facing(1.0);
+    let at = EntryContext::new(
+        1,
+        "hub",
+        WorldKind::Hub,
+        7,
+        900_000_000_000_001,
+        entity,
+        [63, 85, 64],
+    )
+    .with_profile(player.clone(), embedded);
+    phase(&mut report, "map data", &entry.map_data_messages(&at));
+    phase(&mut report, "world data", &entry.world_data_messages(&at));
+    phase(
+        &mut report,
+        "after WORLD_READY",
+        &entry.player_loaded_messages(&at),
+    );
+    let _ = writeln!(report, "map columns: {}", entry.map_columns().len());
+    let ids = at.own_ids();
+    let others = entry
+        .others_entity(&player, &ids, 7)
+        .expect("the others' entity");
+    let _ = writeln!(report, "the others' entity: {} bytes", others.len());
+    let change = entry
+        .class_change_components(&player, &ids)
+        .expect("the class change");
+    let _ = writeln!(report, "the class change: {}", components(&change));
+    let switch = entry.class_switch(&player, &ids).expect("the class switch");
+    let _ = writeln!(report, "the class switch: {}", components(&switch));
+    report
+}
+
+#[test]
+fn private_entry_renders_through_the_hub_entry() {
+    let Some(path) = std::env::var_os("TROVEPS_PRIVATE_ENTRY") else {
+        eprintln!(
+            "note: private_entry_renders_through_the_hub_entry: TROVEPS_PRIVATE_ENTRY names no \
+             file; skipping"
+        );
+        return;
+    };
+    print!("{}", report(Path::new(&path)));
+}
+
+#[test]
+fn the_report_reads_a_made_up_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("made-up.world-shared.jsonl");
+    support::columns::write_shared_entry(&path, &[(0, 0), (16, 0)], 40);
+    let report = report(&path);
+    for expected in [
+        "file: 4 messages (2 map data, 1 world data, 1 after WORLD_READY)",
+        "model: the descriptor, 0 services, 0 notices, no permission state, 0 spawns held typed; \
+         2 messages as captured (0 of a typed kind)",
+        "map data #1: 0x0744D098, ",
+        "map data: 2 messages, ",
+        "world data: 1 messages, ",
+        "after WORLD_READY #0: 0x08CB1808, ",
+        "map columns: 2",
+        "the class change: 0x14:",
+    ] {
+        assert!(report.contains(expected), "{expected}\n{report}");
+    }
+    // Type ids, counts and sizes: no name and no id of the made-up player.
+    assert!(!report.contains("Zq Madeup"), "{report}");
+}

@@ -22,6 +22,7 @@ use trove_store::{AccountId, MAX_OBJECT_PATH, OBJECT_ROTATIONS, ObjectId, Placed
 
 use crate::block::BlockCatalog;
 use crate::error::RejectReason;
+use crate::events::EntityId;
 use crate::geom::BlockPos;
 
 /// Most objects one world holds; ours (a world's objects go to every player who enters it).
@@ -41,6 +42,10 @@ pub struct ObjectView {
     pub rotation: u8,
     /// The account that placed it; `None` for the server.
     pub owner: Option<AccountId>,
+    /// The entity id it is shown with: drawn from the registry's counter the first time a player
+    /// is shown it ([`crate::WorldEvent::ObjectPlaced`]), then the same while it stands; `None`
+    /// until then, and in memory only, so it is drawn again after a restart.
+    pub entity: Option<EntityId>,
 }
 
 impl From<PlacedObject> for ObjectView {
@@ -52,6 +57,7 @@ impl From<PlacedObject> for ObjectView {
             cell: BlockPos::new(x, y, z),
             rotation: object.rotation,
             owner: object.owner,
+            entity: None,
         }
     }
 }

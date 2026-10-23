@@ -257,7 +257,8 @@ pub struct PuppetStatus {
     pub position: [f32; 3],
     /// Where it faces, in degrees: 0 facing +z, 90 facing +x.
     pub yaw_degrees: f32,
-    /// What it is doing: `idle`, `walking`, `following`, `attacking` or `fighting`.
+    /// What it is doing: `idle`, `walking`, `following`, `attacking`, `fighting`, `jumping` or
+    /// `wandering`.
     pub mode: String,
     /// Its health as a share of its maximum, in percent, when players have health.
     pub health_percent: Option<f32>,

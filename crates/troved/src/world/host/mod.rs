@@ -1,0 +1,1637 @@
+//! The world host: trove-world's [`Registry`] with every world instance, plus what troved adds
+//! around it: the outbox that carries each player's events to its game connection, the movement
+//! relay, and the translation of trove-world's events into wire messages ([`crate::protocol`]).
+//!
+//! The host is split by concern: the outboxes (the `outbox` module), the encode table and what
+//! the others are shown of a player (`encode`), the map data and the cells shown (`mapdata`), and
+//! the pass-throughs of the admin socket, troved's domain operations and the admin chat commands
+//! (`admin`). The players' requests and the delivery of the encode table's frames are here.
+//!
+//! # Threading and flow control
+//!
+//! The host lives on the store thread ([`crate::store_actor`]) next to the store it writes, so
+//! world logic and SQLite never run on the async runtime and one thread owns both (enough for 2 to
+//! 10 players). Game connections reach it in two ways:
+//!
+//! - requests they await (join, class switch, admin operations): one in flight per connection;
+//! - movement ticks they post without waiting, at most [`TICKS_IN_FLIGHT`] per session; the
+//!   connection drops and counts what does not fit, so one fast client cannot fill the thread's
+//!   queue for the others.
+//!
+//! Events go back through each player's outbox (the `outbox` module).
+//!
+//! # Movement
+//!
+//! The real client moves with the `MovementUpdate` net event (OBSERVED,
+//! docs/research/s1-gameplay-messages.md section 3.1). Its game connection reads the position and
+//! velocity ([`crate::world::net_event::movement_update`]) and posts them as a [`Tick`];
+//! trove-world keeps the position (refusing one that is not finite or lies outside the world),
+//! applies its interest radius and names who should hear of it. Those players get a transform
+//! update of the mover ([`protocol::transform_update`]), the form S1 shows, after a
+//! `SetVelocity` of the mover ([`protocol::set_velocity`]) with every update while it moves and
+//! once at its stop, as the official server relayed a player's movement (OBSERVED,
+//! docs/research/s7-net-events.md section 3.5): the client's transform component takes the
+//! velocity from that event, and its motion step moves the player by it (FACT, `FUN_1408fa410`,
+//! docs/research/s10-remote-player-motion.md section 3.1); with the transform alone the owner saw
+//! a visible puppet glide without its walk animation (2026-10-23). The transform itself goes at the
+//! first update, at a stop and then every [`TRANSFORM_PERIOD`], as the official relay sent it, and
+//! in between the others' clients move the player themselves, from its keys, facing and velocity
+//! (section 4 there). A stop, the velocity 0, goes reliably. A player who comes into range of
+//! another gets that player's position the same way (a catch-up, the encode table's
+//! `PlayerMoved` row, in the `encode` module's docs), and its velocity while it moves, as does a
+//! player entering a world of those that move there. The mover's own update relays its
+//! movement, so the tick builds it ([`WorldHost::tick`]) with what trove-world does not keep: the
+//! client's velocity, which goes along only when it is finite and at most [`MAX_SPEED`]
+//! (otherwise the update carries the position alone), and a turn, once. A tick holds no bytes of
+//! the frame it came in.
+//!
+//! # Block edits
+//!
+//! A player's build requests ([`build::BuildRequest`], from its item RPCs) reach
+//! [`WorldHost::build`]: a block placed or taken away is trove-world's edit, and every player of
+//! the world gets the block change on its map-data connection, the editor too; a refused edit
+//! (protected area, another's cornerstone, bounds, out of reach, a cell not free, an item that
+//! places no block) sends the editor alone the cell as the world holds it. Damage and its
+//! regrowth go to every player of the world, and trove-world decides them (docs/refactor.md step
+//! 5.4, [`trove_world::wear`]): the block tool's hits wear a block down against the maximum health
+//! the client gives its kind ([`trove_world::block_kinds`]), only where the client's own gates let
+//! it hit ([`Registry::hit_blocks`]), a placed object for its owner or an admin
+//! ([`Registry::hit_objects`]), and a block worn out or confirmed broken goes with one last hit of
+//! the rest of its health ([`Registry::break_block`]); trove-world keeps the wear and regrows it on
+//! its tick (`BlockRegrown`, from [`WorldHost::think`]). The host gives it the block tool
+//! ([`BlockTool`]: [`build::BLOCK_TOOL_POWER`] and the hit of troved's base stats,
+//! [`build::hit_damage`]), keeps the reach (`crate::world::build`), takes a worn-out object away
+//! as the block tool's break does, and sends the events.
+//! The cell sent is the one trove-world's instance shows ([`trove_world::Instance::cell_at`]):
+//! where the world shows its generated terrain and the hub has the entry's columns ([`MapStream`],
+//! with or without streaming), the model's own cell, in the variant in force, so a refused edit in
+//! the captured hub puts back exactly what the client had. The entry's map data, which the map-data
+//! connection sends before the player joins, holds none of the world's stored edits, so a player
+//! entering gets them after it, nearest first, at most [`build::MAX_ENTRY_EDITS`]; a column the
+//! host sends later carries the edits inside it ([`trove_world::Instance::column`]). Block changes
+//! share map-data frames up to [`build::MAP_FRAME_BYTES`] ([`build::frames`]).
+//!
+//! # Placed objects
+//!
+//! A held item that places an object (`trove_world::ObjectCatalog`) reaches [`WorldHost::build`]
+//! as [`BuildRequest::PlaceObject`]: trove-world places the object spawned from the prefab the item
+//! names, through the guard, on a free cell within reach, and stores it at once; every player of
+//! the world gets its spawn on the world connection, the placer too (OBSERVED: the official server
+//! spawned the placed station for its placer). Each object gets an entity id from trove-world's
+//! one counter of them when it is first shown ([`trove_world::ObjectView::entity`]) and keeps it
+//! while troved runs. Objects follow their map column, as stored edits do: a player entering a
+//! world gets those in the columns its entry sent right after the players present
+//! ([`Registry::show_objects`]), and the others as their columns stream in (a client that holds
+//! an object already ignores its spawn again); they survive a restart. When an object goes,
+//! every player gets its cell as air too, for a client
+//! that drew the item's block there when it placed it (the client's building tool writes the cell
+//! itself). Until capture D5 shows the official pick-up, the block tool picks an object up on its
+//! cell, for its owner or an admin (`admin.chat_accounts`; audited as the server naming the
+//! account), and an admin's `!pickup` takes the nearest within reach ([`WorldHost::pickup`]). The
+//! inventory is neither debited on a placement nor credited on a pick-up: the delta's form is
+//! unknown (D5).
+//!
+//! # Mobs alive, and combat
+//!
+//! Every [`trove_world::mobs::TICK`] the store thread runs [`WorldHost::think`], which runs
+//! trove-world's tick ([`Registry::tick`]): each mob decides what it does (wander, chase, swing,
+//! give up, walk home), its swings land on players, dead mobs go away, hurt players heal and worn
+//! blocks regrow, and the host sends the events as the encode table says (the `encode` module's
+//! docs). A mob's swing that lands costs [`trove_world::combat::MOB_HIT_SHARE`] of the player's
+//! health, never below 1, and the health comes back by [`trove_world::combat::REGEN_SHARE`] every
+//! [`trove_world::combat::REGEN_PERIOD`]. Every player has health from its entry on, kept by
+//! trove-world with the player ([`Registry::player_health`]): full at the entry, of the maximum
+//! the hub entry's players have, from troved's base stats, which the host gives each player's seed
+//! ([`WorldHost::set_player_health`]).
+//!
+//! A player's attacks reach the host as [`Strike`]s from its game connection (the swings of a held
+//! basic attack, class abilities, shots; `crate::world::actions`), and trove-world decides every
+//! hit ([`Registry::strike`], [`trove_world::combat`]): the mobs it reaches lose health, chase the
+//! attacker or die, and in a world whose PvP switch is on the other players it reaches are hurt
+//! too, down to a knockout. The host tells trove-world which players the attacker sees: a hidden
+//! puppet is no target of a client's ([`WorldHost::strike`]).
+//!
+//! # Game actions
+//!
+//! What a player's actions show the others (jumps, facing, conveyances, interactions;
+//! `crate::world::actions`) is built by its game connection and handed to [`WorldHost::relay`],
+//! which delivers it to the other players of its world within trove-world's interest radius. An
+//! outbox holds frames, so messages that share a frame on the official wire (a jump's two events)
+//! share one here too.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use tracing::{debug, error, info, trace, warn};
+use trove_codec::RawMessage;
+use trove_store::{Aabb, AccountId, Actor, Store, StoreError, World, WorldId, WorldKind};
+use trove_world::wear::BlockTool;
+use trove_world::{
+    Block, BlockId, BlockPos, ClassId, EditApplied, EntityId, EntityIds, FlatWorlds, Instance,
+    ObjectView, Outgoing, PlayerSeed, Position, Registry, RegistryOptions, Rotation, SessionId,
+    WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, block_kinds, provisional,
+};
+
+use crate::protocol;
+use crate::world::build::{self, BuildRequest};
+use crate::world::classes::ClassNumbering;
+use crate::world::columns::{self, BlockEntities};
+use crate::world::content::{BaseStats, HubEntry, MobCatalog, OwnIds, PlayerProfile};
+use crate::world::net_event::MovementUpdate;
+use crate::world::walker::{Terrain, Walker};
+
+mod admin;
+mod encode;
+mod mapdata;
+mod outbox;
+
+use admin::LastStamp;
+pub(crate) use admin::{
+    ObjectRefusal, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
+};
+use encode::Via;
+pub(crate) use encode::class_switch_update;
+pub(crate) use mapdata::MapStream;
+pub(crate) use outbox::{
+    Delivery, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Pushed, map_outbox, outbox,
+};
+
+/// Most movement ticks of one session waiting for the store thread; ours.
+pub(crate) const TICKS_IN_FLIGHT: usize = 32;
+
+/// Fastest velocity passed on to other players, in blocks per second (the vector's length); ours.
+/// S1's falls reached about 25 blocks per second (docs/research/s1-gameplay-messages.md section
+/// 7). A client's velocity above it, or not finite, is not passed on.
+pub(crate) const MAX_SPEED: f32 = 512.0;
+
+/// How often the others get a moving player's transform: about once a second, as the official
+/// server sent a moving player's 0x2E every 1.06 s (median) between its `SetVelocity` events, by
+/// which the others' clients move the player in between (OBSERVED, docs/research/s7-net-events.md
+/// section 3.5). A transform with every `MovementUpdate` (5 a second) snapped the player back to
+/// a position its client had already carried it past: the owner saw a puppet rubber-band
+/// (2026-10-23).
+pub(crate) const TRANSFORM_PERIOD: std::time::Duration = std::time::Duration::from_millis(1050);
+
+/// How far, in blocks, a player may stand from where the others' clients carry it (its last
+/// transform along the velocities told since) before its transform goes at once, a teleport say;
+/// ours.
+pub(crate) const MAX_DRIFT: f32 = 1.0;
+
+/// One movement tick on its way to the host. Holding it holds one of its session's
+/// [`TICKS_IN_FLIGHT`] slots.
+pub(crate) struct Tick {
+    session: SessionId,
+    position: Position,
+    /// The client's velocity, if plausible ([`MAX_SPEED`]).
+    velocity: Option<[f32; 3]>,
+    _slot: TickSlot,
+}
+
+struct TickSlot(Arc<AtomicUsize>);
+
+impl Drop for TickSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A world's blocks as a walker meets them ([`WorldHost::walk`]): the cell its players are shown
+/// at a place ([`Instance::cell_at`]) stops it when the client's collision takes its kind
+/// ([`block_kinds::collides`]), and the world has a floor below height 0.
+struct Cells<'a> {
+    instance: &'a Instance,
+    open: bool,
+}
+
+impl Terrain for Cells<'_> {
+    fn solid(&self, [x, y, z]: [i32; 3]) -> bool {
+        y < 0
+            || self
+                .instance
+                .cell_at(BlockPos::new(x, y, z), self.open)
+                .is_some_and(|cell| block_kinds::collides(cell.kind))
+    }
+}
+
+/// Counts one session's ticks in flight.
+#[derive(Clone, Default)]
+pub(crate) struct TickGate(Arc<AtomicUsize>);
+
+impl TickGate {
+    /// A tick for the host from a `MovementUpdate`, or `None` when [`TICKS_IN_FLIGHT`] are
+    /// already waiting.
+    pub(crate) fn tick(&self, session: SessionId, update: &MovementUpdate) -> Option<Tick> {
+        if self.0.fetch_add(1, Ordering::AcqRel) >= TICKS_IN_FLIGHT {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        let [x, y, z] = update.position;
+        Some(Tick {
+            session,
+            position: Position::new(x, y, z),
+            velocity: plausible_velocity(update.velocity),
+            _slot: TickSlot(Arc::clone(&self.0)),
+        })
+    }
+}
+
+/// `velocity` if it is finite and at most [`MAX_SPEED`] long. trove-world checks the position;
+/// the velocity goes to the other players unread, so it is checked here.
+fn plausible_velocity(velocity: [f32; 3]) -> Option<[f32; 3]> {
+    let [x, y, z] = velocity;
+    let speed = (x * x + y * y + z * z).sqrt();
+    (speed.is_finite() && speed <= MAX_SPEED).then_some(velocity)
+}
+
+/// Who plays a member of a world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seat {
+    /// A game client.
+    Client,
+    /// A puppet troved runs itself (`crate::world::puppets`); a hidden one is shown to puppets
+    /// only.
+    Puppet { visible: bool },
+}
+
+/// A player entering a world at its `WORLD_READY`, or a puppet.
+pub(crate) struct Join {
+    pub(crate) world: WorldId,
+    pub(crate) session: SessionId,
+    pub(crate) account: AccountId,
+    /// The entity id handed out at the world login (unique across worlds).
+    pub(crate) entity: EntityId,
+    pub(crate) outbox: Outbox,
+    /// The map-data connection's outbox ([`map_outbox`]); `None` for a puppet.
+    pub(crate) map: Option<Outbox>,
+    pub(crate) seat: Seat,
+    /// The ids of the entities its own entity embeds (its abilities, weapon and blocks), as its
+    /// own entity got them: the others' entity of it names the same
+    /// ([`HubEntry::others_entity`]) until a class switch gives its new abilities fresh ones
+    /// ([`ClassSwitch::ids`]).
+    pub(crate) embedded: Vec<u64>,
+    /// The name the others' view shows instead of the account's display name (a puppet's
+    /// `puppet.add` name); `None` for a client.
+    pub(crate) shown_name: Option<String>,
+}
+
+/// A world as the host reports it: its store row and the block players appear on, `None` when
+/// it could not be loaded (it is then not served).
+#[derive(Debug, Clone)]
+pub(crate) struct HostedWorld {
+    pub(crate) world: World,
+    pub(crate) spawn: Option<[i32; 3]>,
+}
+
+/// Why a class switch did not happen. Messages hold local ids and class numbers only.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ClassRefusal {
+    #[error("the player is not in a world")]
+    NotInWorld,
+    #[error("class number {0} is not in the class table")]
+    UnknownNumber(i64),
+    #[error("the product names a class that is not in the class table or has no class number")]
+    UnknownKey,
+    #[error(transparent)]
+    World(#[from] WorldError),
+}
+
+/// A class switch that happened, or a class bought in the store and made active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClassSwitch {
+    pub(crate) class: ClassId,
+    /// Its wire number ([`ClassNumbering`]).
+    pub(crate) wire: i64,
+    /// The class file stem (game vocabulary, safe to log).
+    pub(crate) key: String,
+    /// Whether the class changed (false when the player already had it).
+    pub(crate) changed: bool,
+    /// The ids of the player's own entity from the switch on: its entity id and those of the
+    /// entities it embeds. The others' view of the switch names them ([`WorldHost::class_change`]),
+    /// and so must the switcher's own update (`crate::world::game`). They are fresh from the
+    /// counter when the class changed, since the switch rebuilds the player's abilities and
+    /// weapon; otherwise they are the ones the player had.
+    pub(crate) ids: OwnIds,
+}
+
+/// Who hears a player speak ([`WorldHost::listeners`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listeners {
+    /// The name the others know the speaker by: its entity's, the one their clients look a chat
+    /// line's sender up by (`crate::protocol::player_line`).
+    pub(crate) name: String,
+    /// The accounts of the game clients that hear it, in no order.
+    pub(crate) accounts: Vec<AccountId>,
+}
+
+/// A player's attack, as its game connection reports it (module docs): trove-world's
+/// ([`trove_world::Strike`], docs/refactor.md step 5.2).
+pub(crate) use trove_world::Strike;
+
+/// A player in a world, as the host tracks it.
+struct Member {
+    account: AccountId,
+    entity: EntityId,
+    outbox: Outbox,
+    /// Movement messages and action relays dropped because this player's outbox was full.
+    dropped: u64,
+    seat: Seat,
+    /// The yaw its last movement update carried (`f32` bits), so a turn goes out once.
+    told_yaw: Option<u32>,
+    /// The velocity the others were last told of (`f32` bits), so a change goes out once.
+    told_velocity: Option<[u32; 3]>,
+    /// When the others were last told its transform ([`TRANSFORM_PERIOD`]).
+    transform_at: Option<Instant>,
+    /// Where the others' clients have it, and when: its last transform carried along the
+    /// velocities told since ([`MAX_DRIFT`]).
+    carried: Option<([f32; 3], Instant)>,
+    /// Its map-data connection's outbox, `None` for a puppet.
+    map: Option<Outbox>,
+    /// The ids of the entities its own entity embeds ([`Join::embedded`]), renewed when a class
+    /// switch rebuilds a built player's abilities ([`ClassSwitch::ids`]).
+    embedded: Vec<u64>,
+    /// The name the others see instead of the display name ([`Join::shown_name`]).
+    shown_name: Option<String>,
+}
+
+/// trove-world's registry and troved's delivery around it (module docs).
+pub(crate) struct WorldHost {
+    registry: Registry,
+    classes: ClassNumbering,
+    members: HashMap<SessionId, Member>,
+    /// The maximum health the players get at their entry, in their seeds (module docs).
+    player_health: f64,
+    /// The hub when its terrain is the entry's map columns (module docs): the world whose columns
+    /// trove-world streams and sends again after a protection switch, and whose entry's map data
+    /// the host encodes for the map-data connections ([`WorldHost::entry_map_data`]).
+    column_world: Option<WorldId>,
+    /// The columns' block-entity updates, which the model does not hold and every message of
+    /// their column carries ([`columns::block_entity_overrides`]).
+    block_entities: BlockEntities,
+    /// The block tool of every player, as trove-world decides its hits with it
+    /// ([`Registry::hit_blocks`]): its power ([`build::BLOCK_TOOL_POWER`]) and what one hit does
+    /// ([`build::hit_damage`]), the same for all, since every player troved builds has troved's
+    /// base stats, stat 14 among them ([`BaseStats::troved`]).
+    tool: BlockTool,
+    /// The hub entry: how the players see each other and each other's class switches
+    /// ([`WorldHost::arrival`], [`WorldHost::class_change`]).
+    entry: Arc<HubEntry>,
+    /// The mob catalog that builds the births of `!spawn`'s mobs from the install's prefabs
+    /// ([`WorldHost::set_mobs`]); `None` on content without them.
+    mobs: Option<Arc<MobCatalog>>,
+    /// Each admin's last blueprint stamp, for `!unstamp`; in memory only ([`WorldHost::stamp`]).
+    stamps: HashMap<AccountId, LastStamp>,
+    /// The accounts that may take any placed object away (`admin.chat_accounts`).
+    admins: HashSet<AccountId>,
+    /// How often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]; the
+    /// host's tests set it to 0, a transform with every tick).
+    transform_period: std::time::Duration,
+}
+
+/// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
+/// range, which trove-world never lets a player reach).
+fn block_of(position: Position) -> [i32; 3] {
+    position.block().map_or([0, 0, 0], BlockPos::to_array)
+}
+
+/// The player entity an event is about, if it is about one.
+fn event_subject(event: &WorldEvent) -> Option<u64> {
+    match event {
+        WorldEvent::PlayerSpawned(view) => Some(view.entity.0),
+        WorldEvent::PlayerDespawned { entity }
+        | WorldEvent::PlayerMoved { entity, .. }
+        | WorldEvent::ClassChanged { entity, .. }
+        | WorldEvent::HealthRegenerated { entity, .. } => Some(entity.0),
+        WorldEvent::PlayerHurt { victim, .. } | WorldEvent::Knockout { victim, .. } => {
+            Some(victim.0)
+        }
+        _ => None,
+    }
+}
+
+/// trove-world's event names, for logs (events can hold display names; only kinds are logged).
+fn event_kind(event: &WorldEvent) -> &'static str {
+    match event {
+        WorldEvent::Joined { .. } => "joined",
+        WorldEvent::PlayerSpawned(_) => "player spawned",
+        WorldEvent::PlayerDespawned { .. } => "player despawned",
+        WorldEvent::PlayerMoved { .. } => "player moved",
+        WorldEvent::ClassChanged { .. } => "class changed",
+        WorldEvent::BlocksChanged(_) => "blocks changed",
+        WorldEvent::CornerstonePlaced { .. } => "cornerstone placed",
+        WorldEvent::CornerstoneRemoved { .. } => "cornerstone removed",
+        WorldEvent::ObjectPlaced(_) => "object placed",
+        WorldEvent::ObjectRemoved { .. } => "object removed",
+        WorldEvent::ColumnsDue { .. } => "columns due",
+        _ => "other",
+    }
+}
+
+/// The name of the hub trove-world looks up: the hub with the lowest world id when one exists
+/// (what troved assigned before it hosted trove-world), else `hub`, or `hub-<n>` when another
+/// kind of world already took that name.
+fn hub_name(store: &mut Store) -> Result<String, StoreError> {
+    let worlds = store.worlds().list()?;
+    if let Some(hub) = worlds
+        .iter()
+        .filter(|world| world.kind == WorldKind::Hub)
+        .min_by_key(|world| world.id)
+    {
+        return Ok(hub.name.clone());
+    }
+    let mut name = provisional::HUB_WORLD_NAME.to_owned();
+    let mut suffix = 1;
+    while worlds.iter().any(|world| world.name == name) {
+        suffix += 1;
+        name = format!("{}-{suffix}", provisional::HUB_WORLD_NAME);
+    }
+    Ok(name)
+}
+
+impl WorldHost {
+    /// Sets the worlds up: the hub (created on first start, with its protected centre defined
+    /// once, both audited as the server), then every other world of the store, loaded now so that
+    /// a world whose saved edits cannot be read is found at startup. Such a world is reported with
+    /// no spawn and is not served; the hub must load.
+    ///
+    /// The worlds run with `world_content`'s blocks, objects and classes. Players see each other,
+    /// and each other's class switches, as the hub entry `entry` builds them (the `encode`
+    /// module's docs). Movement reaches the players within `interest_radius` blocks, or everyone in
+    /// the world with `None`, as the official server replicates players at any distance
+    /// (s1-gameplay-messages section 3.5). With `map`, the hub's terrain is the entry's columns',
+    /// and with its settings they are streamed (the `mapdata` module's docs). With
+    /// `starter_class` (the hub entry's), classes are owned: a player owns the starter from its
+    /// first join and switches only to classes it owns ([`RegistryOptions::starter_class`]).
+    ///
+    /// Every entity id the worlds hand out comes from `ids`, trove-world's one counter of them
+    /// ([`Registry::new`]): the placed objects' and those the host draws for its mobs and for a
+    /// class switch's new entities ([`Registry::next_entity_id`]). troved keeps a clone of it to
+    /// hand each player its ids at the world login.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start(
+        store: &mut Store,
+        world_content: Arc<WorldContent>,
+        entry: Arc<HubEntry>,
+        classes: ClassNumbering,
+        interest_radius: Option<f32>,
+        map: Option<MapStream>,
+        starter_class: Option<ClassId>,
+        ids: EntityIds,
+    ) -> Result<(Self, Vec<HostedWorld>), WorldError> {
+        classes
+            .check(&world_content.classes)
+            .map_err(|error| WorldError::InvalidConfig(error.to_string()))?;
+        let mut flat = FlatWorlds::new(&world_content.blocks)?;
+        flat.hub.config.interest_radius = interest_radius;
+        flat.adventure.config.interest_radius = interest_radius;
+        let hub_name = hub_name(store)?;
+        let factory: Box<dyn WorldFactory> = match &map {
+            None => Box::new(flat),
+            Some(map) => {
+                let terrain = map.terrain.clone();
+                let settings = map.settings;
+                if settings.is_some() {
+                    let (min, max) = columns::HUB_STREAM_BOUNDS;
+                    flat.hub.config.bounds = Aabb::from_corners(min, max);
+                }
+                let entry_hub = hub_name.clone();
+                Box::new(move |spec: &WorldSpec<'_>| {
+                    let mut setup = flat.setup(spec)?;
+                    if spec.kind == WorldKind::Hub {
+                        setup.generator = Box::new(terrain.clone());
+                        // trove-world keeps the columns the players hold, streams them and sends
+                        // them again after a switch in the hub of the entry alone: another hub
+                        // an admin created shows the same terrain, and its map data as captured.
+                        if spec.name == entry_hub {
+                            setup.config.stream = settings;
+                        } else {
+                            setup.config.column_views = false;
+                        }
+                    }
+                    Ok(setup)
+                })
+            }
+        };
+        let options = RegistryOptions {
+            server: Actor::server(),
+            hub_name,
+            starter_class,
+        };
+        let mut registry = Registry::new(world_content, factory, options, ids);
+        let hub = registry.ensure_hub(store)?;
+        let mut worlds = Vec::new();
+        for world in store.worlds().list()? {
+            let spawn = match registry.load(store, world.id) {
+                Ok(()) => registry
+                    .instance(world.id)
+                    .map(|instance| block_of(instance.spawn())),
+                Err(error) if world.id == hub => return Err(error),
+                Err(error) => {
+                    error!(
+                        world = %world.id,
+                        name = %world.name,
+                        %error,
+                        "the world cannot be loaded and is not served; `trovectl world reset` it \
+                         and restart troved"
+                    );
+                    None
+                }
+            };
+            worlds.push(HostedWorld { world, spawn });
+        }
+        let host = Self {
+            registry,
+            classes,
+            members: HashMap::new(),
+            player_health: f64::from(BaseStats::troved().max_health()),
+            column_world: map.as_ref().map(|_| hub),
+            block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
+            tool: BlockTool {
+                power: build::BLOCK_TOOL_POWER,
+                damage: build::hit_damage(BaseStats::troved().0[build::MINING_STAT]),
+            },
+            entry,
+            mobs: None,
+            stamps: HashMap::new(),
+            admins: HashSet::new(),
+            transform_period: TRANSFORM_PERIOD,
+        };
+        Ok((host, worlds))
+    }
+
+    /// Gives players `max` health from their entry on, the maximum the hub entry's players have
+    /// (module docs): each player's seed names it, and trove-world keeps the player's health from
+    /// then on ([`Registry::player_health`]). Until then they have troved's base stats' maximum
+    /// ([`BaseStats::troved`]). A value that is not finite and positive leaves the maximum as it
+    /// is.
+    pub(crate) fn set_player_health(&mut self, max: f64) {
+        if max.is_finite() && max > 0.0 {
+            self.player_health = max;
+        }
+    }
+
+    /// The accounts that may take any placed object away (`admin.chat_accounts`).
+    pub(crate) fn set_admins(&mut self, admins: impl IntoIterator<Item = AccountId>) {
+        self.admins = admins.into_iter().collect();
+    }
+
+    /// The registry, for reads.
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// The class numbering in force.
+    pub(crate) fn classes(&self) -> &ClassNumbering {
+        &self.classes
+    }
+
+    /// The session of `account`'s player, when it is in a world.
+    pub(crate) fn session_of_account(&self, account: AccountId) -> Option<SessionId> {
+        self.members
+            .iter()
+            .find(|(_, member)| member.account == account)
+            .map(|(session, _)| *session)
+    }
+
+    /// Players in `world` (0 when it is not loaded).
+    pub(crate) fn player_count(&self, world: WorldId) -> usize {
+        self.registry
+            .instance(world)
+            .map_or(0, trove_world::Instance::player_count)
+    }
+
+    // ----- players ---------------------------------------------------------------------------
+
+    /// Puts a player into its world. Returns the messages for the newcomer (the players already
+    /// there, with their classes, then the placed objects in the columns it holds and the world's
+    /// spawned mobs), which its connection sends after `WORLD_LOCAL_PLAYER_LOADED`; the others are
+    /// told through their outboxes.
+    ///
+    /// A previous session of the same account still in a world is taken out first: troved's
+    /// session registry keeps one session per account, so that one was replaced and its
+    /// connection is closing.
+    pub(crate) fn join(
+        &mut self,
+        store: &mut Store,
+        join: Join,
+    ) -> Result<Vec<RawMessage>, WorldError> {
+        if let Some(stale) = self.session_of_account(join.account) {
+            info!(
+                account = %join.account,
+                "the account's replaced session was still in a world; it leaves first"
+            );
+            self.leave(store, stale);
+        }
+        // A player with a map-data connection holds map columns, the entry's from its entry on
+        // (trove-world's column view of it, the `mapdata` module's docs); a puppet holds every
+        // column.
+        let seed = PlayerSeed::new(join.account)
+            .with_entity(join.entity)
+            .with_max_health(self.player_health)
+            .with_columns(join.map.is_some());
+        let events = self.registry.join(store, join.world, join.session, seed)?;
+        let now = Instant::now();
+        self.members.insert(
+            join.session,
+            Member {
+                account: join.account,
+                entity: join.entity,
+                outbox: join.outbox,
+                dropped: 0,
+                seat: join.seat,
+                told_yaw: None,
+                told_velocity: None,
+                transform_at: None,
+                carried: None,
+                map: join.map,
+                embedded: join.embedded,
+                shown_name: join.shown_name,
+            },
+        );
+        // The entry's map data went out in the variant then in force: when a protection switch
+        // came since (while the player was entering), trove-world queued its columns to go again.
+        self.send_resent(join.session);
+        let mut direct = self.route(events, Some(join.session));
+        direct.extend(self.velocities_for(join.session, join.world));
+        // The placed objects in the columns it holds, after the players present.
+        match self.registry.show_objects(join.session) {
+            Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
+            Err(error) => debug!(session = %join.session, %error, "no objects shown at the join"),
+        }
+        // The entry's map data holds none of the world's edits: they follow it.
+        if self
+            .members
+            .get(&join.session)
+            .is_some_and(|member| member.map.is_some())
+        {
+            self.send_stored_edits(join.session, join.world);
+        }
+        // The world's live mobs, as trove-world shows them to a player who comes after their
+        // births: each birth, its activation, and where it is, its state and its health now.
+        match self.registry.show_mobs(join.session, now) {
+            Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
+            Err(error) => debug!(session = %join.session, %error, "no mobs shown at the join"),
+        }
+        Ok(direct)
+    }
+
+    /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
+    /// the name trove-world gave it (the account's display name, from the accounts table), its
+    /// class (stored in `profile_meta`, or the starter) and position, and the classes its account
+    /// owns, as wire numbers. `None` when it is in no world or its class has no wire number.
+    pub(crate) fn player_profile(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+    ) -> Option<PlayerProfile> {
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let active = self.classes.wire(view.class)?;
+        let catalog = &self.registry.content().classes;
+        let owned: Vec<i64> = match store.profile().owned_classes(view.account) {
+            Ok(keys) => keys
+                .iter()
+                .filter_map(|key| catalog.by_key(key))
+                .filter_map(|class| self.classes.wire(class.id))
+                .collect(),
+            Err(error) => {
+                warn!(
+                    account = %view.account,
+                    %error,
+                    "the owned classes could not be read; the own entity shows the active one only"
+                );
+                Vec::new()
+            }
+        };
+        let at = view.position;
+        Some(
+            PlayerProfile::new(view.name.unwrap_or_default(), active, [at.x, at.y, at.z])
+                .with_owned(owned),
+        )
+    }
+
+    /// Takes a player out of its world (its connection ended). Saves happen as trove-world does
+    /// them on leave; a failed write stays pending for the next flush.
+    pub(crate) fn leave(&mut self, store: &mut Store, session: SessionId) {
+        let Some(member) = self.members.remove(&session) else {
+            return;
+        };
+        let was_hidden = member.seat == (Seat::Puppet { visible: false });
+        match self.registry.leave(store, session) {
+            Ok(departure) => {
+                if let Err(error) = &departure.saved {
+                    warn!(
+                        account = %member.account,
+                        %error,
+                        "saving on leave failed; the next flush retries"
+                    );
+                }
+                let events = departure
+                    .events
+                    .into_iter()
+                    .filter(|outgoing| !was_hidden || self.is_puppet(outgoing.to))
+                    .collect();
+                self.route(events, None);
+            }
+            Err(error) => debug!(session = %session, %error, "leave of a player not in a world"),
+        }
+        if member.dropped > 0 {
+            info!(
+                account = %member.account,
+                dropped = member.dropped,
+                "movement updates or action relays for this player were dropped because its \
+                 outbox was full"
+            );
+        }
+    }
+
+    /// A movement tick (module docs).
+    pub(crate) fn tick(&mut self, tick: Tick) {
+        let Tick {
+            session,
+            position,
+            velocity,
+            _slot,
+        } = tick;
+        let Some(mover) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        // MovementUpdate carries no facing (s1-gameplay-messages section 3.1): the one
+        // `SetInput` gave ([`WorldHost::face`]).
+        let rotation = self.current_rotation(session).unwrap_or_default();
+        let events = match self.registry.move_player(session, position, rotation) {
+            Ok(events) => events,
+            Err(error) => {
+                debug!(session = %session, %error, "movement refused by the world");
+                return;
+            }
+        };
+        let now = Instant::now();
+        let period = self.transform_period;
+        let actual = [position.x, position.y, position.z];
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        // Where the others' clients have the player: its last transform carried along the
+        // velocity they were told since.
+        let told = member
+            .told_velocity
+            .map_or([0.0; 3], |bits| bits.map(f32::from_bits));
+        let carried = member.carried.map(|(from, at)| {
+            let dt = now.saturating_duration_since(at).as_secs_f32();
+            [
+                from[0] + told[0] * dt,
+                from[1] + told[1] * dt,
+                from[2] + told[2] * dt,
+            ]
+        });
+        // A new velocity goes out as `SetVelocity`, as the official server's relay did: the
+        // others' clients move and animate the player by it (module docs).
+        let sped = velocity.filter(|velocity| {
+            let bits = velocity.map(f32::to_bits);
+            member.told_velocity.replace(bits) != Some(bits)
+        });
+        // The transform goes at the first update, at a stop and then every TRANSFORM_PERIOD, as
+        // the official relay sent it, or at once when the player stands more than MAX_DRIFT from
+        // where the others' clients have it; in between, they carry it along its velocity.
+        let stopped = sped == Some([0.0; 3]);
+        let moving = velocity.filter(|velocity| *velocity != [0.0; 3]);
+        let drifted = carried.is_some_and(|carried| {
+            let [dx, dy, dz] = [0, 1, 2].map(|i| actual[i] - carried[i]);
+            (dx * dx + dy * dy + dz * dz).sqrt() > MAX_DRIFT
+        });
+        let due = stopped
+            || drifted
+            || member
+                .transform_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= period);
+        if due {
+            member.transform_at = Some(now);
+            member.carried = Some((actual, now));
+        } else if let Some(carried) = carried {
+            member.carried = Some((carried, now));
+        }
+        // A turn goes out with the next transform, as S1's rotation-carrying updates did (the
+        // others see the turn itself as `SetRotationLocal`).
+        let turned = due
+            && self.members.get_mut(&session).is_some_and(|member| {
+                member.told_yaw.replace(rotation.yaw.to_bits()) != Some(rotation.yaw.to_bits())
+            });
+        for outgoing in events {
+            let WorldEvent::PlayerMoved {
+                entity,
+                position,
+                rotation,
+            } = outgoing.event
+            else {
+                continue;
+            };
+            if entity != mover {
+                // `outgoing.to` just came into range of `entity`: the encode table's row, and the
+                // velocity the others were last told of it, while it moves.
+                let to = outgoing.to;
+                self.route(vec![outgoing], None);
+                let moving = self
+                    .members
+                    .values()
+                    .find(|member| member.entity == entity)
+                    .and_then(|member| member.told_velocity)
+                    .map(|bits| bits.map(f32::from_bits))
+                    .filter(|velocity| *velocity != [0.0; 3]);
+                if let Some(velocity) = moving
+                    && self.shown_to(entity.0, to)
+                {
+                    let frame = vec![protocol::set_velocity(entity.0, velocity)];
+                    self.deliver_frame(to, frame, Delivery::Lossy);
+                }
+                continue;
+            }
+            // The mover's own update relays its movement: the velocity of its tick and a turn,
+            // which trove-world does not keep.
+            if !self.shown_to(mover.0, outgoing.to) {
+                continue;
+            }
+            let at = [position.x, position.y, position.z];
+            let mut frame = Vec::with_capacity(2);
+            // A moving player's velocity goes with every update, as the official server refreshed
+            // it (every 41 ms, OBSERVED, s7-net-events section 3.5); a stop goes once.
+            if let Some(velocity) = sped.or(moving) {
+                frame.push(protocol::set_velocity(mover.0, velocity));
+            }
+            if due {
+                frame.push(protocol::transform_update(
+                    mover.0,
+                    at,
+                    velocity,
+                    turned.then_some(rotation.yaw),
+                ));
+            }
+            if frame.is_empty() {
+                continue;
+            }
+            // A stop must not be missed: the others would see the player run on the spot.
+            let delivery = if stopped {
+                Delivery::Reliable
+            } else {
+                Delivery::Lossy
+            };
+            self.deliver_frame(outgoing.to, frame, delivery);
+        }
+        // A protection switch's columns first, then streaming (the `mapdata` module's docs).
+        self.send_resent(session);
+        self.send_streamed(session);
+    }
+
+    /// `SetVelocity` of every other player of `world` shown to `session` that moves, as the
+    /// others were last told: for a newcomer, after their arrivals (module docs).
+    fn velocities_for(&self, session: SessionId, world: WorldId) -> Vec<RawMessage> {
+        let Some(instance) = self.registry.instance(world) else {
+            return Vec::new();
+        };
+        instance
+            .players()
+            .filter(|(other, _)| *other != session)
+            .filter_map(|(other, _)| self.members.get(&other))
+            .filter(|member| self.shown_to(member.entity.0, session))
+            .filter_map(|member| {
+                let velocity = member.told_velocity?.map(f32::from_bits);
+                (velocity != [0.0; 3]).then(|| protocol::set_velocity(member.entity.0, velocity))
+            })
+            .collect()
+    }
+
+    /// Sets how often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]).
+    #[cfg(test)]
+    pub(crate) fn set_transform_period(&mut self, period: std::time::Duration) {
+        self.transform_period = period;
+    }
+
+    /// A player's facing from its `SetInput` ([`super::actions`]): kept by trove-world, so the
+    /// player's next movement update and its arrival elsewhere carry it. The others already saw the
+    /// turn as `SetRotationLocal`, so the events of the turn itself are not sent.
+    pub(crate) fn face(&mut self, session: SessionId, yaw: f32) {
+        if !yaw.is_finite() {
+            return;
+        }
+        let pitch = self
+            .current_rotation(session)
+            .map_or(0.0, |rotation| rotation.pitch);
+        if let Err(error) = self
+            .registry
+            .rotate_player(session, Rotation::new(yaw, pitch))
+        {
+            trace!(session = %session, %error, "facing not kept");
+        }
+    }
+
+    /// Moves `walker` on by `seconds` over the blocks of `session`'s world, as the client moves a
+    /// player there ([`crate::world::walker`]): through the cells the world shows its players, in
+    /// the variant its protection switch puts in force ([`Cells`]). `None` when the session is in
+    /// no world.
+    pub(crate) fn walk(&self, session: SessionId, walker: Walker, seconds: f32) -> Option<Walker> {
+        let world = self.registry.world_of(session)?;
+        let instance = self.registry.instance(world)?;
+        let cells = Cells {
+            instance,
+            open: !self.protection(world),
+        };
+        let mut walker = walker;
+        walker.advance(seconds, &cells);
+        Some(walker)
+    }
+
+    /// The ability bar of `session`'s player as the others' entity of it names it: each
+    /// ability's prefab path and the entity id it has ([`HubEntry::ability_bar`]), so that a
+    /// puppet shows its uses to the others as a client's are relayed (`BeginInteraction` with
+    /// that id, [`crate::world::actions`]). `None` when it is in no world or its class has no wire
+    /// number.
+    pub(crate) fn ability_bar(&self, session: SessionId) -> Option<Vec<(String, u64)>> {
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let class = self.classes.wire(view.class)?;
+        Some(self.entry.ability_bar(class, &self.own_ids(view.entity)))
+    }
+
+    /// Who hears `session`'s player speak ([`Listeners`]): the name the others know it by and
+    /// the accounts of the game clients of its world that are shown it, itself left out (none for
+    /// a hidden puppet). `None` when it is in no world.
+    pub(crate) fn listeners(&self, session: SessionId) -> Option<Listeners> {
+        let world = self.registry.world_of(session)?;
+        let instance = self.registry.instance(world)?;
+        let view = instance.player(session)?;
+        let name = self
+            .members
+            .get(&session)
+            .and_then(|member| member.shown_name.clone())
+            .or(view.name)
+            .unwrap_or_default();
+        let accounts = instance
+            .players()
+            .map(|(other, _)| other)
+            .filter(|other| *other != session && self.shown_to(view.entity.0, *other))
+            .filter_map(|other| self.members.get(&other))
+            .filter(|member| member.seat == Seat::Client)
+            .map(|member| member.account)
+            .collect();
+        Some(Listeners { name, accounts })
+    }
+
+    /// The entity of the player of `session`'s world, itself left out, that is shown under `name`
+    /// (a puppet's `puppet.add` name, else its display name), matched without regard to case; a
+    /// refusal, which does not repeat the name, when none or more than one is.
+    pub(crate) fn player_named(&self, session: SessionId, name: &str) -> Result<u64, String> {
+        let world = self
+            .registry
+            .world_of(session)
+            .ok_or_else(|| "the puppet is not in a world".to_owned())?;
+        let instance = self
+            .registry
+            .instance(world)
+            .ok_or_else(|| "the puppet is not in a world".to_owned())?;
+        let wanted = name.to_lowercase();
+        let named: Vec<u64> = instance
+            .players()
+            .filter(|(other, _)| *other != session)
+            .filter(|(other, view)| {
+                self.members
+                    .get(other)
+                    .and_then(|member| member.shown_name.clone())
+                    .or_else(|| view.name.clone())
+                    .is_some_and(|shown| shown.to_lowercase() == wanted)
+            })
+            .map(|(_, view)| view.entity.0)
+            .collect();
+        match named[..] {
+            [entity] => Ok(entity),
+            [] => Err("no player of its world has that name".to_owned()),
+            _ => Err(format!(
+                "{} players of its world have that name; name one by its entity id",
+                named.len()
+            )),
+        }
+    }
+
+    /// Switches the player's class to the one wire number `wire` names (through
+    /// [`ClassNumbering`]): trove-world stores it and the others are told as of every class change
+    /// ([`WorldHost::class_change`]). The switch reports the ids the player's own entity has from
+    /// now on ([`ClassSwitch::ids`]), for the switcher's own update (`crate::world::game`).
+    pub(crate) fn switch_class(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        wire: i64,
+    ) -> Result<ClassSwitch, ClassRefusal> {
+        if !self.members.contains_key(&session) {
+            return Err(ClassRefusal::NotInWorld);
+        }
+        let class = self
+            .classes
+            .class(wire)
+            .ok_or(ClassRefusal::UnknownNumber(wire))?;
+        self.switch_to(store, session, class, wire)
+    }
+
+    /// A class bought in the store (docs/showcase.md P6): the class of file stem `key` is granted
+    /// to the player of `session` and made active, the others told and the ids reported as for a
+    /// switch ([`WorldHost::switch_class`]). `None` when the player owned the class already:
+    /// nothing changes.
+    pub(crate) fn purchase_class(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        key: &str,
+    ) -> Result<Option<ClassSwitch>, ClassRefusal> {
+        if !self.members.contains_key(&session) {
+            return Err(ClassRefusal::NotInWorld);
+        }
+        let class = self
+            .registry
+            .content()
+            .classes
+            .by_key(key)
+            .map(|entry| entry.id)
+            .ok_or(ClassRefusal::UnknownKey)?;
+        let wire = self.classes.wire(class).ok_or(ClassRefusal::UnknownKey)?;
+        if !self.registry.grant_class(store, session, class)? {
+            return Ok(None);
+        }
+        self.switch_to(store, session, class, wire).map(Some)
+    }
+
+    /// Makes `class` (wire number `wire`) the class of `session`'s player in trove-world and tells
+    /// the others. When the class changes, the switch rebuilds the player's abilities and weapon,
+    /// so every entity its own entity embeds gets a fresh id from the counter first: the others'
+    /// view of the switch, every later arrival and the switcher's own update then name the same
+    /// new entities, and no client gets an id it holds for another entity.
+    fn switch_to(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        class: ClassId,
+        wire: i64,
+    ) -> Result<ClassSwitch, ClassRefusal> {
+        let entity = self
+            .members
+            .get(&session)
+            .map(|member| member.entity)
+            .ok_or(ClassRefusal::NotInWorld)?;
+        // trove-world tells nobody of a switch when the player is alone, so the class it had
+        // tells whether this one is new.
+        let before = self
+            .registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world)?.player(session))
+            .map(|view| view.class);
+        let events = self.registry.switch_class(store, session, class)?;
+        let changed = before != Some(class);
+        if changed {
+            let registry = &self.registry;
+            let fresh: Vec<u64> = (0..self.entry.embedded_entities())
+                .map(|_| registry.next_entity_id().0)
+                .collect();
+            if let Some(member) = self.members.get_mut(&session) {
+                member.embedded = fresh;
+            }
+        }
+        self.route(events, None);
+        let key = self
+            .registry
+            .content()
+            .classes
+            .get(class)
+            .map(|entry| entry.key.clone())
+            .unwrap_or_default();
+        Ok(ClassSwitch {
+            class,
+            wire,
+            key,
+            changed,
+            ids: self.own_ids(entity),
+        })
+    }
+
+    // ----- mobs alive, and combat ------------------------------------------------------------
+
+    /// The store thread's timer ([`trove_world::mobs::TICK`]): trove-world's tick
+    /// ([`Registry::tick`]) moves the mobs, lands their swings, takes the dead away, heals hurt
+    /// players and regrows worn blocks, and its events go out as the encode table says (module
+    /// docs): a mob's moves, states and swings must not be missed (a lost stop would leave it
+    /// walking on in that client), the positions on the way may be.
+    pub(crate) fn think(&mut self, now: Instant) {
+        let events = self.registry.tick(now);
+        self.route(events, None);
+    }
+
+    /// A player's attack (module docs), as trove-world works it out ([`Registry::strike`]): the
+    /// mobs of its world it hits lose health, chase the attacker or die, and in a PvP world the
+    /// other players it sees are hurt too; a hidden puppet is no target of a client's
+    /// ([`WorldHost::shown_to`]). Returns how many mobs and players it hit.
+    pub(crate) fn strike(&mut self, session: SessionId, strike: Strike, now: Instant) -> usize {
+        if !self.members.contains_key(&session) {
+            return 0;
+        }
+        let unseen: Vec<EntityId> = self
+            .members
+            .values()
+            .map(|member| member.entity)
+            .filter(|entity| !self.shown_to(entity.0, session))
+            .collect();
+        let sees = |entity: EntityId| !unseen.contains(&entity);
+        let outcome = match self.registry.strike(session, strike, now, &sees) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                trace!(session = %session, %error, "strike of a player not in a world");
+                return 0;
+            }
+        };
+        self.route(outcome.events, None);
+        outcome.hits
+    }
+
+    // ----- block edits (crate::world::build) -------------------------------------------------
+
+    /// A player's build request ([`build`]): a block placed or taken away goes through
+    /// trove-world's edit (bounds, protected areas, cornerstones), and every player of the world
+    /// with a map-data connection gets the block change, the editor included (OBSERVED: the
+    /// change reaches the editor too); a refused or impossible one gives the editor alone the block
+    /// back as the world holds it. Damage wears blocks down as trove-world decides it and is shown
+    /// to every player of the world. Requests beyond [`build::BUILD_REACH`] of where trove-world
+    /// has the player are refused the same way. A held object is placed, and the block tool picks
+    /// a placed object up (module docs).
+    pub(crate) fn build(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        request: BuildRequest,
+        now: Instant,
+    ) {
+        let Some(world) = self.registry.world_of(session) else {
+            return;
+        };
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return;
+        };
+        let Some(at) = self
+            .registry
+            .instance(world)
+            .and_then(|instance| instance.player(session))
+            .map(|view| [view.position.x, view.position.y, view.position.z])
+        else {
+            return;
+        };
+        trace!(session = %session, request = request.name(), "build request");
+        match request {
+            BuildRequest::Place { pos, item } => {
+                let block = build::item_block(&self.registry.content().blocks, &item);
+                let free = self
+                    .registry
+                    .instance(world)
+                    .is_some_and(|instance| instance.block_at(build::block_pos(pos)).is_air());
+                match block {
+                    Some(block) if free && build::within_reach(at, pos) => {
+                        self.place_block(world, session, pos, block);
+                    }
+                    _ => {
+                        debug!(
+                            session = %session,
+                            places_a_block = block.is_some(),
+                            free,
+                            "block placement refused; the editor gets the cell back"
+                        );
+                        self.show_cells(&[session], world, &[pos]);
+                    }
+                }
+            }
+            BuildRequest::PlaceObject {
+                pos,
+                item,
+                orientation,
+            } => self.place_object(store, world, session, at, pos, &item, orientation),
+            BuildRequest::Destroy { pos } => {
+                if !build::within_break_reach(at, pos) {
+                    debug!(session = %session, "block removal out of reach; the editor gets it back");
+                    self.show_cells(&[session], world, &[pos]);
+                } else if self.object_at(world, pos).is_some() {
+                    self.break_object(store, world, session, pos);
+                } else {
+                    self.take_block(world, session, pos);
+                }
+            }
+            BuildRequest::Damage { positions } => {
+                // An admin may take anyone's placed objects.
+                let takes_any = self.admins.contains(&account);
+                self.damage(store, world, session, takes_any, at, &positions, now);
+            }
+        }
+    }
+
+    /// `DamageBlocks` (module docs): the block tool's hits within [`build::BREAK_REACH`], as
+    /// trove-world decides them, first on the blocks ([`Registry::hit_blocks`]), then on the
+    /// placed objects the player may take, any for an admin (`takes_any`,
+    /// [`Registry::hit_objects`]). Every player of the world is shown the hits, and what they wore
+    /// out goes: a block as the block tool takes one away ([`WorldHost::take_block`]), an object
+    /// as its break does ([`WorldHost::break_object`]).
+    #[allow(clippy::too_many_arguments)]
+    fn damage(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        session: SessionId,
+        takes_any: bool,
+        at: [f32; 3],
+        positions: &[[i32; 3]],
+        now: Instant,
+    ) {
+        let reached: Vec<BlockPos> = positions
+            .iter()
+            .filter(|&&pos| build::within_break_reach(at, pos))
+            .map(|&pos| build::block_pos(pos))
+            .collect();
+        match self.registry.hit_blocks(session, &reached, self.tool, now) {
+            Ok(hits) => {
+                self.route(hits.events, None);
+                for pos in hits.worn_out {
+                    self.take_block(world, session, pos.to_array());
+                }
+            }
+            Err(error) => debug!(session = %session, %error, "the block tool's hits not taken"),
+        }
+        // The objects' part after the blocks', as the world's wear kept them before step 5.4.
+        match self
+            .registry
+            .hit_objects(session, &reached, self.tool, takes_any, now)
+        {
+            Ok(hits) => {
+                self.route(hits.events, None);
+                for pos in hits.worn_out {
+                    self.break_object(store, world, session, pos.to_array());
+                }
+            }
+            Err(error) => debug!(session = %session, %error, "the block tool's hits not taken"),
+        }
+    }
+
+    /// The placed object standing on `pos` in `world`.
+    fn object_at(&self, world: WorldId, pos: [i32; 3]) -> Option<&ObjectView> {
+        self.registry
+            .instance(world)?
+            .object_at(build::block_pos(pos))
+    }
+
+    /// A held item's object placed on `pos` ([`BuildRequest::PlaceObject`]): spawned from the prefab
+    /// the item names, through trove-world's guard; every player of the world is shown it (route).
+    /// A refused one gives the placer the cell back, as a refused block does. The inventory is not
+    /// debited (module docs).
+    #[allow(clippy::too_many_arguments)]
+    fn place_object(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        session: SessionId,
+        at: [f32; 3],
+        pos: [i32; 3],
+        item: &[u8],
+        orientation: i64,
+    ) {
+        let spawn = std::str::from_utf8(item).ok().and_then(|item| {
+            self.registry
+                .content()
+                .objects
+                .item(item)
+                .map(|object| object.spawn.clone())
+        });
+        let Some(spawn) = spawn else {
+            debug!(session = %session, "the held item places no object; the placer gets the cell back");
+            self.show_cells(&[session], world, &[pos]);
+            return;
+        };
+        if !build::within_reach(at, pos) {
+            debug!(session = %session, "object placement out of reach; the placer gets the cell back");
+            self.show_cells(&[session], world, &[pos]);
+            return;
+        }
+        let rotation = build::quarter_turns(orientation);
+        match self
+            .registry
+            .place_object(store, session, &spawn, build::block_pos(pos), rotation)
+        {
+            Ok(placement) => {
+                self.registry.forget_wear(world, build::block_pos(pos));
+                debug!(session = %session, object = %placement.object.id, "object placed");
+                self.route(placement.events, None);
+            }
+            Err(error) => {
+                match &error {
+                    WorldError::EditRejected(rejection) => debug!(
+                        session = %session,
+                        reason = %rejection.reason,
+                        "object placement refused; the placer gets the cell back"
+                    ),
+                    other => warn!(session = %session, error = %other, "object placement failed"),
+                }
+                self.show_cells(&[session], world, &[pos]);
+            }
+        }
+    }
+
+    /// The block tool broke the placed object on `pos` (module docs): its owner takes it away
+    /// (not audited); an admin takes anyone's, audited as the server naming the account. Anyone
+    /// else's break leaves it. No inventory delta follows (D5).
+    fn break_object(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        session: SessionId,
+        pos: [i32; 3],
+    ) {
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return;
+        };
+        let Some(object) = self.object_at(world, pos).cloned() else {
+            return;
+        };
+        self.registry.forget_wear(world, build::block_pos(pos));
+        if object.owner == Some(account) {
+            match self
+                .registry
+                .remove_object(store, session, build::block_pos(pos))
+            {
+                Ok(removal) => {
+                    debug!(session = %session, object = %object.id, "object picked up by its owner");
+                    self.route(removal.events, None);
+                    return;
+                }
+                Err(error) => {
+                    debug!(session = %session, %error, "the owner's pick-up was refused");
+                }
+            }
+        }
+        if self.admins.contains(&account) {
+            // The store's form for an account in the audit log.
+            let note = format!("broken with the block tool by account:{}", account.0);
+            match self.registry.admin_remove_objects(
+                store,
+                Actor::server(),
+                world,
+                &[object.id],
+                Some(&note),
+            ) {
+                Ok(removed) => {
+                    debug!(session = %session, object = %object.id, "object taken by an admin");
+                    self.route(removed.events, None);
+                }
+                Err(error) => warn!(%error, "an admin's pick-up failed"),
+            }
+        } else {
+            debug!(session = %session, "not the player's object; it stays");
+        }
+    }
+
+    /// A block placed by a build request: trove-world's edit ([`Registry::edit_block`]), which ends
+    /// any wear of the cell when it changes it; the others learn of a change through its events
+    /// ([`WorldHost::route`]), and the editor gets the cell as the world now holds it
+    /// ([`WorldHost::edited`]).
+    fn place_block(&mut self, world: WorldId, session: SessionId, pos: [i32; 3], block: BlockId) {
+        let placed =
+            self.registry
+                .edit_block(session, build::block_pos(pos), Block::Palette(block));
+        if placed
+            .as_ref()
+            .is_ok_and(|applied| applied.change.is_some())
+        {
+            self.registry.forget_wear(world, build::block_pos(pos));
+        }
+        self.edited(world, session, pos, placed);
+    }
+
+    /// The block tool takes the block at `pos` away, confirmed broken by the client or worn out
+    /// (module docs): trove-world's edit to air, with the last hit of the rest of the block's
+    /// health before the change ([`Registry::break_block`]); every player learns of the hit and
+    /// the others of the change through its events, and the editor gets the cell as the world now
+    /// holds it ([`WorldHost::edited`]).
+    fn take_block(&mut self, world: WorldId, session: SessionId, pos: [i32; 3]) {
+        let taken = self
+            .registry
+            .break_block(session, build::block_pos(pos), self.tool);
+        self.edited(world, session, pos, taken);
+    }
+
+    /// Sends what a block edit of a build request did: its events, as the encode table makes them
+    /// ([`WorldHost::route`]), and to the editor the cell at `pos` as the world now holds it,
+    /// whether the edit changed it, changed nothing or was refused.
+    fn edited(
+        &mut self,
+        world: WorldId,
+        session: SessionId,
+        pos: [i32; 3],
+        edit: Result<EditApplied, WorldError>,
+    ) {
+        match edit {
+            Ok(applied) => {
+                self.route(applied.events, None);
+            }
+            Err(WorldError::EditRejected(rejection)) => debug!(
+                session = %session,
+                reason = %rejection.reason,
+                "block edit refused; the editor gets the block back"
+            ),
+            Err(error) => debug!(session = %session, %error, "block edit not done"),
+        }
+        self.show_cells(&[session], world, &[pos]);
+    }
+
+    /// The stored edits of `world` the player of `session` has not seen: those in the columns it
+    /// holds ([`trove_world::Instance::has_column`]: all of them without streaming), nearest
+    /// first, at most [`build::MAX_ENTRY_EDITS`] (module docs). The entry's map data does not hold
+    /// them; a column the host sends later does.
+    fn send_stored_edits(&mut self, session: SessionId, world: WorldId) {
+        let Some(instance) = self.registry.instance(world) else {
+            return;
+        };
+        if instance.edit_count() == 0 {
+            return;
+        }
+        let Some(at) = instance.player(session).map(|view| view.position) else {
+            return;
+        };
+        let mut positions: Vec<[i32; 3]> = instance
+            .edits()
+            .into_iter()
+            .filter(|change| instance.has_column(session, change.pos))
+            .map(|change| change.pos.to_array())
+            .collect();
+        if positions.is_empty() {
+            return;
+        }
+        let away = |pos: &[i32; 3]| {
+            (0..3)
+                .map(|i| {
+                    let d = f64::from(pos[i]) + 0.5 - f64::from([at.x, at.y, at.z][i]);
+                    d * d
+                })
+                .sum::<f64>()
+        };
+        positions.sort_by(|a, b| away(a).total_cmp(&away(b)).then(a.cmp(b)));
+        positions.truncate(build::MAX_ENTRY_EDITS);
+        debug!(
+            session = %session,
+            edits = positions.len(),
+            "stored block edits sent with the map data"
+        );
+        self.show_cells(&[session], world, &positions);
+    }
+
+    // ----- game actions (crate::world::actions) ---------------------------------------------
+
+    /// Delivers the frames of an action of `from`'s player to the other players of its world
+    /// within the interest radius of where trove-world last placed it (module docs), in order,
+    /// each frame whole.
+    pub(crate) fn relay(&mut self, from: SessionId, frames: Vec<(Vec<RawMessage>, Delivery)>) {
+        let Some(world) = self.registry.world_of(from) else {
+            trace!(session = %from, "relay from a player no longer in a world");
+            return;
+        };
+        let Some(instance) = self.registry.instance(world) else {
+            return;
+        };
+        let Some(origin) = instance.player(from).map(|view| view.position) else {
+            return;
+        };
+        let radius = instance.config().interest_radius.map(f64::from);
+        let from_entity = self.members.get(&from).map_or(0, |member| member.entity.0);
+        let to: Vec<SessionId> = instance
+            .players()
+            .filter(|(session, view)| {
+                *session != from
+                    && radius.is_none_or(|radius| {
+                        origin.distance_squared(view.position) <= radius * radius
+                    })
+            })
+            .map(|(session, _)| session)
+            .filter(|session| self.shown_to(from_entity, *session))
+            .collect();
+        for (frame, delivery) in frames {
+            for &session in &to {
+                self.deliver_frame(session, frame.clone(), delivery);
+            }
+        }
+    }
+
+    // ----- delivery --------------------------------------------------------------------------
+
+    /// Delivers trove-world's events as the encode table makes them ([`WorldHost::encode`]):
+    /// each frame on the connection and with the delivery the table names, but the frames for the
+    /// world connection of `newcomer`, which are returned for its join to send. An event about a
+    /// player reaches only the players it is shown to ([`WorldHost::shown_to`]: the hidden-puppet
+    /// rule, a delivery policy).
+    fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<RawMessage> {
+        let mut direct = Vec::new();
+        for Outgoing { to, event } in events {
+            if let Some(about) = event_subject(&event)
+                && !self.shown_to(about, to)
+            {
+                continue;
+            }
+            let frames = self.encode(&event, to);
+            if frames.is_empty() {
+                trace!(event = event_kind(&event), "no wire form for this event");
+            }
+            for (frame, via) in frames {
+                match via {
+                    Via::World(_) if Some(to) == newcomer => direct.extend(frame),
+                    Via::World(delivery) => self.deliver_frame(to, frame, delivery),
+                    Via::Map(delivery) => self.send_map(to, frame, delivery),
+                }
+            }
+        }
+        direct
+    }
+
+    /// Whether the player of `to` is told of the player entity `about`: always, unless `about` is
+    /// a hidden puppet's, which only puppets are told of.
+    fn shown_to(&self, about: u64, to: SessionId) -> bool {
+        let hidden = self.members.values().any(|member| {
+            member.entity.0 == about && member.seat == (Seat::Puppet { visible: false })
+        });
+        !hidden || self.is_puppet(to)
+    }
+
+    /// Whether `session` is a puppet's.
+    fn is_puppet(&self, session: SessionId) -> bool {
+        self.members
+            .get(&session)
+            .is_some_and(|member| matches!(member.seat, Seat::Puppet { .. }))
+    }
+
+    /// The maximum health players get at their entry ([`WorldHost::set_player_health`]); each
+    /// player's own health is trove-world's ([`Registry::player_health`]).
+    #[cfg(test)]
+    pub(crate) fn player_health(&self) -> f64 {
+        self.player_health
+    }
+
+    fn deliver_frame(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
+        let Some(member) = self.members.get_mut(&to) else {
+            trace!(session = %to, "event for a player no longer in a world");
+            return;
+        };
+        match member.outbox.push_frame(frame, delivery) {
+            Pushed::Queued => {}
+            Pushed::Dropped => {
+                member.dropped += 1;
+                if member.dropped.is_power_of_two() {
+                    debug!(
+                        account = %member.account,
+                        dropped = member.dropped,
+                        "outbox full; movement update or action relay dropped"
+                    );
+                }
+            }
+            Pushed::FellBehind => info!(
+                account = %member.account,
+                "the client fell too far behind (its outbox is full); its world connection closes"
+            ),
+            Pushed::Gone => trace!(session = %to, "outbox closed"),
+        }
+    }
+
+    /// Queues `frame` for the map-data connection of `to`'s player, after the entry's map data.
+    /// Puppets have none, and a frame for them is dropped.
+    pub(crate) fn send_map(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
+        let Some(member) = self.members.get_mut(&to) else {
+            trace!(session = %to, "map data for a player no longer in a world");
+            return;
+        };
+        let Some(map) = &member.map else {
+            return;
+        };
+        match map.push_frame(frame, delivery) {
+            Pushed::Queued => {}
+            Pushed::Dropped => {
+                member.dropped += 1;
+                if member.dropped.is_power_of_two() {
+                    debug!(
+                        account = %member.account,
+                        dropped = member.dropped,
+                        "map-data outbox full; a map message dropped"
+                    );
+                }
+            }
+            Pushed::FellBehind => info!(
+                account = %member.account,
+                "the client fell too far behind on map data (its outbox is full); its map-data \
+                 connection closes"
+            ),
+            Pushed::Gone => trace!(session = %to, "map-data outbox closed"),
+        }
+    }
+
+    fn current_rotation(&self, session: SessionId) -> Option<Rotation> {
+        let world = self.registry.world_of(session)?;
+        Some(self.registry.instance(world)?.player(session)?.rotation)
+    }
+}
+
+#[cfg(test)]
+mod tests;

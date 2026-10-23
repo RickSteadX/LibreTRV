@@ -1,0 +1,282 @@
+//! Combat: players' strikes on mobs and, in a PvP world, on each other, mobs' hits on players,
+//! knockouts and the players' health coming back (docs/refactor.md step 5.2 moved it here from
+//! troved's world host).
+//!
+//! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s (troved: the swings of a held
+//! basic attack, class abilities and shots its game connection reads). The registry decides every
+//! hit itself, as the official server did: no client message names the mob
+//! (docs/research/s8-combat.md section 3). Each mob hit loses [`PLAYER_DAMAGE`] health (a critical
+//! hit, one in [`CRITICAL_ONE_IN`], half as much again), makes the mob chase the attacker, and kills
+//! it at 0; it goes away [`REMOVE_AFTER_DEATH`] later (s8-combat sections 4, 5 and 8). In a world
+//! whose PvP switch is on ([`crate::Registry::set_pvp`]) the other players the attacker sees are
+//! hit too: [`PVP_HIT_SHARE`] of the victim's maximum per hit, and a hit that would take a player to
+//! 0 is a knockout instead, full health and back to the world's spawn, until a capture shows how the
+//! official server kills a player (docs/showcase.md, D11).
+//!
+//! A mob's swing that lands on a player ([`crate::Registry::tick`]) costs [`MOB_HIT_SHARE`] of the
+//! player's maximum, never below 1 (no player death was captured, docs/research/s8-mob-attacks.md
+//! section 7); a hurt player's health comes back by [`REGEN_SHARE`] every [`REGEN_PERIOD`].
+//!
+//! The dice for critical hits are one xorshift64 per registry with a fixed seed, so the same hits
+//! roll the same way in every run.
+
+use std::time::Duration;
+
+use crate::events::{EntityId, Outgoing};
+use crate::mobs;
+
+/// What one hit of a player costs a mob. Ours: the official amounts killed every mob at once
+/// (s8-combat section 6); this takes five hits from a 1,100-health mob.
+pub const PLAYER_DAMAGE: f64 = 230.0;
+
+/// One hit in this many is critical: half as much again, combat text kind 3 (OBSERVED rate 21 %,
+/// multiplier ours; s8-combat section 8.4).
+pub const CRITICAL_ONE_IN: u64 = 5;
+
+/// A class ability hits this many times as hard as a swing; ours.
+pub const ABILITY_FACTOR: f64 = 2.0;
+
+/// A dead mob goes away this long after its killing blow (OBSERVED median 77 ms, s8-combat
+/// section 5).
+pub const REMOVE_AFTER_DEATH: Duration = Duration::from_millis(80);
+
+/// A player's swing hits targets this near on the ground plane, this far above or below, and
+/// within this angle of its facing or this near at any angle (INFERRED from the hits of S1,
+/// s8-combat section 8.4).
+pub const SWING_REACH: f32 = 3.0;
+/// See [`SWING_REACH`].
+pub const SWING_HEIGHT: f32 = 2.0;
+/// See [`SWING_REACH`].
+pub const SWING_ARC: f32 = std::f32::consts::FRAC_PI_3;
+/// See [`SWING_REACH`].
+pub const SWING_CLOSE: f32 = 1.0;
+
+/// A class ability hits every target this near, at any angle; ours.
+pub const ABILITY_REACH: f32 = 5.0;
+
+/// A shot flies this far, and hits a target whose axis passes this near its line, in blocks; ours
+/// (ice shards flew 170 blocks/s for 0.17 s, s8-combat section 3.4; a mob's hitbox is 0.5 wide).
+pub const SHOT_RANGE: f32 = 30.0;
+/// See [`SHOT_RANGE`].
+pub const SHOT_RADIUS: f32 = 0.9;
+/// A target's body, from its feet up, in blocks; ours (a mob's hitbox half-height is 1.5,
+/// s7-spawn-and-chat section 3.4).
+pub const MOB_HEIGHT: f32 = 2.5;
+/// A shot whose origin lies farther than this from where the registry has its shooter is refused,
+/// in blocks; ours (the client sends the origin, a hand's height above its feet).
+pub const SHOT_ORIGIN_SLACK: f32 = 4.0;
+
+/// What a mob's hit costs a player, as a share of its maximum health. Ours: the official level-6
+/// mobs took under 0.02 %, which would not show (s8-mob-attacks section 6).
+pub const MOB_HIT_SHARE: f64 = 0.03;
+
+/// Share of a player's maximum health one hit of another player takes in a PvP world, before
+/// [`ABILITY_FACTOR`] and critical hits; ours (no PvP hit was captured; docs/showcase.md, D10).
+pub const PVP_HIT_SHARE: f64 = 0.08;
+
+/// A hurt player's health comes back by this share of its maximum every [`REGEN_PERIOD`]
+/// (OBSERVED 0.5 to 1 % every 1.054 s, s8-mob-attacks section 5).
+pub const REGEN_SHARE: f64 = 0.01;
+/// See [`REGEN_SHARE`].
+pub const REGEN_PERIOD: Duration = Duration::from_millis(1054);
+
+/// The dice's seed (module docs); ours.
+const DICE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+
+/// A player's attack (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Strike {
+    /// A swing of a held basic attack, facing `yaw` (troved: the last `SetInput`'s; `None` before
+    /// one came).
+    Swing {
+        /// The attacker's facing, in radians (0 faces +z, growing towards +x).
+        yaw: Option<f32>,
+    },
+    /// A class ability: every target near.
+    Ability,
+    /// A shot from `origin` along `direction`.
+    Shot {
+        /// Where the shot starts.
+        origin: [f32; 3],
+        /// Which way it flies (any length but 0).
+        direction: [f32; 3],
+    },
+}
+
+/// What hit, in an event about a hit ([`crate::WorldEvent::MobHit`],
+/// [`crate::WorldEvent::PlayerHurt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitKind {
+    /// A mob's swing at a player.
+    Mob,
+    /// A player's swing of a held basic attack.
+    Swing,
+    /// A player's class ability.
+    Ability,
+    /// A player's shot.
+    Shot,
+}
+
+impl HitKind {
+    /// The kind of `strike`'s hits.
+    pub fn of(strike: Strike) -> Self {
+        match strike {
+            Strike::Swing { .. } => Self::Swing,
+            Strike::Ability => Self::Ability,
+            Strike::Shot { .. } => Self::Shot,
+        }
+    }
+
+    /// How much harder than a swing it hits ([`ABILITY_FACTOR`] for an ability).
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::Ability => ABILITY_FACTOR,
+            Self::Mob | Self::Swing | Self::Shot => 1.0,
+        }
+    }
+}
+
+/// What a strike did ([`crate::Registry::strike`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StrikeOutcome {
+    /// How many mobs and players it hit.
+    pub hits: usize,
+    /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit, then
+    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::Knockout`]) per player hit.
+    pub events: Vec<Outgoing>,
+}
+
+/// Whether a swing from `at` facing `yaw` hits a target at `target` (module docs). Without a
+/// facing, it hits what is within [`SWING_CLOSE`] and twice that at any angle.
+pub(crate) fn swing_hits(at: [f32; 3], yaw: Option<f32>, target: [f32; 3]) -> bool {
+    let away = mobs::distance(at, target);
+    if away > SWING_REACH || (target[1] - at[1]).abs() > SWING_HEIGHT {
+        return false;
+    }
+    match yaw {
+        Some(yaw) => {
+            away <= SWING_CLOSE || mobs::angle_between(mobs::yaw_to(at, target), yaw) <= SWING_ARC
+        }
+        None => away <= 2.0 * SWING_CLOSE,
+    }
+}
+
+/// Whether a class ability used at `at` reaches a target at `target`.
+pub(crate) fn ability_hits(at: [f32; 3], target: [f32; 3]) -> bool {
+    mobs::distance(at, target) <= ABILITY_REACH && (target[1] - at[1]).abs() <= SWING_HEIGHT + 1.0
+}
+
+/// The first of `targets` (entity, feet position) a shot from `origin` along `direction` hits
+/// within [`SHOT_RANGE`], if any, and how far along the line: the line passes within
+/// [`SHOT_RADIUS`] of the target's axis between its feet and [`MOB_HEIGHT`].
+pub(crate) fn shot_hits(
+    origin: [f32; 3],
+    direction: [f32; 3],
+    targets: impl Iterator<Item = (EntityId, [f32; 3])>,
+) -> Option<(f32, EntityId)> {
+    let [dx, dy, dz] = direction;
+    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !length.is_finite() || length < f32::EPSILON || origin.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let unit = [dx / length, dy / length, dz / length];
+    let mut best: Option<(f32, EntityId)> = None;
+    for (entity, target) in targets {
+        // Along the line, the point nearest the target's axis on the ground plane.
+        let along = (target[0] - origin[0]) * unit[0] + (target[2] - origin[2]) * unit[2];
+        let flat = unit[0].hypot(unit[2]);
+        let t = if flat > f32::EPSILON {
+            (along / (flat * flat)).clamp(0.0, SHOT_RANGE)
+        } else {
+            0.0
+        };
+        let point = [
+            origin[0] + unit[0] * t,
+            origin[1] + unit[1] * t,
+            origin[2] + unit[2] * t,
+        ];
+        let near = mobs::distance(point, target) <= SHOT_RADIUS;
+        let level = point[1] >= target[1] - SHOT_RADIUS && point[1] <= target[1] + MOB_HEIGHT;
+        if near && level && best.is_none_or(|(nearest, _)| t < nearest) {
+            best = Some((t, entity));
+        }
+    }
+    best
+}
+
+/// The dice for critical hits (module docs).
+#[derive(Debug, Clone)]
+pub(crate) struct Dice(u64);
+
+impl Default for Dice {
+    fn default() -> Self {
+        Self(DICE_SEED)
+    }
+}
+
+impl Dice {
+    /// A number for the dice (xorshift64).
+    pub(crate) fn roll(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    /// Whether the next hit is critical: one in [`CRITICAL_ONE_IN`].
+    pub(crate) fn critical(&mut self) -> bool {
+        self.roll().is_multiple_of(CRITICAL_ONE_IN)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swings_reach_what_the_attacker_faces_and_what_stands_close() {
+        let at = [0.0, 85.0, 0.0];
+        let east = std::f32::consts::FRAC_PI_2;
+        // Faced, within reach and height.
+        assert!(swing_hits(at, Some(east), [2.5, 85.0, 0.0]));
+        assert!(!swing_hits(at, Some(east), [3.5, 85.0, 0.0]), "too far");
+        assert!(!swing_hits(at, Some(east), [2.0, 87.5, 0.0]), "too high");
+        // Behind the attacker only when it stands close.
+        assert!(!swing_hits(at, Some(east), [-2.0, 85.0, 0.0]));
+        assert!(swing_hits(at, Some(east), [-0.9, 85.0, 0.0]));
+        // Without a facing, twice the close range all round.
+        assert!(swing_hits(at, None, [-1.9, 85.0, 0.0]));
+        assert!(!swing_hits(at, None, [-2.1, 85.0, 0.0]));
+        assert!(ability_hits(at, [-4.5, 87.5, 0.0]));
+        assert!(!ability_hits(at, [5.5, 85.0, 0.0]));
+    }
+
+    #[test]
+    fn a_shot_hits_the_nearest_target_along_its_line() {
+        let (near, far) = (EntityId(2), EntityId(3));
+        let targets = [(far, [10.5, 85.0, 0.0]), (near, [4.5, 85.0, 0.3])];
+        let shot = |direction| shot_hits([0.0, 86.5, 0.0], direction, targets.into_iter());
+        let (along, hit) = shot([1.0, 0.0, 0.0]).unwrap();
+        assert_eq!(hit, near);
+        assert!((along - 4.5).abs() < 1e-4, "{along}");
+        assert_eq!(shot([-1.0, 0.0, 0.0]), None, "behind the shooter");
+        assert_eq!(shot([0.0, 0.0, 0.0]), None, "no direction");
+        assert_eq!(
+            shot_hits([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], targets.into_iter()),
+            None
+        );
+    }
+
+    #[test]
+    fn the_dice_roll_the_same_way_every_run() {
+        let rolls = |dice: &mut Dice| (0..64).map(|_| dice.roll()).collect::<Vec<u64>>();
+        let first = rolls(&mut Dice::default());
+        assert_eq!(first, rolls(&mut Dice::default()));
+        // About one in five is critical.
+        let mut dice = Dice::default();
+        let critical = (0..1000).filter(|_| dice.critical()).count();
+        assert!((150..=250).contains(&critical), "{critical}");
+    }
+}

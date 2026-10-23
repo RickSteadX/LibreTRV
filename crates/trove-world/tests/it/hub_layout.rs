@@ -7,14 +7,14 @@ use trove_world::{
     BlockPos, FlatWorlds, PlayerSeed, Position, Registry, SessionId, WorldEvent, provisional,
 };
 
-use crate::common::{RED, admin, content, options};
+use crate::common::{RED, admin, content, ids, options};
 
 #[test]
 fn the_default_hub_spawns_players_where_the_official_one_does() {
     let mut store = Store::open_in_memory().unwrap();
     let content = content();
     let factory = FlatWorlds::new(&content.blocks).unwrap();
-    let mut registry = Registry::new(content, Box::new(factory), options());
+    let mut registry = Registry::new(content, Box::new(factory), options(), ids());
     let hub = registry.ensure_hub(&mut store).unwrap();
     assert_eq!(
         registry.instance(hub).unwrap().spawn(),

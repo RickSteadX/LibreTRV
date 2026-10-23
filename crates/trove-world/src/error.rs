@@ -152,6 +152,19 @@ pub enum WorldError {
     /// not repeated, since it may be an email.
     #[error("in-game name refused: 1 to 64 characters, no '@', no control characters")]
     InvalidName,
+    /// A player's or a mob's maximum health ([`crate::PlayerSeed::max_health`],
+    /// [`crate::MobSeed::max_health`]) is not finite or not above 0. The value is not repeated.
+    #[error("a maximum health must be finite and above 0")]
+    InvalidMaxHealth,
+    /// A spawn would leave the world with more than [`crate::mobs::MAX_WORLD_MOBS`] mobs; none
+    /// was spawned.
+    #[error("world {world} keeps {held} spawned mobs, the most it keeps")]
+    TooManyMobs {
+        /// The world.
+        world: WorldId,
+        /// The mobs it keeps.
+        held: usize,
+    },
     /// A world change to the world the player is in.
     #[error("the player is already in world {0}")]
     AlreadyInWorld(WorldId),
@@ -212,7 +225,8 @@ pub enum WorldError {
     /// Voxels could not be encoded (an internal invariant broke).
     #[error("voxels could not be encoded: {0}")]
     Encode(#[source] BlobError),
-    /// Entity ids of an instance are exhausted.
+    /// The registry's entity ids ([`crate::EntityIds`]) are exhausted; the world is the one a
+    /// player was to join.
     #[error("world {0} has run out of entity ids")]
     EntityIdsExhausted(WorldId),
     /// A host-chosen entity id ([`crate::PlayerSeed::entity`]) is 0 or held by a player present.

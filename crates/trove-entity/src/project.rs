@@ -32,9 +32,10 @@
 //!
 //! A field inside a nested object stays whatever its flags. The census counts a component's own
 //! fields only, so nothing says the official server drops nested ones; and none of a player's
-//! components holds one under a field the others get: 9 of the schema's 215 nested classes have
-//! an owner-only field, and the 5 of them a player's components use sit under owner-only fields,
-//! which go whole (a test in troved's `content/built.rs` pins it).
+//! components holds one under a field the others get: 10 of the schema's 218 nested classes have
+//! an owner-only field (one of them the store's `MTXPurchaseUpdate`, which no component holds),
+//! and the 5 of them a player's components use sit under owner-only fields, which go whole (a test
+//! in troved's `content/built.rs` pins it).
 //!
 //! Component 0 is the entity's own fields, and the schema's entry for it describes a player's
 //! (entity kind 0, [`wires::ENTITY`]): it is projected in an entity of kind 0 only, and another

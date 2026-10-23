@@ -59,6 +59,7 @@ fn fresh_registry() -> trove_world::Registry {
         content.clone(),
         Box::new(crate::common::flat_worlds(&content.blocks)),
         crate::common::options(),
+        crate::common::ids(),
     )
 }
 
@@ -153,6 +154,7 @@ fn a_world_named_like_the_hub_must_be_a_hub() {
         content.clone(),
         Box::new(crate::common::flat_worlds(&content.blocks)),
         crate::common::options(),
+        crate::common::ids(),
     );
     assert!(matches!(
         registry.ensure_hub(&mut store),

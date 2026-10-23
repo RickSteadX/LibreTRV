@@ -46,8 +46,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
+use trove_codec::RawMessage;
 use trove_store::{AccountId, WorldId, mask_glyph_id};
 use zeroize::Zeroizing;
 
@@ -90,7 +92,30 @@ pub(crate) struct Session {
     pub(crate) started: SystemTime,
     /// Cancelled when the session ends; every connection of the session watches it.
     pub(crate) cancel: CancellationToken,
+    /// Lines from elsewhere in troved for this session's client, which its AS connection sends
+    /// ([`Session::post_line`]).
+    lines: Lines,
     state: Mutex<State>,
+}
+
+/// Most lines waiting for a session's AS connection ([`Session::post_line`]); ours.
+pub(crate) const LINES_WAITING: usize = 16;
+
+/// A session's queue of lines for its AS connection: the sending side, and the receiving side
+/// until the AS connection takes it.
+struct Lines {
+    tx: mpsc::Sender<RawMessage>,
+    rx: Mutex<Option<mpsc::Receiver<RawMessage>>>,
+}
+
+impl Lines {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel(LINES_WAITING);
+        Self {
+            tx,
+            rx: Mutex::new(Some(rx)),
+        }
+    }
 }
 
 impl fmt::Debug for Session {
@@ -136,6 +161,18 @@ impl Session {
     /// [`Session::masked_glyph`].
     pub(crate) fn glyph(&self) -> u64 {
         self.glyph
+    }
+
+    /// Hands `message`, a `NET_NM` built for this session (a chat line,
+    /// [`crate::protocol::player_line`]), to its AS connection, which sends it. `false`, and the
+    /// message is dropped, when [`LINES_WAITING`] wait already or the AS connection is gone.
+    pub(crate) fn post_line(&self, message: RawMessage) -> bool {
+        self.lines.tx.try_send(message).is_ok()
+    }
+
+    /// The receiving side of [`Session::post_line`], for the AS connection, once.
+    pub(crate) fn take_lines(&self) -> Option<mpsc::Receiver<RawMessage>> {
+        lock(&self.lines.rx).take()
     }
 }
 
@@ -367,6 +404,7 @@ impl Registry {
             assignment,
             started: SystemTime::now(),
             cancel: CancellationToken::new(),
+            lines: Lines::new(),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
                 resp1: Some(resp1),
@@ -627,6 +665,15 @@ impl Registry {
         sessions.len()
     }
 
+    /// The session of local account `account` once its world login succeeded; `None` when it
+    /// has none.
+    pub(crate) fn in_world(&self, account: AccountId) -> Option<Arc<Session>> {
+        lock(&self.inner.slots)
+            .values()
+            .filter_map(|slot| slot.session.clone())
+            .find(|session| session.account.id == account && session.phase() == Phase::InWorld)
+    }
+
     /// Ends every session (shutdown).
     pub(crate) fn end_all(&self, reason: &str) {
         let sessions: Vec<Arc<Session>> = lock(&self.inner.slots)
@@ -848,6 +895,35 @@ mod tests {
         drop(grant);
         assert_eq!(session.phase(), Phase::Ended);
         assert!(registry.summaries().is_empty());
+    }
+
+    #[test]
+    fn lines_wait_for_the_as_connection_and_in_world_finds_the_session() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        let account_id = session.account.id;
+        assert!(
+            registry.in_world(account_id).is_none(),
+            "not in a world yet"
+        );
+        let _grant = registry
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .unwrap();
+        let found = registry.in_world(account_id).unwrap();
+        assert!(Arc::ptr_eq(&found, &session));
+        // At most LINES_WAITING wait; the AS connection takes the queue once.
+        let line = || RawMessage::empty(1);
+        for _ in 0..LINES_WAITING {
+            assert!(session.post_line(line()));
+        }
+        assert!(!session.post_line(line()), "the queue is full");
+        let mut lines = session.take_lines().unwrap();
+        assert!(session.take_lines().is_none());
+        assert!(lines.try_recv().is_ok());
+        assert!(session.post_line(line()));
+        drop(lines);
+        assert!(!session.post_line(line()), "the AS connection is gone");
     }
 
     #[test]

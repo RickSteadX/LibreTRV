@@ -1,8 +1,13 @@
-//! Map streaming end to end: a trove-client enters a hub whose captured entry sends four map
-//! columns, walks east, and is sent the columns along its way: flat ground at the entry's height,
-//! or the captured columns of a map-column file where it has them. The entry file, the map-column
-//! file and their columns are synthetic, built here ([`support::columns`]). The protection switch
-//! sends the hub entry's columns opened, to the players present and to those who enter.
+//! Map streaming end to end: a trove-client enters a hub whose shared entry sends four map columns
+//! (troved builds its players into it), walks east, and is sent the columns along its way: by
+//! default the plaza's columns as captured and generated ground behind them
+//! (`world.map_beyond: generated`, docs/worldgen.md); with `world.map_beyond: captured`, flat
+//! ground at the entry's height, or the captured columns of a map-column file where it has them,
+//! as before world generation. The entry file, the map-column file and their columns are
+//! synthetic, built here ([`support::columns`]). The protection switch sends the hub entry's
+//! columns opened, to the players present and to those who enter. Every column goes out as
+//! troved's model of it encodes it: a captured column's overrides (field 3) in its cells, so never
+//! field 3.
 
 mod support;
 
@@ -13,14 +18,15 @@ use std::time::Duration;
 use trove_admin::results::WorldProtectionReport;
 use trove_admin::{Request, WorldName, WorldProtectionParams, WorldRef};
 use trove_client::{Event, Movement, Vec3};
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
 use trove_content::kiwi::{self, Cell, KiwiColumn};
-use troved::world::content::CapturedEntryContent;
-use troved::{CapturedColumns, MapStreamSettings};
+use trove_world::stream::stream_offsets;
+use troved::{CapturedColumns, MapBeyond, MapStreamSettings};
 
 use support::columns::{
-    PLAZA_CELL, ground_blob, plaza_blob, write_captured, write_entry, write_entry_columns,
+    PLAZA_CELL, ground_blob, plaza_blob, write_captured, write_shared_entry,
+    write_shared_entry_columns,
 };
 use support::e2e::{drain_until, login};
 use support::*;
@@ -51,15 +57,12 @@ fn columns_in(events: &[Event], into: &mut Vec<((i32, i32), Vec<u8>)>, notices: 
 async fn a_walk_east_is_sent_flat_ground_at_the_entrys_height() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entry.jsonl");
-    write_entry(&path, &ENTRY, GROUND);
-    let content = CapturedEntryContent::load(&path).unwrap();
+    write_shared_entry(&path, &ENTRY, GROUND);
     let radius = 64;
     let harness = Harness::start_with(Options {
-        content: Some(Arc::new(content)),
-        map_stream: Some(MapStreamSettings {
-            radius,
-            unload: false,
-        }),
+        content: Some(support::entry::built(&path)),
+        map_stream: Some(MapStreamSettings { radius }),
+        map_beyond: Some(MapBeyond::Captured),
         ..Options::default()
     })
     .await;
@@ -97,23 +100,29 @@ async fn a_walk_east_is_sent_flat_ground_at_the_entrys_height() {
         &mut got,
         &mut notices,
     );
-    assert_eq!(notices, 0, "unloading is off");
+    assert_eq!(
+        notices, 0,
+        "nothing tells the client a column was forgotten"
+    );
 
-    // Every column along the way, within the radius of the path, came once; the entry's did not.
+    // Every column along the way, within the circle of the radius around a column of the path,
+    // came once; the entry's did not, and nothing past the circles came.
     let origins: Vec<(i32, i32)> = got.iter().map(|(origin, _)| *origin).collect();
     let distinct: HashSet<(i32, i32)> = origins.iter().copied().collect();
     assert_eq!(distinct.len(), origins.len(), "no column twice");
     assert!(ENTRY.iter().all(|c| !distinct.contains(c)));
     let end_column: i32 = 448; // the walk ends at x 463.5
     let reach = i32::try_from(radius).unwrap();
-    for x in (0..=end_column + reach).step_by(16) {
-        for z in (0..=128).step_by(16) {
-            let origin = (x, z);
-            if !ENTRY.contains(&origin) {
-                assert!(distinct.contains(&origin), "column {origin:?} on the way");
-            }
-        }
-    }
+    let on_the_way: HashSet<(i32, i32)> = (48..=end_column)
+        .step_by(16)
+        .flat_map(|here| {
+            stream_offsets(radius)
+                .into_iter()
+                .map(move |[dx, dz]| (here + 16 * dx, 64 + 16 * dz))
+        })
+        .filter(|origin| !ENTRY.contains(origin))
+        .collect();
+    assert_eq!(distinct, on_the_way);
     assert!(
         distinct
             .iter()
@@ -147,7 +156,7 @@ async fn a_walk_east_is_sent_flat_ground_at_the_entrys_height() {
 async fn a_walk_east_is_sent_the_captured_columns_where_the_file_has_them() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("entry.jsonl");
-    write_entry(&entry, &ENTRY, GROUND);
+    write_shared_entry(&entry, &ENTRY, GROUND);
     // Captured columns east of the entry, their ground 10 higher, and one at an entry origin,
     // which the entry's own column keeps.
     const CAPTURED_GROUND: usize = 50;
@@ -164,12 +173,10 @@ async fn a_walk_east_is_sent_the_captured_columns_where_the_file_has_them() {
 
     let radius = 32;
     let harness = Harness::start_with(Options {
-        content: Some(Arc::new(CapturedEntryContent::load(&entry).unwrap())),
-        map_stream: Some(MapStreamSettings {
-            radius,
-            unload: false,
-        }),
+        content: Some(support::entry::built(&entry)),
+        map_stream: Some(MapStreamSettings { radius }),
         map_columns: Some(Arc::new(columns)),
+        map_beyond: Some(MapBeyond::Captured),
         ..Options::default()
     })
     .await;
@@ -235,6 +242,14 @@ async fn a_walk_east_is_sent_the_captured_columns_where_the_file_has_them() {
     walker.close().await;
 }
 
+/// A captured column as troved sends it: the same, but its field 3 in its cells. The entry's
+/// overrides here change no cell, so the blob stays the captured one.
+fn as_the_model_sends(captured: &RawMessage) -> RawMessage {
+    let mut message = captured.clone();
+    message.fields.retain(|field| field.num != 3);
+    message
+}
+
 /// The ground cell of a `WORLD_MAP_DATA`'s column at local (3, 3), its owner fields 4 and 5.
 fn ground_of(message: &RawMessage) -> (Cell, Option<i128>, Option<i128>) {
     let mut typed = message.clone();
@@ -259,13 +274,11 @@ async fn the_protection_switch_reaches_the_players_present_and_those_who_enter()
     columns[2] = troved::protocol::map_column(48, 64, plaza_blob(GROUND), Some(overrides), true);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entry.jsonl");
-    write_entry_columns(&path, &columns);
+    write_shared_entry_columns(&path, &columns);
     let harness = Harness::start_with(Options {
-        content: Some(Arc::new(CapturedEntryContent::load(&path).unwrap())),
-        map_stream: Some(MapStreamSettings {
-            radius: 16,
-            unload: false,
-        }),
+        content: Some(support::entry::built(&path)),
+        map_stream: Some(MapStreamSettings { radius: 16 }),
+        map_beyond: Some(MapBeyond::Captured),
         ..Options::default()
     })
     .await;
@@ -277,8 +290,8 @@ async fn the_protection_switch_reaches_the_players_present_and_those_who_enter()
     let mut present = enter(&harness, first, "present@example.invalid", 41).await;
     for column in &columns[1..] {
         assert_eq!(
-            &present.mapdata.expect(wire::WorldMapData::TYPE_ID).await,
-            column
+            present.mapdata.expect(wire::WorldMapData::TYPE_ID).await,
+            as_the_model_sends(column)
         );
     }
 
@@ -330,7 +343,7 @@ async fn the_protection_switch_reaches_the_players_present_and_those_who_enter()
         let data = wire::WorldMapData::from_raw(&message).unwrap();
         back.insert((data.x.unwrap_or(0), data.z.unwrap_or(0)), message);
     }
-    assert_eq!(back[&(48, 64)], columns[2]);
+    assert_eq!(back[&(48, 64)], as_the_model_sends(&columns[2]));
     assert_eq!(ground_of(&back[&(48, 64)]), (PLAZA_CELL, Some(1), Some(1)));
 }
 
@@ -341,4 +354,196 @@ async fn next_columns(player: &mut Player, count: usize) -> Vec<RawMessage> {
         columns.push(player.mapdata.expect(wire::WorldMapData::TYPE_ID).await);
     }
     columns
+}
+
+/// A map column a client was sent: its origin, its blob, whether it carried an owner and field 3.
+type Sent = ((i32, i32), Vec<u8>, bool, bool);
+
+/// Every map column in `events`.
+fn every_column(events: &[Event], into: &mut Vec<Sent>) {
+    for event in events {
+        if let Event::MapColumn {
+            x,
+            z,
+            column,
+            overrides,
+            entry,
+        } = event
+        {
+            into.push(((*x, *z), column.as_bytes().to_vec(), *entry, *overrides));
+        }
+    }
+}
+
+/// Walks `walker` from the hub's spawn `steps` steps of 8 blocks east, standing a while before and
+/// after, and returns every column it was sent on the way.
+async fn walk_east(walker: &mut trove_client::Session, steps: i32) -> Vec<Sent> {
+    let mut got = Vec::new();
+    let start = Vec3::new(63.5, 41.0, 64.5);
+    for n in -8..=steps + 8 {
+        let x = start.x + 8.0 * n.clamp(0, steps) as f32;
+        let step = Movement {
+            position: Vec3::new(x, start.y, start.z),
+            velocity: Vec3::new(40.0, 0.0, 0.0),
+        };
+        walker.send_movement(&step).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(60);
+        every_column(&drain_until(walker, deadline).await, &mut got);
+    }
+    // Standing at the end until the last columns are in.
+    for _ in 0..10 {
+        let end = Movement {
+            position: Vec3::new(start.x + 8.0 * steps as f32, start.y, start.z),
+            velocity: Vec3::new(0.0, 0.0, 0.0),
+        };
+        walker.send_movement(&end).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+        every_column(&drain_until(walker, deadline).await, &mut got);
+    }
+    got
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_walk_east_from_the_plaza_is_sent_generated_ground() {
+    // The entry: a plaza of two columns around the spawn, (48, 64) and (64, 64), owned by 1 with
+    // field 5 as the official hub centre is, their ground grass at 40; north of it two columns
+    // owned by 1 without field 5, which protects nothing: generated over.
+    let overrides = || {
+        (0..16)
+            .map(|_| troved::protocol::override_lists(&[]))
+            .collect()
+    };
+    let columns: Vec<RawMessage> = ENTRY
+        .iter()
+        .map(|&(x, z)| {
+            if z == 64 {
+                troved::protocol::map_column(x, z, ground_blob(GROUND), Some(overrides()), true)
+            } else {
+                troved::protocol::map_column(x, z, ground_blob(GROUND), None, true)
+            }
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry.jsonl");
+    write_shared_entry_columns(&path, &columns);
+    let radius = 64;
+    let harness = Harness::start_with(Options {
+        content: Some(support::entry::built(&path)),
+        map_stream: Some(MapStreamSettings { radius }),
+        ..Options::default()
+    })
+    .await;
+    // trove-world stands players on the plaza's ground.
+    assert_eq!(harness.server().worlds()[0].spawn, [63, 41, 64]);
+
+    // The entry: the plaza's columns as the model encodes them (the captured ones without their
+    // field 3, which changes no cell), the other two generated, without an owner. `enter` read
+    // the first, (48, 48).
+    let (raw, walker_glyph, second_glyph) = (
+        900_000_000_000_405,
+        900_000_000_000_406,
+        900_000_000_000_407,
+    );
+    harness.allow_and_skip(raw, "Arrival").await;
+    let mut arrival = enter(&harness, raw, "arrival@example.invalid", 43).await;
+    let entry = next_columns(&mut arrival, ENTRY.len() - 1).await;
+    let generated = &entry[0];
+    let typed = wire::WorldMapData::from_raw(generated).unwrap();
+    assert_eq!((typed.x, typed.z), (Some(64), Some(48)));
+    assert!(generated.field(3).is_none() && generated.field(4).is_none());
+    assert!(generated.field(5).is_none());
+    assert_ne!(
+        typed.column,
+        ground_blob(GROUND),
+        "generated, not the captured ground"
+    );
+    assert_eq!(entry[1], as_the_model_sends(&columns[2]));
+    assert_eq!(entry[2], as_the_model_sends(&columns[3]));
+
+    // A walk east: every column generated, none twice, none of the entry's again.
+    harness.allow_and_skip(walker_glyph, "Wanderer").await;
+    let mut walker = login(&harness, walker_glyph).await;
+    let got = walk_east(&mut walker, 50).await;
+    let by_origin: HashMap<(i32, i32), Vec<u8>> = got
+        .iter()
+        .map(|(origin, blob, _, _)| (*origin, blob.clone()))
+        .collect();
+    assert_eq!(by_origin.len(), got.len(), "no column twice");
+    assert!(ENTRY.iter().all(|c| !by_origin.contains_key(c)));
+    assert!(
+        got.iter().all(|(_, _, owned, field_3)| !owned && !field_3),
+        "no owner, no field 3"
+    );
+    let end_column: i32 = 448; // the walk ends at x 463.5
+    let reach = i32::try_from(radius).unwrap();
+    for [dx, dz] in stream_offsets(radius) {
+        let (x, z) = (end_column + 16 * dx, 64 + 16 * dz);
+        assert!(by_origin.contains_key(&(x, z)), "column {x},{z} at the end");
+    }
+    assert!(
+        by_origin
+            .keys()
+            .all(|&(x, z)| (-16..=end_column + reach).contains(&x) && (0..=128).contains(&z)),
+        "nothing past the radius"
+    );
+    // Rolling ground: the heights vary and keep within 16 of the plaza's edge, 40; right
+    // behind the plaza's east side the ground meets it.
+    let column_of = |origin: (i32, i32)| {
+        KiwiColumn::decode(&kiwi::inflate_column(&by_origin[&origin]).unwrap()).unwrap()
+    };
+    let mut tops = std::collections::BTreeSet::new();
+    for &origin in by_origin.keys() {
+        let column = column_of(origin);
+        assert!(column.anchors.is_empty());
+        for (x, z) in [(0, 0), (8, 8), (15, 3)] {
+            let top = column.top_solid_y(x, z).unwrap();
+            assert!((24..=56).contains(&top), "{origin:?} {x},{z}: {top}");
+            assert_eq!(column.cell(x, top, z).unwrap().kind, 2, "grass on top");
+            assert_eq!(column.cell(x, top, z).unwrap().data & 0x4000_0000, 0);
+            tops.insert(top);
+        }
+    }
+    assert!(tops.len() > 6, "rolling ground: {tops:?}");
+    let seam = column_of((80, 64));
+    for z in 0..16 {
+        let top = seam.top_solid_y(0, z).unwrap();
+        assert!((39..=41).contains(&top), "the seam at 80,{}: {top}", 64 + z);
+    }
+    let blobs: HashSet<&Vec<u8>> = by_origin.values().collect();
+    assert!(blobs.len() > by_origin.len() / 2, "columns of their own");
+
+    // The client asks for a column it was sent, as the real one asks for a gap: it comes again,
+    // alone and the same; one it was never sent does not come.
+    let gap = (end_column, 64);
+    walker.request_column(gap.0, gap.1).await.unwrap();
+    walker.request_column(4096, 4096).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut asked = Vec::new();
+    every_column(&drain_until(&mut walker, deadline).await, &mut asked);
+    assert_eq!(
+        asked.len(),
+        1,
+        "{:?}",
+        asked.iter().map(|c| c.0).collect::<Vec<_>>()
+    );
+    assert_eq!(asked[0].0, gap);
+    assert_eq!(asked[0].1, by_origin[&gap]);
+
+    // A second player walking part of the way gets the same bytes.
+    harness.allow_and_skip(second_glyph, "Follower").await;
+    let mut follower = login(&harness, second_glyph).await;
+    let again = walk_east(&mut follower, 16).await;
+    assert!(!again.is_empty());
+    for (origin, blob, _, _) in &again {
+        if let Some(first) = by_origin.get(origin) {
+            assert_eq!(first, blob, "{origin:?} the same on a second connection");
+        }
+    }
+    let shared = again
+        .iter()
+        .filter(|(origin, _, _, _)| by_origin.contains_key(origin))
+        .count();
+    assert!(shared > 50, "the walks share {shared} columns");
+    walker.close().await;
+    follower.close().await;
 }

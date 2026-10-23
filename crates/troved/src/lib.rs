@@ -20,17 +20,20 @@
 //! # What is verified, what is not
 //!
 //! Nothing here has met the real client yet, but its forms come from one: the frame layer
-//! (trove-frame) and the message layer (trove-codec, schema set `p1-103-455`) follow prior art P1
-//! (docs/research/p1-frame-layer.md and p1-message-layer.md) as the S1 capture of an official
-//! session corrected them (docs/research/s1-capture-results.md, s2b-s7a-login-anatomy.md and
-//! s1-gameplay-messages.md). The AS login and its `NET_NM` sequence, the world assignment, the AS
-//! keepalive and ping, the world-entry constants, the map-data ping, movement, class switches and
-//! players arriving and leaving all take the forms the official server sent. Every choice S1 does
+//! (trove-frame) and the message layer (trove-codec, schema set `exe-103-457`, which keeps the
+//! names of `p1-103-455`) follow prior art P1 (docs/research/p1-frame-layer.md and
+//! p1-message-layer.md) as the S1 capture of an official session corrected them
+//! (docs/research/s1-capture-results.md, s2b-s7a-login-anatomy.md and s1-gameplay-messages.md),
+//! and the field kinds the 103-457 exe reads (protocol/seeds/exe-103-457/). The AS login and its
+//! `NET_NM` sequence, the world assignment, the AS keepalive and ping, the world-entry constants,
+//! the map-data ping, movement, class switches and players arriving and leaving all take the forms
+//! the official server sent. Every choice S1 does
 //! not settle lives in [`protocol`], marked INFERRED or PROVISIONAL with the spike that settles it;
 //! spike S4 runs the real client against troved. What the server sends while a player enters a
-//! world is behind [`WorldEntryContent`], so content taken from a capture plugs in for S4. Block
-//! edits, cornerstones and world changes have no wire binding yet: trove-world handles them, and
-//! [`WorldOps`] reaches them (S7b, S7c; docs/flows.md section 7).
+//! world is the hub entry ([`HubEntry`]): the official entry cut from a capture, held as a world
+//! model, with every player's own entity built by troved. Block edits, cornerstones and world
+//! changes have no wire binding yet: trove-world handles them, and [`WorldOps`] reaches them (S7b,
+//! S7c; docs/flows.md section 7).
 //!
 //! # Secrets
 //!
@@ -59,10 +62,11 @@
 //! # Embedding
 //!
 //! [`ServerBuilder`] takes already-loaded components (framing keys, the version-check string, a
-//! store or its path, listen addresses, limits) and returns a [`RunningServer`] with its bound
-//! addresses, so tests run troved in-process on loopback with OS-assigned ports and arbitrary
-//! keys. The binary's path (install fingerprint, protocol profile, key material, store) is
-//! [`startup`].
+//! store or its path, the hub entry, listen addresses, limits) and returns a [`RunningServer`]
+//! with its bound addresses, so tests run troved in-process on loopback with OS-assigned ports,
+//! arbitrary keys and a synthetic hub entry whose players troved builds without an install
+//! ([`HubEntry::synthetic`]). The binary's path (install fingerprint,
+//! protocol profile, key material, hub entry, store) is [`startup`].
 
 #![warn(missing_docs)]
 
@@ -76,6 +80,7 @@ pub(crate) mod net;
 pub mod notify;
 pub(crate) mod pending;
 pub mod protocol;
+pub mod reading;
 pub mod server;
 pub(crate) mod sessions;
 pub mod startup;
@@ -85,7 +90,7 @@ pub mod world;
 
 use tokio::time::Instant;
 
-pub use config::{Config, ConfigError, ConfigIssue, ContentSource, LogFormat};
+pub use config::{Config, ConfigError, ConfigIssue, ContentSource, LogFormat, MapBeyondKind};
 pub use net::canonical_ip;
 pub use notify::{NoopNotifier, Notification, Notifier, RecordingNotifier, SystemdNotifier};
 pub use server::{
@@ -96,11 +101,10 @@ pub use trove_world;
 pub use world::classes::{ClassNumbering, ClassNumberingError};
 pub use world::columns::{
     CapturedColumns, CapturedColumnsError, CapturedColumnsSummary, ColumnsError, ColumnsSummary,
-    MapStreamSettings, ProtectionSummary,
+    MapBeyond, MapStreamSettings, ProtectionSummary,
 };
 pub use world::content::{
-    EntryContext, MinimalEntryContent, SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary,
-    WorldEntryContent,
+    EntryContext, HubEntry, SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary,
 };
 pub use world::ops::{PlayerClass, WorldOpError, WorldOps};
 pub use world::stamp::Blueprints;
@@ -108,7 +112,7 @@ pub use world::stamp::Blueprints;
 /// A message type id with its schema name, for logs: `WORLD_READY (0x01FD6115)`.
 pub(crate) fn type_name(type_id: u32) -> String {
     let id = trove_schema::format_type_id(type_id);
-    match trove_codec::generated::p1_103_455::type_name(type_id) {
+    match trove_codec::generated::exe_103_457::type_name(type_id) {
         Some(name) => format!("{name} ({id})"),
         None => id,
     }

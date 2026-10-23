@@ -28,11 +28,19 @@
 //!   sequences included, counted before anything is allocated), nesting depth, messages before the
 //!   client is in game, trace records and queued events are all limited ([`Limits`]), and every
 //!   wait has a timeout ([`Timeouts`]). The parse limits are sized for the server traffic S1
-//!   showed (INFERRED, see [`choices::MAX_FIELDS_PER_MESSAGE`]).
+//!   showed (INFERRED, see [`choices::MAX_FIELDS_PER_MESSAGE`]). Entities and update runs are read
+//!   by trove-entity, whose grammar (trove-content's binfab reader) follows at most 64 levels of
+//!   nesting and reserves room for at most 1,024 elements of a count a body declares before it
+//!   reads them.
 //!
 //! # What is verified and what is not
 //!
-//! The frame layer and the message codec are tested in their own crates. The conversation follows
+//! The frame layer, the message codec with its net-event parameter codec, and the entity reader
+//! (trove-entity, against the component schema read from the 103-457 client) are tested in their
+//! own crates, and troved encodes with the same ones: a fault in a shared encoding shows in the
+//! byte forms the tests pin, not here. What the client does with what it reads is its own, in
+//! [`choices`] and the state machine, so that it stays an independent check of the server's
+//! behaviour. The conversation follows
 //! one official session, S1 (docs/research/s1-capture-results.md), read through the `p1-103-455`
 //! schema set; where S1 is silent it follows prior-art client P1 (NepoOwen/trove-network-client,
 //! MIT; through `docs/research/p1-message-layer.md` and `docs/research/p1-frame-layer.md`). That
@@ -44,8 +52,8 @@
 //! - the world assignment: the address form of `NM_WORLD_INFO` and the world id as the channel;
 //! - what counts as a refused login, a rejected version, and the in-game condition;
 //! - liveness: the clock ping answering the AS keepalives, the map-data ping echo;
-//! - movement and entity layouts: `MovementUpdate`, and the transform and class components of
-//!   entity updates;
+//! - movement and entity layouts: `MovementUpdate`, and what the client takes from the transform
+//!   and class components of entities and updates, which it reads through trove-entity;
 //! - net events: `SetClass` and its three replies.
 //!
 //! # Using it
@@ -65,7 +73,6 @@
 pub mod choices;
 mod config;
 mod conn;
-mod entity;
 mod error;
 mod event;
 pub mod guard;

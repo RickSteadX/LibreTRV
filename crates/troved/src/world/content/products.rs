@@ -1,4 +1,10 @@
-//! The store's product books ([`ProductBooks`]): the class page of docs/showcase.md, item 6.
+//! The store's product books ([`ProductBooks`]): the class page of docs/showcase.md, item 6, as
+//! cut from a capture.
+//!
+//! Since docs/refactor.md step 4.1 the store answers from the class page troved builds
+//! ([`super::ClassPage`]), and these books answer nothing: `world.product_books` is still read and
+//! checked, so that a configuration naming it keeps starting, until the built page has shown
+//! itself on the real client (owner check O4) and this module goes.
 //!
 //! The official server answers each `RequestProductList(category)` with
 //! `HandleProductBookResponse(book)`, a binfab object (docs/research/showcase-store.md):
@@ -21,9 +27,8 @@
 //! Owned products are not marked: S1's seven class books were the same bytes before and after the
 //! class coin's grant, so nothing in a book is the player's (OBSERVED). The client learns what it
 //! owns from the own entity (INFERRED, capture shot D14). An unknown category gets an empty book
-//! ([`empty_book`]). A purchase is answered with the S1 forms of `HandlePurchaseUpdate`:
-//! [`purchase_granted`] (a transaction id, the price paid 0) or, for what troved does not sell,
-//! the refusal form the file carries ([`ProductBooks::refused`]).
+//! ([`empty_book`]). The file also carries S1's refusal form of a purchase
+//! ([`ProductBooks::refused`]).
 //!
 //! The file comes from a private capture. troved only reads it; `Debug`, the summary and every
 //! error describe it by counts and line numbers, never a product, a price or a currency.
@@ -38,13 +43,10 @@ use serde::Deserialize;
 use trove_content::binfab::{self, Element, Field, Object, Value};
 
 use super::captured::{decode_base64, json_problem, parse_line};
+use super::store::empty_book;
 
 /// The format name of the file's `meta` record.
 pub const FORMAT: &str = "troveps-product-books/1";
-
-/// The `HandlePaymentMethods` blob: an object holding an empty vector of objects (OBSERVED, all
-/// six answers of S1 were these five bytes; docs/research/s7-net-events.md section 11).
-pub const PAYMENT_METHODS: [u8; 5] = [0x3e, 0x2e, 0x00, 0x08, 0x1e];
 
 /// Largest file read (the S1 class books are about 18 KiB; the largest book of S1 119 KB).
 const MAX_FILE: u64 = 16 << 20;
@@ -484,33 +486,6 @@ fn zero_amount(price: &mut Value<'_>) {
     }
 }
 
-/// A book with no products: `{f0: category, f1: [], f2: []}` (INFERRED: S1 shows no empty book;
-/// empty vectors of objects are written as `HandlePaymentMethods` writes its own, `2e 00 08`).
-#[must_use]
-pub fn empty_book(category: &[u8]) -> Vec<u8> {
-    let empty = || Value::Vector {
-        items: Vec::new(),
-        element: Element::Composite(2),
-        header_extra: 0,
-    };
-    binfab::encode_sections(&[Object {
-        fields: vec![
-            Field {
-                number: CATEGORY,
-                value: Value::Bytes(category),
-            },
-            Field {
-                number: PRODUCTS,
-                value: empty(),
-            },
-            Field {
-                number: CLASS_TAGS,
-                value: empty(),
-            },
-        ],
-    }])
-}
-
 /// `blob` (a `HandlePurchaseUpdate` form) with its product (f0) set to `product`; `None` when it
 /// does not parse completely or has no product field.
 fn with_product(blob: &[u8], product: &[u8]) -> Option<Vec<u8>> {
@@ -526,69 +501,6 @@ fn with_product(blob: &[u8], product: &[u8]) -> Option<Vec<u8>> {
     };
     *slot = product;
     Some(binfab::encode_document(&doc))
-}
-
-/// The `HandlePurchaseUpdate` of a purchase that went through, in S1's form: `{f0 product, f1
-/// {f0 currency, f1 0 (the amount paid), f2 0}, f2 0, f3 0, f5 the transaction id}` (OBSERVED for
-/// the three purchases of S1 that went through, docs/research/showcase-store.md section 4; the
-/// amount is troved's 0).
-#[must_use]
-pub fn purchase_granted(product: &[u8], currency: &[u8], transaction: &str) -> Vec<u8> {
-    let varint = |number, value| Field {
-        number,
-        value: Value::Varint(value),
-    };
-    binfab::encode_sections(&[Object {
-        fields: vec![
-            Field {
-                number: 0,
-                value: Value::Bytes(product),
-            },
-            Field {
-                number: 1,
-                value: Value::Object(Object {
-                    fields: vec![
-                        Field {
-                            number: 0,
-                            value: Value::Bytes(currency),
-                        },
-                        varint(1, 0),
-                        varint(2, 0),
-                    ],
-                }),
-            },
-            varint(2, 0),
-            varint(3, 0),
-            Field {
-                number: 5,
-                value: Value::Bytes(transaction.as_bytes()),
-            },
-        ],
-    }])
-}
-
-/// A transaction id in the text form S1's showed: 36 characters, a random UUID (version 4).
-/// Falls back to the clock when the system's randomness fails.
-#[must_use]
-pub fn transaction_id() -> String {
-    let mut bytes = [0u8; 16];
-    if getrandom::fill(&mut bytes).is_err() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        bytes = nanos.to_le_bytes();
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
 }
 
 /// Synthetic books for tests: made-up products in the layout of the module docs.
@@ -841,25 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn purchases_are_answered_in_the_s1_forms() {
-        let transaction = transaction_id();
-        assert_eq!(transaction.len(), 36);
-        assert_eq!(&transaction[14..15], "4");
-        assert_ne!(transaction, transaction_id());
-        let granted = purchase_granted(b"PLAYERCLASS_ZQGUN", CURRENCY_CODE, &transaction);
-        let doc = parse_complete(&granted).unwrap();
-        let root = doc.root().unwrap();
-        let numbers: Vec<u64> = root.fields.iter().map(|f| f.number).collect();
-        assert_eq!(numbers, [0, 1, 2, 3, 5]);
-        assert_eq!(
-            root.get(0).unwrap().as_bytes(),
-            Some(&b"PLAYERCLASS_ZQGUN"[..])
-        );
-        let price = root.get(1).unwrap().as_object().unwrap();
-        assert_eq!(price.get(0).unwrap().as_bytes(), Some(CURRENCY_CODE));
-        assert_eq!(price.get(1).unwrap().as_varint(), Some(0));
-        assert_eq!(root.get(5).unwrap().as_str(), Some(transaction.as_str()));
-
+    fn the_refusal_form_takes_the_product() {
         let books = load(&file_lines(&[("PLAYERCLASS", class_book())], true)).unwrap();
         let refused = books.refused(b"ZQ_BUNDLE").unwrap();
         let doc = parse_complete(&refused).unwrap();
@@ -873,8 +767,11 @@ mod tests {
     fn unusable_files_are_refused_without_their_content() {
         let good = file_lines(&[("PLAYERCLASS", class_book())], true);
         let refused = |lines: Vec<String>, expected: &str| {
-            let error = load(&lines).unwrap_err().to_string();
+            let (_dir, path) = write(&lines);
+            let error = ProductBooks::load(&path).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
+            // The file's path aside, whose random temporary directory may hold the marker.
+            let error = error.replace(&path.display().to_string(), "<path>");
             assert!(!error.contains("ZQ"), "{error}");
         };
         let mut lines = good.clone();

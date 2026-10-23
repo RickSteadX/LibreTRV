@@ -1,18 +1,19 @@
-//! Captured world-entry content end to end: a content file in the format `trovecap world-entry`
-//! writes, loaded into troved, reaches a client through a real world login with troved's world
-//! id and entity id put in. The file is synthetic; every value is made up.
+//! Captured world-entry content end to end: a shared entry file in the format `trovecap
+//! world-entry --without-own-entity` writes (`troveps-world-entry/2`), loaded into troved with
+//! players it builds, reaches a client through a real world login with troved's world id, entity
+//! id and account id put in and the player's own entity built into it. The file is synthetic;
+//! every value is made up.
 
 mod support;
 
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::wire::{Reader, put_varint, zigzag_encode};
 use trove_codec::{Message, RawField, RawMessage};
-use troved::protocol;
+use troved::reading;
 use troved::world::content::CapturedEntryContent;
 
 use support::*;
@@ -62,8 +63,9 @@ fn line(phase: &str, message: &RawMessage, subst: &str) -> String {
     )
 }
 
-/// A hub entry: one map column, the world object and a spawn, then a world service with entity
-/// id 1, an account-bearing message and the own entity.
+/// A shared hub entry: one map column, the world object and a spawn, then a world service with
+/// entity id 1, an account-bearing message and the own `WORLD_LOCAL_PLAYER_LOADED` without its
+/// entity, marked for troved's builder.
 fn write_content(path: &Path) {
     let column = RawMessage {
         type_id: wire::WorldMapData::TYPE_ID,
@@ -100,17 +102,16 @@ fn write_content(path: &Path) {
         type_id: wire::WorldPermissionState::TYPE_ID,
         fields: vec![RawField::uint(0, 10_000_001), RawField::uint(1, 3)],
     };
-    let mut own = blob(0x00, OWN, b"\x09");
-    let at = own.len();
-    own.extend(OWN.to_le_bytes());
-    own.push(0x1e);
     let loaded = RawMessage {
         type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
-        fields: vec![RawField::uint(0, OWN), RawField::bytes(2, own)],
+        fields: vec![RawField::uint(0, OWN)],
     };
+    let mut own_line = line("player_loaded", &loaded, r#"{"field":0,"kind":"entity"}"#);
+    own_line.pop();
+    own_line.push_str(r#","own_entity":"built"}"#);
     let lines = [
         format!(
-            r#"{{"type":"meta","format":"troveps-world-entry/1","own_entity":{OWN},"complete":true,"missing":[]}}"#
+            r#"{{"type":"meta","format":"troveps-world-entry/2","own_entity":{OWN},"own_entity_source":"built","complete":true,"missing":[]}}"#
         ),
         line("map_data", &column, ""),
         line(
@@ -133,13 +134,7 @@ fn write_content(path: &Path) {
             &permission,
             r#"{"field":0,"kind":"account"}"#,
         ),
-        line(
-            "player_loaded",
-            &loaded,
-            &format!(
-                r#"{{"field":0,"kind":"entity"}},{{"field":2,"kind":"entity_header"}},{{"field":2,"kind":"entity_fixed64","at":{at}}}"#
-            ),
-        ),
+        own_line,
         r#"{"type":"end","messages":6,"bytes":0}"#.to_owned(),
     ];
     let mut file = std::fs::File::create(path).unwrap();
@@ -155,8 +150,9 @@ async fn captured_content_reaches_the_client_with_troveds_ids() {
     write_content(&path);
     let content = CapturedEntryContent::load(&path).unwrap();
     assert_eq!(content.summary().player_loaded, 3);
+    assert!(content.is_shared());
     let harness = Harness::start_with(Options {
-        content: Some(Arc::new(content)),
+        content: Some(support::entry::built(&path)),
         ..Options::default()
     })
     .await;
@@ -201,7 +197,7 @@ async fn captured_content_reaches_the_client_with_troveds_ids() {
     assert_eq!(column.field(0).unwrap().value.as_int(), Some(16));
 
     // After WORLD_READY: the service, the permission state naming the player's own Glyph
-    // account, and the own entity under troved's id, which lies above every captured id.
+    // account, and the own entity troved built, under its id, which lies above every captured id.
     conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     let service = conn.expect(wire::WorldServiceState::TYPE_ID).await;
@@ -211,14 +207,14 @@ async fn captured_content_reaches_the_client_with_troveds_ids() {
         Some(i128::from(glyph))
     );
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
-    let entity = protocol::parse_local_player_loaded(&loaded).unwrap();
+    let entity = reading::parse_local_player_loaded(&loaded).unwrap();
     assert!(
         entity > OWN,
         "player entity {entity} not above the captured ids"
     );
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     assert_eq!(header_id(own), entity);
-    assert!(own.windows(8).any(|w| w == entity.to_le_bytes()));
+    assert_eq!(trove_entity::rules::check_own_player(own), []);
     assert!(!own.windows(8).any(|w| w == OWN.to_le_bytes()));
     // The service keeps its captured id: troved's players never take one.
     let service_id = u64::try_from(service.field(0).unwrap().value.as_int().unwrap()).unwrap();

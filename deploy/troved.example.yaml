@@ -40,75 +40,58 @@ world:
   # on an install without archives; never for play, since blocks saved under it name placeholder
   # paths that a real palette does not have.
   content: install
-  # A world-entry content file that `trovecap world-entry` cut from a redacted capture (spike S4's
-  # second try, docs/runbooks/S4-real-client.md). troved then replays that entry, as the official
-  # server sent it, to every player entering a world, with the player's own entity id, world id
-  # and Glyph account id put in; player entity ids start above every id the file uses. Left out
-  # (the default), troved sends its minimal entry. The file holds the captured player's whole
-  # profile, which every entering player receives as their own: use it only for a test by the
-  # capture's owner alone, keep it readable by troved's user only (trovecap writes it 0600 into a
-  # 0700 directory), and delete it after the test. troved refuses the key unless every `listen`
-  # address is loopback, and warns when the file or its directory is open to group or others.
-  # `troved check-config` loads it and prints its counts.
-  # entry_content: /var/lib/troved/s1.world-entry.jsonl
-  # The generic profile (docs/showcase.md, P3): a profile template that `trovecap
-  # profile-template` scrubbed from a captured own entity. With it, entry_content must name the
-  # troveps-world-entry/2 file written beside it (the hub entry without the own entity), and
-  # every player gets that entry and an own entity rendered from the template with its own name,
-  # class, position, entity id and ability ids. It also makes classes owned: a new player owns the
-  # template's starter class only. A /2 file with this template may be served on other addresses
-  # than loopback when the template's meta says `scrubbed: true` (a `--keep` variant stays on
-  # loopback); a /1 file with a template is refused. Both files are derived from the owner's
-  # profile: keep them readable by troved's user only (0600, as trovecap writes them; troved warns
-  # otherwise). `troved check-config` loads both and prints their counts.
-  # entry_content: /var/lib/troved/s1b-conn60.world-shared.jsonl
-  # profile_template: /var/lib/troved/s1b-conn60.profile-template.jsonl
-  # The other players (docs/showcase.md, P4): with the profile template, every player sees the
-  # others as an entity rendered from it with their name, class, position, facing, health and
-  # ability ids. A component stub file that `trovecap entity-census` wrote from a redacted capture
-  # holds the bodies strangers' entities carried; with it, the private components (inventories,
-  # collections, quests) go out as those stubs, as the official server sent them. Needs
-  # profile_template. Left out (the default), the others see the template's form of every
-  # component. The stubs come from private captures: keep the file readable by troved's user only
-  # (0600; troved warns otherwise). `troved check-config` loads it and prints its counts.
-  # component_stubs: /var/lib/troved/s1.component-stubs.jsonl
-  # A spawn template file that `trovecap spawn-templates` cut from a redacted capture: the mob
-  # births an admin's `!spawn` copies (admin.chat_accounts), one per mob asset path. Left out (the
-  # default), `!spawn` answers that no templates are loaded. The file holds bytes of a private
-  # capture: keep it readable by troved's user only (trovecap writes it 0600 into a 0700
-  # directory) and never put it in a repository. `troved check-config` loads it and prints its
-  # counts and the `!spawn` names it covers.
+  # Required: the hub entry, the troveps-world-entry/2 file `trovecap world-entry
+  # --without-own-entity` cut from a redacted capture (docs/runbooks/S4-real-client.md). troved
+  # replays it to every player entering a world, with the player's entity id, world id and Glyph
+  # account id put in, and builds each player's own entity into it from the install's class files
+  # and its own records; nothing of a captured profile reaches a player. The file is cut from the
+  # owner's capture, so keep it readable by troved's user only (trovecap writes it 0600 into a
+  # 0700 directory). `troved check-config` loads it and prints its counts.
+  entry_content: /var/lib/troved/hub.world-shared.jsonl
+  # The class a new player owns and starts in, a class file stem (knight, gunslinger, icemage,
+  # ...); knight by default. Classes are owned: a player gets the others by buying them on the
+  # store's class page, which troved builds from its class table with every class at 0 credits.
+  starter_class: knight
+  # The spawn templates that `trovecap spawn-templates` cut from a redacted capture. troved no
+  # longer copies them: an admin's `!spawn` (admin.chat_accounts) builds each mob's birth from its
+  # prefab in the install, with or without this key. A file named here is still loaded and
+  # checked, so that a configuration naming it keeps starting, and the key goes in a later version
+  # (docs/refactor.md step 4.2); leave it out. The file comes from a private capture: keep it 0600
+  # as trovecap writes it.
   # spawn_templates: /var/lib/troved/s1.spawn-templates.jsonl
-  # The store's class page (docs/showcase.md, P6): the product books that `trovecap product-books`
-  # cut from a redacted capture. troved sells every class at 0 credits from them, and a purchase
-  # grants the class, makes it active and is answered as the official class coin's grant was;
-  # other categories get an empty book. Left out (the default), every product list gets an empty
-  # book and purchases no answer. The books are the store's catalogue, the same for every player,
-  # but the file comes from a private capture: keep it 0600 as trovecap writes it. `troved
-  # check-config` loads it and prints its counts.
+  # The product books that `trovecap product-books` cut from a redacted capture. troved no longer
+  # answers from them: the store sells the class page troved builds from its class table, with or
+  # without this key, and a purchase grants the class, makes it active and is answered as the
+  # official class coin's grant was. A file named here is still loaded and checked, so that a
+  # configuration naming it keeps starting, and the key goes in a later version (docs/refactor.md
+  # step 4.1); leave it out. The file comes from a private capture: keep it 0600 as trovecap
+  # writes it.
   # product_books: /var/lib/troved/s1.product-books.jsonl
-  # Class switches with abilities (docs/showcase.md, P5): the ability bar of each class that
-  # `trovecap class-templates` cut from the own updates after the class switches of a redacted
-  # capture. A switch to a class the file holds sends its bar with fresh ability ids; a class it
-  # does not hold gets the class-switch reply alone. The file is derived from the owner's captured
-  # updates (abilities only): keep it 0600. `troved check-config` loads it and prints its counts.
-  # class_templates: /var/lib/troved/s1.class-templates.jsonl
-  # Map streaming: as a player walks, troved sends the hub's map columns past the entry's 64, flat
-  # ground built once at startup from the entry's own columns, and widens the hub to +-4096 blocks.
-  # Needs entry_content. Off by default.
+  # Map streaming: as a player walks, troved sends the hub's map columns past the entry's 64, the
+  # ground map_beyond names, and widens the hub to +-4096 blocks. Needs entry_content. Off by
+  # default.
   # map_stream: false
-  # How far around a player columns are streamed, in blocks (16 to 512).
+  # How far around a player columns are streamed, in blocks (16 to 512): a circle of whole
+  # columns, 12 of them at 192 as the official hub had. A column that leaves the circle goes again
+  # when it comes back, as the official server sent it.
   # map_stream_radius: 192
-  # Unload columns more than radius + 128 blocks away (MAPDATA_COLUMN_NOTICE). The official rule
-  # is not known yet, so off by default.
-  # map_unload: false
   # The official hub's columns past the entry's: every column a capture's walk around the hub
-  # received, cut by `trovecap map-columns` from the redacted session. Streaming sends a captured
-  # column where the file has one and the flat ground only where it has none; the hub's terrain
-  # takes their cells. Needs entry_content and map_stream: true. The file comes from a private
-  # capture: keep it 0600 as trovecap writes it. `troved check-config` loads it and prints its
-  # counts and bounds.
+  # received, cut by `trovecap map-columns` from the redacted session. With generated ground they
+  # bring the plaza's columns past the entry's, and troved leaves the others out. With map_beyond:
+  # captured, streaming sends a captured column where the file has one and the flat ground only
+  # where it has none. The hub's terrain takes the cells of the columns kept. Needs entry_content
+  # and map_stream: true. The file comes from a private capture: keep it 0600 as trovecap writes
+  # it. `troved check-config` loads it and prints its counts and bounds.
   # map_columns: /var/lib/troved/hub.map-columns.jsonl
+  # What lies past the hub's plaza (docs/worldgen.md). `generated`, the default, keeps the plaza
+  # as captured (the protected columns around the spawn) and generates rolling ground behind it,
+  # its layers copied from the plaza's edge. `captured` sends the entry's columns, those of
+  # map_columns past them and flat ground beyond, as troved did before. Startup and
+  # `troved check-config` print what the plaza holds, by counts.
+  # map_beyond: generated
+  # The seed of the generated ground, an integer, 0 by default. Another seed gives other hills,
+  # and the world's stored edits behind the plaza then sit on other ground.
+  # map_seed: 0
 
 store:
   # SQLite database (WAL). Lives in troved's StateDirectory.
@@ -120,9 +103,9 @@ admin:
   socket: /run/troved/admin.sock
   group: troved-admin
   # Local account ids (the ID column of `trovectl account list`, never a Glyph id) whose in-game
-  # chat lines starting with "!" are admin commands: !help, !where, !spawn <name> [count] (which
-  # needs world.spawn_templates), !despawn, !pvp [on|off], !protection [on|off] (off, every block
-  # of the captured hub can be mined), !probe <kind> <hi> <light>,
+  # chat lines starting with "!" are admin commands: !help, !where, !spawn <name> [count] (mobs
+  # born from the install's prefabs), !despawn, !pvp [on|off], !protection [on|off] (off, every
+  # block of the captured hub can be mined), !probe <kind> <hi> <light>,
   # !stamp <blueprint> [0|90|180|270] (one of the install's blueprints as blocks and placed
   # objects in front of the admin, stored and audited; needs world.content: install), !unstamp
   # (takes the last stamp back), !blueprints <prefix> and !pickup (takes the nearest placed object

@@ -20,6 +20,9 @@ pub const STATS: u64 = 0x0E;
 pub const CLASS: u64 = 0x14;
 /// `FlatInventory`: a mob's ability slots.
 pub const ABILITY_SLOTS: u64 = 0x16;
+/// Player input: f0 the movement keys of `SetInput`, f2 and f3 its two axes; the official server
+/// sent other players' input in it (OBSERVED, docs/research/s7-net-events.md section 3.5).
+pub const INPUT: u64 = 0x24;
 /// Ground and liquid state: f1 the kind of the block the entity is in or on.
 pub const GROUND: u64 = 0x26;
 /// Transform: f0 the position, f1 the velocity, f6 the rotation.

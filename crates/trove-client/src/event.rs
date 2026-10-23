@@ -124,8 +124,9 @@ pub enum Event {
         /// entry's columns carry 1 (OBSERVED).
         entry: bool,
     },
-    /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z}`: the server let go of the column at `x`, `z` (INFERRED
-    /// an unload).
+    /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z}`: the owner of the column at `x`, `z` changes, to field
+    /// 2, 0 without it (FACT, the real client's handler, docs/research/protocol-map/world.md
+    /// section 2.4); it unloads nothing.
     ColumnNotice {
         /// Field 0, 0 when left out.
         x: i32,

@@ -52,7 +52,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant;
 use tokio_util::codec::{Decoder, FramedRead, FramedWrite};
 use tracing::{debug, info, trace};
-use trove_codec::{Anomaly, FieldsError, ParseLimits, RawMessage, split_messages_with};
+use trove_codec::{Anomaly, FieldsError, ParseLimits, RawMessage, split_messages_hinted_with};
 use trove_frame::{
     Direction, Flag, FrameConfig, FrameDecoder, FrameEncoder, FrameError, FramingKeys, HEADER_LEN,
     OutFrame, RecvDirection, Segment, SendDirection, Strictness,
@@ -497,7 +497,13 @@ impl Conn {
                 });
             }
             let limits = self.parse_limits;
-            let mut walk = split_messages_with(segment.payload.clone(), limits);
+            // Under the hints of troved's schema set, so that a Float's four bytes and a Result's
+            // code and text read as the client wrote them.
+            let mut walk = split_messages_hinted_with(
+                segment.payload.clone(),
+                &crate::protocol::messages::HINTS,
+                limits,
+            );
             for split in walk.by_ref() {
                 match split.message {
                     Ok(message) => self.inbox.push_back(message),

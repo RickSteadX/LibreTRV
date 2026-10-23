@@ -12,16 +12,19 @@
 //! account, nonce and token of the world login, answers `WORLD_POST_LOGIN_ACK_ACK` and the map
 //! data, pings the client, and follows the game connection
 //! ([`crate::protocol::MAP_DATA_LIFETIME`]). Neither sends keepalives: the official server sends
-//! them on the AS only. What both send during the entry comes from
-//! [`content::WorldEntryContent`].
+//! them on the AS only. What both send during the entry comes from the hub entry
+//! ([`content::HubEntry`]).
 //!
 //! In game, the player's actions (pings, jumps, facing, conveyances, interactions) are answered
 //! and relayed by the `actions` module, against one world clock per instance. With map streaming
-//! on, the world host sends the hub's columns past the entry's as the player walks ([`columns`]).
+//! on, the world host sends the hub's columns past the entry's as the player walks ([`columns`]),
+//! those trove-world's instance names, as many as the player's map-data connection has room for.
 //!
 //! This module owns the network side of an instance (its listeners, port and spawn block); the
-//! game side (players, protected areas, edits, cornerstones, classes) is trove-world's instance of
-//! the same world in the host's registry.
+//! game side (players and their health, protected areas, edits, the block tool's hits and the wear
+//! of damaged blocks, cornerstones, classes, spawned mobs and combat) is trove-world's instance of
+//! the same world in the host's registry, whose events the host turns into messages in one table
+//! (the `host::encode` module's docs, "Events on the wire").
 
 mod actions;
 pub(crate) mod build;
@@ -31,13 +34,13 @@ pub mod content;
 mod game;
 pub(crate) mod host;
 mod mapdata;
-pub(crate) mod mobs;
 pub mod net_event;
 pub mod ops;
 pub(crate) mod puppets;
 pub mod shop;
 pub(crate) mod stamp;
 pub mod tables;
+mod walker;
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -46,7 +49,7 @@ use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 use tracing::{Instrument, debug, info, info_span};
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_store::{World, WorldKind};
 

@@ -1,7 +1,8 @@
-//! What troved logs of the store and of class switches with abilities, at trace level: the
-//! product ids, the currency, the categories asked for, the ability paths of the class templates
-//! and the template's own strings (each a marker) never reach a log line, nor the client's
-//! output, while the store answers and the switches carry their bars (docs/showcase.md P5, P6).
+//! What troved logs of the store, at trace level: the product ids (the class page's and made-up
+//! ones), the keys of the page, the currency and the categories asked for never reach a log line,
+//! nor the client's output, while the store answers, a purchase grants its class and classes
+//! switch (docs/showcase.md P6); nor does anything of the synthetic product books troved is given
+//! and no longer answers from (docs/refactor.md step 4.1).
 //!
 //! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
 
@@ -13,18 +14,17 @@ use std::time::Duration;
 
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use troved::world::content::{
-    AssembledEntryContent, CapturedEntryContent, ClassTemplates, ProductBooks, ProfileTemplate,
-};
+use troved::world::content::ProductBooks;
+use troved::world::net_event::Param;
 
 use support::e2e::*;
-use support::profile::{STARTER, write_pair};
 use support::store::*;
 use support::*;
 
 const GLYPH: u64 = 900_000_000_000_731;
 const NAME: &str = "Zqstorename";
-const TEMPLATE_MARKER: &str = "zq.template.store.marker";
+/// The classes switched to after the store's events: icemage, then gunslinger.
+const SWITCHES: [i64; 2] = [6, 1];
 /// A category no book has, asked for anyway.
 const CATEGORY_MARKER: &str = "ZQCATEGORYMARK";
 
@@ -43,7 +43,7 @@ impl Write for Captured {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn store_and_class_template_values_never_reach_the_logs() {
+async fn store_values_never_reach_the_logs() {
     let captured = Captured::default();
     let (text_sink, json_sink) = (captured.clone(), captured.clone());
     tracing_subscriber::registry()
@@ -60,20 +60,11 @@ async fn store_and_class_template_values_never_reach_the_logs() {
         )
         .init();
 
+    // The harness's synthetic entry, with the synthetic product books given.
     let dir = tempfile::tempdir().unwrap();
-    let (shared, template) = write_pair(dir.path(), TEMPLATE_MARKER.as_bytes(), true);
-    let content = AssembledEntryContent::new(
-        Arc::new(CapturedEntryContent::load(&shared).unwrap()),
-        Arc::new(ProfileTemplate::load(&template).unwrap()),
-    )
-    .unwrap();
     let mut harness = Harness::start_with(Options {
-        content: Some(Arc::new(content)),
         product_books: Some(Arc::new(
             ProductBooks::load(&write_product_books(dir.path())).unwrap(),
-        )),
-        class_templates: Some(Arc::new(
-            ClassTemplates::load(&write_class_templates(dir.path(), &[STARTER, 6])).unwrap(),
         )),
         ..Options::default()
     })
@@ -98,16 +89,19 @@ async fn store_and_class_template_values_never_reach_the_logs() {
     ] {
         session.send_net_event(&event).await.unwrap();
     }
-    for class in [6, STARTER] {
+    for class in SWITCHES {
         session.switch_class(class).await.unwrap();
     }
-    // The second switch's own update means everything above was handled.
-    wait_for_record(&tap, "the starter's own update", |frames| {
-        frames
+    // The second switch's reply means everything above was handled.
+    wait_for_record(&tap, "the second switch's reply", |frames| {
+        let messages: Vec<_> = frames
             .iter()
-            .flat_map(|frame| frame.messages.iter())
-            .filter_map(troved::protocol::parse_own_class_update)
-            .any(|(_, class, bar)| class == STARTER && bar.is_some())
+            .filter(|frame| frame.leg == Leg::World && frame.dir == Dir::ToClient)
+            .flat_map(|frame| frame.messages.iter().cloned())
+            .collect();
+        events_of(&messages)
+            .iter()
+            .any(|(name, params)| name == "PlayInitSound" && *params == [Param::Int(SWITCHES[1])])
     })
     .await;
     let events = drain_until(
@@ -133,7 +127,14 @@ async fn store_and_class_template_values_never_reach_the_logs() {
         log.contains("RequestProductList"),
         "the event names are logged"
     );
+    assert!(
+        log.contains("not used for answers"),
+        "the product books are said to be unused"
+    );
     for marker in [
+        "PLAYERCLASS_",
+        "$StoreProduct_playerclass",
+        "ui_class_",
         CURRENCY,
         ICEMAGE_PRODUCT,
         KNIGHT_PRODUCT,
@@ -141,8 +142,6 @@ async fn store_and_class_template_values_never_reach_the_logs() {
         BUNDLE_PRODUCT,
         "ZQ_NOWHEREMARK",
         CATEGORY_MARKER,
-        "zqabilitymark",
-        TEMPLATE_MARKER,
         "ZQICEMARK",
         "ZQKNIGHTMARK",
         "BUNDLEMARK",

@@ -25,13 +25,15 @@
 //! blocks and objects stay and `!unstamp` has nothing to take back. A blueprint entity whose
 //! prefab the install lacks is not placed.
 //!
-//! A mob is a copy of a birth the official server sent, from the templates of
-//! `world.spawn_templates` ([`crate::SpawnTemplates`]); without them `!spawn` says that none are
-//! loaded. Each mob gets a fresh entity id and one for each of its abilities, numbered after it as
-//! the official server did, and its activation update follows [`protocol::ACTIVATION_DELAY`]
-//! after the births. Command and mob names are matched without regard to case. An unknown command
-//! or a bad argument gets a short system line saying so. Chat text is never logged: a command is
-//! logged by its name (`unknown` for any other) and its outcome.
+//! A mob is born from its prefab in the install, as the mob catalog builds the birth
+//! ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2). Without the install's
+//! files, as on the placeholder content, `!spawn` says that it cannot bring mobs into being, and
+//! for a mob whose prefab cannot be used it says why. Each mob gets a fresh entity id and one for
+//! its ability, numbered after it as the official server did, and its activation update follows
+//! [`protocol::ACTIVATION_DELAY`] after the births. Command and mob names are matched without
+//! regard to case. An unknown command or a bad argument gets a short system line saying so. Chat
+//! text is never logged: a command is logged by its name (`unknown` for any other) and its
+//! outcome.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -44,13 +46,13 @@ use crate::protocol::{self, Mob};
 use crate::server::Shared;
 use crate::sessions::Session;
 use crate::world::host::{
-    OBJECT_OFFSETS, ObjectIds, ObjectRefusal, PickupRefusal, StampRefusal, Stamped, SwitchRefusal,
-    Whereabouts,
+    ObjectRefusal, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
 };
 use crate::world::stamp::{BlueprintError, MAX_STAMP_VOXELS, QuarterTurn};
 
-/// Most mobs one `!spawn` places: one per offset of [`OBJECT_OFFSETS`].
-pub(crate) const MAX_SPAWN_COUNT: usize = OBJECT_OFFSETS.len();
+/// Most mobs one `!spawn` places: one per offset of trove-world's
+/// [`trove_world::mobs::MOB_OFFSETS`].
+pub(crate) const MAX_SPAWN_COUNT: usize = trove_world::mobs::MOB_OFFSETS.len();
 
 /// Longest mob name `!spawn` takes; ours.
 const MAX_NAME: usize = 32;
@@ -389,6 +391,10 @@ fn help_text() -> String {
 }
 
 const NOT_IN_WORLD: &str = "You are not in a world.";
+/// `!spawn` without a mob catalog: troved runs without the install's files (R11 of
+/// docs/refactor.md).
+const NO_PREFABS: &str = "No mobs can be spawned here: troved builds them from the game's files \
+     (world.content: install), and this server runs without them.";
 const SHUTTING_DOWN: &str = "troved is shutting down.";
 const NO_BLUEPRINTS: &str = "No blueprints are loaded (troved reads them from the install).";
 const BLUEPRINTS_UNREADABLE: &str = "The blueprints cannot be read; see troved's log.";
@@ -749,35 +755,23 @@ async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
     }
 }
 
-/// `!spawn`: the mob's template, fresh ids, the births, then the activations
+/// `!spawn`: the mob's prefab from the mob catalog, the births with fresh ids from trove-world's
+/// one counter of them (trove-world draws them once it knows the spawn goes ahead, and the world
+/// host builds each birth with the same catalog), then the activations
 /// [`protocol::ACTIVATION_DELAY`] later to the same players (module docs).
 async fn spawn(shared: &Shared, account: AccountId, mob: &'static Mob, count: usize) -> Reply {
-    let Some(templates) = shared.spawn_templates.as_ref() else {
-        return Reply::new(
-            "no templates",
-            "No spawn templates are loaded (world.spawn_templates).",
-        );
+    let Some(mobs) = shared.mobs.as_deref() else {
+        return Reply::new("no prefabs", NO_PREFABS);
     };
-    let Some(template) = mob.templates.iter().find_map(|path| templates.get(path)) else {
+    if let Err(refusal) = mobs.prefab(mob) {
         return Reply::new(
-            "no template",
-            format!("No spawn template for {} is loaded.", mob.name),
+            "unusable prefab",
+            format!("{} cannot be spawned: {refusal}.", mob.name),
         );
-    };
-    // Ids are taken before the host knows whether the player is in a world; ids are plenty, so
-    // a refusal may waste a few.
-    let ids: Vec<ObjectIds> = (0..count)
-        .map(|_| ObjectIds {
-            entity: shared.next_entity_id(),
-            abilities: (0..template.abilities())
-                .map(|_| shared.next_entity_id())
-                .collect(),
-        })
-        .collect();
-    let activates = template.activation().is_some();
+    }
     let spawned = shared
         .store
-        .call_world(move |_, world| world.spawn_objects(account, mob, &template, &ids))
+        .call_world(move |_, world| world.spawn_objects(account, mob, count))
         .await;
     let spawned = match spawned {
         Ok(Ok(spawned)) => spawned,
@@ -786,18 +780,16 @@ async fn spawn(shared: &Shared, account: AccountId, mob: &'static Mob, count: us
     };
     let placed = spawned.entities.len();
     let told = spawned.told.len();
-    if activates {
-        tokio::time::sleep(protocol::ACTIVATION_DELAY).await;
-        let entities: Vec<u64> = spawned.entities.iter().map(|(entity, _)| *entity).collect();
-        let (world, sessions) = (spawned.world, spawned.told);
-        if shared
-            .store
-            .call_world(move |_, host| host.activate_objects(world, &entities, &sessions))
-            .await
-            .is_err()
-        {
-            return Reply::new("shutting down", SHUTTING_DOWN);
-        }
+    tokio::time::sleep(protocol::ACTIVATION_DELAY).await;
+    let entities: Vec<u64> = spawned.entities.iter().map(|(entity, _)| *entity).collect();
+    let (world, sessions) = (spawned.world, spawned.told);
+    if shared
+        .store
+        .call_world(move |_, host| host.activate_objects(world, &entities, &sessions))
+        .await
+        .is_err()
+    {
+        return Reply::new("shutting down", SHUTTING_DOWN);
     }
     Reply::new(
         "spawned",
@@ -814,6 +806,10 @@ fn refused(refusal: &ObjectRefusal) -> Reply {
         ObjectRefusal::Full { held } => Reply::new(
             "world full",
             format!("This world holds {held} spawned mobs, the most it keeps; !despawn first."),
+        ),
+        ObjectRefusal::Unspawnable { mob } => Reply::new(
+            "unusable prefab",
+            format!("{mob} cannot be spawned: its prefab cannot be used."),
         ),
     }
 }

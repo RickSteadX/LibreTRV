@@ -38,9 +38,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{Instrument, debug, info, info_span, trace, warn};
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{GlyphTicket, Message, ParseLimits, RawMessage, TicketError};
 use trove_store::{AccountId, Actor, ImportKind, ImportState, Store, StoreError, mask_glyph_id};
 
@@ -361,6 +362,8 @@ async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
     let mut keepalive = tokio::time::interval_at(Instant::now() + period, period);
     keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let world_deadline = Instant::now() + shared.timeouts.world_login;
+    // Lines from elsewhere in troved (a puppet's chat line), sent as they come.
+    let mut lines = session.take_lines();
     loop {
         let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
         let awaiting = session.phase() == Phase::AwaitingWorld;
@@ -371,6 +374,7 @@ async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
             }
             () = shared.shutdown.cancelled() => break,
             _ = keepalive.tick() => conn.send(&protocol::keepalive()).await.map(|()| Next::Stay),
+            Some(line) = next_line(&mut lines) => conn.send(&line).await.map(|()| Next::Stay),
             () = sleep_until_opt(idle) => {
                 info!("no data from the client within timeouts.idle; closing");
                 break;
@@ -395,6 +399,17 @@ async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
                 break;
             }
         }
+    }
+}
+
+/// The next line of [`Session::post_line`]; pending for ever without a queue or once it closed.
+async fn next_line(lines: &mut Option<mpsc::Receiver<RawMessage>>) -> Option<RawMessage> {
+    match lines {
+        Some(rx) => match rx.recv().await {
+            Some(line) => Some(line),
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
     }
 }
 

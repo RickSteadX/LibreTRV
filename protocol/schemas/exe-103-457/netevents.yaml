@@ -7,22 +7,18 @@
 # component's vtable holds the handlers, and for an event the client only sends, where the S7 catalogue
 # shows it (OBSERVED). Written by spikes/protomap/export_schema.py.
 AcceptOffer:
+  component: 113
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xe2, 0x12a (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 AddExternalVelocityLocal:
+  component: 23
   params_handled:
     - [vec3f]
   params_sent:
     - [vec3f]
-  notes: >-
-    Handled by the components 0x26, 0x2e (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 AddFavorite:
   component: 362
@@ -36,13 +32,11 @@ AddListingInternal:
     - [int64, int, int, int, int, string, int]
 
 AddToDelveUsable:
+  component: 1027
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0x3da, 0x806 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 AddToDisplayPriorityList:
   params_sent:
@@ -75,8 +69,8 @@ ApplyInfluencer:
   params_sent:
     - [int]
   notes: >-
-    Handled by the components 0x366, 0x36e, 0x386, 0x38c (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x366, 0x38c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 ApplyLevelUpEffects:
   component: 10
@@ -94,13 +88,11 @@ ApplyLootEffects:
     one, so no component here.
 
 ApplyPreview:
+  component: 110
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 AssignToHubWorld:
   params_handled:
@@ -210,9 +202,9 @@ Cancel:
   params_sent:
     - []
   notes: >-
-    Handled by the components 0xe6, 0x11c, 0x132, 0x152, 0x154, 0x15c, 0x164, 0x170, 0x182, 0x1c6, 0x1dc,
-    0x25e, 0x31c, 0x3ae, 0x3b2, 0x3da, 0x806, 0x82c, 0x830 (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x132, 0x152, 0x15c, 0x164, 0x170, 0x182, 0x1c6, 0x1dc, 0x31c, 0x3ae, 0x3b2,
+    0x806, 0x830 (FACT: the vtables that hold its handlers); field 4 depends on which one, so no component
+    here.
 
 CancelFishing:
   component: 257
@@ -237,13 +229,11 @@ CancelQuest:
     - [int64]
 
 CancelTrade:
+  component: 113
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xe2, 0x12a (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 Challenge:
   params_sent:
@@ -403,8 +393,8 @@ ConsumeTimeReductionItem:
   params_sent:
     - [int, int64]
   notes: >-
-    Handled by the components 0x366, 0x36e, 0x386, 0x38c (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x366, 0x38c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 CooldownComplete:
   params_sent:
@@ -437,17 +427,15 @@ Deactivate:
   params_sent:
     - []
   notes: >-
-    Handled by the components 0x1ea, 0x1ec, 0x3dc (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
+    Handled by the components 0x1ea, 0x1ec (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 DebugWings:
+  component: 81
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xa2, 0x58c (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 Deconstruct:
   component: 266
@@ -484,13 +472,11 @@ Disband:
     - [int64]
 
 DiscardPreview:
+  component: 110
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 DisplayPublicMMRResetFailure:
   component: 480
@@ -505,13 +491,11 @@ Downgrade:
     - [string, string, bool]
 
 DowngradeItem:
+  component: 441
   params_handled:
     - []
   params_sent:
     - [int, int, int64]
-  notes: >-
-    Handled by the components 0x370, 0x372, 0x3d6 (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
 
 DropItem:
   params_sent:
@@ -657,8 +641,8 @@ GenerateLoot:
   params_sent:
     - [int]
   notes: >-
-    Handled by the components 0x366, 0x36e, 0x386, 0x38c (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x366, 0x38c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 GetBlockSuccessor:
   component: 50
@@ -716,8 +700,8 @@ Grant:
     - []
     - [string]
   notes: >-
-    Handled by the components 0x66, 0x1fc, 0x26c (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
+    Handled by the components 0x1fc, 0x26c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 GrantExperience:
   component: 10
@@ -730,18 +714,14 @@ GrantStarBarRewards:
     - []
 
 HandleDealsExpirations:
+  component: 83
   params_handled:
     - [string]
-  notes: >-
-    Handled by the components 0xa6, 0x586 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 HandleMTXScheduledEvent:
+  component: 83
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0xa6, 0x586 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 HandlePatronLevelChange:
   component: 109
@@ -749,32 +729,24 @@ HandlePatronLevelChange:
     - [int]
 
 HandlePaymentMethods:
+  component: 83
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0xa6, 0x586 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 HandleProductBookResponse:
+  component: 83
   params_handled:
     - [string]
-  notes: >-
-    Handled by the components 0xa6, 0x586 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 HandlePurchaseUpdate:
+  component: 83
   params_handled:
     - [string]
-  notes: >-
-    Handled by the components 0xa6, 0x586 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 HandleStoreURL:
+  component: 83
   params_handled:
     - [string]
-  notes: >-
-    Handled by the components 0xa6, 0x586 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 HideEquipmentSlot:
   component: 66
@@ -799,13 +771,11 @@ IndividualVictory:
     - [int64]
 
 InitiateTrade:
+  component: 113
   params_handled:
     - []
   params_sent:
     - [int64]
-  notes: >-
-    Handled by the components 0xe2, 0x12a (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 InteractWithBlock:
   params_handled:
@@ -830,8 +800,8 @@ InterruptInteraction:
   params_sent:
     - []
   notes: >-
-    Handled by the components 0xfa, 0x172, 0x2ec (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
+    Handled by the components 0xfa, 0x2ec (FACT: the vtables that hold its handlers); field 4 depends on which
+    one, so no component here.
 
 Invite:
   component: 413
@@ -893,13 +863,11 @@ LikeStatusChanged:
     - [int64, bool]
 
 LockInventory:
+  component: 113
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xe2, 0x12a (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 LogAnswer:
   params_sent:
@@ -954,8 +922,8 @@ NotifyClientLootReady:
   params_sent:
     - [int]
   notes: >-
-    Handled by the components 0x366, 0x36e, 0x386, 0x38c (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x366, 0x38c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 NotifyConsumeQuestOffer:
   component: 1055
@@ -1022,27 +990,21 @@ OnAcceptInvitation:
     - []
 
 OnActiveChanged:
+  component: 238
   params_handled:
     - [uint_or_bool]
   params_sent:
     - [bool]
-  notes: >-
-    Handled by the components 0x1dc, 0x356 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnAddListingFailure:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnAddListingSuccess:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnBlocked:
   params_handled:
@@ -1052,8 +1014,8 @@ OnBlocked:
     - [bool]
     - [bool, string]
   notes: >-
-    Handled by the components 0x25e, 0x31c, 0x3da, 0x806 (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x31c, 0x806 (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 OnBuyBackFailed:
   component: 266
@@ -1061,50 +1023,38 @@ OnBuyBackFailed:
     - [int]
 
 OnCancelListingFailure:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnCancelListingSuccess:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnChestDepositResponse:
   params_sent:
     - [int64, bool]
 
 OnClaimExpiredListingFailure:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnClaimExpiredListingSuccess:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnClaimListingFailure:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnClaimListingSuccess:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnClassChangeComplete:
   component: 10
@@ -1131,8 +1081,8 @@ OnConsumed:
   params_sent:
     - []
   notes: >-
-    Handled by the components 0x212, 0x25a, 0x25e, 0x2e0, 0x31c, 0x3da, 0x806 (FACT: the vtables that hold its
-    handlers); field 4 depends on which one, so no component here.
+    Handled by the components 0x212, 0x25a, 0x2e0, 0x31c, 0x806 (FACT: the vtables that hold its handlers);
+    field 4 depends on which one, so no component here.
 
 OnConsumedItem:
   component: 125
@@ -1140,22 +1090,18 @@ OnConsumedItem:
     - []
 
 OnDailyBonusGranted:
+  component: 296
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0x24c, 0x250 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnDailyReset:
+  component: 268
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0x212, 0x218 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnDamageDealt:
   component: 1
@@ -1212,22 +1158,18 @@ OnError:
     - [int]
 
 OnEventEnded:
+  component: 268
   params_handled:
     - []
   params_sent:
     - [string]
-  notes: >-
-    Handled by the components 0x212, 0x218 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnEventStarted:
+  component: 268
   params_handled:
     - []
   params_sent:
     - [string]
-  notes: >-
-    Handled by the components 0x212, 0x218 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnFailure:
   params_sent:
@@ -1238,25 +1180,21 @@ OnFuelChanged:
     - [uint, float]
 
 OnGetListingsFailure:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnGetSpecificListingDetailsSuccess:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnGrantComplete:
   params_handled:
     - [uint_or_bool]
   notes: >-
-    Handled by the components 0x66, 0x1fc, 0x26c (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
+    Handled by the components 0x1fc, 0x26c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 OnHealModified:
   component: 485
@@ -1284,18 +1222,14 @@ OnJoinPVPResponse:
     - [int64, int64, string, bool]
 
 OnLevelCompleted:
+  component: 296
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x24c, 0x250 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnListingPurchased:
+  component: 328
   params_handled:
     - [string]
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnLoginBonus:
   component: 109
@@ -1306,25 +1240,23 @@ OnLootOpened:
   params_handled:
     - []
   notes: >-
-    Handled by the components 0x366, 0x36e, 0x386, 0x38c (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x366, 0x38c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 OnNameChangeReponse:
   params_handled:
     - [int]
     - [string]
   notes: >-
-    Handled by the components 0xfa, 0x172, 0x2ec (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
+    Handled by the components 0xfa, 0x2ec (FACT: the vtables that hold its handlers); field 4 depends on which
+    one, so no component here.
 
 OnNoTargetsFound:
+  component: 238
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0x1dc, 0x356 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnPlayerDeath:
   params_handled:
@@ -1360,18 +1292,14 @@ OnPurchaseCompleted:
     - [uint, bool]
 
 OnPurchaseListingFailure:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnPurchaseListingSuccess:
+  component: 328
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x16a, 0x290 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 OnReady:
   params_sent:
@@ -1428,11 +1356,9 @@ OpenCrate:
     - []
 
 OpenPortal:
+  component: 317
   params_handled:
     - []
-  notes: >-
-    Handled by the components 0x268, 0x27a (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 PayUpkeep:
   component: 419
@@ -1774,14 +1700,14 @@ ResetActivationTime:
   params_sent:
     - []
   notes: >-
-    Handled by the components 0x5a, 0x5c, 0x80, 0x106, 0x108, 0x110, 0x11a, 0x11c, 0x122, 0x12c, 0x136, 0x138,
-    0x13a, 0x13c, 0x142, 0x14a, 0x156, 0x17a, 0x1aa, 0x1b4, 0x1c8, 0x1ca, 0x1ce, 0x1d2, 0x1d4, 0x1d6, 0x1d8,
-    0x1e0, 0x1e4, 0x1e6, 0x1f4, 0x1f8, 0x208, 0x20c, 0x220, 0x224, 0x226, 0x22c, 0x230, 0x232, 0x234, 0x236,
-    0x238, 0x23e, 0x240, 0x25e, 0x260, 0x26a, 0x276, 0x278, 0x27e, 0x282, 0x288, 0x294, 0x296, 0x298, 0x2a0,
-    0x2a2, 0x2a6, 0x2b0, 0x2ba, 0x2bc, 0x2c4, 0x2da, 0x2ea, 0x2f6, 0x2fe, 0x300, 0x30a, 0x310, 0x318, 0x31a,
-    0x322, 0x32c, 0x348, 0x362, 0x37e, 0x384, 0x388, 0x38a, 0x394, 0x3a4, 0x3b2, 0x3b6, 0x3c6, 0x3d0, 0x3d8,
-    0x3e2, 0x3e6, 0x7d8, 0x7da, 0x7ea, 0x7fa, 0x80e, 0x810, 0x814, 0x81a, 0x81c, 0x834, 0x836 (FACT: the
-    vtables that hold its handlers); field 4 depends on which one, so no component here.
+    Handled by the components 0x5a, 0x5c, 0x80, 0x106, 0x108, 0x110, 0x11a, 0x11c, 0x12c, 0x136, 0x138, 0x13a,
+    0x13c, 0x14a, 0x156, 0x17a, 0x1aa, 0x1b4, 0x1c8, 0x1ce, 0x1d2, 0x1d4, 0x1d6, 0x1e0, 0x1e4, 0x1e6, 0x1f4,
+    0x1f8, 0x208, 0x20c, 0x220, 0x224, 0x226, 0x22c, 0x230, 0x232, 0x234, 0x236, 0x238, 0x23e, 0x240, 0x25e,
+    0x260, 0x26a, 0x276, 0x278, 0x27e, 0x282, 0x288, 0x294, 0x296, 0x298, 0x2a0, 0x2a2, 0x2a6, 0x2b0, 0x2ba,
+    0x2bc, 0x2c4, 0x2da, 0x2ea, 0x2f6, 0x2fe, 0x300, 0x30a, 0x310, 0x318, 0x31a, 0x322, 0x32c, 0x362, 0x37e,
+    0x384, 0x388, 0x38a, 0x394, 0x3a4, 0x3b2, 0x3b6, 0x3c6, 0x3d0, 0x3d8, 0x3e6, 0x7d8, 0x7da, 0x7ea, 0x7fa,
+    0x80e, 0x810, 0x814, 0x81a, 0x81c, 0x834, 0x836 (FACT: the vtables that hold its handlers); field 4
+    depends on which one, so no component here.
 
 ResetName:
   params_handled:
@@ -1791,8 +1717,8 @@ ResetName:
     - [int64, string]
     - [string]
   notes: >-
-    Handled by the components 0xfa, 0x172, 0x2ec (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
+    Handled by the components 0xfa, 0x2ec (FACT: the vtables that hold its handlers); field 4 depends on which
+    one, so no component here.
 
 ResetParticles:
   component: 292
@@ -1820,13 +1746,11 @@ ResetTemporaryClass:
     - []
 
 ResetUpgradeSlot:
+  component: 441
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0x370, 0x372, 0x3d6 (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
 
 RespondToPVPInvite:
   component: 376
@@ -1847,13 +1771,11 @@ ResyncRNG:
     - [int64]
 
 SelectModuleForSlot:
+  component: 430
   params_handled:
     - []
   params_sent:
     - [int]
-  notes: >-
-    Handled by the components 0x350, 0x35c (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 SendBlockedMessage:
   component: 1023
@@ -1910,8 +1832,8 @@ SetAimDirection:
   params_sent:
     - [vec3f]
   notes: >-
-    Handled by the components 0x6a, 0x200, 0x222, 0x5ae (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x6a, 0x200, 0x222 (FACT: the vtables that hold its handlers); field 4 depends
+    on which one, so no component here.
 
 SetAimDirectionAndFire:
   params_handled:
@@ -1919,8 +1841,8 @@ SetAimDirectionAndFire:
   params_sent:
     - [vec3f]
   notes: >-
-    Handled by the components 0x72, 0x2f8, 0x328, 0x7f6, 0x7f8 (FACT: the vtables that hold its handlers);
-    field 4 depends on which one, so no component here.
+    Handled by the components 0x72, 0x2f8, 0x7f8 (FACT: the vtables that hold its handlers); field 4 depends
+    on which one, so no component here.
 
 SetAllowInClubHQ:
   params_sent:
@@ -1959,13 +1881,11 @@ SetClientCasting:
     - [bool]
 
 SetClientMounted:
+  component: 81
   params_handled:
     - []
   params_sent:
     - [bool, int]
-  notes: >-
-    Handled by the components 0xa2, 0x58c (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetCombatEnergyLocal:
   component: 1
@@ -2016,13 +1936,11 @@ SetDirection:
     - [vec3f]
 
 SetDirty:
+  component: 110
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetDrawInteractorDebug:
   component: 53
@@ -2048,22 +1966,18 @@ SetEnabled:
     - [bool]
 
 SetEyeColor:
+  component: 110
   params_handled:
     - [color4]
   params_sent:
     - [color4]
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetEyeModel:
+  component: 110
   params_handled:
     - [string]
   params_sent:
     - [string]
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetFavorite:
   component: 222
@@ -2078,13 +1992,11 @@ SetFixtureAutoPayEnabled:
     - [int64, bool]
 
 SetFixtureQuickSlotAndMode:
+  component: 47
   params_handled:
     - [int]
   params_sent:
     - [int]
-  notes: >-
-    Handled by the components 0x44, 0x5e (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetFlaggedAchievement:
   params_handled:
@@ -2094,49 +2006,39 @@ SetFlaggedAchievement:
   notes: "Its handlers sit in no component's vtable (FACT), so no component here."
 
 SetHairColor:
+  component: 110
   params_handled:
     - [color4]
   params_sent:
     - [color4]
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetHairModel:
+  component: 110
   params_handled:
     - [string]
   params_sent:
     - [string]
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetHasSeenChallengeAlert:
+  component: 296
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0x24c, 0x250 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 SetHead:
+  component: 110
   params_handled:
     - [int]
   params_sent:
     - [int]
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetHeadModel:
+  component: 110
   params_handled:
     - [string]
   params_sent:
     - [string]
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetHealthLocal:
   component: 1
@@ -2182,13 +2084,11 @@ SetJoinChat:
     - [int64, bool]
 
 SetLeapVelocity:
+  component: 60
   params_handled:
     - [vec3f]
   params_sent:
     - [vec3f]
-  notes: >-
-    Handled by the components 0x78, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetLightingEnabled:
   component: 73
@@ -2209,13 +2109,11 @@ SetMinLootAllRarity:
   notes: "Its handlers sit in no component's vtable (FACT), so no component here."
 
 SetMode:
+  component: 47
   params_handled:
     - [int]
   params_sent:
     - [int]
-  notes: >-
-    Handled by the components 0x44, 0x5e (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetNChargeLocal:
   component: 1
@@ -2238,13 +2136,11 @@ SetPlatformSubscriptionBonus:
   notes: "Its handlers sit in no component's vtable (FACT), so no component here."
 
 SetPositionTarget:
+  component: 60
   params_handled:
     - []
   params_sent:
     - [vec3f]
-  notes: >-
-    Handled by the components 0x78, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetPreferredNameColorType:
   params_handled:
@@ -2254,23 +2150,19 @@ SetPreferredNameColorType:
   notes: "Its handlers sit in no component's vtable (FACT), so no component here."
 
 SetPreviewMode:
+  component: 110
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetProjectileOrigin:
+  component: 273
   params_handled:
     - []
   params_sent:
     - [vec3f]
     - [vec3f, vec3f, int]
-  notes: >-
-    Handled by the components 0x222, 0x5ae (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 SetProjectileOriginAndFire:
   params_sent:
@@ -2286,35 +2178,29 @@ SetQuantityGained:
     on which one, so no component here.
 
 SetQuickSlot:
+  component: 47
   params_handled:
     - []
   params_sent:
     - [int]
-  notes: >-
-    Handled by the components 0x44, 0x5e (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetRace:
+  component: 110
   params_handled:
     - [string]
   params_sent:
     - [string]
-  notes: >-
-    Handled by the components 0xda, 0xdc (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetRankPermission:
   params_sent:
     - [int64, int, int, bool]
 
 SetRotationLocal:
+  component: 23
   params_handled:
     - [quaternion]
   params_sent:
     - [quaternion]
-  notes: >-
-    Handled by the components 0x26, 0x2e (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetSector:
   component: 343
@@ -2340,8 +2226,8 @@ SetSlot:
   params_sent:
     - [int, int, int64]
   notes: >-
-    Handled by the components 0x366, 0x36e, 0x386, 0x38c (FACT: the vtables that hold its handlers); field 4
-    depends on which one, so no component here.
+    Handled by the components 0x366, 0x38c (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 SetStarterClassSelected:
   component: 10
@@ -2397,13 +2283,11 @@ SetUIShownSlots:
     catalogue (OBSERVED, docs/research/s7-net-events.md).
 
 SetVelocity:
+  component: 23
   params_handled:
     - [vec3f]
   params_sent:
     - [vec3f]
-  notes: >-
-    Handled by the components 0x26, 0x2e (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetWasCanceled:
   params_handled:
@@ -2413,13 +2297,11 @@ SetWasCanceled:
   notes: "Its handlers sit in no component's vtable (FACT), so no component here."
 
 SetWeaponsVisible:
+  component: 81
   params_handled:
     - [uint_or_bool]
   params_sent:
     - [bool]
-  notes: >-
-    Handled by the components 0xa2, 0x58c (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 SetWorldTextId:
   params_sent:
@@ -2435,8 +2317,8 @@ SetZoneId:
   params_sent:
     - [uint]
   notes: >-
-    Handled by the components 0xe6, 0x152, 0x2e4 (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
+    Handled by the components 0x152, 0x2e4 (FACT: the vtables that hold its handlers); field 4 depends on
+    which one, so no component here.
 
 SetZoneRestrictPlayer:
   params_sent:
@@ -2469,13 +2351,11 @@ SlotCrate:
     - [int]
 
 SpawnEffects:
+  component: 398
   params_handled:
     - []
   params_sent:
     - []
-  notes: >-
-    Handled by the components 0x25e, 0x31c (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 SpawnVFX:
   component: 1039
@@ -2511,13 +2391,11 @@ StartClientSpecial:
     - [string, bool]
 
 StartEmote:
+  component: 44
   params_handled:
     - [int]
   params_sent:
     - [int]
-  notes: >-
-    Handled by the components 0x24, 0x58 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 StartPlacement:
   component: 419
@@ -2532,13 +2410,11 @@ StartQuest:
     - []
 
 StartSpecial:
+  component: 44
   params_handled:
     - []
   params_sent:
     - [string, bool]
-  notes: >-
-    Handled by the components 0x24, 0x58 (FACT: the vtables that hold its handlers); field 4 depends on which
-    one, so no component here.
 
 StartZoneChange:
   params_sent:
@@ -2719,8 +2595,8 @@ UnlockNextSlot:
   params_sent:
     - [int]
   notes: >-
-    Handled by the components 0x350, 0x35c, 0x366, 0x36e, 0x386, 0x38c (FACT: the vtables that hold its
-    handlers); field 4 depends on which one, so no component here.
+    Handled by the components 0x35c, 0x366, 0x38c (FACT: the vtables that hold its handlers); field 4 depends
+    on which one, so no component here.
 
 UnlockNode:
   component: 1012
@@ -2778,14 +2654,12 @@ Upgrade:
     catalogue (OBSERVED, docs/research/s7-net-events.md).
 
 UpgradeItem:
+  component: 441
   params_handled:
     - []
   params_sent:
     - [int, int, int, int64, string, int]
     - [int, int, string, int64]
-  notes: >-
-    Handled by the components 0x370, 0x372, 0x3d6 (FACT: the vtables that hold its handlers); field 4 depends
-    on which one, so no component here.
 
 UseItemInSlot:
   params_handled:
@@ -2802,13 +2676,11 @@ UserRequestRemoveEffect:
     - [int64]
 
 VerifySlot:
+  component: 162
   params_handled:
     - [int]
   params_sent:
     - [int]
-  notes: >-
-    Handled by the components 0x144, 0x158 (FACT: the vtables that hold its handlers); field 4 depends on
-    which one, so no component here.
 
 Vote:
   params_sent:

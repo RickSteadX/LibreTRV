@@ -33,7 +33,7 @@ use trove_admin::results::{
     TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
-use trove_admin::{AdminBackend, AdminError, Request, Timestamp, WorldRef, to_result};
+use trove_admin::{AccountRef, AdminBackend, AdminError, Request, Timestamp, WorldRef, to_result};
 use trove_store::{
     Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ImportState, ProfileTable,
     Store, StoreError, World, WorldId, WorldKind,
@@ -43,7 +43,7 @@ use trove_world::WorldError;
 use crate::server::Shared;
 use crate::token::fill_random;
 use crate::world::host::WorldHost;
-use crate::world::puppets::{PuppetAction, PuppetError, PuppetReport, PuppetSpec};
+use crate::world::puppets::{FollowTarget, PuppetAction, PuppetError, PuppetReport, PuppetSpec};
 
 /// troved's [`AdminBackend`].
 pub(crate) struct Backend {
@@ -53,6 +53,16 @@ pub(crate) struct Backend {
 impl Backend {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
+    }
+
+    /// The local id of the account `account` names ([`resolve_account`]).
+    async fn account_id(&self, account: AccountRef) -> Result<AccountId, AdminError> {
+        match account {
+            AccountRef::Id(id) => Ok(local_account(id)),
+            name @ AccountRef::Name(_) => {
+                self.store(move |store| resolve_account(store, &name)).await
+            }
+        }
     }
 
     async fn store<T, F>(&self, job: F) -> Result<T, AdminError>
@@ -92,6 +102,10 @@ enum JobError {
     Denied(AccountId),
     /// A world named in the request does not exist.
     NoWorldNamed(String),
+    /// No account carries the display name the request names.
+    NoAccountNamed,
+    /// More than one account carries the display name the request names: how many.
+    AccountNameShared(usize),
 }
 
 impl From<StoreError> for JobError {
@@ -120,6 +134,13 @@ impl JobError {
             Self::NoWorldNamed(name) => {
                 AdminError::not_found(format!("no world is named {name:?}"))
             }
+            Self::NoAccountNamed => {
+                AdminError::not_found("no account has that display name (see account list)")
+            }
+            Self::AccountNameShared(count) => AdminError::invalid_params(format!(
+                "{count} accounts have that display name; name the account by its id (see account \
+                 list)"
+            )),
         }
     }
 }
@@ -200,6 +221,32 @@ fn ensure_allowed(store: &mut Store, account: AccountId) -> Result<Account, JobE
         Ok(found)
     } else {
         Err(JobError::Denied(account))
+    }
+}
+
+/// The account `account` names: its id, or the one account whose display name is the name,
+/// matched without regard to case (the request's name is never logged or repeated).
+fn resolve_account(store: &mut Store, account: &AccountRef) -> Result<AccountId, JobError> {
+    let name = match account {
+        AccountRef::Id(id) => return Ok(local_account(*id)),
+        AccountRef::Name(name) => name.as_str().to_lowercase(),
+    };
+    let named: Vec<AccountId> = store
+        .accounts()
+        .list()?
+        .into_iter()
+        .filter(|found| {
+            found
+                .display_name
+                .as_deref()
+                .is_some_and(|label| label.trim().to_lowercase() == name)
+        })
+        .map(|found| found.id)
+        .collect();
+    match named[..] {
+        [id] => Ok(id),
+        [] => Err(JobError::NoAccountNamed),
+        _ => Err(JobError::AccountNameShared(named.len())),
     }
 }
 
@@ -337,12 +384,32 @@ fn puppet_action(action: trove_admin::PuppetAction) -> PuppetAction {
         Admin::Ability => PuppetAction::Ability,
         Admin::Shoot => PuppetAction::Shoot,
         Admin::Fight => PuppetAction::Fight,
-        Admin::Follow { entity } => PuppetAction::Follow { entity },
+        Admin::Follow { entity } => PuppetAction::Follow {
+            target: match entity {
+                trove_admin::EntityRef::Id(id) => FollowTarget::Entity(id),
+                trove_admin::EntityRef::Name(name) => FollowTarget::Player(String::from(name)),
+            },
+        },
         Admin::Spawn { mob, count } => PuppetAction::Spawn {
             mob: String::from(mob),
             count: usize::try_from(count).unwrap_or(usize::MAX),
         },
         Admin::Despawn => PuppetAction::Despawn,
+        Admin::Say { text, channel } => PuppetAction::Say {
+            text: String::from(text),
+            world: channel == trove_admin::ChatChannel::World,
+        },
+        Admin::Jump => PuppetAction::Jump,
+        Admin::Emote { emote } => PuppetAction::Emote {
+            emote: crate::protocol::EMOTES
+                .iter()
+                .find(|(_, name)| *name == emote.name())
+                .map_or(0, |(number, _)| *number),
+        },
+        Admin::Class { class } => PuppetAction::Class {
+            class: String::from(class),
+        },
+        Admin::Wander { radius } => PuppetAction::Wander { radius },
     }
 }
 
@@ -479,7 +546,7 @@ impl Backend {
                 to_result(&self.allow(actor, glyph, name).await?)
             }
             Request::AccountDeny(params) => {
-                let id = local_account(params.account.id());
+                let id = self.account_id(params.account).await?;
                 let account = self
                     .store(move |store| Ok(store.accounts().deny(actor, id)?))
                     .await?;
@@ -507,15 +574,15 @@ impl Backend {
                 to_result(&self.allow(actor, glyph.to_string(), name).await?)
             }
             Request::AccountResetProfile(params) => {
-                let id = local_account(params.account.id());
+                let id = self.account_id(params.account).await?;
                 to_result(&self.reset_profile(actor, id).await?)
             }
             Request::ImportStatus(params) => {
-                let id = local_account(params.account.id());
+                let id = self.account_id(params.account).await?;
                 to_result(&self.store(move |store| status_of(store, id)).await?)
             }
             Request::ImportArm(params) => {
-                let id = local_account(params.account.id());
+                let id = self.account_id(params.account).await?;
                 let status = self
                     .store(move |store| {
                         ensure_allowed(store, id)?;
@@ -526,7 +593,7 @@ impl Backend {
                 to_result(&status)
             }
             Request::ImportCancel(params) => {
-                let id = local_account(params.account.id());
+                let id = self.account_id(params.account).await?;
                 let status = self
                     .store(move |store| {
                         store.import().cancel(actor, id)?;
@@ -536,7 +603,7 @@ impl Backend {
                 to_result(&status)
             }
             Request::ImportSkip(params) => {
-                let id = local_account(params.account.id());
+                let id = self.account_id(params.account).await?;
                 let status = self
                     .store(move |store| {
                         ensure_allowed(store, id)?;
@@ -547,7 +614,7 @@ impl Backend {
                 to_result(&status)
             }
             Request::ImportApply(params) => {
-                let id = local_account(params.account.id());
+                let id = self.account_id(params.account).await?;
                 let options = ApplyOptions {
                     mode: match params.mode {
                         trove_admin::MergeMode::Merge => ApplyMode::Merge,
@@ -840,7 +907,7 @@ impl Backend {
             None => None,
         };
         let spec = PuppetSpec {
-            account: local_account(params.account.id()),
+            account: self.account_id(params.account).await?,
             world,
             name: params.name.map(String::from),
             visible: params.visible,
@@ -1011,8 +1078,22 @@ mod tests {
             (Admin::Shoot, PuppetAction::Shoot),
             (Admin::Fight, PuppetAction::Fight),
             (
-                Admin::Follow { entity: 70_001 },
-                PuppetAction::Follow { entity: 70_001 },
+                Admin::Follow {
+                    entity: trove_admin::EntityRef::Id(70_001),
+                },
+                PuppetAction::Follow {
+                    target: FollowTarget::Entity(70_001),
+                },
+            ),
+            (
+                Admin::Follow {
+                    entity: trove_admin::EntityRef::Name(
+                        trove_admin::DisplayName::new("Rick").unwrap(),
+                    ),
+                },
+                PuppetAction::Follow {
+                    target: FollowTarget::Player("Rick".to_owned()),
+                },
             ),
             (
                 Admin::Spawn {
@@ -1025,10 +1106,47 @@ mod tests {
                 },
             ),
             (Admin::Despawn, PuppetAction::Despawn),
+            (
+                Admin::Say {
+                    text: trove_admin::ChatText::new("hi").unwrap(),
+                    channel: trove_admin::ChatChannel::World,
+                },
+                PuppetAction::Say {
+                    text: "hi".to_owned(),
+                    world: true,
+                },
+            ),
+            (Admin::Jump, PuppetAction::Jump),
+            (
+                Admin::Emote {
+                    emote: trove_admin::Emote::Bow,
+                },
+                PuppetAction::Emote { emote: 10 },
+            ),
+            (
+                Admin::Class {
+                    class: trove_admin::ClassName::new("knight").unwrap(),
+                },
+                PuppetAction::Class {
+                    class: "knight".to_owned(),
+                },
+            ),
+            (
+                Admin::Wander { radius: 4.0 },
+                PuppetAction::Wander { radius: 4.0 },
+            ),
         ] {
             let name = admin.name();
             assert_eq!(ours.to_string(), name);
             assert_eq!(puppet_action(admin), ours, "{name}");
+        }
+        // Every emote the API names has the client's number.
+        for emote in trove_admin::Emote::ALL {
+            assert_ne!(
+                puppet_action(Admin::Emote { emote }),
+                PuppetAction::Emote { emote: 0 },
+                "{emote}"
+            );
         }
     }
 

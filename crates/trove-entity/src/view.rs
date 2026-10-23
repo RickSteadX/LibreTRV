@@ -914,7 +914,7 @@ mod tests {
     use super::*;
     use crate::{Body, BuildError, EntityBuilder, wires};
 
-    // The delta forms troved sends today, copied from crates/troved/src/protocol.rs, where steps
+    // The delta forms troved sends today, copied from crates/troved/src/protocol/, where steps
     // 2.2 and 2.3 replace them: OBSERVED forms of the official server already in the repository
     // (docs/research/s8-mob-motion.md section 3.3, s7-net-events.md section 3.3), not goldens.
 

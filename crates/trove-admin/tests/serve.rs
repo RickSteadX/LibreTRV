@@ -273,7 +273,7 @@ async fn backend_errors_reach_the_client_and_keep_the_connection() {
     let mut client = server.client().await;
 
     let deny = Request::AccountDeny(AccountParams {
-        account: AccountRef(AccountId(99)),
+        account: AccountRef::Id(AccountId(99)),
     });
     let error = client.call(&deny).await.unwrap_err();
     let rpc = error.rpc().expect("an RPC error");
@@ -365,7 +365,7 @@ async fn import_skip_without_confirm_never_reaches_the_backend() {
     assert_eq!(
         seen[0].1,
         Request::ImportSkip(ImportSkipParams {
-            account: AccountRef(AccountId(3)),
+            account: AccountRef::Id(AccountId(3)),
             confirm: true,
         })
     );

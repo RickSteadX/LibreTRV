@@ -11,11 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use trove_client::Event;
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
 use trove_store::Store;
-use troved::{Blueprints, protocol};
+use troved::{Blueprints, reading};
 
 use support::e2e::{drain_until, login};
 use support::*;
@@ -88,7 +88,7 @@ fn hut() -> Blueprint {
 /// The next placed object spawned on a world connection: its entity, prefab and position.
 async fn expect_object(conn: &mut Client) -> (u64, String, [f32; 3]) {
     let message = conn.expect(wire::WorldSpawnEntity::TYPE_ID).await;
-    let shown = protocol::parse_object_spawn(&message).expect("a placed object");
+    let shown = reading::parse_object_spawn(&message).expect("a placed object");
     (
         shown.entity,
         shown.asset_path.unwrap_or_default(),
@@ -99,7 +99,7 @@ async fn expect_object(conn: &mut Client) -> (u64, String, [f32; 3]) {
 /// The next entity taken away on a world connection.
 async fn expect_gone(conn: &mut Client) -> u64 {
     let message = conn.expect(wire::WorldEntityPosition::TYPE_ID).await;
-    protocol::parse_object_despawn(&message).expect("an entity taken away")
+    reading::parse_object_despawn(&message).expect("an entity taken away")
 }
 
 /// The admin's feet are at (103, 85, 64); the hut's voxels span x 0 to 1 and z 0 to 1, so its
@@ -139,7 +139,7 @@ fn block_of(chunk: [i32; 3], cell: u32) -> [i32; 3] {
 /// The next `MAPDATA_BLOCK_CHANGE` on a map-data connection, cell by cell.
 async fn expect_block_change(conn: &mut Client) -> Vec<Changed> {
     let message = conn.expect(wire::MapdataBlockChange::TYPE_ID).await;
-    let (corner, cells) = protocol::parse_block_change(&message).expect("a block change");
+    let (corner, cells) = reading::parse_block_change(&message).expect("a block change");
     cells
         .into_iter()
         .map(|cell| {

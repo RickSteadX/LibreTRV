@@ -6,6 +6,7 @@
 //! exits with an error and systemd (`Restart=on-failure`) restarts it rather than leaving a server
 //! nobody can administer.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -22,8 +23,10 @@ use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info, warn};
 use trove_admin::AccessPolicy;
 use trove_frame::FramingKeys;
-use trove_store::{AccountId, Actor, ImportKind, ImportState, Store, StoreError, WorldKind};
-use trove_world::{WorldContent, WorldError};
+use trove_store::{
+    AccountId, Actor, ImportKind, ImportState, Store, StoreError, WorldId, WorldKind,
+};
+use trove_world::{EntityIds, WorldContent, WorldError};
 
 use crate::admin::Backend;
 use crate::chat::ChatAccounts;
@@ -36,15 +39,46 @@ use crate::store_actor::{StoreActor, StoreHandle};
 use crate::token::Token;
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{
-    CapturedColumns, ColumnsError, HubColumns, HubMap, MapStreamSettings, STREAM_RADIUS_RANGE,
+    self, CapturedColumns, ColumnsError, ColumnsSummary, HubModel, MapBeyond, MapStreamSettings,
+    STREAM_RADIUS_RANGE,
 };
 use crate::world::content::{
-    ClassTemplates, MinimalEntryContent, ProductBooks, SpawnTemplates, WorldEntryContent,
+    CLASS_PAGE, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates,
 };
-use crate::world::host::{EntityIds, MapStream, WorldHost};
+use crate::world::host::{MapStream, WorldHost};
 use crate::world::ops::WorldOps;
 use crate::world::stamp::Blueprints;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
+
+/// The origins of the plaza's map columns, when the hub's ground past them is generated
+/// (`world.map_beyond: generated`); `None` for the captured path.
+fn plaza_origins(terrain: &trove_world::ColumnTerrain) -> Option<HashSet<[i32; 2]>> {
+    let set = terrain.set()?;
+    matches!(set.beyond(), trove_world::Beyond::Generated(_))
+        .then(|| set.columns().map(|column| column.origin()).collect())
+}
+
+/// Warns about what the plaza cut of the hub's model found (docs/worldgen.md section 1): a spawn
+/// whose column is not protected, so that the plaza is the entry's columns, and origins next to
+/// the plaza that the capture lacks, where generated ground cuts it.
+fn plaza_warnings(summary: &ColumnsSummary) {
+    let Some(plaza) = &summary.plaza else {
+        return;
+    };
+    if !plaza.around_spawn {
+        warn!(
+            "the spawn's map column is not protected: the hub's plaza is the entry's columns, \
+             generated ground behind them"
+        );
+    }
+    if plaza.missing > 0 {
+        warn!(
+            origins = plaza.missing,
+            "the hub's plaza runs into map columns the capture lacks: generated ground cuts it there \
+             (world.map_columns may hold them)"
+        );
+    }
+}
 
 /// Connection-safety limits (`limits` in `troved.yaml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +171,12 @@ pub enum StartError {
     /// No store was given to the builder.
     #[error("no store configured")]
     NoStore,
+    /// No hub entry was given to the builder ([`ServerBuilder::hub_entry`]).
+    #[error(
+        "no hub entry configured: troved builds its players into the shared entry of \
+         world.entry_content"
+    )]
+    NoHubEntry,
     /// A builder setting is unusable.
     #[error("invalid setting: {0}")]
     Invalid(String),
@@ -208,9 +248,10 @@ struct AdminSocket {
 ///
 /// Defaults suit tests: listeners on `127.0.0.1` with OS-assigned ports (world `port_base` 0),
 /// the world assignment pointing at `127.0.0.1`, loopback-only access, no admin socket,
-/// [`MinimalEntryContent`], [`NoopNotifier`], the placeholder world content
-/// ([`crate::world::tables::placeholder`]), the class numbers of the client's exe
-/// ([`ClassNumbering::observed`]), no chat commands and no spawn templates. A store is required.
+/// [`NoopNotifier`], the placeholder world content ([`crate::world::tables::placeholder`]), the
+/// class numbers of the client's exe ([`ClassNumbering::observed`]), no chat commands, no mobs to
+/// spawn and no spawn templates. A store and the hub entry ([`ServerBuilder::hub_entry`]; for
+/// tests, [`HubEntry::synthetic`]) are required.
 pub struct ServerBuilder {
     keys: FramingKeys,
     version_check: String,
@@ -226,16 +267,17 @@ pub struct ServerBuilder {
     admin_policy: Option<AccessPolicy>,
     limits: Limits,
     timeouts: Timeouts,
-    content: Arc<dyn WorldEntryContent>,
+    hub_entry: Option<Arc<HubEntry>>,
     notifier: Arc<dyn Notifier>,
     world_content: Option<Arc<WorldContent>>,
     class_numbering: Option<ClassNumbering>,
     chat_accounts: Vec<AccountId>,
+    mobs: Option<Arc<MobCatalog>>,
     spawn_templates: Option<Arc<SpawnTemplates>>,
     map_stream: Option<MapStreamSettings>,
     map_columns: Option<Arc<CapturedColumns>>,
+    map_beyond: MapBeyond,
     product_books: Option<Arc<ProductBooks>>,
-    class_templates: Option<Arc<ClassTemplates>>,
     blueprints: Option<Arc<Blueprints>>,
 }
 
@@ -256,11 +298,12 @@ impl std::fmt::Debug for ServerBuilder {
             .field("limits", &self.limits)
             .field("timeouts", &self.timeouts)
             .field("chat_accounts", &self.chat_accounts)
+            .field("mobs", &self.mobs)
             .field("spawn_templates", &self.spawn_templates)
             .field("map_stream", &self.map_stream)
             .field("map_columns", &self.map_columns)
+            .field("map_beyond", &self.map_beyond)
             .field("product_books", &self.product_books)
-            .field("class_templates", &self.class_templates)
             .field("blueprints", &self.blueprints)
             .finish_non_exhaustive()
     }
@@ -288,16 +331,17 @@ impl ServerBuilder {
             admin_policy: None,
             limits: Limits::default(),
             timeouts: Timeouts::default(),
-            content: Arc::new(MinimalEntryContent),
+            hub_entry: None,
             notifier: Arc::new(NoopNotifier),
             world_content: None,
             class_numbering: None,
             chat_accounts: Vec::new(),
+            mobs: None,
             spawn_templates: None,
             map_stream: None,
             map_columns: None,
+            map_beyond: MapBeyond::default(),
             product_books: None,
-            class_templates: None,
             blueprints: None,
         }
     }
@@ -347,9 +391,9 @@ impl ServerBuilder {
         if config.world.map_stream {
             builder = builder.map_stream(MapStreamSettings {
                 radius: config.world.map_stream_radius,
-                unload: config.world.map_unload,
             });
         }
+        builder = builder.map_beyond(config.world.beyond());
         builder.build_profile = build_profile;
         Ok(builder)
     }
@@ -439,8 +483,20 @@ impl ServerBuilder {
         self
     }
 
-    /// The mob births an admin's `!spawn` copies (the binary reads them from
-    /// `world.spawn_templates`); without them `!spawn` answers that none are loaded.
+    /// The mobs an admin's `!spawn` brings into being, born from the install's prefabs
+    /// ([`MobCatalog`], docs/refactor.md step 4.2; the binary reads them from the install when
+    /// `world.content` is the install). Without them `!spawn` answers that it needs the game's
+    /// files.
+    #[must_use]
+    pub fn mobs(mut self, mobs: Arc<MobCatalog>) -> Self {
+        self.mobs = Some(mobs);
+        self
+    }
+
+    /// The mob births `trovecap spawn-templates` cut from a capture (the binary reads them from
+    /// `world.spawn_templates`). `!spawn` no longer copies them: it builds its mobs from the
+    /// install's prefabs ([`ServerBuilder::mobs`]), with or without them, and `start` says so
+    /// once. They go once those births have shown themselves on the real client.
     #[must_use]
     pub fn spawn_templates(mut self, templates: Arc<SpawnTemplates>) -> Self {
         self.spawn_templates = Some(templates);
@@ -448,20 +504,13 @@ impl ServerBuilder {
     }
 
     /// The store's product books (the binary reads them from `world.product_books`;
-    /// docs/showcase.md P6): the class page at 0 credits, and what a purchase grants. Without
-    /// them every product list is answered with an empty book and purchases are not answered.
+    /// docs/showcase.md P6). The store no longer answers from them: its class page is the one
+    /// troved builds from its class table ([`ClassPage`], docs/refactor.md step 4.1), with or
+    /// without books, and `start` says so once. They go once the built page has shown itself on
+    /// the real client.
     #[must_use]
     pub fn product_books(mut self, books: Arc<ProductBooks>) -> Self {
         self.product_books = Some(books);
-        self
-    }
-
-    /// The ability bar of each class (the binary reads them from `world.class_templates`;
-    /// docs/showcase.md P5): a class switch's update carries the new class's abilities. Without
-    /// them a switch gets the class-switch reply alone.
-    #[must_use]
-    pub fn class_templates(mut self, templates: Arc<ClassTemplates>) -> Self {
-        self.class_templates = Some(templates);
         self
     }
 
@@ -484,12 +533,24 @@ impl ServerBuilder {
         self
     }
 
-    /// The captured map columns past the entry's (`world.map_columns`): streaming sends them
-    /// instead of the flat column where they have one, and the hub's terrain takes their cells
-    /// ([`crate::world::columns`]). Needs [`ServerBuilder::map_stream`].
+    /// The captured map columns past the entry's (`world.map_columns`): with generated ground they
+    /// bring the plaza's columns past the entry's, and the others are left out; with
+    /// [`MapBeyond::Captured`] streaming sends them instead of the flat column where they have
+    /// one; the hub's terrain takes the cells of those it keeps ([`crate::world::columns`]).
+    /// Needs [`ServerBuilder::map_stream`].
     #[must_use]
     pub fn map_columns(mut self, columns: Arc<CapturedColumns>) -> Self {
         self.map_columns = Some(columns);
+        self
+    }
+
+    /// What lies past the hub's plaza (`world.map_beyond`, `world.map_seed`;
+    /// [`crate::world::columns`]): by default the ground generated with seed 0 behind the plaza's
+    /// captured columns; [`MapBeyond::Captured`] for the entry's columns, the captured ones past
+    /// them and the flat column beyond, as before world generation.
+    #[must_use]
+    pub fn map_beyond(mut self, beyond: MapBeyond) -> Self {
+        self.map_beyond = beyond;
         self
     }
 
@@ -507,11 +568,13 @@ impl ServerBuilder {
         self
     }
 
-    /// What the server sends while a player enters a world. Player entity ids start above its
-    /// [`WorldEntryContent::highest_entity_id`].
+    /// What the server sends while a player enters a world, and the players it builds into it
+    /// ([`HubEntry`]; the binary's is the `troveps-world-entry/2` file of `world.entry_content`,
+    /// its players built from the install's class files). Player entity ids start above its
+    /// [`HubEntry::highest_entity_id`]. Required.
     #[must_use]
-    pub fn entry_content(mut self, content: Arc<dyn WorldEntryContent>) -> Self {
-        self.content = content;
+    pub fn hub_entry(mut self, entry: Arc<HubEntry>) -> Self {
+        self.hub_entry = Some(entry);
         self
     }
 
@@ -603,12 +666,17 @@ impl ServerBuilder {
     /// [`StartError`]; nothing keeps running after an error.
     pub async fn start(self) -> Result<RunningServer, StartError> {
         self.check()?;
+        let Some(source) = self.store else {
+            return Err(StartError::NoStore);
+        };
+        let Some(entry) = self.hub_entry.clone() else {
+            return Err(StartError::NoHubEntry);
+        };
         let notifier = Arc::clone(&self.notifier);
         notifier.status("starting: opening the store");
-        let store = match self.store {
-            None => return Err(StartError::NoStore),
-            Some(StoreSource::Open(store)) => store,
-            Some(StoreSource::Path(path)) => tokio::task::spawn_blocking(move || Store::open(path))
+        let store = match source {
+            StoreSource::Open(store) => store,
+            StoreSource::Path(path) => tokio::task::spawn_blocking(move || Store::open(path))
                 .await
                 .map_err(|error| StartError::StoreThread(error.to_string()))??,
         };
@@ -628,80 +696,128 @@ impl ServerBuilder {
             .class_numbering
             .clone()
             .unwrap_or_else(|| ClassNumbering::observed(&content.classes));
-        // The generic profile's starter class makes classes owned. Which class it is is never
-        // logged: it is the class of the captured profile.
-        let starter_class = match self.content.starter_class() {
+        // The hub entry's starter class makes classes owned. The binary's is `world.starter_class`,
+        // so there classes are always owned; a test's entry may name none, which leaves every
+        // class available.
+        let starter_class = match entry.starter_class() {
             None => None,
             Some(wire) => Some(classes.class(wire).ok_or_else(|| {
                 StartError::Invalid(
-                    "the entry content's starter class has no class in the class numbering"
-                        .to_owned(),
+                    "the hub entry's starter class has no class in the class numbering".to_owned(),
                 )
             })?),
         };
         if starter_class.is_some() {
-            info!("classes are owned: a new player owns the generic profile's starter class only");
+            info!("classes are owned: a new player owns the starter class only");
         }
-        match &self.product_books {
-            Some(books) => info!(
-                summary = %books.summary(),
-                "the store sells from product books: every class at 0 credits"
-            ),
-            None => info!(
-                "no product books (world.product_books): product lists get an empty book and \
-                 purchases no answer"
-            ),
-        }
-        if let Some(templates) = &self.class_templates {
+        // The store's class page: every class of the class table at 0 credits, the same for
+        // every player (crate::world::shop).
+        let class_page = ClassPage::build(
+            classes
+                .iter()
+                .filter_map(|(wire, class)| Some((wire, content.classes.get(class)?.key.as_str()))),
+            CLASS_PAGE,
+        )
+        .map_err(|error| StartError::Invalid(format!("the store's class page: {error}")))?;
+        info!(
+            classes = class_page.products().len(),
+            "the store sells the class page troved builds from its class table: every class at 0 \
+             credits"
+        );
+        if let Some(books) = &self.product_books {
             info!(
-                summary = %templates.summary(),
-                "class switches carry the class's ability bar where a class template has one"
+                summary = %books.summary(),
+                "the product books (world.product_books) are loaded but not used for answers"
             );
         }
-        let player_health = self.content.player_health();
-        if player_health.is_some() {
-            info!("mobs' hits take players' health: the entry content gives its maximum");
-        } else {
-            info!("the entry content gives no player health: mobs' hits take none");
-        }
+        // Every player has health: the maximum the hub entry's players have (crate::world::host).
+        let player_health = entry.player_health();
         // The entry's map columns give the hub its terrain and the cells block edits put back;
-        // with streaming they are needed, without it they are used when they decode.
-        let messages = self.content.map_columns();
+        // with streaming they are needed, without it they are used when they decode. They are
+        // read into trove-world's model of them, which every column troved sends comes from, and
+        // each is encoded once ahead (crate::world::columns).
+        let messages = entry.map_columns();
+        let stubs = entry.map_stubs();
+        let mut hub_protection = None;
         let map = if messages.is_empty() && self.map_stream.is_none() {
             None
         } else {
             let captured = self.map_columns.clone();
-            let columns = tokio::task::spawn_blocking(move || {
-                let mut columns = HubColumns::from_entry(&messages)?;
-                if let Some(captured) = &captured {
-                    columns.add_captured(captured);
-                }
-                Ok::<_, ColumnsError>(columns)
+            let blocks = Arc::clone(&content);
+            let beyond = self.map_beyond;
+            let radius = self.map_stream.map(|settings| settings.radius);
+            let model = tokio::task::spawn_blocking(move || {
+                let model = match beyond {
+                    MapBeyond::Captured => {
+                        let mut model = HubModel::from_entry(&messages)?;
+                        if let Some(captured) = &captured {
+                            model.add_captured(captured);
+                        }
+                        model
+                    }
+                    MapBeyond::Generated(settings) => {
+                        HubModel::with_plaza(&messages, &stubs, captured.as_deref(), settings)?
+                    }
+                };
+                let (summary, protection) = (model.summary(), model.protection());
+                let block_entities = model.block_entities();
+                let terrain = model
+                    .terrain(&blocks.blocks)
+                    .map_err(|error| ColumnsError::Terrain(error.to_string()))?;
+                let encoded = columns::warm(&terrain, radius)?;
+                Ok::<_, ColumnsError>((terrain, block_entities, summary, protection, encoded))
             })
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))?;
-            match (columns, self.map_stream) {
-                (Ok(columns), Some(settings)) => {
-                    info!(
-                        summary = %columns.summary(),
-                        radius = settings.radius,
-                        unload = settings.unload,
-                        "map streaming on: past the entry's columns, the captured columns where \
-                         world.map_columns has them, flat ground elsewhere"
-                    );
+            if let Ok((_, _, summary, _, _)) = &model {
+                plaza_warnings(summary);
+            }
+            match (model, self.map_stream) {
+                (Ok((terrain, block_entities, summary, protection, encoded)), Some(settings)) => {
+                    if summary.plaza.is_some() {
+                        info!(
+                            %summary,
+                            radius = settings.radius,
+                            encoded,
+                            "map streaming on: the hub's plaza as captured, generated ground \
+                             behind it (world.map_beyond)"
+                        );
+                    } else {
+                        info!(
+                            %summary,
+                            radius = settings.radius,
+                            encoded,
+                            "map streaming on: past the entry's columns, the captured columns \
+                             where world.map_columns has them, flat ground elsewhere"
+                        );
+                    }
+                    hub_protection = Some(protection);
                     Some(MapStream {
-                        columns: Arc::new(columns),
+                        terrain,
+                        block_entities,
                         settings: Some(settings),
                     })
                 }
                 (Err(error), Some(_)) => return Err(error.into()),
-                (Ok(columns), None) => {
-                    info!(
-                        summary = %columns.summary(),
-                        "the hub's terrain is the entry's map columns (map streaming off)"
-                    );
+                (Ok((terrain, block_entities, summary, protection, encoded)), None) => {
+                    if summary.plaza.is_some() {
+                        info!(
+                            %summary,
+                            encoded,
+                            "the hub's terrain is its plaza as captured and generated ground \
+                             behind it (map streaming off)"
+                        );
+                    } else {
+                        info!(
+                            %summary,
+                            encoded,
+                            "the hub's terrain is the entry's map columns (map streaming off)"
+                        );
+                    }
+                    hub_protection = Some(protection);
                     Some(MapStream {
-                        columns: Arc::new(columns),
+                        terrain,
+                        block_entities,
                         settings: None,
                     })
                 }
@@ -716,42 +832,64 @@ impl ServerBuilder {
             }
         };
         let world_content = Arc::clone(&content);
-        // One counter for every entity id troved hands out: players, their embedded entities,
-        // mobs and placed objects (the host draws from it on the store thread).
-        let entity_ids = EntityIds::new(self.content.highest_entity_id().saturating_add(1));
+        // trove-world's one counter of every entity id troved hands out: the players' and their
+        // embedded entities' at the world login, from this clone; the placed objects', the mobs'
+        // and a class switch's new entities' through the world host's registry, on the store
+        // thread.
+        let entity_ids = EntityIds::new(entry.highest_entity_id().saturating_add(1));
         let host_ids = entity_ids.clone();
         let admins: Vec<AccountId> = self.chat_accounts.clone();
-        // The players see each other as the entry content gives them (crate::world::host).
-        let entry_content = Arc::clone(&self.content);
-        if self.content.builds_players() {
-            info!("other players see each player's built entity, less what only its owner gets");
-        }
-        let (worlds, hub_map) = store
+        // The mobs' births are built with the catalog `!spawn` checks (crate::world::host).
+        let host_mobs = self.mobs.clone();
+        // The players see each other as the hub entry builds them (crate::world::host).
+        // Generated ground behind the plaza replaces the captured ground there, so the entry's
+        // entities standing on it are left out (docs/worldgen.md section 1).
+        let entry = match map.as_ref().and_then(|map| plaza_origins(&map.terrain)) {
+            Some(plaza) => {
+                let (kept, left_out) =
+                    entry.without_spawns_outside(|origin| plaza.contains(&origin));
+                if left_out > 0 {
+                    info!(
+                        left_out,
+                        "the hub entry's entities behind the plaza are left out: generated \
+                         ground replaces theirs"
+                    );
+                }
+                Arc::new(kept)
+            }
+            None => entry,
+        };
+        let host_entry = Arc::clone(&entry);
+        info!("other players see each player's built entity, less what only its owner gets");
+        let (worlds, column_world) = store
             .start_worlds(move |store| {
                 // Players at any distance, as the official server replicates them.
                 WorldHost::start(
                     store,
                     content,
-                    entry_content,
+                    host_entry,
                     classes,
                     None,
                     map,
                     starter_class,
+                    host_ids,
                 )
                 .map(|(mut host, worlds)| {
                     host.set_player_health(player_health);
-                    host.set_entity_ids(host_ids);
                     host.set_admins(admins);
-                    let hub_map = host.hub_map();
-                    (host, (worlds, hub_map))
+                    if let Some(mobs) = host_mobs {
+                        host.set_mobs(mobs);
+                    }
+                    let column_world = host.column_world();
+                    (host, (worlds, column_world))
                 })
             })
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;
-        if let Some(hub_map) = &hub_map {
+        if let (Some((_, on)), Some(protection)) = (&column_world, &hub_protection) {
             info!(
-                protection = %hub_map.columns().protection(),
-                on = !hub_map.is_open(),
+                %protection,
+                on,
                 "the hub's official protection (trovectl world protection switches it)"
             );
         }
@@ -764,11 +902,19 @@ impl ServerBuilder {
         let chat_accounts = ChatAccounts::new(self.chat_accounts.iter().copied());
         if !chat_accounts.is_empty() {
             report_chat_accounts(&store, &chat_accounts).await;
-            if self.spawn_templates.is_none() {
+            if self.mobs.is_none() {
                 info!(
-                    "no spawn templates (world.spawn_templates): !spawn answers that none are loaded"
+                    "no mobs to spawn: !spawn answers that it needs the game's files \
+                     (world.content: install)"
                 );
             }
+        }
+        if let Some(templates) = &self.spawn_templates {
+            info!(
+                summary = %templates.summary(),
+                "the spawn templates (world.spawn_templates) are loaded but not used: !spawn \
+                 builds its mobs from the install's prefabs"
+            );
         }
 
         notifier.status("starting: binding listeners");
@@ -834,12 +980,11 @@ impl ServerBuilder {
             limiter: ConnLimiter::new(self.limits.connections_per_ip),
             timeouts: self.timeouts,
             chat_accounts,
-            spawn_templates: self.spawn_templates.clone(),
-            product_books: self.product_books.clone(),
-            class_templates: self.class_templates.clone(),
+            mobs: self.mobs.clone(),
+            class_page,
             blueprints: self.blueprints.clone(),
             puppets: crate::world::puppets::Puppets::default(),
-            content: Arc::clone(&self.content),
+            hub_entry: entry,
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
             shutdown: CancellationToken::new(),
@@ -848,7 +993,7 @@ impl ServerBuilder {
             started: Instant::now(),
             daemon_uid,
             world_content,
-            hub_map,
+            column_world: column_world.map(|(world, _)| world),
             next_conn: AtomicU64::new(1),
             entity_ids,
         });
@@ -1023,17 +1168,17 @@ pub(crate) struct Shared {
     pub(crate) timeouts: Timeouts,
     /// The accounts whose `!` chat lines are commands (`crate::chat`).
     pub(crate) chat_accounts: ChatAccounts,
-    /// The mob births `!spawn` copies.
-    pub(crate) spawn_templates: Option<Arc<SpawnTemplates>>,
-    /// The store's books (`crate::world::shop`).
-    pub(crate) product_books: Option<Arc<ProductBooks>>,
-    /// The ability bar of each class, for class switches.
-    pub(crate) class_templates: Option<Arc<ClassTemplates>>,
+    /// The mobs `!spawn` brings into being (`crate::chat`).
+    pub(crate) mobs: Option<Arc<MobCatalog>>,
+    /// The store's class page (`crate::world::shop`).
+    pub(crate) class_page: ClassPage,
     /// The blueprints `!stamp` places (`crate::world::stamp`).
     pub(crate) blueprints: Option<Arc<Blueprints>>,
     /// Players troved runs itself, for tests (`crate::world::puppets`).
     pub(crate) puppets: crate::world::puppets::Puppets,
-    pub(crate) content: Arc<dyn WorldEntryContent>,
+    /// What a player entering a world gets, and the players troved builds into it
+    /// (`crate::world::game`, `crate::world::mapdata`).
+    pub(crate) hub_entry: Arc<HubEntry>,
     pub(crate) notifier: Arc<dyn Notifier>,
     pub(crate) tracker: TaskTracker,
     pub(crate) shutdown: CancellationToken,
@@ -1046,9 +1191,10 @@ pub(crate) struct Shared {
     pub(crate) daemon_uid: u32,
     /// The block palette, object items and class table the worlds run with.
     pub(crate) world_content: Arc<WorldContent>,
-    /// The hub's map columns and its protection switch, when the entry's columns decode: the
-    /// map-data connections send the entry's columns in the variant in force.
-    pub(crate) hub_map: Option<Arc<HubMap>>,
+    /// The hub, when its terrain is the entry's map columns: its map-data connections ask the
+    /// world host for the entry's map data (`crate::world::host::WorldHost::entry_map_data`),
+    /// whose columns go out in the variant the hub's protection switch puts in force.
+    pub(crate) column_world: Option<WorldId>,
     next_conn: AtomicU64,
     entity_ids: EntityIds,
 }
@@ -1059,10 +1205,10 @@ impl Shared {
     }
 
     /// A fresh entity id, unique across instances, never 0 (P1 ignores entity 0) and above every
-    /// id the entry content gives entities of its own
-    /// ([`WorldEntryContent::highest_entity_id`]).
+    /// id the hub entry gives entities of its own ([`HubEntry::highest_entity_id`]): the next of
+    /// trove-world's one counter, which the world host's registry draws from too.
     pub(crate) fn next_entity_id(&self) -> u64 {
-        self.entity_ids.next()
+        self.entity_ids.next().0
     }
 }
 
@@ -1296,8 +1442,10 @@ mod tests {
     use super::*;
 
     async fn running() -> RunningServer {
+        let entry = HubEntry::synthetic(None).unwrap();
         ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
             .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(entry))
             .start()
             .await
             .unwrap()

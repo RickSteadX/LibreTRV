@@ -1,30 +1,25 @@
-//! The store and the class switch on the real files: the product books `trovecap product-books`
-//! cut (`troveps-product-books/1`) and the class templates `trovecap class-templates` cut
-//! (`troveps-class-templates/1`) load, the class page renders at 0 credits with every class for
-//! sale and resolvable to a class of the exe's enum, and every class's bar renders for a made-up
-//! player with fresh ability ids and abilities only.
+//! The store on the real file: the product books `trovecap product-books` cut
+//! (`troveps-product-books/1`) load, and the class page renders at 0 credits with every class for
+//! sale and resolvable to a class of the exe's enum; and the class page troved builds from its
+//! class table (docs/refactor.md step 4.1) compared with the captured one, product by product.
 //!
-//! The files come from a private capture and stay outside the repository: the test runs only when
-//! `TROVEPS_PRIVATE_PRODUCT_BOOKS` or `TROVEPS_PRIVATE_CLASS_TEMPLATES` names them, reads them in
-//! place and prints counts only. Its assertions name no value from the files: no product, price,
-//! currency, path or class number. Without the variables it prints a note and skips.
+//! The file comes from a private capture and stays outside the repository: the tests of it run
+//! only when `TROVEPS_PRIVATE_PRODUCT_BOOKS` names it, read it in place and print counts and field
+//! numbers only. Their assertions name no value from the file: no product, key, price, currency or
+//! class. Without the variable they print a note and skip. The comparison itself is also run on a
+//! made-up captured page, every time.
 
-use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use serde_json::Value as Json;
-use trove_content::binfab::{self, DeltaPointer, Value};
-use trove_content::varint;
+use trove_content::binfab::{self, Element, Field, Object, Value};
+use trove_entity::{FieldDef, FieldType, Schema};
 use troved::world::classes::CLASS_NUMBERS;
-use troved::world::content::{ClassTemplates, ProductBooks, empty_book};
+use troved::world::content::{CLASS_PAGE, ClassPage, ProductBooks, empty_book};
 
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
 }
-
-/// The class page's category.
-const CLASS_PAGE: &[u8] = b"PLAYERCLASS";
 
 #[test]
 fn the_real_product_books_sell_every_class_at_zero() {
@@ -37,7 +32,7 @@ fn the_real_product_books_sell_every_class_at_zero() {
     eprintln!("product books: {summary}");
     assert!(summary.books >= 1 && summary.class_products > 0);
 
-    let book = books.book(CLASS_PAGE);
+    let book = books.book(CLASS_PAGE.as_bytes());
     let doc = binfab::parse_sections(&book);
     assert!(doc.is_complete(), "the rendered class page parses");
     let root = doc.root().expect("a root");
@@ -94,79 +89,327 @@ fn the_real_product_books_sell_every_class_at_zero() {
     eprintln!("refusal form: {}", summary.refusal_form);
 }
 
+/// How the fields of one class compare between the captured page and the built one, by field
+/// number: counts only.
+#[derive(Default)]
+struct Tally(BTreeMap<u64, [usize; 5]>);
+
+/// The columns of a [`Tally`].
+const AGREE: usize = 0;
+const DIFFER: usize = 1;
+const CAPTURED_DEFAULT: usize = 2;
+const CAPTURED_ONLY: usize = 3;
+const BUILT_ONLY: usize = 4;
+
+impl Tally {
+    /// Compares the fields of `captured` and `built`, objects of the class `class`.
+    fn add(&mut self, captured: &Object<'_>, built: &Object<'_>, class: &str) {
+        let def = Schema::get().class(class).expect("a class of the schema");
+        let numbers: std::collections::BTreeSet<u64> = captured
+            .fields
+            .iter()
+            .chain(&built.fields)
+            .map(|f| f.number)
+            .collect();
+        for number in numbers {
+            let column = match (captured.get(number), built.get(number)) {
+                (Some(c), Some(b)) if encoded(c) == encoded(b) => AGREE,
+                (Some(_), Some(_)) => DIFFER,
+                (Some(c), None) => match def.field(0, number) {
+                    Some(field) if holds_default(c, field) => CAPTURED_DEFAULT,
+                    _ => CAPTURED_ONLY,
+                },
+                (None, _) => BUILT_ONLY,
+            };
+            self.0.entry(number).or_default()[column] += 1;
+        }
+    }
+
+    /// The field numbers in a column.
+    fn in_column(&self, column: usize) -> Vec<u64> {
+        self.0
+            .iter()
+            .filter(|(_, counts)| counts[column] > 0)
+            .map(|(number, _)| *number)
+            .collect()
+    }
+
+    fn print(&self, what: &str) {
+        for (number, counts) in &self.0 {
+            eprintln!(
+                "{what} f{number}: {} agree, {} differ, {} captured at the default, {} captured \
+                 only, {} built only",
+                counts[AGREE],
+                counts[DIFFER],
+                counts[CAPTURED_DEFAULT],
+                counts[CAPTURED_ONLY],
+                counts[BUILT_ONLY]
+            );
+        }
+    }
+}
+
+fn encoded(value: &Value<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    binfab::encode_value(value, &mut out);
+    out
+}
+
+/// Whether `value` is what the client's constructor gives `field` anyway: its default, an empty
+/// text or an empty container.
+fn holds_default(value: &Value<'_>, field: &FieldDef) -> bool {
+    let default = field.default.as_ref();
+    match (field.kind, value) {
+        (FieldType::Int | FieldType::Enum | FieldType::Uint, Value::Varint(_)) => {
+            value.as_zigzag() == Some(default.and_then(|d| d.as_i64()).unwrap_or(0))
+        }
+        (FieldType::Bool, Value::Varint(raw)) => {
+            (*raw != 0) == default.and_then(|d| d.as_bool()).unwrap_or(false)
+        }
+        (FieldType::String, Value::Bytes(text)) => text.is_empty(),
+        (FieldType::Array | FieldType::Objectarray, Value::Vector { items, .. }) => {
+            items.is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// The first section of each object of a vector, by its f0 (a product or entitlement id).
+fn by_id<'v, 'a>(items: &'v [Value<'a>]) -> Vec<(&'a [u8], &'v Object<'a>)> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let first = item.as_sections()?.first()?;
+            Some((first.get(0)?.as_bytes()?, first))
+        })
+        .collect()
+}
+
+/// The captured page against the built one: counts, field numbers and yes or no only.
+#[derive(Default)]
+struct Comparison {
+    /// The root fields of each, by number, and whether the categories agree.
+    root_fields: [Vec<u64>; 2],
+    category_agrees: bool,
+    /// Products of each, and the built ones found in the captured book.
+    products: [usize; 2],
+    matched: usize,
+    /// Whether the matched products come in the built page's order in the captured book.
+    in_order: bool,
+    product_fields: Tally,
+    /// Entitlements of each, the built ones found, and those with as many grants.
+    entitlements: [usize; 2],
+    found: usize,
+    same_count: usize,
+    entitlement_fields: Tally,
+    grant_fields: Tally,
+}
+
+impl Comparison {
+    /// Compares the page `captured` with the page `built`, both `MTXMetadataBook` roots: the
+    /// products and entitlements matched by their product id (f0).
+    fn of(captured: &Object<'_>, built: &Object<'_>) -> Self {
+        let numbers = |root: &Object<'_>| root.fields.iter().map(|f| f.number).collect();
+        let mut out = Self {
+            root_fields: [numbers(captured), numbers(built)],
+            category_agrees: captured.get(0).map(encoded) == built.get(0).map(encoded),
+            ..Self::default()
+        };
+        let captured_products = by_id(captured.items(1).unwrap_or(&[]));
+        let built_products = by_id(built.items(1).unwrap_or(&[]));
+        out.products = [captured_products.len(), built_products.len()];
+        let mut positions = Vec::new();
+        for (id, product) in &built_products {
+            if let Some(position) = captured_products.iter().position(|(c, _)| c == id) {
+                out.product_fields
+                    .add(captured_products[position].1, product, "MTXProduct");
+                positions.push(position);
+            }
+        }
+        out.matched = positions.len();
+        out.in_order = positions.windows(2).all(|pair| pair[0] < pair[1]);
+        let captured_entitlements = by_id(captured.items(2).unwrap_or(&[]));
+        let built_entitlements = by_id(built.items(2).unwrap_or(&[]));
+        out.entitlements = [captured_entitlements.len(), built_entitlements.len()];
+        for (id, entitlement) in &built_entitlements {
+            let Some((_, official)) = captured_entitlements.iter().find(|(c, _)| c == id) else {
+                continue;
+            };
+            out.found += 1;
+            out.entitlement_fields
+                .add(official, entitlement, "MTXEntitlement");
+            let theirs = official.items(2).unwrap_or(&[]);
+            let ours = entitlement.items(2).unwrap_or(&[]);
+            out.same_count += usize::from(theirs.len() == ours.len());
+            for (c, b) in theirs.iter().zip(ours) {
+                if let (Some(c), Some(b)) = (c.as_object(), b.as_object()) {
+                    out.grant_fields.add(c, b, "MTXGrant");
+                }
+            }
+        }
+        out
+    }
+
+    fn print(&self) {
+        eprintln!(
+            "root: captured fields {:?}, built fields {:?}, the categories agree: {}",
+            self.root_fields[0], self.root_fields[1], self.category_agrees
+        );
+        eprintln!(
+            "products: captured {}, built {}, {} of the built ones in the captured book, in the \
+             built order there: {}",
+            self.products[0], self.products[1], self.matched, self.in_order
+        );
+        self.product_fields.print("product");
+        eprintln!(
+            "entitlements: captured {}, built {}, {} of the built ones in the captured book, {} \
+             of them with as many grants",
+            self.entitlements[0], self.entitlements[1], self.found, self.same_count
+        );
+        self.entitlement_fields.print("entitlement");
+        self.grant_fields.print("grant");
+    }
+
+    /// Every built product and entitlement is one of the captured page, and every field the built
+    /// page writes agrees with the captured one; what it leaves out is only printed.
+    fn check(&self) {
+        assert!(self.category_agrees, "the categories agree");
+        assert_eq!(self.matched, self.products[1], "every built product");
+        assert_eq!(self.found, self.entitlements[1], "every built entitlement");
+        assert_eq!(self.same_count, self.found, "as many grants");
+        for (what, tally) in [
+            ("product", &self.product_fields),
+            ("entitlement", &self.entitlement_fields),
+            ("grant", &self.grant_fields),
+        ] {
+            assert_eq!(
+                tally.in_column(DIFFER),
+                [0u64; 0],
+                "{what} fields that differ"
+            );
+            assert_eq!(
+                tally.in_column(BUILT_ONLY),
+                [0u64; 0],
+                "{what} fields only the built page writes"
+            );
+        }
+    }
+}
+
+/// The class page troved builds on the install: every class of the exe's enum.
+fn built_page() -> Vec<u8> {
+    ClassPage::build(CLASS_NUMBERS, CLASS_PAGE)
+        .expect("the class page builds")
+        .book(CLASS_PAGE.as_bytes())
+}
+
 #[test]
-fn the_real_class_templates_render_abilities_only_with_fresh_ids() {
-    let Some(path) = env_path("TROVEPS_PRIVATE_CLASS_TEMPLATES") else {
-        eprintln!("TROVEPS_PRIVATE_CLASS_TEMPLATES is not set; skipped");
+fn the_built_class_page_against_the_captured_one() {
+    let Some(path) = env_path("TROVEPS_PRIVATE_PRODUCT_BOOKS") else {
+        eprintln!("TROVEPS_PRIVATE_PRODUCT_BOOKS is not set; skipped");
         return;
     };
-    let templates = ClassTemplates::load(&path).expect("the class templates load");
-    let summary = templates.summary().clone();
-    eprintln!("class templates: {summary}");
-    assert!(summary.classes > 0);
-
-    // The file's own id and ability ids, to look for after rendering.
-    let mut own = 0u64;
-    let mut template_ids = HashSet::new();
-    for line in BufReader::new(std::fs::File::open(&path).unwrap()).lines() {
-        let record: Json = serde_json::from_str(&line.unwrap()).unwrap();
-        match record.get("type").and_then(Json::as_str) {
-            Some("meta") => own = record["own_entity"].as_u64().unwrap(),
-            Some("class") => {
-                for component in record["components"].as_array().unwrap() {
-                    template_ids.extend(
-                        component["pointer_ids"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .filter_map(Json::as_i64),
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let player = 1u64 << 33;
-    let mut rendered_classes = 0;
-    let mut abilities = 0;
-    let mut left = 0;
-    for class in 0..18 {
-        let Some(template) = templates.get(class) else {
-            continue;
-        };
-        let ids: Vec<u64> = (0..template.abilities() as u64)
-            .map(|i| (1 << 40) + i)
-            .collect();
-        let bar = templates.render(class, player, &ids).expect("a bar");
-        let walk = binfab::delta_pointers(&bar).expect("the bar walks as a delta");
-        for pointer in &walk.pointers {
-            match binfab::read_delta_pointer(&bar[pointer.payload.clone()]) {
-                DeltaPointer::Null => {}
-                DeltaPointer::Prefab { path, id, .. } => {
-                    assert!(path.starts_with(b"abilities/"), "an ability prefab");
-                    assert!(id >= 1 << 40, "a fresh id");
-                    abilities += 1;
-                }
-                _ => panic!("a pointer that is no ability"),
-            }
-        }
-        left += template_ids
-            .iter()
-            .filter(|id| {
-                let mut encoded = Vec::new();
-                varint::write_uleb(varint::zigzag(**id), &mut encoded);
-                bar.windows(encoded.len()).any(|w| w == encoded)
-            })
-            .count();
-        assert!(!bar.windows(8).any(|w| w == own.to_le_bytes()));
-        rendered_classes += 1;
-    }
-    eprintln!(
-        "rendered {rendered_classes} classes for a made-up player: {abilities} abilities with \
-         fresh ids, {left} template ids still found as varints"
+    // The captured page as troved served it until step 4.1: every price 0 and every class Active.
+    let books = ProductBooks::load(&path).expect("the product books load");
+    let captured_book = books.book(CLASS_PAGE.as_bytes());
+    let captured = binfab::parse_sections(&captured_book);
+    assert!(captured.is_complete(), "the captured page parses");
+    let built_book = built_page();
+    let built = binfab::parse_sections(&built_book);
+    let comparison = Comparison::of(
+        captured.root().expect("a root"),
+        built.root().expect("a root"),
     );
-    assert_eq!(rendered_classes, summary.classes);
-    assert_eq!(abilities, summary.abilities);
-    assert_eq!(left, 0, "no template ability id is left");
+    comparison.print();
+    comparison.check();
+}
+
+#[test]
+fn the_comparison_counts_what_a_captured_page_holds_besides() {
+    // A made-up captured page: the built one in reverse order, each product with a list in f11
+    // and an empty f14, and one more product that is no class.
+    let built_book = built_page();
+    let built = binfab::parse_sections(&built_book);
+    let mut captured = built.clone();
+    let Some(Value::Vector { items, .. }) = captured.sections[0]
+        .fields
+        .iter_mut()
+        .find(|f| f.number == 1)
+        .map(|f| &mut f.value)
+    else {
+        panic!("the products");
+    };
+    items.reverse();
+    for item in items.iter_mut() {
+        let Value::Object(product) = item else {
+            panic!("a product");
+        };
+        let id = product.get(0).cloned().expect("an id");
+        product.fields.push(Field {
+            number: 11,
+            value: Value::Vector {
+                items: vec![id],
+                element: Element::Scalar(0x8),
+                header_extra: 0,
+            },
+        });
+        product.fields.push(Field {
+            number: 14,
+            value: Value::Bytes(b""),
+        });
+    }
+    items.push(Value::Object(Object {
+        fields: vec![Field {
+            number: 0,
+            value: Value::Bytes(b"ZQ_BUNDLE"),
+        }],
+    }));
+    let bytes = binfab::encode_document(&captured);
+    let captured = binfab::parse_sections(&bytes);
+    assert!(captured.is_complete());
+    let comparison = Comparison::of(captured.root().unwrap(), built.root().unwrap());
+    comparison.print();
+    assert!(comparison.category_agrees);
+    assert_eq!((comparison.products, comparison.matched), ([19, 18], 18));
+    assert!(!comparison.in_order);
+    let fields = &comparison.product_fields;
+    assert_eq!(
+        fields.in_column(AGREE),
+        [0, 1, 2, 3, 8, 9, 20, 28, 33, 42, 44]
+    );
+    assert_eq!(fields.in_column(CAPTURED_ONLY), [11]);
+    assert_eq!(fields.in_column(CAPTURED_DEFAULT), [14]);
+    assert_eq!(fields.0[&11][CAPTURED_ONLY], 18);
+    assert_eq!(
+        (
+            comparison.entitlements,
+            comparison.found,
+            comparison.same_count
+        ),
+        ([18, 18], 18, 18)
+    );
+    assert_eq!(comparison.entitlement_fields.in_column(AGREE), [0, 1, 2]);
+    assert_eq!(comparison.grant_fields.in_column(AGREE), [0, 1, 2, 3]);
+    comparison.check();
+
+    // A field the built page writes otherwise than the captured one is a difference.
+    let mut other = binfab::parse_sections(&bytes);
+    let Some(Value::Vector { items, .. }) = other.sections[0]
+        .fields
+        .iter_mut()
+        .find(|f| f.number == 1)
+        .map(|f| &mut f.value)
+    else {
+        panic!("the products");
+    };
+    let Some(Value::Object(product)) = items.first_mut() else {
+        panic!("a product");
+    };
+    for field in &mut product.fields {
+        if field.number == 33 {
+            field.value = Value::Bytes(b"ZQC");
+        }
+    }
+    let comparison = Comparison::of(other.root().unwrap(), built.root().unwrap());
+    assert_eq!(comparison.product_fields.in_column(DIFFER), [33]);
 }

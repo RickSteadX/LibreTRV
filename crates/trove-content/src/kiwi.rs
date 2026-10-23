@@ -103,12 +103,14 @@ const MIN_ANCHOR_LEN: usize = 4;
 pub struct KiwiColumn {
     /// Format version, [`KIWI_VERSION`].
     pub version: u32,
-    /// OBSERVED: 0 in most columns; 1 in most columns of a world entry, which also carry
-    /// `WORLD_MAP_DATA` field 4; otherwise values from about 5,000 to 350,000, often a few apart
-    /// and in steps of about 5,000. Meaning UNKNOWN; INFERRED: a time of the column's last change,
-    /// in milliseconds.
+    /// The low half of the column's owner, an entity id: FACT, the client reads this word and
+    /// [`KiwiColumn::reserved`] as one `u64` and stores it as the column's owner, which
+    /// `WORLD_MAP_DATA` fields 4 and 5 override (docs/research/protocol-map/world.md section 2.4).
+    /// OBSERVED: 0 in most columns; 1 in most columns of a world entry, which also carry field 4;
+    /// otherwise values from about 5,000 to 350,000 (INFERRED: entity ids). The name is the one this
+    /// module gave it before the reader was known.
     pub stamp: u32,
-    /// OBSERVED: always 0. Meaning UNKNOWN.
+    /// The high half of the owner ([`KiwiColumn::stamp`]). OBSERVED: always 0.
     pub reserved: u32,
     /// Block positions listed before the chunks.
     pub anchors: Vec<Anchor>,

@@ -7,10 +7,11 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Blob, Message, RawMessage};
 use troved::Timeouts;
-use troved::protocol::{self, ActionUpdate};
+use troved::protocol;
+use troved::reading::{self, ActionUpdate};
 use troved::world::net_event::{self, Param};
 
 use support::*;
@@ -25,7 +26,7 @@ fn client_event(actor: u64, name: &str, params: &[Param], component: Option<u32>
         params: Blob::new("NetEventParams", net_event::encode_params(params)),
         event_name: name.to_owned(),
         event_constant: component,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -50,7 +51,7 @@ async fn expect_event(conn: &mut Client) -> (u64, String, Option<u32>, Vec<Param
 /// The next conveyance or hide-mask update on `conn`.
 async fn expect_action_update(conn: &mut Client) -> ActionUpdate {
     let message = conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
-    protocol::parse_action_update(&message).expect("a conveyance or hide-mask update")
+    reading::parse_action_update(&message).expect("a conveyance or hide-mask update")
 }
 
 /// Two players in the hub, each told of the other.
@@ -364,6 +365,9 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
         )
     };
     a.world.send(&input(1.5)).await;
+    // Its keys first, forward (1), with the locomotion state they select (2), then the facing.
+    let keys = b.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+    assert_eq!(reading::parse_input_update(&keys), Some((a.entity, 1, 2)));
     assert_eq!(
         expect_event(&mut b.world).await,
         (
@@ -384,9 +388,15 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
     a.world
         .send(&movement_update(a.entity, [62.5, 85.0, 63.5], 1.0))
         .await;
+    // Its velocity first, as the official relay (SetVelocity), then the transform.
+    let velocity = b.world.expect(wire::WorldNetEvent::TYPE_ID).await;
+    assert_eq!(
+        wire::WorldNetEvent::from_raw(&velocity).unwrap().event_name,
+        net_event::SET_VELOCITY
+    );
     let moved = b.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
     let transform = moved.field(1).unwrap().value.as_bytes().unwrap();
-    let yaw = protocol::parse_transform_yaw(transform).expect("a facing");
+    let yaw = reading::parse_transform_yaw(transform).expect("a facing");
     assert!((yaw - 1.5).abs() < 1e-5, "{yaw}");
 }
 
@@ -530,7 +540,7 @@ async fn hostile_game_actions_change_nothing_and_close_nothing() {
             params: Blob::new("NetEventParams", vec![0x16, 0x02, 0xff, 0xff, 0x0f]),
             event_name: "EndJumpWithId".to_owned(),
             event_constant: None,
-            unknown_fields: Vec::new(),
+            ..Default::default()
         }
         .to_raw(),
         // An event troved does not know, logged by its parameter kinds.

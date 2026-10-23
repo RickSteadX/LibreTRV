@@ -4,26 +4,32 @@
 //! The fake install is a made-up `Trove_x64.exe` with made-up key and IV bytes at fixed
 //! offsets, and a profile written for it; the real install and `secrets/` are never touched. It
 //! has no archives, so the configurations take the placeholder world content
-//! (`world.content: placeholder`).
+//! (`world.content: placeholder`), and a synthetic hub entry (`troveps-world-entry/2`). The
+//! placeholder has no class or skin files, so no player is built: startup reads the rest, for a
+//! dry run, `check-config` reports that the player builder needs the install, and the binary does
+//! not start. The binary's own run ([`the_binary_serves_and_stops_on_sigterm`]) takes a 103-457
+//! install from `TROVE_INSTALL` instead, and reads its game files only.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{FoundOffsets, FramingKeyMaterial, Message, RawField, RawMessage};
-use troved::Config;
 use troved::startup::{self, KeySource, StartupError};
+use troved::{Config, ConfigError};
 
 mod support;
-
-use support::profile;
 
 const BUILD: &str = "STABLE-9-9-A-1";
 const KEY: [u8; 16] = *b"fake-key-0123456";
 const IV: [u8; 16] = *b"fake-iv-abcdefgh";
 const KEY_OFFSET: usize = 0x40;
 const IV_OFFSET: usize = 0x50;
+/// What `check-config` says of the fake install's placeholder content.
+const NEEDS_THE_INSTALL: &str = "error: world.content placeholder: the player builder needs the \
+                                 install's class and skin files";
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -50,11 +56,16 @@ struct Fixture {
     profiles: PathBuf,
     schemas: PathBuf,
     secrets: PathBuf,
+    /// The hub entry the configuration names: a synthetic `troveps-world-entry/2` file.
+    entry: PathBuf,
 }
 
 impl Fixture {
-    /// A fake install, a protocol directory with its profile, and an empty secrets directory.
+    /// A fake install, a protocol directory with its profile, an empty secrets directory and a
+    /// synthetic hub entry (0600 in a 0700 directory, as trovecap writes it).
     fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         let live = dir.path().join("Live");
         std::fs::create_dir_all(&live).unwrap();
@@ -78,12 +89,18 @@ impl Fixture {
         std::fs::create_dir_all(&profiles).unwrap();
         let secrets = dir.path().join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
+        let entry_dir = dir.path().join("entry");
+        std::fs::create_dir(&entry_dir).unwrap();
+        std::fs::set_permissions(&entry_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let entry = entry_dir.join("hub.world-shared.jsonl");
+        write_entry_content(&entry, true, true);
         let fixture = Self {
             dir,
             live,
             profiles,
             schemas,
             secrets,
+            entry,
         };
         fixture.write_profile(KEY_OFFSET);
         fixture
@@ -129,6 +146,11 @@ framing:
     }
 
     fn config_text(&self) -> String {
+        self.config_text_with(&self.entry)
+    }
+
+    /// [`Fixture::config_text`] with `entry` as the hub entry.
+    fn config_text_with(&self, entry: &Path) -> String {
         format!(
             "install:
   path: {live}
@@ -138,6 +160,7 @@ listen:
 world:
   public_world_address: 127.0.0.1
   content: placeholder
+  entry_content: {entry}
 store:
   db_path: {db}
 admin:
@@ -149,6 +172,7 @@ protocol:
   secrets_dir: {secrets}
 ",
             live = self.live.display(),
+            entry = entry.display(),
             db = self.dir.path().join("troved.db").display(),
             socket = self.dir.path().join("admin.sock").display(),
             profiles = self.profiles.display(),
@@ -304,9 +328,20 @@ fn check_config_prints_a_summary_and_its_verdict() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{stdout}");
+    // The hub entry loads; the placeholder content builds no player, so troved would not start:
+    // the one problem.
+    only_the_builder_problem(output.status.code(), &stdout);
     assert!(stdout.contains(&format!("build {BUILD}")), "{stdout}");
     assert!(stdout.contains("both digests match"), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "world entry content {}: 2 messages",
+            fixture.entry.display()
+        )),
+        "{stdout}"
+    );
+    assert!(stdout.contains("own entity built by troved"), "{stdout}");
+    assert!(!stdout.contains("warning: world.entry_content"), "{stdout}");
     assert!(stdout.contains("will be created"), "{stdout}");
     assert!(
         stdout.contains("chat commands: off (admin.chat_accounts is empty)"),
@@ -316,7 +351,6 @@ fn check_config_prints_a_summary_and_its_verdict() {
         stdout.contains("map streaming: off (world.map_stream)"),
         "{stdout}"
     );
-    assert!(stdout.ends_with("result: ok\n"), "{stdout}");
     assert!(
         !stdout.contains("fake-key") && !stdout.contains("66616b65"),
         "{stdout}"
@@ -342,18 +376,21 @@ fn check_config_prints_a_summary_and_its_verdict() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{stdout}");
+    only_the_builder_problem(output.status.code(), &stdout);
     assert!(
         stdout.contains("chat commands: on for local accounts 4, 1"),
         "{stdout}"
     );
+    // The placeholder content has no prefabs to build mobs from, and no template file is named.
     assert!(
-        stdout.contains("spawn templates: none (world.spawn_templates names no file"),
+        stdout.contains(
+            "mobs: none on the placeholder content (!spawn builds mobs from the install's prefabs)"
+        ),
         "{stdout}"
     );
+    assert!(!stdout.contains("spawn templates"), "{stdout}");
 
-    // Spawn templates: the fae's birth, which every mob but the spider may borrow; then a file
-    // that is not one.
+    // Spawn templates: loaded and checked, but not used; then a file that is not one.
     let templates = fixture.dir.path().join("mobs.jsonl");
     write_spawn_templates(&templates);
     let with_templates = fixture.dir.path().join("mobs.yaml");
@@ -374,7 +411,7 @@ fn check_config_prints_a_summary_and_its_verdict() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{stdout}");
+    only_the_builder_problem(output.status.code(), &stdout);
     assert!(
         stdout.contains(&format!(
             "spawn templates {}: 1 templates (1 from a hub, 0 with an activation update, 0 \
@@ -384,10 +421,7 @@ fn check_config_prints_a_summary_and_its_verdict() {
         "{stdout}"
     );
     assert!(
-        stdout.contains(
-            "!spawn names with a template: fae, tortoise, tortoise_small, hoppet, howlug, trex; \
-             without: spider"
-        ),
+        stdout.contains("; not used: !spawn builds its mobs from the install's prefabs"),
         "{stdout}"
     );
     std::fs::write(&templates, "{}\n").unwrap();
@@ -399,6 +433,7 @@ fn check_config_prints_a_summary_and_its_verdict() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("error: world.spawn_templates:"), "{stdout}");
+    assert!(stdout.ends_with("result: 2 problems\n"), "{stdout}");
 
     // An exe the profile does not list is reported, with a non-zero exit.
     std::fs::write(fixture.live.join("Trove_x64.exe"), b"patched").unwrap();
@@ -411,7 +446,8 @@ fn check_config_prints_a_summary_and_its_verdict() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("error: protocol profile"), "{stdout}");
-    assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
+    assert!(stdout.contains(NEEDS_THE_INSTALL), "{stdout}");
+    assert!(stdout.ends_with("result: 2 problems\n"), "{stdout}");
 
     // An invalid configuration names the key.
     let bad = fixture.dir.path().join("bad.yaml");
@@ -473,17 +509,31 @@ fn write_spawn_templates(path: &Path) {
     .unwrap();
 }
 
-/// A synthetic world-entry content file: `WORLD_DATA` and the own entity 4242.
-fn write_entry_content(path: &Path, complete_file: bool) {
-    let line = |phase: &str, message: RawMessage, subst: &str| {
+/// A synthetic world-entry content file: `WORLD_DATA` and the own entity 4242, three messages
+/// dropped by redaction, mode 0600. `shared`, a `troveps-world-entry/2` file whose own entity
+/// troved builds, as `trovecap world-entry --without-own-entity` writes it; otherwise a `/1`
+/// file, which carries its owner's.
+fn write_entry_content(path: &Path, shared: bool, complete_file: bool) {
+    let line = |phase: &str, message: RawMessage, subst: &str, marking: &str| {
         format!(
-            r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}","subst":[{subst}]}}"#,
+            r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}","subst":[{subst}]{marking}}}"#,
             message.type_id,
             b64(&message.encode().unwrap())
         )
     };
+    let (format, source, marking) = if shared {
+        (
+            "troveps-world-entry/2",
+            r#","own_entity_source":"built""#,
+            r#","own_entity":"built""#,
+        )
+    } else {
+        ("troveps-world-entry/1", "", "")
+    };
     let mut lines = vec![
-        r#"{"type":"meta","format":"troveps-world-entry/1","own_entity":4242,"complete":false,"missing":[{"type_id":"0x0744D098","count":3}]}"#.to_owned(),
+        format!(
+            r#"{{"type":"meta","format":"{format}","own_entity":4242{source},"complete":false,"missing":[{{"type_id":"0x0744D098","count":3}}]}}"#
+        ),
         line(
             "world_data",
             RawMessage {
@@ -491,6 +541,7 @@ fn write_entry_content(path: &Path, complete_file: bool) {
                 fields: vec![RawField::int(0, -81_000)],
             },
             r#"{"field":0,"kind":"world"}"#,
+            "",
         ),
         line(
             "player_loaded",
@@ -499,12 +550,13 @@ fn write_entry_content(path: &Path, complete_file: bool) {
                 fields: vec![RawField::uint(0, 4242)],
             },
             r#"{"field":0,"kind":"entity"}"#,
+            marking,
         ),
     ];
     if complete_file {
         lines.push(r#"{"type":"end","messages":2}"#.to_owned());
     }
-    std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    support::entry::write_lines(path, &lines);
 }
 
 #[test]
@@ -516,50 +568,41 @@ fn captured_entry_content_is_loaded_and_reported_by_counts() {
     let content_dir = fixture.dir.path().join("content");
     std::fs::create_dir(&content_dir).unwrap();
     std::fs::set_permissions(&content_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let content = content_dir.join("entry.world-entry.jsonl");
-    write_entry_content(&content, true);
-    std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let with_content = |text: String| {
-        text.replace(
-            "  content: placeholder\n",
-            &format!(
-                "  content: placeholder\n  entry_content: {}\n",
-                content.display()
-            ),
-        )
-    };
+    let content = content_dir.join("entry.world-shared.jsonl");
+    write_entry_content(&content, true, true);
 
-    // Without the key: the minimal entry.
-    assert!(
-        startup::prepare(&fixture.config())
-            .unwrap()
-            .entry_content
-            .is_none()
+    // The key is required: no player enters without a hub entry.
+    let without = fixture.config_text().replace(
+        &format!("  entry_content: {}\n", fixture.entry.display()),
+        "",
     );
+    let error = Config::parse(&without, "fixture.yaml").unwrap_err();
+    assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+    assert!(error.to_string().contains("entry_content"), "{error}");
 
-    let config = Config::parse(&with_content(fixture.config_text()), "fixture.yaml").unwrap();
+    let config = Config::parse(&fixture.config_text_with(&content), "fixture.yaml").unwrap();
     let prepared = startup::prepare(&config).unwrap();
-    let captured = prepared.entry_content.as_ref().expect("entry content");
+    let captured = &prepared.entry_content;
     let summary = captured.summary();
     assert_eq!((summary.world_data, summary.player_loaded), (1, 1));
+    assert!(captured.is_shared());
     assert_eq!(captured.max_entity_id(), 4242);
     assert!(format!("{prepared:?}").contains("CapturedEntryContent"));
+    // The placeholder content builds no player: the rest is read, and the binary would not play.
+    assert!(prepared.hub_entry.is_none());
+    let refused = prepared.world_entry().expect_err("no player is built");
+    assert!(matches!(refused, StartupError::Placeholder), "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("the player builder needs the install"),
+        "{refused}"
+    );
 
     let path = fixture.dir.path().join("content.yaml");
-    std::fs::write(&path, with_content(fixture.config_text())).unwrap();
-    let check = |path: &Path| {
-        let output = Command::new(env!("CARGO_BIN_EXE_troved"))
-            .args(["check-config", "--config"])
-            .arg(path)
-            .output()
-            .unwrap();
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        )
-    };
-    let (code, stdout) = check(&path);
-    assert_eq!(code, Some(0), "{stdout}");
+    std::fs::write(&path, fixture.config_text_with(&content)).unwrap();
+    let (code, stdout) = check_config(&path);
+    only_the_builder_problem(code, &stdout);
     assert!(
         stdout.contains(&format!(
             "world entry content {}: 2 messages (0 map data, 1 world data, 1 after WORLD_READY)",
@@ -571,48 +614,59 @@ fn captured_entry_content_is_loaded_and_reported_by_counts() {
         stdout.contains("incomplete, 3 dropped by redaction"),
         "{stdout}"
     );
+    assert!(stdout.contains("own entity built by troved"), "{stdout}");
     assert!(!stdout.contains("warning: world.entry_content"), "{stdout}");
     // A file others can read, in a directory they can open, is accepted with two warnings: it
-    // holds a player's profile.
+    // comes from a private capture.
     std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::set_permissions(&content_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (code, stdout) = check(&path);
-    assert_eq!(code, Some(0), "{stdout}");
+    let (code, stdout) = check_config(&path);
+    only_the_builder_problem(code, &stdout);
     assert_eq!(
         stdout.matches("warning: world.entry_content").count(),
         2,
         "{stdout}"
     );
 
+    // A troveps-world-entry/1 file carries its owner's whole profile: refused at startup and by
+    // check-config, before the content source is looked at.
+    let whole = content_dir.join("entry.world-entry.jsonl");
+    write_entry_content(&whole, false, true);
+    let text = fixture.config_text_with(&whole);
+    let error = startup::prepare(&Config::parse(&text, "fixture.yaml").unwrap()).unwrap_err();
+    assert!(matches!(error, StartupError::HubEntry(_)), "{error}");
+    let refusal = "world.entry_content: the entry file is a troveps-world-entry/1 file";
+    assert!(error.to_string().starts_with(refusal), "{error}");
+    std::fs::write(&path, &text).unwrap();
+    let (code, stdout) = check_config(&path);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stdout.contains(&format!("error: {refusal}")), "{stdout}");
+    assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
+
     // A file trovecap did not finish is refused, at startup and by check-config.
-    write_entry_content(&content, false);
+    write_entry_content(&content, true, false);
     let error = startup::prepare(&config).unwrap_err();
     assert!(matches!(error, StartupError::EntryContent(_)), "{error}");
     let message = error.to_string();
     assert!(message.starts_with("world.entry_content: "), "{message}");
     assert!(message.contains("no end record"), "{message}");
-    let (code, stdout) = check(&path);
+    std::fs::write(&path, fixture.config_text_with(&content)).unwrap();
+    let (code, stdout) = check_config(&path);
     assert_eq!(code, Some(1), "{stdout}");
     assert!(stdout.contains("error: world.entry_content: "), "{stdout}");
-
-    // The minimal entry is reported when the key is absent.
-    let (code, stdout) = check(&fixture.config_file());
-    assert_eq!(code, Some(0), "{stdout}");
-    assert!(stdout.contains("world entry content: minimal"), "{stdout}");
+    assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
 }
 
 #[test]
-fn product_books_and_class_templates_are_loaded_and_reported_by_counts() {
+fn product_books_are_loaded_and_reported_by_counts() {
     let fixture = Fixture::new();
     let books = support::store::write_product_books(fixture.dir.path());
-    let templates = support::store::write_class_templates(fixture.dir.path(), &[1, 6]);
-    let with_files = |books: &Path, templates: &Path| {
+    let with_books = |books: &Path| {
         fixture.config_text().replace(
             "  content: placeholder\n",
             &format!(
-                "  content: placeholder\n  product_books: {}\n  class_templates: {}\n",
-                books.display(),
-                templates.display()
+                "  content: placeholder\n  product_books: {}\n",
+                books.display()
             ),
         )
     };
@@ -630,23 +684,20 @@ fn product_books_and_class_templates_are_loaded_and_reported_by_counts() {
         )
     };
 
-    // Without the keys: both reported as absent.
+    // Without the key: reported as absent.
     let prepared = startup::prepare(&fixture.config()).unwrap();
-    assert!(prepared.product_books.is_none() && prepared.class_templates.is_none());
+    assert!(prepared.product_books.is_none());
     let (code, stdout) = check(fixture.config_text());
-    assert_eq!(code, Some(0), "{stdout}");
+    only_the_builder_problem(code, &stdout);
     assert!(stdout.contains("product books: none"), "{stdout}");
-    assert!(stdout.contains("class templates: none"), "{stdout}");
 
-    // With them: loaded, and reported by counts only.
-    let config = Config::parse(&with_files(&books, &templates), "fixture.yaml").unwrap();
+    // With it: loaded, and reported by counts only.
+    let config = Config::parse(&with_books(&books), "fixture.yaml").unwrap();
     let prepared = startup::prepare(&config).unwrap();
     let loaded = prepared.product_books.as_ref().expect("product books");
     assert_eq!(loaded.summary().class_products, 3);
-    let classes = prepared.class_templates.as_ref().expect("class templates");
-    assert_eq!(classes.summary().classes, 2);
-    let (code, stdout) = check(with_files(&books, &templates));
-    assert_eq!(code, Some(0), "{stdout}");
+    let (code, stdout) = check(with_books(&books));
+    only_the_builder_problem(code, &stdout);
     assert!(
         stdout.contains(&format!(
             "product books {}: 1 books, 4 products, 3 of them classes, with the refusal form",
@@ -654,38 +705,23 @@ fn product_books_and_class_templates_are_loaded_and_reported_by_counts() {
         )),
         "{stdout}"
     );
-    assert!(
-        stdout.contains(&format!(
-            "class templates {}: 2 classes, 4 abilities",
-            templates.display()
-        )),
-        "{stdout}"
-    );
-    for marker in ["ZQ", "zqabilitymark", support::store::CURRENCY] {
+    for marker in ["ZQ", support::store::CURRENCY] {
         assert!(!stdout.contains(marker), "{marker}: {stdout}");
     }
 
-    // Files trovecap did not finish are refused, at startup and by check-config, by their keys.
+    // A file trovecap did not finish is refused, at startup and by check-config, by its key.
     let broken = fixture.dir.path().join("broken.jsonl");
     std::fs::write(&broken, "{\"type\":\"meta\"}\n").unwrap();
-    for (books, templates, key) in [
-        (&broken, &templates, "world.product_books"),
-        (&books, &broken, "world.class_templates"),
-    ] {
-        let config = Config::parse(&with_files(books, templates), "fixture.yaml").unwrap();
-        let error = startup::prepare(&config).unwrap_err();
-        assert!(
-            matches!(
-                error,
-                StartupError::ProductBooks(_) | StartupError::ClassTemplates(_)
-            ),
-            "{error}"
-        );
-        assert!(error.to_string().starts_with(key), "{error}");
-        let (code, stdout) = check(with_files(books, templates));
-        assert_eq!(code, Some(1), "{stdout}");
-        assert!(stdout.contains(&format!("error: {key}: ")), "{stdout}");
-    }
+    let config = Config::parse(&with_books(&broken), "fixture.yaml").unwrap();
+    let error = startup::prepare(&config).unwrap_err();
+    assert!(matches!(error, StartupError::ProductBooks(_)), "{error}");
+    assert!(
+        error.to_string().starts_with("world.product_books"),
+        "{error}"
+    );
+    let (code, stdout) = check(with_books(&broken));
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(stdout.contains("error: world.product_books: "), "{stdout}");
 }
 
 #[test]
@@ -697,17 +733,15 @@ fn captured_map_columns_are_loaded_and_reported_by_counts() {
     let content = fixture.dir.path().join("content");
     std::fs::create_dir(&content).unwrap();
     std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let entry = content.join("entry.world-entry.jsonl");
-    support::columns::write_entry(&entry, &[(48, 48), (64, 48), (48, 64), (64, 64)], 40);
+    let entry = content.join("entry.world-shared.jsonl");
+    support::columns::write_shared_entry(&entry, &[(48, 48), (64, 48), (48, 64), (64, 64)], 40);
     let columns = content.join("hub.map-columns.jsonl");
     support::columns::write_captured(&columns, &[(-16, 0, 30), (64, 64, 70), (80, 48, 50)]);
     let with = |columns: &Path| {
-        fixture.config_text().replace(
+        fixture.config_text_with(&entry).replace(
             "  content: placeholder\n",
             &format!(
-                "  content: placeholder\n  entry_content: {}\n  map_stream: true\n  \
-                 map_columns: {}\n",
-                entry.display(),
+                "  content: placeholder\n  map_stream: true\n  map_columns: {}\n",
                 columns.display()
             ),
         )
@@ -718,10 +752,16 @@ fn captured_map_columns_are_loaded_and_reported_by_counts() {
     assert_eq!(loaded.summary().columns, 3);
     assert_eq!(loaded.summary().bounds, Some([-16, 80, 0, 64]));
 
+    // As before world generation (world.map_beyond: captured): the entry's columns, the file's
+    // past them, the flat column beyond.
     let path = fixture.dir.path().join("columns.yaml");
-    std::fs::write(&path, with(&columns)).unwrap();
+    let captured = with(&columns).replace(
+        "  map_stream: true\n",
+        "  map_stream: true\n  map_beyond: captured\n",
+    );
+    std::fs::write(&path, &captured).unwrap();
     let (code, stdout) = check_config(&path);
-    assert_eq!(code, Some(0), "{stdout}");
+    only_the_builder_problem(code, &stdout);
     assert!(
         stdout.contains(&format!(
             "captured map columns {}: 3 columns, ",
@@ -734,7 +774,7 @@ fn captured_map_columns_are_loaded_and_reported_by_counts() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("map streaming: on, radius 192 blocks, unloading off; 4 entry columns"),
+        stdout.contains("map streaming: on, radius 192 blocks; 4 entry columns"),
         "{stdout}"
     );
     assert!(
@@ -753,12 +793,59 @@ fn captured_map_columns_are_loaded_and_reported_by_counts() {
         "{stdout}"
     );
     assert!(!stdout.contains("warning: world.map_columns"), "{stdout}");
+    assert!(!stdout.contains("plaza"), "{stdout}");
+
+    // By default the ground behind the plaza is generated. The synthetic entry protects no
+    // column, so the plaza is the entry's four columns, with a warning; the file's columns are
+    // left out.
+    std::fs::write(&path, with(&columns)).unwrap();
+    let (code, stdout) = check_config(&path);
+    only_the_builder_problem(code, &stdout);
+    assert!(
+        stdout.contains(
+            "map streaming: on, radius 192 blocks; plaza of the entry's 4 columns \
+             (the spawn's column is not protected); 0 protected columns in 0 components"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("file: 0 columns kept, 2 left out, 1 at the entry's origins"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("H0 40 (the edge's median); layers from 124 edge cells"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "warning: the spawn's map column is not protected: the hub's plaza is the entry's \
+             columns, generated ground behind them"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("the hub's official protection: 0 owned columns (4 more with an owner"),
+        "{stdout}"
+    );
+    // Without streaming the summary is printed too.
+    let quiet = fixture.dir.path().join("generated.yaml");
+    std::fs::write(&quiet, fixture.config_text_with(&entry)).unwrap();
+    let (code, stdout) = check_config(&quiet);
+    only_the_builder_problem(code, &stdout);
+    assert!(
+        stdout.contains("the hub's ground: plaza of the entry's 4 columns"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("map streaming: off (world.map_stream)"),
+        "{stdout}"
+    );
 
     // A file trovecap did not finish is refused, at startup and by check-config.
     let broken = content.join("broken.map-columns.jsonl");
     let mut lines = support::columns::captured_lines(&[(80, 48, 50)]);
     lines.pop();
-    support::profile::write_lines(&broken, &lines);
+    support::entry::write_lines(&broken, &lines);
     let config = Config::parse(&with(&broken), "fixture.yaml").unwrap();
     let error = startup::prepare(&config).unwrap_err();
     assert!(matches!(error, StartupError::MapColumns(_)), "{error}");
@@ -794,10 +881,21 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// The binary end to end: starts from a configuration on the fake install, serves the AS and
-/// the admin socket, and stops cleanly on SIGTERM.
+/// The binary end to end on the install `TROVE_INSTALL` names, which must be a 103-457 one (the
+/// workspace's own copy is the 103-455 build, which troved refuses): starts from a configuration
+/// with the repository's protocol profiles and the fixture's synthetic hub entry, builds its
+/// players from the install's class and skin files, serves the AS and the admin socket, and stops
+/// cleanly on SIGTERM. Only the install's game files are read. Without `TROVE_INSTALL` it says
+/// so and does nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_binary_serves_and_stops_on_sigterm() {
+    let Some(install) = std::env::var_os("TROVE_INSTALL").map(PathBuf::from) else {
+        eprintln!(
+            "TROVE_INSTALL is not set: skipped (the binary builds its players from a 103-457 \
+             install's class and skin files)"
+        );
+        return;
+    };
     let fixture = Fixture::new();
     let sock_dir = tempfile::Builder::new()
         .prefix("trvb")
@@ -805,22 +903,48 @@ async fn the_binary_serves_and_stops_on_sigterm() {
         .unwrap();
     let socket = sock_dir.path().join("admin.sock");
     let (as_port, world_port) = (free_port(), free_port());
-    let config = fixture
-        .config_text()
-        .replace("127.0.0.1:6560", &format!("127.0.0.1:{as_port}"))
-        .replace(
-            "world:\n  public_world_address",
-            &format!("world:\n  port_base: {world_port}\n  port_count: 1\n  public_world_address"),
-        )
-        .replace(
-            &format!(
-                "socket: {}",
-                fixture.dir.path().join("admin.sock").display()
-            ),
-            &format!("socket: {}", socket.display()),
-        );
+    let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol");
+    let config = format!(
+        "install:
+  path: {install}
+listen:
+  as: [127.0.0.1:{as_port}]
+  world: [127.0.0.1]
+world:
+  port_base: {world_port}
+  port_count: 1
+  public_world_address: 127.0.0.1
+  entry_content: {entry}
+store:
+  db_path: {db}
+admin:
+  socket: {socket}
+  group: null
+protocol:
+  profiles_dir: {profiles}
+  schemas_dir: {schemas}
+  secrets_dir: {secrets}
+",
+        install = install.display(),
+        entry = fixture.entry.display(),
+        db = fixture.dir.path().join("troved.db").display(),
+        socket = socket.display(),
+        profiles = protocol.join("profiles").display(),
+        schemas = protocol.join("schemas").display(),
+        secrets = fixture.secrets.display(),
+    );
     let path = fixture.dir.path().join("serve.yaml");
     std::fs::write(&path, config).unwrap();
+
+    // The configuration it serves with is one check-config finds no problem in.
+    let checked = Command::new(env!("CARGO_BIN_EXE_troved"))
+        .args(["check-config", "--config"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&checked.stdout);
+    assert_eq!(checked.status.code(), Some(0), "{report}");
+    assert!(report.contains("result: ok"), "{report}");
 
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_troved"))
         .arg("--config")
@@ -844,7 +968,8 @@ async fn the_binary_serves_and_stops_on_sigterm() {
     };
     let status: trove_admin::results::ServerStatus =
         admin.call_as(&trove_admin::Request::Status).await.unwrap();
-    assert_eq!(status.build_profile.as_deref(), Some(BUILD));
+    let build = status.build_profile.unwrap_or_default();
+    assert!(build.starts_with("STABLE-103-457"), "{build}");
     assert!(
         tokio::net::TcpStream::connect(("127.0.0.1", as_port))
             .await
@@ -873,6 +998,47 @@ async fn the_binary_serves_and_stops_on_sigterm() {
     assert!(fixture.dir.path().join("troved.db").exists());
 }
 
+/// The binary on the fake install: the placeholder content builds no player, so troved stops
+/// before it opens the store or binds anything, and says why.
+#[test]
+fn the_binary_does_not_play_on_the_placeholder_content() {
+    let fixture = Fixture::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_troved"))
+        .arg("--config")
+        .arg(fixture.config_file())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("troved started on the placeholder content");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("the player builder needs the install"),
+        "{stderr}"
+    );
+    assert!(!fixture.dir.path().join("troved.db").exists(), "no store");
+    assert!(
+        !fixture.dir.path().join("admin.sock").exists(),
+        "no admin socket"
+    );
+}
+
 /// What `troved check-config` prints for the configuration file `path`, and its exit code.
 fn check_config(path: &Path) -> (Option<i32>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_troved"))
@@ -886,275 +1052,71 @@ fn check_config(path: &Path) -> (Option<i32>, String) {
     )
 }
 
-/// The generic profile's files and the listen addresses: every combination of the loopback rule
-/// (docs/showcase.md, P3), at startup and in `check-config`.
-#[test]
-fn the_generic_profile_and_the_loopback_rule() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let fixture = Fixture::new();
-    let content = fixture.dir.path().join("content");
-    std::fs::create_dir(&content).unwrap();
-    std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (shared, template) = profile::write_pair(&content, b"zq.template.marker.startup", true);
-    let unscrubbed = content.join("unscrubbed.profile-template.jsonl");
-    profile::write_lines(
-        &unscrubbed,
-        &profile::template_lines(&profile::template_components(b"zq"), false),
-    );
-    let captured = content.join("captured.world-entry.jsonl");
-    profile::write_lines(&captured, &profile::shared_lines("troveps-world-entry/1"));
-    let lan = |text: String| text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
-    let with = |entry: &Path, template: Option<&Path>| {
-        let mut keys = format!(
-            "  content: placeholder\n  entry_content: {}\n",
-            entry.display()
-        );
-        if let Some(template) = template {
-            keys.push_str(&format!("  profile_template: {}\n", template.display()));
-        }
-        fixture
-            .config_text()
-            .replace("  content: placeholder\n", &keys)
-    };
-    let prepare = |text: &str| startup::prepare(&Config::parse(text, "fixture.yaml").unwrap());
-    let exposure = |text: &str| match prepare(text) {
-        Err(StartupError::EntryExposure { key, reason }) => (key, reason),
-        Err(other) => panic!("another error: {other}"),
-        Ok(_) => panic!("accepted"),
-    };
-
-    // The pair on loopback and elsewhere: the assembled entry, with the template's starter.
-    for text in [
-        with(&shared, Some(&template)),
-        lan(with(&shared, Some(&template))),
-    ] {
-        let prepared = prepare(&text).unwrap();
-        assert!(prepared.assembled.is_some());
-        let entry = prepared.world_entry().expect("an entry");
-        assert_eq!(entry.starter_class(), Some(profile::STARTER));
-        assert_eq!(entry.embedded_entities(), 3);
-        assert!(prepared.entry_content.as_ref().unwrap().is_shared());
-        let debug = format!("{prepared:?}");
-        assert!(debug.contains("ProfileTemplate"), "{debug}");
-        assert!(!debug.contains("zq.template"), "{debug}");
-    }
-    // A --keep variant only on loopback.
-    assert!(prepare(&with(&shared, Some(&unscrubbed))).is_ok());
-    let (key, reason) = exposure(&lan(with(&shared, Some(&unscrubbed))));
-    assert_eq!(key, "world.profile_template");
-    assert!(
-        reason.contains("10.0.1.12") && reason.contains("--keep"),
-        "{reason}"
-    );
-    // A /2 file without its template has no own entity.
-    let (key, reason) = exposure(&with(&shared, None));
-    assert_eq!(key, "world.entry_content");
-    assert!(reason.contains("no own entity"), "{reason}");
-    // A /1 file goes with no template, on loopback or not.
-    for text in [
-        with(&captured, Some(&template)),
-        lan(with(&captured, Some(&template))),
-    ] {
-        let (key, reason) = exposure(&text);
-        assert_eq!(key, "world.entry_content");
-        assert!(reason.contains("troveps-world-entry/1"), "{reason}");
-    }
-    // A /1 file alone: on loopback only, refused before anything is read.
-    let prepared = prepare(&with(&captured, None)).unwrap();
-    assert!(prepared.assembled.is_none() && prepared.world_entry().is_some());
-    let error = Config::parse(&lan(with(&captured, None)), "fixture.yaml").unwrap_err();
-    assert!(
-        error
-            .issues()
-            .iter()
-            .any(|issue| issue.key == "world.entry_content"
-                && issue
-                    .message
-                    .contains("needs every listen address on loopback")),
-        "{error}"
-    );
-    // A template from another capture.
-    let other = content.join("other.world-shared.jsonl");
-    profile::write_lines(
-        &other,
-        &profile::shared_lines_for("troveps-world-entry/2", profile::CAPTURED_OWN + 1),
-    );
-    let (key, reason) = exposure(&with(&other, Some(&template)));
-    assert_eq!(key, "world.profile_template");
-    assert!(reason.contains("different captures"), "{reason}");
-    // A template trovecap did not finish.
-    let unfinished = content.join("unfinished.profile-template.jsonl");
-    let mut lines = profile::template_lines(&profile::template_components(b"zq"), true);
-    lines.pop();
-    profile::write_lines(&unfinished, &lines);
-    let error = prepare(&with(&shared, Some(&unfinished))).unwrap_err();
-    assert!(matches!(error, StartupError::ProfileTemplate(_)), "{error}");
-    assert!(
-        error.to_string().starts_with("world.profile_template: "),
-        "{error}"
-    );
-
-    // check-config reports the same, by counts.
-    let path = fixture.dir.path().join("pair.yaml");
-    std::fs::write(&path, lan(with(&shared, Some(&template)))).unwrap();
-    let (code, stdout) = check_config(&path);
-    assert_eq!(code, Some(0), "{stdout}");
-    assert!(
-        stdout.contains(&format!(
-            "profile template {}: 7 components",
-            template.display()
-        )),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("own entity from a profile template"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("generic profile: on"), "{stdout}");
-    assert!(
-        !stdout.contains("warning: world.profile_template"),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("zq.template"), "{stdout}");
-    std::fs::set_permissions(&template, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let (code, stdout) = check_config(&path);
-    assert_eq!(code, Some(0), "{stdout}");
-    assert_eq!(
-        stdout.matches("warning: world.profile_template").count(),
-        1,
-        "{stdout}"
-    );
-    std::fs::write(&path, lan(with(&shared, Some(&unscrubbed)))).unwrap();
-    let (code, stdout) = check_config(&path);
+/// That `check-config` (exit `code`, output `stdout`) found the fake install's one problem: its
+/// placeholder content builds no player, so troved would not start.
+fn only_the_builder_problem(code: Option<i32>, stdout: &str) {
     assert_eq!(code, Some(1), "{stdout}");
-    assert!(
-        stdout.contains("error: world.profile_template: needs every listen address on loopback"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("NOT scrubbed"), "{stdout}");
-    std::fs::write(&path, with(&captured, Some(&template))).unwrap();
-    let (code, stdout) = check_config(&path);
-    assert_eq!(code, Some(1), "{stdout}");
-    assert!(
-        stdout.contains("error: world.entry_content: the entry file is a troveps-world-entry/1"),
-        "{stdout}"
-    );
+    assert!(stdout.contains(NEEDS_THE_INSTALL), "{stdout}");
+    assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
 }
 
-/// The component stubs (docs/showcase.md, P4): the others' view of the generic profile takes them
-/// at startup and in `check-config`; without them it keeps the template's form; a broken file is
-/// refused.
+/// The configurations of before docs/refactor.md step 3.2, the built players' (`world.player`)
+/// and the generic profile's (a template, census stubs and class templates): each is refused with
+/// the keys to delete, at startup, by `check-config` and by the binary.
 #[test]
-fn component_stubs_cut_the_others_view() {
-    use std::os::unix::fs::PermissionsExt;
-
-    use troved::world::content::{OwnIds, PlayerProfile};
-
-    const STUB_MARKER: &[u8] = b"zq.stub.marker.startup";
-
+fn an_old_config_with_player_or_template_keys_is_refused_by_name() {
     let fixture = Fixture::new();
-    let content = fixture.dir.path().join("content");
-    std::fs::create_dir(&content).unwrap();
-    std::fs::set_permissions(&content, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let (shared, template) = profile::write_pair(&content, b"zq.template.marker.stubs", true);
-    let stubs = profile::write_stubs(&content, STUB_MARKER);
-    let with = |stubs: Option<&Path>| {
-        let mut keys = format!(
-            "  content: placeholder\n  entry_content: {}\n  profile_template: {}\n",
-            shared.display(),
-            template.display()
-        );
-        if let Some(stubs) = stubs {
-            keys.push_str(&format!("  component_stubs: {}\n", stubs.display()));
-        }
-        fixture
-            .config_text()
-            .replace("  content: placeholder\n", &keys)
+    let with = |keys: &str| {
+        fixture.config_text().replace(
+            "  content: placeholder\n",
+            &format!("  content: placeholder\n{keys}"),
+        )
     };
-    let prepare = |text: &str| startup::prepare(&Config::parse(text, "fixture.yaml").unwrap());
-
-    let prepared = prepare(&with(Some(&stubs))).unwrap();
-    assert_eq!(
-        prepared.component_stubs.as_ref().unwrap().summary().stubs,
-        2
-    );
-    let others = prepared
-        .assembled
-        .as_ref()
-        .unwrap()
-        .others()
-        .summary()
-        .clone();
-    assert_eq!((others.components, others.from_stubs), (7, 2));
-    // The entry content served shows the others that view, the stub of 0x84 in it.
-    let player = PlayerProfile::new("Zq", profile::STARTER, [0.5, 85.0, 0.5]);
-    let ids = OwnIds {
-        entity: 9,
-        embedded: Vec::new(),
-    };
-    let entity = prepared
-        .world_entry()
-        .unwrap()
-        .others_entity(&player, &ids, 1)
-        .unwrap();
-    let assembled = prepared.assembled.as_ref().unwrap();
-    assert_eq!(entity, assembled.others().render(&player, &ids));
-    assert!(entity.windows(STUB_MARKER.len()).any(|w| w == STUB_MARKER));
-    let debug = format!("{prepared:?}");
-    assert!(debug.contains("ComponentStubs"), "{debug}");
-    assert!(!debug.contains("zq."), "{debug}");
-    // Without stubs, the template's form throughout.
-    let prepared = prepare(&with(None)).unwrap();
-    assert!(prepared.component_stubs.is_none());
-    let others = prepared
-        .assembled
-        .as_ref()
-        .unwrap()
-        .others()
-        .summary()
-        .clone();
-    assert_eq!((others.from_stubs, others.stub_file), (0, false));
-    // A stub file trovecap did not finish.
-    let unfinished = content.join("unfinished.component-stubs.jsonl");
-    let mut lines = profile::stub_lines(&profile::synthetic_stubs(b"zq"));
-    lines.pop();
-    profile::write_lines(&unfinished, &lines);
-    let error = prepare(&with(Some(&unfinished))).unwrap_err();
-    assert!(matches!(error, StartupError::ComponentStubs(_)), "{error}");
-    assert!(
-        error.to_string().starts_with("world.component_stubs: "),
-        "{error}"
-    );
-
-    // check-config reports both, by counts.
-    let path = fixture.dir.path().join("stubs.yaml");
-    std::fs::write(&path, with(Some(&stubs))).unwrap();
-    let (code, stdout) = check_config(&path);
-    assert_eq!(code, Some(0), "{stdout}");
-    assert!(
-        stdout.contains(&format!(
-            "component stubs {}: 2 stubs of 2 component types",
-            stubs.display()
-        )),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains(
-            "other players: 7 components: 4 written per player, 1 the template's, 2 stubs"
+    for (name, keys, named) in [
+        (
+            "built.yaml",
+            "  player: built\n  starter_class: bard\n",
+            "world.player: removed key: ",
         ),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("zq."), "{stdout}");
-    std::fs::write(&path, with(None)).unwrap();
-    let (code, stdout) = check_config(&path);
-    assert_eq!(code, Some(0), "{stdout}");
-    assert!(stdout.contains("component stubs: none"), "{stdout}");
-    std::fs::write(&path, with(Some(&unfinished))).unwrap();
-    let (code, stdout) = check_config(&path);
-    assert_eq!(code, Some(1), "{stdout}");
-    assert!(
-        stdout.contains("error: world.component_stubs: "),
-        "{stdout}"
-    );
+        (
+            "template.yaml",
+            "  player: template\n",
+            "world.player: removed key: ",
+        ),
+        (
+            "generic.yaml",
+            "  profile_template: /srv/t.jsonl\n  component_stubs: /srv/s.jsonl\n  \
+             class_templates: /srv/c.jsonl\n",
+            "world.profile_template, world.component_stubs, world.class_templates: removed keys: ",
+        ),
+    ] {
+        let path = fixture.dir.path().join(name);
+        std::fs::write(&path, with(keys)).unwrap();
+        let error = Config::load(&path).unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.starts_with(&format!("{}: {named}", path.display())),
+            "{message}"
+        );
+        assert!(
+            message.contains("world.entry_content names the troveps-world-entry/2 file"),
+            "{message}"
+        );
+        let (code, stdout) = check_config(&path);
+        assert_eq!(code, Some(1), "{stdout}");
+        assert!(
+            stdout.contains(&format!("error: {}: {named}", path.display())),
+            "{stdout}"
+        );
+        assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
+        let output = Command::new(env!("CARGO_BIN_EXE_troved"))
+            .arg("--config")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(named), "{stderr}");
+    }
 }

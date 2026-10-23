@@ -1,15 +1,20 @@
 //! Admin chat commands end to end: the `!` lines of an account in `admin.chat_accounts` are
-//! answered with system lines on its AS connection; `!spawn` brings mobs into being from spawn
-//! templates for every player of its world, with their activation updates, and for those who enter
-//! later; `!despawn` takes them away; the `!` lines of anyone else, or of everyone when the list is
-//! empty, change nothing. The templates are made up (tests/support), never captured bytes.
+//! answered with system lines on its AS connection; `!spawn` brings mobs into being, born from
+//! their prefabs as the mob catalog builds them (the synthetic catalog: the counts of the observed
+//! births, no install), for every player of its world, with their activation updates, and for
+//! those who enter later; `!despawn` takes them away; the `!` lines of anyone else, or of everyone
+//! when the list is empty, change nothing. Spawn templates are made up (tests/support), never
+//! captured bytes.
 
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use trove_codec::Message;
+use trove_entity::{Change, UpdateView, Val, wires};
 use troved::protocol::{self, FAE, SPIDER};
+use troved::world::content::{BASIC_ATTACK, BIRTH_COMPONENTS, HUB_TAG, MOB_HEALTH, MobCatalog};
 
 use support::*;
 
@@ -24,10 +29,11 @@ const LATER: u64 = 900_000_000_000_503;
 /// The admin's local account id: a fresh store gives the first account it allows id 1.
 const ADMIN_ACCOUNT: i64 = 1;
 
-async fn chat_harness(templates: &[&str]) -> Harness {
+/// The admin's commands, with the synthetic mob catalog.
+async fn chat_harness() -> Harness {
     Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        spawn_templates: (!templates.is_empty()).then(|| spawn_templates(templates)),
+        mobs: Some(Arc::new(MobCatalog::synthetic())),
         ..Options::default()
     })
     .await
@@ -49,9 +55,43 @@ fn placed(at: [f32; 3], offset: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// A birth read through trove-entity's reader: the eight components of the captured births in
+/// their order, the position, the basic attack built from its prefab with the id after the mob's,
+/// the home block under the mob, a yaw, the hub's tag and the health (docs/refactor.md step 4.2).
+fn check_birth(birth: &Birth) {
+    let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
+    assert_eq!(view.wires().collect::<Vec<_>>(), BIRTH_COMPONENTS);
+    let get = |wire, num| view.component(wire).and_then(|c| c.get(0, num));
+    assert_eq!(
+        get(wires::TRANSFORM, 0),
+        Some(Val::Floats(birth.position.to_vec()))
+    );
+    let slots = view
+        .component(wires::ABILITY_SLOTS)
+        .and_then(|c| c.patch(0, 0))
+        .expect("a delta of the slots");
+    assert_eq!(slots.count, 16);
+    let [(0, Change::Update(Val::Obj(slot)))] = &slots.entries[..] else {
+        panic!("slot 0 alone: {:?}", slots.entries);
+    };
+    let ability = i64::try_from(birth.entity + 1).unwrap();
+    let Some(Val::Prefab { path, id, .. }) = slot.get(0, 0) else {
+        panic!("an ability built from its prefab: {slot:?}");
+    };
+    assert_eq!((path.as_str(), *id), (BASIC_ATTACK, ability));
+    let home: Vec<i64> = birth.position.iter().map(|v| v.floor() as i64).collect();
+    assert_eq!(get(wires::AI, 15), Some(Val::Ints(home)));
+    assert!(matches!(get(wires::AI, 26), Some(Val::F32(_))));
+    assert_eq!(
+        get(wires::TAGS, 1),
+        Some(Val::List(vec![Val::Str(HUB_TAG.to_owned())]))
+    );
+    assert_eq!(get(wires::HEALTH, 22), Some(Val::F64(MOB_HEALTH)));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
-    let harness = chat_harness(&[FAE, SPIDER]).await;
+    let harness = chat_harness().await;
     assert_eq!(
         harness.allow_and_skip(ADMIN, "Admin").await,
         ADMIN_ACCOUNT as u64
@@ -101,8 +141,13 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         command(&mut admin.as_conn, "!SPAWN Fae 2").await,
         "Spawned 2 fae beside you, shown to 2 player(s) here."
     );
-    let fae = expect_mobs(&mut watcher.world, 2).await;
-    assert_eq!(expect_mobs(&mut admin.world, 2).await, fae);
+    let births = expect_births(&mut watcher.world, 2).await;
+    births.iter().for_each(check_birth);
+    assert_eq!(expect_births(&mut admin.world, 2).await, births);
+    let fae: Vec<(u64, String, [f32; 3])> = births
+        .into_iter()
+        .map(|birth| (birth.entity, birth.asset_path, birth.position))
+        .collect();
     let entities: Vec<u64> = fae.iter().map(|(entity, _, _)| *entity).collect();
     assert_eq!(expect_activations(&mut watcher.world, 2).await, entities);
     assert_eq!(expect_activations(&mut admin.world, 2).await, entities);
@@ -113,12 +158,17 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     assert_eq!(entities[1], entities[0] + 2);
     assert!(entities[0] > admin.entity && entities[0] > watcher.entity);
 
-    // A mob S1 never showed borrows a captured birth's overrides, under its own asset path.
+    // A mob S1 never showed is born from its own prefab the same way.
     assert_eq!(
         command(&mut admin.as_conn, "!spawn tortoise").await,
         "Spawned 1 tortoise beside you, shown to 2 player(s) here."
     );
-    let tortoise = expect_mobs(&mut watcher.world, 1).await;
+    let born = expect_births(&mut watcher.world, 1).await;
+    check_birth(&born[0]);
+    let tortoise: Vec<(u64, String, [f32; 3])> = born
+        .into_iter()
+        .map(|birth| (birth.entity, birth.asset_path, birth.position))
+        .collect();
     assert_eq!(tortoise[0].1, "npc/tortoise_giant");
     assert_eq!(
         expect_activations(&mut watcher.world, 1).await,
@@ -201,38 +251,51 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawning_needs_a_template_for_the_mob() {
-    // Only the spider's birth: the fae has no template, the tortoise borrows the spider's.
-    let harness = chat_harness(&[SPIDER]).await;
-    harness.allow_and_skip(ADMIN, "Admin").await;
-    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
-    assert_eq!(
-        command(&mut admin.as_conn, "!spawn fae").await,
-        "No spawn template for fae is loaded."
-    );
-    admin.world.stays_open(Duration::from_millis(100)).await;
-    assert_eq!(
-        command(&mut admin.as_conn, "!spawn tortoise_small").await,
-        "Spawned 1 tortoise_small beside you, shown to 1 player(s) here."
-    );
-    let mob = expect_mobs(&mut admin.world, 1).await;
-    assert_eq!(mob[0].1, "npc/tortoise_small");
-    expect_activations(&mut admin.world, 1).await;
-
-    // Without any templates, `!spawn` says so and nothing reaches the world.
-    let bare = chat_harness(&[]).await;
+async fn spawning_needs_the_installs_prefab_of_the_mob() {
+    // Without a mob catalog, as on the placeholder content (R11 of docs/refactor.md), `!spawn`
+    // says so and nothing reaches the world, spawn templates or not: they are loaded, not used.
+    let bare = Harness::start_with(Options {
+        chat_accounts: vec![ADMIN_ACCOUNT],
+        spawn_templates: Some(spawn_templates(&[FAE, SPIDER])),
+        ..Options::default()
+    })
+    .await;
     bare.allow_and_skip(ADMIN, "Admin").await;
     let mut admin = enter(&bare, ADMIN, EMAIL_A, 1).await;
     assert_eq!(
         command(&mut admin.as_conn, "!spawn spider").await,
-        "No spawn templates are loaded (world.spawn_templates)."
+        "No mobs can be spawned here: troved builds them from the game's files (world.content: \
+         install), and this server runs without them."
     );
     admin.world.stays_open(Duration::from_millis(100)).await;
+
+    // A catalog from an install without the mobs' prefabs: `!spawn` names the one it lacks.
+    let empty = tempfile::tempdir().unwrap();
+    let install = trove_content::Install::open(empty.path()).unwrap();
+    let harness = Harness::start_with(Options {
+        chat_accounts: vec![ADMIN_ACCOUNT],
+        mobs: Some(Arc::new(MobCatalog::load(&install, protocol::mobs()))),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    assert_eq!(
+        command(&mut admin.as_conn, "!spawn tortoise_small 2").await,
+        "tortoise_small cannot be spawned: its prefab prefabs/npc/tortoise_small.binfab is not in \
+         the install."
+    );
+    admin.world.stays_open(Duration::from_millis(100)).await;
+    assert!(
+        command(&mut admin.as_conn, "!where")
+            .await
+            .ends_with("1 player(s) and 0 spawned mob(s) here.")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anyone_elses_commands_change_nothing() {
-    let harness = chat_harness(&[FAE]).await;
+    let harness = chat_harness().await;
     assert_eq!(
         harness.allow_and_skip(ADMIN, "Admin").await,
         ADMIN_ACCOUNT as u64
@@ -269,7 +332,7 @@ async fn anyone_elses_commands_change_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_commands_are_off_by_default() {
     let harness = Harness::start_with(Options {
-        spawn_templates: Some(spawn_templates(&[FAE])),
+        mobs: Some(Arc::new(MobCatalog::synthetic())),
         ..Options::default()
     })
     .await;
@@ -290,23 +353,29 @@ async fn chat_commands_are_off_by_default() {
     watcher.world.stays_open(Duration::from_millis(10)).await;
 }
 
-/// The real template file, once: `TROVEPS_SPAWN_TEMPLATES=<file> cargo test --release -p troved
-/// --test chat -- --ignored`. Every `!spawn` name is spawned and its messages checked for form;
-/// only counts and sizes are printed, never bytes. Without the variable it does nothing.
+/// The install's prefabs, once: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test
+/// chat the_installs_mobs_are_born_well_formed -- --nocapture`. Every `!spawn` name is born from
+/// its prefab and its messages checked for form; only counts and sizes are printed. Without the
+/// variable it does nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs a template file written by trovecap spawn-templates (TROVEPS_SPAWN_TEMPLATES)"]
-async fn real_spawn_templates_give_well_formed_messages() {
-    let Some(path) = std::env::var_os("TROVEPS_SPAWN_TEMPLATES") else {
-        eprintln!("TROVEPS_SPAWN_TEMPLATES is not set; nothing to check");
+async fn the_installs_mobs_are_born_well_formed() {
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
         return;
     };
-    let templates = std::sync::Arc::new(
-        troved::SpawnTemplates::load(std::path::Path::new(&path)).expect("the template file loads"),
-    );
-    eprintln!("loaded: {}", templates.summary());
+    let root = std::path::PathBuf::from(root);
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let mobs = Arc::new(MobCatalog::load(&install, protocol::mobs()));
+    for (mob, refusal) in mobs.refused() {
+        eprintln!("{}: {refusal}", mob.name);
+    }
     let harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        spawn_templates: Some(templates),
+        mobs: Some(mobs),
         ..Options::default()
     })
     .await;
@@ -323,45 +392,32 @@ async fn real_spawn_templates_give_well_formed_messages() {
             eprintln!("{}: {reply}", mob.name);
             continue;
         }
-        let mut sizes = Vec::new();
-        for _ in 0..2 {
-            let message = watcher
-                .world
-                .expect(protocol::messages::WorldSpawnEntity::TYPE_ID)
-                .await;
-            let shown = protocol::parse_object_spawn(&message).expect("a form-A spawn");
-            assert_eq!(shown.asset_path.as_deref(), Some(mob.asset_path));
-            assert!(shown.position.is_some(), "a transform with a position");
-            sizes.push((message.encoded_len(), shown.overrides));
+        // Both players get the births, then their activations; what the mobs do meanwhile
+        // (they wander) is skipped.
+        let births = expect_births(&mut watcher.world, 2).await;
+        for birth in &births {
+            assert_eq!(birth.asset_path, mob.asset_path);
+            check_birth(birth);
         }
-        // Whether the template had an activation shows on the wire: the next message.
-        let mut activations = 0;
-        while let Some(Read::Message(message)) =
-            watcher.world.read(Duration::from_millis(300)).await
-        {
-            let (_, len) = protocol::parse_object_activation(&message).expect("an activation");
-            activations += 1;
-            eprintln!("  activation: {} bytes", len);
-        }
-        let mut admin_seen = 0;
-        while let Some(Read::Message(_)) = admin.world.read(Duration::from_millis(50)).await {
-            admin_seen += 1;
-        }
+        let entities: Vec<u64> = births.iter().map(|birth| birth.entity).collect();
+        assert_eq!(expect_activations(&mut watcher.world, 2).await, entities);
+        assert_eq!(expect_births(&mut admin.world, 2).await, births);
+        assert_eq!(expect_activations(&mut admin.world, 2).await, entities);
+        let sizes: Vec<usize> = births.iter().map(|birth| birth.overrides.len()).collect();
         eprintln!(
-            "{}: births {:?} (message bytes, override bytes), activations {activations}, admin \
-             got {admin_seen} messages",
-            mob.name, sizes
+            "{}: births of {sizes:?} override bytes, each activated",
+            mob.name
         );
         spawned += 1;
     }
-    assert!(spawned > 0, "no mob name had a template");
+    assert_eq!(spawned, protocol::mobs().len(), "every mob is born");
     let removed = command(&mut admin.as_conn, "!despawn").await;
     eprintln!("{removed}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_switches_pvp_for_its_world() {
-    let harness = chat_harness(&[]).await;
+    let harness = chat_harness().await;
     harness.allow_and_skip(ADMIN, "Admin").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
     assert_eq!(
@@ -404,17 +460,16 @@ async fn an_admin_switches_pvp_for_its_world() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_switches_the_protection_of_its_world() {
-    use trove_codec::generated::p1_103_455 as wire;
+    use trove_codec::generated::exe_103_457 as wire;
 
-    // A captured hub entry of four synthetic ground columns, each owned by 1 (field 4).
+    // A shared hub entry of four synthetic ground columns, each owned by 1 (field 4).
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("entry.jsonl");
     let origins = [(48, 48), (64, 48), (48, 64), (64, 64)];
-    support::columns::write_entry(&entry, &origins, 40);
-    let content = troved::world::content::CapturedEntryContent::load(&entry).unwrap();
+    support::columns::write_shared_entry(&entry, &origins, 40);
     let harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        content: Some(std::sync::Arc::new(content)),
+        content: Some(support::entry::built(&entry)),
         ..Options::default()
     })
     .await;

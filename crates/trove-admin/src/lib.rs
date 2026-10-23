@@ -34,15 +34,16 @@ pub use request::{
     AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AccountResetProfileParams,
     AllowPendingParams, AuditTailParams, ImportApplyParams, ImportSkipParams, METHODS,
     PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX,
-    PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request, WorldCreateParams,
-    WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams, WorldResetParams,
-    WorldUnprotectParams,
+    PUPPET_WANDER_MAX, PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request,
+    WorldCreateParams, WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
+    WorldResetParams, WorldUnprotectParams,
 };
 pub use server::{
     Actor, AdminBackend, DEFAULT_SOCKET_PATH, SOCKET_MODE, bind_admin_socket, serve, to_result,
 };
 pub use types::{
-    Aabb, AccountId, AccountRef, AreaId, DisplayName, GlyphAccountId, ImportState, InvalidValue,
+    Aabb, AccountId, AccountRef, AreaId, ChatChannel, ChatText, ClassName, DisplayName, Emote,
+    EntityRef, GlyphAccountId, ImportState, InvalidValue, MAX_CHAT_CHARS, MAX_CLASS_NAME_CHARS,
     MAX_MOB_NAME_CHARS, MergeMode, MobName, PendingToken, Timestamp, WorldId, WorldKind, WorldName,
     WorldRef,
 };

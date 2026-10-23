@@ -1,0 +1,212 @@
+//! Every wire choice troved makes, in one place, with where it comes from.
+//!
+//! The message set, type ids and field numbers come from the schema set `exe-103-457` (generated
+//! types in `trove_codec::generated::exe_103_457`): every type the 103-457 exe registers, with the
+//! field kinds read from the exe, and the names and notes of `p1-103-455`, which is prior art P1's
+//! client-side view (docs/research/p1-message-layer.md) corrected by the S1 capture of an official
+//! session of build STABLE-103-455-A-339046 (docs/research/s2b-s7a-login-anatomy.md for the logins,
+//! docs/research/s1-gameplay-messages.md for the game). Each function says where its form comes
+//! from:
+//!
+//! - **OBSERVED**: the official server sent this form in S1 (the cited section).
+//! - **P1**: the form follows directly from what P1 checks (the cited section of
+//!   p1-message-layer.md).
+//! - **INFERRED**: chosen here to fit what S1 and P1 show where they say nothing more.
+//! - **PROVISIONAL**: a placeholder until a capture or spike S4 shows the official form; the
+//!   spike that settles it is named. Change these here, and only here.
+//!
+//! `docs/flows.md` walks through the whole conversation with trove-client, both sides, and lists
+//! what S4 must check.
+//!
+//! A few choices act on behaviour rather than on message content, so they live where they act.
+//! They are listed here so that this module stays the one index of what a capture may change:
+//!
+//! | Choice | Where | Basis |
+//! |---|---|---|
+//! | Server messages go out one per flag-0 frame, except the AS's `NET_NM` groups, which share a frame as in S1 | `net` (`Conn::send`, `Conn::send_frame`), [`login_notices`] | AS: OBSERVED (s2b-s7a section 8, all flag 0); world and map data send flag 1 officially, PROVISIONAL |
+//! | A refused login is closed without a reply | `auth` | PROVISIONAL: S1 shows no refusal |
+//! | The `NET_NM` messages go out once the client's `SD_LOGIN_FOLLOWUP` came | `auth` | OBSERVED (s2b-s7a section 1.1) |
+//! | The client constant of `AUTH_LOGIN` and `WORLD_LOGIN` is left out unread before the login is decoded ([`without_client_constant`]) | `auth`, `world::game` | INFERRED: its wire and width were lost to redaction (s2b-s7a section 2.2) |
+//! | The world handshake answers the version only; whether a login waits for this account and world, and its token, are checked at `WORLD_LOGIN` and refused with [`world_login_refused`] | `world::game` | INFERRED: P1 treats a world ack without field 0 like the AS version refusal (sections 3.2, 4.10); the refusal's form is FACT from the client's handler ([`world_login_refused`]) |
+//! | The AS connection owns a session until the world login; afterwards any open connection keeps it | `sessions` | OBSERVED: the AS stays open for the whole session (s2b-s7a section 3.4) |
+//! | The `AUTH_RESP1` token stays good for every world login of its session | `sessions` | OBSERVED (s2b-s7a section 7) |
+//! | The client's logout notice ([`logout_reason`]) ends the session cleanly | `auth` | OBSERVED (s2b-s7a section 3.4) |
+//! | A world port tells game and map-data connections apart by the first message | `world` | OBSERVED: map data goes to the world connection's IP and port (s1-capture-results section 4.1) |
+//! | `WORLD_DATA` goes out at the first channel join, or at `WORLD_READY` if no join came | `world::game` | OBSERVED order (s2b-s7a section 4.1) |
+//! | The map-data connection answers with the ack-ack at once and sends its map data [`MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent `WORLD_DATA` | `world::mapdata`, `sessions` | OBSERVED order (s2b-s7a section 4.1); the delay is INFERRED |
+//! | The map-data connection stays open until the world connection ends | [`MAP_DATA_LIFETIME`] | OBSERVED (s1-capture-results section 4.1) |
+//! | `NET_KEEPALIVE` every `timeouts.keepalive` (2 s) on the AS only, and an answer to every [`auth_ping_answer`]; none on world or map data; map data gets [`mapdata_ping`] instead | `auth`, `world::mapdata`, config | OBSERVED (s1-capture-results section 4.2) |
+//! | No client-silence limit by default (`timeouts.idle` 0) | config | INFERRED: the real client is never silent for long, but a limit would only add a way to lose it |
+//! | Dead peers are found by the transport: troved's own writes, `TCP_USER_TIMEOUT` and `SO_KEEPALIVE` after `timeouts.dead_peer` | `net` (`tune_socket`) | INFERRED: what replaces the silence limit (docs/flows.md section 1, step 11) |
+//! | A send the client takes no data of for `timeouts.idle` (60 s when off) closes the connection | `net` (`Conn::send`) | INFERRED: a client that stops reading is as lost as a silent one |
+//! | Before login, a frame above `limits.max_login_frame` ([`DEFAULT_MAX_LOGIN_FRAME`]) closes the connection unparsed | `net` (`Conn::recv`) | INFERRED: what a login holds; the largest client body in S1 was 1,424 bytes |
+//! | Messages are parsed within [`PRE_AUTH_LIMITS`] until the connection's login, within [`IN_GAME_LIMITS`] after; after the login a message whose fields do not parse is skipped, not counted as an anomaly | `net` (`Conn::recv`), typed decoding in `auth` and `world` | INFERRED; S1's client sends messages a codec may not read (s1-gameplay-messages section 8) |
+//! | What the server sends during a world entry: the official entry, cut from a capture without the own entity, its parts held as the schema set's structs where it has them, troved's ids put in and the player's own entity built | [`crate::HubEntry`] | OBSERVED: S1's entry (s2b-s7a sections 4 and 5), with which the real client enters since S4 |
+//! | Players appear on the world's spawn block as trove-world gives it (the hub's: 63, 85, 64) | `world` | OBSERVED for the hub (s1-gameplay-messages section 3.4); trove-world's terrain otherwise |
+//! | Entity ids come from trove-world's one counter for the whole process ([`trove_world::EntityIds`]): a player's and those its own entity embeds handed out at the world login, a placed object's the first time trove-world shows it to a player, a mob's and its ability's at its birth, and a class switch's new entities' when the world host makes them | `server`, trove-world `PlayerSeed::entity`, `ObjectView::entity`, `Registry::spawn_mobs`, `Registry::next_entity_id` | INFERRED: unique across worlds, known to the entry content |
+//! | The world's id on the wire is negative ([`wire_world_id`]) | `world` | OBSERVED sign; the value is INFERRED |
+//! | `MovementUpdate` ([`crate::world::net_event::movement_update`]) goes through trove-world, which applies its interest radius; the mover gets [`confirm_event`], the others [`transform_update`] | `world::game`, `world::host` | OBSERVED forms (s1-gameplay-messages section 3) |
+//! | A player's outbox holds 512 messages and 64 KiB; full, it drops movement, and on a message the client must not miss the client's world connection closes | `world::host` | ours |
+//! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
+//! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store": the class page troved builds from its class table at 0 credits (`crate::world::content::ClassPage`), an empty book for other categories, the payment methods, a class purchase answered as the class coin's grant, anything else refused in S1's form; the own update after a class switch or purchase is a built player's class rebuilt by the builder | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the book's classes FACT; the purchase of a class INFERRED from the coin's grant |
+//! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
+//! | Players arrive as [`player_full_data_of`] with the entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]: the player's own entity less what only its owner gets), and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components it builds for them ([`crate::HubEntry::class_change_components`]), never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
+//! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is not relayed | `auth`, `chat` | the system line's form OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
+//! | `!spawn` brings a mob of the mob table [`mobs`] into being for every player of the admin's world as a form-A [`object_spawn`] whose override list troved builds over the mob's own prefab ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are trove-world's decisions (docs/refactor.md step 5.2), which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, trove-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
+//!
+//! What this server never does: send `WORLD_XC_CHALLENGE` (docs/03 §2.5), invent a type id the
+//! schema does not have. Known gaps, documented instead of filled:
+//!
+//! - **Block edits, cornerstones and world changes have no wire binding.** trove-world handles
+//!   them, reachable through [`crate::world::ops::WorldOps`]; S7b and S7c find the messages
+//!   (docs/flows.md section 7). A world change request (`SD_ATLAS_JOIN`) is logged and ignored.
+//! - **Entities come from troved's builder.** The own player's `WORLD_LOCAL_PLAYER_LOADED` field
+//!   2 and the other players' entities are built by troved (`crate::world::content::PlayerBuilder`)
+//!   into the hub entry (`crate::world::content::HubEntry`), not taken from a capture.
+//!
+//! The builders are grouped by connection phase: the AS (the `auth` module), the world login
+//! (`world_login`), the map-data connection (`mapdata`), entities and their updates
+//! (`entities`), net events (`events`) and the store (`store`). Every one of them is
+//! re-exported here. How troved's own clients (the puppets) and its tests read the messages
+//! these builders make is [`crate::reading`], this module's counterpart.
+
+use trove_codec::generated::exe_103_457 as wire;
+use trove_codec::{Message, ParseLimits, RawMessage};
+
+mod auth;
+mod entities;
+mod events;
+mod mapdata;
+mod store;
+mod world_login;
+
+pub use auth::{
+    AUTH_PING_STEP, CLUSTER_NAME, GLOBAL_CHANNEL, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL,
+    LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND, REQUEST_NAME_VALUE, RESP2_TOKEN_MIN,
+    SAY_CHANNEL, SYSTEM_LINE_KIND, WORLD_CHANNEL, WORLD_INFO_FIELD_3, WORLD_INFO_FIELD_7,
+    WORLD_INFO_HUB_FIELD_6, WorldInfo, account_name, auth_handshake_accepted,
+    auth_handshake_rejected, auth_ping_answer, auth_resp1, auth_resp2, global_channel_joined,
+    keepalive, login_notices, logout_reason, net_nm, player_line, system_line, world_address,
+    world_channel_name, world_info, world_kind_number,
+};
+pub use entities::{
+    ACTIVATION_DELAY, CLASS_COMPONENT, CONVEYANCE_COMPONENT, CONVEYANCE_HIDE_REASON,
+    EQUIPMENT_COMPONENT, FAE, HEALTH_COMPONENT, MOB_MOTION_COMPONENT, Mob, MobState, ON_FOOT,
+    QUICK_SLOT_COMPONENT, SPIDER, TRANSFORM_COMPONENT, WINGS_KIND, WINGS_SLOT, build_mode_update,
+    cell_origin, conveyance_component, conveyance_kind, conveyance_update, entity_update,
+    health_component, health_update, hide_mask_component, hide_mask_update, input_update,
+    locomotion_state, mob, mob_motion_component, mob_position, mob_state, mob_transform_component,
+    mobs, object_activation, object_despawn, object_spawn, placed_object_position,
+    placed_object_spawn, placed_object_yaw, player_full_data_of, player_removed,
+    transform_component, transform_update, yaw_quaternion, zlib_unfinished,
+};
+pub use events::{
+    COMBAT_TEXT_COMPONENT_ID, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
+    HEALTH_COMPONENT_ID, HitKind, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD, begin_interaction,
+    cancel_fishing, cancel_interaction, class_switch_reply, confirm_event, cooldown_complete,
+    damage_received, end_interaction, jump_begin_relay, jump_end_relay, mob_attack, mob_motion,
+    net_event_message, on_damage_dealt, ping_answer, play_dying_effects, queue_combat_text,
+    rotation_local, set_health_local, set_velocity, start_emote, teleport_to, wings_movement,
+    world_time_sync,
+};
+pub use mapdata::{
+    CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,
+    MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_damage, column_manifest,
+    column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping, override_lists,
+};
+pub use store::{
+    ABILITY_BAR_COMPONENT, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID, STORE_COMPONENT_ID,
+    class_grant_reply, grant_complete, payment_methods, product_book_response, purchase_update,
+    store_event,
+};
+pub use world_login::{
+    PRE_CHALLENGE_FIELD_0, WORLD_LOGIN_REFUSED_CODE, post_login_ack_ack, world_handshake_accepted,
+    world_handshake_rejected, world_login_finished, world_login_refused, world_pre_challenge,
+};
+
+/// Default `limits.max_login_frame`: the largest frame troved reads before a connection has
+/// logged in, 256 KiB.
+///
+/// INFERRED. The login phase carries the handshake, then `AUTH_LOGIN` or `WORLD_LOGIN`: the Glyph
+/// ticket XML plus a few fields. The ticket of docs/research/glyph-ticket-and-handoff.md section
+/// 2.5 is under 1 KiB, and each `accountEntitlement` element adds about 330 bytes, so this fits
+/// some 750 entitlements; the largest client body in S1 was 1,424 bytes. It bounds what an
+/// unauthenticated client can make troved parse: parsing a payload of one-byte fields costs about
+/// 50 times its size (measured: a 1 MiB frame, a few KiB on the wire when deflated, took 47 MiB).
+pub const DEFAULT_MAX_LOGIN_FRAME: u32 = 256 * 1024;
+
+/// How messages are parsed before a connection has logged in (the AS handshake, login and
+/// follow-up, the world handshake and login, the map-data connection's first message):
+/// trove-codec's strict preset, 64 fields per message counting nested ones, 4 levels of nesting
+/// and 16 messages per frame, so one frame costs at most 48 KiB of field slots whatever its size.
+///
+/// INFERRED (trove-codec derives it from the schema's login messages). A real login that needs
+/// more is refused as a malformed message.
+pub const PRE_AUTH_LIMITS: ParseLimits = ParseLimits::PRE_AUTH;
+
+/// How messages are parsed once a connection has logged in: 1024 fields per message counting
+/// nested ones, 8 levels of nesting and 64 messages per frame. troved queues every message of a
+/// frame, so one frame costs at most 64 × 1024 field slots (3 MiB), against about 48 MiB for a
+/// 1 MiB frame without limits.
+///
+/// INFERRED: what the real client sends in game is small (net events of 31 to 73 bytes, pings;
+/// s1-gameplay-messages section 3). A message over the limit counts as an anomaly.
+pub const IN_GAME_LIMITS: ParseLimits = ParseLimits {
+    max_fields: 1024,
+    max_depth: 8,
+    max_messages: 64,
+};
+
+/// `AUTH_LOGIN` or `WORLD_LOGIN` without the client constant (field 3 and field 4), which troved
+/// never reads; any other message unchanged. troved decodes the logins only after this.
+///
+/// OBSERVED: one value in all five S1 logins, repeated in `SD_LOGIN_FOLLOWUP` (s2b-s7a sections
+/// 2.2 and 7). Its original wire and width were lost to redaction, so the schema's `u64` is a
+/// guess, and decoding it as one would refuse every login if the real value were negative or not
+/// an integer at all. Left out, it cannot.
+#[must_use]
+pub fn without_client_constant(mut message: RawMessage) -> RawMessage {
+    let num = match message.type_id {
+        wire::AuthLogin::TYPE_ID => 3,
+        wire::WorldLogin::TYPE_ID => 4,
+        _ => return message,
+    };
+    message.fields.retain(|field| field.num != num);
+    message
+}
+
+/// Whether a handshake's version string is the profile's version-check string.
+///
+/// S1 shows `STABLE-103-455` in upper case in all five handshakes (H11, OBSERVED, s2b-s7a
+/// section 3.3). Surrounding whitespace and case are ignored all the same, which costs the real
+/// client nothing. INFERRED: a mismatch is refused (see [`auth_handshake_rejected`]).
+#[must_use]
+pub fn version_matches(received: &str, expected: &str) -> bool {
+    received.trim().eq_ignore_ascii_case(expected.trim())
+}
+
+/// How far below zero troved's world ids start on the wire: local world `n` is `-(OFFSET + n)`.
+///
+/// INFERRED. S1's world ids are negative (-81498 for the hub, -82347 for an adventure world;
+/// s2b-s7a section 3.2) and travel as zigzag; the client sends them back in `WORLD_CHANNEL_JOIN`
+/// and finds them in the world's chat channel names. The offset keeps troved's ids in the same
+/// range and away from -1, which `NM_WORLD_INFO` field 6 uses as a marker.
+pub const WIRE_WORLD_ID_OFFSET: i64 = 80_000;
+
+/// The id of local world `local` on the wire (module docs, [`WIRE_WORLD_ID_OFFSET`]).
+#[must_use]
+pub fn wire_world_id(local: i64) -> i64 {
+    WIRE_WORLD_ID_OFFSET.saturating_add(local).saturating_neg()
+}
+
+/// Re-exported generated types of the schema set this build implements, so tests and tools use
+/// the same ids as troved.
+pub use trove_codec::generated::exe_103_457 as messages;
+
+/// The schema set whose generated types troved is written against. A profile naming another
+/// set is refused at startup: supporting it needs new generated types and a review of this
+/// module.
+pub const SCHEMA_SET: &str = "exe-103-457";
+
+#[cfg(test)]
+mod tests;

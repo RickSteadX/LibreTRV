@@ -211,6 +211,26 @@ pub(crate) fn scrub_candidates(text: &str) -> Vec<Secret<String>> {
     found
 }
 
+/// The parts of a ticket text that are the credential itself, to be scrubbed wherever else they
+/// appear: the signature and the ticket's `<token>` ([`scrub_candidates`] without the address).
+/// Empty when the XML does not parse.
+pub(crate) fn ticket_secrets(text: &str) -> Vec<Secret<String>> {
+    let parts = GlyphTicket::split(text);
+    let mut found: Vec<Secret<String>> = parts
+        .signature
+        .filter(|s| !s.is_empty())
+        .map(|s| Secret::new(s.to_owned()))
+        .into_iter()
+        .collect();
+    if let Ok(doc) = roxmltree::Document::parse(parts.xml)
+        && let Some(ticket) = child(doc.root_element(), "ticket")
+        && let Some(value) = child_text(ticket, "token")
+    {
+        found.push(Secret::new(value.to_owned()));
+    }
+    found
+}
+
 fn child<'a, 'input>(
     node: roxmltree::Node<'a, 'input>,
     name: &str,

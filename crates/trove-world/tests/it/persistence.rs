@@ -286,6 +286,7 @@ fn unreadable_edit_rows_stop_the_world_from_loading() {
         content.clone(),
         Box::new(crate::common::flat_worlds(&content.blocks)),
         crate::common::options(),
+        crate::common::ids(),
     );
     match registry.ensure_hub(&mut store) {
         Err(WorldError::CorruptChunkEdits { world, cell, .. }) => {

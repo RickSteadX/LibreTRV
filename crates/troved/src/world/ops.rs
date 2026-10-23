@@ -4,10 +4,10 @@
 //!
 //! Each operation runs trove-world's own path through the world host on the store thread, with
 //! the same checks, persistence and replication events a client message will trigger (events
-//! without a wire form are dropped, as the `world::host` module lists). The wire binding then only
-//! decodes a message into one of these calls and encodes its result. Until then tests and tools
-//! use them through [`crate::RunningServer::world_ops`]. Players are named by local account id,
-//! worlds by local world id.
+//! without a wire form are dropped, as the `world::host::encode` module lists). The wire binding
+//! then only decodes a message into one of these calls and encodes its result. Until then tests
+//! and tools use them through [`crate::RunningServer::world_ops`]. Players are named by local
+//! account id, worlds by local world id.
 
 use trove_codec::RawMessage;
 use trove_store::{AccountId, Store, WorldId};

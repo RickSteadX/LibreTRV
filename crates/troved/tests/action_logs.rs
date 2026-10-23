@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Blob, Message, RawMessage};
 use troved::world::net_event::{self, Param};
 
@@ -49,7 +49,7 @@ fn client_event(actor: u64, name: &str, params: &[Param], component: Option<u32>
         params: Blob::new("NetEventParams", net_event::encode_params(params)),
         event_name: name.to_owned(),
         event_constant: component,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }

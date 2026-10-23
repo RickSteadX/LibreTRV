@@ -40,7 +40,7 @@
 //! | AS | the logout notice `AUTH_LOGOUT {0: 1}` (exit) or `{0: 2}` (log off) before the connections close | login §3.4 (see [`Logout`]) |
 //! | world | `WORLD_HANDSHAKE {0: version, 1: "1", 2: account id, 3: email, 4: 1}`; on an accepting ack `WORLD_HANDSHAKE_DONE` | login §5 |
 //! | world | the first `WORLD_PRE_CHALLENGE` is answered with `WORLD_LOGIN {0, 1: token, 2: 1, 4: client constant, 5: nonce, 6, 7}` as a login pair, no empty frame | login §4.1, §5 |
-//! | world | `WORLD_LOGIN_FINISHED` field 0 = `00 00` refuses the login (P1, not seen in S1); field 1 is the map-data token | msg §3.2, login §5 |
+//! | world | `WORLD_LOGIN_FINISHED` field 0, a result, refuses the login with any code but 0 (FACT: the 103-457 handler `FUN_14043b5d0`; not seen in S1); field 1 is the map-data token | msg §3.2, login §5 |
 //! | mapdata | connect to the world socket's peer IP and port; `WORLD_POST_LOGIN_ACK {0: account id, 1: nonce, 2: token}` | login §5 |
 //! | mapdata | each map-data ping (0x0D5E6671) is echoed byte for byte | capture §4.2 |
 //! | mapdata | in game, `WORLD_MAP_DATA`, `MAPDATA_COLUMN_NOTICE` and `MAPDATA_BLOCK_CHANGE` are reported with their fields; the column blob is not read | s9-map-columns §1, §6 (see [`map_event`]) |
@@ -54,7 +54,8 @@
 //! | world | class switch: `SetClass (int class, uint 0)`, field 4 = 10; the replies `PlayInitSound`, `OnClassChangeComplete`, `OnSubclassChangeComplete` | game §4 (see [`class_reply`]) |
 //! | world | non-player entities arrive by `WORLD_SPAWN_ENTITY` and leave by `WORLD_ENTITY_POSITION`; players arrive by `WORLD_PLAYER_FULL_DATA`, their entity zlib-compressed in it, and leave by `WORLD_PLAYER_REMOVED` | game §5, §12.1 (see [`player_position`]) |
 //! | world | others move through `WORLD_ENTITY_UPDATE` component 0x2E; another player's class is its component 0x14 field 2 | game §3.2, §12.3 (see [`update_transform`], [`update_active_class`]) |
-//! | world | net event parameters of kinds 0, 1, 3 to 9 and 11, kind 11 a list of tagged parameters | game §3.3, s7-net-events §3.1 (see [`parse_net_event_params`]) |
+//! | world | entities and update runs are read through trove-entity, against the component schema read from the 103-457 client: an entity's bodies whole, an update's and a form-A spawn's as deltas; a body that does not read fails only itself, and the framing must read to its end | `protocol/components/p1-103-457.yaml` (see [`entity_transform`]) |
+//! | world | net event parameters through the codec troved and trove-tools share: kinds 0, 1 and 3 to 12, kind 11 a list of tagged parameters | game §3.3, s7-net-events §3.1 (see [`trove_codec::netevent`]) |
 //! | any | a server message is parsed within 2^20 fields, nested ones included, and 8 nested levels; a body over the field limit ends the session with a limit error | INFERRED (see [`MAX_FIELDS_PER_MESSAGE`]) |
 //!
 //! Integers go out by trove-codec's value rule, except that the client leaves out fields whose
@@ -64,22 +65,23 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use bytes::Bytes;
-use serde::Serialize;
-use trove_codec::wire::Reader;
+use flate2::{Decompress, FlushDecompress, Status};
+use serde::{Serialize, Serializer};
 use trove_codec::{Message, ParseLimits, RawField, RawMessage, RawValue};
+use trove_entity::{ComponentView, EntityView, UpdateView, Val};
 use trove_frame::Flag;
 use zeroize::Zeroize;
 
 use crate::config::Limits;
-use crate::entity::{Scalar, entity_components, find_component, inflate_unfinished, scalar_fields};
 use crate::event::{CellChange, ColumnBlob, Event};
 use crate::guard::{Host, is_host_name};
 use crate::identity::TestIdentity;
 use crate::trace::{Conn, FrameKind};
 
-/// The generated message types of the schema set this client speaks (`protocol/schemas/p1-103-455`).
+/// The generated message types of the schema set this client speaks
+/// (`protocol/schemas/exe-103-457`).
 /// A new schema set means a new `use` here.
-pub use trove_codec::generated::p1_103_455 as msgs;
+pub use trove_codec::generated::exe_103_457 as msgs;
 
 // ---------------------------------------------------------------------------------------------
 // Parse limits
@@ -185,6 +187,8 @@ pub enum Outgoing {
     WorldReady,
     /// `WORLD_NET_EVENT`.
     NetEvent,
+    /// `WORLD_COLUMN_REQUEST`.
+    ColumnRequest,
 }
 
 /// How each outgoing message is framed.
@@ -208,7 +212,8 @@ pub const fn framing(out: Outgoing) -> SendFraming {
         | Outgoing::ChannelJoin
         | Outgoing::ChannelJoin2
         | Outgoing::WorldReady
-        | Outgoing::NetEvent => SendFraming::Plain,
+        | Outgoing::NetEvent
+        | Outgoing::ColumnRequest => SendFraming::Plain,
     }
 }
 
@@ -233,7 +238,8 @@ pub const fn connection(out: Outgoing) -> Conn {
         | Outgoing::ChannelJoin
         | Outgoing::ChannelJoin2
         | Outgoing::WorldReady
-        | Outgoing::NetEvent => Conn::World,
+        | Outgoing::NetEvent
+        | Outgoing::ColumnRequest => Conn::World,
     }
 }
 
@@ -334,8 +340,8 @@ pub fn login_followup(account_id: u64, followup_token: Option<u64>) -> RawMessag
         account_id: Some(account_id),
         followup_token: followup_token.and_then(nonzero),
         client_constant: nonzero(CLIENT_CONSTANT),
-        unknown_4: Some(true),
-        unknown_fields: Vec::new(),
+        unknown_4: Some(1),
+        ..Default::default()
     };
     let raw = msgs::AuthSessionData::wrap(followup.clone()).to_raw();
     // The token is a session value: scrub the copies this function made.
@@ -382,8 +388,7 @@ pub fn set_language(language: &str) -> RawMessage {
 pub fn global_channel_join(channel: &str) -> RawMessage {
     msgs::AuthSessionData::wrap(msgs::ChannelJoin {
         channel_name: channel.to_owned(),
-        channel_class: None,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     })
     .to_raw()
 }
@@ -545,8 +550,10 @@ pub fn world_login(identity: &TestIdentity, resp1_token: i64, nonce: i32) -> Raw
 /// The outcome of `WORLD_LOGIN_FINISHED` (msg §3.2, login §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginFinished {
-    /// Field 0 is exactly `00 00` on wire 6: P1 treats this as a failed login. The official
-    /// failure form was not seen in S1.
+    /// Field 0, a result, carries a code other than 0: the 103-457 client's handler of the message
+    /// (`FUN_14043b5d0`) takes its failure branch on it, which raises `$GSRejectedLogin`, and reads
+    /// nothing else of the field (FACT, docs/refactor.md step 1.6). P1's refusal `00 00` reads as
+    /// code 1. The official failure was not seen in S1.
     Refused,
     /// Anything else, including a missing field 0, the official success form `{1: token}`. The
     /// token is the last field 1 of any integer wire, 0 when absent (P1 keeps the last match and
@@ -557,12 +564,18 @@ pub enum LoginFinished {
     },
 }
 
-/// Reads `WORLD_LOGIN_FINISHED` the way P1 does (msg §3.2).
+/// Reads `WORLD_LOGIN_FINISHED` as the 103-457 client does: refused when its first field 0 is a
+/// result whose code is not 0, accepted otherwise (FACT, the handler `FUN_14043b5d0`); the message
+/// arrives split under the schema set's hints, which read field 0 as a result. The token is read
+/// the way P1 reads it (msg §3.2).
 #[must_use]
 pub fn login_finished(msg: &RawMessage) -> LoginFinished {
-    let refused = msg.fields.iter().any(|f| {
-        f.num == 0 && matches!(&f.value, RawValue::Bytes(b) if b.as_ref() == [0u8, 0].as_slice())
-    });
+    let refused = msg
+        .fields
+        .iter()
+        .find(|f| f.num == 0)
+        .and_then(|f| f.value.as_result())
+        .is_some_and(|result| result.code != 0);
     if refused {
         return LoginFinished::Refused;
     }
@@ -635,6 +648,21 @@ pub fn channel_join2() -> RawMessage {
 #[must_use]
 pub fn world_ready() -> RawMessage {
     msgs::WorldReady::default().to_raw()
+}
+
+/// `WORLD_COLUMN_REQUEST {0: x, 1: z}`, on the world connection: the real client asks for the map
+/// column at that origin when it lacks it while it holds the four beside it, 2.5 s after it saw
+/// the gap and again while the gap lasts (FACT, its builder `FUN_140525c60`,
+/// docs/research/protocol-map/world.md section 2.4). Not in S1, so whether it leaves a 0 out is
+/// UNKNOWN; here it does, as the official encoders do (game §8.3).
+#[must_use]
+pub fn column_request(x: i32, z: i32) -> RawMessage {
+    msgs::WorldColumnRequest {
+        unknown_0: nonzero(x),
+        unknown_1: nonzero(z),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
 }
 
 /// P1 sends `WORLD_READY` this long after the first `WORLD_DATA` unless `WORLD_MAP_DATA` made it
@@ -843,8 +871,16 @@ impl Vec3 {
         Some(Self::new(f(0)?, f(4)?, f(8)?))
     }
 
-    fn from_array([x, y, z]: [f32; 3]) -> Self {
+    /// From `[x, y, z]`, as a `vec3f` parameter holds it ([`NetParam::Vec3f`]).
+    #[must_use]
+    pub const fn from_array([x, y, z]: [f32; 3]) -> Self {
         Self::new(x, y, z)
+    }
+
+    /// `[x, y, z]`, as a `vec3f` parameter holds it ([`NetParam::Vec3f`]).
+    #[must_use]
+    pub const fn to_array(self) -> [f32; 3] {
+        [self.x, self.y, self.z]
     }
 }
 
@@ -882,74 +918,76 @@ pub struct Transform {
 
 /// The component type of an entity's transform (game §3.2, §12.3; p4 §4.5 counts it among the
 /// most common prefab components).
-pub const TRANSFORM_COMPONENT: u64 = 0x2E;
+pub use trove_entity::wires::TRANSFORM as TRANSFORM_COMPONENT;
 
 /// The component type of a player's per-class data, whose field 2 is the active class (game §4.3,
 /// §12.3).
-pub const CLASS_COMPONENT: u64 = 0x14;
+pub use trove_entity::wires::CLASS as CLASS_COMPONENT;
 
-/// Reads a transform component body: `{0: position f32[3], 1: velocity f32[3], 3: f32, 4: f32, 5:
-/// uint, 6: rotation f32[4]}` (game §3.2, §12.3). A position-only update is 32 bytes and a
-/// rotation-only one 34 to 36 (OBSERVED), so every part is optional. `None` when none is present.
-fn transform_of(body: &[u8]) -> Option<Transform> {
-    let mut transform = Transform::default();
-    for (field, value) in scalar_fields(body) {
-        match field {
-            0 => transform.position = value.f32s::<3>().map(Vec3::from_array),
-            1 => transform.velocity = value.f32s::<3>().map(Vec3::from_array),
-            6 => transform.rotation = value.f32s::<4>(),
-            _ => {}
-        }
-    }
+// Entities and component runs are read through trove-entity, against the component schema read
+// from the client (`protocol/components/p1-103-457.yaml`): an entity's bodies whole, an update's
+// and a form-A spawn's as deltas, each field wherever its body holds it. A body the grammar cannot
+// read fails only itself (`EntityView::parse_lenient`, `UpdateView::parse_lenient`), while the
+// framing of the entity or the run must parse to its end. What the client makes of the fields
+// stays here.
+
+/// Reads a transform component: in the schema `{0: position vector3, 1: velocity vector3, 3:
+/// float, 4: float, 5: bool, 6: rotation quaternion}`, OBSERVED as fixed arrays of `f32` (game
+/// §3.2, §12.3). A position-only update is 32 bytes and a rotation-only one 34 to 36 (OBSERVED), so
+/// every part is optional, and a part counts only with the number of floats its type holds. `None`
+/// when none is present.
+fn transform_of(component: &ComponentView<'_>) -> Option<Transform> {
+    let floats = |num| match component.get(0, num)? {
+        Val::Floats(values) => Some(values),
+        _ => None,
+    };
+    let transform = Transform {
+        position: floats(0)
+            .and_then(|values| values.try_into().ok())
+            .map(Vec3::from_array),
+        velocity: floats(1)
+            .and_then(|values| values.try_into().ok())
+            .map(Vec3::from_array),
+        rotation: floats(6).and_then(|values| values.try_into().ok()),
+    };
     (transform != Transform::default()).then_some(transform)
 }
 
 /// The transform of an entity container (`WORLD_LOCAL_PLAYER_LOADED` field 2, a spawn's blob):
-/// `[kind][zigzag id][uleb length][components]` (game §5, §12.2). Spawn blobs of kind 0x2E and
-/// 0x56 use another layout (game §5) and yield `None`, as does any other blob that does not frame.
+/// `[kind][zigzag id][uleb length][components]` (game §5, §12.2), its bodies read whole. `None`
+/// for a blob that does not frame as an entity, such as the spawn blobs game §5 saw with kind
+/// bytes 0x2E and 0x56: a bare run of components over the prefab of field 2 (FACT,
+/// docs/research/protocol-map/entities.md section 8), which [`parse_spawn`] reads as an update's.
 #[must_use]
 pub fn entity_transform(entity: &[u8]) -> Option<Transform> {
-    transform_of(find_component(
-        entity_components(entity)?,
-        TRANSFORM_COMPONENT,
-    )?)
+    let entity = EntityView::parse_lenient(entity).ok()?;
+    transform_of(entity.component(TRANSFORM_COMPONENT)?)
 }
 
-/// The transform in `WORLD_ENTITY_UPDATE` field 1, a run of components (game §3.2). The official
-/// server moves other entities this way, and never names the receiving client's own entity in one.
+/// The transform in `WORLD_ENTITY_UPDATE` field 1, a run of components read as deltas (game §3.2).
+/// The official server moves other entities this way, and never names the receiving client's own
+/// entity in one.
 #[must_use]
 pub fn update_transform(components: &[u8]) -> Option<Transform> {
-    transform_of(find_component(components, TRANSFORM_COMPONENT)?)
+    let update = UpdateView::parse_lenient(components).ok()?;
+    transform_of(update.component(TRANSFORM_COMPONENT)?)
 }
 
-/// The active class in `WORLD_ENTITY_UPDATE` field 1: field 2 of component 0x14, a zigzag integer
-/// (game §12.3, `active_class_id = unzig(0x14.f2)`). The official server tells the other players
-/// about a class switch only through this update (game §4.3).
+/// The active class in `WORLD_ENTITY_UPDATE` field 1: field 2 of component 0x14, in the schema an
+/// enum, a zigzag integer (game §12.3, `active_class_id = unzig(0x14.f2)`). The official server
+/// tells the other players about a class switch only through this update (game §4.3).
 ///
-/// INFERRED and partial: the entity reader stops at the first vector or map (see `entity.rs`), and
-/// the full component holds vectors in fields 0 and 1 before field 2, so this reads field 2 only
-/// when nothing of that kind comes first, as in an update that carries the class alone, or the
-/// two fields 2 and 6 other players' entities carry. Field 2 is a zigzag integer: written with
-/// token `20` in the official component (OBSERVED in every 0x14 of S1, docs/research/
-/// showcase-profile-template.md section 7) and `22` by troved's class-only update.
+/// Field 2 reads wherever the body holds it, behind the vectors of fields 0 and 1 too, which the
+/// whole component holds before it. It is written with token `20` in the official component
+/// (OBSERVED in every 0x14 of S1, docs/research/showcase-profile-template.md section 7) and in
+/// the bodies troved builds; the token `22`, a zigzag of wire type 2, which troved wrote before it
+/// followed the official form, reads by its wire type.
 #[must_use]
 pub fn update_active_class(components: &[u8]) -> Option<i64> {
-    let body = find_component(components, CLASS_COMPONENT)?;
-    scalar_fields(body).find_map(|(field, value)| match (field, value) {
-        (2, Scalar::Int(class)) => Some(class),
-        (2, Scalar::Uint(zigzag)) => Some(unzigzag(zigzag)),
+    let update = UpdateView::parse_lenient(components).ok()?;
+    match update.component(CLASS_COMPONENT)?.get(0, 2)? {
+        Val::Int(class) => Some(class),
         _ => None,
-    })
-}
-
-/// The integer a zigzag varint holds.
-fn unzigzag(value: u64) -> i64 {
-    // The low bit is the sign, the rest the magnitude (`(n << 1) ^ (n >> 63)` reversed).
-    let magnitude = i64::try_from(value >> 1).unwrap_or(i64::MAX);
-    if value & 1 == 0 {
-        magnitude
-    } else {
-        -magnitude - 1
     }
 }
 
@@ -990,7 +1028,7 @@ pub struct SpawnInfo {
     pub position: Option<Vec3>,
 }
 
-/// The event of a map-data message: a column (`WORLD_MAP_DATA`), an unload notice
+/// The event of a map-data message: a column (`WORLD_MAP_DATA`), an owner notice
 /// (`MAPDATA_COLUMN_NOTICE`) or a block change (`MAPDATA_BLOCK_CHANGE`), in the forms of
 /// `docs/research/s9-map-columns.md` sections 1 and 6 (OBSERVED in the s1b capture). `None` for any
 /// other message, or one that does not parse; a block change whose lists do not line up is `None`
@@ -1102,6 +1140,38 @@ pub fn player_position(msg: &RawMessage, max_inflated: usize) -> Option<Vec3> {
     entity_transform(&inflate_unfinished(stream, max_inflated)?)?.position
 }
 
+/// How much the output of [`inflate_unfinished`] grows at a time.
+const INFLATE_STEP: usize = 64 * 1024;
+
+/// Inflates a zlib stream that may be unfinished, as the official server writes another player's
+/// entity: header, deflate blocks, a sync flush and no end (game §12.1). `None` when the stream is
+/// broken, when input is left that does not inflate, or when the output would exceed `max` bytes.
+fn inflate_unfinished(stream: &[u8], max: usize) -> Option<Vec<u8>> {
+    let mut inflater = Decompress::new(true);
+    let mut out = Vec::new();
+    loop {
+        if out.len() == out.capacity() {
+            // Full: grow within the bound, or give up when the bound is reached.
+            let room = max.checked_sub(out.len()).filter(|&room| room > 0)?;
+            out.reserve_exact(room.min(out.len().max(INFLATE_STEP)));
+        }
+        let consumed = usize::try_from(inflater.total_in()).ok()?;
+        let input = stream.get(consumed..)?;
+        let before = (inflater.total_in(), inflater.total_out());
+        let status = inflater
+            .decompress_vec(input, &mut out, FlushDecompress::Sync)
+            .ok()?;
+        if status == Status::StreamEnd {
+            return Some(out);
+        }
+        if (inflater.total_in(), inflater.total_out()) == before {
+            // No progress with room to spare: done if every byte was read.
+            let read = usize::try_from(inflater.total_in()).ok()?;
+            return (read == stream.len()).then_some(out);
+        }
+    }
+}
+
 /// `WORLD_ENTITY_UPDATE {0: entity id, 1: components}` (game §3.2).
 #[must_use]
 pub fn entity_update(msg: &RawMessage) -> Option<(u64, &Bytes)> {
@@ -1196,77 +1266,24 @@ pub fn class_number(name: &str) -> Option<i64> {
         .map(|(number, _)| *number)
 }
 
-/// Most parameters read from a received event; more makes it unreadable (ours).
-pub const MAX_NET_EVENT_PARAMS: usize = 64;
-
-/// Most parameters read from a received event counting those inside lists (ours).
-pub const MAX_NET_EVENT_PARAMS_IN_ALL: usize = 4096;
-
-/// Deepest nesting of lists read from a received event, a list at the top being depth 1 (ours).
-pub const MAX_NET_EVENT_LIST_DEPTH: usize = 8;
-
-/// One parameter of a `NetEventParams` blob, by kind (msg §1.11, `blobs.yaml`, game §3.3).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum NetParam {
-    /// Kind 0: a signed integer, zigzag varint.
-    Int(i64),
-    /// Kind 1: an unsigned integer or a bool, varint.
-    Uint(u64),
-    /// Kind 3: a signed 64-bit integer, 8 bytes little-endian.
-    Int64(i64),
-    /// Kind 4: a string, varint length and bytes.
-    Text(String),
-    /// Kind 5: an `f32`, 4 bytes little-endian.
-    F32(f32),
-    /// Kind 6: an `f64`, 8 bytes little-endian.
-    F64(f64),
-    /// Kind 7: three `f32`, 12 bytes little-endian.
-    Vec3f(Vec3),
-    /// Kind 8: three zigzag varints.
-    Vec3([i64; 3]),
-    /// Kind 9: a unit quaternion, four `f32` little-endian (game §3.3: every `SetRotationLocal`).
-    Quaternion([f32; 4]),
-    /// Kind 11: a list, the count as a tagged kind-1 parameter (`02 <n>`), then that many tagged
-    /// parameters of any kind (docs/research/s7-net-events.md section 3.1: `Deconstruct`,
-    /// `DamageBlocks`).
-    List(Vec<NetParam>),
-}
-
-impl NetParam {
-    fn kind(&self) -> i64 {
-        match self {
-            Self::Int(_) => 0,
-            Self::Uint(_) => 1,
-            Self::Int64(_) => 3,
-            Self::Text(_) => 4,
-            Self::F32(_) => 5,
-            Self::F64(_) => 6,
-            Self::Vec3f(_) => 7,
-            Self::Vec3(_) => 8,
-            Self::Quaternion(_) => 9,
-            Self::List(_) => 11,
-        }
-    }
-
-    /// The value as a signed integer, for the integer kinds.
-    #[must_use]
-    pub fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Int(value) | Self::Int64(value) => Some(*value),
-            Self::Uint(value) => i64::try_from(*value).ok(),
-            _ => None,
-        }
-    }
-}
+/// One parameter of a `NetEventParams` blob (msg §1.11, `blobs.yaml`, game §3.3): the codec
+/// troved and trove-tools use too, [`trove_codec::netevent`], with its limits. A text is a
+/// [`trove_codec::Secret`], which `Debug` never shows.
+pub use trove_codec::netevent::Param as NetParam;
 
 /// A named game event the client sends: `WORLD_NET_EVENT` (msg §3.2). The actor is always the
 /// player's own entity.
+///
+/// In JSON, for traces, each parameter is `{"kind": …, "value": …}` (a `vec3f` an `{x, y, z}`
+/// object, a list an array of parameters), the shape of the client's own parameter type before
+/// the codec was shared; a text gives its length only, `{"kind": "text", "len": 6}`, and a
+/// Result its code and its text's length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NetEvent {
     /// The event name, e.g. `SetClass`.
     pub name: String,
     /// The parameters, in order.
+    #[serde(serialize_with = "params_json")]
     pub params: Vec<NetParam>,
     /// Field 4, the per-name constant; omitted when `None`.
     pub constant: Option<u32>,
@@ -1294,8 +1311,8 @@ impl NetEvent {
         Self {
             name: MOVEMENT_UPDATE.to_owned(),
             params: vec![
-                NetParam::Vec3f(step.position),
-                NetParam::Vec3f(step.velocity),
+                NetParam::Vec3f(step.position.to_array()),
+                NetParam::Vec3f(step.velocity.to_array()),
                 NetParam::F64(clock),
                 NetParam::F32(interval),
             ],
@@ -1304,141 +1321,56 @@ impl NetEvent {
     }
 }
 
-/// Writes a `NetEventParams` blob: `[kind as zigzag varint][value]` pairs, no count, no
-/// terminator (msg §1.11). An empty list gives an empty blob, as P1's encoder writes it.
-#[must_use]
-pub fn net_event_params(params: &[NetParam]) -> Vec<u8> {
-    let mut out = trove_codec::wire::Writer::with_capacity(4 * params.len());
-    for param in params {
-        out.zigzag(param.kind());
+/// [`NetEvent::params`] in JSON (see [`NetEvent`]).
+fn params_json<S: Serializer>(params: &[NetParam], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(params.iter().map(ParamJson::from))
+}
+
+/// One parameter in JSON, `{"kind": …, "value": …}`: the shape the client's own parameter type
+/// had, with a text and a Result's text by their length.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ParamJson {
+    Int { value: i64 },
+    Uint { value: u64 },
+    Int64 { value: i64 },
+    Text { len: usize },
+    F32 { value: f32 },
+    F64 { value: f64 },
+    Vec3f { value: Vec3 },
+    Vec3 { value: [i64; 3] },
+    Quaternion { value: [f32; 4] },
+    Color4 { value: [u8; 4] },
+    List { value: Vec<ParamJson> },
+    Matrix { value: [f32; 9] },
+    Result { code: i64, len: usize },
+}
+
+impl From<&NetParam> for ParamJson {
+    fn from(param: &NetParam) -> Self {
         match param {
-            NetParam::Int(value) => {
-                out.zigzag(*value);
-            }
-            NetParam::Uint(value) => {
-                out.varint(*value);
-            }
-            NetParam::Int64(value) => {
-                out.bytes(&value.to_le_bytes());
-            }
-            NetParam::Text(text) => {
-                out.length_delimited(text.as_bytes());
-            }
-            NetParam::F32(value) => {
-                out.bytes(&value.to_le_bytes());
-            }
-            NetParam::F64(value) => {
-                out.bytes(&value.to_le_bytes());
-            }
-            NetParam::Vec3f(value) => {
-                out.bytes(&value.to_le_bytes());
-            }
-            NetParam::Vec3(values) => {
-                for value in values {
-                    out.zigzag(*value);
-                }
-            }
-            NetParam::Quaternion(values) => {
-                for value in values {
-                    out.bytes(&value.to_le_bytes());
-                }
-            }
-            NetParam::List(items) => {
-                // The count as a tagged kind-1 parameter, then the entries.
-                out.bytes(&net_event_params(&[NetParam::Uint(items.len() as u64)]));
-                out.bytes(&net_event_params(items));
-            }
+            NetParam::Int(value) => Self::Int { value: *value },
+            NetParam::Uint(value) => Self::Uint { value: *value },
+            NetParam::Int64(value) => Self::Int64 { value: *value },
+            NetParam::Text(text) => Self::Text { len: text.len() },
+            NetParam::F32(value) => Self::F32 { value: *value },
+            NetParam::F64(value) => Self::F64 { value: *value },
+            NetParam::Vec3f(value) => Self::Vec3f {
+                value: Vec3::from_array(*value),
+            },
+            NetParam::Vec3(value) => Self::Vec3 { value: *value },
+            NetParam::Quat(value) => Self::Quaternion { value: *value },
+            NetParam::Color4(value) => Self::Color4 { value: *value },
+            NetParam::List(entries) => Self::List {
+                value: entries.iter().map(Self::from).collect(),
+            },
+            NetParam::Matrix(value) => Self::Matrix { value: *value },
+            NetParam::Result { code, text } => Self::Result {
+                code: *code,
+                len: text.len(),
+            },
         }
     }
-    out.into_vec()
-}
-
-/// Reads a `NetEventParams` blob leniently: `None` for a kind this client does not read (2, 10, 12
-/// and up, negative), a cut-short value, a list that is malformed, longer than its blob could hold
-/// or nested deeper than [`MAX_NET_EVENT_LIST_DEPTH`], or more than [`MAX_NET_EVENT_PARAMS`]
-/// parameters ([`MAX_NET_EVENT_PARAMS_IN_ALL`] counting those in lists). Never panics. S1's and
-/// s1b's 337,318 net events use kinds 0, 1, 3 to 9 and 11 only, kind 11 a list (game §3.3,
-/// s7-net-events §3.1).
-#[must_use]
-pub fn parse_net_event_params(blob: &[u8]) -> Option<Vec<NetParam>> {
-    let mut reader = Reader::new(blob);
-    let mut budget = MAX_NET_EVENT_PARAMS_IN_ALL;
-    let mut params = Vec::new();
-    while !reader.is_empty() {
-        if params.len() >= MAX_NET_EVENT_PARAMS {
-            return None;
-        }
-        params.push(net_event_param(&mut reader, blob, 0, &mut budget)?);
-    }
-    Some(params)
-}
-
-/// One tagged parameter, `depth` lists deep, taking one of `budget`.
-fn net_event_param(
-    reader: &mut Reader<'_>,
-    blob: &[u8],
-    depth: usize,
-    budget: &mut usize,
-) -> Option<NetParam> {
-    *budget = budget.checked_sub(1)?;
-    let param = match reader.read_zigzag().ok()? {
-        0 => NetParam::Int(reader.read_zigzag().ok()?),
-        1 => NetParam::Uint(reader.read_varint().ok()?),
-        3 => NetParam::Int64(i64::from_le_bytes(fixed(reader, 8)?.try_into().ok()?)),
-        4 => {
-            let range = reader.read_length_delimited().ok()?;
-            let bytes = blob.get(range)?;
-            NetParam::Text(
-                String::from_utf8_lossy(bytes)
-                    .chars()
-                    .take(MAX_NAME_LEN)
-                    .collect(),
-            )
-        }
-        5 => NetParam::F32(f32::from_le_bytes(fixed(reader, 4)?.try_into().ok()?)),
-        6 => NetParam::F64(f64::from_le_bytes(fixed(reader, 8)?.try_into().ok()?)),
-        7 => NetParam::Vec3f(Vec3::from_le_bytes(fixed(reader, 12)?)?),
-        8 => NetParam::Vec3(zigzag3(reader)?),
-        9 => {
-            let bytes = fixed(reader, 16)?;
-            let mut values = [0f32; 4];
-            for (value, chunk) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
-                *value = f32::from_le_bytes(*chunk);
-            }
-            NetParam::Quaternion(values)
-        }
-        11 if depth < MAX_NET_EVENT_LIST_DEPTH => {
-            // The count is a tagged kind-1 parameter; each entry takes at least two bytes, so a
-            // count the blob or the budget cannot hold is refused before allocating.
-            if reader.read_zigzag().ok()? != 1 {
-                return None;
-            }
-            let count = usize::try_from(reader.read_varint().ok()?).ok()?;
-            if count > reader.remaining() / 2 || count > *budget {
-                return None;
-            }
-            let mut items = Vec::with_capacity(count);
-            for _ in 0..count {
-                items.push(net_event_param(reader, blob, depth + 1, budget)?);
-            }
-            NetParam::List(items)
-        }
-        _ => return None,
-    };
-    Some(param)
-}
-
-/// `len` bytes of a parameter, or `None` when the blob ends first.
-fn fixed<'a>(reader: &mut Reader<'a>, len: usize) -> Option<&'a [u8]> {
-    reader.read_slice(len).ok()
-}
-
-fn zigzag3(reader: &mut Reader<'_>) -> Option<[i64; 3]> {
-    Some([
-        reader.read_zigzag().ok()?,
-        reader.read_zigzag().ok()?,
-        reader.read_zigzag().ok()?,
-    ])
 }
 
 /// `WORLD_NET_EVENT {0: actor, 1: params, 2: name, 4: constant}` (msg §3.2, game §3.1): integers
@@ -1447,10 +1379,13 @@ fn zigzag3(reader: &mut Reader<'_>) -> Option<[i64; 3]> {
 pub fn net_event(actor: u64, event: &NetEvent) -> RawMessage {
     msgs::WorldNetEvent {
         entity_id: actor,
-        params: trove_codec::Blob::new("NetEventParams", net_event_params(&event.params)),
+        params: trove_codec::Blob::new(
+            "NetEventParams",
+            trove_codec::netevent::encode_params(&event.params),
+        ),
         event_name: event.name.clone(),
         event_constant: event.constant,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw()
 }
@@ -1485,7 +1420,10 @@ pub fn class_reply(msg: &RawMessage) -> Option<(u64, ClassReply)> {
             let RawValue::Bytes(blob) = &msg.field(1)?.value else {
                 return None;
             };
-            let class = parse_net_event_params(blob)?.first()?.as_i64()?;
+            let class = trove_codec::netevent::parse_params(blob)
+                .ok()?
+                .first()?
+                .as_i64()?;
             ClassReply::InitSound { class }
         }
         ON_CLASS_CHANGE_COMPLETE => ClassReply::ChangeComplete,
@@ -1497,6 +1435,8 @@ pub fn class_reply(msg: &RawMessage) -> Option<(u64, ClassReply)> {
 
 #[cfg(test)]
 mod tests {
+    use trove_entity::{Body, Delta, UpdateBuilder};
+
     use super::*;
 
     fn hex(text: &str) -> Vec<u8> {
@@ -1511,16 +1451,30 @@ mod tests {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 
-    /// A transform component (0x2E) with a position and a rotation, framed as a component.
+    /// A transform component (0x2E) with a position and a rotation, built with trove-entity's
+    /// `Body` and framed as a component: the form of game §3.2, which
+    /// `the_transform_fixture_is_the_observed_form` pins.
     fn transform_component(position: Vec3) -> Vec<u8> {
+        let mut transform = Body::new(TRANSFORM_COMPONENT).expect("in the schema");
+        transform
+            .set(0, Val::Floats(position.to_array().to_vec()))
+            .and_then(|transform| transform.set(6, Val::Floats(vec![0.0, 0.0, 0.0, 1.0])))
+            .expect("a vector3 and a quaternion");
+        UpdateBuilder::new().push(&transform).bytes()
+    }
+
+    #[test]
+    fn the_transform_fixture_is_the_observed_form() {
+        // game §3.2: the position `0c 34` and three f32, the rotation `6c 44` and four, `1e`.
+        let position = Vec3::new(63.5, 85.0, 64.5);
         let mut body = vec![0x0c, 0x34];
         body.extend(position.to_le_bytes());
         body.extend([0x6c, 0x44]);
         body.extend(f32s(&[0.0, 0.0, 0.0, 1.0]));
         body.push(0x1e);
-        let mut out = vec![0x2e, u8::try_from(body.len()).expect("short")];
-        out.extend(body);
-        out
+        let mut observed = vec![0x2e, u8::try_from(body.len()).expect("short")];
+        observed.extend(body);
+        assert_eq!(transform_component(position), observed);
     }
 
     fn world_info(address: &str, world_id: Option<i64>) -> msgs::NmWorldInfo {
@@ -1531,7 +1485,7 @@ mod tests {
             world_kind: Some(10),
             unknown_6: Some(-1),
             unknown_7: Some(32),
-            unknown_fields: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -1601,7 +1555,7 @@ mod tests {
         let resp2 = msgs::AuthResp2 {
             followup_token: Some(77),
             unknown_2: Some(99),
-            unknown_fields: Vec::new(),
+            ..Default::default()
         }
         .to_raw();
         assert_eq!(
@@ -1622,7 +1576,7 @@ mod tests {
         assert_eq!(followup.account_id, Some(12_345_678));
         assert_eq!(followup.followup_token, Some(77));
         assert_eq!(followup.client_constant, Some(CLIENT_CONSTANT));
-        assert_eq!(followup.unknown_4, Some(true));
+        assert_eq!(followup.unknown_4, Some(1));
         // Without a token the field is left out; a negative one is not a token.
         let bare = login_followup(1, None);
         let msgs::AuthSessionDataInner::SdLoginFollowup(followup) =
@@ -1732,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn resp1_and_login_finished_follow_p1() {
+    fn resp1_and_login_finished_follow_p1_and_the_exe() {
         let resp1 = RawMessage {
             type_id: msgs::AuthResp1::TYPE_ID,
             fields: vec![
@@ -1750,15 +1704,42 @@ mod tests {
             type_id: msgs::WorldLoginFinished::TYPE_ID,
             fields,
         };
+        let result = |code| {
+            let text = Bytes::new();
+            RawField::new(
+                0,
+                RawValue::Result(Box::new(trove_codec::ResultValue { code, text })),
+            )
+        };
         assert_eq!(
-            login_finished(&finished(vec![RawField::bytes(0, vec![0u8, 0])])),
-            LoginFinished::Refused
+            login_finished(&finished(vec![result(1), RawField::uint(1, 0)])),
+            LoginFinished::Refused,
+            "troved's refusal"
         );
+        assert_eq!(
+            login_finished(&finished(vec![result(-7)])),
+            LoginFinished::Refused,
+            "any code but 0"
+        );
+        assert_eq!(
+            login_finished(&finished(vec![result(0), RawField::uint(1, 7)])),
+            LoginFinished::Accepted { token: 7 },
+            "code 0 goes on"
+        );
+        // P1's refusal, the bytes `00 00`, as a session splits it under the set's hints: code 1,
+        // then a stray field 0 on wire 0.
+        let p1 = finished(vec![RawField::bytes(0, vec![0u8, 0])])
+            .encode()
+            .expect("encodes");
+        let p1 = RawMessage::parse_hinted(p1, &msgs::HINTS).expect("parses under the hints");
+        assert_eq!(p1.fields.len(), 2);
+        assert_eq!(login_finished(&p1), LoginFinished::Refused);
         assert_eq!(
             login_finished(&finished(vec![RawField::uint(1, 7)])),
             LoginFinished::Accepted { token: 7 },
             "the official success form"
         );
+        // A field 0 that is no result, which a split under the hints never gives, is no refusal.
         assert_eq!(
             login_finished(&finished(vec![
                 RawField::bytes(0, vec![0u8, 1]),
@@ -1799,7 +1780,7 @@ mod tests {
         let typed = msgs::WorldLocalPlayerLoaded {
             entity_id: 4242,
             own_entity: Some(trove_codec::Blob::new("ReflectionBody", entity.clone())),
-            unknown_fields: vec![],
+            ..Default::default()
         }
         .to_raw();
         assert_eq!(local_player_entity(&typed), Some(4242));
@@ -1907,7 +1888,7 @@ mod tests {
         let mut components = vec![0x14, 0x03, 0x22, 0x0e, 0x1e];
         components.extend(transform_component(position));
         let update = msgs::WorldEntityUpdate {
-            entity_or_container_id: RawValue::Varint(88),
+            entity_or_container_id: 88,
             state: Bytes::from(components.clone()),
             unknown_fields: vec![],
         }
@@ -1923,10 +1904,100 @@ mod tests {
         assert_eq!(update_active_class(&official), Some(6));
         let negative = [0x14, 0x03, 0x20, 0x01, 0x1e];
         assert_eq!(update_active_class(&negative), Some(-1));
-        // A class component whose vectors come first is not read (see `update_active_class`).
-        let full = [0x14, 0x06, 0x0e, 0x00, 0x00, 0x22, 0x0e, 0x1e];
-        assert_eq!(update_active_class(&full), None);
-        assert_eq!(update_transform(&full), None);
+
+        // Field 2 behind the vectors before it: the whole component, as a built player's entity
+        // and the switcher's own update carry it, and a delta that changes a level first. The
+        // reader before step 6.1 of docs/refactor.md stopped at the first vector and read no
+        // class from either.
+        let mut progress = Body::new(CLASS_COMPONENT).expect("in the schema");
+        progress
+            .set(0, Val::List(vec![Val::Int(1); 18]))
+            .and_then(|progress| progress.set(1, Val::List(vec![Val::Int(0); 18])))
+            .and_then(|progress| progress.set(2, Val::Int(11)))
+            .and_then(|progress| progress.set(4, Val::List(vec![Val::Int(1); 18])))
+            .expect("the class progression's fields");
+        assert_eq!(progress.encode()[0], 0x3e, "field 0's vector comes first");
+        let whole = UpdateBuilder::new().push(&progress).bytes();
+        assert_eq!(update_active_class(&whole), Some(11));
+        let mut switched = Delta::new(CLASS_COMPONENT).expect("in the schema");
+        switched
+            .set_index(0, 18, 11, Val::Int(2))
+            .and_then(|switched| switched.set(2, Val::Int(11)))
+            .expect("a level and the class");
+        assert_eq!(switched.encode()[0], 0x3e, "field 0's vector comes first");
+        let delta = UpdateBuilder::new().push_delta(&switched).bytes();
+        assert_eq!(update_active_class(&delta), Some(11));
+
+        // A body that does not read fails only itself; a run that does not frame to its end gives
+        // nothing, not even the components before the break.
+        let mut broken = vec![0x14, 0x02, 0x20, 0x8c];
+        broken.extend(transform_component(position));
+        assert_eq!(update_active_class(&broken), None);
+        assert_eq!(
+            update_transform(&broken).and_then(|transform| transform.position),
+            Some(position)
+        );
+        let cut = &components[..components.len() - 1];
+        assert_eq!(update_active_class(cut), None);
+        assert_eq!(update_transform(cut), None);
+    }
+
+    /// `data` as the official server writes a player's entity: zlib header `78 01`, deflate, a
+    /// sync flush, no end.
+    fn unfinished(data: &[u8]) -> Vec<u8> {
+        let mut deflater = flate2::Compress::new(flate2::Compression::fast(), true);
+        let mut out = Vec::with_capacity(data.len() + 64);
+        deflater
+            .compress_vec(data, &mut out, flate2::FlushCompress::Sync)
+            .expect("compresses");
+        out
+    }
+
+    #[test]
+    fn unfinished_streams_inflate_within_the_bound() {
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let stream = unfinished(&data);
+        assert_eq!(&stream[..2], [0x78, 0x01]);
+        assert_eq!(inflate_unfinished(&stream, 1 << 20), Some(data.clone()));
+        assert_eq!(
+            inflate_unfinished(&stream, data.len()),
+            None,
+            "at the bound"
+        );
+        assert_eq!(inflate_unfinished(&stream, 1000), None);
+        // A finished stream reads too; a broken one does not.
+        let mut finished = flate2::Compress::new(flate2::Compression::fast(), true);
+        let mut whole = Vec::with_capacity(1024);
+        finished
+            .compress_vec(b"abc", &mut whole, flate2::FlushCompress::Finish)
+            .expect("compresses");
+        assert_eq!(inflate_unfinished(&whole, 1024), Some(b"abc".to_vec()));
+        assert_eq!(inflate_unfinished(&[0x78, 0x01, 0xff, 0xff], 1024), None);
+        assert_eq!(inflate_unfinished(&[], 1024), Some(Vec::new()));
+    }
+
+    #[test]
+    fn hostile_entities_runs_and_streams_never_panic() {
+        for a in 0..=255u8 {
+            for b in [0u8, 0x0f, 0x7f, 0x80, 0xff] {
+                let junk = [a, b, a, 0x80, b, 0xff, 0xff, 0xff, 0xff, 0x0f];
+                let _ = entity_transform(&junk);
+                let _ = update_transform(&junk);
+                let _ = update_active_class(&junk);
+                let _ = inflate_unfinished(&junk, 1024);
+            }
+        }
+        // A transform of objects nested in objects (token `2e`) far deeper than the grammar
+        // follows reads as no transform, in a run and in an entity, without exhausting the stack.
+        let body = vec![0x2e; 100_000];
+        let mut run = vec![0x2e];
+        trove_codec::wire::put_varint(&mut run, body.len() as u64);
+        run.extend(&body);
+        assert_eq!(update_transform(&run), None);
+        let mut entity = vec![0x00, 0x02];
+        trove_codec::wire::put_varint(&mut entity, run.len() as u64);
+        entity.extend(&run);
+        assert_eq!(entity_transform(&entity), None);
     }
 
     #[test]
@@ -2053,10 +2124,7 @@ mod tests {
             Some((4242, ClassReply::SubclassComplete))
         );
         assert_eq!(
-            class_reply(&reply(
-                PLAY_INIT_SOUND,
-                vec![NetParam::Text("x".to_owned())]
-            )),
+            class_reply(&reply(PLAY_INIT_SOUND, vec![NetParam::text("x")])),
             None
         );
         assert_eq!(class_name(1), Some("gunslinger"));
@@ -2081,87 +2149,92 @@ mod tests {
         assert_eq!(typed.params.bytes.len(), 40, "40 bytes of parameters");
         assert_eq!(message.encoded_len(), 73, "73 B, as game §3.1 measured");
         assert_eq!(
-            parse_net_event_params(&typed.params.bytes),
-            Some(event.params)
+            trove_codec::netevent::parse_params(&typed.params.bytes),
+            Ok(event.params)
         );
     }
 
     #[test]
-    fn net_event_params_round_trip_and_refuse_junk() {
-        let params = vec![
-            NetParam::Int(-5),
-            NetParam::Uint(1 << 40),
-            NetParam::Int64(i64::MIN),
-            NetParam::Text("a name".to_owned()),
-            NetParam::F32(1.5),
-            NetParam::F64(-2.25),
-            NetParam::Vec3f(Vec3::new(1.0, -2.0, 3.5)),
-            NetParam::Vec3([-1, 0, i64::MAX]),
-            NetParam::Quaternion([0.0, 0.6, 0.0, 0.8]),
-            NetParam::List(vec![NetParam::Vec3([1, 2, 3]), NetParam::Vec3([-4, 5, -6])]),
-            NetParam::List(vec![
-                NetParam::List(vec![NetParam::Int(1)]),
-                NetParam::List(vec![]),
-            ]),
-        ];
-        let blob = net_event_params(&params);
-        assert_eq!(parse_net_event_params(&blob), Some(params));
-        assert_eq!(parse_net_event_params(&[]), Some(Vec::new()));
-        // The quaternion of game §3.3 starts with 0x12.
-        assert_eq!(net_event_params(&[NetParam::Quaternion([0.0; 4])])[0], 0x12);
+    fn net_event_params_keep_their_wire_forms() {
+        // The forms the client sends and reads, through the codec troved and trove-tools share
+        // (its own tests are in trove-codec). The quaternion of game §3.3 starts with 0x12.
+        let quaternion = [NetParam::Quat([0.0, 0.6, 0.0, 0.8])];
+        let blob = trove_codec::netevent::encode_params(&quaternion);
+        assert_eq!((blob[0], blob.len()), (0x12, 17));
+        assert_eq!(
+            trove_codec::netevent::parse_params(&blob),
+            Ok(quaternion.to_vec())
+        );
         // s7-net-events §3.1: Deconstruct's (list[int], list[int], i64) and DamageBlocks'
         // (list[vec3]), each list's count a tagged kind-1 parameter.
         let mut deconstruct = hex("16 02 01 00 0a 16 02 01 00 06 06");
         deconstruct.extend(70_000i64.to_le_bytes());
+        let params = vec![
+            NetParam::List(vec![NetParam::Int(5)]),
+            NetParam::List(vec![NetParam::Int(3)]),
+            NetParam::Int64(70_000),
+        ];
         assert_eq!(
-            parse_net_event_params(&deconstruct),
-            Some(vec![
-                NetParam::List(vec![NetParam::Int(5)]),
-                NetParam::List(vec![NetParam::Int(3)]),
-                NetParam::Int64(70_000),
-            ])
+            trove_codec::netevent::parse_params(&deconstruct),
+            Ok(params.clone())
         );
+        assert_eq!(trove_codec::netevent::encode_params(&params), deconstruct);
         let damage = hex("16 02 01 10 80 01 a0 01 81 01");
-        let read = parse_net_event_params(&damage).expect("a list");
+        let params = vec![NetParam::List(vec![NetParam::Vec3([64, 80, -65])])];
         assert_eq!(
-            read,
-            vec![NetParam::List(vec![NetParam::Vec3([64, 80, -65])])]
+            trove_codec::netevent::parse_params(&damage),
+            Ok(params.clone())
         );
-        assert_eq!(net_event_params(&read), damage);
-        let mut nested = NetParam::Int(0);
-        for _ in 0..=MAX_NET_EVENT_LIST_DEPTH {
-            nested = NetParam::List(vec![nested]);
-        }
-        let deep = [0x16u8, 0x02, 0x01].repeat(100_000);
-        // An empty list reads; its count is 0.
+        assert_eq!(trove_codec::netevent::encode_params(&params), damage);
+    }
+
+    #[test]
+    fn net_events_serialize_their_parameters_without_text() {
+        let event = NetEvent {
+            name: "Probe".to_owned(),
+            params: vec![
+                NetParam::Int(-5),
+                NetParam::Uint(7),
+                NetParam::Int64(-9),
+                NetParam::text("a name"),
+                NetParam::F32(1.5),
+                NetParam::F64(-2.25),
+                NetParam::Vec3f([1.0, -2.0, 3.5]),
+                NetParam::Vec3([1, 2, -3]),
+                NetParam::Quat([0.0, 0.0, 0.0, 1.0]),
+                NetParam::List(vec![NetParam::Int(1), NetParam::List(vec![])]),
+                NetParam::Color4([1, 2, 3, 4]),
+                NetParam::Matrix([0.5; 9]),
+                NetParam::Result {
+                    code: 1,
+                    text: trove_codec::Secret::new(b"why".to_vec()),
+                },
+            ],
+            constant: Some(10),
+        };
+        let json = serde_json::to_string(&event).expect("json");
         assert_eq!(
-            parse_net_event_params(&[0x16, 0x02, 0x00, 0x00, 0x00]),
-            Some(vec![NetParam::List(vec![]), NetParam::Int(0)])
+            json,
+            concat!(
+                r#"{"name":"Probe","params":["#,
+                r#"{"kind":"int","value":-5},"#,
+                r#"{"kind":"uint","value":7},"#,
+                r#"{"kind":"int64","value":-9},"#,
+                r#"{"kind":"text","len":6},"#,
+                r#"{"kind":"f32","value":1.5},"#,
+                r#"{"kind":"f64","value":-2.25},"#,
+                r#"{"kind":"vec3f","value":{"x":1.0,"y":-2.0,"z":3.5}},"#,
+                r#"{"kind":"vec3","value":[1,2,-3]},"#,
+                r#"{"kind":"quaternion","value":[0.0,0.0,0.0,1.0]},"#,
+                r#"{"kind":"list","value":[{"kind":"int","value":1},{"kind":"list","value":[]}]},"#,
+                r#"{"kind":"color4","value":[1,2,3,4]},"#,
+                r#"{"kind":"matrix","value":[0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5]},"#,
+                r#"{"kind":"result","code":1,"len":3}"#,
+                r#"],"constant":10}"#,
+            )
         );
-        for junk in [
-            &[0x04u8, 0][..],
-            &[0x01, 0],
-            &[0x14, 0],
-            &[0x06, 1, 2],
-            &[0x12, 0, 0, 0],
-            &[0x16, 0xff, 0x01, 0, 0, 0],
-            // The old vec3-array reading's bare varint count.
-            &[0x16, 0x01, 0x10, 0, 0, 0],
-            &[0x16, 0x02, 0x05, 0x00, 0x00],
-            &net_event_params(&[nested]),
-            &deep,
-        ] {
-            assert_eq!(parse_net_event_params(junk), None, "{junk:?}");
-        }
-        let over = NetParam::List(vec![NetParam::Uint(0); MAX_NET_EVENT_PARAMS_IN_ALL]);
-        assert_eq!(parse_net_event_params(&net_event_params(&[over])), None);
-        let many = net_event_params(&vec![NetParam::Uint(0); MAX_NET_EVENT_PARAMS + 1]);
-        assert_eq!(parse_net_event_params(&many), None);
-        for a in 0..=255u8 {
-            for b in [0u8, 0x7f, 0x80, 0xff] {
-                let _ = parse_net_event_params(&[a, b, a, b, 0x80]);
-            }
-        }
+        assert!(!json.contains("a name") && !json.contains("why"), "{json}");
+        assert!(!format!("{event:?}").contains("a name"));
     }
 
     #[test]
@@ -2171,7 +2244,7 @@ mod tests {
             params: trove_codec::Blob::new("NetEventParams", vec![0u8, 0x16, 2, 0]),
             event_name: "SetClass".to_owned(),
             event_constant: Some(10),
-            unknown_fields: vec![],
+            ..Default::default()
         }
         .to_raw();
         assert_eq!(

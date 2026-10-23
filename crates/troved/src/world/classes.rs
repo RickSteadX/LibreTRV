@@ -62,6 +62,41 @@ pub const CLASS_NUMBERS: [(i64, &str); 18] = [
     (17, "solarion"),
 ];
 
+/// The names of the exe's class enum `KPlayerClass`, in the order of [`CLASS_NUMBERS`] (FACT: the
+/// strings at `0x14106dbe4` onward in the 103-457 exe). Lowercased, each is the class file stem
+/// beside it in [`CLASS_NUMBERS`]. The store's class page grants a class by this name
+/// (docs/research/showcase-store.md section 8, [`crate::world::content::ClassPage`]).
+pub const CLASS_ENUM_NAMES: [&str; 18] = [
+    "Knight",
+    "GunSlinger",
+    "FaeTrickster",
+    "Dracolyte",
+    "NeonNinja",
+    "CandyBarbarian",
+    "IceMage",
+    "ShadowHunter",
+    "PirateLord",
+    "Adventurer",
+    "TombRaiser",
+    "LunarLancer",
+    "SpiritTank",
+    "Chloromancer",
+    "DinoTamer",
+    "CrimeFighter",
+    "Bard",
+    "Solarion",
+];
+
+/// The name the exe's class enum gives the class of file stem `stem` ([`CLASS_ENUM_NAMES`]);
+/// `None` for a stem the enum does not name, such as the `_ultimate` variants.
+#[must_use]
+pub fn enum_name(stem: &str) -> Option<&'static str> {
+    CLASS_ENUM_NAMES
+        .iter()
+        .copied()
+        .find(|name| name.eq_ignore_ascii_case(stem))
+}
+
 /// Wire class numbers and trove-world classes, both ways.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassNumbering {
@@ -189,6 +224,19 @@ mod tests {
         assert_eq!(CLASS_NUMBERS[0], (0, "knight"));
         assert_eq!(CLASS_NUMBERS[1], (1, "gunslinger"));
         assert_eq!(CLASS_NUMBERS[17], (17, "solarion"));
+    }
+
+    #[test]
+    fn the_enum_names_are_the_stems_in_the_enums_capitals() {
+        for ((_, stem), name) in CLASS_NUMBERS.into_iter().zip(CLASS_ENUM_NAMES) {
+            assert_eq!(name.to_ascii_lowercase(), stem);
+            assert_ne!(name, stem, "{stem} keeps the enum's capitals");
+            assert_eq!(enum_name(stem), Some(name));
+        }
+        assert_eq!(enum_name("gunslinger"), Some("GunSlinger"));
+        assert_eq!(enum_name("icemage"), Some("IceMage"));
+        assert_eq!(enum_name("dracolyte_ultimate"), None);
+        assert_eq!(enum_name(""), None);
     }
 
     #[test]

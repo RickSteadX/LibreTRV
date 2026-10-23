@@ -22,9 +22,9 @@ use trove_client::{
     ClientConfig, ClientError, KeepalivePolicy, Session, Stage, TestIdentity,
     Timeouts as ClientTimeouts,
 };
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_codec::{RawMessage, split_messages};
+use trove_codec::{RawMessage, split_messages_hinted};
 use trove_frame::{Flag, FrameCodec, OutFrame, Role};
 use troved::protocol;
 
@@ -373,7 +373,7 @@ async fn relay(shared: Arc<TapShared>, client: TcpStream, leg: Leg) {
 }
 
 fn messages_of(payload: Bytes) -> Vec<RawMessage> {
-    split_messages(payload)
+    split_messages_hinted(payload, &wire::HINTS)
         .map(|split| {
             split
                 .message

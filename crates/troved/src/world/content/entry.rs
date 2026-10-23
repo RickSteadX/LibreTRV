@@ -1,0 +1,1662 @@
+//! The hub entry troved serves every player entering a world ([`HubEntry`], docs/refactor.md
+//! step 4.3): the parts of an entry the official server sent, held as a world model, and the
+//! players troved builds into it.
+//!
+//! `trovecap world-entry --without-own-entity` cuts an entry out of a redacted capture into a
+//! `troveps-world-entry/2` file, which [`CapturedEntryContent`] reads. [`HubEntry::new`] holds its
+//! parts as the typed structs of the schema set troved speaks ([`wire`]):
+//!
+//! | Part | Message | What troved puts in |
+//! |---|---|---|
+//! | the descriptor | `WORLD_DATA`: the world id and the world object | the world id, in field 0 and as eight bytes inside the world object |
+//! | the services ([`ServiceEntity`]) | `WORLD_SERVICE_STATE`: an entity id, the service's entity, its name | entity ids, in field 0 and in the entity's header |
+//! | the notices | `WORLD_LOCALIZED_NOTICE`: a locale, a key, a text | nothing |
+//! | the permission state | `WORLD_PERMISSION_STATE` | the player's Glyph account id, in field 0 |
+//! | the spawn burst | `WORLD_SPAWN_ENTITY`: an entity id, its entity, its cell, its owner | entity ids, in fields 0 and 6 and in the entity's header |
+//! | the own line | `WORLD_LOCAL_PLAYER_LOADED` | the player's entity id, in field 0, and its own entity, in field 2 |
+//!
+//! The file names each place troved fills in, its substitutions. An id in a field of a part goes
+//! into the struct's field; inside a blob (an entity's header, an id or the world id as eight
+//! bytes) it stays a byte-level substitution until a service builder makes those blobs itself. A
+//! message of one of these kinds is held typed when it decodes as its struct, the struct encodes
+//! back to the captured bytes, and the struct has a field for every substitution the file names on
+//! it. Anything else stays as captured with its substitutions, and so does every message of the
+//! other kinds: the map data (the columns of the hub's model, `crate::world::columns`), the events
+//! and updates about other entities, and the messages the schema set does not describe. Each part
+//! goes out in the phase and at the place the file puts it, so a player gets the entry as the file
+//! holds it with troved's values in: the entity ids, the world id and the account id.
+//!
+//! A typed part writes an integer by the value rule, as the official encoders do (OBSERVED: 0 and
+//! 1 on wires 0 and 1, larger values on wire 3, negative ones on wire 2), where a message kept as
+//! captured keeps the wire its field had. A part is held typed only when it encodes back to its
+//! captured bytes, so the two differ only where troved puts 0 or 1 in place of a larger id; troved
+//! hands its players ids above every id the file names ([`HubEntry::highest_entity_id`]), so that
+//! does not happen with a real entry (INFERRED).
+//!
+//! Every player's own entity is built into the own line by [`PlayerBuilder::own`], from the
+//! profile troved gives it at `WORLD_READY`. The other players get it as
+//! [`HubEntry::others_entity`] builds it, and its class switches as
+//! [`HubEntry::class_change_components`] does. With a starter class ([`HubEntry::starter_class`])
+//! classes are owned, a new player owning only that one, as the binary serves its players
+//! (`world.starter_class`).
+//!
+//! Nothing of the file is logged by value: [`HubEntrySummary`] and `Debug` describe the entry by
+//! counts.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use tracing::error;
+use trove_codec::typed::Message;
+use trove_codec::{Blob, RawMessage};
+
+use super::captured::{
+    Captured, CapturedEntryContent, Ids, MAP_DATA, OWN_ENTITY_FIELD, PLAYER_LOADED, Subst,
+    WORLD_DATA, encode_base64,
+};
+use super::{EntryContext, OwnIds, PlayerBuilder, PlayerProfile, wire};
+
+/// The codec name of `WORLD_LOCAL_PLAYER_LOADED` field 2 in the schema set.
+const OWN_ENTITY_CODEC: &str = "ReflectionBody";
+
+/// The entity id the made-up capture of [`HubEntry::synthetic`] gave its player.
+const SYNTHETIC_OWN: u64 = 4_242;
+/// The world id the made-up capture of [`HubEntry::synthetic`] entered.
+const SYNTHETIC_WORLD: i64 = -81_000;
+
+/// Why an entry file and the builder do not make a hub entry.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HubEntryError {
+    /// The entry file carries the captured own entity (`troveps-world-entry/1`).
+    #[error(
+        "the entry file is a troveps-world-entry/1 file, which carries its owner's whole profile; \
+         troved builds its players into the troveps-world-entry/2 file, which has none (trovecap \
+         world-entry --without-own-entity)"
+    )]
+    NotShared,
+    /// The starter class is not one the builder has.
+    #[error("the starter class {0} is not one of the builder's classes")]
+    UnknownStarter(i64),
+    /// The own `WORLD_LOCAL_PLAYER_LOADED` does not read as its struct, does not encode back to
+    /// its captured bytes, or holds what troved cannot keep beside the own entity it builds.
+    #[error(
+        "the entry's own WORLD_LOCAL_PLAYER_LOADED does not read as {}'s, or carries a \
+         substitution or a field troved cannot keep where it builds the own entity; write the \
+         file again with trovecap world-entry --without-own-entity",
+        wire::SCHEMA_SET
+    )]
+    OwnLine,
+}
+
+/// A world service of the entry: one `WORLD_SERVICE_STATE`. The services are game-generic (27 of
+/// 28 bodies were byte-identical in both S1 hub logins, OBSERVED), but they come from a capture:
+/// troved keeps their entities as captured until a service builder makes them from the component
+/// schema. `Debug` leaves the name and the entity out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ServiceEntity {
+    /// Its entity id (field 0): a small id, 1 to 42 in S1 (OBSERVED).
+    pub id: u64,
+    /// The service's name (field 2), such as `portalservice`; absent on 3 of S1's 82 (OBSERVED).
+    pub name: Option<String>,
+    /// Its entity (field 1), `[kind][zigzag id][...]`: kind 0x36, or 0x22 on three unnamed
+    /// 10-byte ones (OBSERVED).
+    pub entity: Bytes,
+}
+
+impl ServiceEntity {
+    /// The service as `WORLD_SERVICE_STATE` carries it.
+    #[must_use]
+    pub fn message(&self) -> wire::WorldServiceState {
+        wire::WorldServiceState {
+            entity_id: Some(self.id),
+            entity: self.entity.clone(),
+            service_name: self.name.clone(),
+            unknown_fields: Vec::new(),
+        }
+    }
+
+    /// The service `message` holds: `None` without an entity id, or with a field the struct does
+    /// not name.
+    fn from_message(message: wire::WorldServiceState) -> Option<Self> {
+        if !message.unknown_fields.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: message.entity_id?,
+            name: message.service_name,
+            entity: message.entity,
+        })
+    }
+}
+
+impl fmt::Debug for ServiceEntity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServiceEntity")
+            .field("id", &self.id)
+            .field("named", &self.name.is_some())
+            .field("entity_bytes", &self.entity.len())
+            .finish()
+    }
+}
+
+/// How a typed part of the entry reads from a captured message and takes the file's
+/// substitutions (module docs).
+trait Fill: Clone {
+    /// The part `message` holds, if it decodes as one.
+    fn decode(message: &RawMessage) -> Option<Self>;
+    /// The part as a message.
+    fn encode(&self) -> RawMessage;
+    /// Whether the part has a field for `subst`.
+    fn takes(subst: Subst) -> bool;
+    /// Fills in `subst`, one [`Fill::takes`] took, for the entry `ids` describes.
+    fn fill(&mut self, ids: &Ids, subst: Subst);
+}
+
+impl Fill for wire::WorldData {
+    fn decode(message: &RawMessage) -> Option<Self> {
+        Self::from_raw(message).ok()
+    }
+
+    fn encode(&self) -> RawMessage {
+        self.to_raw()
+    }
+
+    fn takes(subst: Subst) -> bool {
+        matches!(
+            subst,
+            Subst::World(0) | Subst::WorldFixed64(1, _) | Subst::EntityFixed64(1, _)
+        )
+    }
+
+    fn fill(&mut self, ids: &Ids, subst: Subst) {
+        match subst {
+            Subst::World(_) => self.world_id = Some(ids.world()),
+            Subst::WorldFixed64(_, at) => self.world = ids.world_fixed64(&self.world, at),
+            Subst::EntityFixed64(_, at) => self.world = ids.entity_fixed64(&self.world, at),
+            _ => {}
+        }
+    }
+}
+
+impl Fill for ServiceEntity {
+    fn decode(message: &RawMessage) -> Option<Self> {
+        wire::WorldServiceState::from_raw(message)
+            .ok()
+            .and_then(Self::from_message)
+    }
+
+    fn encode(&self) -> RawMessage {
+        self.message().to_raw()
+    }
+
+    fn takes(subst: Subst) -> bool {
+        matches!(
+            subst,
+            Subst::Entity(0)
+                | Subst::EntityHeader(1)
+                | Subst::EntityFixed64(1, _)
+                | Subst::WorldFixed64(1, _)
+        )
+    }
+
+    fn fill(&mut self, ids: &Ids, subst: Subst) {
+        match subst {
+            Subst::Entity(_) => self.id = ids.entity(self.id),
+            Subst::EntityHeader(_) => self.entity = ids.header(&self.entity),
+            Subst::EntityFixed64(_, at) => self.entity = ids.entity_fixed64(&self.entity, at),
+            Subst::WorldFixed64(_, at) => self.entity = ids.world_fixed64(&self.entity, at),
+            _ => {}
+        }
+    }
+}
+
+impl Fill for wire::WorldLocalizedNotice {
+    fn decode(message: &RawMessage) -> Option<Self> {
+        Self::from_raw(message).ok()
+    }
+
+    fn encode(&self) -> RawMessage {
+        self.to_raw()
+    }
+
+    fn takes(_: Subst) -> bool {
+        false
+    }
+
+    fn fill(&mut self, _: &Ids, _: Subst) {}
+}
+
+impl Fill for wire::WorldPermissionState {
+    fn decode(message: &RawMessage) -> Option<Self> {
+        Self::from_raw(message).ok()
+    }
+
+    fn encode(&self) -> RawMessage {
+        self.to_raw()
+    }
+
+    fn takes(subst: Subst) -> bool {
+        matches!(subst, Subst::Account(0))
+    }
+
+    fn fill(&mut self, ids: &Ids, subst: Subst) {
+        if let Subst::Account(_) = subst {
+            self.account_id = Some(ids.account());
+        }
+    }
+}
+
+impl Fill for wire::WorldSpawnEntity {
+    fn decode(message: &RawMessage) -> Option<Self> {
+        Self::from_raw(message).ok()
+    }
+
+    fn encode(&self) -> RawMessage {
+        self.to_raw()
+    }
+
+    fn takes(subst: Subst) -> bool {
+        matches!(
+            subst,
+            Subst::Entity(0 | 6)
+                | Subst::EntityHeader(1)
+                | Subst::EntityFixed64(1, _)
+                | Subst::WorldFixed64(1, _)
+        )
+    }
+
+    fn fill(&mut self, ids: &Ids, subst: Subst) {
+        match subst {
+            Subst::Entity(0) => self.entity_id = self.entity_id.map(|id| ids.entity(id)),
+            Subst::Entity(_) => {
+                self.owner_entity_id = self.owner_entity_id.map(|id| ids.entity(id));
+            }
+            Subst::EntityHeader(_) => self.entity = ids.header(&self.entity),
+            Subst::EntityFixed64(_, at) => self.entity = ids.entity_fixed64(&self.entity, at),
+            Subst::WorldFixed64(_, at) => self.entity = ids.world_fixed64(&self.entity, at),
+            _ => {}
+        }
+    }
+}
+
+impl Fill for wire::WorldLocalPlayerLoaded {
+    fn decode(message: &RawMessage) -> Option<Self> {
+        Self::from_raw(message).ok()
+    }
+
+    fn encode(&self) -> RawMessage {
+        self.to_raw()
+    }
+
+    fn takes(subst: Subst) -> bool {
+        matches!(subst, Subst::Entity(0))
+    }
+
+    fn fill(&mut self, ids: &Ids, subst: Subst) {
+        if let Subst::Entity(_) = subst {
+            self.entity_id = ids.entity(self.entity_id);
+        }
+    }
+}
+
+/// A typed part of the entry and the substitutions the file names on it.
+#[derive(Clone)]
+struct Part<T> {
+    part: T,
+    subst: Vec<Subst>,
+}
+
+impl<T: Fill> Part<T> {
+    /// `captured` as a typed part: `None` when it does not decode as one, the part does not
+    /// encode back to the captured bytes, or the part has no field for one of its substitutions.
+    fn read(captured: &Captured) -> Option<Self> {
+        if !captured.subst.iter().all(|subst| T::takes(*subst)) {
+            return None;
+        }
+        let part = T::decode(&captured.message)?;
+        let same = part.encode().encode().ok()? == captured.message.encode().ok()?;
+        same.then(|| Self {
+            part,
+            subst: captured.subst.clone(),
+        })
+    }
+
+    /// The part for the entry `ids` describes, its values filled in in the order a captured
+    /// message gets them.
+    fn filled(&self, ids: &Ids) -> T {
+        let mut part = self.part.clone();
+        for subst in super::captured::fill_order(&self.subst) {
+            part.fill(ids, subst);
+        }
+        part
+    }
+}
+
+/// Where each message of a phase comes from, in the order the entry sends them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Descriptor,
+    Service(usize),
+    Notice(usize),
+    Permission,
+    Spawn(usize),
+    Captured(usize),
+    Own,
+}
+
+/// What the hub entry holds, by counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HubEntrySummary {
+    /// Whether `WORLD_DATA` is held as its struct, the world's descriptor.
+    pub descriptor: bool,
+    /// The services held as [`ServiceEntity`].
+    pub services: usize,
+    /// The notices held as their struct.
+    pub notices: usize,
+    /// Whether the permission state is held as its struct.
+    pub permission: bool,
+    /// The spawns held as their struct.
+    pub spawns: usize,
+    /// The messages held as captured.
+    pub captured: usize,
+    /// Of those, the messages of the typed kinds (module docs) that do not read as their struct:
+    /// a second `WORLD_DATA` or permission state too.
+    pub untyped: usize,
+}
+
+impl fmt::Display for HubEntrySummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}, {} services, {} notices, {}, {} spawns held typed; {} messages as captured ({} \
+             of a typed kind)",
+            if self.descriptor {
+                "the descriptor"
+            } else {
+                "no descriptor"
+            },
+            self.services,
+            self.notices,
+            if self.permission {
+                "the permission state"
+            } else {
+                "no permission state"
+            },
+            self.spawns,
+            self.captured,
+            self.untyped
+        )
+    }
+}
+
+/// The hub entry: the parts of a captured entry as a world model, the players troved builds
+/// into it and the class they start in (module docs).
+#[derive(Clone)]
+pub struct HubEntry {
+    /// `WORLD_DATA`, when the file's first one reads typed.
+    descriptor: Option<Part<wire::WorldData>>,
+    services: Vec<Part<ServiceEntity>>,
+    notices: Vec<wire::WorldLocalizedNotice>,
+    /// `WORLD_PERMISSION_STATE`, when the file's first one reads typed.
+    permission: Option<Part<wire::WorldPermissionState>>,
+    spawn_burst: Vec<Part<wire::WorldSpawnEntity>>,
+    /// The messages no part holds, as captured.
+    captured: Vec<Captured>,
+    /// The own `WORLD_LOCAL_PLAYER_LOADED`, without field 2.
+    own: Part<wire::WorldLocalPlayerLoaded>,
+    /// Per phase (map data, world data, after `WORLD_READY`), the order of the messages.
+    script: [Vec<Slot>; 3],
+    /// The entity id the capture gave the player.
+    captured_own: u64,
+    /// Every entity id at a place the file names, the own one included.
+    entities: HashSet<u64>,
+    highest_entity_id: u64,
+    players: Arc<PlayerBuilder>,
+    starter: Option<i64>,
+    summary: HubEntrySummary,
+}
+
+impl fmt::Debug for HubEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HubEntry")
+            .field("summary", &self.summary)
+            .field("entities", &self.entities.len())
+            .field("players", &self.players.classes().count())
+            .field("starter_class", &self.starter)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The parts [`HubEntry::new`] collects, before the own line joins them.
+#[derive(Default)]
+struct Parts {
+    descriptor: Option<Part<wire::WorldData>>,
+    services: Vec<Part<ServiceEntity>>,
+    notices: Vec<wire::WorldLocalizedNotice>,
+    permission: Option<Part<wire::WorldPermissionState>>,
+    spawn_burst: Vec<Part<wire::WorldSpawnEntity>>,
+    captured: Vec<Captured>,
+    /// Whether the first `WORLD_DATA` and permission state came by.
+    seen_descriptor: bool,
+    seen_permission: bool,
+    untyped: usize,
+}
+
+impl Parts {
+    /// Takes in one message of the file: as its part where it reads as one, else as captured.
+    fn add(&mut self, captured: &Captured) -> Slot {
+        let typed = match captured.message.type_id {
+            wire::WorldData::TYPE_ID if !self.seen_descriptor => {
+                self.seen_descriptor = true;
+                Part::read(captured).map(|part| {
+                    self.descriptor = Some(part);
+                    Slot::Descriptor
+                })
+            }
+            wire::WorldPermissionState::TYPE_ID if !self.seen_permission => {
+                self.seen_permission = true;
+                Part::read(captured).map(|part| {
+                    self.permission = Some(part);
+                    Slot::Permission
+                })
+            }
+            // A second one of the two the entry has once: kept as captured.
+            wire::WorldData::TYPE_ID | wire::WorldPermissionState::TYPE_ID => None,
+            wire::WorldServiceState::TYPE_ID => Part::read(captured).map(|part| {
+                self.services.push(part);
+                Slot::Service(self.services.len() - 1)
+            }),
+            wire::WorldLocalizedNotice::TYPE_ID => Part::read(captured).map(|part| {
+                self.notices.push(part.part);
+                Slot::Notice(self.notices.len() - 1)
+            }),
+            wire::WorldSpawnEntity::TYPE_ID => Part::read(captured).map(|part| {
+                self.spawn_burst.push(part);
+                Slot::Spawn(self.spawn_burst.len() - 1)
+            }),
+            _ => return self.keep(captured),
+        };
+        typed.unwrap_or_else(|| {
+            self.untyped += 1;
+            self.keep(captured)
+        })
+    }
+
+    /// Keeps `captured` as captured.
+    fn keep(&mut self, captured: &Captured) -> Slot {
+        self.captured.push(captured.clone());
+        Slot::Captured(self.captured.len() - 1)
+    }
+}
+
+impl HubEntry {
+    /// The hub entry of the shared entry file `file` (`troveps-world-entry/2`, read by
+    /// [`CapturedEntryContent`], its map data filled in from the captured columns where the
+    /// startup does that), with players built by `players`. With `starter` (a wire number)
+    /// classes are owned: a new player starts in that class and owns it alone, as the binary
+    /// serves its players (`world.starter_class`). With `None` every class is available, as in
+    /// troved's tests ([`trove_world::RegistryOptions::starter_class`]).
+    ///
+    /// # Errors
+    ///
+    /// [`HubEntryError::NotShared`] for a `troveps-world-entry/1` file;
+    /// [`HubEntryError::UnknownStarter`] for a starter class the builder lacks;
+    /// [`HubEntryError::OwnLine`] when the own `WORLD_LOCAL_PLAYER_LOADED` does not read as its
+    /// struct, encodes otherwise, carries another substitution than its entity id, or holds a
+    /// field the struct does not name below field 3.
+    pub fn new(
+        file: &CapturedEntryContent,
+        players: Arc<PlayerBuilder>,
+        starter: Option<i64>,
+    ) -> Result<Self, HubEntryError> {
+        if !file.is_shared() {
+            return Err(HubEntryError::NotShared);
+        }
+        if let Some(starter) = starter
+            && !players.classes().any(|class| class == starter)
+        {
+            return Err(HubEntryError::UnknownStarter(starter));
+        }
+        let mut parts = Parts::default();
+        let mut own = None;
+        let mut script: [Vec<Slot>; 3] = Default::default();
+        for (phase, messages) in file.phases().iter().enumerate() {
+            for (at, captured) in messages.iter().enumerate() {
+                let slot = if phase == PLAYER_LOADED && file.own_line() == Some(at) {
+                    let line = Part::<wire::WorldLocalPlayerLoaded>::read(captured)
+                        .filter(|line| {
+                            line.part.own_entity.is_none()
+                                && line
+                                    .part
+                                    .unknown_fields
+                                    .iter()
+                                    .all(|field| field.num > OWN_ENTITY_FIELD)
+                        })
+                        .ok_or(HubEntryError::OwnLine)?;
+                    own = Some(line);
+                    Slot::Own
+                } else {
+                    parts.add(captured)
+                };
+                script[phase].push(slot);
+            }
+        }
+        // A shared file marks its own line (CapturedEntryContent::load refuses one that does not).
+        let own = own.ok_or(HubEntryError::OwnLine)?;
+        let summary = HubEntrySummary {
+            descriptor: parts.descriptor.is_some(),
+            services: parts.services.len(),
+            notices: parts.notices.len(),
+            permission: parts.permission.is_some(),
+            spawns: parts.spawn_burst.len(),
+            captured: parts.captured.len(),
+            untyped: parts.untyped,
+        };
+        Ok(Self {
+            descriptor: parts.descriptor,
+            services: parts.services,
+            notices: parts.notices,
+            permission: parts.permission,
+            spawn_burst: parts.spawn_burst,
+            captured: parts.captured,
+            own,
+            script,
+            captured_own: file.own_entity(),
+            entities: file.entities().clone(),
+            highest_entity_id: file.max_entity_id(),
+            players,
+            starter,
+            summary,
+        })
+    }
+
+    /// The entry troved's tests serve: a synthetic shared entry whose players the synthetic
+    /// builder builds ([`PlayerBuilder::synthetic`]), new ones starting in `starter_class` as for
+    /// [`HubEntry::new`]. The entry is a `troveps-world-entry/2` file of a made-up capture, written
+    /// in memory in the form `trovecap world-entry --without-own-entity` writes and read as
+    /// troved reads one: `WORLD_DATA` naming the world, then the own `WORLD_LOCAL_PLAYER_LOADED`
+    /// without its entity, marked for the builder. Its `WORLD_DATA` has no world object, so it
+    /// goes out as captured; the entry sends no map columns, so its map data is the empty
+    /// `WORLD_MAP_DATA`; and nothing of an install or a capture is in it.
+    ///
+    /// # Errors
+    ///
+    /// [`HubEntryError::UnknownStarter`] for a starter class outside
+    /// [`crate::world::classes::CLASS_NUMBERS`].
+    pub fn synthetic(starter_class: Option<i64>) -> Result<Self, HubEntryError> {
+        Self::new(
+            &synthetic_file(),
+            Arc::new(PlayerBuilder::synthetic()),
+            starter_class,
+        )
+    }
+
+    /// What the entry holds, by counts.
+    #[must_use]
+    pub fn summary(&self) -> HubEntrySummary {
+        self.summary
+    }
+
+    /// The entry without the entities of its spawn burst that stand in a map column `keep` does
+    /// not keep (it takes the column's origin), and how many it left out. The hub's generated
+    /// ground replaces the captured ground behind the plaza, so the captured entities standing
+    /// there would float or sink: troved leaves them out (docs/worldgen.md section 1; 107 of the
+    /// hub capture's 385, OBSERVED with `private_plaza_measurements`). An entity's column is that
+    /// of its cell, `WORLD_SPAWN_ENTITY` fields 3 and 5, each 0 when left out (OBSERVED: the cell
+    /// is the 16-block cell of the entity's position, docs/research/s7-spawn-and-chat.md section
+    /// 3.1). Every other message stays where it is.
+    #[must_use]
+    pub fn without_spawns_outside(&self, keep: impl Fn([i32; 2]) -> bool) -> (Self, usize) {
+        let mut entry = self.clone();
+        let mut left_out = 0;
+        for phase in &mut entry.script {
+            phase.retain(|slot| {
+                let Slot::Spawn(at) = slot else {
+                    return true;
+                };
+                let kept = self.spawn_burst.get(*at).is_none_or(|part| {
+                    let spawn = &part.part;
+                    keep(trove_world::column_origin(
+                        spawn.cell_x.unwrap_or(0),
+                        spawn.cell_z.unwrap_or(0),
+                    ))
+                });
+                left_out += usize::from(!kept);
+                kept
+            });
+        }
+        (entry, left_out)
+    }
+
+    /// The world's descriptor, the entry's `WORLD_DATA` as the capture holds it, when it reads
+    /// as its struct.
+    #[must_use]
+    pub fn descriptor(&self) -> Option<&wire::WorldData> {
+        self.descriptor.as_ref().map(|part| &part.part)
+    }
+
+    /// The world services, in the order sent, as the capture holds them.
+    pub fn services(&self) -> impl Iterator<Item = &ServiceEntity> {
+        self.services.iter().map(|part| &part.part)
+    }
+
+    /// The notices, in the order sent.
+    #[must_use]
+    pub fn notices(&self) -> &[wire::WorldLocalizedNotice] {
+        &self.notices
+    }
+
+    /// The permission state as the capture holds it, when it reads as its struct.
+    #[must_use]
+    pub fn permission(&self) -> Option<&wire::WorldPermissionState> {
+        self.permission.as_ref().map(|part| &part.part)
+    }
+
+    /// The spawn burst, in the order sent, as the capture holds it.
+    pub fn spawn_burst(&self) -> impl Iterator<Item = &wire::WorldSpawnEntity> {
+        self.spawn_burst.iter().map(|part| &part.part)
+    }
+
+    /// The highest entity id at a place the file names. troved numbers its players, and every
+    /// entity it gives an id, above it, so that nothing shares an id with an entity of the entry.
+    #[must_use]
+    pub fn highest_entity_id(&self) -> u64 {
+        self.highest_entity_id
+    }
+
+    /// The map columns the map data sends, as their `WORLD_MAP_DATA` messages in the order sent;
+    /// empty when it sends none. Columns carry no per-player values, so these are the messages
+    /// every entry gets. The hub's model of its map is made of them, and map streaming starts from
+    /// them ([`crate::world::columns`]).
+    #[must_use]
+    pub fn map_columns(&self) -> Vec<RawMessage> {
+        self.script[MAP_DATA]
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::Captured(at) => self.captured.get(*at),
+                _ => None,
+            })
+            .filter(|captured| captured.subst.is_empty())
+            .map(|captured| &captured.message)
+            .filter(|m| m.type_id == wire::WorldMapData::TYPE_ID && m.field(2).is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// The origins the map data sends without a column, in the order sent: the stubs startup adds
+    /// for columns the entry's column manifest lists and no source holds, with generated ground
+    /// (`crate::world::columns::map_stub`), which the hub's model generates.
+    #[must_use]
+    pub fn map_stubs(&self) -> Vec<[i32; 2]> {
+        self.script[MAP_DATA]
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::Captured(at) => self.captured.get(*at),
+                _ => None,
+            })
+            .filter(|captured| captured.subst.is_empty())
+            .filter_map(|captured| crate::world::columns::stub_origin(&captured.message))
+            .collect()
+    }
+
+    /// The builder of the players.
+    #[must_use]
+    pub fn players(&self) -> &PlayerBuilder {
+        &self.players
+    }
+
+    /// The starter class's wire number ([`crate::world::classes`]), when classes are owned: a new
+    /// player owns only this one ([`trove_world::RegistryOptions::starter_class`]). `None`, as in
+    /// troved's tests: every class is available.
+    #[must_use]
+    pub fn starter_class(&self) -> Option<i64> {
+        self.starter
+    }
+
+    /// The health every player has in full: the maximum of troved's base stats (OBSERVED: the
+    /// official regeneration stops at the entry's value, docs/research/s8-mob-attacks.md
+    /// section 5).
+    #[must_use]
+    pub fn player_health(&self) -> f64 {
+        f64::from(self.players.stats().max_health())
+    }
+
+    /// The ability bar of a player in class `class` whose own entity got `ids`: each ability's
+    /// prefab path and the id its entity gives it ([`PlayerBuilder::bar`]).
+    #[must_use]
+    pub fn ability_bar(&self, class: i64, ids: &OwnIds) -> Vec<(String, u64)> {
+        self.players.bar(class, ids)
+    }
+
+    /// How many fresh entity ids each entry's own entity needs besides the player's: the
+    /// abilities, the weapon and the blocks it embeds ([`PlayerBuilder::max_embedded`]). troved
+    /// hands them out from its entity counter ([`EntryContext::embedded_ids`]).
+    #[must_use]
+    pub fn embedded_entities(&self) -> usize {
+        self.players.max_embedded()
+    }
+
+    /// Sent on the map-data connection after `WORLD_POST_LOGIN_ACK_ACK`, once the world
+    /// connection has sent [`HubEntry::world_data_messages`] (and
+    /// [`crate::protocol::MAP_DATA_AFTER_WORLD_DATA`] later), the order of S1: the map data's
+    /// messages, which end with an empty `WORLD_MAP_DATA` when they hold none, since that is what
+    /// makes the client send `WORLD_READY` (P1). One message per frame.
+    #[must_use]
+    pub fn map_data_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
+        let mut messages = self.render(MAP_DATA, entry, None);
+        if !messages
+            .iter()
+            .any(|m| m.type_id == wire::WorldMapData::TYPE_ID)
+        {
+            messages.push(RawMessage::empty(wire::WorldMapData::TYPE_ID));
+        }
+        messages
+    }
+
+    /// Sent on the world connection once the client joined the channel (`WORLD_CHANNEL_JOIN`),
+    /// or at `WORLD_READY` if no join came first: `WORLD_DATA` (P1 needs it before
+    /// `WORLD_LOCAL_PLAYER_LOADED`) and what the entry sends with it, the spawn burst among them.
+    /// One message per frame.
+    #[must_use]
+    pub fn world_data_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
+        self.render(WORLD_DATA, entry, None)
+    }
+
+    /// Sent on the world connection after `WORLD_READY`, before the other players are spawned:
+    /// the notices, the permission state, the services and the own `WORLD_LOCAL_PLAYER_LOADED`,
+    /// with the player's own entity built from its profile in field 2 ([`PlayerBuilder::own`]; for
+    /// an entry troved did not fill in, a player without a name in the starter class on the spawn
+    /// block). One message per frame.
+    #[must_use]
+    pub fn player_loaded_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
+        let fallback;
+        let profile = match &entry.profile {
+            Some(profile) => profile,
+            None => {
+                fallback = self.fallback(entry);
+                &fallback
+            }
+        };
+        let own = self
+            .players
+            .own(profile, &entry.own_ids(), entry.account_id)
+            .unwrap_or_else(|build| {
+                // The builder's bodies are checked by its tests; this is a bug.
+                error!(%build, "the player's own entity could not be built");
+                Vec::new()
+            });
+        self.render(PLAYER_LOADED, entry, Some(&Bytes::from(own)))
+    }
+
+    /// The entity the other players get of a player, as `WORLD_PLAYER_FULL_DATA` field 1 carries
+    /// it before deflating ([`crate::protocol::player_full_data_of`]): the player `profile`
+    /// describes (name, active class, position, facing, current health) as
+    /// [`PlayerBuilder::others_entity`] builds it, with `ids`, the ids its own entity got, so that
+    /// every client names its abilities alike, and `social_id`, the id its own entity carries (the
+    /// local account id). `None`, logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn others_entity(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+        social_id: i64,
+    ) -> Option<Vec<u8>> {
+        self.players
+            .others_entity(profile, ids, social_id)
+            .inspect_err(
+                |error| error!(%error, "the others' entity of a player could not be built"),
+            )
+            .ok()
+    }
+
+    /// What the other players get when a player switches to `profile.active_class`: the
+    /// components of a `WORLD_ENTITY_UPDATE` of its entity as `(wire, body)` pairs, each body the
+    /// one its others' entity ([`HubEntry::others_entity`]) then holds, the abilities named by
+    /// `ids` as there ([`PlayerBuilder::class_change_components`]). The world host sends them in
+    /// the order of the official update. `None`, logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn class_change_components(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+    ) -> Option<Vec<(u64, Vec<u8>)>> {
+        self.players
+            .class_change_components(profile, ids)
+            .inspect_err(|error| {
+                error!(%error, "the others' view of a class switch could not be built");
+            })
+            .ok()
+    }
+
+    /// The own-entity components a class switch rewrites for a player now in
+    /// `profile.active_class`, with fresh ids for its abilities from `ids`
+    /// ([`PlayerBuilder::class_switch`]). `None`, logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn class_switch(
+        &self,
+        profile: &PlayerProfile,
+        ids: &OwnIds,
+    ) -> Option<Vec<(u64, Vec<u8>)>> {
+        self.players
+            .class_switch(profile, ids)
+            .inspect_err(|build| error!(%build, "the class switch could not be built"))
+            .ok()
+    }
+
+    /// The equipment component's body (0x84) of a player of class `class` whose chosen block is
+    /// at global inventory slot `placeable` ([`PlayerBuilder::equipment_body`]). `None`, logged,
+    /// when the builder fails, a bug.
+    #[must_use]
+    pub fn equipment(&self, class: i64, placeable: Option<i64>) -> Option<Vec<u8>> {
+        self.players
+            .equipment_body(class, placeable)
+            .inspect_err(|build| error!(%build, "the equipment could not be built"))
+            .ok()
+    }
+
+    /// Whether global inventory slot `slot` holds a block a player can choose.
+    #[must_use]
+    pub fn holds_block(&self, slot: i64) -> bool {
+        self.players.holds_block(slot)
+    }
+
+    /// The profile of an entry troved did not fill in: no name, the starter class (without one the
+    /// builder's first), standing on the spawn block.
+    fn fallback(&self, entry: &EntryContext) -> PlayerProfile {
+        let [x, y, z] = entry.spawn_point;
+        #[allow(clippy::cast_precision_loss)]
+        let position = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
+        let class = self
+            .starter
+            .or_else(|| self.players.classes().next())
+            .unwrap_or_default();
+        PlayerProfile::new("", class, position)
+    }
+
+    /// The messages of `phase` for `entry`, with its values filled in and, in the own line,
+    /// `own_entity`.
+    fn render(
+        &self,
+        phase: usize,
+        entry: &EntryContext,
+        own_entity: Option<&Bytes>,
+    ) -> Vec<RawMessage> {
+        let ids = Ids::new(self.captured_own, &self.entities, entry);
+        self.script[phase]
+            .iter()
+            .filter_map(|slot| self.message(*slot, &ids, own_entity))
+            .collect()
+    }
+
+    /// The message of `slot` for the entry `ids` describes.
+    fn message(&self, slot: Slot, ids: &Ids, own_entity: Option<&Bytes>) -> Option<RawMessage> {
+        Some(match slot {
+            Slot::Descriptor => self.descriptor.as_ref()?.filled(ids).encode(),
+            Slot::Service(at) => self.services.get(at)?.filled(ids).encode(),
+            Slot::Notice(at) => self.notices.get(at)?.encode(),
+            Slot::Permission => self.permission.as_ref()?.filled(ids).encode(),
+            Slot::Spawn(at) => self.spawn_burst.get(at)?.filled(ids).encode(),
+            Slot::Captured(at) => self.captured.get(at)?.render(ids),
+            Slot::Own => {
+                let mut own = self.own.filled(ids);
+                own.own_entity = own_entity.map(|bytes| Blob::new(OWN_ENTITY_CODEC, bytes.clone()));
+                own.encode()
+            }
+        })
+    }
+}
+
+/// The made-up `troveps-world-entry/2` file of [`HubEntry::synthetic`].
+fn synthetic_file() -> CapturedEntryContent {
+    let world_data = RawMessage {
+        type_id: wire::WorldData::TYPE_ID,
+        fields: vec![trove_codec::RawField::int(0, SYNTHETIC_WORLD)],
+    };
+    let loaded = RawMessage {
+        type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
+        fields: vec![trove_codec::RawField::uint(0, SYNTHETIC_OWN)],
+    };
+    let line = |phase: &str, message: &RawMessage, subst: serde_json::Value| {
+        let bytes = message
+            .encode()
+            .expect("the synthetic entry's messages encode");
+        serde_json::json!({
+            "type": "message",
+            "phase": phase,
+            "type_id": format!("0x{:08X}", message.type_id),
+            "bytes": encode_base64(&bytes),
+            "subst": subst,
+        })
+    };
+    let mut own = line(
+        "player_loaded",
+        &loaded,
+        serde_json::json!([{"field": 0, "kind": "entity"}]),
+    );
+    own["own_entity"] = "built".into();
+    let records = [
+        serde_json::json!({
+            "type": "meta",
+            "format": "troveps-world-entry/2",
+            "own_entity": SYNTHETIC_OWN,
+            "own_entity_source": "built",
+            "complete": true,
+        }),
+        line(
+            "world_data",
+            &world_data,
+            serde_json::json!([{"field": 0, "kind": "world"}]),
+        ),
+        own,
+        serde_json::json!({"type": "end", "messages": 2}),
+    ];
+    let text: String = records.iter().map(|record| format!("{record}\n")).collect();
+    CapturedEntryContent::read(
+        std::io::Cursor::new(text),
+        std::path::Path::new("synthetic.world-shared.jsonl"),
+    )
+    .expect("the synthetic entry is a troveps-world-entry/2 file")
+}
+
+/// Hub entries for the tests of other modules: made-up values only, no install.
+#[cfg(test)]
+pub(crate) mod testing {
+    use trove_codec::{RawField, RawValue, ResultValue};
+
+    use super::*;
+
+    /// The entity id the capture of [`shared_file`] gave its player.
+    const CAPTURED_OWN: u64 = 0x0102_0304_0506;
+
+    /// A line of an entry file holding `message` of `phase`, `extra` added to its record.
+    fn line(phase: &str, message: &RawMessage, extra: &str) -> String {
+        format!(
+            r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}"{extra}}}"#,
+            message.type_id,
+            encode_base64(&message.encode().unwrap())
+        )
+    }
+
+    /// A shared entry in the form `trovecap world-entry --without-own-entity` writes:
+    /// `WORLD_DATA`, then the own `WORLD_LOCAL_PLAYER_LOADED` without field 2 but with field 3 (a
+    /// result, code 1), marked for the builder, and a message after it.
+    pub(crate) fn shared_file() -> CapturedEntryContent {
+        let data = RawMessage {
+            type_id: wire::WorldData::TYPE_ID,
+            fields: vec![RawField::int(0, -81_000)],
+        };
+        let loaded = RawMessage {
+            type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
+            fields: vec![
+                RawField::uint(0, CAPTURED_OWN),
+                RawField::new(
+                    3,
+                    RawValue::Result(Box::new(ResultValue {
+                        code: 1,
+                        text: Bytes::new(),
+                    })),
+                ),
+            ],
+        };
+        let after = RawMessage {
+            type_id: wire::WorldPermissionState::TYPE_ID,
+            fields: vec![RawField::uint(0, 10_000_001)],
+        };
+        let lines = [
+            format!(
+                r#"{{"type":"meta","format":"troveps-world-entry/2","own_entity":{CAPTURED_OWN},"complete":true,"own_entity_source":"built"}}"#
+            ),
+            line(
+                "world_data",
+                &data,
+                r#","subst":[{"field":0,"kind":"world"}]"#,
+            ),
+            line(
+                "player_loaded",
+                &loaded,
+                r#","subst":[{"field":0,"kind":"entity"}],"own_entity":"built""#,
+            ),
+            line(
+                "player_loaded",
+                &after,
+                r#","subst":[{"field":0,"kind":"account"}]"#,
+            ),
+            r#"{"type":"end","messages":3}"#.to_owned(),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        CapturedEntryContent::read(
+            std::io::Cursor::new(text),
+            std::path::Path::new("synthetic.world-shared.jsonl"),
+        )
+        .unwrap()
+    }
+
+    /// The synthetic shared entry of [`shared_file`] with players built by `players`, new ones
+    /// starting as knights.
+    pub(crate) fn hub(players: PlayerBuilder) -> HubEntry {
+        HubEntry::new(&shared_file(), Arc::new(players), Some(0)).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trove_codec::wire::{Reader, put_varint, zigzag_encode};
+    use trove_codec::{RawField, RawValue};
+    use trove_entity::{EntityView, Val};
+    use trove_store::WorldKind;
+
+    use super::*;
+    use crate::protocol;
+
+    /// The capture's own entity, world and account pseudonym; another entity, a pet the player
+    /// owns, and two services, one with the id troved's players start from.
+    const OWN: u64 = 424_242;
+    const WORLD: i64 = -81_000;
+    const ACCOUNT: u64 = 10_000_001;
+    const NPC: u64 = 7_001;
+    const PET: u64 = 7_002;
+    const GLYPH: u64 = 900_000_000_000_077;
+
+    /// An entity blob: kind byte, zigzag id, then `rest`.
+    fn blob(kind: u8, id: u64, rest: &[u8]) -> Vec<u8> {
+        let mut out = vec![kind];
+        put_varint(&mut out, zigzag_encode(id as i64));
+        out.extend_from_slice(rest);
+        out
+    }
+
+    fn header_id(bytes: &[u8]) -> u64 {
+        u64::try_from(Reader::new(&bytes[1..]).read_zigzag().unwrap()).unwrap()
+    }
+
+    fn line(phase: &str, message: &RawMessage, subst: &str) -> String {
+        format!(
+            r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}","subst":[{subst}]}}"#,
+            message.type_id,
+            encode_base64(&message.encode().unwrap())
+        )
+    }
+
+    fn message(type_id: u32, fields: Vec<RawField>) -> RawMessage {
+        RawMessage { type_id, fields }
+    }
+
+    /// A shared entry with every part: a column manifest and a column; `WORLD_DATA` with its
+    /// world object, an event about another entity, three spawns (the second a pet of the player,
+    /// the third in a negative cell); after `WORLD_READY` two notices, the permission state, an
+    /// event naming the player, three services (ids 9, 1 and 2, the last without a name), the
+    /// own line and an update after it. `extra` lines go before the own line.
+    fn rich_lines(extra: &[String]) -> Vec<String> {
+        let reference = |x| wire::MapdataColumnRef {
+            x: Some(x),
+            unknown_1: None,
+            z: None,
+            unknown_fields: Vec::new(),
+        };
+        let manifest = wire::MapdataColumnManifest {
+            columns: vec![reference(16)],
+            unknown_fields: Vec::new(),
+        }
+        .to_raw();
+        let column = message(
+            wire::WorldMapData::TYPE_ID,
+            vec![
+                RawField::uint(0, 16),
+                RawField::bytes(2, vec![0x78, 0x01, 0x03, 0x00]),
+                RawField::uint(4, 1),
+            ],
+        );
+        let mut object = vec![0x04];
+        object.extend(WORLD.to_le_bytes());
+        object.extend(b"\x04$Hub");
+        let data = message(
+            wire::WorldData::TYPE_ID,
+            vec![RawField::int(0, WORLD), RawField::bytes(1, object)],
+        );
+        let event = message(
+            wire::WorldNetEvent::TYPE_ID,
+            vec![
+                RawField::uint(0, NPC),
+                RawField::bytes(1, vec![0x00]),
+                RawField::text(2, "SetMode"),
+            ],
+        );
+        let npc = message(
+            wire::WorldSpawnEntity::TYPE_ID,
+            vec![
+                RawField::uint(0, NPC),
+                RawField::bytes(1, blob(0x4e, NPC, b"\x02\x2e\x00")),
+                RawField::text(2, "npc/zq_madeup"),
+                RawField::uint(3, 48),
+            ],
+        );
+        let mut pet_rest = b"\x0c".to_vec();
+        pet_rest.extend(OWN.to_le_bytes());
+        let pet = message(
+            wire::WorldSpawnEntity::TYPE_ID,
+            vec![
+                RawField::uint(0, PET),
+                RawField::bytes(1, blob(0x4e, PET, &pet_rest)),
+                RawField::uint(6, OWN),
+            ],
+        );
+        let below = message(
+            wire::WorldSpawnEntity::TYPE_ID,
+            vec![
+                RawField::uint(0, NPC + 2),
+                RawField::bytes(1, blob(0x4e, NPC + 2, b"\x1e")),
+                RawField::int(3, -32),
+                RawField::int(5, -16),
+            ],
+        );
+        let notice = |key: &str| {
+            message(
+                wire::WorldLocalizedNotice::TYPE_ID,
+                vec![
+                    RawField::text(0, "en"),
+                    RawField::text(1, key),
+                    RawField::text(2, "Zq made-up text"),
+                ],
+            )
+        };
+        let permission = message(
+            wire::WorldPermissionState::TYPE_ID,
+            vec![
+                RawField::uint(0, ACCOUNT),
+                RawField::uint(1, 3),
+                RawField::uint(2, 3),
+                RawField::uint(3, 3),
+            ],
+        );
+        let privilege = message(
+            wire::WorldNetEvent::TYPE_ID,
+            vec![
+                RawField::uint(0, OWN),
+                RawField::bytes(1, vec![0x00]),
+                RawField::text(2, "SetEffectivePrivilegeLevel"),
+            ],
+        );
+        let service = |id: u64, kind: u8, name: Option<&str>| {
+            let mut fields = vec![
+                RawField::uint(0, id),
+                RawField::bytes(1, blob(kind, id, b"\x00\x1e")),
+            ];
+            fields.extend(name.map(|name| RawField::text(2, name)));
+            message(wire::WorldServiceState::TYPE_ID, fields)
+        };
+        let loaded = message(
+            wire::WorldLocalPlayerLoaded::TYPE_ID,
+            vec![RawField::uint(0, OWN)],
+        );
+        let after = message(
+            wire::WorldEntityUpdate::TYPE_ID,
+            vec![RawField::uint(0, NPC), RawField::bytes(1, vec![0x2e, 0x00])],
+        );
+        let entity = r#"{"field":0,"kind":"entity"},{"field":1,"kind":"entity_header"}"#;
+        let mut own_line = line("player_loaded", &loaded, r#"{"field":0,"kind":"entity"}"#);
+        own_line.pop();
+        own_line.push_str(r#","own_entity":"built"}"#);
+        let mut lines = vec![
+            format!(
+                r#"{{"type":"meta","format":"troveps-world-entry/2","own_entity":{OWN},"own_entity_source":"built","complete":true,"missing":[]}}"#
+            ),
+            line("map_data", &manifest, ""),
+            line("map_data", &column, ""),
+            line(
+                "world_data",
+                &data,
+                r#"{"field":0,"kind":"world"},{"field":1,"kind":"world_fixed64","at":1}"#,
+            ),
+            line("world_data", &event, r#"{"field":0,"kind":"entity"}"#),
+            line("world_data", &npc, entity),
+            line(
+                "world_data",
+                &pet,
+                r#"{"field":0,"kind":"entity"},{"field":1,"kind":"entity_header"},{"field":1,"kind":"entity_fixed64","at":4},{"field":6,"kind":"entity"}"#,
+            ),
+            line("world_data", &below, entity),
+            line("player_loaded", &notice("$ZqKeyOne"), ""),
+            line("player_loaded", &notice("$ZqKeyTwo"), ""),
+            line(
+                "player_loaded",
+                &permission,
+                r#"{"field":0,"kind":"account"}"#,
+            ),
+            line(
+                "player_loaded",
+                &privilege,
+                r#"{"field":0,"kind":"entity"}"#,
+            ),
+            line(
+                "player_loaded",
+                &service(9, 0x36, Some("exampleservice")),
+                entity,
+            ),
+            line(
+                "player_loaded",
+                &service(1, 0x36, Some("respawnzq")),
+                entity,
+            ),
+            line("player_loaded", &service(2, 0x22, None), entity),
+        ];
+        lines.extend(extra.iter().cloned());
+        lines.push(own_line);
+        lines.push(line(
+            "player_loaded",
+            &after,
+            r#"{"field":0,"kind":"entity"}"#,
+        ));
+        lines.push(format!(
+            r#"{{"type":"end","messages":{},"bytes":0}}"#,
+            lines.len() - 1
+        ));
+        lines
+    }
+
+    fn read(lines: &[String]) -> CapturedEntryContent {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        CapturedEntryContent::read(
+            std::io::Cursor::new(text),
+            std::path::Path::new("made-up.world-shared.jsonl"),
+        )
+        .unwrap()
+    }
+
+    fn hub(lines: &[String]) -> HubEntry {
+        HubEntry::new(&read(lines), Arc::new(PlayerBuilder::synthetic()), Some(0)).unwrap()
+    }
+
+    fn entry(entity_id: u64) -> EntryContext {
+        EntryContext::new(3, "hub", WorldKind::Hub, 7, GLYPH, entity_id, [63, 85, 64])
+    }
+
+    fn types(messages: &[RawMessage]) -> Vec<u32> {
+        messages.iter().map(|m| m.type_id).collect()
+    }
+
+    #[test]
+    fn every_part_is_held_typed_and_gets_troveds_values() {
+        let hub = hub(&rich_lines(&[]));
+        let summary = hub.summary();
+        assert_eq!(
+            summary,
+            HubEntrySummary {
+                descriptor: true,
+                services: 3,
+                notices: 2,
+                permission: true,
+                spawns: 3,
+                captured: 5,
+                untyped: 0,
+            }
+        );
+        assert_eq!(
+            summary.to_string(),
+            "the descriptor, 3 services, 2 notices, the permission state, 3 spawns held typed; 5 \
+             messages as captured (0 of a typed kind)"
+        );
+        assert_eq!(hub.highest_entity_id(), OWN);
+        // The model, as the capture holds it.
+        assert_eq!(hub.descriptor().unwrap().world_id, Some(WORLD));
+        let services: Vec<(u64, bool)> = hub
+            .services()
+            .map(|service| (service.id, service.name.is_some()))
+            .collect();
+        assert_eq!(services, [(9, true), (1, true), (2, false)]);
+        assert_eq!(hub.notices()[1].key, "$ZqKeyTwo");
+        assert_eq!(hub.permission().unwrap().account_id, Some(ACCOUNT));
+        let owners: Vec<Option<u64>> = hub.spawn_burst().map(|s| s.owner_entity_id).collect();
+        assert_eq!(owners, [None, Some(OWN), None]);
+
+        // An entry: troved's world id, its player's entity id and Glyph account id.
+        let player = OWN + 1;
+        let at = entry(player);
+        let world = protocol::wire_world_id(3);
+        assert_eq!(
+            types(&hub.map_data_messages(&at)),
+            [
+                wire::MapdataColumnManifest::TYPE_ID,
+                wire::WorldMapData::TYPE_ID
+            ]
+        );
+        assert_eq!(hub.map_columns().len(), 1);
+        let data = hub.world_data_messages(&at);
+        assert_eq!(
+            types(&data),
+            [
+                wire::WorldData::TYPE_ID,
+                wire::WorldNetEvent::TYPE_ID,
+                wire::WorldSpawnEntity::TYPE_ID,
+                wire::WorldSpawnEntity::TYPE_ID,
+                wire::WorldSpawnEntity::TYPE_ID
+            ]
+        );
+        let descriptor = wire::WorldData::from_raw(&data[0]).unwrap();
+        assert_eq!(descriptor.world_id, Some(world));
+        assert_eq!(descriptor.world[1..9], world.to_le_bytes());
+        assert_eq!(&descriptor.world[9..], b"\x04$Hub");
+        let pet = wire::WorldSpawnEntity::from_raw(&data[3]).unwrap();
+        assert_eq!(
+            (pet.entity_id, pet.owner_entity_id),
+            (Some(PET), Some(player))
+        );
+        assert_eq!(header_id(&pet.entity), PET);
+        assert!(pet.entity.ends_with(&player.to_le_bytes()));
+        let below = wire::WorldSpawnEntity::from_raw(&data[4]).unwrap();
+        assert_eq!((below.cell_x, below.cell_z), (Some(-32), Some(-16)));
+
+        let loaded = hub.player_loaded_messages(&at);
+        assert_eq!(
+            types(&loaded),
+            [
+                wire::WorldLocalizedNotice::TYPE_ID,
+                wire::WorldLocalizedNotice::TYPE_ID,
+                wire::WorldPermissionState::TYPE_ID,
+                wire::WorldNetEvent::TYPE_ID,
+                wire::WorldServiceState::TYPE_ID,
+                wire::WorldServiceState::TYPE_ID,
+                wire::WorldServiceState::TYPE_ID,
+                wire::WorldLocalPlayerLoaded::TYPE_ID,
+                wire::WorldEntityUpdate::TYPE_ID
+            ]
+        );
+        let permission = wire::WorldPermissionState::from_raw(&loaded[2]).unwrap();
+        assert_eq!(permission.account_id, Some(GLYPH));
+        assert_eq!(
+            loaded[3].field(0).unwrap().value,
+            RawValue::Varint(player),
+            "the event about the player names it"
+        );
+        let service = wire::WorldServiceState::from_raw(&loaded[5]).unwrap();
+        assert_eq!(
+            (service.entity_id, header_id(&service.entity)),
+            (Some(1), 1)
+        );
+        let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[7]).unwrap();
+        assert_eq!(own.entity_id, player);
+        assert_eq!(loaded[7].field(0).unwrap().wire, 3);
+        let blob = own.own_entity.unwrap().bytes;
+        let entity = EntityView::parse(&blob).unwrap();
+        assert_eq!(u64::try_from(entity.id()), Ok(player));
+        assert_eq!(entity.component(0x14).unwrap().field(2), Some(Val::Int(0)));
+
+        // A player whose id the capture gave a service: the service takes the capture's own id.
+        let loaded = hub.player_loaded_messages(&entry(1));
+        let service = wire::WorldServiceState::from_raw(&loaded[5]).unwrap();
+        assert_eq!(
+            (service.entity_id, header_id(&service.entity)),
+            (Some(OWN), OWN)
+        );
+        let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[7]).unwrap();
+        assert_eq!(own.entity_id, 1);
+        assert_eq!(loaded[7].field(0).unwrap().value, RawValue::Varint(1));
+    }
+
+    #[test]
+    fn a_message_that_does_not_read_typed_goes_out_as_captured() {
+        // A spawn whose id is on wire 2 (a struct writes it on wire 3), a service without an id,
+        // a notice that is not text, a second permission state, and a permission state's
+        // substitution its struct has no field for.
+        let spawn = message(
+            wire::WorldSpawnEntity::TYPE_ID,
+            vec![
+                RawField::new(0, RawValue::Zigzag(7_010)),
+                RawField::bytes(1, blob(0x4e, 7_010, b"\x1e")),
+            ],
+        );
+        let nameless = message(
+            wire::WorldServiceState::TYPE_ID,
+            vec![RawField::bytes(1, blob(0x36, 3, b"\x1e"))],
+        );
+        let garbled = message(
+            wire::WorldLocalizedNotice::TYPE_ID,
+            vec![
+                RawField::text(0, "en"),
+                RawField::bytes(1, vec![0xff, 0xfe]),
+                RawField::text(2, "x"),
+            ],
+        );
+        let second = message(
+            wire::WorldPermissionState::TYPE_ID,
+            vec![RawField::uint(0, ACCOUNT)],
+        );
+        let extra = [
+            line("player_loaded", &spawn, ""),
+            line("player_loaded", &nameless, ""),
+            line("player_loaded", &garbled, ""),
+            line("player_loaded", &second, r#"{"field":0,"kind":"account"}"#),
+        ];
+        let hub = hub(&rich_lines(&extra));
+        let summary = hub.summary();
+        assert_eq!(
+            (summary.spawns, summary.services, summary.notices),
+            (3, 3, 2)
+        );
+        assert_eq!((summary.captured, summary.untyped), (9, 4));
+        // They go out as the file holds them, with troved's values in, where they were.
+        let file = read(&rich_lines(&extra));
+        let at = entry(OWN + 1);
+        let ids = Ids::new(OWN, file.entities(), &at);
+        let loaded = hub.player_loaded_messages(&at);
+        for (index, captured) in file.phases()[PLAYER_LOADED][7..11].iter().enumerate() {
+            assert_eq!(loaded[7 + index], captured.render(&ids), "{index}");
+        }
+        assert_eq!(
+            wire::WorldPermissionState::from_raw(&loaded[10])
+                .unwrap()
+                .account_id,
+            Some(GLYPH)
+        );
+    }
+
+    #[test]
+    fn the_own_line_must_read_typed() {
+        // A repeat of field 0, and a substitution the struct has no field for.
+        for (fields, subst) in [
+            (
+                vec![RawField::uint(0, OWN), RawField::uint(0, OWN)],
+                r#"{"field":0,"kind":"entity"}"#,
+            ),
+            (
+                vec![RawField::uint(0, OWN)],
+                r#"{"field":0,"kind":"entity"},{"field":0,"kind":"world"}"#,
+            ),
+        ] {
+            let loaded = message(wire::WorldLocalPlayerLoaded::TYPE_ID, fields);
+            let mut lines = rich_lines(&[]);
+            let at = lines.len() - 3;
+            let mut own = line("player_loaded", &loaded, subst);
+            own.pop();
+            own.push_str(r#","own_entity":"built"}"#);
+            lines[at] = own;
+            let error = HubEntry::new(&read(&lines), Arc::new(PlayerBuilder::synthetic()), None)
+                .unwrap_err();
+            assert_eq!(error, HubEntryError::OwnLine);
+            assert!(error.to_string().contains("exe-103-457"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_whole_profile_and_an_unknown_starter_are_refused() {
+        let mut lines = rich_lines(&[]);
+        lines[0] = lines[0]
+            .replace("troveps-world-entry/2", "troveps-world-entry/1")
+            .replace(r#""own_entity_source":"built","#, "");
+        let at = lines.len() - 3;
+        lines[at] = lines[at].replace(r#","own_entity":"built""#, "");
+        let players = Arc::new(PlayerBuilder::synthetic());
+        assert_eq!(
+            HubEntry::new(&read(&lines), Arc::clone(&players), Some(0)).unwrap_err(),
+            HubEntryError::NotShared
+        );
+        assert_eq!(
+            HubEntry::new(&read(&rich_lines(&[])), players, Some(18)).unwrap_err(),
+            HubEntryError::UnknownStarter(18)
+        );
+    }
+
+    #[test]
+    fn the_synthetic_entry_serves_built_players_without_an_install() {
+        // Every class available without a starter class, owned with one.
+        let open = HubEntry::synthetic(None).unwrap();
+        let owned = HubEntry::synthetic(Some(6)).unwrap();
+        assert_eq!(
+            (open.starter_class(), owned.starter_class()),
+            (None, Some(6))
+        );
+        assert_eq!(
+            HubEntry::synthetic(Some(18)).unwrap_err(),
+            HubEntryError::UnknownStarter(18)
+        );
+        assert_eq!(open.player_health(), 1000.0);
+        assert_eq!(open.highest_entity_id(), SYNTHETIC_OWN);
+        assert_eq!(open.embedded_entities(), open.players().max_embedded());
+        // Its WORLD_DATA has no world object: it goes out as captured.
+        assert_eq!(
+            (open.summary().descriptor, open.summary().untyped),
+            (false, 1)
+        );
+
+        // The entry: the empty WORLD_MAP_DATA, WORLD_DATA with troved's world id, and the own
+        // WORLD_LOCAL_PLAYER_LOADED carrying the player's built entity under troved's id.
+        let at = EntryContext::new(
+            3,
+            "hub",
+            WorldKind::Hub,
+            7,
+            900_000_000_000_077,
+            4_300,
+            [63, 85, 64],
+        );
+        let ids: Vec<u64> = (5_000..5_000 + open.embedded_entities() as u64).collect();
+        let filled = at
+            .clone()
+            .with_profile(PlayerProfile::new("Zq", 9, [63.5, 85.0, 64.5]), ids);
+        assert_eq!(
+            open.map_data_messages(&filled),
+            [RawMessage::empty(wire::WorldMapData::TYPE_ID)]
+        );
+        assert!(open.map_columns().is_empty());
+        let data = open.world_data_messages(&filled);
+        assert_eq!(data.len(), 1);
+        assert_eq!(
+            data[0].field(0).and_then(|field| field.value.as_int()),
+            Some(i128::from(filled.wire_world_id))
+        );
+        let loaded = open.player_loaded_messages(&filled);
+        assert_eq!(loaded.len(), 1);
+        let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[0]).unwrap();
+        assert_eq!(own.entity_id, 4_300);
+        let own = own.own_entity.unwrap().bytes;
+        assert_eq!(trove_entity::rules::check_own_player(&own), []);
+        assert_eq!(EntityView::parse(&own).unwrap().id(), 4_300);
+        let class = |hub: &HubEntry, at: &EntryContext| {
+            let loaded = hub.player_loaded_messages(at);
+            let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[0]).unwrap();
+            let own = own.own_entity.unwrap().bytes;
+            EntityView::parse(&own)
+                .unwrap()
+                .component(0x14)
+                .unwrap()
+                .field(2)
+        };
+        assert_eq!(class(&open, &filled), Some(Val::Int(9)));
+        // An entry troved did not fill in: the starter class, without one the builder's first.
+        assert_eq!(class(&owned, &at), Some(Val::Int(6)));
+        assert_eq!(class(&open, &at), Some(Val::Int(0)));
+    }
+
+    #[test]
+    fn the_entry_gives_the_others_what_the_builder_builds() {
+        let hub = HubEntry::synthetic(Some(0)).unwrap();
+        let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
+            .facing(1.0)
+            .with_health(Some(617.25));
+        let ids = OwnIds {
+            entity: 77,
+            embedded: vec![300, 301, 302, 303, 304, 305],
+        };
+        let players = hub.players();
+        let blob = hub.others_entity(&profile, &ids, 7).unwrap();
+        assert_eq!(blob, players.others_entity(&profile, &ids, 7).unwrap());
+        assert_eq!(
+            hub.class_change_components(&profile, &ids).unwrap(),
+            players.class_change_components(&profile, &ids).unwrap()
+        );
+        assert_eq!(
+            hub.class_switch(&profile, &ids).unwrap(),
+            players.class_switch(&profile, &ids).unwrap()
+        );
+        assert_eq!(
+            hub.equipment(0, Some(201)),
+            players.equipment_body(0, Some(201)).ok()
+        );
+        assert!(hub.holds_block(201) && !hub.holds_block(199));
+        // The others' entity carries the social id the own entity got at the entry: the local
+        // account id of the entry context.
+        let at = EntryContext::new(3, "hub", WorldKind::Hub, 7, GLYPH, 77, [63, 91, 64])
+            .with_profile(profile.clone(), ids.embedded.clone());
+        let loaded = hub.player_loaded_messages(&at);
+        let own_blob = wire::WorldLocalPlayerLoaded::from_raw(&loaded[0])
+            .unwrap()
+            .own_entity
+            .unwrap()
+            .bytes;
+        let own = EntityView::parse(&own_blob).unwrap();
+        let others = EntityView::parse(&blob).unwrap();
+        let social = |entity: &EntityView<'_>| entity.component(0x00).unwrap().get(1, 3);
+        assert_eq!(social(&own), Some(Val::I64(7)));
+        assert_eq!(social(&others), social(&own));
+    }
+
+    #[test]
+    fn spawns_outside_the_kept_columns_are_left_out() {
+        let hub = hub(&rich_lines(&[]));
+        let spawns = |entry: &HubEntry| -> Vec<u64> {
+            entry
+                .world_data_messages(&self::entry(77))
+                .iter()
+                .filter(|m| m.type_id == wire::WorldSpawnEntity::TYPE_ID)
+                .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok()?.entity_id)
+                .collect()
+        };
+        let all = spawns(&hub);
+        assert_eq!(all.len(), 3);
+        // The NPC stands in the column at (48, 0), the pet names no cell (0, 0), the third in the
+        // negative cell's column (-32, -16).
+        let (kept, left_out) = hub.without_spawns_outside(|origin| origin != [-32, -16]);
+        assert_eq!(left_out, 1);
+        assert_eq!(spawns(&kept), all[..2]);
+        let (none, left_out) = hub.without_spawns_outside(|_| false);
+        assert_eq!(left_out, 3);
+        assert!(spawns(&none).is_empty());
+        // Nothing else changes, and the entry it came from keeps them all.
+        let others = |entry: &HubEntry| -> Vec<u32> {
+            entry
+                .world_data_messages(&self::entry(77))
+                .iter()
+                .map(|m| m.type_id)
+                .filter(|&id| id != wire::WorldSpawnEntity::TYPE_ID)
+                .collect()
+        };
+        assert_eq!(others(&none), others(&hub));
+        assert_eq!(
+            none.player_loaded_messages(&self::entry(77)),
+            hub.player_loaded_messages(&self::entry(77))
+        );
+        assert_eq!(spawns(&hub), all);
+    }
+
+    #[test]
+    fn debug_describes_the_entry_by_counts() {
+        let hub = hub(&rich_lines(&[]));
+        let text = format!("{hub:?} {:?}", hub.services().collect::<Vec<_>>());
+        for hidden in ["exampleservice", "respawnzq", "$Hub", "ZqKey"] {
+            assert!(!text.contains(hidden), "{text}");
+        }
+        assert!(text.contains("services: 3"), "{text}");
+    }
+}

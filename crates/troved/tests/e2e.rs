@@ -38,7 +38,7 @@ use trove_admin::{
     WorldParams, WorldProtectParams, WorldRef, WorldResetParams, WorldUnprotectParams,
 };
 use trove_client::{ClientError, Conn, Event, FrameKind, Logout, Movement, Stage, Trace, Vec3};
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
 use trove_frame::Flag;
 use troved::trove_world::{Block, BlockId, BlockPos, RejectReason, WorldError, provisional};
@@ -368,6 +368,7 @@ async fn login_over_ipv6_loopback() {
     store.import().skip(admin, account.id).unwrap();
     let server = troved::ServerBuilder::new(keys(), VERSION)
         .store(store)
+        .hub_entry(synthetic_entry())
         .as_listen(vec!["[::1]:0".parse().unwrap()])
         .world_listen(vec!["::1".parse().unwrap()])
         .public_world_address("::1")
@@ -524,7 +525,7 @@ async fn unknown_account_refused_then_allowed_via_admin() {
     assert!(is_as_refusal(&error), "{error}");
     let _: trove_admin::results::ImportStatus = admin
         .call_as(&Request::ImportSkip(ImportSkipParams {
-            account: AccountRef(allowed.id),
+            account: AccountRef::Id(allowed.id),
             confirm: true,
         }))
         .await
@@ -560,7 +561,7 @@ async fn import_needed_refused_until_import_skip() {
     }
     let skipped: trove_admin::results::ImportStatus = admin
         .call_as(&Request::ImportSkip(ImportSkipParams {
-            account: AccountRef(account.id),
+            account: AccountRef::Id(account.id),
             confirm: true,
         }))
         .await
@@ -572,7 +573,7 @@ async fn import_needed_refused_until_import_skip() {
 
     // An armed re-import needs the relay too, until it is cancelled.
     let params = AccountParams {
-        account: AccountRef(account.id),
+        account: AccountRef::Id(account.id),
     };
     let armed: trove_admin::results::ImportStatus = admin
         .call_as(&Request::ImportArm(params.clone()))
@@ -767,7 +768,11 @@ async fn wrong_token_refused() {
         .first(Leg::World, Dir::ToClient, wire::WorldLoginFinished::TYPE_ID)
         .unwrap();
     let answer = wire::WorldLoginFinished::from_raw(&answer).unwrap();
-    assert_eq!(answer.status.as_deref(), Some(&[0u8, 0][..]));
+    let status = answer.status.expect("a refusal carries a result");
+    assert_eq!(
+        (status.code, status.text.len()),
+        (protocol::WORLD_LOGIN_REFUSED_CODE, 0)
+    );
     drop(tap);
     harness.wait_for_sessions(0).await;
 
@@ -879,7 +884,7 @@ async fn admin_flows_over_the_socket() {
 
     // account.deny ends the live session: the player's connections close at once.
     let params = AccountParams {
-        account: AccountRef(AccountId(account)),
+        account: AccountRef::Id(AccountId(account)),
     };
     let denied: AccountSummary = admin
         .call_as(&Request::AccountDeny(params.clone()))

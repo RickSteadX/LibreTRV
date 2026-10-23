@@ -115,8 +115,11 @@ async fn as_closing_after_the_login_is_a_refused_login() {
     script.await.expect("script");
 }
 
+/// troved's refusal: field 0 a result with code 1 and no text. The 103-457 client fails the login
+/// on any code but 0 (FACT, its handler `FUN_14043b5d0`); the official form was never seen (login
+/// §12, item 1). P1's `00 00` reads as the same code (the unit tests of `choices`).
 #[tokio::test]
-async fn world_login_finished_with_status_00_00_is_a_refused_login() {
+async fn world_login_finished_with_a_result_code_is_a_refused_login() {
     let server = FakeServer::bind().await;
     let as_addr = server.as_addr();
     let script = tokio::spawn(async move {
@@ -126,13 +129,14 @@ async fn world_login_finished_with_status_00_00_is_a_refused_login() {
         let mut world = server.accept_world().await;
         world_handshake(&mut world).await;
         world_login_request(&mut world).await;
-        // P1's refusal form; the official one was never seen (login §12, item 1).
-        world
-            .send_deflated(&raw(
-                msgs::WorldLoginFinished::TYPE_ID,
-                vec![RawField::bytes(0, vec![0u8, 0])],
-            ))
-            .await;
+        let refusal = msgs::WorldLoginFinished {
+            status: Some(trove_codec::ResultValue {
+                code: 1,
+                text: bytes::Bytes::new(),
+            }),
+            ..Default::default()
+        };
+        world.send_deflated(&refusal.to_raw()).await;
         (server, as_conn, world)
     });
     let (error, session) = login_error(as_addr, config()).await;

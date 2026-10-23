@@ -3,11 +3,11 @@
 
 use trove_store::{Store, WorldId};
 use trove_world::{
-    BlockPos, CornerstoneGeometry, ObjectId, ObjectSpec, ObjectView, RejectReason, SessionId,
-    WorldError, WorldEvent,
+    BlockPos, CornerstoneGeometry, EntityId, ObjectId, ObjectSpec, ObjectView, RejectReason,
+    SessionId, WorldError, WorldEvent,
 };
 
-use crate::common::{BLUE, Harness, SURFACE, admin, recipients, server, to};
+use crate::common::{BLUE, Harness, SURFACE, admin, joined_entity, recipients, server, to};
 
 const STATION: &str = "placeable/crafting/forge_interactive";
 const DECO: &str = "placeable/deco/plant";
@@ -58,17 +58,19 @@ fn a_placed_object_reaches_every_player_and_occupies_its_cell() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
-    t.join(2, bob);
+    let bob_entity = joined_entity(&t.join(2, bob), 2);
     let audited = audit_actions(&mut t.store).len();
 
     let cell = spot(40, 40);
     let placed = place(&mut t, 1, STATION, cell, 1).unwrap();
+    // Shown to both at once, so its entity id is drawn now, the counter's next.
     let expected = ObjectView {
         id: placed.object.id,
         path: STATION.into(),
         cell,
         rotation: 1,
         owner: Some(alice),
+        entity: Some(EntityId(bob_entity.0 + 1)),
     };
     assert_eq!(placed.object, expected);
     assert_eq!(recipients(&placed.events), [1, 2].into());
@@ -165,12 +167,14 @@ fn the_owner_takes_its_object_away_and_an_admin_any() {
         .remove_object(&mut t.store, SessionId(1), mine.cell)
         .unwrap();
     assert_eq!(removed.object, mine);
+    assert!(mine.entity.is_some(), "shown when placed");
     for session in [1, 2] {
         assert_eq!(
             to(&removed.events, session),
             [WorldEvent::ObjectRemoved {
                 id: mine.id,
-                cell: mine.cell
+                cell: mine.cell,
+                entity: mine.entity
             }]
         );
     }
@@ -297,15 +301,89 @@ fn objects_survive_a_restart_and_a_newcomer_is_shown_them() {
         placed = place(&mut t, 1, STATION, spot(40, 40), 2).unwrap().object;
     }
     let mut t = Harness::with_store(Store::open(&path).unwrap());
-    assert_eq!(t.hub().objects().collect::<Vec<_>>(), [&placed]);
+    // As stored: its entity id lived in memory only, and is drawn again when it is shown.
+    let stored = ObjectView {
+        entity: None,
+        ..placed.clone()
+    };
+    assert_eq!(t.hub().objects().collect::<Vec<_>>(), [&stored]);
     let bob = t.account("Bob");
-    let events = t.join(5, bob);
-    assert!(
-        to(&events, 5).contains(&WorldEvent::ObjectPlaced(placed.clone())),
-        "the newcomer is shown the object"
+    let bob_entity = joined_entity(&t.join(5, bob), 5);
+    // The newcomer is shown the object after its join.
+    let shown = ObjectView {
+        entity: Some(EntityId(bob_entity.0 + 1)),
+        ..stored
+    };
+    assert_eq!(
+        to(&t.registry.show_objects(SessionId(5)).unwrap(), 5),
+        [WorldEvent::ObjectPlaced(shown)]
     );
     // Still occupied after the restart.
     assert_eq!(reason(t.edit(5, placed.cell, BLUE)), RejectReason::Occupied);
+}
+
+#[test]
+fn an_object_is_shown_with_one_entity_id_of_the_registrys_counter() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    let alice_entity = joined_entity(&t.join(1, alice), 1);
+    let first = place(&mut t, 1, STATION, spot(40, 40), 0).unwrap().object;
+    let second = place(&mut t, 1, DECO, spot(44, 40), 0).unwrap().object;
+
+    // Drawn when a player is first shown it, from the counter the players' come from, then kept.
+    let shown = first.entity.unwrap();
+    assert_eq!(shown, EntityId(alice_entity.0 + 1));
+    assert_eq!(t.registry.object_entity(t.hub, first.id), Some(shown));
+    assert_eq!(t.hub().object(first.id).unwrap().entity, Some(shown));
+    assert_eq!(second.entity, Some(EntityId(shown.0 + 1)));
+    // None for an object the world does not hold, or a world not loaded.
+    assert_eq!(t.registry.object_entity(t.hub, ObjectId(9_999)), None);
+    assert_eq!(t.registry.object_entity(WorldId(404), first.id), None);
+
+    // Its removal carries the id it was shown with, and the id goes with it.
+    let removed = t
+        .registry
+        .remove_object(&mut t.store, SessionId(1), first.cell)
+        .unwrap();
+    assert_eq!(
+        to(&removed.events, 1),
+        [WorldEvent::ObjectRemoved {
+            id: first.id,
+            cell: first.cell,
+            entity: Some(shown)
+        }]
+    );
+    assert_eq!(t.registry.object_entity(t.hub, first.id), None);
+    // An object placed while nobody is in the world is shown to nobody and draws no id; one
+    // never shown carries none when it goes.
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let unseen = t
+        .registry
+        .admin_place_objects(
+            &mut t.store,
+            server(),
+            t.hub,
+            &[spec(DECO, spot(48, 40), 0)],
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(unseen.events.is_empty());
+    let unseen = unseen.placed[0].clone();
+    assert_eq!(unseen.entity, None);
+    t.join(3, alice);
+    let removed = t
+        .registry
+        .admin_remove_objects(&mut t.store, server(), t.hub, &[unseen.id], None)
+        .unwrap();
+    assert_eq!(
+        to(&removed.events, 3),
+        [WorldEvent::ObjectRemoved {
+            id: unseen.id,
+            cell: unseen.cell,
+            entity: None
+        }]
+    );
 }
 
 #[test]
@@ -320,9 +398,11 @@ fn an_admin_reset_takes_the_objects_away() {
         .admin_reset(&mut t.store, admin(), t.hub)
         .unwrap();
     assert_eq!(outcome.removed_objects, 1);
+    assert!(placed.entity.is_some(), "shown when placed");
     assert!(to(&outcome.events, 1).contains(&WorldEvent::ObjectRemoved {
         id: placed.id,
-        cell: placed.cell
+        cell: placed.cell,
+        entity: placed.entity
     }));
     assert_eq!(t.hub().object_count(), 0);
     assert!(t.store.objects().list(t.hub).unwrap().is_empty());

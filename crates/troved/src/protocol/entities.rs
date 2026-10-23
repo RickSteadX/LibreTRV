@@ -1,0 +1,692 @@
+//! Entities and their components: the bodies troved builds and the messages that carry them
+//! (`WORLD_ENTITY_UPDATE`, `WORLD_PLAYER_FULL_DATA`, `WORLD_PLAYER_REMOVED`,
+//! `WORLD_SPAWN_ENTITY`, `WORLD_ENTITY_POSITION`). The updates of the game actions and of mobs
+//! and combat are among them; the `events` module's docs say what they answer. The puppets and
+//! the tests read these messages with [`crate::reading`].
+//!
+//! Component bodies are built with trove-entity against the component schema
+//! (protocol/components/p1-103-457.yaml): whole with `Body`, in part with `Delta`, framed for
+//! `WORLD_ENTITY_UPDATE` field 1 with `UpdateBuilder` (step 2.3 of docs/refactor.md). Every body
+//! here has a fixed shape whatever the builder's input, so a refusal of the schema is a bug here,
+//! which the tests catch (`builders_reproduce_the_observed_bytes`).
+
+use std::time::Duration;
+
+use trove_codec::generated::exe_103_457 as wire;
+use trove_codec::{Message, RawField, RawMessage, RawValue};
+use trove_entity::{Body, Delta, Obj, UpdateBuilder, Val, wires};
+
+/// Why a body here is never refused.
+const IN_SCHEMA: &str = "the body's fields are in the component schema, of their types";
+
+/// `body` framed as an update's component, `[uleb type][uleb body length][body]`.
+fn framed(body: &Body) -> Vec<u8> {
+    let mut run = UpdateBuilder::new();
+    run.push(body);
+    run.bytes()
+}
+
+/// `delta` framed as an update's component, `[uleb type][uleb body length][body]`.
+fn framed_delta(delta: &Delta) -> Vec<u8> {
+    let mut run = UpdateBuilder::new();
+    run.push_delta(delta);
+    run.bytes()
+}
+
+/// Component type of the quick-slot mode (`SetMode`, `SetQuickSlot`): field 1 is a `KQuickSlotMode`,
+/// Adventure 0, Build 1, PVP 2, Discovery 3 (OBSERVED, s7-net-events section 10).
+pub use trove_entity::wires::QUICK_SLOT as QUICK_SLOT_COMPONENT;
+
+/// The answer to `SetMode`: `WORLD_ENTITY_UPDATE {0: player, 1: 5e 03 10 <zigzag mode> 1e}`, field 1
+/// the mode the player switched to (OBSERVED in 12 of 12, s7-net-events section 10, with the 0x84
+/// hide mask that troved's `HideEquipmentSlot` answer already carries). The schema flags field 1
+/// owner-only (0x2), yet `crate::world::actions` sends the update to the other players too: R7 of
+/// docs/refactor.md, UNKNOWN, kept until owner check O3 shows a reason not to.
+#[must_use]
+pub fn build_mode_update(player: u64, mode: i64) -> RawMessage {
+    let mut quick_slots = Body::new(wires::QUICK_SLOT).expect(IN_SCHEMA);
+    quick_slots.set(1, Val::Int(mode)).expect(IN_SCHEMA);
+    entity_update(player, &[framed(&quick_slots)])
+}
+
+/// Component type of an entity's transform in entity blobs and `WORLD_ENTITY_UPDATE`: field 0 the
+/// position (`0c 34`, three f32), field 1 the velocity (`1c 34`), field 6 the rotation (`6c 44`,
+/// a quaternion), the body ending `1e` (OBSERVED, s1-gameplay-messages sections 3.2 and 12.3).
+pub use trove_entity::wires::TRANSFORM as TRANSFORM_COMPONENT;
+
+/// Component type of a player's per-class data, whose field 2 is the active class, a zigzag
+/// integer (OBSERVED: it equalled the class of every `SetClass` 0.1 to 0.16 s after it;
+/// s1-gameplay-messages section 12.3).
+pub use trove_entity::wires::CLASS as CLASS_COMPONENT;
+
+/// The transform (0x2E) with field 0 the position and, when given, field 1 the velocity and field
+/// 6 the facing, the quaternion of [`yaw_quaternion`]: the fields in that order, each a fixed array
+/// of f32, as in the mobs' 49-byte form (OBSERVED, s8-mob-motion section 3.2).
+pub(super) fn transform(position: [f32; 3], velocity: Option<[f32; 3]>, yaw: Option<f32>) -> Body {
+    let mut transform = Body::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    transform
+        .set(0, Val::Floats(position.to_vec()))
+        .expect(IN_SCHEMA);
+    if let Some(velocity) = velocity {
+        transform
+            .set(1, Val::Floats(velocity.to_vec()))
+            .expect(IN_SCHEMA);
+    }
+    if let Some(yaw) = yaw {
+        transform
+            .set(6, Val::Floats(yaw_quaternion(yaw).to_vec()))
+            .expect(IN_SCHEMA);
+    }
+    transform
+}
+
+/// A transform component, `[uleb 0x2E][uleb body length][body]`, with the position and, when
+/// given, the velocity and the facing (field 6, the quaternion of [`yaw_quaternion`], after the
+/// velocity as in the mobs' 49-byte form). S1's position-only updates are 32 bytes, which this form
+/// gives for a three-byte entity id (OBSERVED sizes; the body layout is read from them).
+#[must_use]
+pub fn transform_component(
+    position: [f32; 3],
+    velocity: Option<[f32; 3]>,
+    yaw: Option<f32>,
+) -> Vec<u8> {
+    framed(&transform(position, velocity, yaw))
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity id, 1: transform component}`: how a client sees another
+/// player move (OBSERVED, s1-gameplay-messages section 3.2). troved sends the position and
+/// velocity of the mover's `MovementUpdate`, and its facing when given: S1's updates also carry a
+/// rotation, which the real client's `MovementUpdate` does not (section 3.1), so troved takes it
+/// from `SetInput`.
+#[must_use]
+pub fn transform_update(
+    entity: u64,
+    position: [f32; 3],
+    velocity: Option<[f32; 3]>,
+    yaw: Option<f32>,
+) -> RawMessage {
+    RawMessage {
+        type_id: wire::WorldEntityUpdate::TYPE_ID,
+        fields: vec![
+            RawField::new(0, RawValue::Varint(entity)),
+            RawField::bytes(1, transform_component(position, velocity, yaw)),
+        ],
+    }
+}
+
+/// `data` as a zlib stream the way the official server writes `WORLD_PLAYER_FULL_DATA` field 1:
+/// deflated at level 1 (header `78 01`), ending in a sync flush (`00 00 ff ff`), never finished
+/// (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 5 and s1-gameplay-messages section
+/// 12.1; the redacted goldens hold `78 9c` there because redaction compressed the streams again
+/// after masking the names). The entity the others get of a built player is some 2.5 to 4.2 KB
+/// (docs/status.md, step 2.4) and deflates to a fraction of that.
+#[must_use]
+pub fn zlib_unfinished(data: &[u8]) -> Vec<u8> {
+    use flate2::{Compress, Compression, FlushCompress};
+    let mut deflater = Compress::new(Compression::fast(), true);
+    let mut out = Vec::with_capacity(data.len() / 2 + 64);
+    loop {
+        // Stored blocks grow data by 5 bytes in 65,535 at worst; the flush adds a few more.
+        out.reserve(data.len() / 8 + 1024);
+        let room = out.capacity() - out.len();
+        let before = deflater.total_out();
+        let rest = usize::try_from(deflater.total_in())
+            .ok()
+            .and_then(|taken| data.get(taken..))
+            .unwrap_or_default();
+        if deflater
+            .compress_vec(rest, &mut out, FlushCompress::Sync)
+            .is_err()
+        {
+            // miniz_oxide does not fail on a fresh stream with room to write; were it to, the
+            // stream so far stays as it is, and an inflater reads it up to there.
+            return out;
+        }
+        let made = usize::try_from(deflater.total_out() - before).unwrap_or(usize::MAX);
+        // The flush is complete once every byte is taken and the output did not fill up.
+        if u64::try_from(data.len()).ok() == Some(deflater.total_in()) && made < room {
+            return out;
+        }
+    }
+}
+
+/// `WORLD_PLAYER_FULL_DATA {0: entity id, 1: zlib of blob}`: another player is present. The
+/// entity is framed `[kind][zigzag id][uleb length of the rest][components]` (trove-entity's
+/// `EntityBuilder`; OBSERVED for `WORLD_LOCAL_PLAYER_LOADED` field 2 and the entities of
+/// `WORLD_PLAYER_FULL_DATA`, s1-gameplay-messages section 12.2): the entity the hub entry builds
+/// for the others ([`crate::HubEntry::others_entity`]), the player's projected own entity, with
+/// the 130 components the official entities had (the content INFERRED,
+/// docs/research/protocol-map/entities.md section 2). [`zlib_unfinished`] compresses it.
+///
+/// OBSERVED: players arrive this way, one per flag-0 frame, never as a `WORLD_SPAWN_ENTITY`
+/// (s1-gameplay-messages section 5).
+#[must_use]
+pub fn player_full_data_of(entity: u64, blob: &[u8]) -> RawMessage {
+    RawMessage {
+        type_id: wire::WorldPlayerFullData::TYPE_ID,
+        fields: vec![
+            RawField::uint(0, entity),
+            RawField::bytes(1, zlib_unfinished(blob)),
+        ],
+    }
+}
+
+/// `WORLD_PLAYER_REMOVED {0: entity id}` (0x0AA401B5): a player left. OBSERVED: it named a
+/// player of an earlier `WORLD_PLAYER_FULL_DATA` in 104 of 104 cases (s1-gameplay-messages
+/// section 5).
+#[must_use]
+pub fn player_removed(entity: u64) -> RawMessage {
+    wire::WorldPlayerRemoved {
+        entity_id: Some(entity),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// Asset path of the hub's hostile mob, and of the cave spider: both born in form A in S1, with
+/// override lists that differ only in the biome tag (docs/research/s7-spawn-and-chat.md section
+/// 5.4).
+pub const FAE: &str = "npc/fae_shadow_mwarrior";
+/// See [`FAE`].
+pub const SPIDER: &str = "npc/spider_brown";
+
+/// A mob an admin's `!spawn <name>` can place: the name the command takes and the asset path its
+/// `WORLD_SPAWN_ENTITY` names (field 2, the client's prefab `prefabs/<path>.binfab`, over which
+/// [`crate::world::content::MobCatalog`] builds its birth).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mob {
+    /// The name `!spawn` takes: lower-case ASCII letters, digits and `_`.
+    pub name: &'static str,
+    /// `WORLD_SPAWN_ENTITY` field 2.
+    pub asset_path: &'static str,
+}
+
+/// Every mob `!spawn` knows, in the order `!help` lists them.
+///
+/// `fae` and `spider` are the two whose births S1 showed, the controls. The others are prefabs
+/// that no client file names and that never spawned in the captures
+/// (docs/research/s7-mob-assets.md section 4); they share the spider's 26-component layout (section
+/// 5.1) and hold what the births write over in the same shape (section 5.4), so they are born
+/// with the same overrides (INFERRED). `trex` names an ability and an animation the client lacks
+/// (mob-assets section 4).
+#[must_use]
+pub fn mobs() -> &'static [Mob] {
+    const MOBS: &[Mob] = &[
+        Mob {
+            name: "fae",
+            asset_path: FAE,
+        },
+        Mob {
+            name: "spider",
+            asset_path: SPIDER,
+        },
+        Mob {
+            name: "tortoise",
+            asset_path: "npc/tortoise_giant",
+        },
+        Mob {
+            name: "tortoise_small",
+            asset_path: "npc/tortoise_small",
+        },
+        Mob {
+            name: "hoppet",
+            asset_path: "npc/hoppet_greybox",
+        },
+        Mob {
+            name: "howlug",
+            asset_path: "npc/howlug_greybox",
+        },
+        Mob {
+            name: "trex",
+            asset_path: "npc/trex_dev",
+        },
+    ];
+    MOBS
+}
+
+/// The mob of [`mobs`] named `name` (exactly), if any.
+#[must_use]
+pub fn mob(name: &str) -> Option<&'static Mob> {
+    mobs().iter().find(|mob| mob.name == name)
+}
+
+/// The origin of the 16-block cell holding `position`, `floor(v / 16) * 16` on each axis: what
+/// `WORLD_SPAWN_ENTITY` fields 3 to 5 and `WORLD_ENTITY_POSITION` fields 1 to 3 carry (OBSERVED
+/// in 97 of 97 mob births, docs/research/s7-spawn-and-chat.md section 3.1). Saturates at the `i32`
+/// range.
+#[must_use]
+pub fn cell_origin(position: [f32; 3]) -> [i32; 3] {
+    // `as` saturates (and takes NaN to 0); positions in a world are far inside the range.
+    position.map(|value| ((f64::from(value) / 16.0).floor() * 16.0) as i32)
+}
+
+/// The cell coordinates as fields `first` to `first + 2`, each left out when 0, as the official
+/// encoder does (OBSERVED, s7-spawn-and-chat section 3.1).
+fn cell_fields(first: u32, position: [f32; 3]) -> impl Iterator<Item = RawField> {
+    cell_origin(position)
+        .into_iter()
+        .zip(first..)
+        .filter(|(value, _)| *value != 0)
+        .map(|(value, num)| RawField::int(num, i64::from(value)))
+}
+
+/// How long after a mob's birth its activation update goes out: S1's came 0.039 s after in the
+/// median, always in the next frame (OBSERVED, docs/research/s7-spawn-and-chat.md section 4.1).
+pub const ACTIVATION_DELAY: Duration = Duration::from_millis(40);
+
+/// `WORLD_SPAWN_ENTITY {0: entity id, 1: override list, 2: asset path, 3/4/5: cell origin}`: a mob
+/// comes into being from the client's own prefab `prefabs/<asset path>.binfab` with `overrides`
+/// applied, the form-A spawn every new entity of S1 got (OBSERVED, docs/research/s7-spawn-and-chat.md
+/// sections 2.1, 3.1 and 5.2). Field 0 travels as a wire-3 varint, as in every official spawn;
+/// `position` gives the cell.
+#[must_use]
+pub fn object_spawn(
+    entity: u64,
+    asset_path: &str,
+    overrides: Vec<u8>,
+    position: [f32; 3],
+) -> RawMessage {
+    let mut fields = vec![
+        RawField::new(0, RawValue::Varint(entity)),
+        RawField::bytes(1, overrides),
+        RawField::text(2, asset_path),
+    ];
+    fields.extend(cell_fields(3, position));
+    RawMessage {
+        type_id: wire::WorldSpawnEntity::TYPE_ID,
+        fields,
+    }
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity id, 1: activation}`: what followed 77 of S1's 97 mob births
+/// about 40 ms later ([`ACTIVATION_DELAY`]), the components 0x58, 0x26, 0x0E and 0x76 that make the
+/// mob active (OBSERVED, s7-spawn-and-chat section 4.1).
+#[must_use]
+pub fn object_activation(entity: u64, activation: Vec<u8>) -> RawMessage {
+    RawMessage {
+        type_id: wire::WorldEntityUpdate::TYPE_ID,
+        fields: vec![
+            RawField::new(0, RawValue::Varint(entity)),
+            RawField::bytes(1, activation),
+        ],
+    }
+}
+
+/// `WORLD_ENTITY_POSITION {0: entity id, 1/2/3: cell origin}`: a mob of [`object_spawn`] at
+/// `position` goes away (an admin's `!despawn`). OBSERVED: the last message about a mob, after its
+/// death or when it leaves view, with the spawn's cell for a mob that never moved, 14 to 22 bytes
+/// (docs/research/s7-spawn-and-chat.md section 4.3). INFERRED: the client drops the mob's ability
+/// entities with it.
+#[must_use]
+pub fn object_despawn(entity: u64, position: [f32; 3]) -> RawMessage {
+    let mut fields = vec![RawField::new(0, RawValue::Varint(entity))];
+    fields.extend(cell_fields(1, position));
+    RawMessage {
+        type_id: wire::WorldEntityPosition::TYPE_ID,
+        fields,
+    }
+}
+
+/// Where a placed object on the block cell `cell` stands: the centre of the cell's floor, as the
+/// official server put a crafting station placed on a cell (OBSERVED once in S1, 0.209 s after its
+/// `SetPlacement`: the cell plus (0.5, 0, 0.5); docs/research/s9-map-columns.md section 14).
+#[must_use]
+pub fn placed_object_position(cell: [i32; 3]) -> [f32; 3] {
+    // Cells lie in the world's bounds, far inside the range an f32 holds exactly.
+    let [x, y, z] = cell.map(f64::from);
+    [(x + 0.5) as f32, y as f32, (z + 0.5) as f32]
+}
+
+/// The yaw of a placed object turned `rotation` quarter turns: a quarter turn is −90° about the
+/// vertical axis, written as 270° (INFERRED from the one OBSERVED pair, S1: `SetPlacement`'s
+/// fourth parameter 1 and the spawn's quaternion (0, 0.707, 0, −0.707), which [`yaw_quaternion`]
+/// gives for 3π/2; docs/research/s9-map-columns.md section 14).
+#[must_use]
+pub fn placed_object_yaw(rotation: u8) -> f32 {
+    let quarters = f32::from(rotation % 4);
+    (-quarters * std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU)
+}
+
+/// `WORLD_SPAWN_ENTITY {0: entity id, 1: transform, 2: path, 3/4/5: cell origin}`: a placed object
+/// (a decoration, a crafting station) spawned from the client's own prefab `prefabs/<path>.binfab`
+/// with a transform alone, the form-A spawn of S1's 273 placeables (OBSERVED: 271 carried only the
+/// transform; docs/research/s7-spawn-and-chat.md section 5.5 and docs/research/s9-map-columns.md
+/// section 14). With field 2 the client builds that prefab, whose own entity kind it keeps, and
+/// reads field 1 over it as a bare component list (FACT, docs/research/protocol-map/entities.md
+/// section 8), so no kind byte travels. It stands on `cell` ([`placed_object_position`]) turned
+/// `rotation` quarter turns ([`placed_object_yaw`]); an unturned object carries no facing.
+#[must_use]
+pub fn placed_object_spawn(entity: u64, path: &str, cell: [i32; 3], rotation: u8) -> RawMessage {
+    let position = placed_object_position(cell);
+    let yaw = (!rotation.is_multiple_of(4)).then(|| placed_object_yaw(rotation));
+    object_spawn(
+        entity,
+        path,
+        transform_component(position, None, yaw),
+        position,
+    )
+}
+
+/// The conveyance component: field 1 the conveyance's collectable slot, field 2 its kind, both
+/// zigzag scalars (OBSERVED, s7-net-events section 8; `SetClientMounted` field 4 is its id, 81).
+pub use trove_entity::wires::CONVEYANCE as CONVEYANCE_COMPONENT;
+
+/// The equipment component, whose field 2 is a vector of 53 integers, element 0 the mask of the
+/// reasons the held equipment is hidden (OBSERVED, s7-net-events section 8;
+/// `HideEquipmentSlot` field 4 is its id, 66).
+pub use trove_entity::wires::EQUIPMENT as EQUIPMENT_COMPONENT;
+
+/// Conveyance kind of a player on foot: -1 (`20 01`, OBSERVED).
+pub const ON_FOOT: i64 = -1;
+
+/// Conveyance kind while gliding on wings: 2 (`20 04`, OBSERVED); the exe's conveyance enum is
+/// `Mount` 0, `Cart` 1, `Wings` 2, `Boat` 3 (s7-action-content section 2.5).
+pub const WINGS_KIND: i64 = 2;
+
+/// The wings' collectable slot, 13 (OBSERVED: `SetClientMounted (2, 13)`; `Wings` in the
+/// equipment-slot enum).
+pub const WINGS_SLOT: i64 = 13;
+
+/// The `HideEquipmentSlot` reason a conveyance gives: 1 (OBSERVED in 51 of 51 with a conveyance;
+/// build mode gives 8).
+pub const CONVEYANCE_HIDE_REASON: i64 = 1;
+
+/// The conveyance kind a collectable slot of `SetClientMounted` stands for: slot 12 (`Mount`) is
+/// kind 0, slot 22 (`Cart`, the magrider) kind 1, slot 13 (`Wings`) kind 2 (OBSERVED pairs,
+/// s7-net-events section 8). `None` for a slot S1 did not show (boats and sails among them).
+#[must_use]
+pub fn conveyance_kind(slot: i64) -> Option<i64> {
+    match slot {
+        12 => Some(0),
+        22 => Some(1),
+        WINGS_SLOT => Some(WINGS_KIND),
+        _ => None,
+    }
+}
+
+/// The length of the equipment component's field 2, one flag word per equipment slot: 53
+/// (OBSERVED, the count of every hide-mask delta; s7-net-events section 8).
+const EQUIPMENT_SLOTS: u64 = 53;
+
+/// A delta of the conveyance component: `a2 01 <len> [10 <zigzag slot>] 20 <zigzag kind> 1e`.
+/// The official server put the slot in the updates other players got when the kind changed to a
+/// conveyance, never in the rider's own (OBSERVED, s7-net-events section 8).
+#[must_use]
+pub fn conveyance_component(kind: i64, slot: Option<i64>) -> Vec<u8> {
+    let mut mount = Body::new(wires::CONVEYANCE).expect(IN_SCHEMA);
+    if let Some(slot) = slot {
+        mount.set(1, Val::Int(slot)).expect(IN_SCHEMA);
+    }
+    mount.set(2, Val::Int(kind)).expect(IN_SCHEMA);
+    framed(&mount)
+}
+
+/// A delta of the equipment component setting the hide mask, the OR of the active
+/// `HideEquipmentSlot` reasons, element 0 of field 2: `84 01 <len> be 02 d0 06 04 <zigzag mask> 08
+/// 1e` (OBSERVED form: 1 with a conveyance, `04 02`; 8 in build mode, `04 10`; both, `04 12`).
+#[must_use]
+pub fn hide_mask_component(mask: i64) -> Vec<u8> {
+    let mut equipment = Delta::new(wires::EQUIPMENT).expect(IN_SCHEMA);
+    equipment
+        .set_index(2, EQUIPMENT_SLOTS, 0, Val::Int(mask))
+        .expect(IN_SCHEMA);
+    framed_delta(&equipment)
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: the components one after the other}`, each framed
+/// `[uleb type][uleb length][body]` (OBSERVED, s1-gameplay-messages section 3.2).
+#[must_use]
+pub fn entity_update(entity: u64, components: &[Vec<u8>]) -> RawMessage {
+    RawMessage {
+        type_id: wire::WorldEntityUpdate::TYPE_ID,
+        fields: vec![
+            RawField::new(0, RawValue::Varint(entity)),
+            RawField::bytes(1, components.concat()),
+        ],
+    }
+}
+
+/// The answer to a conveyance change (`SetClientMounted`, and the wing events while gliding):
+/// `WORLD_ENTITY_UPDATE {0: rider, 1: <0xA2> <0x84>}`, to the rider without the slot and to the
+/// other players with it (OBSERVED: 88 to 162 ms after the request, the same set to the others;
+/// s7-net-events sections 8 and 15 item 1). The official answer also changes 0x50 (the weapon's
+/// attachment), 0x102 (the mount's harvesting ability), 0x0E (speed) and sometimes 0x194; their
+/// forms come from the player's own entity, which troved does not build (INFERRED: the conveyance
+/// shows without them; UNKNOWN whether the client waits for them).
+#[must_use]
+pub fn conveyance_update(rider: u64, kind: i64, slot: Option<i64>, hide_mask: i64) -> RawMessage {
+    entity_update(
+        rider,
+        &[
+            conveyance_component(kind, slot),
+            hide_mask_component(hide_mask),
+        ],
+    )
+}
+
+/// The answer to `HideEquipmentSlot`: `WORLD_ENTITY_UPDATE {0: player, 1: <0x84>}`, to the player
+/// and the others (OBSERVED, s7-net-events section 15 item 1).
+#[must_use]
+pub fn hide_mask_update(player: u64, hide_mask: i64) -> RawMessage {
+    entity_update(player, &[hide_mask_component(hide_mask)])
+}
+
+/// The rotation about the vertical axis by `yaw` radians as the kind-9 quaternion
+/// `(0, sin(yaw/2), 0, cos(yaw/2))`. OBSERVED: x and z are 0 in all 7,629 player rotations checked,
+/// and `2·atan2(qy, qw)` follows the heading; INFERRED: this is how `SetInput`'s yaw becomes one
+/// (s7-net-events section 5.3).
+#[must_use]
+pub fn yaw_quaternion(yaw: f32) -> [f32; 4] {
+    let half = yaw / 2.0;
+    [0.0, half.sin(), 0.0, half.cos()]
+}
+
+/// The health component: f22 is the health as an `f64`.
+pub use trove_entity::wires::HEALTH as HEALTH_COMPONENT;
+/// The mob component whose field 0 flips at each start and stop: 4 while the mob moves, 16 while
+/// it stands (OBSERVED raw values, s8-mob-motion section 3.3, zigzag 2 and 8; INFERRED: it picks
+/// the walk or idle animation).
+pub use trove_entity::wires::LOCOMOTION as MOB_MOTION_COMPONENT;
+
+/// A delta of [`MOB_MOTION_COMPONENT`]: `58 04 00 <4 or 16> 1e 1e`, section 0's field 0 and an
+/// empty second section (OBSERVED, 2,531 starts and 2,642 stops; s8-mob-motion section 3.3).
+#[must_use]
+pub fn mob_motion_component(moving: bool) -> Vec<u8> {
+    let mut locomotion = Delta::new(wires::LOCOMOTION).expect(IN_SCHEMA);
+    // F2 of docs/refactor.md: the client never writes the locomotion state (flag 0x1), and the
+    // official server sent it at every start and stop of a mob (OBSERVED, above). Whether the
+    // client's reader takes it is UNKNOWN until step 4.2 (R1).
+    let state = if moving { 2 } else { 8 };
+    locomotion
+        .set_observed(0, 0, Val::Int(state))
+        .expect(IN_SCHEMA);
+    framed_delta(&locomotion)
+}
+
+/// The locomotion state ([`MOB_MOTION_COMPONENT`] section 0 field 0) the movement keys of a
+/// player's `SetInput` select: 8 standing, else the direction of the move against the facing, in
+/// eighths of a turn, `state × 45° − 90°`: 2 forward (bit 0), 6 back (bit 1), 4 for bit 2, 0 for
+/// bit 3, and their diagonals (OBSERVED, every pair of the official server's updates of another
+/// player's 0x24 and 0x58 in the hub capture of 2026-10-21, 4,105 updates over 50 players:
+/// docs/research/s7-net-events.md section 3.5; the formula is the client's, `FUN_140778750`).
+/// Bits above 3 do not move the player.
+#[must_use]
+pub fn locomotion_state(keys: i64) -> i64 {
+    let (forward, back) = (keys & 1 != 0, keys & 2 != 0);
+    let (four, eight) = (keys & 4 != 0, keys & 8 != 0);
+    match (
+        forward && !back,
+        back && !forward,
+        four && !eight,
+        eight && !four,
+    ) {
+        (true, _, true, _) => 3,
+        (true, _, _, true) => 1,
+        (true, ..) => 2,
+        (_, true, true, _) => 5,
+        (_, true, _, true) => 7,
+        (_, true, ..) => 6,
+        (_, _, true, _) => 4,
+        (_, _, _, true) => 0,
+        // Both side keys alone left the official state at 0 (4 times); troved stands.
+        _ => 8,
+    }
+}
+
+/// What the others get when a player's movement keys change: `WORLD_ENTITY_UPDATE {0: player,
+/// 1: 24 03 00 <zigzag keys> 1e, 58 04 00 <zigzag state> 1e 1e}`, its input and the locomotion
+/// state the keys select ([`locomotion_state`]); the client animates the player's walk from the
+/// state (FACT, the locomotion component, `FUN_140775d70`). OBSERVED form and pairing: the
+/// official server sent the two in one update 2,962 times in the hub capture, 0x24 in the 3-byte
+/// form 3,737 of 4,905 times (s7-net-events section 3.5).
+#[must_use]
+pub fn input_update(player: u64, keys: i64) -> RawMessage {
+    let mut input = Delta::new(wires::INPUT).expect(IN_SCHEMA);
+    input.set_observed(0, 0, Val::Int(keys)).expect(IN_SCHEMA);
+    let mut locomotion = Delta::new(wires::LOCOMOTION).expect(IN_SCHEMA);
+    locomotion
+        .set_observed(0, 0, Val::Int(locomotion_state(keys)))
+        .expect(IN_SCHEMA);
+    entity_update(player, &[framed_delta(&input), framed_delta(&locomotion)])
+}
+
+/// A mob's transform with position, velocity and rotation, the 49-byte form of every official
+/// update of a moving mob: `2e 2f 0c 34 <p> 1c 34 <v> 6c 44 <q> 1e` (OBSERVED, 5,299 times;
+/// s8-mob-motion section 3.2).
+#[must_use]
+pub fn mob_transform_component(position: [f32; 3], velocity: [f32; 3], yaw: f32) -> Vec<u8> {
+    framed(&transform(position, Some(velocity), Some(yaw)))
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <mob_transform_component>}`: where a moving mob is, about once
+/// a second and once after it stops (OBSERVED cadence 1.05 s, s8-mob-motion section 4.1).
+#[must_use]
+pub fn mob_position(entity: u64, position: [f32; 3], velocity: [f32; 3], yaw: f32) -> RawMessage {
+    entity_update(entity, &[mob_transform_component(position, velocity, yaw)])
+}
+
+/// A mob's AI state as its 0x56, 0x0E and 0x76 deltas show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobState {
+    /// Idle or wandering, back home.
+    Idle,
+    /// Chasing the player entity `target`.
+    Chase {
+        /// The target.
+        target: u64,
+    },
+    /// It gave up and walks home.
+    GiveUp,
+    /// It died.
+    Dead,
+}
+
+/// The number of states in a mob's behaviour map (0x76 section 1 f0): idlewander, meleeattack,
+/// heal and return, the count of every AI state patch (OBSERVED, s8-mob-motion section 3.3; the
+/// four entries of the births, s7-spawn-and-chat section 3.2).
+const MOB_STATES: u64 = 4;
+
+/// The mob AI (0x56) naming its aggro target in f8, an int64 (0 for none), and in f18 whether it
+/// has one; f18 is left out at death (OBSERVED: `86 01 <i64> a0 02 <0 or 2> 1e`, s8-mob-motion
+/// section 3.3).
+fn brain(target: u64, targeting: Option<bool>) -> Body {
+    let mut brain = Body::new(wires::AI).expect(IN_SCHEMA);
+    // The id's eight bytes as they are.
+    brain.set(8, Val::I64(target as i64)).expect(IN_SCHEMA);
+    if let Some(targeting) = targeting {
+        brain.set(18, Val::Bool(targeting)).expect(IN_SCHEMA);
+    }
+    brain
+}
+
+/// The `npcmovement` slow (×0.3 on stat 8, `MovementSpeed`) as modifier 0 of the stats map (0x0E
+/// f1), added or removed: the activation adds it, a chase removes it so that the mob runs at its
+/// full speed, and a give-up adds it again (OBSERVED, s8-mob-motion section 3.3).
+fn slow(on: bool) -> Delta {
+    let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
+    if on {
+        // A `ModData`: f0 the stat, f1 4, f2 the factor, f3 the slow's name, f4 -1 and f5 51, as
+        // the official server sent them (the meanings of f1, f4 and f5 UNKNOWN).
+        let modifier = Obj::new()
+            .with(0, Val::Int(8))
+            .with(1, Val::Int(4))
+            .with(2, Val::F32(0.3))
+            .with(3, Val::Str("npcmovement".to_owned()))
+            .with(4, Val::I64(-1))
+            .with(5, Val::Int(51));
+        stats
+            .insert_entry(1, 0, Val::Obj(modifier))
+            .expect(IN_SCHEMA);
+    } else {
+        stats.remove_entry(1, 0).expect(IN_SCHEMA);
+    }
+    stats
+}
+
+/// The mob's behaviour (0x76) in the state `key` (section 0's f0), with the entries `patched` of
+/// the states map (section 1's f0) touched with an empty f1, as the official server sent them
+/// (OBSERVED, s8-mob-motion section 3.3; what the touch changes is UNKNOWN).
+fn behaviour(key: i64, patched: &[u64]) -> Delta {
+    let mut behaviour = Delta::new(wires::BEHAVIOUR).expect(IN_SCHEMA);
+    // F2 of docs/refactor.md: the client never writes the state's key (flag 0x1), and the official
+    // server sent it in every state change (OBSERVED, above). Whether the client's reader takes it
+    // is UNKNOWN until step 4.2 (R1).
+    behaviour
+        .set_observed(0, 0, Val::Int(key))
+        .expect(IN_SCHEMA);
+    for &state in patched {
+        let touched = Obj::new().with(1, Val::Obj(Obj::new()));
+        behaviour
+            .patch_entry(0, state, Val::Obj(touched))
+            .expect(IN_SCHEMA);
+    }
+    if !patched.is_empty() {
+        // The map keeps the states the patch does not name: the count is the map's size.
+        behaviour.map_count(0, MOB_STATES).expect(IN_SCHEMA);
+    }
+    behaviour
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: ...}` that shows a change of the mob's AI state, in the
+/// entity's component order (OBSERVED forms, s8-mob-motion section 3.3, s8-combat section 8.3):
+///
+/// | State | Components |
+/// |---|---|
+/// | chase | 0x56 target and flag 1, 0x0E slow off, 0x76 state 2 (`meleeattack`), entry 2 touched |
+/// | give-up | 0x56 cleared, 0x0E slow on, 0x76 state 6 (`return`), entries 2 and 6 touched |
+/// | idle (home again) | 0x76 state 1 (`idlewander`) |
+/// | dead | 0x56 cleared, 0x76 state 4, a key outside the map, entry 2 touched |
+#[must_use]
+pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
+    let mut run = UpdateBuilder::new();
+    match state {
+        MobState::Idle => run.push_delta(&behaviour(1, &[])),
+        MobState::Chase { target } => run
+            .push(&brain(target, Some(true)))
+            .push_delta(&slow(false))
+            .push_delta(&behaviour(2, &[2])),
+        MobState::GiveUp => run
+            .push(&brain(0, Some(false)))
+            .push_delta(&slow(true))
+            .push_delta(&behaviour(6, &[2, 6])),
+        MobState::Dead => run.push(&brain(0, None)).push_delta(&behaviour(4, &[2])),
+    };
+    entity_update(entity, &[run.bytes()])
+}
+
+/// The health component's delta: `02 0b e6 02 <f64> 1e` (OBSERVED for players' regeneration,
+/// s8-mob-attacks section 5).
+#[must_use]
+pub fn health_component(health: f64) -> Vec<u8> {
+    let mut body = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+    body.set(22, Val::F64(health)).expect(IN_SCHEMA);
+    framed(&body)
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: <health_component>}`: the health bar's value, to the entity's
+/// player and its viewers about every 1.05 s while it regenerates (OBSERVED, s8-mob-attacks
+/// section 5).
+#[must_use]
+pub fn health_update(entity: u64, health: f64) -> RawMessage {
+    entity_update(entity, &[health_component(health)])
+}

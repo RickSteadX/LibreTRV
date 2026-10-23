@@ -1,0 +1,1377 @@
+use super::*;
+use trove_codec::wire::Writer;
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use trove_codec::{RawField, RawValue};
+use trove_entity::{Body, UpdateView, Val, wires};
+use trove_store::WorldKind;
+
+use super::entities::transform;
+use crate::reading::{
+    ActionUpdate, PlayerLine, ShownObject, WorldAssignment, parse_action_update,
+    parse_block_change, parse_health_update, parse_mob_position, parse_object_activation,
+    parse_object_despawn, parse_object_spawn, parse_override_lists, parse_player_full_data,
+    parse_player_line, parse_player_removed, parse_system_line, parse_transform_update,
+    parse_transform_yaw, parse_world_assignment, read_zlib_unfinished,
+};
+use crate::world::net_event::{self, Param};
+
+// The byte constants the builders wrote before step 2.3 of docs/refactor.md built their bodies
+// with trove-entity, kept as fixtures: OBSERVED forms of the official server already in the
+// repository (s1-gameplay-messages sections 3.2 and 12.3, s7-net-events section 8,
+// s8-mob-motion section 3.3), not goldens.
+
+/// 0x2E: field 0 (the position) and field 1 (the velocity), each a fixed array of three f32,
+/// field 6 (the rotation) of four; the END of a body.
+const TRANSFORM_POSITION: [u8; 2] = [0x0c, 0x34];
+const TRANSFORM_VELOCITY: [u8; 2] = [0x1c, 0x34];
+const TRANSFORM_ROTATION: [u8; 2] = [0x6c, 0x44];
+const OBJECT_END: u8 = 0x1e;
+/// 0xA2 fields 1 and 2: zigzag scalars.
+const CONVEYANCE_SLOT_FIELD: u8 = 0x10;
+const CONVEYANCE_KIND_FIELD: u8 = 0x20;
+/// 0x84 field 2, a vector of 53 type-0 elements, and the index token of element 0; the
+/// vector's end.
+const HIDE_MASK_VECTOR: [u8; 5] = [0xbe, 0x02, 0xd0, 0x06, 0x04];
+const VECTOR_END: u8 = 0x08;
+/// 0x58 section 0 field 0, raw: a mob that moves, one that stands.
+const MOB_MOVING: u8 = 4;
+const MOB_STANDING: u8 = 16;
+/// 0x0E field 1: modifier 0 added, the `npcmovement` slow (×0.3 on stat 8), and removed.
+const SLOW_ON: [u8; 41] = [
+    0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38, 0x0b,
+    b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0x50, 0x66, 0x1e, 0x08, 0x1e,
+];
+const SLOW_OFF: [u8; 6] = [0xce, 0x01, 0x2e, 0x06, 0x08, 0x1e];
+/// 0x76: the state key (zigzag) in section 0, and the patch of the states' entries in section
+/// 1.
+const AI_IDLE: [u8; 4] = [0x00, 0x02, 0x1e, 0x1e];
+const AI_CHASE: [u8; 13] = [
+    0x00, 0x04, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
+];
+const AI_RETURN: [u8; 18] = [
+    0x00, 0x0c, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x64, 0xae, 0x01, 0x1e, 0x1e,
+    0x08, 0x1e,
+];
+const AI_DEAD: [u8; 13] = [
+    0x00, 0x08, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
+];
+
+fn round_trip(message: &RawMessage) -> RawMessage {
+    RawMessage::parse_hinted(message.encode().unwrap(), &wire::HINTS).unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Field 1 of a `WORLD_ENTITY_UPDATE`: its component run.
+fn run_of(update: &RawMessage) -> Vec<u8> {
+    update.field(1).unwrap().value.as_bytes().unwrap().to_vec()
+}
+
+/// `[uleb type][uleb body length][body]`, as the builders framed a component before step 2.3.
+fn framed_as_before(kind: u64, body: &[u8]) -> Vec<u8> {
+    let mut out = Writer::with_capacity(body.len() + 4);
+    out.varint(kind).length_delimited(body);
+    out.into_vec()
+}
+
+/// A body of `prefix`, the zigzag `value` and `suffix`, as the builders wrote their scalar
+/// fields before step 2.3.
+fn zigzag_between(prefix: &[u8], value: i64, suffix: &[u8]) -> Vec<u8> {
+    let mut body = Writer::with_capacity(prefix.len() + suffix.len() + 10);
+    body.bytes(prefix).zigzag(value).bytes(suffix);
+    body.into_vec()
+}
+
+/// The transform as `transform_component` wrote it before step 2.3: the old tokens with the
+/// values' little-endian bytes between them.
+fn transform_as_before(
+    position: [f32; 3],
+    velocity: Option<[f32; 3]>,
+    yaw: Option<f32>,
+) -> Vec<u8> {
+    let le = |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let mut body = [&TRANSFORM_POSITION[..], &le(&position)].concat();
+    if let Some(velocity) = velocity {
+        body.extend(TRANSFORM_VELOCITY);
+        body.extend(le(&velocity));
+    }
+    if let Some(yaw) = yaw {
+        body.extend(TRANSFORM_ROTATION);
+        body.extend(le(&yaw_quaternion(yaw)));
+    }
+    body.push(OBJECT_END);
+    framed_as_before(0x2e, &body)
+}
+
+#[test]
+fn builders_reproduce_the_observed_bytes() {
+    // The builders' outputs at commit 1ba4ff7, before step 2.3 of docs/refactor.md, for inputs
+    // whose bytes do not hang on the platform's sine: every component builder and the
+    // messages around them.
+    let (p, v) = ([63.5f32, 85.0, 64.5], [0.5f32, -9.8, 0.0]);
+    let odd = [-0.0f32, f32::from_bits(1), f32::MAX];
+    let wild = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+    let message = |message: RawMessage| message.encode().unwrap();
+    let pinned: Vec<(Vec<u8>, &str)> = vec![
+        (
+            transform_component([0.0; 3], None, None),
+            "2e 0f 0c 34 00 00 00 00 00 00 00 00 00 00 00 00 1e",
+        ),
+        (
+            transform_component(p, None, None),
+            "2e 0f 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 42 1e",
+        ),
+        (
+            transform_component([1.0, 2.0, 3.0], Some(v), None),
+            "2e 1d 0c 34 00 00 80 3f 00 00 00 40 00 00 40 40 1c 34 00 00 00 3f cd cc 1c c1 00 \
+             00 00 00 1e",
+        ),
+        (
+            transform_component(p, None, Some(0.0)),
+            "2e 21 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 42 6c 44 00 00 00 00 00 00 00 00 00 \
+             00 00 00 00 00 80 3f 1e",
+        ),
+        (
+            transform_component([66.5, 87.0, 3.5], Some([0.5, 0.0, -1.25]), Some(0.0)),
+            "2e 2f 0c 34 00 00 85 42 00 00 ae 42 00 00 60 40 1c 34 00 00 00 3f 00 00 00 00 00 \
+             00 a0 bf 6c 44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3f 1e",
+        ),
+        (
+            transform_component(odd, Some(wild), None),
+            "2e 1d 0c 34 00 00 00 80 01 00 00 00 ff ff 7f 7f 1c 34 00 00 80 7f 00 00 80 ff 00 \
+             00 c0 7f 1e",
+        ),
+        (
+            mob_transform_component(p, v, 0.0),
+            "2e 2f 0c 34 00 00 7e 42 00 00 aa 42 00 00 81 42 1c 34 00 00 00 3f cd cc 1c c1 00 \
+             00 00 00 6c 44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3f 1e",
+        ),
+        (conveyance_component(0, None), "a2 01 03 20 00 1e"),
+        (conveyance_component(0, Some(12)), "a2 01 05 10 18 20 00 1e"),
+        (conveyance_component(1, Some(22)), "a2 01 05 10 2c 20 02 1e"),
+        (conveyance_component(2, Some(13)), "a2 01 05 10 1a 20 04 1e"),
+        (conveyance_component(-1, None), "a2 01 03 20 01 1e"),
+        (
+            conveyance_component(300, Some(-70)),
+            "a2 01 07 10 8b 01 20 d8 04 1e",
+        ),
+        (
+            message(conveyance_update(70_000, 2, Some(13), 9)),
+            "1e 00 00 00 38 46 81 0c 03 f0 a2 04 0e 13 a2 01 05 10 1a 20 04 1e 84 01 08 be 02 \
+             d0 06 04 12 08 1e 0f",
+        ),
+        (hide_mask_component(0), "84 01 08 be 02 d0 06 04 00 08 1e"),
+        (hide_mask_component(9), "84 01 08 be 02 d0 06 04 12 08 1e"),
+        (
+            hide_mask_component(64),
+            "84 01 09 be 02 d0 06 04 80 01 08 1e",
+        ),
+        (
+            hide_mask_component(1000),
+            "84 01 09 be 02 d0 06 04 d0 0f 08 1e",
+        ),
+        (hide_mask_component(-1), "84 01 08 be 02 d0 06 04 01 08 1e"),
+        (
+            message(hide_mask_update(5, 9)),
+            "14 00 00 00 38 46 81 0c 03 05 0e 0b 84 01 08 be 02 d0 06 04 12 08 1e 0f",
+        ),
+        (
+            message(build_mode_update(70_000, 0)),
+            "10 00 00 00 38 46 81 0c 03 f0 a2 04 0e 05 5e 03 10 00 1e 0f",
+        ),
+        (
+            message(build_mode_update(70_000, 3)),
+            "10 00 00 00 38 46 81 0c 03 f0 a2 04 0e 05 5e 03 10 06 1e 0f",
+        ),
+        (
+            message(build_mode_update(70_000, -1)),
+            "10 00 00 00 38 46 81 0c 03 f0 a2 04 0e 05 5e 03 10 01 1e 0f",
+        ),
+        (
+            health_component(0.0),
+            "02 0b e6 02 00 00 00 00 00 00 00 00 1e",
+        ),
+        (
+            health_component(250.5),
+            "02 0b e6 02 00 00 00 00 00 50 6f 40 1e",
+        ),
+        (
+            health_component(-0.0),
+            "02 0b e6 02 00 00 00 00 00 00 00 80 1e",
+        ),
+        (
+            health_component(f64::MAX),
+            "02 0b e6 02 ff ff ff ff ff ff ef 7f 1e",
+        ),
+        (
+            health_component(f64::from_bits(1)),
+            "02 0b e6 02 01 00 00 00 00 00 00 00 1e",
+        ),
+        (
+            message(health_update(70_000, 250.5)),
+            "18 00 00 00 38 46 81 0c 03 f0 a2 04 0e 0d 02 0b e6 02 00 00 00 00 00 50 6f 40 1e \
+             0f",
+        ),
+        (mob_motion_component(true), "58 04 00 04 1e 1e"),
+        (mob_motion_component(false), "58 04 00 10 1e 1e"),
+        (
+            message(mob_state(70_000, MobState::Idle)),
+            "11 00 00 00 38 46 81 0c 03 f0 a2 04 0e 06 76 04 00 02 1e 1e 0f",
+        ),
+        (
+            message(mob_state(70_000, MobState::Chase { target: 4242 })),
+            "32 00 00 00 38 46 81 0c 03 f0 a2 04 0e 27 56 0e 86 01 92 10 00 00 00 00 00 00 a0 \
+             02 02 1e 0e 06 ce 01 2e 06 08 1e 76 0d 00 04 1e 4e ae 04 24 ae 01 1e 1e 08 1e 0f",
+        ),
+        (
+            message(mob_state(70_000, MobState::Dead)),
+            "27 00 00 00 38 46 81 0c 03 f0 a2 04 0e 1c 56 0b 86 01 00 00 00 00 00 00 00 00 1e \
+             76 0d 00 08 1e 4e ae 04 24 ae 01 1e 1e 08 1e 0f",
+        ),
+    ];
+    for (built, old) in &pinned {
+        assert_eq!(hex(built), *old);
+    }
+
+    // For any input, the old forms: the old constants with the values' bytes between them, the
+    // facing's quaternion as `yaw_quaternion` gives it.
+    let positions = [
+        [0.0f32; 3],
+        p,
+        [-2.5, 85.0, 20.5],
+        odd,
+        [1e-42, -1e30, 7.25],
+    ];
+    let velocities = [None, Some(v), Some([0.0; 3]), Some(wild)];
+    let yaws = [
+        None,
+        Some(0.0f32),
+        Some(-0.0),
+        Some(-2.0),
+        Some(1.25),
+        Some(std::f32::consts::PI),
+        Some(3.0 * std::f32::consts::FRAC_PI_2),
+        Some(-100.0),
+    ];
+    for position in positions {
+        for velocity in velocities {
+            for yaw in yaws {
+                let old = transform_as_before(position, velocity, yaw);
+                assert_eq!(
+                    transform_component(position, velocity, yaw),
+                    old,
+                    "{position:?} {velocity:?} {yaw:?}"
+                );
+                let update = transform_update(70_000, position, velocity, yaw);
+                assert_eq!(run_of(&update), old);
+                let (Some(velocity), Some(yaw)) = (velocity, yaw) else {
+                    continue;
+                };
+                assert_eq!(mob_transform_component(position, velocity, yaw), old);
+                assert_eq!(run_of(&mob_position(70_000, position, velocity, yaw)), old);
+            }
+        }
+    }
+    let ints = [
+        0i64,
+        1,
+        -1,
+        7,
+        17,
+        300,
+        -70,
+        i64::from(i32::MAX),
+        i64::MIN,
+        i64::MAX,
+    ];
+    for value in ints {
+        let mask = zigzag_between(&HIDE_MASK_VECTOR, value, &[VECTOR_END, OBJECT_END]);
+        assert_eq!(hide_mask_component(value), framed_as_before(0x84, &mask));
+        let mode = zigzag_between(&[0x10], value, &[OBJECT_END]);
+        assert_eq!(
+            run_of(&build_mode_update(70_000, value)),
+            framed_as_before(0x5e, &mode)
+        );
+        for slot in [None, Some(12), Some(-1), Some(i64::MIN)] {
+            let kind = zigzag_between(&[CONVEYANCE_KIND_FIELD], value, &[OBJECT_END]);
+            let body = match slot {
+                Some(slot) => [zigzag_between(&[CONVEYANCE_SLOT_FIELD], slot, &[]), kind].concat(),
+                None => kind,
+            };
+            assert_eq!(
+                conveyance_component(value, slot),
+                framed_as_before(0xa2, &body)
+            );
+        }
+    }
+    for health in [
+        1100.0f64,
+        -1.0,
+        f64::INFINITY,
+        f64::NAN,
+        f64::MIN_POSITIVE,
+        1e300,
+    ] {
+        let body = [&[0xe6, 0x02][..], &health.to_le_bytes(), &[OBJECT_END]].concat();
+        assert_eq!(health_component(health), framed_as_before(0x02, &body));
+    }
+    for (moving, raw) in [(true, MOB_MOVING), (false, MOB_STANDING)] {
+        let motion = framed_as_before(0x58, &[0x00, raw, OBJECT_END, OBJECT_END]);
+        assert_eq!(mob_motion_component(moving), motion);
+        let velocity = if moving { v } else { [0.0; 3] };
+        assert_eq!(run_of(&mob_motion(70_000, p, 1.25, velocity)[2]), motion);
+    }
+    // The AI states from the old constants, each target's eight bytes as they are.
+    let target = |id: u64, flag: Option<u8>| {
+        let mut body = vec![0x86, 0x01];
+        body.extend(id.to_le_bytes());
+        if let Some(flag) = flag {
+            body.extend([0xa0, 0x02, flag]);
+        }
+        body.push(OBJECT_END);
+        framed_as_before(0x56, &body)
+    };
+    let mut states = vec![
+        (MobState::Idle, framed_as_before(0x76, &AI_IDLE)),
+        (
+            MobState::GiveUp,
+            [
+                target(0, Some(0)),
+                framed_as_before(0x0e, &SLOW_ON),
+                framed_as_before(0x76, &AI_RETURN),
+            ]
+            .concat(),
+        ),
+        (
+            MobState::Dead,
+            [target(0, None), framed_as_before(0x76, &AI_DEAD)].concat(),
+        ),
+    ];
+    for id in [0, 4242, 70_001, 1 << 40, u64::MAX] {
+        let chase = [
+            target(id, Some(2)),
+            framed_as_before(0x0e, &SLOW_OFF),
+            framed_as_before(0x76, &AI_CHASE),
+        ];
+        states.push((MobState::Chase { target: id }, chase.concat()));
+    }
+    for (state, components) in states {
+        let update = mob_state(70_000, state);
+        assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
+        assert_eq!(run_of(&update), components, "{state:?}");
+    }
+    // Every new form reads back through trove-entity's reader as the parsers read it.
+    let update = |components: &[Vec<u8>]| round_trip(&entity_update(70_000, components));
+    assert_eq!(
+        parse_action_update(&round_trip(&conveyance_update(70_000, 2, Some(13), 9))),
+        Some(ActionUpdate {
+            entity: 70_000,
+            conveyance: Some((2, Some(13))),
+            hide_mask: Some(9),
+        })
+    );
+    assert_eq!(
+        parse_health_update(&update(&[health_component(250.5)])),
+        Some((70_000, 250.5))
+    );
+    assert_eq!(
+        parse_mob_position(&round_trip(&mob_position(70_000, p, v, 1.25))),
+        Some((70_000, p, v))
+    );
+    for state in [
+        MobState::Idle,
+        MobState::Chase { target: 4242 },
+        MobState::GiveUp,
+        MobState::Dead,
+    ] {
+        let message = round_trip(&mob_state(70_000, state));
+        let run = message.field(1).unwrap().value.as_bytes().unwrap();
+        let view = UpdateView::parse(run).unwrap();
+        let behaviour = view.component(wires::BEHAVIOUR).unwrap();
+        assert!(behaviour.get(0, 0).is_some(), "{state:?}");
+    }
+}
+
+#[test]
+fn the_component_ids_keep_their_values() {
+    // The wire ids this module named before step 2.3 of docs/refactor.md, now trove-entity's.
+    assert_eq!(
+        [
+            QUICK_SLOT_COMPONENT,
+            TRANSFORM_COMPONENT,
+            CLASS_COMPONENT,
+            CONVEYANCE_COMPONENT,
+            EQUIPMENT_COMPONENT,
+            MOB_MOTION_COMPONENT,
+            HEALTH_COMPONENT,
+            ABILITY_BAR_COMPONENT,
+        ],
+        [0x5E, 0x2E, 0x14, 0xA2, 0x84, 0x58, 0x02, 0x194]
+    );
+    // The ones it kept to itself, `MOB_TARGET_COMPONENT`, `STATS_COMPONENT` and
+    // `AI_COMPONENT`, by their names in trove-entity.
+    assert_eq!(
+        [wires::AI, wires::STATS, wires::BEHAVIOUR],
+        [0x56, 0x0E, 0x76]
+    );
+}
+
+#[test]
+fn the_client_constant_is_never_decoded() {
+    // A negative constant (zigzag) or one that is no integer: the schema's u64 refuses both,
+    // troved reads the logins without them.
+    for constant in [
+        RawField::int(0, -0x7E57_C0DE),
+        RawField::bytes(0, vec![1, 2]),
+    ] {
+        let login = RawMessage {
+            type_id: wire::AuthLogin::TYPE_ID,
+            fields: vec![
+                RawField::text(0, "<ticket/>"),
+                RawField::text(1, "signature"),
+                RawField::uint(2, 900_000_000_000_001),
+                RawField {
+                    num: 3,
+                    ..constant.clone()
+                },
+                RawField::uint(4, 1),
+            ],
+        };
+        assert!(wire::AuthLogin::from_raw(&login).is_err());
+        let read = wire::AuthLogin::from_raw(&without_client_constant(login)).unwrap();
+        assert_eq!(
+            (read.account_id, read.client_constant),
+            (900_000_000_000_001, None)
+        );
+        let world = RawMessage {
+            type_id: wire::WorldLogin::TYPE_ID,
+            fields: vec![
+                RawField::uint(0, 900_000_000_000_001),
+                RawField::int(1, 5),
+                RawField::uint(2, 1),
+                RawField { num: 4, ..constant },
+                RawField::int(5, -9),
+                RawField::text(6, "signature"),
+                RawField::text(7, "<ticket/>"),
+            ],
+        };
+        assert!(wire::WorldLogin::from_raw(&world).is_err());
+        let read = wire::WorldLogin::from_raw(&without_client_constant(world)).unwrap();
+        assert_eq!((read.session_nonce, read.client_constant), (-9, None));
+    }
+    let other = RawMessage {
+        type_id: wire::WorldPostLoginAck::TYPE_ID,
+        fields: vec![RawField::uint(3, 1), RawField::uint(4, 1)],
+    };
+    assert_eq!(without_client_constant(other.clone()).fields, other.fields);
+}
+
+/// The nonce is read as i64: a client that writes it as an unsigned 32-bit varint still logs in.
+#[test]
+fn a_nonce_above_i32_max_decodes() {
+    let nonce = u64::from(u32::MAX);
+    let world = RawMessage {
+        type_id: wire::WorldLogin::TYPE_ID,
+        fields: vec![
+            RawField::uint(0, 900_000_000_000_001),
+            RawField::int(1, 5),
+            RawField::uint(2, 1),
+            RawField::uint(5, nonce),
+            RawField::text(6, "signature"),
+            RawField::text(7, "<ticket/>"),
+        ],
+    };
+    let read = wire::WorldLogin::from_raw(&world).unwrap();
+    assert_eq!(read.session_nonce, i64::from(u32::MAX));
+    let ack = RawMessage {
+        type_id: wire::WorldPostLoginAck::TYPE_ID,
+        fields: vec![
+            RawField::uint(0, 900_000_000_000_001),
+            RawField::uint(1, nonce),
+            RawField::int(2, 7),
+        ],
+    };
+    let read = wire::WorldPostLoginAck::from_raw(&ack).unwrap();
+    assert_eq!(read.session_nonce, i64::from(u32::MAX));
+}
+
+#[test]
+fn version_check_ignores_case_and_whitespace() {
+    assert!(version_matches("STABLE-103-455", "STABLE-103-455"));
+    assert!(version_matches(" stable-103-455\n", "STABLE-103-455"));
+    assert!(!version_matches("STABLE-103-453", "STABLE-103-455"));
+    assert!(!version_matches("", "STABLE-103-455"));
+}
+
+#[test]
+fn the_handshake_acks_are_the_official_bytes() {
+    // s2b-s7a sections 2.1 and 5.
+    assert_eq!(
+        hex(&auth_handshake_accepted().encode().unwrap()),
+        "06 00 00 00 93 58 91 0b 01 0f"
+    );
+    assert_eq!(
+        hex(&world_handshake_accepted().encode().unwrap()),
+        "06 00 00 00 4f af 66 0c 01 0f"
+    );
+    assert!(round_trip(&auth_handshake_rejected()).field(0).is_none());
+    assert!(round_trip(&world_handshake_rejected()).field(0).is_none());
+}
+
+#[test]
+fn the_world_entry_constants_are_the_official_bytes() {
+    // s2b-s7a section 5.
+    let pre = pre_challenge_bytes();
+    assert_eq!(
+        hex(&pre),
+        "1b 00 00 00 93 72 6a 09 06 14 3e 50 00 04 00 14 02 24 0a 34 12 44 14 08 be 01 00 00 \
+         08 1e 0f"
+    );
+    assert_eq!(pre.len(), 31, "31 B in S1");
+    assert_eq!(
+        hex(&post_login_ack_ack().encode().unwrap()),
+        "06 00 00 00 c3 c0 4a 05 01 0f"
+    );
+}
+
+fn pre_challenge_bytes() -> Vec<u8> {
+    world_pre_challenge().encode().unwrap()
+}
+
+#[test]
+fn resp2_carries_two_fields_and_leads_with_a_ten_byte_one() {
+    let token = RESP2_TOKEN_MIN + 12_345;
+    let bytes = auth_resp2(token, 99).encode().unwrap();
+    assert_eq!(bytes[8], 0x0b, "field 1, wire 3");
+    // P1 copies the 10 bytes after the header: field 1 whole.
+    let echoed = &bytes[8..18];
+    let fields = trove_codec::parse_fields(&Bytes::from([echoed, &[0x0f]].concat())).unwrap();
+    assert_eq!(fields, vec![RawField::new(1, RawValue::Varint(token))]);
+    let typed = wire::AuthResp2::from_raw(&round_trip(&auth_resp2(token, 99))).unwrap();
+    assert_eq!(
+        (typed.followup_token, typed.unknown_2),
+        (Some(token), Some(99))
+    );
+}
+
+fn info(host: &str, kind: WorldKind) -> WorldInfo {
+    WorldInfo {
+        host: host.to_owned(),
+        port: 37001,
+        world_id: wire_world_id(1),
+        kind,
+    }
+}
+
+#[test]
+fn world_info_has_the_official_fields() {
+    let hub = round_trip(&net_nm(7, world_info(&info("10.0.1.12", WorldKind::Hub))));
+    let nm = wire::NetNm::from_raw(&hub).unwrap();
+    assert_eq!(nm.unknown_0, Some(7));
+    assert_eq!(nm.inner_type, wire::NmWorldInfo::TYPE_ID);
+    // Field numbers and wires in order: 1 (w6), 2 (zigzag), 3 (w6), 4 (w3), 6 (zigzag), 7 (w3).
+    let fields = nm.body.parse_hinted(nm.inner_type, &wire::HINTS).unwrap();
+    let layout: Vec<(u32, u8)> = fields.iter().map(|field| (field.num, field.wire)).collect();
+    assert_eq!(layout, [(1, 6), (2, 2), (3, 6), (4, 3), (6, 2), (7, 3)]);
+    assert_eq!(
+        parse_world_assignment(&hub),
+        Some(WorldAssignment {
+            address: "10.0.1.12".to_owned(),
+            port: 37001,
+            world_id: -80_001,
+            kind: Some(10),
+        })
+    );
+    // The adventure world has no field 6; a host name and an IPv6 literal both read back.
+    let adventure = net_nm(
+        7,
+        world_info(&info("game.example.invalid", WorldKind::Adventure)),
+    );
+    let nm = wire::NetNm::from_raw(&adventure).unwrap();
+    let fields = nm.body.parse_hinted(nm.inner_type, &wire::HINTS).unwrap();
+    assert!(fields.iter().all(|field| field.num != 6));
+    let parsed = parse_world_assignment(&adventure).unwrap();
+    assert_eq!(
+        (parsed.address.as_str(), parsed.kind),
+        ("game.example.invalid", Some(12))
+    );
+    let v6 = round_trip(&net_nm(7, world_info(&info("fd00::5", WorldKind::Hub))));
+    assert!(String::from_utf8_lossy(&v6.encode().unwrap()).contains("[fd00::5]:37001"));
+    let parsed = parse_world_assignment(&v6).unwrap();
+    assert_eq!((parsed.address.as_str(), parsed.port), ("fd00::5", 37001));
+    assert!(parse_world_assignment(&keepalive()).is_none());
+}
+
+#[test]
+fn the_world_info_body_matches_the_official_layout() {
+    // The S1 hub body is `0e 2b <43-byte host:port> 12 b3 f9 09 1e 01 2a 23 0a 32 01 3b 20 0f`
+    // for world -81498 (s2b-s7a section 3.1); the same with a fake host here.
+    let body = world_info(&WorldInfo {
+        host: "game.example.invalid".to_owned(),
+        port: 37000,
+        world_id: -81_498,
+        kind: WorldKind::Hub,
+    })
+    .to_raw();
+    let encoded = body.encode().unwrap();
+    let tail = &encoded[encoded.len() - 14..];
+    assert_eq!(hex(tail), "12 b3 f9 09 1e 01 2a 23 0a 32 01 3b 20 0f");
+}
+
+#[test]
+fn the_login_notices_follow_the_official_order() {
+    let world = info("10.0.1.12", WorldKind::Hub);
+    let frames = login_notices(&LoginNotices {
+        connection: 3,
+        glyph: 12_345_678,
+        name: "Tester",
+        world: &world,
+    });
+    let inner: Vec<Vec<u32>> = frames
+        .iter()
+        .map(|frame| {
+            frame
+                .iter()
+                .map(|message| wire::NetNm::from_raw(message).unwrap().inner_type)
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        inner,
+        [
+            vec![
+                wire::NmRequestName::TYPE_ID,
+                wire::NmLoginQueue::TYPE_ID,
+                wire::NmRecvLogin::TYPE_ID
+            ],
+            vec![wire::NmUsername::TYPE_ID, wire::NmAck::TYPE_ID],
+            vec![wire::NmAccountId::TYPE_ID],
+            vec![
+                wire::ChannelJoin::TYPE_ID,
+                wire::ChannelJoin::TYPE_ID,
+                wire::NmWorldInfo::TYPE_ID
+            ],
+        ]
+    );
+    // The constants are the official bytes: NM_REQUEST_NAME {0: 3}, NM_LOGIN_QUEUE
+    // {0: 1 (wire 1), 2: -1 (zigzag)}.
+    let body = |message: &RawMessage| wire::NetNm::from_raw(message).unwrap().body.0;
+    assert_eq!(hex(&body(&frames[0][0])), "03 03 0f");
+    assert_eq!(hex(&body(&frames[0][1])), "01 12 01 0f");
+    let channels: Vec<(String, Option<String>)> = frames[3][..2]
+        .iter()
+        .map(|message| {
+            let nm = wire::NetNm::from_raw(message).unwrap();
+            let wire::NetNmInner::ChannelJoin(join) = nm.inner().unwrap() else {
+                panic!("not a channel join");
+            };
+            (join.channel_name, join.channel_class)
+        })
+        .collect();
+    assert_eq!(
+        channels,
+        [
+            (
+                "$Channel_World#-80001".to_owned(),
+                Some("$Channel_World".to_owned())
+            ),
+            (
+                "$Channel_Say#-80001".to_owned(),
+                Some("$Channel_Say".to_owned())
+            ),
+        ]
+    );
+    let assignment = parse_world_assignment(&frames[3][2]).unwrap();
+    assert_eq!(assignment.world_id, wire_world_id(1));
+    // Every message carries the connection number in field 0.
+    for message in frames.iter().flatten() {
+        assert_eq!(wire::NetNm::from_raw(message).unwrap().unknown_0, Some(3));
+    }
+}
+
+#[test]
+fn world_ids_are_negative_on_the_wire() {
+    assert_eq!(wire_world_id(1), -80_001);
+    assert_eq!(wire_world_id(0), -80_000);
+    assert!(wire_world_id(i64::MAX) < 0);
+    assert_eq!(world_kind_number(WorldKind::Hub), Some(10));
+    assert_eq!(world_kind_number(WorldKind::Adventure), Some(12));
+    assert_eq!(world_kind_number(WorldKind::Cornerstone), None);
+}
+
+#[test]
+fn the_auth_ping_answer_adds_ten_milliseconds() {
+    let answer = round_trip(&auth_ping_answer(110_000.25));
+    let ping = wire::AuthPing::from_raw(&answer).unwrap();
+    assert!((ping.clock.to_f64() - 110_000.26).abs() < 1e-6);
+    assert_eq!(answer.encoded_len(), 18, "18 B, as every official ping");
+    assert_eq!(logout_reason(Some(1)), "game exit");
+    assert_eq!(logout_reason(Some(2)), "log off");
+    assert_eq!(logout_reason(None), "unknown reason");
+}
+
+#[test]
+fn map_data_pings_are_empty_first_then_carry_an_f32_round_trip() {
+    let first = mapdata_ping(None).encode().unwrap();
+    assert_eq!(hex(&first), "05 00 00 00 71 66 5e 0d 0f", "9 B in S1");
+    let later = round_trip(&mapdata_ping(Some(Duration::from_millis(110))));
+    assert_eq!(later.encoded_len(), 18);
+    let seconds = wire::MapdataPing::from_raw(&later)
+        .unwrap()
+        .seconds
+        .unwrap()
+        .to_f64();
+    assert_eq!(seconds, f64::from(0.11f32), "exactly an f32, as in S1");
+}
+
+#[test]
+fn transform_updates_have_the_official_sizes() {
+    // s1-gameplay-messages section 3.2: position-only updates are 32 B (a three-byte id).
+    let update = transform_update(70_000, [63.5, 85.0, 64.5], None, None);
+    assert_eq!(update.encoded_len(), 32);
+    assert_eq!(
+        parse_transform_update(&round_trip(&update)),
+        Some((70_000, [63.5, 85.0, 64.5], None))
+    );
+    let moving = transform_update(5, [1.0, 2.0, 3.0], Some([0.5, -9.8, 0.0]), None);
+    assert_eq!(
+        parse_transform_update(&round_trip(&moving)),
+        Some((5, [1.0, 2.0, 3.0], Some([0.5, -9.8, 0.0])))
+    );
+    assert_eq!(
+        hex(&transform_component([0.0; 3], None, None)),
+        "2e 0f 0c 34 00 00 00 00 00 00 00 00 00 00 00 00 1e"
+    );
+    let other = entity_update(5, &[vec![0x2f, 0x01, 0x1e]]);
+    assert!(parse_transform_update(&other).is_none());
+}
+
+#[test]
+fn a_players_facing_rides_in_its_transform() {
+    // A turn adds field 6 after the velocity, as in the mobs' 49-byte form: 18 bytes more.
+    let turned = transform_update(70_000, [63.5, 85.0, 64.5], None, Some(1.25));
+    assert_eq!(turned.encoded_len(), 32 + 18);
+    let moving = round_trip(&transform_update(
+        5,
+        [1.0, 2.0, 3.0],
+        Some([0.5, -9.8, 0.0]),
+        Some(-2.0),
+    ));
+    assert_eq!(
+        parse_transform_update(&moving),
+        Some((5, [1.0, 2.0, 3.0], Some([0.5, -9.8, 0.0])))
+    );
+    let component = moving.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(
+        component,
+        mob_transform_component([1.0, 2.0, 3.0], [0.5, -9.8, 0.0], -2.0).as_slice(),
+        "the same bytes as a mob's transform"
+    );
+    let yaw = parse_transform_yaw(component).unwrap();
+    assert!((yaw + 2.0).abs() < 1e-5, "{yaw}");
+    assert_eq!(
+        parse_transform_yaw(&transform_component([0.0; 3], None, None)),
+        None
+    );
+}
+
+#[test]
+fn map_data_builders_give_the_schema_examples() {
+    // The fake examples of protocol/schemas/exe-103-457/messages/mapdata.yaml, built.
+    let cell = CellOverride {
+        cell: 1878,
+        kind: 1,
+        data: 1,
+        light: 0,
+    };
+    let change = block_change([16, 80, 112], &[cell]);
+    assert_eq!(
+        hex(&change.encode().unwrap()),
+        "25 00 00 00 fa 50 1c 0f 03 10 0b 50 13 70 d7 01 df ba 94 2a 1f 01 03 d6 0e 5f 01 01 9f 01 \
+         01 01 df 01 01 00 9f 02 00 0f 0f"
+    );
+    assert_eq!(
+        parse_block_change(&round_trip(&change)),
+        Some(([16, 80, 112], vec![cell]))
+    );
+    assert_eq!(
+        hex(&column_manifest(&[(16, 0), (0, 16)]).encode().unwrap()),
+        "17 00 00 00 f2 c5 88 06 1f 02 17 d8 eb be 3f 03 10 0f 17 d8 eb be 3f 13 10 0f 0f"
+    );
+    let empty_zlib = Bytes::from_static(&[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    assert_eq!(
+        hex(&map_column(16, -32, empty_zlib.clone(), None, false)
+            .encode()
+            .unwrap()),
+        "13 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 0f"
+    );
+    let entry = map_column(16, -32, empty_zlib, Some(vec![override_lists(&[])]), true);
+    assert_eq!(
+        hex(&entry.encode().unwrap()),
+        "21 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 df 01 01 17 df ba 94 2a \
+         9f 02 00 0f 21 29 0f"
+    );
+    assert_eq!(
+        hex(&column_owner(160, -32, None).encode().unwrap()),
+        "0a 00 00 00 4a 2a 29 00 03 a0 01 0a 3f 0f"
+    );
+    let owned = wire::MapdataColumnNotice::from_raw(&column_owner(160, -32, Some(7))).unwrap();
+    assert_eq!(owned.unknown_2, Some(7));
+    assert_eq!(
+        column_owner(160, -32, Some(0)),
+        column_owner(160, -32, None)
+    );
+    assert_eq!(
+        hex(&block_damage([12, 85, -3], 40, Some((100, 4242)))
+            .encode()
+            .unwrap()),
+        "13 00 00 00 4c 4d fc 04 03 0c 0b 55 12 05 1b 28 23 64 29 3b 92 21 0f"
+    );
+    // A regrowth carries neither the maximum nor the actor.
+    let regrowth =
+        wire::MapdataBlockDamage::from_raw(&block_damage([12, 85, -3], -40, None)).unwrap();
+    assert_eq!(
+        (
+            regrowth.amount,
+            regrowth.max_health,
+            regrowth.actor_entity_id
+        ),
+        (Some(-40), None, None)
+    );
+}
+
+#[test]
+fn an_encoded_column_is_world_map_data_without_cell_overrides() {
+    let blob: std::sync::Arc<[u8]> = vec![0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01].into();
+    let column = |owner, apply_owner| trove_world::EncodedColumn {
+        x: 16,
+        z: -32,
+        column: std::sync::Arc::clone(&blob),
+        owner,
+        apply_owner,
+    };
+    let bytes = Bytes::copy_from_slice(&blob);
+    // Owned by 1 without field 5, as the captured entry's columns: byte for byte the same.
+    let owned = encoded_column(&column(Some(1), false));
+    assert_eq!(owned, map_column(16, -32, bytes.clone(), None, true));
+    assert_eq!(
+        owned.encode().unwrap(),
+        map_column(16, -32, bytes.clone(), None, true)
+            .encode()
+            .unwrap()
+    );
+    // Without an owner or field 5, as a streamed column.
+    assert_eq!(
+        encoded_column(&column(None, false)),
+        map_column(16, -32, bytes, None, false)
+    );
+    let numbers = |message: &RawMessage| -> Vec<u32> {
+        message.fields.iter().map(|field| field.num).collect()
+    };
+    // An owner wider than 32 bits goes before field 5, by the value rule; never field 3.
+    let wide = encoded_column(&column(Some(1 << 40), true));
+    assert_eq!(numbers(&wide), [0, 1, 2, 4, 5]);
+    let owner = wide.field(4).unwrap();
+    assert_eq!(
+        (owner.value.as_int(), owner.wire),
+        (Some(1 << 40), RawValue::Varint(0).wire())
+    );
+    assert_eq!(wide.field(5).unwrap().value.as_int(), Some(1));
+    assert_eq!(round_trip(&wide), wide);
+    // Released: field 5 alone, so that the client sets the owner to 0.
+    assert_eq!(numbers(&encoded_column(&column(None, true))), [0, 1, 2, 5]);
+    // At the origin fields 0 and 1 are left out.
+    let at_origin = trove_world::EncodedColumn {
+        x: 0,
+        z: 0,
+        ..column(None, false)
+    };
+    assert_eq!(numbers(&encoded_column(&at_origin)), [2]);
+    // Block-entity updates go in field 3, before the owner, as captured.
+    let update = wire::MapdataChunkOverrides {
+        cells: None,
+        kinds: None,
+        data_high: None,
+        light: None,
+        unknown_4: Some(vec![RawValue::Varint(7)]),
+        unknown_fields: Vec::new(),
+    };
+    let owned = encoded_column_with(
+        &column(Some(1 << 40), true),
+        Some(std::slice::from_ref(&update)),
+    );
+    assert_eq!(numbers(&owned), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(round_trip(&owned), owned);
+    let released = encoded_column_with(&column(None, true), Some(std::slice::from_ref(&update)));
+    assert_eq!(numbers(&released), [0, 1, 2, 3, 5]);
+    let data = wire::WorldMapData::from_raw(&released).unwrap();
+    assert_eq!(data.overrides, Some(vec![update]));
+    assert_eq!(
+        encoded_column_with(&column(None, false), None),
+        encoded_column(&column(None, false))
+    );
+}
+
+#[test]
+fn override_lists_carry_whole_words_and_read_back() {
+    let cells = [
+        // Air lit by the sky, and a solid block in the dark.
+        CellOverride {
+            cell: 0,
+            kind: 0,
+            data: 0,
+            light: 15,
+        },
+        CellOverride {
+            cell: 4095,
+            kind: 24,
+            data: 0xf81f_6000,
+            light: 0,
+        },
+    ];
+    let lists = override_lists(&cells);
+    assert_eq!(lists.cells, Some(vec![0, 4095]));
+    assert_eq!(lists.kinds, Some(vec![0, 24]));
+    assert_eq!(lists.data_high, Some(vec![0, 0xf81f_6000]));
+    assert_eq!(lists.light, Some(vec![15, 0]));
+    // The whole data word travels.
+    assert_eq!(parse_override_lists(&lists), Some(cells.to_vec()));
+    // Lists that do not line up are refused.
+    let mut uneven = lists;
+    uneven.kinds = Some(vec![0]);
+    assert_eq!(parse_override_lists(&uneven), None);
+    // No cells: list 4 alone, as most column overrides are.
+    let none = override_lists(&[]);
+    assert_eq!(
+        (none.cells, none.kinds, none.unknown_4),
+        (None, None, Some(Vec::new()))
+    );
+}
+
+#[test]
+fn set_mode_is_answered_with_the_quick_slot_mode() {
+    for (mode, tail) in [(1, "5e 03 10 02 1e"), (0, "5e 03 10 00 1e")] {
+        let update = round_trip(&build_mode_update(70_000, mode));
+        assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
+        let components = update.field(1).unwrap().value.as_bytes().unwrap();
+        assert_eq!(hex(components), tail);
+    }
+}
+
+/// A player entity of a transform with the facing and, when given, the class progression with
+/// the active class alone, framed by trove-entity as the builder frames a player's.
+fn shown_entity(id: i64, position: [f32; 3], yaw: f32, class: Option<i64>) -> Vec<u8> {
+    let mut shown = trove_entity::EntityBuilder::new(0x00, id);
+    shown.push(&transform(position, None, Some(yaw)));
+    if let Some(class) = class {
+        let mut progress = Body::new(wires::CLASS).unwrap();
+        progress.set(2, Val::Int(class)).unwrap();
+        shown.push(&progress);
+    }
+    shown.assemble()
+}
+
+#[test]
+fn players_arrive_as_full_data_and_leave_as_removed() {
+    let full = round_trip(&player_full_data_of(
+        42,
+        &shown_entity(42, [63.5, 85.0, 64.5], 0.5, Some(7)),
+    ));
+    assert_eq!(full.type_id, 0x0E3E_4612);
+    let stream = full.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(&stream[..2], [0x78, 0x01], "level-1 zlib header");
+    assert_eq!(
+        &stream[stream.len() - 4..],
+        [0x00, 0x00, 0xff, 0xff],
+        "sync flush"
+    );
+    let shown = parse_player_full_data(&full).unwrap();
+    assert_eq!(
+        (shown.entity, shown.position, shown.class),
+        (42, Some([63.5, 85.0, 64.5]), Some(7))
+    );
+    assert!((shown.yaw.unwrap() - 0.5).abs() < 1e-5, "{shown:?}");
+    // The entity: [00][zigzag 42][length][transform with the facing][class].
+    let entity = read_zlib_unfinished(stream).unwrap();
+    assert_eq!(&entity[..3], [0x00, 0x54, 0x28]);
+    assert_eq!(hex(&entity[entity.len() - 5..]), "14 03 20 0e 1e");
+    let yaw = parse_transform_yaw(&entity[3..entity.len() - 5]).unwrap();
+    assert!((yaw - 0.5).abs() < 1e-5, "{yaw}");
+    let classless = player_full_data_of(42, &shown_entity(42, [0.0; 3], 0.0, None));
+    assert_eq!(parse_player_full_data(&classless).unwrap().class, None);
+    // 13 B with a three-byte entity id, as in S1.
+    let removed = round_trip(&player_removed(70_000));
+    assert_eq!(removed.type_id, 0x0AA4_01B5);
+    assert_eq!(removed.encoded_len(), 13);
+    assert_eq!(parse_player_removed(&removed), Some(70_000));
+    assert_eq!(parse_player_removed(&full), None);
+    // Large data: deflated (smaller than the data), level 1, sync-flushed, never finished, and
+    // it reads back.
+    let data: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
+    let stream = zlib_unfinished(&data);
+    assert!(stream.len() < data.len() / 4, "{} bytes", stream.len());
+    assert_eq!(&stream[..2], [0x78, 0x01]);
+    assert_eq!(&stream[stream.len() - 4..], [0x00, 0x00, 0xff, 0xff]);
+    let inflated = trove_content::inflate::inflate_zlib(&stream, data.len(), data.len()).unwrap();
+    assert!(!inflated.finished, "no final block");
+    assert_eq!(inflated.data, data);
+    assert_eq!(read_zlib_unfinished(&stream).as_deref(), Some(&data[..]));
+    assert_eq!(
+        zlib_unfinished(&[]).len(),
+        7,
+        "header and an empty sync flush"
+    );
+    assert_eq!(
+        read_zlib_unfinished(&zlib_unfinished(&[])),
+        Some(Vec::new())
+    );
+    // Broken streams: a reserved block type, no zlib header, nothing at all.
+    assert_eq!(read_zlib_unfinished(&[0x78, 0x01, 0xff, 0xff]), None);
+    assert_eq!(read_zlib_unfinished(&[0x00, 0x01, 0x02]), None);
+    assert_eq!(read_zlib_unfinished(&[]), None);
+}
+
+#[test]
+fn system_lines_are_chat_messages_on_the_info_channel() {
+    let line = round_trip(&system_line(7, "Spawned 2 dummy beside you."));
+    let nm = wire::NetNm::from_raw(&line).unwrap();
+    assert_eq!(
+        (nm.unknown_0, nm.inner_type),
+        (Some(7), wire::ChatMessage::TYPE_ID)
+    );
+    let wire::NetNmInner::ChatMessage(chat) = nm.inner().unwrap() else {
+        panic!("not a chat line");
+    };
+    assert_eq!(chat.line_kind, Some(-65_536));
+    assert_eq!(chat.channel, "#INFO");
+    assert_eq!(chat.text.expose(), "Spawned 2 dummy beside you.");
+    // Only fields 0, 7 and 9, as the official system lines: no sender, no field 10. The body
+    // and envelope byte for byte as in s7-spawn-and-chat section 6.2.
+    assert_eq!(
+        hex(&nm.body.0),
+        format!(
+            "02 ff ff 07 3e 1b {} 4e 05 23 49 4e 46 4f 0f",
+            hex(b"Spawned 2 dummy beside you.")
+        )
+    );
+    let envelope: Vec<(u32, u8)> = line.fields.iter().map(|f| (f.num, f.wire)).collect();
+    assert_eq!(envelope, [(0, 3), (1, 6), (2, 3)]);
+    assert_eq!(
+        line.field(2).unwrap().value.as_int(),
+        Some(0x0838_0FE1),
+        "the inner type"
+    );
+    assert_eq!(
+        parse_system_line(&line).as_deref(),
+        Some("Spawned 2 dummy beside you.")
+    );
+    assert_eq!(parse_system_line(&global_channel_joined(7, "x")), None);
+    assert_eq!(parse_system_line(&keepalive()), None);
+}
+
+#[test]
+fn player_lines_have_the_echo_form_on_a_world_channel() {
+    let channel = world_channel_name(SAY_CHANNEL, -80_001);
+    assert_eq!(channel, "$Channel_Say#-80001");
+    let line = round_trip(&player_line(7, "Dummy", "hello there", &channel));
+    let nm = wire::NetNm::from_raw(&line).unwrap();
+    assert_eq!(
+        (nm.unknown_0, nm.inner_type),
+        (Some(7), wire::ChatMessage::TYPE_ID)
+    );
+    // Fields 0, 1, 7, 9 and 10 in this order, as the official player lines (s7-spawn-and-chat
+    // section 6.2): `02 ff 03`, the sender, the text, the channel and `51`.
+    assert_eq!(
+        hex(&nm.body.0),
+        format!(
+            "02 ff 03 0e 05 {} 3e 0b {} 4e 13 {} 51 0f",
+            hex(b"Dummy"),
+            hex(b"hello there"),
+            hex(channel.as_bytes())
+        )
+    );
+    assert_eq!(
+        parse_player_line(&line),
+        Some(PlayerLine {
+            sender: "Dummy".to_owned(),
+            text: "hello there".to_owned(),
+            channel,
+        })
+    );
+    assert_eq!(parse_system_line(&line), None);
+    assert_eq!(parse_player_line(&system_line(7, "x")), None);
+}
+
+#[test]
+fn movement_keys_reach_the_others_as_input_and_locomotion_state() {
+    // The pairs of the hub capture: no key stands, the four keys and their diagonals.
+    for (keys, state) in [
+        (0, 8),
+        (1, 2),
+        (2, 6),
+        (4, 4),
+        (5, 3),
+        (6, 5),
+        (8, 0),
+        (9, 1),
+        (10, 7),
+        (16, 8),
+        (17, 2),
+        (13, 2),
+        (14, 6),
+    ] {
+        assert_eq!(locomotion_state(keys), state, "keys {keys}");
+    }
+    // `24 03 00 02 1e` and `58 04 00 04 1e 1e`, the official bodies of forward.
+    let update = round_trip(&input_update(41, 1));
+    let run = update.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(hex(run), "24 03 00 02 1e 58 04 00 04 1e 1e");
+    let stand = input_update(41, 0);
+    let run = stand.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(hex(run), "24 03 00 00 1e 58 04 00 10 1e 1e");
+    assert_eq!(
+        crate::reading::parse_input_update(&input_update(41, 9)),
+        Some((41, 9, 1))
+    );
+}
+
+#[test]
+fn an_emote_is_start_emote_on_the_locomotion_component() {
+    let emote = round_trip(&start_emote(41, 5));
+    let event = wire::WorldNetEvent::from_raw(&emote).unwrap();
+    assert_eq!(event.event_name, "StartEmote");
+    assert_eq!(event.entity_id, 41);
+    assert_eq!(event.event_constant, Some(44));
+    assert_eq!(
+        net_event::parse_params(&event.params.bytes).unwrap(),
+        [Param::Int(5)]
+    );
+    let names: Vec<&str> = EMOTES.iter().map(|(_, name)| *name).collect();
+    assert_eq!(names[..3], ["sit", "stand", "wave"]);
+    assert!(EMOTES.iter().zip(1..).all(|((number, _), n)| *number == n));
+}
+
+#[test]
+fn cells_are_the_16_aligned_origins() {
+    assert_eq!(cell_origin([63.5, 85.0, 64.5]), [48, 80, 64]);
+    assert_eq!(cell_origin([0.0, 15.9, 16.0]), [0, 0, 16]);
+    assert_eq!(cell_origin([-0.5, -16.0, -16.5]), [-16, -16, -32]);
+    assert_eq!(
+        cell_origin([f32::NAN, f32::MAX, f32::MIN]),
+        [0, i32::MAX, i32::MIN]
+    );
+}
+
+#[test]
+fn mobs_are_born_in_form_a_activated_and_removed() {
+    // Every name is one `!spawn` takes, of an npc prefab; S1's two births come first.
+    for mob in mobs() {
+        assert!(
+            mob.name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_')
+        );
+        assert!(mob.asset_path.starts_with("npc/"));
+    }
+    assert_eq!(mob("fae").unwrap().asset_path, FAE);
+    assert_eq!(mob("spider").unwrap().asset_path, SPIDER);
+    assert!(mob("Fae").is_none(), "exact names");
+
+    // A made-up override list: a transform at (66.5, 85, 3.5) and one other component.
+    let mut transform = vec![0x2e, 0x0f, 0x0c, 0x34];
+    for value in [66.5f32, 85.0, 3.5] {
+        transform.extend(value.to_le_bytes());
+    }
+    transform.push(0x1e);
+    let overrides = [transform, vec![0xd4, 0x01, 0x02, 0x00, 0x1e]].concat();
+    let spawn = round_trip(&object_spawn(
+        70_000,
+        "npc/tortoise_giant",
+        overrides.clone(),
+        [66.5, 85.0, 3.5],
+    ));
+    assert_eq!(spawn.type_id, 0x0C31_A170);
+    assert_eq!(
+        parse_object_spawn(&spawn),
+        Some(ShownObject {
+            entity: 70_000,
+            asset_path: Some("npc/tortoise_giant".to_owned()),
+            cell: [64, 80, 0],
+            position: Some([66.5, 85.0, 3.5]),
+            yaw: None,
+            overrides: overrides.len(),
+        })
+    );
+    // Fields 0 to 4 as the official form-A spawn writes them: the id as wire 3, the bare
+    // override list, the path, the cell with z (0) left out.
+    let layout: Vec<(u32, u8)> = spawn.fields.iter().map(|f| (f.num, f.wire)).collect();
+    assert_eq!(layout, [(0, 3), (1, 6), (2, 6), (3, 3), (4, 3)]);
+    assert_eq!(
+        spawn.field(1).unwrap().value.as_bytes().unwrap(),
+        &overrides
+    );
+    let below = object_spawn(70_000, "npc/x", overrides.clone(), [-0.5, 85.0, -20.0]);
+    let cells: Vec<(u32, u8)> = below.fields[3..].iter().map(|f| (f.num, f.wire)).collect();
+    assert_eq!(cells, [(3, 2), (4, 3), (5, 2)], "negative cells as zigzag");
+
+    // The activation: the four components, on the mob's id as wire 3.
+    let activation = [
+        vec![0x58, 0x02, 0x00, 0x1e],
+        vec![0x26, 0x01, 0x1e],
+        vec![0x0e, 0x01, 0x1e],
+        vec![0x76, 0x02, 0x00, 0x1e],
+    ]
+    .concat();
+    let update = round_trip(&object_activation(70_000, activation.clone()));
+    assert_eq!(update.type_id, wire::WorldEntityUpdate::TYPE_ID);
+    assert_eq!(update.field(0).unwrap().wire, 3);
+    assert_eq!(
+        parse_object_activation(&update),
+        Some((70_000, activation.len()))
+    );
+    assert_eq!(
+        parse_object_activation(&transform_update(1, [0.0; 3], None, None)),
+        None
+    );
+    assert_eq!(ACTIVATION_DELAY, Duration::from_millis(40));
+
+    let gone = round_trip(&object_despawn(70_000, [66.5, 85.0, 3.5]));
+    assert_eq!(gone.type_id, 0x0460_DFBC);
+    let typed = wire::WorldEntityPosition::from_raw(&gone).unwrap();
+    assert_eq!(
+        (typed.cell_x, typed.cell_y, typed.cell_z),
+        (Some(64), Some(80), None)
+    );
+    assert_eq!(gone.field(0).unwrap().wire, 3);
+    assert_eq!(gone.encoded_len(), 17, "14 to 22 B in S1");
+    assert_eq!(parse_object_despawn(&gone), Some(70_000));
+    assert_eq!(parse_object_despawn(&spawn), None);
+    assert_eq!(parse_object_spawn(&gone), None);
+}
+
+#[test]
+fn placed_objects_spawn_from_their_prefab_with_a_transform_alone() {
+    // A quarter turn: the 33-byte transform of S1's placed station, its facing the quaternion
+    // (0, 0.707, 0, -0.707) (docs/research/s9-map-columns.md section 14).
+    let spawn = round_trip(&placed_object_spawn(
+        70_001,
+        "placeable/crafting/forge_interactive",
+        [-3, 85, 20],
+        1,
+    ));
+    let overrides = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    assert_eq!(&overrides[..4], [0x2e, 0x21, 0x0c, 0x34]);
+    assert_eq!(overrides.len(), 2 + 33);
+    assert_eq!(&overrides[16..18], [0x6c, 0x44]);
+    let quaternion: Vec<f32> = overrides[18..34]
+        .chunks(4)
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    for (got, want) in quaternion.iter().zip([0.0, half, 0.0, -half]) {
+        assert!((got - want).abs() < 1e-6, "{quaternion:?}");
+    }
+    let shown = parse_object_spawn(&spawn).unwrap();
+    assert_eq!(
+        shown.asset_path.as_deref(),
+        Some("placeable/crafting/forge_interactive")
+    );
+    assert_eq!(shown.position, Some([-2.5, 85.0, 20.5]));
+    assert_eq!(shown.cell, [-16, 80, 16]);
+    let yaw = shown.yaw.unwrap();
+    assert!(
+        (yaw.rem_euclid(std::f32::consts::TAU) - 3.0 * std::f32::consts::FRAC_PI_2).abs() < 1e-5
+    );
+    // Unturned: the 15-byte transform, position only.
+    let plain = placed_object_spawn(70_002, "placeable/deco/plant", [0, 85, 0], 0);
+    let overrides = plain.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(&overrides[..2], [0x2e, 0x0f]);
+    assert_eq!(parse_object_spawn(&plain).unwrap().yaw, None);
+    // Each turn is another quarter, all four apart.
+    let yaws: Vec<f32> = (0..4).map(placed_object_yaw).collect();
+    assert_eq!(yaws[0], 0.0);
+    assert!((yaws[2] - std::f32::consts::PI).abs() < 1e-6);
+    assert!((yaws[3] - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    assert_eq!(placed_object_yaw(5), yaws[1]);
+}
+
+#[test]
+fn the_class_switch_reply_has_the_official_sizes() {
+    // s1-gameplay-messages section 4.3: 34, 40 and 45 B with a three-byte entity id.
+    let entity = 70_000;
+    let reply = class_switch_reply(entity, 7);
+    let sizes: Vec<usize> = reply.iter().map(RawMessage::encoded_len).collect();
+    assert_eq!(sizes, [34, 40, 45]);
+    let names: Vec<String> = reply
+        .iter()
+        .map(|message| {
+            let event = wire::WorldNetEvent::from_raw(message).unwrap();
+            assert_eq!(event.entity_id, entity);
+            assert_eq!(event.event_constant, Some(10));
+            assert_eq!(message.field(0).unwrap().wire, 3);
+            event.event_name
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "PlayInitSound",
+            "OnClassChangeComplete",
+            "OnSubclassChangeComplete"
+        ]
+    );
+    let sound = wire::WorldNetEvent::from_raw(&reply[0]).unwrap();
+    assert_eq!(
+        net_event::parse_params(&sound.params.bytes).unwrap(),
+        [Param::Int(7)]
+    );
+    // Confirm is 35 B with a three-byte entity id (s1-gameplay-messages section 3.1).
+    let confirm = confirm_event(entity, 1234.5);
+    assert_eq!(confirm.encoded_len(), 35);
+    let event = wire::WorldNetEvent::from_raw(&confirm).unwrap();
+    assert_eq!(
+        (event.event_name.as_str(), event.event_constant),
+        ("Confirm", Some(28))
+    );
+    assert_eq!(
+        net_event::parse_params(&event.params.bytes).unwrap(),
+        [Param::F64(1234.5)]
+    );
+}
+
+#[test]
+fn the_parse_limits_are_strict_before_login() {
+    assert_eq!(PRE_AUTH_LIMITS, ParseLimits::PRE_AUTH);
+    let (pre, game) = (PRE_AUTH_LIMITS, IN_GAME_LIMITS);
+    assert!(pre.max_fields < game.max_fields);
+    assert!(pre.max_messages < game.max_messages);
+    assert!(pre.max_depth <= game.max_depth);
+    // Every login message fits the strict preset: WORLD_LOGIN has the most fields.
+    let ticket = trove_codec::mint_local_ticket(
+        12_345_678,
+        "marker@example.invalid",
+        time::macros::datetime!(2099-01-01 0:00 UTC),
+    );
+    let login = wire::WorldLogin {
+        account_id: 12_345_678,
+        resp1_token: 1 << 40,
+        unknown_2: 1,
+        client_constant: Some(20_000_004),
+        session_nonce: -5,
+        signature: ticket.signature().clone(),
+        ticket_xml: ticket.xml().clone(),
+        ..Default::default()
+    }
+    .to_raw();
+    assert!(wire::WorldLogin::from_raw_with(&login, pre).is_ok());
+}

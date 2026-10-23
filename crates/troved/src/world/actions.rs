@@ -12,7 +12,7 @@
 //! |---|---|---|
 //! | `Ping (f64 time, f64 0)` | `Ping (time, world clock)` at once | nothing |
 //! | (in game, every `timeouts.world_time_sync`, 60 s) | `ReceiveWorldTimeSynchronization (world clock)` on entity 12 | nothing |
-//! | `SetInput (f32, f32 yaw, int keys, f32, f32)` | nothing | `SetRotationLocal (quaternion about y)` when the yaw changed, at most every [`FACING_INTERVAL`] |
+//! | `SetInput (f32, f32 yaw, int keys, f32, f32)` | nothing | `SetRotationLocal (quaternion about y)` when the yaw changed, at most every [`FACING_INTERVAL`]; when the keys changed, an update of the input 0x24 with them and the locomotion state 0x58 they select ([`protocol::input_update`]), reliably |
 //! | `BeginJumpWithId (n)` | nothing | `DisableWingsMovement` and `BeginJumpWithId (n)` in one frame |
 //! | `EndJumpWithId (n)` | nothing | `EndJumpWithId (n)` |
 //! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 and the mask |
@@ -23,6 +23,7 @@
 //! | `EndOrQueueInteraction (counter, path)` | stops the teleport, or the swings, the counter names | `EndInteraction ()` |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
+//! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `FinishPing`, `FinishTeleport` | nothing | nothing |
 //!
 //! # Attacks
@@ -83,6 +84,14 @@ use crate::server::Shared;
 /// (OBSERVED 0.46 to 0.65 s after 34 of 34 mount, magrider and wings uses; s7-net-events section
 /// 8).
 pub(crate) const COOLDOWN_AFTER_USE: Duration = Duration::from_millis(600);
+
+/// The highest movement-key bit set `SetInput` relays: bits 0 to 6 occurred in S1 (OBSERVED,
+/// s7-net-events section 5.3); ours.
+pub(crate) const MAX_KEYS: i64 = 0x7f;
+
+/// The highest emote number the client names (FACT, its name table `FUN_1405c0c50`: 1 to 10, and
+/// 11 for the sleep again).
+pub(crate) const MAX_EMOTE: i64 = 11;
 
 /// How long `ability_homeworld` channels before its `TeleportTo`: 2.1 s (OBSERVED 2.115 and
 /// 2.128 s; the ability's data says 2.0 s; s7-net-events section 7.3, s7-action-content section
@@ -400,6 +409,8 @@ pub(super) struct Actions {
     sync: Option<(Instant, Duration)>,
     /// The yaw last relayed, and when.
     facing: Option<(f32, Instant)>,
+    /// The movement keys of the last `SetInput` relayed.
+    keys: Option<i64>,
     /// Relays waiting for the store thread.
     in_flight: Arc<AtomicUsize>,
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
@@ -471,6 +482,13 @@ impl Actions {
             net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(context, params),
             net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => Some(self.item_rpc(context, params)),
             net_event::SET_MODE => self.set_mode(entity, params),
+            net_event::START_EMOTE => {
+                // The emotes the client names (FACT, protocol::EMOTES; 11 is the sleep again).
+                let emote = params.first()?.as_i64()?;
+                (1..=MAX_EMOTE).contains(&emote).then(|| {
+                    Answer::for_others(vec![protocol::start_emote(entity, emote)], Delivery::Lossy)
+                })
+            }
             // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
             _ => Some(Answer::default()),
         }
@@ -481,7 +499,7 @@ impl Actions {
     /// player's transform. The client sends `SetInput` every 0.25 s changed or not, so a yaw held
     /// back goes with the next one.
     fn set_input(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
-        let [_, Param::F32(yaw), ..] = params else {
+        let [_, Param::F32(yaw), keys, ..] = params else {
             return None;
         };
         let yaw = *yaw;
@@ -489,20 +507,31 @@ impl Actions {
             return None;
         }
         self.yaw = Some(yaw);
+        let mut answer = Answer::default();
+        // New movement keys go to the others with the locomotion state they select, reliably:
+        // their clients animate the player's walk from it (protocol::input_update).
+        if let Some(keys) = keys.as_i64().filter(|keys| (0..=MAX_KEYS).contains(keys))
+            && self.keys != Some(keys)
+        {
+            self.keys = Some(keys);
+            answer.others.push((
+                vec![protocol::input_update(context.entity, keys)],
+                Delivery::Reliable,
+            ));
+        }
         let relay = match self.facing {
             Some((last, _)) if last.to_bits() == yaw.to_bits() => false,
             Some((_, at)) => context.now.saturating_duration_since(at) >= FACING_INTERVAL,
             None => true,
         };
-        if !relay {
-            return Some(Answer::default());
+        if relay {
+            self.facing = Some((yaw, context.now));
+            answer.others.push((
+                vec![protocol::rotation_local(context.entity, yaw)],
+                Delivery::Lossy,
+            ));
+            answer.facing = Some(yaw);
         }
-        self.facing = Some((yaw, context.now));
-        let mut answer = Answer::for_others(
-            vec![protocol::rotation_local(context.entity, yaw)],
-            Delivery::Lossy,
-        );
-        answer.facing = Some(yaw);
         Some(answer)
     }
 
@@ -666,10 +695,11 @@ impl Actions {
     /// troved serves conveyances and the recall to the hub, and cancels everything else (module
     /// docs).
     fn begin_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
-        let [subject, counter, Param::Text(path), ..] = params else {
+        let [subject, counter, path, ..] = params else {
             return None;
         };
         let (subject, counter) = (subject.as_i64()?, counter.as_i64()?);
+        let path = path.as_text()?;
         let entity = context.entity;
         let mut answer = Answer::for_others(
             vec![protocol::begin_interaction(entity, subject)],
@@ -679,7 +709,7 @@ impl Actions {
             // SetClientMounted, in the same frame, does the mounting.
             self.schedule(
                 context.now + COOLDOWN_AFTER_USE,
-                Due::Cooldown(path.clone()),
+                Due::Cooldown(Bytes::copy_from_slice(path)),
             );
             true
         } else if path[..] == *HOMEWORLD_PATH
@@ -694,11 +724,11 @@ impl Actions {
         {
             // An object from the inventory (some live under placeable/block/): SetPlacement names
             // its cell (crate::world::build).
-            self.hold(counter, Held::Object(path.clone()));
+            self.hold(counter, Held::Object(Bytes::copy_from_slice(path)));
             true
         } else if path.starts_with(BLOCK_ITEM_PREFIX) && path.len() <= MAX_PATH {
             // A block from the inventory: SetPlacement names where (crate::world::build).
-            self.hold(counter, Held::Block(path.clone()));
+            self.hold(counter, Held::Block(Bytes::copy_from_slice(path)));
             true
         } else if path[..] == *net_event::DELETE_BLOCK_ITEM.as_bytes() {
             self.hold(counter, Held::BlockTool);
@@ -758,7 +788,10 @@ impl Actions {
     /// [`SHOTS_PER_SECOND`]; the swings or strike of its interaction are dropped, since the shot
     /// is how that ability hits. Every other RPC gets nothing, its name logged once.
     fn item_rpc(&mut self, context: &Context<'_>, params: &[Param]) -> Answer {
-        let [_, Param::Text(rpc), _, counter, Param::Text(payload), ..] = params else {
+        let [_, rpc, _, counter, payload, ..] = params else {
+            return Answer::default();
+        };
+        let (Some(rpc), Some(payload)) = (rpc.as_text(), payload.as_text()) else {
             return Answer::default();
         };
         if rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes() {
@@ -1027,6 +1060,29 @@ impl Actions {
         }
     }
 
+    /// Hands a map column the client lacks to the world host for `session`'s player
+    /// ([`super::host::WorldHost::column_requested`]), under the same bound as the relays; past
+    /// it the request is dropped uncounted, since the client asks again while the column is
+    /// missing.
+    pub(super) fn post_column_request(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        origin: [i32; 2],
+    ) {
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            trace!("the world is busy; column request dropped");
+            return;
+        };
+        let posted = shared.store.post_world(move |_, world| {
+            let _slot = slot;
+            world.column_requested(session, origin);
+        });
+        if !posted {
+            trace!("the world host is gone; column request dropped");
+        }
+    }
+
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
     pub(super) fn dropped_relays(&self) -> u64 {
         self.dropped_relays
@@ -1069,10 +1125,11 @@ impl Drop for RelaySlot {
 
 #[cfg(test)]
 mod tests {
-    use trove_codec::generated::p1_103_455 as wire;
+    use trove_codec::generated::exe_103_457 as wire;
     use trove_codec::typed::Message;
 
     use super::*;
+    use crate::reading;
 
     /// A three-byte entity id, as the real client's, for the official sizes.
     const ENTITY: u64 = 70_000;
@@ -1114,7 +1171,7 @@ mod tests {
     }
 
     fn text(value: &'static str) -> Param {
-        Param::Text(Bytes::from_static(value.as_bytes()))
+        Param::text(value)
     }
 
     fn own(message: RawMessage) -> Vec<Vec<RawMessage>> {
@@ -1172,16 +1229,16 @@ mod tests {
         );
         let round = RawMessage::parse(update.encode().unwrap()).unwrap();
         assert_eq!(
-            protocol::parse_action_update(&round),
-            Some(protocol::ActionUpdate {
+            reading::parse_action_update(&round),
+            Some(reading::ActionUpdate {
                 entity: ENTITY,
                 conveyance: Some((0, Some(12))),
                 hide_mask: Some(1),
             })
         );
         assert_eq!(
-            protocol::parse_action_update(&protocol::hide_mask_update(5, 9)),
-            Some(protocol::ActionUpdate {
+            reading::parse_action_update(&protocol::hide_mask_update(5, 9)),
+            Some(reading::ActionUpdate {
                 entity: 5,
                 conveyance: None,
                 hide_mask: Some(9),
@@ -1190,11 +1247,11 @@ mod tests {
         // Anything else is not read as one.
         let refused = [
             protocol::transform_update(5, [0.0; 3], None, None),
-            protocol::class_update(5, 7),
+            protocol::build_mode_update(5, 1),
             protocol::ping_answer(5, 1.0, 2.0),
         ];
         for message in &refused {
-            assert_eq!(protocol::parse_action_update(message), None);
+            assert_eq!(reading::parse_action_update(message), None);
         }
         let odd = |components: &[u8]| RawMessage {
             type_id: wire::WorldEntityUpdate::TYPE_ID,
@@ -1209,11 +1266,7 @@ mod tests {
             &[0x84, 0x01, 0x05, 0xbe, 0x02, 0xd0, 0x06, 0x04],
             &[0xa2, 0x01, 0x03, 0x20, 0x00, 0x1e, 0xff],
         ] {
-            assert_eq!(
-                protocol::parse_action_update(&odd(bytes)),
-                None,
-                "{bytes:?}"
-            );
+            assert_eq!(reading::parse_action_update(&odd(bytes)), None, "{bytes:?}");
         }
     }
 
@@ -1459,10 +1512,13 @@ mod tests {
                 Param::F32(0.0),
             ]
         };
-        // The yaw relayed, if any.
+        // The yaw relayed, if any (the keys' update of the first SetInput aside).
         let relayed = |answer: Answer| -> Option<f32> {
             assert!(answer.own.is_empty(), "nothing to the player");
-            let (frame, delivery) = answer.others.first()?;
+            let (frame, delivery) = answer
+                .others
+                .iter()
+                .find(|(frame, _)| crate::reading::parse_input_update(&frame[0]).is_none())?;
             assert_eq!(*delivery, Delivery::Lossy);
             let (_, name, _, params) = event(&frame[0]);
             assert_eq!(name, "SetRotationLocal");
@@ -1596,7 +1652,7 @@ mod tests {
             assert_eq!(answer.others.len(), 1);
             assert_eq!(answer.others[0].1, Delivery::Reliable);
             assert_eq!(answer.own[0], answer.others[0].0, "the same to all");
-            protocol::parse_action_update(&answer.own[0][0])
+            reading::parse_action_update(&answer.own[0][0])
                 .unwrap()
                 .hide_mask
                 .unwrap()
@@ -1606,7 +1662,7 @@ mod tests {
         let built = f.on(net_event::HIDE_EQUIPMENT_SLOT, &hide(2, 8)).unwrap();
         assert_eq!(mask_of(built), 8);
         let mounted = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)).unwrap();
-        let shown = protocol::parse_action_update(&mounted.own[0][0]).unwrap();
+        let shown = reading::parse_action_update(&mounted.own[0][0]).unwrap();
         assert_eq!(shown.hide_mask, Some(9));
         let again = f.on(net_event::HIDE_EQUIPMENT_SLOT, &hide(2, 1)).unwrap();
         assert_eq!(mask_of(again), 9);
@@ -1680,11 +1736,7 @@ mod tests {
             assert_eq!(answer.own.len(), 1, "{path}: cancelled");
         }
         let long = format!("collections/wings/{}", "x".repeat(MAX_PATH));
-        let params = [
-            Param::Int64(77),
-            Param::Int64(5),
-            Param::Text(Bytes::from(long)),
-        ];
+        let params = [Param::Int64(77), Param::Int64(5), Param::text(long)];
         assert_eq!(f.on(begin, &params).unwrap().own.len(), 1, "cancelled");
 
         // The recall to the hub: TeleportTo the spawn 2.1 s later.
@@ -1740,10 +1792,10 @@ mod tests {
         bytes.push(0x00);
         vec![
             Param::Int64(4_242),
-            Param::Text(Bytes::from(rpc.to_owned())),
+            Param::text(rpc),
             Param::Int(component),
             Param::Int64(counter),
-            Param::Text(Bytes::from(bytes)),
+            Param::text(bytes),
         ]
     }
 
@@ -1884,6 +1936,66 @@ mod tests {
     }
 
     #[test]
+    fn new_movement_keys_reach_the_others_with_their_locomotion_state() {
+        let mut f = Fixture::new();
+        let input = |keys| {
+            [
+                Param::F32(0.0),
+                Param::F32(0.5),
+                Param::Int(keys),
+                Param::F32(1.0),
+                Param::F32(0.0),
+            ]
+        };
+        let keys_of = |answer: &Answer| -> Vec<(i64, i64)> {
+            answer
+                .others
+                .iter()
+                .flat_map(|(frame, _)| frame)
+                .filter_map(crate::reading::parse_input_update)
+                .map(|(_, keys, state)| (keys, state))
+                .collect()
+        };
+        // The first SetInput tells the keys, reliably; the same keys again tell nothing.
+        let answer = f.on(net_event::SET_INPUT, &input(1)).unwrap();
+        assert_eq!(keys_of(&answer), [(1, 2)]);
+        assert!(
+            answer
+                .others
+                .iter()
+                .any(|(frame, delivery)| *delivery == Delivery::Reliable
+                    && crate::reading::parse_input_update(&frame[0]).is_some())
+        );
+        let answer = f.on(net_event::SET_INPUT, &input(1)).unwrap();
+        assert!(keys_of(&answer).is_empty());
+        // A stop, then keys out of range are ignored.
+        assert_eq!(
+            keys_of(&f.on(net_event::SET_INPUT, &input(0)).unwrap()),
+            [(0, 8)]
+        );
+        assert!(keys_of(&f.on(net_event::SET_INPUT, &input(-1)).unwrap()).is_empty());
+        assert!(keys_of(&f.on(net_event::SET_INPUT, &input(1 << 20)).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn an_emote_is_relayed_to_the_others() {
+        let mut f = Fixture::new();
+        let answer = f.on(net_event::START_EMOTE, &[Param::Int(5)]).unwrap();
+        assert!(answer.own.is_empty());
+        assert_eq!(
+            answer.others,
+            [(vec![protocol::start_emote(ENTITY, 5)], Delivery::Lossy)]
+        );
+        for params in [vec![Param::Int(0)], vec![Param::Int(12)], Vec::new()] {
+            assert!(
+                f.on(net_event::START_EMOTE, &params).is_none(),
+                "{params:?}"
+            );
+        }
+        assert!(net_event::ACTION_EVENTS.contains(&net_event::START_EMOTE));
+    }
+
+    #[test]
     fn the_world_clock_continues_the_first_players_clock() {
         let start = std::time::Instant::now();
         let clock = WorldClock::new(start);
@@ -1992,7 +2104,7 @@ mod tests {
                 text(name),
                 Param::Int(93),
                 Param::Int64(17),
-                Param::Text(Bytes::from(payload)),
+                Param::text(payload),
             ]
         };
         let mut payload = net_event::encode_params(&[

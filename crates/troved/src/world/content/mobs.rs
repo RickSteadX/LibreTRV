@@ -1,0 +1,1286 @@
+//! The mobs an admin's `!spawn` brings into being, born from the install's prefabs
+//! (docs/refactor.md step 4.2).
+//!
+//! A mob comes into being from the client's own prefab: a form-A `WORLD_SPAWN_ENTITY` names its
+//! asset path, the client builds the entity from `prefabs/<path>.binfab`, and field 1 carries the
+//! components it then reads over the prefab's (OBSERVED, docs/research/s7-spawn-and-chat.md
+//! sections 2.1 and 3.2). A field the birth leaves out keeps the prefab's value, and so does every
+//! element of a vector the birth changes in part (FACT, the component reader,
+//! docs/research/protocol-map/encoding.md section 3).
+//!
+//! [`MobCatalog::load`] reads the prefab of every mob of the mob table ([`protocol::mobs`]) from
+//! the install. It keeps a mob whose prefab is a creature's (entity kind [`CREATURE_KIND`]) and
+//! holds every component the birth writes over, which is all of them but the behaviour state
+//! machine 0x76 that no mob prefab holds, with the counts the birth's deltas carry:
+//! [`MOB_SLOTS`] ability slots and [`MOB_STATS`] stats. Any other mob is refused with the reason
+//! ([`MobRefusal`]).
+//!
+//! [`MobCatalog::birth`] builds the override list with trove-entity's [`Body`] and [`Delta`],
+//! checked against the component schema. It names the eight components of the two births S1
+//! showed of these mobs, the hub fae's and a spider's, in their order and with their fields
+//! ([`BIRTH_COMPONENTS`]; OBSERVED, docs/research/s7-mob-assets.md section 5.4), and gives them the
+//! values of those births (OBSERVED, s7-spawn-and-chat.md section 3.2):
+//!
+//! | Component | The birth writes |
+//! |---|---|
+//! | 0x2E transform | f0, the position |
+//! | 0x16 ability slots | f0 as a delta of the prefab's 16 slots: slot 0 is {f0 the ability [`BASIC_ATTACK`], which the client builds from its prefab with the id given and the override 0x62 {f22 1}; f1 1} |
+//! | 0x56 mob AI | f15 the home block, f26 the yaw |
+//! | 0xD4 tags | f1, the biome tags: the one tag given, [`HUB_TAG`] in the hub |
+//! | 0x0E stats | f0 as a delta of the prefab's 47 stats: 0 PhysicalDamage and 1 SpellDamage 6, 2 MaxHealth 1,100, 6 Stability 5, 8 MovementSpeed 68, 12 (a damage modifier) 0.95, 18 CooldownSpeed 100, 27 ShootProjectileSpeedMultiplier 1 |
+//! | 0x02 health | f22, the current health: [`MOB_HEALTH`] |
+//! | 0xDE behaviour host | f1, 59: the registry index of 0x76, the component that runs the behaviour (FACT, a wire id is twice the index) |
+//! | 0x76 behaviour state machine | section 1 f0 as a map delta adding the states 1 `idlewander`, 2 `meleeattack`, 3 `heal` and 6 `return`, each {f0 its name, f1 an empty object}; section 0 as the client has it |
+//!
+//! The rest is the prefab's: its name (0x56 f4; the captured births send none), its attacks (0x56
+//! f19), its loot tags (0xD4 f0), its rig and animations, the 15 other slots and the 39 other
+//! stats. 0x16 and 0x0E go as deltas for that reason: a whole 0x0E f0 would zero the prefab's stats
+//! 11, 24, 45 and 46, and a whole 0x16 f0 would write its 15 empty slots again (OBSERVED,
+//! s7-mob-assets.md section 5.4). What the 0x62 override and the slot's f1 do is UNKNOWN (R3 of
+//! docs/refactor.md); the stats' names are those of docs/research/protocol-map/player-build.md
+//! section 3.
+//!
+//! [`MobCatalog::activation`] is the update the official server sent these births about 40 ms
+//! later ([`protocol::ACTIVATION_DELAY`]), 60 bytes and the same for seven mob types (OBSERVED,
+//! s7-spawn-and-chat.md section 4.1): 0x58 section 0 f0 8 (standing), 0x26 f1 0, 0x0E f1 entry 0
+//! replaced by the `npcmovement` slow, and 0x76 section 0 f0 1 (`idlewander`). The client never
+//! writes the two section-0 fields (flag 0x1) and reads them in a mob's spawn and its updates
+//! (FACT, encoding.md section 3), so they go through [`Delta::set_observed`].
+
+use trove_content::{Install, binfab};
+use trove_entity::{Body, BuildError, ComponentView, Delta, Obj, UpdateBuilder, Val, wires};
+
+use super::built::STAT_COUNT;
+use crate::protocol::{self, Mob};
+
+/// The entity kind byte of a creature's prefab, a mob's among them (OBSERVED: 1,619 of the
+/// 1,629 npc prefabs, and every full-form npc spawn, docs/research/s7-mob-assets.md sections 1.3
+/// and 2).
+pub const CREATURE_KIND: u8 = 0x58;
+
+/// The ability slots of a mob's 0x16 f0 (OBSERVED: in the prefab of every mob of the mob table
+/// and in both captured births, s7-mob-assets.md section 5.4).
+pub const MOB_SLOTS: u64 = 16;
+
+/// The stats of 0x0E f0, the client's stat types (FACT, docs/research/protocol-map/entities.md
+/// section 5; OBSERVED 47 in every mob prefab of the mob table and both captured births).
+pub const MOB_STATS: u64 = STAT_COUNT as u64;
+
+/// The ability a birth puts in slot 0, the basic melee attack (OBSERVED in both captured births).
+/// The prefabs of the mob table but `npc/trex_dev` name it as their one attack (0x56 f19), with the
+/// directory spelled `NPC`; the official server spelled it `npc` on the wire, as this does
+/// (s7-mob-assets.md sections 1.1 and 4).
+pub const BASIC_ATTACK: &str = "abilities/npc/basic_attack_melee";
+
+/// The biome tag of a mob born in the hub (OBSERVED: the hub's own fae carry it, while the
+/// adventure world's mobs carried `highlands`, s7-spawn-and-chat.md sections 2.3 and 3.2).
+pub const HUB_TAG: &str = "hub";
+
+/// A mob's health at birth: 0x02 f22, equal to its MaxHealth (stat 2) in every mob birth of S1
+/// (OBSERVED, s7-spawn-and-chat.md section 3.2).
+pub const MOB_HEALTH: f64 = 1100.0;
+
+/// The components a birth names, in their order (OBSERVED in both captured births,
+/// s7-mob-assets.md section 5.4).
+pub const BIRTH_COMPONENTS: [u64; 8] = [
+    wires::TRANSFORM,
+    wires::ABILITY_SLOTS,
+    wires::AI,
+    wires::TAGS,
+    wires::STATS,
+    wires::HEALTH,
+    wires::BEHAVIOUR_HOST,
+    wires::BEHAVIOUR,
+];
+
+/// The components of the activation, in their order (OBSERVED, s7-spawn-and-chat.md section 4.1).
+pub const ACTIVATION_COMPONENTS: [u64; 4] = [
+    wires::LOCOMOTION,
+    wires::GROUND,
+    wires::STATS,
+    wires::BEHAVIOUR,
+];
+
+/// The base stats a birth sets, by index (OBSERVED, s7-spawn-and-chat.md section 3.2): stat 2 is
+/// the MaxHealth the health equals.
+const BASE_STATS: [(u64, f32); 8] = [
+    (0, 6.0),
+    (1, 6.0),
+    (2, MOB_HEALTH as f32),
+    (6, 5.0),
+    (8, 68.0),
+    (12, 0.95),
+    (18, 100.0),
+    (27, 1.0),
+];
+
+/// The component of the ability entity a birth overrides, and its override: f22 1 (OBSERVED;
+/// what it does is UNKNOWN, R3 of docs/refactor.md). The schema gives 0x62 f22 as an enum
+/// (flag 0x200, default -1) without a meaning.
+const ABILITY_COMPONENT: u64 = 0x62;
+const ABILITY_F22: i64 = 1;
+
+/// The ability slot's f1 (OBSERVED 1; what it does is UNKNOWN, R3 of docs/refactor.md).
+const SLOT_F1: i64 = 1;
+
+/// 0xDE f1: the registry index of the behaviour state machine, the component that runs the
+/// behaviour (FACT: a wire id is twice the registry index, encoding.md section 3; OBSERVED 59 in
+/// both captured births).
+const BEHAVIOUR_INDEX: i64 = (wires::BEHAVIOUR / 2) as i64;
+
+/// The AI states a birth adds to 0x76's map, by key (OBSERVED).
+const STATES: [(u64, &str); 4] = [
+    (1, "idlewander"),
+    (2, "meleeattack"),
+    (3, "heal"),
+    (6, "return"),
+];
+
+/// The activation's 0x58 locomotion state: 8, standing, as at every stop of a mob (OBSERVED,
+/// docs/research/s8-mob-motion.md section 3.3).
+const STANDING: i64 = 8;
+
+/// The activation's 0x26 f1: 0, where the prefab holds the client's default 65,535 (OBSERVED;
+/// INFERRED: the mob is active).
+const GROUND_F1: i64 = 0;
+
+/// The activation's 0x76 state key: 1, `idlewander` (OBSERVED).
+const IDLE: i64 = 1;
+
+/// A birth and an activation fit the classes of the committed component schema (unit-tested).
+const FORMS: &str = "a mob's birth and activation fit the component schema";
+
+/// Why a mob of the mob table cannot be born from its prefab ([`MobCatalog::load`]). The texts
+/// name the prefab, a component and counts, which are game content, and read after "`<name>`
+/// cannot be spawned: ".
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MobRefusal {
+    /// The install has no such prefab.
+    #[error("its prefab {path} is not in the install")]
+    Missing {
+        /// The prefab's path in the install.
+        path: String,
+    },
+    /// The prefab cannot be read.
+    #[error("its prefab {path} does not read: {why}")]
+    Unreadable {
+        /// The prefab's path in the install.
+        path: String,
+        /// What failed.
+        why: String,
+    },
+    /// The prefab is an entity of another kind than a creature.
+    #[error("its prefab {path} is an entity of kind {kind:#04x}, not a creature (0x58)")]
+    NotACreature {
+        /// The prefab's path in the install.
+        path: String,
+        /// Its kind byte.
+        kind: u8,
+    },
+    /// The prefab lacks a component the birth writes over.
+    #[error("its prefab {path} has no component {wire:#x}, which the birth writes over")]
+    NoComponent {
+        /// The prefab's path in the install.
+        path: String,
+        /// The component.
+        wire: u64,
+    },
+    /// A vector the birth changes in part holds another count than in the births S1 showed.
+    #[error(
+        "its prefab {path} holds {found} elements in field 0 of component {wire:#x}, not {expected}"
+    )]
+    Count {
+        /// The prefab's path in the install.
+        path: String,
+        /// The component.
+        wire: u64,
+        /// The elements the prefab holds.
+        found: usize,
+        /// The elements the birth's delta carries.
+        expected: u64,
+    },
+    /// The catalog was not loaded with this mob.
+    #[error("it is not in the mob catalog")]
+    NotLoaded,
+}
+
+/// A mob whose birth can be built over its prefab: the counts of the vectors the birth changes in
+/// part, as the prefab holds them ([`MobCatalog::load`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MobPrefab {
+    /// The ability slots of 0x16 f0.
+    pub slots: u64,
+    /// The stats of 0x0E f0.
+    pub stats: u64,
+}
+
+impl MobPrefab {
+    /// The counts of the births S1 showed, which every mob prefab of the mob table holds.
+    pub const OBSERVED: Self = Self {
+        slots: MOB_SLOTS,
+        stats: MOB_STATS,
+    };
+
+    /// The prefab `data` read from `path` in the install, if a birth can be built over it (module
+    /// docs).
+    fn read(path: &str, data: &[u8]) -> Result<Self, MobRefusal> {
+        let unreadable = |why: String| MobRefusal::Unreadable {
+            path: path.to_owned(),
+            why,
+        };
+        let entity =
+            binfab::parse_entity(data).map_err(|failure| unreadable(failure.to_string()))?;
+        if entity.kind != CREATURE_KIND {
+            return Err(MobRefusal::NotACreature {
+                path: path.to_owned(),
+                kind: entity.kind,
+            });
+        }
+        // Every component the birth writes over, which is all but the state machine: no mob
+        // prefab holds it (OBSERVED, s7-mob-assets.md section 5.4).
+        if let Some(wire) = BIRTH_COMPONENTS
+            .into_iter()
+            .filter(|wire| *wire != wires::BEHAVIOUR)
+            .find(|wire| entity.component(*wire).is_none())
+        {
+            return Err(MobRefusal::NoComponent {
+                path: path.to_owned(),
+                wire,
+            });
+        }
+        let count = |wire: u64, expected: u64| {
+            let body = entity.component(wire).unwrap_or_default();
+            let view =
+                ComponentView::parse(wire, body).map_err(|error| unreadable(error.to_string()))?;
+            let found = view
+                .sections()
+                .first()
+                .and_then(|fields| fields.items(0))
+                .map_or(0, <[_]>::len);
+            if u64::try_from(found).is_ok_and(|found| found == expected) {
+                Ok(expected)
+            } else {
+                Err(MobRefusal::Count {
+                    path: path.to_owned(),
+                    wire,
+                    found,
+                    expected,
+                })
+            }
+        };
+        Ok(Self {
+            slots: count(wires::ABILITY_SLOTS, MOB_SLOTS)?,
+            stats: count(wires::STATS, MOB_STATS)?,
+        })
+    }
+
+    /// The override list of a mob born at `position` on the home block `home`, facing `yaw`, its
+    /// ability entity of id `ability`, with the biome tag `tag` (module docs).
+    fn birth(
+        &self,
+        ability: u64,
+        position: [f32; 3],
+        home: [i32; 3],
+        yaw: f32,
+        tag: &str,
+    ) -> Vec<u8> {
+        self.build_birth(ability, position, home, yaw, tag)
+            .expect(FORMS)
+    }
+
+    fn build_birth(
+        &self,
+        ability: u64,
+        position: [f32; 3],
+        home: [i32; 3],
+        yaw: f32,
+        tag: &str,
+    ) -> Result<Vec<u8>, BuildError> {
+        let mut transform = Body::new(wires::TRANSFORM)?;
+        transform.set(0, Val::Floats(position.to_vec()))?;
+        let mut over = Body::new(ABILITY_COMPONENT)?;
+        over.set(22, Val::Int(ABILITY_F22))?;
+        // Entity ids stay far below i64::MAX; `as` would wrap one above it.
+        let id = i64::try_from(ability).unwrap_or(i64::MAX);
+        let slot = Obj::new()
+            .with(
+                0,
+                Val::prefab_with(BASIC_ATTACK, id, vec![(ABILITY_COMPONENT, over.encode())]),
+            )
+            .with(1, Val::Int(SLOT_F1));
+        let mut slots = Delta::new(wires::ABILITY_SLOTS)?;
+        slots.set_index(0, self.slots, 0, Val::Obj(slot))?;
+        let mut ai = Body::new(wires::AI)?;
+        ai.set(15, Val::Ints(home.map(i64::from).to_vec()))?
+            .set(26, Val::F32(yaw))?;
+        let mut tags = Body::new(wires::TAGS)?;
+        tags.set(1, Val::List(vec![Val::Str(tag.to_owned())]))?;
+        let mut stats = Delta::new(wires::STATS)?;
+        for (index, value) in BASE_STATS {
+            stats.set_index(0, self.stats, index, Val::F32(value))?;
+        }
+        let mut health = Body::new(wires::HEALTH)?;
+        health.set(22, Val::F64(MOB_HEALTH))?;
+        let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
+        host.set(1, Val::Int(BEHAVIOUR_INDEX))?;
+        let mut states = Delta::new(wires::BEHAVIOUR)?;
+        for (key, name) in STATES {
+            let state = Obj::new()
+                .with(0, Val::Str(name.to_owned()))
+                .with(1, Val::Obj(Obj::new()));
+            // The one map of the component, section 1's f0: the states are fresh entries.
+            states.insert_entry(0, key, Val::Obj(state))?;
+        }
+        let mut run = UpdateBuilder::new();
+        run.push(&transform)
+            .push_delta(&slots)
+            .push(&ai)
+            .push(&tags)
+            .push_delta(&stats)
+            .push(&health)
+            .push(&host)
+            .push_delta(&states);
+        Ok(run.bytes())
+    }
+}
+
+/// The mobs of the mob table, each with what its birth needs of its prefab or the reason it cannot
+/// be born (module docs).
+#[derive(Debug, Clone)]
+pub struct MobCatalog {
+    mobs: Vec<(&'static Mob, Result<MobPrefab, MobRefusal>)>,
+}
+
+impl MobCatalog {
+    /// Reads the prefab `prefabs/<asset path>.binfab` of every mob of `mobs` (the mob table,
+    /// [`protocol::mobs`]) from `install` and keeps what its birth needs, or refuses it: a prefab
+    /// that is missing, does not read, is not a creature's, lacks a component the birth writes
+    /// over or holds other counts than [`MOB_SLOTS`] ability slots and [`MOB_STATS`] stats.
+    #[must_use]
+    pub fn load(install: &Install, mobs: &'static [Mob]) -> Self {
+        let mobs = mobs
+            .iter()
+            .map(|mob| {
+                let path = prefab_path(mob);
+                let prefab = match install.read(&path) {
+                    Ok(data) => MobPrefab::read(&path, &data),
+                    Err(trove_content::Error::NotFound(_)) => Err(MobRefusal::Missing { path }),
+                    Err(error) => Err(MobRefusal::Unreadable {
+                        path,
+                        why: error.to_string(),
+                    }),
+                };
+                (mob, prefab)
+            })
+            .collect();
+        Self { mobs }
+    }
+
+    /// Every mob of the mob table with the counts of the births S1 showed
+    /// ([`MobPrefab::OBSERVED`]), without an install: for tests.
+    #[must_use]
+    pub fn synthetic() -> Self {
+        Self {
+            mobs: protocol::mobs()
+                .iter()
+                .map(|mob| (mob, Ok(MobPrefab::OBSERVED)))
+                .collect(),
+        }
+    }
+
+    /// What the birth of `mob` needs of its prefab, or why it cannot be born.
+    ///
+    /// # Errors
+    ///
+    /// The [`MobRefusal`] of its prefab; [`MobRefusal::NotLoaded`] for a mob the catalog was not
+    /// loaded with.
+    pub fn prefab(&self, mob: &Mob) -> Result<MobPrefab, MobRefusal> {
+        self.mobs
+            .iter()
+            .find(|(known, _)| known.name == mob.name)
+            .map_or(Err(MobRefusal::NotLoaded), |(_, prefab)| prefab.clone())
+    }
+
+    /// The mobs that can be born, in the mob table's order.
+    pub fn spawnable(&self) -> impl Iterator<Item = &'static Mob> + '_ {
+        self.mobs
+            .iter()
+            .filter(|(_, prefab)| prefab.is_ok())
+            .map(|(mob, _)| *mob)
+    }
+
+    /// The mobs that cannot, with the reasons, in the mob table's order.
+    pub fn refused(&self) -> impl Iterator<Item = (&'static Mob, &MobRefusal)> + '_ {
+        self.mobs
+            .iter()
+            .filter_map(|(mob, prefab)| prefab.as_ref().err().map(|refusal| (*mob, refusal)))
+    }
+
+    /// The override list of `mob`'s `WORLD_SPAWN_ENTITY`, born at `position` on the home block
+    /// `home` (the floor of the position), facing `yaw`, its ability entity of id `ability`, with
+    /// the biome tag `tag` ([`HUB_TAG`] in the hub): the components of [`BIRTH_COMPONENTS`], built
+    /// as the module docs say.
+    ///
+    /// # Errors
+    ///
+    /// The [`MobRefusal`] of a mob that cannot be born ([`MobCatalog::prefab`]).
+    pub fn birth(
+        &self,
+        mob: &Mob,
+        ability: u64,
+        position: [f32; 3],
+        home: [i32; 3],
+        yaw: f32,
+        tag: &str,
+    ) -> Result<Vec<u8>, MobRefusal> {
+        Ok(self.prefab(mob)?.birth(ability, position, home, yaw, tag))
+    }
+
+    /// The activation update's field 1, the same for every mob: the components of
+    /// [`ACTIVATION_COMPONENTS`], built as the module docs say.
+    #[must_use]
+    pub fn activation() -> Vec<u8> {
+        build_activation().expect(FORMS)
+    }
+}
+
+/// A mob's prefab in the install: `prefabs/<asset path>.binfab` (OBSERVED for every asset path of
+/// S1's spawns, docs/research/s7-mob-assets.md section 1.1).
+fn prefab_path(mob: &Mob) -> String {
+    format!("prefabs/{}.binfab", mob.asset_path)
+}
+
+fn build_activation() -> Result<Vec<u8>, BuildError> {
+    let mut locomotion = Delta::new(wires::LOCOMOTION)?;
+    // Never written by the client (flag 0x1); the official server sent it here and at every stop
+    // of a mob, and the client reads it in a mob's updates (FACT, module docs).
+    locomotion.set_observed(0, 0, Val::Int(STANDING))?;
+    let mut ground = Body::new(wires::GROUND)?;
+    ground.set(1, Val::Int(GROUND_F1))?;
+    let mut stats = Delta::new(wires::STATS)?;
+    stats.insert_entry(1, 0, Val::Obj(movement_slow()))?;
+    let mut behaviour = Delta::new(wires::BEHAVIOUR)?;
+    // As the locomotion state: the state's key, in every state change of a mob too.
+    behaviour.set_observed(0, 0, Val::Int(IDLE))?;
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&locomotion)
+        .push(&ground)
+        .push_delta(&stats)
+        .push_delta(&behaviour);
+    Ok(run.bytes())
+}
+
+/// The `npcmovement` slow, a `ModData` the activation adds as entry 0 of 0x0E's modifiers: f0 the
+/// stat (8, MovementSpeed), f1 4, f2 the factor 0.3, f3 its name, f4 -1, f5 51, as the official
+/// server sent them (OBSERVED, s7-spawn-and-chat.md section 4.1, s8-mob-motion.md section 3.3; the
+/// meanings of f1, f4 and f5 UNKNOWN). A chase removes it and a give-up adds it again
+/// (`protocol::mob_state`).
+fn movement_slow() -> Obj {
+    Obj::new()
+        .with(0, Val::Int(8))
+        .with(1, Val::Int(4))
+        .with(2, Val::F32(0.3))
+        .with(3, Val::Str("npcmovement".to_owned()))
+        .with(4, Val::I64(-1))
+        .with(5, Val::Int(51))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use trove_content::binfab::Value;
+    use trove_content::varint::{write_uleb, zigzag};
+    use trove_entity::{Change, EntityBuilder, Patch, UpdateView};
+
+    use super::*;
+    use crate::reading;
+    use crate::world::content::spawns::{self, SpawnTemplates};
+
+    fn mob(name: &str) -> &'static Mob {
+        protocol::mob(name).unwrap()
+    }
+
+    fn le(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    fn framed(wire: u64, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_uleb(wire, &mut out);
+        write_uleb(body.len() as u64, &mut out);
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// 0x0E f1, modifier 0 added: the `npcmovement` slow, as s7-spawn-and-chat.md section 4.1 and
+    /// s8-mob-motion.md section 3.3 give it (an OBSERVED form already in the repository, not a
+    /// golden).
+    const SLOW_ON: [u8; 41] = [
+        0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38,
+        0x0b, b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x50, 0x66, 0x1e, 0x08, 0x1e,
+    ];
+
+    /// The birth of s7-spawn-and-chat.md section 3.2, written out by hand from its table for a mob
+    /// at `position` on `home`, facing `yaw`, its ability `ability`, tagged `tag`.
+    fn documented_birth(
+        ability: u64,
+        position: [f32; 3],
+        home: [i32; 3],
+        yaw: f32,
+        tag: &str,
+    ) -> Vec<u8> {
+        let transform = [&[0x0c, 0x34][..], &le(&position), &[0x1e]].concat();
+        let mut pointer = vec![0x00, 0x20];
+        pointer.extend_from_slice(b"abilities/npc/basic_attack_melee");
+        write_uleb(zigzag(i64::try_from(ability).unwrap()), &mut pointer);
+        pointer.extend_from_slice(&[0x62, 0x04, 0xe0, 0x02, 0x02, 0x1e]);
+        let mut slots = vec![0x3e, 0xae, 0x10, 0x04, 0x5e];
+        write_uleb(pointer.len() as u64, &mut slots);
+        slots.extend(&pointer);
+        slots.extend_from_slice(&[0x10, 0x02, 0x1e, 0x08, 0x1e]);
+        let mut ai = vec![0xfc, 0x01, 0x30];
+        for value in home {
+            write_uleb(zigzag(i64::from(value)), &mut ai);
+        }
+        ai.extend_from_slice(&[0xa4, 0x03]);
+        ai.extend(le(&[yaw]));
+        ai.push(0x1e);
+        let mut tags = vec![0xbe, 0x01, 0x18, 0x00, 0x04];
+        write_uleb(tag.len() as u64, &mut tags);
+        tags.extend_from_slice(tag.as_bytes());
+        tags.extend_from_slice(&[0x08, 0x1e]);
+        let mut stats = vec![0x3e, 0xf4, 0x05];
+        for (index, value) in [
+            (0u64, 6.0f32),
+            (1, 6.0),
+            (2, 1100.0),
+            (6, 5.0),
+            (8, 68.0),
+            (12, 0.95),
+            (18, 100.0),
+            (27, 1.0),
+        ] {
+            write_uleb((index << 4) | 4, &mut stats);
+            stats.extend(value.to_le_bytes());
+        }
+        stats.extend_from_slice(&[0x08, 0x1e]);
+        let health = [&[0xe6, 0x02][..], &1100.0f64.to_le_bytes(), &[0x1e]].concat();
+        let host = [0x10, 0x76, 0x1e];
+        let mut states = vec![0x1e, 0x4e, 0xae, 0x04];
+        for (key, name) in [
+            (1u8, "idlewander"),
+            (2, "meleeattack"),
+            (3, "heal"),
+            (6, "return"),
+        ] {
+            states.extend([(key << 4) | 2, 0x08, name.len() as u8]);
+            states.extend(name.as_bytes());
+            states.extend([0xae, 0x01, 0x1e, 0x1e]);
+        }
+        states.extend([0x08, 0x1e]);
+        [
+            framed(0x2e, &transform),
+            framed(0x16, &slots),
+            framed(0x56, &ai),
+            framed(0xd4, &tags),
+            framed(0x0e, &stats),
+            framed(0x02, &health),
+            framed(0xde, &host),
+            framed(0x76, &states),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_birth_is_the_observed_override_list() {
+        let catalog = MobCatalog::synthetic();
+        // A block centre at a whole height, as the births stood; an ability id and a home of the
+        // template's varint widths (3 bytes; 2, 2 and 1): 241 bytes, as the template.
+        let (position, home, yaw) = ([66.5, 87.0, 3.5], [66, 87, 3], 1.25);
+        let birth = catalog
+            .birth(mob("fae"), 70_001, position, home, yaw, HUB_TAG)
+            .unwrap();
+        assert_eq!(
+            birth,
+            documented_birth(70_001, position, home, yaw, HUB_TAG)
+        );
+        assert_eq!(birth.len(), 241);
+        // Every mob is born alike, its asset path aside, which travels in field 2.
+        for name in ["spider", "tortoise", "trex"] {
+            assert_eq!(
+                catalog.birth(mob(name), 70_001, position, home, yaw, HUB_TAG),
+                Ok(birth.clone())
+            );
+        }
+        // Other ids, places and tags: the varints grow, the forms stay.
+        let far = catalog
+            .birth(
+                mob("spider"),
+                1 << 40,
+                [-1000.5, 3.0, 20_000.5],
+                [-1001, 3, 20_000],
+                -0.5,
+                "highlands",
+            )
+            .unwrap();
+        assert_eq!(
+            far,
+            documented_birth(
+                1 << 40,
+                [-1000.5, 3.0, 20_000.5],
+                [-1001, 3, 20_000],
+                -0.5,
+                "highlands"
+            )
+        );
+
+        // Read back against the schema: the eight components in order, nothing unexpected, and
+        // the values of the module docs.
+        let view = UpdateView::parse(&birth).unwrap();
+        assert_eq!(view.wires().collect::<Vec<_>>(), BIRTH_COMPONENTS);
+        for component in view.components() {
+            assert_eq!(component.notes(), [], "{:#x}", component.wire());
+        }
+        let component = |wire| view.component(wire).unwrap();
+        assert_eq!(
+            component(wires::TRANSFORM).fields(0),
+            [0],
+            "the position alone"
+        );
+        assert_eq!(
+            component(wires::TRANSFORM).get(0, 0),
+            Some(Val::Floats(position.to_vec()))
+        );
+        let Some(Patch {
+            count: 16,
+            entries,
+            removed,
+        }) = component(wires::ABILITY_SLOTS).patch(0, 0)
+        else {
+            panic!("a delta of the 16 slots");
+        };
+        assert!(removed.is_empty());
+        let [(0, Change::Update(Val::Obj(slot)))] = &entries[..] else {
+            panic!("slot 0 alone: {entries:?}");
+        };
+        let Some(Val::Prefab {
+            path,
+            id,
+            overrides,
+        }) = slot.get(0, 0)
+        else {
+            panic!("an ability built from its prefab");
+        };
+        assert_eq!((path.as_str(), *id), (BASIC_ATTACK, 70_001));
+        assert_eq!(overrides, &[(0x62, vec![0xe0, 0x02, 0x02, 0x1e])]);
+        assert_eq!(slot.get(0, 1), Some(&Val::Int(1)));
+        let ai = component(wires::AI);
+        assert_eq!(ai.fields(0), [15, 26], "no name, no attacks: the prefab's");
+        assert_eq!(ai.get(0, 15), Some(Val::Ints(vec![66, 87, 3])));
+        assert_eq!(ai.get(0, 26), Some(Val::F32(1.25)));
+        assert_eq!(
+            component(wires::TAGS).get(0, 1),
+            Some(Val::List(vec![Val::Str(HUB_TAG.to_owned())]))
+        );
+        let stats = component(wires::STATS).patch(0, 0).unwrap();
+        assert_eq!(stats.count, 47);
+        let indices: Vec<u64> = stats.entries.iter().map(|(index, _)| *index).collect();
+        assert_eq!(indices, [0, 1, 2, 6, 8, 12, 18, 27]);
+        assert_eq!(stats.entries[2].1, Change::Update(Val::F32(1100.0)));
+        assert_eq!(
+            component(wires::HEALTH).get(0, 22),
+            Some(Val::F64(MOB_HEALTH))
+        );
+        assert_eq!(
+            component(wires::BEHAVIOUR_HOST).get(0, 1),
+            Some(Val::Int(59))
+        );
+        let behaviour = component(wires::BEHAVIOUR);
+        assert!(
+            behaviour.fields(0).is_empty(),
+            "section 0 as the client has it"
+        );
+        let states = behaviour.patch(1, 0).unwrap();
+        assert_eq!(states.count, 4);
+        let named: Vec<(u64, Option<Val>)> = states
+            .entries
+            .iter()
+            .map(|(key, change)| match change {
+                Change::Replace(Val::Obj(state)) => (*key, state.get(0, 0).cloned()),
+                other => panic!("a fresh entry: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (1, Some(Val::Str("idlewander".into()))),
+                (2, Some(Val::Str("meleeattack".into()))),
+                (3, Some(Val::Str("heal".into()))),
+                (6, Some(Val::Str("return".into())))
+            ]
+        );
+    }
+
+    #[test]
+    fn the_activation_is_the_observed_update() {
+        // s7-spawn-and-chat.md section 4.1: 60 bytes, no id inside.
+        let expected = [
+            &[0x58, 0x04, 0x00, 0x10, 0x1e, 0x1e][..],
+            &[0x26, 0x03, 0x10, 0x00, 0x1e],
+            &[0x0e, 0x29],
+            &SLOW_ON,
+            &[0x76, 0x04, 0x00, 0x02, 0x1e, 0x1e],
+        ]
+        .concat();
+        let activation = MobCatalog::activation();
+        assert_eq!(activation, expected);
+        assert_eq!(activation.len(), 60);
+        let view = UpdateView::parse(&activation).unwrap();
+        assert_eq!(view.wires().collect::<Vec<_>>(), ACTIVATION_COMPONENTS);
+        assert_eq!(
+            view.component(wires::LOCOMOTION).unwrap().get(0, 0),
+            Some(Val::Int(8))
+        );
+        assert_eq!(
+            view.component(wires::BEHAVIOUR).unwrap().get(0, 0),
+            Some(Val::Int(1))
+        );
+        assert_eq!(
+            view.component(wires::GROUND).unwrap().get(0, 1),
+            Some(Val::Int(0))
+        );
+        let slow = view.component(wires::STATS).unwrap().patch(0, 1).unwrap();
+        assert_eq!(
+            slow.entries,
+            [(0, Change::Replace(Val::Obj(movement_slow())))]
+        );
+        // The message troved's test clients read as an activation.
+        let message = protocol::object_activation(70_000, activation);
+        assert_eq!(
+            reading::parse_object_activation(&message),
+            Some((70_000, 60))
+        );
+    }
+
+    /// A made-up mob prefab of the shape of the mob table's (s7-mob-assets.md section 5.4): kind
+    /// `kind`, the components the birth writes over but `without`, `slots` empty slots and `stats`
+    /// stats.
+    fn prefab(kind: u8, without: Option<u64>, slots: usize, stats: usize) -> Vec<u8> {
+        let mut entity = EntityBuilder::new(kind, 0);
+        let mut body = |wire: u64, fields: Vec<(u64, Val)>| {
+            if Some(wire) == without {
+                return;
+            }
+            let mut component = Body::new(wire).unwrap();
+            for (num, value) in fields {
+                component.set(num, value).unwrap();
+            }
+            entity.push(&component);
+        };
+        body(0x2e, vec![(3, Val::F32(-29.0))]);
+        let slot = Val::Obj(Obj::new().with(0, Val::Null).with(1, Val::Int(0)));
+        body(0x16, vec![(0, Val::List(vec![slot; slots]))]);
+        body(0x56, vec![(4, Val::Str("$zq_made_up_name".into()))]);
+        body(0xd4, vec![(0, Val::List(vec![Val::Str("zqdrop".into())]))]);
+        body(0x0e, vec![(0, Val::List(vec![Val::F32(0.0); stats]))]);
+        body(0x02, vec![(22, Val::F64(-1.0))]);
+        body(0xde, vec![(1, Val::Int(1))]);
+        entity.assemble()
+    }
+
+    #[test]
+    fn prefabs_of_another_shape_are_refused() {
+        let path = "prefabs/npc/zq_made_up.binfab";
+        assert_eq!(
+            MobPrefab::read(path, &prefab(0x58, None, 16, 47)),
+            Ok(MobPrefab::OBSERVED)
+        );
+        let refused = |data: Vec<u8>| MobPrefab::read(path, &data).unwrap_err();
+        assert_eq!(
+            refused(prefab(0x4e, None, 16, 47)),
+            MobRefusal::NotACreature {
+                path: path.into(),
+                kind: 0x4e
+            }
+        );
+        for wire in [0x2e, 0x16, 0x56, 0xd4, 0x0e, 0x02, 0xde] {
+            assert_eq!(
+                refused(prefab(0x58, Some(wire), 16, 47)),
+                MobRefusal::NoComponent {
+                    path: path.into(),
+                    wire
+                }
+            );
+        }
+        assert_eq!(
+            refused(prefab(0x58, None, 15, 47)),
+            MobRefusal::Count {
+                path: path.into(),
+                wire: 0x16,
+                found: 15,
+                expected: 16
+            }
+        );
+        assert_eq!(
+            refused(prefab(0x58, None, 16, 48)),
+            MobRefusal::Count {
+                path: path.into(),
+                wire: 0x0e,
+                found: 48,
+                expected: 47
+            }
+        );
+        let mut cut = prefab(0x58, None, 16, 47);
+        cut.pop();
+        assert!(matches!(refused(cut), MobRefusal::Unreadable { .. }));
+        // The texts follow "<name> cannot be spawned: ".
+        assert_eq!(
+            refused(prefab(0x58, Some(0x56), 16, 47)).to_string(),
+            "its prefab prefabs/npc/zq_made_up.binfab has no component 0x56, which the birth \
+             writes over"
+        );
+        assert_eq!(
+            refused(prefab(0x36, None, 16, 47)).to_string(),
+            "its prefab prefabs/npc/zq_made_up.binfab is an entity of kind 0x36, not a creature \
+             (0x58)"
+        );
+    }
+
+    #[test]
+    fn a_catalog_keeps_or_refuses_each_mob() {
+        // The synthetic catalog: every mob of the table, with the observed counts.
+        let catalog = MobCatalog::synthetic();
+        let names: Vec<&str> = catalog.spawnable().map(|mob| mob.name).collect();
+        let table: Vec<&str> = protocol::mobs().iter().map(|mob| mob.name).collect();
+        assert_eq!(names, table);
+        assert_eq!(catalog.refused().count(), 0);
+        assert_eq!(catalog.prefab(mob("hoppet")), Ok(MobPrefab::OBSERVED));
+        let stranger = Mob {
+            name: "zq_nobody",
+            asset_path: "npc/zq_nobody",
+        };
+        assert_eq!(catalog.prefab(&stranger), Err(MobRefusal::NotLoaded));
+        assert_eq!(
+            catalog.birth(&stranger, 2, [0.5; 3], [0; 3], 0.0, HUB_TAG),
+            Err(MobRefusal::NotLoaded)
+        );
+
+        // An install without the prefabs refuses every mob, by its prefab's path.
+        let empty = tempfile::tempdir().unwrap();
+        let install = Install::open(empty.path()).unwrap();
+        let catalog = MobCatalog::load(&install, protocol::mobs());
+        assert_eq!(catalog.spawnable().count(), 0);
+        let refused: Vec<(&str, MobRefusal)> = catalog
+            .refused()
+            .map(|(mob, refusal)| (mob.name, refusal.clone()))
+            .collect();
+        assert_eq!(refused.len(), protocol::mobs().len());
+        assert_eq!(
+            refused[0],
+            (
+                "fae",
+                MobRefusal::Missing {
+                    path: "prefabs/npc/fae_shadow_mwarrior.binfab".into()
+                }
+            )
+        );
+        assert_eq!(
+            refused[0].1.to_string(),
+            "its prefab prefabs/npc/fae_shadow_mwarrior.binfab is not in the install"
+        );
+        assert!(matches!(
+            catalog.birth(mob("spider"), 2, [0.5; 3], [0; 3], 0.0, HUB_TAG),
+            Err(MobRefusal::Missing { .. })
+        ));
+    }
+
+    /// The install `TROVE_INSTALL` names (a 103-457 one), if it is set and there.
+    fn install() -> Option<Install> {
+        let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+            eprintln!("TROVE_INSTALL is not set: skipped");
+            return None;
+        };
+        let root = PathBuf::from(root);
+        if !root.join("manifest.txt").is_file() {
+            eprintln!("no Trove install at {}: skipped", root.display());
+            return None;
+        }
+        Some(Install::open(root).expect("the install opens"))
+    }
+
+    #[test]
+    fn the_install_holds_a_prefab_for_every_mob() {
+        let Some(install) = install() else { return };
+        let catalog = MobCatalog::load(&install, protocol::mobs());
+        let refused: Vec<String> = catalog
+            .refused()
+            .map(|(mob, refusal)| format!("{}: {refusal}", mob.name))
+            .collect();
+        assert!(refused.is_empty(), "{refused:?}");
+        // What docs/research/s7-mob-assets.md section 5.4 found in the seven prefabs: 16 empty
+        // slots {f0 a null pointer, f1 an int}, 47 floats, a name and an attack list, and no state
+        // machine. Counts only.
+        for mob in protocol::mobs() {
+            assert_eq!(catalog.prefab(mob), Ok(MobPrefab::OBSERVED), "{}", mob.name);
+            let data = install.read(&prefab_path(mob)).unwrap();
+            let entity = binfab::parse_entity(&data).unwrap();
+            let root = |wire| {
+                let view = ComponentView::parse(wire, entity.component(wire).unwrap()).unwrap();
+                view.sections()[0].clone()
+            };
+            let slots = root(wires::ABILITY_SLOTS);
+            let empty = slots.items(0).unwrap().iter().all(|slot| {
+                slot.as_object().is_some_and(|slot| {
+                    matches!(slot.get(0), Some(Value::Pointer(binfab::Pointer::Null)))
+                        && slot.get(1).and_then(Value::as_zigzag).is_some()
+                })
+            });
+            assert!(empty, "{}: empty slots", mob.name);
+            let stats = root(wires::STATS);
+            assert!(
+                stats
+                    .items(0)
+                    .unwrap()
+                    .iter()
+                    .all(|stat| stat.as_f32().is_some()),
+                "{}: floats",
+                mob.name
+            );
+            let ai = root(wires::AI);
+            assert!(ai.str(4).is_some(), "{}: a name", mob.name);
+            let attacks = ai.items(19).map_or(0, <[_]>::len);
+            assert!(attacks >= 1, "{}: an attack list", mob.name);
+            assert!(entity.component(wires::BEHAVIOUR).is_none(), "{}", mob.name);
+            eprintln!(
+                "{}: kind {:#04x}, {} components, {} slots, {} stats, {attacks} attacks",
+                mob.name,
+                entity.kind,
+                entity.components.len(),
+                slots.items(0).unwrap().len(),
+                stats.items(0).unwrap().len()
+            );
+        }
+    }
+
+    /// How a component of a built birth compares with a captured one's.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Compared {
+        Identical,
+        /// The fields, by section and number, whose values differ or that one side alone holds.
+        Fields(Vec<(usize, u64)>),
+        OnlyCaptured,
+        OnlyBuilt,
+    }
+
+    /// Every component of two component runs compared, in the captured run's order and then the
+    /// built one's.
+    fn compare(captured: &[u8], built: &[u8]) -> Vec<(u64, Compared)> {
+        let captured = UpdateView::parse(captured).expect("the captured run reads");
+        let built = UpdateView::parse(built).expect("the built run reads");
+        let mut out = Vec::new();
+        for theirs in captured.components() {
+            let compared = match built.component(theirs.wire()) {
+                None => Compared::OnlyCaptured,
+                Some(ours) if ours.body() == theirs.body() => Compared::Identical,
+                Some(ours) => {
+                    let sections = theirs.sections().len().max(ours.sections().len());
+                    let mut fields = Vec::new();
+                    for section in 0..sections {
+                        let (a, b) = (theirs.sections().get(section), ours.sections().get(section));
+                        let mut numbers: Vec<u64> = a
+                            .into_iter()
+                            .chain(b)
+                            .flat_map(|object| object.fields.iter().map(|f| f.number))
+                            .collect();
+                        numbers.sort_unstable();
+                        numbers.dedup();
+                        for num in numbers {
+                            if a.and_then(|a| a.get(num)) != b.and_then(|b| b.get(num)) {
+                                fields.push((section, num));
+                            }
+                        }
+                    }
+                    Compared::Fields(fields)
+                }
+            };
+            out.push((theirs.wire(), compared));
+        }
+        for ours in built.components() {
+            if captured.component(ours.wire()).is_none() {
+                out.push((ours.wire(), Compared::OnlyBuilt));
+            }
+        }
+        out
+    }
+
+    /// The comparison as lines: component types, field numbers and counts, never bytes or values.
+    fn described(compared: &[(u64, Compared)]) -> Vec<String> {
+        compared
+            .iter()
+            .map(|(wire, compared)| match compared {
+                Compared::Identical => format!("{wire:#04x}: identical"),
+                Compared::Fields(fields) => {
+                    let named: Vec<String> = fields
+                        .iter()
+                        .map(|(section, num)| format!("s{section} f{num}"))
+                        .collect();
+                    format!("{wire:#04x}: differs in {}", named.join(", "))
+                }
+                Compared::OnlyCaptured => format!("{wire:#04x}: only in the captured birth"),
+                Compared::OnlyBuilt => format!("{wire:#04x}: only in the built birth"),
+            })
+            .collect()
+    }
+
+    /// Where both births are compared: an entity and ability id of the template's varint width,
+    /// a block centre and its home block.
+    const ENTITY: u64 = 70_000;
+    const ABILITY: u64 = 70_001;
+    const POSITION: [f32; 3] = [66.5, 87.0, 3.5];
+    const HOME: [i32; 3] = [66, 87, 3];
+    const YAW: f32 = 1.25;
+
+    /// What the built births of `names` are against the templates' rendered with the same ids,
+    /// place and yaw: per mob, its lines and whether it matched (every component and the
+    /// activation identical; for the spider, 0xD4 may differ in f1 alone, the biome tag).
+    fn against(templates: &SpawnTemplates, catalog: &MobCatalog) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        for name in ["fae", "spider"] {
+            let mob = mob(name);
+            let mut lines = vec![format!("{name}:")];
+            let Some(template) = templates.get(mob.asset_path) else {
+                lines.push("  no template for its asset path".into());
+                out.push((lines.join("\n"), false));
+                continue;
+            };
+            let captured = template.render(&[ABILITY], POSITION, HOME, YAW);
+            let built = catalog
+                .birth(mob, ABILITY, POSITION, HOME, YAW, HUB_TAG)
+                .expect("the catalog holds the mob");
+            let compared = compare(&captured, &built);
+            let order =
+                |run: &[u8]| -> Vec<u64> { UpdateView::parse(run).unwrap().wires().collect() };
+            let same_order = order(&captured) == order(&built);
+            lines.push(format!(
+                "  components: {} captured, {} built, the same in the same order: {}",
+                order(&captured).len(),
+                order(&built).len(),
+                if same_order { "yes" } else { "no" }
+            ));
+            let mut matched = same_order;
+            for ((wire, how), line) in compared.iter().zip(described(&compared)) {
+                let tag_only = *how == Compared::Fields(vec![(0, 1)]);
+                if *wire == wires::TAGS && name == "spider" && tag_only {
+                    lines.push(format!(
+                        "  {line} (expected: a spider born in the hub gets the hub's tag, and the \
+                         captured spider was born in another world)"
+                    ));
+                } else {
+                    matched &= *how == Compared::Identical;
+                    lines.push(format!("  {line}"));
+                }
+            }
+            let message =
+                |overrides| protocol::object_spawn(ENTITY, mob.asset_path, overrides, POSITION);
+            let (theirs, ours) = (
+                message(captured).encode().unwrap(),
+                message(built).encode().unwrap(),
+            );
+            lines.push(format!(
+                "  the spawn message: {} ({} bytes captured, {} built)",
+                if theirs == ours {
+                    "identical"
+                } else {
+                    "differs"
+                },
+                theirs.len(),
+                ours.len()
+            ));
+            match template.activation() {
+                None => {
+                    lines.push("  activation: the template has none".into());
+                    matched = false;
+                }
+                Some(activation) => {
+                    let ours = MobCatalog::activation();
+                    let identical = activation == ours.as_slice();
+                    lines.push(format!(
+                        "  activation: {} ({} bytes captured, {} built)",
+                        if identical { "identical" } else { "differs" },
+                        activation.len(),
+                        ours.len()
+                    ));
+                    if !identical {
+                        for line in described(&compare(activation, &ours)) {
+                            lines.push(format!("    {line}"));
+                        }
+                    }
+                    matched &= identical;
+                }
+            }
+            out.push((lines.join("\n"), matched));
+        }
+        out
+    }
+
+    /// The births troved builds against the captured ones of S1 (docs/refactor.md step 4.2), run
+    /// by hand: `TROVEPS_PRIVATE_SPAWN_TEMPLATES=<the S1 spawn-template file>
+    /// TROVE_INSTALL=<a 103-457 install> cargo test -p troved --lib
+    /// world::content::mobs::tests::the_built_births_match_the_captured_ones -- --nocapture`. The
+    /// catalog is read from the install when `TROVE_INSTALL` names one, else it is the synthetic
+    /// one. It prints component types, field numbers and counts only, never bytes or values.
+    /// Without the file it prints a note and skips.
+    #[test]
+    fn the_built_births_match_the_captured_ones() {
+        let Some(path) = std::env::var_os("TROVEPS_PRIVATE_SPAWN_TEMPLATES") else {
+            eprintln!("TROVEPS_PRIVATE_SPAWN_TEMPLATES is not set; skipped");
+            return;
+        };
+        let templates = SpawnTemplates::load(Path::new(&path)).expect("the template file loads");
+        eprintln!("spawn templates: {}", templates.summary());
+        let catalog = match install() {
+            Some(install) => {
+                let catalog = MobCatalog::load(&install, protocol::mobs());
+                eprintln!(
+                    "mob catalog: from the install, {} of {} mobs",
+                    catalog.spawnable().count(),
+                    protocol::mobs().len()
+                );
+                catalog
+            }
+            None => {
+                eprintln!("mob catalog: the synthetic one");
+                MobCatalog::synthetic()
+            }
+        };
+        let compared = against(&templates, &catalog);
+        for (lines, _) in &compared {
+            eprintln!("{lines}");
+        }
+        assert!(
+            compared.iter().all(|(_, matched)| *matched),
+            "a built birth differs from the captured one (above)"
+        );
+    }
+
+    /// A template record holding `overrides` with the ability id `ability`, and `activation`.
+    fn template_line(
+        path: &str,
+        overrides: &[u8],
+        ability: u64,
+        activation: &[u8],
+        world_kind: i64,
+    ) -> String {
+        let types: Vec<String> = UpdateView::parse(overrides)
+            .unwrap()
+            .wires()
+            .map(|wire| wire.to_string())
+            .collect();
+        format!(
+            r#"{{"type":"template","seq":0,"asset_path":"{path}","world_kind":{world_kind},"entity":{},"abilities":[{ability}],"components":[{}],"hostile":true,"overrides":"{}","activation":"{}"}}"#,
+            ability - 1,
+            types.join(","),
+            spawns::testing::base64(overrides),
+            spawns::testing::base64(activation)
+        )
+    }
+
+    #[test]
+    fn the_comparison_finds_what_differs() {
+        // Made-up templates of the shape S1's have: the fae's is troved's own birth elsewhere and
+        // with other ids, the spider's carries another biome tag and a slower activation. Rendered
+        // with the comparison's ids and place, the fae's is identical, the spider's differs in
+        // its tag (expected) and its activation.
+        let catalog = MobCatalog::synthetic();
+        let fae = catalog
+            .birth(
+                mob("fae"),
+                9001,
+                [10.5, 40.0, -3.5],
+                [10, 40, -4],
+                0.0,
+                HUB_TAG,
+            )
+            .unwrap();
+        let spider = catalog
+            .birth(
+                mob("spider"),
+                9003,
+                [1.5, 2.0, 3.5],
+                [1, 2, 3],
+                2.0,
+                "zqlands",
+            )
+            .unwrap();
+        // 0x76's state key, the third byte from the end: 1 becomes 0.
+        let mut slower = MobCatalog::activation();
+        let at = slower.len() - 3;
+        slower[at] ^= 0x02;
+        let (_dir, file) = spawns::testing::write(&spawns::testing::file(&[
+            template_line(protocol::FAE, &fae, 9001, &MobCatalog::activation(), 10),
+            template_line(protocol::SPIDER, &spider, 9003, &slower, 11),
+        ]));
+        let templates = SpawnTemplates::load(&file).unwrap();
+        let compared = against(&templates, &catalog);
+        assert_eq!(compared.len(), 2);
+        let (fae, matched) = &compared[0];
+        assert!(*matched, "{fae}");
+        let size = protocol::object_spawn(
+            ENTITY,
+            protocol::FAE,
+            catalog
+                .birth(mob("fae"), ABILITY, POSITION, HOME, YAW, HUB_TAG)
+                .unwrap(),
+            POSITION,
+        )
+        .encoded_len();
+        let message =
+            format!("  the spawn message: identical ({size} bytes captured, {size} built)");
+        assert_eq!(
+            fae.lines().collect::<Vec<_>>(),
+            [
+                "fae:",
+                "  components: 8 captured, 8 built, the same in the same order: yes",
+                "  0x2e: identical",
+                "  0x16: identical",
+                "  0x56: identical",
+                "  0xd4: identical",
+                "  0x0e: identical",
+                "  0x02: identical",
+                "  0xde: identical",
+                "  0x76: identical",
+                &message,
+                "  activation: identical (60 bytes captured, 60 built)",
+            ]
+        );
+        let (spider, matched) = &compared[1];
+        assert!(!*matched, "{spider}");
+        assert!(
+            spider.contains("0xd4: differs in s0 f1 (expected: a spider born in the hub"),
+            "{spider}"
+        );
+        assert!(
+            spider
+                .contains("activation: differs (60 bytes captured, 60 built)\n    0x58: identical"),
+            "{spider}"
+        );
+        assert!(spider.contains("    0x76: differs in s0 f0"), "{spider}");
+        // No value of either birth shows: no tag, no state name, no ability path.
+        for text in [fae, spider] {
+            for value in ["zqlands", "hub\"", "idlewander", "basic_attack", "1.25"] {
+                assert!(!text.contains(value), "{value}: {text}");
+            }
+        }
+        // One side alone, and fields that differ by section.
+        let only = compare(
+            &framed(0xd4, &[0x1e]),
+            &[framed(0xd4, &[0x1e]), framed(0x02, &[0x1e])].concat(),
+        );
+        assert_eq!(
+            only,
+            [(0xd4, Compared::Identical), (0x02, Compared::OnlyBuilt)]
+        );
+    }
+}

@@ -154,8 +154,11 @@ MAPDATA_COLUMN_NOTICE:
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
   notes: >-
-    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). INFERRED: a column notice, perhaps an
-    unload (low).
+    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the
+    client holds (FACT, the 103-457 exe's handler FUN_1404ec1d0): it finds the column at (x, 0, z) and
+    calls the column's vtable +0x40 with field 2, the call the column reader makes with the column
+    header's 8-byte word and the map-data job with WORLD_MAP_DATA field 4 when field 5 is set; without
+    field 2 the owner is 0. It unloads nothing.
 
 MAPDATA_PING:
   id: "0x0D5E6671"

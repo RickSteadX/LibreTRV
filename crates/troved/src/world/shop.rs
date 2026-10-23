@@ -4,11 +4,11 @@
 //!
 //! | Client event (field 4 = 83) | Answer |
 //! |---|---|
-//! | `RequestProductList(string category)` | `HandleProductBookResponse(book)`: the category's book of [`ProductBooks`] at 0 credits, or an empty book for a category troved has none of (and for every category without `world.product_books`) |
+//! | `RequestProductList(string category)` | `HandleProductBookResponse(book)`: for the class page's category the [`ClassPage`] troved builds from its class table, every class at 0 credits; an empty book for any other category |
 //! | `RequestBalanceUpdate()` | none: S1 answered none of 15 |
 //! | `UpdateFeaturedProduct()` (field 4 = 109, on another entity) | none: S1 answered none |
 //! | `RequestPaymentMethods()` | `HandlePaymentMethods` with S1's five bytes |
-//! | `RequestPurchase(string product, string currency, int -1)` | a class product: the class is granted and made active (`crate::world::host::WorldHost::purchase_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, and in one frame the grant's class events, `OnGrantComplete` and the update of the buyer's own entity: a built player's rebuilt class, as after a switch, or the class marked owned with the class template's ability bar where one exists; a class already owned: `HandlePurchaseUpdate` alone; anything else: the refusal form S1 showed, when the product books carry it, else nothing |
+//! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page: the class is granted and made active (`crate::world::host::WorldHost::purchase_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, and in one frame the grant's class events, `OnGrantComplete` and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone; anything else: `HandlePurchaseUpdate` in S1's refusal form ([`refusal`]) |
 //!
 //! The purchase's forms and their order follow the class coin's grant of S1 (s1-gameplay-messages
 //! section 2): no class was bought in S1, so the reply to a store purchase of a class is INFERRED
@@ -18,7 +18,7 @@ use bytes::Bytes;
 use trove_codec::RawMessage;
 
 use crate::protocol;
-use crate::world::content::{ProductBooks, empty_book, products};
+use crate::world::content::{ClassPage, purchase_granted, purchase_refused, transaction_id};
 use crate::world::net_event::Param;
 
 /// The client asks for the products of a category (OBSERVED).
@@ -94,7 +94,9 @@ impl std::fmt::Debug for Request {
 #[must_use]
 pub fn request(name: &str, params: &[Param]) -> Option<Request> {
     let text = |index: usize| match params.get(index) {
-        Some(Param::Text(text)) if text.len() <= MAX_KEY => Some(text.clone()),
+        Some(Param::Text(text)) if text.len() <= MAX_KEY => {
+            Some(Bytes::copy_from_slice(text.expose()))
+        }
         _ => None,
     };
     match name {
@@ -110,18 +112,24 @@ pub fn request(name: &str, params: &[Param]) -> Option<Request> {
     }
 }
 
-/// The answer to a store event other than a purchase, to the player of entity `own` (module
-/// docs); empty for the events S1 left unanswered.
+/// The answer to a store event other than a purchase, to the player of entity `own`, from the
+/// class page `page` (module docs); empty for the events S1 left unanswered.
 #[must_use]
-pub fn answer(request: &Request, books: Option<&ProductBooks>, own: u64) -> Vec<RawMessage> {
+pub fn answer(request: &Request, page: &ClassPage, own: u64) -> Vec<RawMessage> {
     match request {
         Request::ProductList { category } => {
-            let book = books.map_or_else(|| empty_book(category), |books| books.book(category));
-            vec![protocol::product_book_response(own, book)]
+            vec![protocol::product_book_response(own, page.book(category))]
         }
         Request::PaymentMethods => vec![protocol::payment_methods(own)],
         Request::Balance | Request::Featured | Request::Purchase { .. } => Vec::new(),
     }
+}
+
+/// The answer to a purchase of `product`, which troved does not sell, to the player of entity
+/// `own`: `HandlePurchaseUpdate` in S1's refusal form ([`purchase_refused`]).
+#[must_use]
+pub fn refusal(own: u64, product: &[u8]) -> RawMessage {
+    protocol::purchase_update(own, purchase_refused(product))
 }
 
 /// How a purchase ended, as the buyer's connection answers it.
@@ -132,9 +140,8 @@ pub enum Bought {
     Granted {
         /// The class's wire number.
         class: i64,
-        /// The own update: for a player troved builds, its class rebuilt as after a switch;
-        /// otherwise the class marked owned, with the class template's ability bar where one
-        /// exists ([`protocol::bought_class_update`]). `None` sends none.
+        /// The own update: for a player troved builds, its class rebuilt as after a switch
+        /// (`crate::world::game`). `None`, for content that builds no players, sends none.
         update: Option<RawMessage>,
     },
     /// The player owned the class already: nothing changed.
@@ -150,10 +157,8 @@ pub fn purchase_frames(
     currency: &[u8],
     bought: &Bought,
 ) -> Vec<Vec<RawMessage>> {
-    let purchased = protocol::purchase_update(
-        own,
-        products::purchase_granted(product, currency, &products::transaction_id()),
-    );
+    let purchased =
+        protocol::purchase_update(own, purchase_granted(product, currency, &transaction_id()));
     match bought {
         Bought::Owned => vec![vec![purchased]],
         Bought::Granted { class, update } => {
@@ -168,15 +173,17 @@ pub fn purchase_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::content::products::testing::{class_book, file_lines, write};
+    use crate::reading;
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{CLASS_PAGE, empty_book};
     use crate::world::net_event;
 
     fn text(bytes: &'static [u8]) -> Param {
-        Param::Text(Bytes::from_static(bytes))
+        Param::text(bytes)
     }
 
     fn event_of(message: &RawMessage) -> (String, Vec<Param>, Option<i128>) {
-        let event = trove_codec::generated::p1_103_455::WorldNetEvent::from_raw(message).unwrap();
+        let event = trove_codec::generated::exe_103_457::WorldNetEvent::from_raw(message).unwrap();
         (
             event.event_name.clone(),
             net_event::parse_params(&event.params.bytes).unwrap(),
@@ -216,7 +223,7 @@ mod tests {
         assert_eq!(request(REQUEST_PRODUCT_LIST, &[Param::Int(1)]), None);
         assert_eq!(request(REQUEST_PURCHASE, &[text(b"X")]), None);
         assert_eq!(request("SetClass", &[]), None);
-        let long = Param::Text(Bytes::from(vec![b'A'; MAX_KEY + 1]));
+        let long = Param::text(vec![b'A'; MAX_KEY + 1]);
         assert_eq!(request(REQUEST_PRODUCT_LIST, &[long]), None);
         let debug = format!(
             "{:?}",
@@ -227,10 +234,9 @@ mod tests {
 
     #[test]
     fn lists_and_payment_methods_are_answered_on_the_store_component() {
-        let (_dir, path) = write(&file_lines(&[("PLAYERCLASS", class_book())], true));
-        let books = ProductBooks::load(&path).unwrap();
+        let page = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
         let list = request(REQUEST_PRODUCT_LIST, &[text(b"PLAYERCLASS")]).unwrap();
-        let answer = answer(&list, Some(&books), 77);
+        let answer = answer(&list, &page, 77);
         assert_eq!(answer.len(), 1);
         let (name, params, field4) = event_of(&answer[0]);
         assert_eq!(name, HANDLE_PRODUCT_BOOK_RESPONSE);
@@ -238,34 +244,41 @@ mod tests {
         let [Param::Text(book)] = params.as_slice() else {
             panic!("{params:?}");
         };
-        assert_eq!(book.as_ref(), books.book(b"PLAYERCLASS").as_slice());
-        // Without books, and for another category, an empty book.
+        assert_eq!(book.expose(), &page.book(b"PLAYERCLASS"));
+        // Another category: an empty book.
         let other = request(REQUEST_PRODUCT_LIST, &[text(b"COSTUMES")]).unwrap();
-        for books in [Some(&books), None] {
-            let (_, params, _) = event_of(&super::answer(&other, books, 77)[0]);
-            let [Param::Text(book)] = params.as_slice() else {
-                panic!("{params:?}");
-            };
-            assert_eq!(book.as_ref(), empty_book(b"COSTUMES").as_slice());
-        }
-        let (name, params, _) = event_of(&super::answer(&Request::PaymentMethods, None, 77)[0]);
+        let (_, params, _) = event_of(&super::answer(&other, &page, 77)[0]);
+        let [Param::Text(book)] = params.as_slice() else {
+            panic!("{params:?}");
+        };
+        assert_eq!(book.expose(), &empty_book(b"COSTUMES"));
+        let (name, params, _) = event_of(&super::answer(&Request::PaymentMethods, &page, 77)[0]);
         assert_eq!(name, HANDLE_PAYMENT_METHODS);
-        assert_eq!(
-            params,
-            [Param::Text(Bytes::from_static(&[
-                0x3e, 0x2e, 0x00, 0x08, 0x1e
-            ]))]
-        );
-        assert!(super::answer(&Request::Balance, Some(&books), 77).is_empty());
-        assert!(super::answer(&Request::Featured, None, 77).is_empty());
+        assert_eq!(params, [Param::text([0x3e, 0x2e, 0x00, 0x08, 0x1e])]);
+        assert!(super::answer(&Request::Balance, &page, 77).is_empty());
+        assert!(super::answer(&Request::Featured, &page, 77).is_empty());
+    }
+
+    #[test]
+    fn what_troved_does_not_sell_is_refused_in_s1s_form() {
+        let (name, params, field4) = event_of(&refusal(77, b"ZQ_BUNDLE"));
+        assert_eq!(name, HANDLE_PURCHASE_UPDATE);
+        assert_eq!(field4, Some(83));
+        let [Param::Text(blob)] = params.as_slice() else {
+            panic!("{params:?}");
+        };
+        assert_eq!(blob.expose(), &purchase_refused(b"ZQ_BUNDLE"));
     }
 
     #[test]
     fn a_bought_class_is_answered_as_the_coins_grant_was() {
-        // The buyer's own update as the connection made it: here the generic profile's, the
-        // class template's bar beside the class marked owned.
+        // The buyer's own update as the connection made it for a built player: the class's
+        // bodies in the official update's order, here a bar and the class progression with the
+        // bought class active.
         let bar = vec![0xbe, 0x01, 0xae, 0x3c, 0x08, 0x1e];
-        let own_update = protocol::bought_class_update(77, 6, Some(&bar));
+        let class = vec![0x20, 0x0c, 0x1e];
+        let own_update =
+            crate::world::host::class_switch_update(77, vec![(0x14, class), (0x194, bar.clone())]);
         let frames = purchase_frames(
             77,
             b"PLAYERCLASS_ZQ",
@@ -295,12 +308,12 @@ mod tests {
         let Param::Text(payload) = &grant[3] else {
             panic!("{grant:?}");
         };
-        assert_eq!(payload.as_ref(), [0x02, 0x02, 0x00]);
+        assert_eq!(payload.expose(), &[0x02, 0x02, 0x00]);
         // The own update closes the grant's frame, as given.
         assert_eq!(frames[1].len(), 5);
         assert_eq!(frames[1][4], own_update);
         assert_eq!(
-            protocol::parse_own_class_update(&frames[1][4]),
+            reading::parse_own_class_update(&frames[1][4]),
             Some((77, 6, Some(bar)))
         );
         // Without one, the grant's events go alone.

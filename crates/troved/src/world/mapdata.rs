@@ -5,10 +5,17 @@
 //! parsed within the strict pre-authentication limits ([`crate::protocol::PRE_AUTH_LIMITS`]).
 //! troved checks the three values against the session (the token and nonce of the world login,
 //! single use, compared in constant time) and answers `WORLD_POST_LOGIN_ACK_ACK {0: 1}` at once.
-//! The map data of [`super::content::WorldEntryContent::map_data`] (for the hub, its columns in
-//! the variant its protection switch puts in force, [`super::columns::HubMap`]) follows
+//! The hub entry's map data ([`super::content::HubEntry::map_data_messages`]) follows
 //! [`crate::protocol::MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent
-//! `WORLD_DATA` ([`crate::sessions::WorldGrant::world_data_sent`]). That is the official order:
+//! `WORLD_DATA` ([`crate::sessions::WorldGrant::world_data_sent`]). For the hub with columns of
+//! its own, the connection asks the world host for it on the store thread
+//! ([`super::host::WorldHost::entry_map_data`]): the entry's columns as the hub's model encodes
+//! them in the variant its protection switch puts in force, which trove-world records for the
+//! player's join (docs/refactor.md step 5.3). It waits for that at most [`ENTRY_MAP_DATA_WAIT`]: a
+//! store thread busy with a long job (risk R8 of docs/refactor.md) does not hold the login up, the
+//! entry goes out as captured, the protected variant, and the host learns so behind that job
+//! ([`super::host::WorldHost::entry_map_data_sent`]), so the player's join still sends its columns
+//! again when the switch is off. That is the official order:
 //! in all three S1 world logins the ack-ack came in the same millisecond as the client's
 //! acknowledgement, `WORLD_DATA` 0.1 to 0.2 s later, and the first map batch 1.2 to 1.4 s after
 //! that, with the client's `WORLD_READY` behind it (OBSERVED,
@@ -21,20 +28,31 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace};
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
-use trove_store::mask_glyph_id;
+use trove_store::{WorldId, mask_glyph_id};
+use trove_world::EntityId;
 use zeroize::Zeroize;
 
+use super::columns;
 use super::host::OutboxReader;
 use super::{Instance, log_end};
 use crate::protocol::{self, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MapDataLifetime};
 use crate::server::Shared;
+use crate::store_actor::{StoreGone, StoreHandle};
 use crate::type_name;
+
+/// How long the map-data connection waits for the world host to make the entry's map data
+/// ([`super::host::WorldHost::entry_map_data`]) before it sends the entry as captured (module
+/// docs): 1 s, ours. The map data then goes out at most 1.1 s after `WORLD_DATA`, inside the 1.2
+/// to 1.4 s the official server took (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section
+/// 4.1).
+const ENTRY_MAP_DATA_WAIT: Duration = Duration::from_secs(1);
 
 pub(super) async fn serve(
     shared: &Arc<Shared>,
@@ -90,22 +108,42 @@ pub(super) async fn serve(
         () = shared.shutdown.cancelled() => return,
     }
     let entry = instance.entry(&grant.session, grant.entity);
-    let mut map_data = shared.content.map_data(&entry);
-    // The hub's columns go out in the variant its protection switch puts in force; the world
-    // host learns which at the join, through the map-data outbox.
-    if let Some(hub_map) = shared
-        .hub_map
-        .as_ref()
-        .filter(|hub_map| hub_map.hub() == instance.world.id)
-    {
-        let (messages, open) = hub_map.entry_map_data(map_data);
-        map_data = messages;
-        if let Some(inbox) = &grant.map_inbox {
-            inbox.entry_sent(open);
-        }
-        if open {
-            debug!("the hub's protection is off: its entry columns go out opened");
-        }
+    let mut map_data = shared.hub_entry.map_data_messages(&entry);
+    // The hub's columns go out in the variant its protection switch puts in force, which the
+    // world host knows and records for the player's join (module docs).
+    if shared.column_world == Some(instance.world.id) {
+        let made = entry_map_data(
+            &shared.store,
+            instance.world.id,
+            EntityId(grant.entity),
+            map_data,
+            ENTRY_MAP_DATA_WAIT,
+            || shared.hub_entry.map_data_messages(&entry),
+        );
+        map_data = tokio::select! {
+            made = made => match made {
+                Some(map_data) => map_data,
+                None => {
+                    debug!("the world host is gone; closing the map-data connection");
+                    return;
+                }
+            },
+            () = grant.game.cancelled() => {
+                debug!("the world connection ended before the map data; closing the map-data connection");
+                return;
+            }
+            () = shared.shutdown.cancelled() => return,
+        };
+    }
+    // A stub the hub's model did not fill (it did not answer in time, or the hub has no model)
+    // is no column the client could take: it goes, and the client waits for that column as
+    // before world generation (crate::world::columns, "The ground behind the plaza").
+    let unfilled = columns::drop_stubs(&mut map_data);
+    if unfilled > 0 {
+        debug!(
+            columns = unfilled,
+            "map columns the entry's manifest lists went without their generated ground"
+        );
     }
     if let Err(error) = conn.send_all(&map_data).await {
         log_end(&error);
@@ -179,6 +217,39 @@ async fn cancelled(token: Option<&CancellationToken>) {
     match token {
         Some(token) => token.cancelled().await,
         None => std::future::pending().await,
+    }
+}
+
+/// `messages`, the hub entry's map data, as the world host makes it of the entry's columns of
+/// `world` for `entity`'s player ([`super::host::WorldHost::entry_map_data`]), waited for at most
+/// `wait` (module docs). When the store thread is slower, busy with a long job, the entry goes
+/// out as `captured` gives it, the protected variant, and the host is told so behind the job the
+/// connection stopped waiting for ([`super::host::WorldHost::entry_map_data_sent`]): the store
+/// thread runs both in order, and the player's join after them, so the join compares what the
+/// player was sent with the switch as for any entry. `None` when the world host is gone (troved is
+/// stopping).
+async fn entry_map_data(
+    store: &StoreHandle,
+    world: WorldId,
+    entity: EntityId,
+    messages: Vec<RawMessage>,
+    wait: Duration,
+    captured: impl FnOnce() -> Vec<RawMessage>,
+) -> Option<Vec<RawMessage>> {
+    let made = store.call_world(move |_, host| host.entry_map_data(world, entity, messages));
+    match tokio::time::timeout(wait, made).await {
+        Ok(Ok(map_data)) => Some(map_data),
+        Ok(Err(StoreGone)) => None,
+        Err(_) => {
+            info!(
+                ?wait,
+                "the world host did not make the entry's map data in time (the store thread is \
+                 busy); the entry goes out as captured, protected"
+            );
+            let told =
+                store.post_world(move |_, host| host.entry_map_data_sent(world, entity, false));
+            told.then(captured)
+        }
     }
 }
 
@@ -271,5 +342,50 @@ mod tests {
             pings.sent(at(2000 + n));
         }
         assert_eq!(pings.outstanding.len(), PINGS_OUTSTANDING);
+    }
+
+    #[tokio::test]
+    async fn a_busy_store_thread_does_not_hold_the_entry_up() {
+        let actor =
+            crate::store_actor::StoreActor::spawn(trove_store::Store::open_in_memory().unwrap())
+                .unwrap();
+        let store = actor.handle();
+        let (world, entity) = (WorldId(1), EntityId(7));
+        // Without a world host (troved stopping) the connection closes.
+        let gone = entry_map_data(
+            &store,
+            world,
+            entity,
+            Vec::new(),
+            ENTRY_MAP_DATA_WAIT,
+            || panic!("not when the host answers"),
+        )
+        .await;
+        assert_eq!(gone, None);
+        // A store job longer than the wait: the entry goes out as captured, at the wait's end.
+        let busy = store.clone();
+        let job = tokio::spawn(async move {
+            busy.call(|_| std::thread::sleep(Duration::from_millis(400)))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let captured = vec![protocol::post_login_ack_ack()];
+        let started = Instant::now();
+        let sent = entry_map_data(
+            &store,
+            world,
+            entity,
+            Vec::new(),
+            Duration::from_millis(100),
+            || captured.clone(),
+        )
+        .await;
+        assert_eq!(sent, Some(captured.clone()));
+        assert!(
+            started.elapsed() < Duration::from_millis(350),
+            "not behind the job"
+        );
+        job.await.unwrap().unwrap();
+        actor.shutdown().await;
     }
 }

@@ -5,15 +5,43 @@
 //! and hit it, and its strikes go through the same [`super::host::Strike`] path as a client's.
 //! What the host sends it is read as a client would read it, and kept as a [`PuppetReport`]:
 //! message counts by name, its health, the mobs it was shown and what became of them, and the hits
-//! it dealt and took. The admin endpoint drives it (`trovectl puppet ...`, [`PuppetAction`]).
+//! it dealt and took. A mob's AI state is read from its updates through trove-entity's reader, as
+//! trove-world names the states ([`mob_state`]). The admin endpoint drives it (`trovectl puppet
+//! ...`, [`PuppetAction`]).
 //!
 //! A puppet is hidden by default: the real players of its world are not told of it, so a test
-//! never shows them a player entity troved builds (the entry content's view of it,
-//! [`crate::WorldEntryContent::others_entity`]: a built player's projected own entity or the
-//! generic profile's others' view, else the minimal entity of [`crate::protocol::player_full_data`],
-//! none of them tested on the real client). A visible one is shown
-//! and moves for them like another player, under its `puppet.add` name when given, else its
-//! account's display name, with the ability ids troved gives it as it gives a client's own entity.
+//! never shows them a player entity troved builds (the others' view of it,
+//! [`crate::world::content::HubEntry::others_entity`]: a built player's projected own entity,
+//! which the real client showed at owner check O1 of docs/refactor.md). A visible one is shown and
+//! moves for them like another player, under its `puppet.add` name when given, else its account's
+//! display name, with the ability ids troved gives it as it gives a client's own entity.
+//!
+//! What the others see of a puppet is what they see of a client: its moves (the host's movement
+//! relay, `SetVelocity` among it) and its movement keys, forward while it walks
+//! ([`protocol::input_update`], from which the client animates its walk), its facing, its swings and
+//! abilities as `BeginInteraction` with the id its entity gives the ability and `EndInteraction`
+//! (s7-net-events section 7.4), its jumps (section 6) and its emotes (`StartEmote`,
+//! [`protocol::EMOTES`]).
+//!
+//! A puppet walks by the client's own motion rules ([`super::walker`]), over the blocks of its
+//! world ([`host::WorldHost::walk`]). A client simulates another player itself from its movement
+//! keys, facing and jumps, so a puppet's forward key, facing and jumps go to the others reliably,
+//! in one frame, when its walker takes them, and its moves only correct a little drift. It speeds
+//! up and slides to a stop as a player does, falls, climbs a step of a block and steps down one,
+//! and steers as one: it sets off for a goal, lets go of forward where its slide ends there, turns
+//! only past 5° ([`TURN_STEP`]), jumps when a block too high to climb stops it, and following a
+//! player it waits until the player is a step away ([`FOLLOW_SLACK`]). The owner saw the puppet of
+//! before, which moved in steps of 0.8 blocks at full speed, showed a new facing at most every
+//! 0.25 s and crept toward the followed player's height, snap back to its path when it followed
+//! the owner in circles, rubber-band at each small step and on stairs, and jitter after jumping
+//! off a ledge (2026-10-23; docs/research/s10-remote-player-motion.md).
+//!
+//! Its chat lines (`say`) go to the real players it is shown to on their AS connections
+//! ([`crate::sessions::Session::post_line`]) as a player's line ([`protocol::player_line`]); on the
+//! say channel their clients show it over the puppet's head when they are within 40 blocks of it,
+//! and do not show it at all otherwise (FACT, the client's chat handler). A line is never logged. A
+//! class switch (`class`) is stored for its account as a client's is; a class the account does not
+//! own is granted to it first, as a store purchase grants one.
 //!
 //! A puppet's account must be an allowed local account that is not in a world. Puppets live in
 //! troved's memory only and end with it.
@@ -28,18 +56,22 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{debug, info};
 use trove_codec::RawMessage;
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
+use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
-use trove_world::{EntityId, SessionId};
+use trove_world::{EntityId, MobState, SessionId};
 
 use super::actions::{FIRST_SWING, SWING_PERIOD};
 use super::host::{self, Join, Seat, Strike, TickGate};
 use super::net_event::{self, MovementUpdate, Param};
+use super::walker::{Inputs, Pilot, TURN_STEP, Walker};
 use crate::chat;
 use crate::net::lock;
 use crate::protocol;
+use crate::reading;
 use crate::server::Shared;
+use crate::world::classes::CLASS_NUMBERS;
 
 /// Puppets' sessions are numbered from here, far above the session registry's (which counts from
 /// 1), so the two never meet in the world host.
@@ -48,26 +80,43 @@ const SESSION_BASE: u64 = 1 << 48;
 /// Most puppets troved runs at once; ours.
 pub(crate) const MAX_PUPPETS: usize = 8;
 
-/// How often a puppet acts: moves a step, swings, looks for its target; ours.
-const DRIVE: Duration = Duration::from_millis(100);
+/// How often a puppet acts: steers its walker, swings, looks for its target; ours.
+const DRIVE: Duration = Duration::from_millis(50);
 
 /// How often a moving puppet tells the world where it is: the real client's `MovementUpdate`
 /// cadence, 5 a second (OBSERVED, s1-gameplay-messages section 3.1).
 const MOVE_PERIOD: Duration = Duration::from_millis(200);
 
-/// A puppet's walking speed, in blocks per second; ours, about a player's run.
-const WALK_SPEED: f32 = 5.6;
+/// A puppet's walking speed, in blocks per second: the speed the others' clients move a player of
+/// troved's base stats at from its relayed movement keys, its MovementSpeed (stat 8, 80) × 0.1
+/// (FACT, `FUN_140775c10`, and `FUN_1408f8eb0`, which smooths a position correction over
+/// `error / (1.5 × max(5, stat 8 × 0.1))` seconds; mobs of stat 68 chased at the 6.8 OBSERVED in
+/// S1). A slower puppet ran
+/// ahead on the owner's client and was pulled back by each transform (2026-10-23).
+const WALK_SPEED: f32 = 8.0;
 
 /// A fighting or following puppet stops this near its target, in blocks; ours, inside the swing's
 /// 3-block reach ([`host::SWING_REACH`]).
 const CLOSE_IN: f32 = 1.8;
 
+/// A following puppet that stands sets off again only when its target is this much further than
+/// [`CLOSE_IN`], in blocks; ours: a small step of the target is not followed, as a player would
+/// not (the owner saw a puppet rubber-band at each small step, 2026-10-23).
+const FOLLOW_SLACK: f32 = 1.2;
+
+/// A fighting puppet that stands walks to its mob again when the mob is this much further than
+/// [`CLOSE_IN`], in blocks; ours.
+const FIGHT_SLACK: f32 = 0.5;
+
+/// A walking or wandering puppet sets off for a goal this far away or more, in blocks; ours.
+const ARRIVED: f32 = 0.3;
+
+/// A puppet that stands turns toward the player it follows when the player is this far off its
+/// facing, in radians (30°); ours.
+const FACE_SLACK: f32 = std::f32::consts::FRAC_PI_6;
+
 /// A fighting puppet seeks mobs this near, in blocks; ours.
 const FIGHT_RANGE: f32 = 40.0;
-
-/// Shortest time between two facings shown for a visible puppet: the client's cadence
-/// (s7-net-events section 5.3).
-const FACING_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A shot leaves this high above the puppet's feet, in blocks; ours.
 const SHOT_HEIGHT: f32 = 1.5;
@@ -77,6 +126,27 @@ const MAX_NAMES: usize = 256;
 
 /// Commands waiting for a puppet; ours.
 const COMMANDS: usize = 8;
+
+/// How long the others are shown a puppet's ability or shot before its `EndInteraction`; ours,
+/// within the official holds of 0.02 to 12.6 s (s7-net-events section 7.1).
+const ABILITY_SHOWN: Duration = Duration::from_millis(300);
+
+/// How long after a jump's begin its `EndJumpWithId` goes out: the key's release, a median of
+/// 160 ms in S1 (OBSERVED, s7-net-events section 6).
+const JUMP_KEY: Duration = Duration::from_millis(160);
+
+/// The movement keys of walking forward, bit 0 of `SetInput`'s keys (OBSERVED, s7-net-events
+/// section 5.3).
+const FORWARD: i64 = 1;
+
+/// The key of the basic attack held down, bit 4 of `SetInput`'s keys: the official server relayed
+/// it to the others with the attacker's input, rising with each relayed `BeginInteraction` of a
+/// held attack (58 of 58) and falling mostly with its `EndInteraction` (OBSERVED in capture c1 of
+/// 2026-10-23, s7-net-events section 3.5); the others' clients swing the attacker from it.
+const ATTACK_KEY: i64 = 16;
+
+/// Shortest and longest rest between two legs of a wander, in milliseconds; ours.
+const WANDER_REST_MS: (u64, u64) = (1_000, 3_500);
 
 /// What `puppet.add` asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,12 +181,32 @@ pub(crate) enum PuppetAction {
     Shoot,
     /// Seek the nearest living mob it was shown and fight it, then the next, until told to stop.
     Fight,
-    /// Walk after an entity (a player or a mob).
-    Follow { entity: u64 },
+    /// Walk after an entity (a player or a mob), or a player by name.
+    Follow { target: FollowTarget },
     /// Spawn mobs beside it, as an admin's `!spawn <mob> <count>`.
     Spawn { mob: String, count: usize },
     /// Remove the spawned mobs of its world, as `!despawn`.
     Despawn,
+    /// Say a chat line to the real players it is shown to, on their say channel or, with
+    /// `world`, their world channel. The text is never logged.
+    Say { text: String, world: bool },
+    /// Jump where it stands.
+    Jump,
+    /// Play the emote of `StartEmote` number `emote` ([`protocol::EMOTES`]) where it stands.
+    Emote { emote: i64 },
+    /// Switch to the class of file stem `class`.
+    Class { class: String },
+    /// Walk about at random within `radius` blocks of where it stands.
+    Wander { radius: f32 },
+}
+
+/// Whom a following puppet walks after.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FollowTarget {
+    /// An entity of its world, by id.
+    Entity(u64),
+    /// The player of its world shown under this name, matched without regard to case.
+    Player(String),
 }
 
 /// A mob as a puppet saw it.
@@ -131,7 +221,7 @@ pub(crate) struct SeenMob {
     pub(crate) distance: f32,
     /// Its health from the last `SetHealthLocal` or health update, if any came.
     pub(crate) health: Option<i64>,
-    /// Whether it died (`PlayDyingEffects`), waiting for its removal.
+    /// Whether it died (`PlayDyingEffects`, or the dead AI state), waiting for its removal.
     pub(crate) dying: bool,
 }
 
@@ -145,9 +235,11 @@ pub(crate) struct PuppetReport {
     pub(crate) visible: bool,
     pub(crate) position: [f32; 3],
     pub(crate) yaw_degrees: f32,
-    /// What it is doing: `idle`, `walking`, `following`, `attacking`, `fighting`.
+    /// What it is doing: `idle`, `walking`, `following`, `attacking`, `fighting`, `jumping`,
+    /// `wandering`.
     pub(crate) mode: &'static str,
-    /// Its health as a share of its maximum, in percent, when players have health.
+    /// Its health as a share of its maximum, in percent (`None` for a maximum that is not above
+    /// 0, which the world host never gives).
     pub(crate) health_percent: Option<f32>,
     /// Hits it dealt (combat texts it got) and their damage in all.
     pub(crate) hits_dealt: u64,
@@ -189,6 +281,11 @@ impl fmt::Display for PuppetAction {
             Self::Follow { .. } => "follow",
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
+            Self::Say { .. } => "say",
+            Self::Jump => "jump",
+            Self::Emote { .. } => "emote",
+            Self::Class { .. } => "class",
+            Self::Wander { .. } => "wander",
         })
     }
 }
@@ -229,9 +326,9 @@ impl Puppets {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let session = SessionId(SESSION_BASE + u64::from(id));
         let entity = shared.next_entity_id();
-        // Ids for what a generic profile's entity embeds, as a client's own entity gets them: the
+        // Ids for what a built player's entity embeds, as a client's own entity gets them: the
         // others' view of the puppet names them.
-        let embedded: Vec<u64> = (0..shared.content.embedded_entities())
+        let embedded: Vec<u64> = (0..shared.hub_entry.embedded_entities())
             .map(|_| shared.next_entity_id())
             .collect();
         let account = spec.account;
@@ -266,12 +363,19 @@ impl Puppets {
                     .and_then(|instance| instance.player(session))
                     .map(|view| [view.position.x, view.position.y, view.position.z])
                     .ok_or_else(|| "the puppet is not in its world".to_owned())?;
-                Ok((target, direct, position, world.player_health()))
+                // Its maximum health, the one trove-world gave it at the join.
+                let max_health = world
+                    .registry()
+                    .player_health(session)
+                    .map(|health| health.max)
+                    .ok_or_else(|| "the puppet is not in its world".to_owned())?;
+                let bar = world.ability_bar(session).unwrap_or_default();
+                Ok((target, direct, position, max_health, bar))
             })
             .await
             .map_err(|_| PuppetError::Gone)?
             .map_err(PuppetError::Refused)?;
-        let (world, direct, position, max_health) = joined;
+        let (world, direct, position, max_health, bar) = joined;
         let view = Arc::new(Mutex::new(View::new(position, max_health)));
         let now = Instant::now();
         {
@@ -292,12 +396,18 @@ impl Puppets {
             gate: TickGate::default(),
             view: Arc::clone(&view),
             mode: Mode::Idle,
-            position,
-            yaw: 0.0,
+            pilot: Pilot::new(Walker::new(position, WALK_SPEED), DRIVE.as_secs_f32(), now),
             moving: false,
             told_at: now,
-            facing_told: None,
             started: now,
+            bar,
+            shown: None,
+            shown_until: None,
+            jumps: 0,
+            jump_key: None,
+            move_keys: 0,
+            keys: 0,
+            seed: u64::from(id).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ nanos_now(),
         };
         shared.tracker.spawn(puppet.run(inbox));
         lock(&self.board).insert(
@@ -386,10 +496,26 @@ fn report(
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode {
     Idle,
-    Walk { to: [f32; 3] },
-    Follow { entity: u64 },
-    Attack { until: Instant, next: Instant },
-    Fight { next: Instant },
+    Walk {
+        to: [f32; 3],
+    },
+    Follow {
+        entity: u64,
+    },
+    Attack {
+        until: Instant,
+        next: Instant,
+    },
+    Fight {
+        next: Instant,
+    },
+    /// Walking about `home` within `radius`: to `to`, or resting until `rest`.
+    Wander {
+        home: [f32; 3],
+        radius: f32,
+        to: Option<[f32; 3]>,
+        rest: Instant,
+    },
 }
 
 impl Mode {
@@ -400,6 +526,7 @@ impl Mode {
             Self::Follow { .. } => "following",
             Self::Attack { .. } => "attacking",
             Self::Fight { .. } => "fighting",
+            Self::Wander { .. } => "wandering",
         }
     }
 }
@@ -414,6 +541,8 @@ struct Seen {
     at: Instant,
     health: Option<i64>,
     dying: bool,
+    /// Its AI state from its last state update, if one came ([`mob_state`]).
+    state: Option<MobState>,
     /// Whether this puppet hit it.
     hit: bool,
 }
@@ -425,7 +554,77 @@ impl Seen {
         let [vx, vy, vz] = self.velocity;
         [x + vx * elapsed, y + vy * elapsed, z + vz * elapsed]
     }
+
+    /// Whether it died, waiting for its removal: its dying effects played or its state is the
+    /// dead one, as a client shows either.
+    fn is_dead(&self) -> bool {
+        self.dying || self.state == Some(MobState::Dead)
+    }
 }
+
+/// The AI state that a `WORLD_ENTITY_UPDATE` shows of the mob it names, read as a client reads it
+/// through trove-entity's reader ([`UpdateView`]): the state's key in the behaviour's section 0
+/// (0x76 f0: 1 `idlewander`, 2 `meleeattack`, 6 `return`, and at death 4, a key outside the
+/// states' map) and, for a chase, its target in the brain (0x56 f8), as trove-world names the
+/// states (OBSERVED forms, s8-mob-motion section 3.3; [`protocol::mob_state`] writes them, and the
+/// activation leaves a mob idle). `None` for any other message, a key it does not name, and a
+/// chase without a target.
+fn mob_state(message: &RawMessage) -> Option<(u64, MobState)> {
+    if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+        return None;
+    }
+    let entity = message
+        .field(0)
+        .and_then(|field| field.value.as_int())
+        .and_then(|value| u64::try_from(value).ok())?;
+    let run = message.field(1)?.value.as_bytes()?;
+    let update = UpdateView::parse_lenient(run).ok()?;
+    let Val::Int(key) = update.component(wires::BEHAVIOUR)?.get(0, 0)? else {
+        return None;
+    };
+    let state = match key {
+        1 => MobState::Idle,
+        2 => {
+            let Val::I64(target) = update.component(wires::AI)?.field(8)? else {
+                return None;
+            };
+            MobState::Chase {
+                target: EntityId(u64::try_from(target).ok()?),
+            }
+        }
+        4 => MobState::Dead,
+        6 => MobState::GiveUp,
+        _ => return None,
+    };
+    Some((entity, state))
+}
+
+/// Where a player is, as a client carries it: from where its last transform put it, along its last
+/// relayed velocity.
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    origin: [f32; 3],
+    velocity: [f32; 3],
+    at: Instant,
+}
+
+impl Carried {
+    /// On the ground plane: a client's relayed velocity may hold its fall, which its ground stops
+    /// and this does not know of.
+    fn position(&self, now: Instant) -> [f32; 3] {
+        let elapsed = now
+            .saturating_duration_since(self.at)
+            .min(CARRY_LIMIT)
+            .as_secs_f32();
+        let [x, y, z] = self.origin;
+        let [vx, _, vz] = self.velocity;
+        [x + vx * elapsed, y, z + vz * elapsed]
+    }
+}
+
+/// Longest a player is carried along its velocity without a new transform or velocity; ours, a
+/// little more than the host's transform period.
+const CARRY_LIMIT: Duration = Duration::from_millis(1500);
 
 /// What a puppet knows, shared between its task and the board's reports.
 struct View {
@@ -433,21 +632,23 @@ struct View {
     position: [f32; 3],
     yaw: f32,
     mode: &'static str,
-    /// Its health (never reported as a value: it comes from the entry content's profile).
-    health: Option<f64>,
-    max_health: Option<f64>,
+    /// Its health and the maximum (never reported as values: they come from the entry content's
+    /// profile).
+    health: f64,
+    max_health: f64,
     hits_dealt: u64,
     damage_dealt: i64,
     kills: u64,
     hits_taken: u64,
     mobs: HashMap<u64, Seen>,
-    players: HashMap<u64, [f32; 3]>,
+    /// The players it was shown, carried along their last relayed velocity between transforms.
+    players: HashMap<u64, Carried>,
     received: HashMap<String, u64>,
     note: Option<String>,
 }
 
 impl View {
-    fn new(position: [f32; 3], max_health: Option<f64>) -> Self {
+    fn new(position: [f32; 3], max_health: f64) -> Self {
         Self {
             identity: None,
             position,
@@ -480,9 +681,9 @@ impl View {
                     entity: *entity,
                     asset_path: seen.asset_path.clone(),
                     position,
-                    distance: super::mobs::distance(self.position, position),
+                    distance: trove_world::mobs::distance(self.position, position),
                     health: seen.health,
-                    dying: seen.dying,
+                    dying: seen.is_dead(),
                 }
             })
             .collect();
@@ -493,10 +694,8 @@ impl View {
             .map(|(name, count)| (name.clone(), *count))
             .collect();
         received.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let health_percent = match (self.health, self.max_health) {
-            (Some(health), Some(max)) if max > 0.0 => Some((health / max * 100.0) as f32),
-            _ => None,
-        };
+        let health_percent =
+            (self.max_health > 0.0).then(|| (self.health / self.max_health * 100.0) as f32);
         PuppetReport {
             id,
             account,
@@ -549,7 +748,7 @@ impl View {
             return;
         }
         self.count(crate::type_name(message.type_id));
-        if let Some(spawned) = protocol::parse_object_spawn(message) {
+        if let Some(spawned) = reading::parse_object_spawn(message) {
             let origin = spawned.position.unwrap_or([0.0; 3]);
             self.mobs.insert(
                 spawned.entity,
@@ -560,32 +759,57 @@ impl View {
                     at: now,
                     health: None,
                     dying: false,
+                    state: None,
                     hit: false,
                 },
             );
-        } else if let Some(gone) = protocol::parse_object_despawn(message) {
+        } else if let Some(gone) = reading::parse_object_despawn(message) {
             self.mobs.remove(&gone);
-        } else if let Some((entity, position, velocity)) = protocol::parse_mob_position(message) {
+        } else if let Some((entity, position, velocity)) = reading::parse_mob_position(message) {
             if let Some(seen) = self.mobs.get_mut(&entity) {
                 seen.origin = position;
                 seen.velocity = velocity;
                 seen.at = now;
             }
-        } else if let Some((entity, health)) = protocol::parse_health_update(message) {
+        } else if let Some((entity, health)) = reading::parse_health_update(message) {
             if entity == own {
-                self.health = Some(health);
+                self.health = health;
             } else if let Some(seen) = self.mobs.get_mut(&entity) {
                 seen.health = Some(health.round() as i64);
             }
-        } else if let Some((entity, position, _)) = protocol::parse_transform_update(message) {
+        } else if let Some((entity, state)) = mob_state(message) {
+            if let Some(seen) = self.mobs.get_mut(&entity) {
+                seen.state = Some(state);
+            }
+        } else if let Some((entity, position, velocity)) = reading::parse_transform_update(message)
+        {
             if entity != own {
-                self.players.insert(entity, position);
+                let velocity = velocity.unwrap_or_else(|| {
+                    self.players
+                        .get(&entity)
+                        .map_or([0.0; 3], |carried| carried.velocity)
+                });
+                self.players.insert(
+                    entity,
+                    Carried {
+                        origin: position,
+                        velocity,
+                        at: now,
+                    },
+                );
             }
-        } else if let Some(shown) = protocol::parse_player_full_data(message) {
+        } else if let Some(shown) = reading::parse_player_full_data(message) {
             if let Some(position) = shown.position {
-                self.players.insert(shown.entity, position);
+                self.players.insert(
+                    shown.entity,
+                    Carried {
+                        origin: position,
+                        velocity: [0.0; 3],
+                        at: now,
+                    },
+                );
             }
-        } else if let Some(gone) = protocol::parse_player_removed(message) {
+        } else if let Some(gone) = reading::parse_player_removed(message) {
             self.players.remove(&gone);
         }
     }
@@ -599,7 +823,7 @@ impl View {
             net_event::SET_HEALTH_LOCAL => {
                 let Some(health) = int64(0) else { return };
                 if actor == own {
-                    self.health = Some(health as f64);
+                    self.health = health as f64;
                 } else if let Some(seen) = self.mobs.get_mut(&actor) {
                     seen.health = Some(health);
                 }
@@ -623,12 +847,18 @@ impl View {
                 }
             }
             net_event::SET_VELOCITY => {
-                if let (Some(seen), Some(Param::Vec3f(velocity))) =
-                    (self.mobs.get_mut(&actor), params.first())
-                {
+                let Some(Param::Vec3f(velocity)) = params.first() else {
+                    return;
+                };
+                if let Some(seen) = self.mobs.get_mut(&actor) {
                     seen.origin = seen.position(now);
                     seen.velocity = *velocity;
                     seen.at = now;
+                } else if let Some(carried) = self.players.get_mut(&actor) {
+                    // A player moves along it until its next transform, as a client carries it.
+                    carried.origin = carried.position(now);
+                    carried.velocity = *velocity;
+                    carried.at = now;
                 }
             }
             _ => {}
@@ -639,9 +869,9 @@ impl View {
     fn nearest_mob(&self, from: [f32; 3], range: f32, now: Instant) -> Option<(u64, [f32; 3])> {
         self.mobs
             .iter()
-            .filter(|(_, seen)| !seen.dying)
+            .filter(|(_, seen)| !seen.is_dead())
             .map(|(entity, seen)| (*entity, seen.position(now)))
-            .map(|(entity, at)| (entity, at, super::mobs::distance(from, at)))
+            .map(|(entity, at)| (entity, at, trove_world::mobs::distance(from, at)))
             .filter(|(_, _, away)| *away <= range)
             .min_by(|a, b| a.2.total_cmp(&b.2))
             .map(|(entity, at, _)| (entity, at))
@@ -651,9 +881,13 @@ impl View {
     fn whereabouts(&self, entity: u64, now: Instant) -> Option<[f32; 3]> {
         self.mobs
             .get(&entity)
-            .filter(|seen| !seen.dying)
+            .filter(|seen| !seen.is_dead())
             .map(|seen| seen.position(now))
-            .or_else(|| self.players.get(&entity).copied())
+            .or_else(|| {
+                self.players
+                    .get(&entity)
+                    .map(|carried| carried.position(now))
+            })
     }
 }
 
@@ -669,14 +903,62 @@ struct Puppet {
     gate: TickGate,
     view: Arc<Mutex<View>>,
     mode: Mode,
-    position: [f32; 3],
-    yaw: f32,
+    /// Its walker and how it steers it ([`super::walker`]): where it is, its velocity, facing
+    /// and forward key.
+    pilot: Pilot,
+    /// Whether the world was last told it moves.
     moving: bool,
     /// When its position last went to the world.
     told_at: Instant,
-    /// The yaw last shown to the others, and when.
-    facing_told: Option<(f32, Instant)>,
     started: Instant,
+    /// Its ability bar: each ability's path and the id its entity gives it
+    /// ([`super::host::WorldHost::ability_bar`]).
+    bar: Vec<(String, u64)>,
+    /// The ability whose `BeginInteraction` the others were shown last, until its end.
+    shown: Option<u64>,
+    /// When a shown ability or shot ends, outside the attacking and fighting modes.
+    shown_until: Option<Instant>,
+    /// Its jumps so far, the counter of `BeginJumpWithId` (from 1, as a client's).
+    jumps: i64,
+    /// When the last jump's `EndJumpWithId` is due.
+    jump_key: Option<Instant>,
+    /// Its movement keys: 1 while its walker holds forward, else 0.
+    move_keys: i64,
+    /// The keys the others were last shown ([`protocol::input_update`]): the movement keys, with
+    /// [`ATTACK_KEY`] while its basic attack is shown.
+    keys: i64,
+    /// The state of its random walk ([`Puppet::random`]).
+    seed: u64,
+}
+
+/// Nanoseconds of the wall clock, to seed a wander.
+fn nanos_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64)
+}
+
+/// The basic attack of `bar`: the first ability whose path names one, else the first.
+fn basic_attack(bar: &[(String, u64)]) -> Option<u64> {
+    bar.iter()
+        .find(|(path, _)| path.contains("basic"))
+        .or(bar.first())
+        .map(|(_, id)| *id)
+}
+
+/// The class ability of `bar` a puppet uses: the first after the basic attack that is a class's
+/// own (not passive, not the jump), else the basic attack.
+fn class_ability(bar: &[(String, u64)]) -> Option<u64> {
+    let basic = basic_attack(bar);
+    bar.iter()
+        .filter(|(_, id)| Some(*id) != basic)
+        .find(|(path, _)| {
+            path.starts_with("abilities/")
+                && !path.contains("passive")
+                && !path.starts_with("abilities/jump/")
+        })
+        .map(|(_, id)| *id)
+        .or(basic)
 }
 
 impl Puppet {
@@ -745,17 +1027,27 @@ impl Puppet {
             PuppetAction::Goto { to } => self.set_mode(Mode::Walk { to }),
             PuppetAction::Teleport { to } => {
                 self.set_mode(Mode::Idle);
-                self.position = to;
+                self.advance(now).await;
+                let inputs = self.pilot.halt();
+                self.send_inputs(inputs);
+                // Where it lands, if `to` is in the air, its next moves tell.
+                self.pilot.walker.position = to;
+                self.pilot.walker.velocity = [0.0; 3];
+                self.pilot.walker.grounded = false;
                 self.moving = false;
                 self.tell_position([0.0; 3], now);
             }
             PuppetAction::Face { yaw_degrees } => {
-                self.yaw = yaw_degrees.to_radians();
-                self.show_facing(now);
+                let yaw = self.pilot.face(yaw_degrees.to_radians(), 0.0);
+                self.send_inputs(Inputs {
+                    yaw,
+                    ..Inputs::default()
+                });
             }
             PuppetAction::Stop => {
                 self.set_mode(Mode::Idle);
-                self.halt(now);
+                let inputs = self.pilot.release();
+                self.send_inputs(inputs);
             }
             PuppetAction::Attack { seconds } => {
                 let until = now + Duration::from_secs_f32(seconds.clamp(0.1, 60.0));
@@ -763,22 +1055,41 @@ impl Puppet {
                     until,
                     next: now + FIRST_SWING,
                 });
+                let inputs = self.pilot.release();
+                self.send_inputs(inputs);
+                self.show_begin(basic_attack(&self.bar));
             }
             PuppetAction::Ability => {
+                self.show_begin(class_ability(&self.bar));
+                self.shown_until = Some(now + ABILITY_SHOWN);
                 let hits = self.strike(Strike::Ability).await;
                 return Ok(Some(format!("the ability hit {hits} mob(s)")));
             }
             PuppetAction::Shoot => {
-                let [x, y, z] = self.position;
+                self.show_begin(basic_attack(&self.bar));
+                self.shown_until = Some(now + ABILITY_SHOWN);
+                let [x, y, z] = self.pilot.walker.position;
+                let yaw = self.pilot.walker.yaw;
                 let strike = Strike::Shot {
                     origin: [x, y + SHOT_HEIGHT, z],
-                    direction: [self.yaw.sin(), 0.0, self.yaw.cos()],
+                    direction: [yaw.sin(), 0.0, yaw.cos()],
                 };
                 let hits = self.strike(strike).await;
                 return Ok(Some(format!("the shot hit {hits} mob(s)")));
             }
             PuppetAction::Fight => self.set_mode(Mode::Fight { next: now }),
-            PuppetAction::Follow { entity } => {
+            PuppetAction::Follow { target } => {
+                let entity = match target {
+                    FollowTarget::Entity(entity) => entity,
+                    FollowTarget::Player(name) => {
+                        let session = self.session;
+                        self.shared
+                            .store
+                            .call_world(move |_, world| world.player_named(session, &name))
+                            .await
+                            .map_err(|_| "troved is shutting down".to_owned())??
+                    }
+                };
                 if lock(&self.view).whereabouts(entity, now).is_none() {
                     return Err(format!("the puppet was shown no entity {entity}"));
                 }
@@ -795,22 +1106,218 @@ impl Puppet {
                     chat::run_line(&self.shared, self.account, "!despawn").await,
                 ));
             }
+            PuppetAction::Say { text, world } => return self.say(&text, world).await.map(Some),
+            PuppetAction::Jump => {
+                self.advance(now).await;
+                if !self.pilot.walker.jump() {
+                    return Err("the puppet is in the air".to_owned());
+                }
+                self.send_inputs(Inputs {
+                    jump: true,
+                    ..Inputs::default()
+                });
+            }
+            PuppetAction::Emote { emote } => {
+                self.set_mode(Mode::Idle);
+                let inputs = self.pilot.release();
+                self.send_inputs(inputs);
+                self.relay(vec![protocol::start_emote(self.entity, emote)]);
+            }
+            PuppetAction::Class { class } => return self.switch_class(&class).await.map(Some),
+            PuppetAction::Wander { radius } => self.set_mode(Mode::Wander {
+                home: self.pilot.walker.position,
+                radius: radius.clamp(0.5, 32.0),
+                to: None,
+                rest: now,
+            }),
         }
         Ok(None)
     }
 
+    /// Says `text` to the real players it is shown to (module docs); a note of how many.
+    async fn say(&self, text: &str, world: bool) -> Result<String, String> {
+        let session = self.session;
+        let listeners = self
+            .shared
+            .store
+            .call_world(move |_, host| host.listeners(session))
+            .await
+            .map_err(|_| "troved is shutting down".to_owned())?
+            .ok_or_else(|| "the puppet is not in a world".to_owned())?;
+        let (class, channel) = if world {
+            (protocol::WORLD_CHANNEL, "world")
+        } else {
+            (protocol::SAY_CHANNEL, "say")
+        };
+        if listeners.accounts.is_empty() {
+            return Ok(if self.visible {
+                format!("nobody heard it on the {channel} channel: no player is here")
+            } else {
+                "nobody heard it: the real players are not shown a hidden puppet".to_owned()
+            });
+        }
+        let mut heard = 0;
+        for account in listeners.accounts {
+            let Some(listener) = self.shared.registry.in_world(account) else {
+                continue;
+            };
+            let name = protocol::world_channel_name(
+                class,
+                protocol::wire_world_id(listener.assignment.world.0),
+            );
+            let line = protocol::player_line(listener.id, &listeners.name, text, &name);
+            if listener.post_line(line) {
+                heard += 1;
+            }
+        }
+        debug!(puppet = self.id, heard, channel, "puppet said a line");
+        Ok(format!(
+            "said a line on the {channel} channel to {heard} player(s){}",
+            if world {
+                ""
+            } else {
+                "; it shows over its head within 40 blocks"
+            }
+        ))
+    }
+
+    /// Switches to the class of file stem `class` as a client's `SetClass` does; a note.
+    async fn switch_class(&mut self, class: &str) -> Result<String, String> {
+        let Some(wire) = CLASS_NUMBERS
+            .iter()
+            .find(|(_, stem)| *stem == class)
+            .map(|(wire, _)| *wire)
+        else {
+            let names: Vec<&str> = CLASS_NUMBERS.iter().map(|(_, stem)| *stem).collect();
+            return Err(format!(
+                "no class {class}; the classes are {}",
+                names.join(", ")
+            ));
+        };
+        let session = self.session;
+        let stem = class.to_owned();
+        let switched = self
+            .shared
+            .store
+            .call_world(move |store, host| {
+                // A class the account does not own is granted first, as the store's purchase
+                // grants one, and made active; an owned one is switched to.
+                let (switch, granted) = match host
+                    .purchase_class(store, session, &stem)
+                    .map_err(|refusal| refusal.to_string())?
+                {
+                    Some(switch) => (switch, true),
+                    None => (
+                        host.switch_class(store, session, wire)
+                            .map_err(|refusal| refusal.to_string())?,
+                        false,
+                    ),
+                };
+                Ok::<_, String>((switch.changed, granted, host.ability_bar(session)))
+            })
+            .await
+            .map_err(|_| "troved is shutting down".to_owned())??;
+        let (changed, granted, bar) = switched;
+        // The new class's abilities have new ids: a swing shown under the old one ends.
+        self.end_shown();
+        self.bar = bar.unwrap_or_default();
+        Ok(match (granted, changed) {
+            (true, _) => format!("granted {class} and switched to it"),
+            (false, true) => format!("switched to {class}"),
+            (false, false) => format!("already {class}"),
+        })
+    }
+
     fn set_mode(&mut self, mode: Mode) {
+        if !matches!(mode, Mode::Attack { .. } | Mode::Fight { .. }) {
+            self.end_shown();
+        }
         self.mode = mode;
         lock(&self.view).mode = mode.name();
     }
 
-    /// One step of what the puppet is doing.
+    /// Shows the others the begin of the ability `subject` (its entity id), as a client's
+    /// `BeginOrQueueInteraction` is relayed; the one shown before ends first.
+    fn show_begin(&mut self, subject: Option<u64>) {
+        let Some(subject) = subject else { return };
+        if self.shown == Some(subject) {
+            return;
+        }
+        self.end_shown();
+        self.shown = Some(subject);
+        self.shown_until = None;
+        let subject = i64::try_from(subject).unwrap_or(i64::MAX);
+        // The attack key goes with the begin, in its frame, as the official relay sent them.
+        self.send(
+            vec![protocol::begin_interaction(self.entity, subject)],
+            None,
+        );
+    }
+
+    /// Shows the others the basic attack held, unless an ability or a shot is shown.
+    fn hold_basic_attack(&mut self) {
+        if self.shown_until.is_none() {
+            self.show_begin(basic_attack(&self.bar));
+        }
+    }
+
+    /// Shows the others the end of the ability shown, if one is.
+    fn end_shown(&mut self) {
+        self.shown_until = None;
+        if self.shown.take().is_some() {
+            self.send(vec![protocol::end_interaction(self.entity)], None);
+        }
+    }
+
+    /// Relays `frame` to the others in range, as a client's actions are, when it is visible.
+    fn relay(&self, frame: Vec<RawMessage>) {
+        self.relay_as(frame, host::Delivery::Lossy);
+    }
+
+    /// [`Puppet::relay`] with the delivery `delivery`.
+    fn relay_as(&self, frame: Vec<RawMessage>, delivery: host::Delivery) {
+        if !self.visible {
+            return;
+        }
+        let session = self.session;
+        self.shared.store.post_world(move |_, world| {
+            world.relay(session, vec![(frame, delivery)]);
+        });
+    }
+
+    /// The next number of its random walk, xorshift64*.
+    fn random(&mut self) -> u64 {
+        let mut x = self.seed.max(1);
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.seed = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    /// A random number in `[0, 1)`.
+    fn unit(&mut self) -> f32 {
+        (self.random() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// One step of what the puppet is doing: its walker moved on to now, then steered, then its
+    /// moves told to the world ([`Puppet::tell_moves`]).
     async fn drive(&mut self) {
         let now = Instant::now();
+        self.advance(now).await;
+        if self.jump_key.is_some_and(|due| now >= due) {
+            self.jump_key = None;
+            self.relay(vec![protocol::jump_end_relay(self.entity, self.jumps)]);
+        }
+        if self.shown_until.is_some_and(|due| now >= due) {
+            self.end_shown();
+        }
         match self.mode {
             Mode::Idle => {}
             Mode::Walk { to } => {
-                if self.step_towards(to, 0.0, now) {
+                let inputs = self.pilot.steer(to, 0.0, ARRIVED);
+                self.send_inputs(inputs);
+                if self.pilot.stands() {
                     self.set_mode(Mode::Idle);
                 }
             }
@@ -818,15 +1325,58 @@ impl Puppet {
                 let target = lock(&self.view).whereabouts(entity, now);
                 match target {
                     Some(at) => {
-                        self.step_towards(at, CLOSE_IN, now);
+                        let mut inputs = self.pilot.steer(at, CLOSE_IN, FOLLOW_SLACK);
+                        // Standing, it looks at the player when the player is well off its facing.
+                        if !self.pilot.walker.forward && inputs.yaw.is_none() {
+                            inputs.yaw = self.pilot.face_towards(at, FACE_SLACK);
+                        }
+                        self.send_inputs(inputs);
                     }
                     None => {
                         lock(&self.view).note = Some(format!("entity {entity} is gone"));
                         self.set_mode(Mode::Idle);
-                        self.halt(now);
+                        let inputs = self.pilot.release();
+                        self.send_inputs(inputs);
                     }
                 }
             }
+            Mode::Wander {
+                home,
+                radius,
+                to,
+                rest,
+            } => match to {
+                Some(to) => {
+                    let inputs = self.pilot.steer(to, 0.0, ARRIVED);
+                    self.send_inputs(inputs);
+                    if self.pilot.stands() {
+                        let (low, high) = WANDER_REST_MS;
+                        let pause = low + self.random() % (high - low);
+                        self.mode = Mode::Wander {
+                            home,
+                            radius,
+                            to: None,
+                            rest: now + Duration::from_millis(pause),
+                        };
+                    }
+                }
+                None if now >= rest => {
+                    let angle = self.unit() * std::f32::consts::TAU;
+                    let away = radius * self.unit().sqrt();
+                    let to = [
+                        home[0] + away * angle.sin(),
+                        home[1],
+                        home[2] + away * angle.cos(),
+                    ];
+                    self.mode = Mode::Wander {
+                        home,
+                        radius,
+                        to: Some(to),
+                        rest,
+                    };
+                }
+                None => {}
+            },
             Mode::Attack { until, next } => {
                 if now > until {
                     self.set_mode(Mode::Idle);
@@ -835,84 +1385,152 @@ impl Puppet {
                         until,
                         next: next + SWING_PERIOD,
                     };
+                    self.hold_basic_attack();
                     self.strike(Strike::Swing {
-                        yaw: Some(self.yaw),
+                        yaw: Some(self.pilot.walker.yaw),
                     })
                     .await;
                 }
             }
             Mode::Fight { next } => {
-                let target = lock(&self.view).nearest_mob(self.position, FIGHT_RANGE, now);
-                let Some((_, at)) = target else {
-                    self.halt(now);
-                    return;
-                };
-                if super::mobs::distance(self.position, at) > CLOSE_IN {
-                    self.step_towards(at, CLOSE_IN, now);
-                    // The first swing comes FIRST_SWING after it stops, as after a begin.
-                    self.mode = Mode::Fight {
-                        next: now + FIRST_SWING,
-                    };
-                    return;
-                }
-                self.halt(now);
-                self.face(at, now);
-                if now >= next {
-                    self.mode = Mode::Fight {
-                        next: now + SWING_PERIOD,
-                    };
-                    self.strike(Strike::Swing {
-                        yaw: Some(self.yaw),
-                    })
-                    .await;
+                let position = self.pilot.walker.position;
+                let target = lock(&self.view).nearest_mob(position, FIGHT_RANGE, now);
+                match target {
+                    None => {
+                        self.end_shown();
+                        let inputs = self.pilot.release();
+                        self.send_inputs(inputs);
+                    }
+                    Some((_, at))
+                        if self.pilot.walker.forward
+                            || (at[0] - position[0]).hypot(at[2] - position[2])
+                                > CLOSE_IN + FIGHT_SLACK =>
+                    {
+                        // Walking, it holds no attack.
+                        self.end_shown();
+                        let inputs = self.pilot.steer(at, CLOSE_IN, FIGHT_SLACK);
+                        self.send_inputs(inputs);
+                        // The first swing comes FIRST_SWING after it lets go, as after a begin.
+                        self.mode = Mode::Fight {
+                            next: now + FIRST_SWING,
+                        };
+                    }
+                    Some((_, at)) => {
+                        let yaw = self.pilot.face_towards(at, TURN_STEP);
+                        self.send_inputs(Inputs {
+                            yaw,
+                            ..Inputs::default()
+                        });
+                        self.hold_basic_attack();
+                        if now >= next {
+                            self.mode = Mode::Fight {
+                                next: now + SWING_PERIOD,
+                            };
+                            self.strike(Strike::Swing {
+                                yaw: Some(self.pilot.walker.yaw),
+                            })
+                            .await;
+                        }
+                    }
                 }
             }
         }
+        self.tell_moves(now);
     }
 
-    /// Moves a step towards `to`, stopping `stop` short of it on the ground plane; `true` when it
-    /// is there.
-    fn step_towards(&mut self, to: [f32; 3], stop: f32, now: Instant) -> bool {
-        let [x, y, z] = self.position;
-        let (dx, dz) = (to[0] - x, to[2] - z);
-        let away = dx.hypot(dz);
-        if away <= stop + 0.05 {
-            self.halt(now);
-            return true;
-        }
-        let step = (WALK_SPEED * DRIVE.as_secs_f32()).min(away - stop);
-        let (ux, uz) = (dx / away, dz / away);
-        // Height follows the target where it is near, so a puppet on the plaza stays on it.
-        let dy = (to[1] - y).clamp(-step, step);
-        self.position = [x + ux * step, y + dy, z + uz * step];
-        self.yaw = dx.atan2(dz);
-        self.moving = true;
-        if now.saturating_duration_since(self.told_at) >= MOVE_PERIOD {
-            self.tell_position([ux * WALK_SPEED, 0.0, uz * WALK_SPEED], now);
-        }
-        self.show_facing(now);
-        false
-    }
-
-    /// Stops where it is, telling the world once.
-    fn halt(&mut self, now: Instant) {
-        if self.moving {
+    /// Tells the world where it is, as a client's `MovementUpdate`s do: every [`MOVE_PERIOD`]
+    /// while its walker moves, sliding to a stop too, and once when it stands again.
+    fn tell_moves(&mut self, now: Instant) {
+        lock(&self.view).position = self.pilot.walker.position;
+        if !self.pilot.walker.is_still() {
+            self.moving = true;
+            if now.saturating_duration_since(self.told_at) >= MOVE_PERIOD {
+                self.tell_position(self.pilot.walker.velocity, now);
+            }
+        } else if self.moving {
             self.moving = false;
             self.tell_position([0.0; 3], now);
         }
     }
 
-    fn face(&mut self, at: [f32; 3], now: Instant) {
-        self.yaw = (at[0] - self.position[0]).atan2(at[2] - self.position[2]);
-        self.show_facing(now);
+    /// Moves its walker on to `now` over its world's blocks, which the store thread holds
+    /// ([`host::WorldHost::walk`]); it stays where it is when the world cannot be asked.
+    async fn advance(&mut self, now: Instant) {
+        let seconds = self.pilot.elapse(now);
+        if seconds <= 0.0 {
+            return;
+        }
+        let (session, walker) = (self.session, self.pilot.walker);
+        if let Ok(Some(walker)) = self
+            .shared
+            .store
+            .call_world(move |_, world| world.walk(session, walker, seconds))
+            .await
+        {
+            self.pilot.walker = walker;
+        }
+    }
+
+    /// Shows the others its new inputs at once, in one frame ([`Puppet::send`]): a new facing as
+    /// `SetRotationLocal`, forward taken or let go as its movement keys, and a jump as a client's
+    /// is relayed (`DisableWingsMovement` and `BeginJumpWithId`, s7-net-events section 6). A
+    /// jump's rise goes to the world at once, as the official relay sent the jumper's first
+    /// `SetVelocity` in the jump's frame (OBSERVED, docs/research/s10-remote-player-motion.md
+    /// section 5.1).
+    fn send_inputs(&mut self, inputs: Inputs) {
+        if let Some(forward) = inputs.forward {
+            self.move_keys = if forward { FORWARD } else { 0 };
+        }
+        let mut frame = Vec::new();
+        if let Some(yaw) = inputs.yaw {
+            lock(&self.view).yaw = yaw;
+            frame.push(protocol::rotation_local(self.entity, yaw));
+        }
+        let now = Instant::now();
+        if inputs.jump {
+            self.jumps += 1;
+            frame.extend(protocol::jump_begin_relay(self.entity, self.jumps));
+            self.jump_key = Some(now + JUMP_KEY);
+        }
+        self.send(frame, inputs.yaw);
+        if inputs.jump {
+            self.moving = true;
+            self.tell_position(self.pilot.walker.velocity, now);
+        }
+    }
+
+    /// Relays `frame` (a facing, an interaction's begin or end), followed in the same frame by its
+    /// keys when they changed: the movement keys, and [`ATTACK_KEY`] while its basic attack is
+    /// shown; a facing `yaw` the world keeps first, for its next transform and the players who
+    /// arrive. The others' clients walk, turn and swing it from them, as from a client's relayed
+    /// `SetInput` (`protocol::input_update`), so they go reliably: a lost one would leave its copy
+    /// walking where it does not.
+    fn send(&mut self, mut frame: Vec<RawMessage>, yaw: Option<f32>) {
+        let attacking = self.shown.is_some() && self.shown == basic_attack(&self.bar);
+        let keys = self.move_keys | if attacking { ATTACK_KEY } else { 0 };
+        if self.keys != keys {
+            self.keys = keys;
+            frame.push(protocol::input_update(self.entity, keys));
+        }
+        if !self.visible || frame.is_empty() {
+            return;
+        }
+        let session = self.session;
+        self.shared.store.post_world(move |_, world| {
+            if let Some(yaw) = yaw {
+                world.face(session, yaw);
+            }
+            world.relay(session, vec![(frame, host::Delivery::Reliable)]);
+        });
     }
 
     /// Posts its position as a `MovementUpdate` would (the same bounded path).
     fn tell_position(&mut self, velocity: [f32; 3], now: Instant) {
         self.told_at = now;
-        lock(&self.view).position = self.position;
+        let position = self.pilot.walker.position;
+        lock(&self.view).position = position;
         let update = MovementUpdate {
-            position: self.position,
+            position,
             velocity,
             time: now.saturating_duration_since(self.started).as_secs_f64(),
             interval: MOVE_PERIOD.as_secs_f32(),
@@ -920,29 +1538,6 @@ impl Puppet {
         if let Some(tick) = self.gate.tick(self.session, &update) {
             self.shared.store.post_tick(tick);
         }
-    }
-
-    /// Shows a visible puppet's facing to the others, as a client's `SetInput` is relayed.
-    fn show_facing(&mut self, now: Instant) {
-        lock(&self.view).yaw = self.yaw;
-        if !self.visible {
-            return;
-        }
-        let due = match self.facing_told {
-            Some((yaw, _)) if yaw.to_bits() == self.yaw.to_bits() => false,
-            Some((_, at)) => now.saturating_duration_since(at) >= FACING_INTERVAL,
-            None => true,
-        };
-        if !due {
-            return;
-        }
-        self.facing_told = Some((self.yaw, now));
-        let frame = vec![protocol::rotation_local(self.entity, self.yaw)];
-        let (session, yaw) = (self.session, self.yaw);
-        self.shared.store.post_world(move |_, world| {
-            world.face(session, yaw);
-            world.relay(session, vec![(frame, host::Delivery::Lossy)]);
-        });
     }
 
     /// Strikes and returns how many mobs it hit.
@@ -961,5 +1556,96 @@ impl fmt::Debug for Puppets {
         f.debug_struct("Puppets")
             .field("puppets", &lock(&self.board).len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::content::{HUB_TAG, MobCatalog};
+
+    /// The mob 70,000 as its birth shows it to a puppet, with its ability 70,001.
+    fn shown_mob(view: &mut View, now: Instant) {
+        let fae = protocol::mob("fae").unwrap();
+        let at = [10.5, 41.0, 20.5];
+        let birth = MobCatalog::synthetic()
+            .birth(fae, 70_001, at, [10, 41, 20], 0.5, HUB_TAG)
+            .unwrap();
+        let spawn = protocol::object_spawn(70_000, fae.asset_path, birth, at);
+        view.perceive(&spawn, 41, now);
+    }
+
+    #[test]
+    fn a_puppet_carries_a_player_along_its_velocity_on_the_ground() {
+        let start = Instant::now();
+        let mut view = View::new([0.0; 3], 1000.0);
+        view.perceive(
+            &protocol::transform_update(42, [10.0, 85.0, 10.0], None, None),
+            41,
+            start,
+        );
+        assert_eq!(view.whereabouts(42, start), Some([10.0, 85.0, 10.0]));
+        // Its velocity, with a fall the ground stops: carried along x and z only.
+        let velocity = protocol::set_velocity(42, [4.0, -9.8, 0.0]);
+        view.perceive(&velocity, 41, start);
+        let later = start + Duration::from_millis(500);
+        assert_eq!(view.whereabouts(42, later), Some([12.0, 85.0, 10.0]));
+        // Never past CARRY_LIMIT without news.
+        let much_later = start + Duration::from_secs(10);
+        assert_eq!(view.whereabouts(42, much_later), Some([16.0, 85.0, 10.0]));
+        // A transform puts it where it is.
+        view.perceive(
+            &protocol::transform_update(42, [11.0, 85.0, 10.0], Some([0.0; 3]), None),
+            41,
+            later,
+        );
+        assert_eq!(view.whereabouts(42, much_later), Some([11.0, 85.0, 10.0]));
+    }
+
+    #[test]
+    fn a_puppet_reads_a_mobs_ai_state_as_trove_world_names_it() {
+        let now = Instant::now();
+        let mut view = View::new([0.0; 3], 1000.0);
+        shown_mob(&mut view, now);
+        let state = |view: &View| view.mobs[&70_000].state;
+        assert_eq!(state(&view), None, "a birth names no state");
+        // The activation leaves it idle; a chase names its target, the puppet's own entity.
+        let activation = protocol::object_activation(70_000, MobCatalog::activation());
+        view.perceive(&activation, 41, now);
+        assert_eq!(state(&view), Some(MobState::Idle));
+        let shown = [
+            (
+                protocol::MobState::Chase { target: 41 },
+                MobState::Chase {
+                    target: EntityId(41),
+                },
+            ),
+            (protocol::MobState::GiveUp, MobState::GiveUp),
+            (protocol::MobState::Idle, MobState::Idle),
+        ];
+        for (sent, read) in shown {
+            view.perceive(&protocol::mob_state(70_000, sent), 41, now);
+            assert_eq!(state(&view), Some(read));
+        }
+        let near = [10.0, 41.0, 20.0];
+        assert_eq!(
+            view.nearest_mob(near, 5.0, now).map(|(mob, _)| mob),
+            Some(70_000)
+        );
+        // Dead: no target any more, and the report says it died.
+        view.perceive(
+            &protocol::mob_state(70_000, protocol::MobState::Dead),
+            41,
+            now,
+        );
+        assert_eq!(state(&view), Some(MobState::Dead));
+        assert!(view.nearest_mob(near, 5.0, now).is_none());
+        assert!(view.report(1).mobs[0].dying);
+        // Another update says nothing of the state: a player's transform, a health bar.
+        let walked = protocol::transform_update(42, [1.0, 2.0, 3.0], None, None);
+        view.perceive(&walked, 41, now);
+        assert_eq!(state(&view), Some(MobState::Dead));
+        assert_eq!(mob_state(&protocol::health_update(70_000, 5.0)), None);
+        assert_eq!(mob_state(&activation), Some((70_000, MobState::Idle)));
     }
 }

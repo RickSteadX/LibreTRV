@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use trove_codec::generated::p1_103_455 as wire;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage};
-use troved::{EntryContext, Timeouts, WorldEntryContent, protocol};
+use troved::{Timeouts, protocol, reading};
 
 use support::*;
 
@@ -148,7 +148,7 @@ async fn the_as_login_follows_the_official_sequence() {
     conn.send(&session_data(wire::ChannelJoin {
         channel_name: "Global_Example#en".to_owned(),
         channel_class: None,
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }))
     .await;
     let confirmed = conn.expect(wire::NetNm::TYPE_ID).await;
@@ -267,7 +267,7 @@ async fn the_world_reaches_a_players_map_data_connection() {
         .expect(wire::MapdataBlockChange::TYPE_ID)
         .await;
     assert_eq!(
-        protocol::parse_block_change(&got),
+        reading::parse_block_change(&got),
         Some(([16, 80, 112], vec![cell]))
     );
     let on_world = player.world.drain().await;
@@ -368,7 +368,7 @@ async fn two_players_see_each_other_arrive_move_and_leave() {
         params: trove_codec::Blob::new("NetEventParams", vec![0x00, 0x02]),
         event_name: "MovementUpdate".to_owned(),
         event_constant: Some(28),
-        unknown_fields: Vec::new(),
+        ..Default::default()
     }
     .to_raw();
     a.world.send(&odd).await;
@@ -403,6 +403,12 @@ async fn two_players_see_each_other_arrive_move_and_leave() {
     harness.wait_for_players(1).await;
 }
 
+/// The code of a refused world login's result, which carries no text; `None` without one.
+fn refused_code(finished: &wire::WorldLoginFinished) -> Option<i64> {
+    let status = finished.status.as_ref()?;
+    status.text.is_empty().then_some(status.code)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_resp1_token_serves_every_world_login_of_the_session() {
     let harness = Harness::start().await;
@@ -412,24 +418,30 @@ async fn the_resp1_token_serves_every_world_login_of_the_session() {
     let addr = SocketAddr::from(([127, 0, 0, 1], session.assignment.port));
     let resp1 = session.resp1;
 
-    // A wrong AUTH_RESP1 token: refused with status 00 00, then closed.
+    // A wrong AUTH_RESP1 token: refused with result code 1 and no text, then closed.
     let (mut conn, finished) = world_login_flow(addr, glyph, EMAIL_A, session.resp1 ^ 0x5a5a, 7)
         .await
         .err()
         .expect("a wrong token is refused");
     let finished = wire::WorldLoginFinished::from_raw(&finished).unwrap();
-    assert_eq!(finished.status.as_deref(), Some(&[0u8, 0][..]));
+    assert_eq!(
+        refused_code(&finished),
+        Some(protocol::WORLD_LOGIN_REFUSED_CODE)
+    );
     assert!(conn.closed().await.is_empty());
 
     // Another account has no pending login: the handshake (a version check) is accepted, the
-    // login is refused with status 00 00, then closed.
+    // login is refused with result code 1, then closed.
     let (mut conn, refusal) = world_login_flow(addr, glyph + 1, EMAIL_A, session.resp1, 7)
         .await
         .err()
         .expect("no session for that account");
     assert_eq!(refusal.type_id, wire::WorldLoginFinished::TYPE_ID);
     let refusal = wire::WorldLoginFinished::from_raw(&refusal).unwrap();
-    assert_eq!(refusal.status.as_deref(), Some(&[0u8, 0][..]));
+    assert_eq!(
+        refused_code(&refusal),
+        Some(protocol::WORLD_LOGIN_REFUSED_CODE)
+    );
     assert!(conn.closed().await.is_empty());
 
     // The right token works, and keeps working for a later world login of the session, as after
@@ -564,9 +576,12 @@ async fn silent_clients_are_dropped_when_an_idle_limit_is_set() {
     });
     let started = tokio::time::Instant::now();
     let seen = quiet.world.closed().await;
+    // Its velocity (once: it never changes) and its transforms.
     assert!(
-        seen.iter()
-            .all(|message| message.type_id == wire::WorldEntityUpdate::TYPE_ID),
+        seen.iter().all(|message| {
+            message.type_id == wire::WorldEntityUpdate::TYPE_ID
+                || server_event(message).1 == "SetVelocity"
+        }),
         "only the chatty client's movement"
     );
     assert!(started.elapsed() >= Duration::from_millis(1000));
@@ -798,7 +813,7 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
             params: trove_codec::Blob::new("NetEventParams", params),
             event_name: name.to_owned(),
             event_constant: Some(10),
-            unknown_fields: Vec::new(),
+            ..Default::default()
         }
         .to_raw()
     };
@@ -828,10 +843,14 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
         a.world.send(message).await;
     }
     // None of them changed anything or was answered: the first answer A gets is to the valid
-    // switch, to icemage (6 in the exe's class enum). B learns of it through an update of A's
-    // entity, never a SetClass, and of nothing before it.
+    // switch, to icemage (6 in the exe's class enum), with the update of its own entity troved
+    // rebuilds for the class. B learns of it through an update of A's entity, never a SetClass,
+    // and of nothing before it.
     a.world.send(&set_class(a.entity, 6)).await;
     assert_eq!(expect_class_reply(&mut a.world, a.entity).await, 6);
+    let own = a.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+    let (entity, class, bar) = reading::parse_own_class_update(&own).expect("the own update");
+    assert_eq!((entity, class, bar.is_some()), (a.entity, 6, true));
     assert_eq!(expect_class_update(&mut b.world).await, (a.entity, 6));
     let class = harness
         .server()
@@ -846,39 +865,53 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
     harness.wait_for_players(2).await;
 }
 
-/// Entry content that marks every message, to show a capture-based implementation plugs in.
-struct MarkedContent;
-
-impl WorldEntryContent for MarkedContent {
-    fn map_data(&self, _entry: &EntryContext) -> Vec<RawMessage> {
-        vec![RawMessage {
-            type_id: wire::WorldMapData::TYPE_ID,
-            fields: vec![RawField::text(0, "map")],
-        }]
-    }
-
-    fn world_data(&self, entry: &EntryContext) -> Vec<RawMessage> {
-        vec![RawMessage {
-            type_id: wire::WorldData::TYPE_ID,
-            fields: vec![RawField::text(0, &entry.world_name)],
-        }]
-    }
-
-    fn player_loaded(&self, entry: &EntryContext) -> Vec<RawMessage> {
-        vec![
-            protocol::local_player_loaded(entry.entity_id),
-            RawMessage {
-                type_id: wire::WorldPlayerFullData::TYPE_ID,
-                fields: vec![RawField::bytes(1, vec![0x78, 0x01])],
-            },
-        ]
-    }
+/// A second shared hub entry, beside the harness's own, to show that an entry plugs in: a marked
+/// `WORLD_MAP_DATA`, `WORLD_DATA` naming the world, then the own `WORLD_LOCAL_PLAYER_LOADED`
+/// marked for troved's builder and the player's permission state naming its account.
+fn write_marked_entry(path: &std::path::Path) {
+    use support::entry::message_line;
+    let message = |type_id, fields| RawMessage { type_id, fields };
+    let lines = [
+        r#"{"type":"meta","format":"troveps-world-entry/2","own_entity":77,"own_entity_source":"built","complete":true}"#
+            .to_owned(),
+        message_line(
+            "map_data",
+            &message(wire::WorldMapData::TYPE_ID, vec![RawField::text(0, "map")]),
+            "",
+        ),
+        message_line(
+            "world_data",
+            &message(wire::WorldData::TYPE_ID, vec![RawField::int(0, -81_000)]),
+            r#","subst":[{"field":0,"kind":"world"}]"#,
+        ),
+        message_line(
+            "player_loaded",
+            &message(
+                wire::WorldLocalPlayerLoaded::TYPE_ID,
+                vec![RawField::uint(0, 77)],
+            ),
+            r#","subst":[{"field":0,"kind":"entity"}],"own_entity":"built""#,
+        ),
+        message_line(
+            "player_loaded",
+            &message(
+                wire::WorldPermissionState::TYPE_ID,
+                vec![RawField::uint(0, 10_000_001)],
+            ),
+            r#","subst":[{"field":0,"kind":"account"}]"#,
+        ),
+        r#"{"type":"end","messages":4}"#.to_owned(),
+    ];
+    support::entry::write_lines(path, &lines);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn entry_content_is_pluggable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marked.world-shared.jsonl");
+    write_marked_entry(&path);
     let harness = Harness::start_with(Options {
-        content: Some(Arc::new(MarkedContent)),
+        content: Some(support::entry::built(&path)),
         ..Options::default()
     })
     .await;
@@ -902,20 +935,28 @@ async fn entry_content_is_pluggable() {
     );
 
     let mut conn = world.conn;
-    // WORLD_READY without a channel join: WORLD_DATA still comes first.
+    // WORLD_READY without a channel join: WORLD_DATA, naming the world, still comes first.
     conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     let data = conn.expect(wire::WorldData::TYPE_ID).await;
     assert_eq!(
-        data.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
-        b"hub"
+        data.field(0).unwrap().value.as_int(),
+        Some(i128::from(session.assignment.world_id))
     );
     let map = mapdata.expect(wire::WorldMapData::TYPE_ID).await;
     assert_eq!(
         map.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
         b"map"
     );
-    conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
-    conn.expect(wire::WorldPlayerFullData::TYPE_ID).await;
+    // The own entity troved built goes into the entry's own line, and the line after it names
+    // the player's account.
+    let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
+    let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
+    assert_eq!(trove_entity::rules::check_own_player(own), []);
+    let permission = conn.expect(wire::WorldPermissionState::TYPE_ID).await;
+    assert_eq!(
+        permission.field(0).unwrap().value.as_int(),
+        Some(i128::from(glyph))
+    );
     drop(session);
 }

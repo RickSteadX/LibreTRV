@@ -58,9 +58,13 @@ use std::time::Duration;
 /// edits do not depend on it, so changing it needs no data migration.
 pub const DEFAULT_CHUNK_EDGE: u32 = 16;
 
-/// First entity id an instance hands out. P1 ignores a zero entity id in
+/// Lowest entity id the registry hands out ([`crate::EntityIds`]). P1 ignores a zero entity id in
 /// `WORLD_LOCAL_PLAYER_LOADED` (docs/research/p1-message-layer.md, that message), so ids start at 1.
 pub const FIRST_ENTITY_ID: u64 = 1;
+
+/// A player's maximum health when its host names none ([`crate::PlayerSeed::max_health`]). Ours:
+/// troved names one for every player, the maximum its hub entry's players have.
+pub const DEFAULT_MAX_HEALTH: f64 = 1000.0;
 
 /// Radius, in blocks, within which a player's movement reaches other players of the same
 /// instance. Ours: the official server replicates players at any distance (S1, module docs).

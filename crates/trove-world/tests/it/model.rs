@@ -231,6 +231,7 @@ fn start(path: &Path, content: Arc<WorldContent>, accounts: Option<[AccountId; 2
         Arc::clone(&content),
         Box::new(small_worlds(&content)),
         options(),
+        crate::common::ids(),
     );
     let hub = registry.ensure_hub(&mut store).unwrap();
     let accounts = accounts.unwrap_or_else(|| {

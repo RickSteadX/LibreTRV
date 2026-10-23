@@ -164,6 +164,44 @@ impl EditLayer {
         true
     }
 
+    /// Every edited position inside the map column at `origin` (its minimum corner): x and z
+    /// within [`crate::COLUMN_EDGE`] blocks of it, y from 0 to the column's top.
+    pub(crate) fn positions_in_column(&self, origin: [i32; 2]) -> Vec<BlockPos> {
+        let [sx, sy, sz] = STORAGE_CELL.size().map(i64::from);
+        let edge = i64::from(crate::COLUMN_EDGE);
+        let (ox, oz) = (i64::from(origin[0]), i64::from(origin[1]));
+        let cells = |low: i64, size: i64| low.div_euclid(size)..=(low + edge - 1).div_euclid(size);
+        let layers = 0..=(i64::from(crate::COLUMN_HEIGHT) - 1).div_euclid(sy);
+        let mut positions = Vec::new();
+        for cx in cells(ox, sx) {
+            for cz in cells(oz, sz) {
+                for cy in layers.clone() {
+                    let (Ok(x), Ok(y), Ok(z)) =
+                        (i32::try_from(cx), i32::try_from(cy), i32::try_from(cz))
+                    else {
+                        continue;
+                    };
+                    let cell = ChunkPos { x, y, z };
+                    let Some(edits) = self.cells.get(&cell) else {
+                        continue;
+                    };
+                    positions.extend(
+                        edits
+                            .keys()
+                            .filter_map(|&index| STORAGE_CELL.position(cell, index))
+                            .filter(|pos| {
+                                let [x, y, z] = pos.to_i64();
+                                (0..edge).contains(&(x - ox))
+                                    && (0..edge).contains(&(z - oz))
+                                    && (0..i64::from(crate::COLUMN_HEIGHT)).contains(&y)
+                            }),
+                    );
+                }
+            }
+        }
+        positions
+    }
+
     /// Every edited position, sorted.
     pub(crate) fn positions(&self) -> Vec<BlockPos> {
         let mut positions = Vec::with_capacity(self.len);

@@ -207,7 +207,7 @@ async fn login_reaches_in_game_with_a_full_trace() {
     assert_eq!(followup.account_id, Some(ACCOUNT));
     assert_eq!(followup.followup_token, Some(FOLLOWUP_TOKEN));
     assert_eq!(followup.client_constant, as_seen.login.client_constant);
-    assert_eq!(followup.unknown_4, Some(true));
+    assert_eq!(followup.unknown_4, Some(1));
     assert_eq!(as_seen.language, "en");
     assert!(as_seen.global_channel.starts_with("Global_"));
     assert_eq!(
@@ -530,12 +530,12 @@ async fn packed_and_compressed_server_frames_are_read() {
                     resp2(),
                     nm(msgs::NmRecvLogin {
                         cluster_name: support::CLUSTER.to_owned(),
-                        unknown_fields: Vec::new(),
+                        ..Default::default()
                     }),
                     nm(msgs::NmUsername {
                         name: "player1".into(),
                         unknown_1: None,
-                        unknown_fields: Vec::new(),
+                        ..Default::default()
                     }),
                     assign(&server),
                 ],
@@ -668,9 +668,9 @@ async fn a_late_resp2_still_gets_the_followup() {
         as_conn.send(&resp1()).await;
         as_conn
             .send(&nm(msgs::NmLoginQueue {
-                unknown_0: Some(true),
+                unknown_0: Some(1),
                 unknown_2: Some(-1),
-                unknown_fields: Vec::new(),
+                ..Default::default()
             }))
             .await;
         as_conn.expect_nothing(Duration::from_millis(100)).await;
@@ -708,6 +708,7 @@ async fn a_large_world_assignment_passes_the_default_limits() {
             unknown_6: Some(-1),
             unknown_7: Some(32),
             unknown_fields: (8..2008).map(|num| RawField::uint(num, 5)).collect(),
+            ..Default::default()
         };
         let seen = serve_login_with(&server, &nm(info)).await;
         (server, seen)

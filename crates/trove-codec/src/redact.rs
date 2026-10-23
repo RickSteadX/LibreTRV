@@ -73,7 +73,7 @@ use crate::raw::{
     encode_fields, split_messages_hinted_with,
 };
 use crate::secret::Secret;
-use crate::ticket::{GlyphTicket, mint_local_ticket, scrub_candidates};
+use crate::ticket::{GlyphTicket, mint_local_ticket, scrub_candidates, ticket_secrets};
 
 /// First account id pseudonym.
 pub const ACCOUNT_PSEUDONYM_BASE: u64 = 10_000_001;
@@ -112,6 +112,8 @@ const MAX_DEPTH: usize = 8;
 /// of the original, never the original itself, so learning many values stays linear.
 #[derive(Default)]
 pub struct Pseudonyms {
+    /// What the redaction removes ([`Scope`]); every redaction sharing this set has it.
+    scope: Scope,
     accounts: Vec<(u64, u64)>,
     tokens: Vec<(i128, u64)>,
     emails: Vec<(Secret<String>, String)>,
@@ -207,9 +209,21 @@ fn find<T>(
 }
 
 impl Pseudonyms {
-    /// An empty set.
+    /// An empty set, for a redaction of [`Scope::Full`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty set, for a redaction of `scope`.
+    pub fn with_scope(scope: Scope) -> Self {
+        let mut set = Self::default();
+        set.scope = scope;
+        set
+    }
+
+    /// The scope of the redactions sharing this set.
+    pub fn scope(&self) -> Scope {
+        self.scope
     }
 
     fn remember_text(&mut self, text: &[u8], fill: u8, min_len: usize) {
@@ -485,6 +499,30 @@ impl WireHints for SchemaSet {
     }
 }
 
+/// What a redaction removes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Scope {
+    /// Every value the schema marks (secret, account id, personal), as the module documentation
+    /// describes.
+    #[default]
+    Full,
+    /// The Glyph ticket alone: the ticket XML and its signature where the schema marks them secret
+    /// ([`TICKET_FIELDS`], `AUTH_LOGIN` and `WORLD_LOGIN`), and the ticket's signature and `<token>`
+    /// wherever else they appear, with ticket-shaped text. The placeholder ticket carries a fixed
+    /// placeholder identity ([`TICKET_ONLY_PLACEHOLDER_EMAIL`]). Nothing else is learned or rewritten: account ids, emails, names, chat,
+    /// session tokens and the marked parts of blobs stay as they travelled (the owner's policy of
+    /// 2026-10-23).
+    TicketOnly,
+}
+
+/// The email of the placeholder ticket a [`Scope::TicketOnly`] redaction writes, with the account id
+/// [`ACCOUNT_PSEUDONYM_BASE`]: a fixed placeholder identity, never learned or searched for.
+pub const TICKET_ONLY_PLACEHOLDER_EMAIL: &str = "player@example.invalid";
+
+/// The fields that carry a Glyph ticket, by their schema name, under a secret mark: the ticket XML
+/// and its signature ([`Scope::TicketOnly`]).
+pub const TICKET_FIELDS: [&str; 2] = ["ticket_xml", "signature"];
+
 /// Redacts messages with a schema set.
 #[derive(Debug, Clone, Copy)]
 pub struct Redactor;
@@ -660,6 +698,36 @@ struct Ctx<'a, 'p> {
     report: RedactionReport,
     /// The field budget of the current pass over the current message.
     budget: FieldBudget,
+}
+
+impl Ctx<'_, '_> {
+    /// The mark a field is redacted under: its own or the enclosing `floor` ([`field_class`]), and
+    /// under [`Scope::TicketOnly`] only a ticket field's secret mark ([`TICKET_FIELDS`]).
+    fn class_of(
+        &self,
+        def: Option<&MessageDef>,
+        fd: Option<&FieldDef>,
+        floor: Sensitivity,
+    ) -> Sensitivity {
+        match self.pseudonyms.scope {
+            Scope::Full => field_class(def, fd, floor),
+            Scope::TicketOnly => match fd {
+                Some(fd)
+                    if fd.sensitive == Sensitivity::Secret
+                        && TICKET_FIELDS.contains(&fd.name.as_str()) =>
+                {
+                    Sensitivity::Secret
+                }
+                _ => Sensitivity::None,
+            },
+        }
+    }
+
+    /// Whether the marked parts of blobs are learned and overwritten: not under
+    /// [`Scope::TicketOnly`], since no blob carries a ticket.
+    fn blob_parts(&self) -> bool {
+        self.pseudonyms.scope == Scope::Full
+    }
 }
 
 /// The schema field a raw field belongs to. A repeat of a non-repeated field still carries that field's
@@ -893,7 +961,7 @@ impl Ctx<'_, '_> {
         }
         for raw in fields {
             let fd = field_def(def, raw);
-            let class = field_class(def, fd, floor);
+            let class = self.class_of(def, fd, floor);
             match (fd, def, raw.value.as_bytes()) {
                 (Some(fd), Some(def), Some(bytes)) if is_nested_kind(&fd.kind) => {
                     let nested = nested_def(self.schema, def, fd, fields);
@@ -979,8 +1047,9 @@ impl Ctx<'_, '_> {
                 self.budget.leave();
             }
             leaf => {
-                if let (Some(codec), Some(bytes)) =
-                    (marked_codec(self.schema, kind), leaf.as_bytes())
+                if self.blob_parts()
+                    && let (Some(codec), Some(bytes)) =
+                        (marked_codec(self.schema, kind), leaf.as_bytes())
                     && let Ok(Some(found)) = crate::blob::marked_parts(self.schema, codec, bytes)
                 {
                     for (_, part_class, part) in found.parts() {
@@ -1033,6 +1102,15 @@ impl Ctx<'_, '_> {
                         .ok()
                         .map(|text| (text, GlyphTicket::parse(text)));
                     match parsed {
+                        Some((text, Ok(_))) if self.pseudonyms.scope == Scope::TicketOnly => {
+                            // The ticket's own parts alone: its signature and `<token>`.
+                            for value in ticket_secrets(text) {
+                                self.pseudonyms.remember_varied_text(
+                                    value.expose().as_bytes(),
+                                    MIN_SCANNED_TICKET_VALUE,
+                                );
+                            }
+                        }
                         Some((text, Ok(identity))) => {
                             self.pseudonyms.account_id(identity.account_id);
                             self.pseudonyms.email(identity.email.expose());
@@ -1106,7 +1184,7 @@ impl Ctx<'_, '_> {
                 "{path}.{}",
                 fd.map_or_else(|| format!("#{}", raw.num), |f| f.name.clone())
             );
-            let class = field_class(def, fd, floor);
+            let class = self.class_of(def, fd, floor);
             let kind = fd.map(|f| &f.kind);
             let rewritten = match (&raw.value, fd, def) {
                 (RawValue::Struct(_) | RawValue::List(_), _, _) => {
@@ -1128,7 +1206,7 @@ impl Ctx<'_, '_> {
                     Some(self.rewrite_sensitive(class, fd, kind, &raw.value, &fpath))
                 }
                 (RawValue::Bytes(bytes), Some(_), _)
-                    if marked_codec(self.schema, kind).is_some() =>
+                    if self.blob_parts() && marked_codec(self.schema, kind).is_some() =>
                 {
                     self.rewrite_marked_blob(kind, bytes, &fpath)
                 }
@@ -1229,7 +1307,9 @@ impl Ctx<'_, '_> {
             _ if class.is_sensitive() => {
                 Some(self.rewrite_sensitive(class, None, kind, item, path))
             }
-            (RawValue::Bytes(bytes), _) if marked_codec(self.schema, kind).is_some() => {
+            (RawValue::Bytes(bytes), _)
+                if self.blob_parts() && marked_codec(self.schema, kind).is_some() =>
+            {
                 self.rewrite_marked_blob(kind, bytes, path)
             }
             _ => Some(self.rewrite_unmarked_value(item, path, depth, kind.is_none())),
@@ -1356,8 +1436,18 @@ impl Ctx<'_, '_> {
         if let Ok(text) = std::str::from_utf8(original)
             && let Ok(identity) = GlyphTicket::parse(text)
         {
-            let account = self.pseudonyms.account_id(identity.account_id);
-            let email = self.pseudonyms.email(identity.email.expose());
+            // Under Scope::TicketOnly the placeholder carries a fixed placeholder identity, which
+            // nothing learns: the real account id and email stay everywhere else.
+            let (account, email) = match self.pseudonyms.scope {
+                Scope::Full => (
+                    self.pseudonyms.account_id(identity.account_id),
+                    self.pseudonyms.email(identity.email.expose()),
+                ),
+                Scope::TicketOnly => (
+                    ACCOUNT_PSEUDONYM_BASE,
+                    TICKET_ONLY_PLACEHOLDER_EMAIL.to_owned(),
+                ),
+            };
             let minted = mint_local_ticket(account, &email, REDACTED_TICKET_EXPIRY);
             let replacement = if GlyphTicket::split(text).signature.is_some() {
                 minted.text()

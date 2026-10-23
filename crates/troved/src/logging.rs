@@ -406,7 +406,7 @@ mod tests {
     #[test]
     fn the_exemptions_are_the_configured_paths() {
         let text = format!(
-            "install:\n  path: {SMOKE_DB}/Live\nlisten:\n  as: [127.0.0.1:6560]\n  world: [127.0.0.1]\nworld:\n  public_world_address: 127.0.0.1\nstore:\n  db_path: {SMOKE_DB}\n"
+            "install:\n  path: {SMOKE_DB}/Live\nlisten:\n  as: [127.0.0.1:6560]\n  world: [127.0.0.1]\nworld:\n  public_world_address: 127.0.0.1\n  entry_content: /var/lib/troved/hub.world-shared.jsonl\nstore:\n  db_path: {SMOKE_DB}\n"
         );
         let config = Config::parse(&text, "test.yaml").unwrap();
         let exempt = Exemptions::from_config(Path::new("/etc/troved/troved.yaml"), &config);

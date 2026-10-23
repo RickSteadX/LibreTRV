@@ -16,10 +16,10 @@
 //! Every queued item is either awaited by its sender (one per connection or admin request) or one
 //! of a session's bounded ticks, so the queue stays small whatever the clients do. Between items,
 //! and at least every [`FLUSH_TICK`], the thread writes the world edits that are due
-//! (`Registry::flush_due`), and every [`crate::world::mobs::TICK`] the spawned mobs think
-//! (`WorldHost::think`). [`StoreActor::shutdown`] runs everything already queued, writes every
-//! unsaved world change (`Registry::flush_all`), then closes the database (SQLite checkpoints the
-//! WAL on close).
+//! (`Registry::flush_due`), and every [`trove_world::mobs::TICK`] it runs trove-world's tick
+//! (`WorldHost::think`, which calls `Registry::tick`: the mobs think, players heal, worn blocks
+//! regrow). [`StoreActor::shutdown`] runs everything already queued, writes every unsaved world
+//! change (`Registry::flush_all`), then closes the database (SQLite checkpoints the WAL on close).
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -30,9 +30,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tracing::{debug, error};
 use trove_store::Store;
+use trove_world::mobs::TICK as THINK_PERIOD;
 
 use crate::world::host::{Tick, WorldHost};
-use crate::world::mobs::TICK as THINK_PERIOD;
 
 /// How often the store thread writes the world edits that are due, at the latest.
 pub(crate) const FLUSH_TICK: Duration = Duration::from_secs(1);
