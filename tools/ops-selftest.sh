@@ -294,6 +294,9 @@ test_static() {
 	check "dnsmasq template: one address= line per name" test "$rendered" == "$want"
 	rendered=$(sed -nE 's#^local=/([^/]+)/$#\1#p' "$REPO/dns/dnsmasq-troveps.conf.template" | LC_ALL=C sort)
 	check "dnsmasq template: one local= line per name" test "$rendered" == "$want"
+	rendered=$(awk '/# BEGIN names/ { on = 1; next } /# END names/ { on = 0 } on { gsub(/[\r\047 ]/, ""); if ($0 != "") print }' "$REPO/tools/redirect.bat" | LC_ALL=C sort)
+	check "redirect.bat lists exactly dns/hostnames.txt" test "$rendered" == "$want"
+	check "redirect.bat has CRLF line ends" bash -c "! grep -q \$'[^\r]\$' '$REPO/tools/redirect.bat'"
 	check "dnsmasq template: no whole-domain entries" bash -c "! grep -qE '^(address|local)=/\\.' '$REPO/dns/dnsmasq-troveps.conf.template'"
 	if have dnsmasq; then
 		sed 's/@ADDR@/10.0.1.12/g' "$REPO/dns/dnsmasq-troveps.conf.template" >"$T/dnsmasq.conf"
