@@ -305,16 +305,21 @@ impl WorldHost {
             return Err(unspawnable);
         };
         // It moves over the blocks with its prefab's box and gravity, and a mob that shoots takes
-        // its range, keep-away and give-up from its prefab's behaviour and the rest from its shot.
+        // its range, keep-away, back-away chance and give-up from its prefab's behaviour and the
+        // rest from its shot.
         let attack = match (mob.shot, prefab.shooter) {
             (Some(shot), Some(shooter)) => MobAttack::Ranged(Ranged {
                 range: shooter.range,
                 keep_away: shooter.keep_away,
+                back_away: shooter.back_away,
                 give_up: Duration::from_secs_f64(shooter.give_up.max(0.0)),
                 period: shot.period,
                 wind_up: shot.wind_up,
                 speed: f32::from(shot.speed),
                 flight: shot.lifetime + Duration::from_secs(1),
+                walk_slow: shot.walk_slow,
+                cast: shot.cast,
+                cast_slow: shot.cast_slow,
             }),
             _ => MobAttack::Melee,
         };

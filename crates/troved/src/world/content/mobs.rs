@@ -234,20 +234,23 @@ pub struct MobPrefab {
 /// takes them (FACT, docs/research/s8-mob-attacks.md section 8.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shooter {
-    /// Field 0: it backs away from a target nearer than this, in blocks.
+    /// Field 0: a target nearer than this, in blocks, may be backed away from.
     pub keep_away: f32,
     /// Field 1: it shoots at a target this near, in blocks.
     pub range: f32,
     /// Field 2: its chase ends this long after the aggro, in seconds.
     pub give_up: f64,
+    /// Field 3: the chance that a pick of its tactic with a target that near backs away.
+    pub back_away: f32,
 }
 
 impl Shooter {
-    /// The firefly's (OBSERVED in its prefab: 8, 12 and 10.0).
+    /// The firefly's (OBSERVED in its prefab: 8, 12, 10.0 and 0.2).
     pub const FIREFLY: Self = Self {
         keep_away: 8.0,
         range: 12.0,
         give_up: 10.0,
+        back_away: 0.2,
     };
 }
 
@@ -442,6 +445,7 @@ fn shooter(behaviour: &Val) -> Option<Shooter> {
         keep_away: float(0).unwrap_or(Shooter::FIREFLY.keep_away),
         range: float(1).unwrap_or(Shooter::FIREFLY.range),
         give_up,
+        back_away: float(3).unwrap_or(Shooter::FIREFLY.back_away),
     })
 }
 

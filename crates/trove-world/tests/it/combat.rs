@@ -636,6 +636,7 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
 
 #[test]
 fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
+    use trove_world::mobs::{AIM_HEIGHT, BULLET_REACH};
     use trove_world::{MobAttack, Ranged};
 
     let mut t = Harness::new();
@@ -649,10 +650,20 @@ fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
         .unwrap()
         .mobs[0]
         .entity;
+    let her = t
+        .registry
+        .instance(t.hub)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
     // Beside her it shoots; the bullet leaves it with an id of its own, hits her, and is gone
-    // the tick after the hit.
+    // the tick after the hit. In the hit's tick it is told the velocity along its way that takes
+    // it to her within the tick, as the official server told its bullets.
     let mut now = start;
     let (mut shot, mut hit, mut gone) = (None, None, None);
+    let mut flying = None;
+    let mut stopped = None;
     while now < start + Duration::from_secs(5) && gone.is_none() {
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
@@ -661,13 +672,18 @@ fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
                     mob: by,
                     kind,
                     bullet,
+                    position,
                     velocity,
-                    ..
                 } if shot.is_none() => {
                     assert_eq!((by, kind.as_str()), (mob, "firefly"));
                     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
                     assert!((speed - Ranged::FIREFLY.speed).abs() < 1e-3);
                     shot = Some((bullet, now));
+                    flying = Some((position, velocity));
+                }
+                WorldEvent::BulletStopped { bullet, velocity } => {
+                    assert_eq!(Some(bullet), shot.map(|(bullet, _)| bullet));
+                    stopped = Some((velocity, now));
                 }
                 WorldEvent::PlayerHurt {
                     attacker,
@@ -691,6 +707,31 @@ fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
     let flight = Duration::from_secs_f32(Ranged::FIREFLY.range / Ranged::FIREFLY.speed) + TICK;
     assert!(hit_at - shot_at <= flight, "{:?}", hit_at - shot_at);
     assert_eq!(gone, Some(hit_at + TICK), "gone the tick after its hit");
+    let (last, told_at) = stopped.expect("its last velocity");
+    assert_eq!(told_at, hit_at, "told in its hit's tick");
+    let (from, velocity) = flying.unwrap();
+    // Along its way, no faster than it flew, and ending a tick later within reach of her middle.
+    let along = (0..3).map(|i| last[i] * velocity[i]).sum::<f32>();
+    let cross = [
+        last[1] * velocity[2] - last[2] * velocity[1],
+        last[2] * velocity[0] - last[0] * velocity[2],
+        last[0] * velocity[1] - last[1] * velocity[0],
+    ];
+    assert!(
+        along >= 0.0 && cross.iter().all(|axis| axis.abs() < 1e-2),
+        "{last:?}"
+    );
+    let flown = (hit_at - shot_at).as_secs_f32();
+    let tick = TICK.as_secs_f32();
+    let end: Vec<f32> = (0..3)
+        .map(|i| from[i] + velocity[i] * flown + last[i] * tick)
+        .collect();
+    let middle = [her.x, her.y + AIM_HEIGHT, her.z];
+    let off = (0..3)
+        .map(|i| (end[i] - middle[i]).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    assert!(off <= BULLET_REACH + 1e-3, "{off} from her middle");
     assert!(
         bullet.0 > mob.0 + 1,
         "after the mob's own and its ability's ids"
@@ -732,6 +773,8 @@ fn a_bullet_that_misses_flies_its_time_out() {
                     gone = Some(now);
                 }
                 WorldEvent::PlayerHurt { .. } => panic!("the bullet hit"),
+                // It stops nowhere: no last velocity, the client carries it on.
+                WorldEvent::BulletStopped { .. } => panic!("the bullet stopped"),
                 _ => {}
             }
         }

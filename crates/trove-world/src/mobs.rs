@@ -45,14 +45,46 @@
 //!
 //! A mob whose behaviour is `shooterBasic` (the firefly's) attacks from afar ([`MobAttack::Ranged`]),
 //! by the client's `shootattack` state (FACT, the 103-457 exe; docs/research/s8-mob-attacks.md
-//! section 8.2): it chases its target until it is within [`Ranged::range`], then circles it at a
-//! right angle to the line between them, left or right, and backs away from one nearer than
-//! [`Ranged::keep_away`]. Every [`Ranged::period`] it shoots (`UseItemInSlot`, as a swing), and
-//! [`Ranged::wind_up`] later its bullet leaves it (`Act::Shoot`) from [`MUZZLE_HEIGHT`] above its
-//! feet towards the target's middle, at [`Ranged::speed`] (OBSERVED, s8-mob-attacks section 3).
-//! The bullet is the instance's ([`crate::Instance`]): it hits its target when its path passes
-//! within [`BULLET_REACH`] of the target's middle, stops at a block, and is gone after
-//! [`Ranged::flight`]; its hit lands as a swing's does. A chase ends [`Ranged::give_up`] after the
+//! section 8.2): out of [`Ranged::range`] it runs at its target. Within it, it fights by a tactic
+//! it picks anew every [`TACTIC_PERIOD`]: it stands facing the target, or circles it, left or
+//! right, at a right angle to the line between them, by weights of 1 each, the circling's
+//! multiplied by [`CIRCLE_DECAY`] each time it is picked and back to 1 when standing is; and when
+//! the target is nearer than [`Ranged::keep_away`], with the chance [`Ranged::back_away`] it backs
+//! away instead, for as long as the target stays that near. It circles along chords of its
+//! circle, each turned [`STEER_ANGLE`] from the last, so that it stays at its distance between two
+//! courses (ours: the official mob turned its course every tick).
+//!
+//! The client moves a mob forward along its facing, at the speed its stats and modifiers give it,
+//! whatever its locomotion state (FACT, the 103-457 exe: for a creature, entity kind 0x2C,
+//! `FUN_140778750` sets the motion input straight ahead in every state; docs/research/
+//! s8-mob-attacks.md section 8.2). So a moving shooter faces its way, and its pace goes out with
+//! it (`Act::Pace`): it runs at its target out of range, its walking slow off, and walks round it
+//! or away from it, the slow on at [`Ranged::walk_slow`]. Each shot slows it by
+//! [`Ranged::cast_slow`] for [`Ranged::cast`] on top of that, moving or not (`Act::Cast`), and a
+//! moving shooter's velocity goes out anew as the shot's slow comes and goes (OBSERVED: the
+//! firefly's ×0.4 and ×0.6, 2.72 and 1.63 blocks/s). Each change of one slow says how the other
+//! stands, so that the host can count the modifiers, and a give-up ends a shot's slow before its
+//! own comes. While it fights it looks at its target (`Act::Move`'s
+//! `look`), which the host sends as its locomotion state, where it looks against where it faces;
+//! the client shows a creature's state by its animation and a turn of its model (FACT, the same
+//! function: 6 walks backwards with the model turned round, 8 stands with the model turned to the
+//! target of its `shootattack` state, and the rest walk forwards with the upper body aimed at it;
+//! the official firefly circled with 0 or 4, OBSERVED). It shoots on its way, as the official
+//! firefly did: the client turns a standing mob's model to its target only when its state
+//! changes (FACT), and a build that stopped at each shot and set off again after it showed the
+//! firefly sideways in its shots and at times without its model after them (the owner's video of
+//! 2026-10-25). The client turns them only at a state that comes in while its `shootattack` state
+//! is on, which it starts at its own AI tick after the chase's update; so a shooter keeps its course
+//! for [`ENGAGE`] after its chase begins. Standing, it faces its target. Every [`Ranged::period`] in
+//! range it shoots
+//! (`UseItemInSlot`, as a swing), and [`Ranged::wind_up`] later its bullet leaves it
+//! (`Act::Shoot`) from [`MUZZLE_HEIGHT`] above its feet towards the target's middle, at
+//! [`Ranged::speed`] (OBSERVED, s8-mob-attacks section 3).
+//! The bullet is the instance's ([`crate::Instance`]), its way checked a tick ahead: it hits its
+//! target when its path passes within [`BULLET_REACH`] of the target's middle and stops at a
+//! block, told then the velocity that takes it there in a tick, and is gone a tick later or after
+//! [`Ranged::flight`] (OBSERVED, the official server's `SetVelocity` and removal); its hit lands
+//! as a swing's does. A chase ends [`Ranged::give_up`] after the
 //! aggro or the last shot (FACT, the state's own time; restarting it at a shot is ours, as a
 //! swing restarts a melee mob's).
 //!
@@ -215,6 +247,23 @@ pub const AIM_HEIGHT: f32 = 0.55;
 /// A bullet whose path passes this near its target's middle hits it, in blocks; ours.
 pub const BULLET_REACH: f32 = 0.8;
 
+/// A shooting mob picks its tactic anew this often (FACT: the `shootattack` state's 6 s timer,
+/// `FUN_140612be0`; module docs, "Shooters").
+pub const TACTIC_PERIOD: Duration = Duration::from_secs(6);
+
+/// Each pick of circling multiplies circling's weight by this, and a pick of standing sets it back
+/// to 1 (FACT: `FUN_14061e570`).
+pub const CIRCLE_DECAY: f32 = 0.7;
+
+/// A shooting mob keeps its course this long after its chase begins, so that the client's
+/// `shootattack` state is on, with its target's middle, before its first locomotion change: the
+/// client starts the state at its own AI tick after the chase's update, and turns a creature's model
+/// and upper body to that target only as a locomotion state comes in (FACT, module docs). The real
+/// client showed a firefly that circled in the aggro's frame sideways until its next change (ours,
+/// seen with a debugger on 2026-10-25); the official firefly's first move came 2 ticks after its
+/// aggro (OBSERVED 0.081 s), and this is longer for a slow client frame.
+pub const ENGAGE: Duration = Duration::from_millis(250);
+
 /// How a mob attacks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MobAttack {
@@ -230,9 +279,12 @@ pub struct Ranged {
     /// It shoots at a target this near (3D), and chases one farther away, in blocks (FACT: the
     /// `shootattack` state's +0x180, `shooterBasic` field 1; the firefly's 12).
     pub range: f32,
-    /// It backs away from a target nearer than this, in blocks (FACT: the state's +0x150,
+    /// A target nearer than this, in blocks, may be backed away from (FACT: the state's +0x150,
     /// `shooterBasic` field 0; the firefly's 8).
     pub keep_away: f32,
+    /// The chance that a pick of its tactic with the target that near backs away (FACT: the
+    /// state's +0x1B0, `shooterBasic` field 3; the firefly's 0.2).
+    pub back_away: f32,
     /// A chase ends this long after its aggro or its last shot (FACT: the state's +0x120,
     /// `shooterBasic` field 2; the firefly's 10 s).
     pub give_up: Duration,
@@ -245,6 +297,16 @@ pub struct Ranged {
     /// How long a bullet flies at most (FACT: the client removes a projectile its lifetime plus 1 s
     /// after its spawn, and the firefly's bullets get a lifetime of 1 s).
     pub flight: Duration,
+    /// Its walking slow in a fight: round its target or away from it, it walks at
+    /// [`CHASE_SPEED`] times this (OBSERVED: the firefly's ×0.4, 2.72 blocks/s, where its
+    /// activation's and a give-up's slow is ×0.3).
+    pub walk_slow: f32,
+    /// How long each shot slows it, from the shot (OBSERVED: the firefly's 0.84 to 0.85 s, four
+    /// shots).
+    pub cast: Duration,
+    /// The slow of a shot while it lasts, on top of its walking slow (OBSERVED: the firefly's
+    /// ×0.6, 1.63 blocks/s).
+    pub cast_slow: f32,
 }
 
 impl Ranged {
@@ -252,11 +314,15 @@ impl Ranged {
     pub const FIREFLY: Self = Self {
         range: 12.0,
         keep_away: 8.0,
+        back_away: 0.2,
         give_up: Duration::from_secs(10),
         period: Duration::from_millis(2000),
         wind_up: Duration::from_millis(525),
         speed: 45.0,
         flight: Duration::from_secs(2),
+        walk_slow: 0.4,
+        cast: Duration::from_millis(850),
+        cast_slow: 0.6,
     };
 }
 
@@ -382,10 +448,11 @@ pub fn mob_place(at: Position, offset: [f32; 3]) -> ([f32; 3], [i32; 3], f32) {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Act {
     /// The mob turns to `yaw` and moves at `velocity` from `position` (a zero velocity: it stops
-    /// there).
+    /// there), looking towards `look` (module docs, "Shooters"; `yaw` when it looks ahead).
     Move {
         position: [f32; 3],
         yaw: f32,
+        look: f32,
         velocity: [f32; 3],
     },
     /// The mob turns where it stands.
@@ -402,6 +469,13 @@ pub(crate) enum Act {
     State(MobState),
     /// The mob swings at the player entity `target`, facing it; a shooting mob shoots at it.
     Swing { target: EntityId },
+    /// A shooting mob's pace changes: it runs (its walking slow off, `None`), or it walks round
+    /// its target or away from it (`Some` slow); `casting` says whether a shot's slow is on
+    /// beside it ([`Act::Cast`]).
+    Pace { slow: Option<f32>, casting: bool },
+    /// A shooting mob's shot slows it (`Some` slow) or stops slowing it (`None`); `walking` says
+    /// whether its walking slow is on beside it ([`Act::Pace`]).
+    Cast { slow: Option<f32>, walking: bool },
     /// A shooting mob's bullet leaves it from `from` at `velocity`, towards `target`.
     Shoot {
         target: EntityId,
@@ -440,6 +514,18 @@ enum State {
     Dead,
 }
 
+/// How a shooting mob fights while its target is in range (module docs, "Shooters"; the
+/// `shootattack` state's sub-states 0 to 2, FACT).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tactic {
+    /// It stands, facing its target.
+    Stand,
+    /// It circles its target, 1 to the left of the line to it, -1 to the right.
+    Circle(f32),
+    /// It backs away from a target nearer than its keep-away.
+    BackAway,
+}
+
 /// One mob's mind (module docs).
 #[derive(Debug, Clone)]
 pub(crate) struct Brain {
@@ -466,8 +552,23 @@ pub(crate) struct Brain {
     swing: Option<(Instant, EntityId)>,
     /// How it attacks ([`MobSeed`]).
     attack: MobAttack,
-    /// Which way a shooting mob circles its target: 1 to its left, -1 to its right.
-    circle: f32,
+    /// A shooting mob's tactic in range, until when it holds, and circling's weight in its next
+    /// pick (module docs, "Shooters").
+    tactic: Tactic,
+    tactic_until: Instant,
+    circle_weight: f32,
+    /// Whether the players were last told it runs (its chase, the walking modifier off) rather
+    /// than walks (its birth's activation and a give-up, the modifier on).
+    running: bool,
+    /// Where a shooting mob looks while it fights: its target's bearing (module docs,
+    /// "Shooters"); `None` when it looks ahead.
+    look: Option<f32>,
+    /// Until when a shooting mob's last shot slows it ([`Ranged::cast`]).
+    cast_until: Option<Instant>,
+    /// When its chase began, aggro or provoked ([`ENGAGE`]).
+    fight_from: Instant,
+    /// The ground speed it was last told to move at.
+    told_speed: f32,
     /// When its chase began or it last swung.
     engaged: Instant,
     /// Its place around its target while others chase the same one ([`surround_offset`]).
@@ -513,11 +614,14 @@ impl Brain {
             engaged: now,
             place: None,
             attack: seed.attack,
-            circle: if entity.0.is_multiple_of(2) {
-                1.0
-            } else {
-                -1.0
-            },
+            tactic: Tactic::Stand,
+            tactic_until: now,
+            circle_weight: 1.0,
+            running: false,
+            look: None,
+            cast_until: None,
+            fight_from: now,
+            told_speed: 0.0,
             bounds: seed.bounds,
             gravity: seed.gravity,
             grounded: true,
@@ -551,6 +655,11 @@ impl Brain {
         self.yaw
     }
 
+    /// The way it looks: its target's bearing while it shoots, else the way it faces.
+    pub(crate) fn look(&self) -> f32 {
+        self.look.unwrap_or(self.yaw)
+    }
+
     /// Whether it is moving.
     pub(crate) fn moving(&self) -> bool {
         self.velocity != [0.0; 3]
@@ -575,6 +684,21 @@ impl Brain {
             State::Dead => Some(MobState::Dead),
             State::Idle | State::Walk => None,
         }
+    }
+
+    /// A fighting shooter's slows as the players were last told them, beyond its chase's state:
+    /// its walking slow while it walks, and a shot's slow while one lasts (module docs,
+    /// "Shooters"); `None` for any other mob. What a player who comes later must be told.
+    pub(crate) fn shown_slows(&self) -> Option<(Option<f32>, Option<f32>)> {
+        let MobAttack::Ranged(ranged) = self.attack else {
+            return None;
+        };
+        matches!(self.state, State::Chase { .. }).then(|| {
+            (
+                (!self.running).then_some(ranged.walk_slow),
+                self.cast_until.map(|_| ranged.cast_slow),
+            )
+        })
     }
 
     /// Its place around its target from now on, when others chase the same one
@@ -604,6 +728,8 @@ impl Brain {
             self.since = now;
             self.state = State::Dead;
             self.swing = None;
+            self.look = None;
+            self.cast_until = None;
             return Some(Hurt {
                 health: 0.0,
                 died: true,
@@ -612,7 +738,10 @@ impl Brain {
         }
         let provoked = !matches!(self.state, State::Chase { .. });
         if provoked {
+            // The hit's frame tells the chase, the walking modifier off with it.
             self.state = State::Chase { target: attacker };
+            self.running = true;
+            self.fight_from = now;
         }
         self.engaged = now;
         Some(Hurt {
@@ -644,8 +773,10 @@ impl Brain {
                 if let Some(target) = self.aggro(here, players) {
                     self.state = State::Chase { target };
                     self.engaged = now;
+                    self.fight_from = now;
                     self.next_swing = self.next_swing.max(now);
                     acts.push(Act::State(MobState::Chase { target }));
+                    self.running = true;
                     self.chase(now, here, players, &mut acts);
                 } else if now >= self.next_think {
                     self.next_think = now + WANDER_THINK;
@@ -838,8 +969,17 @@ impl Brain {
                 && distance(here, self.home) <= LEASH_RADIUS
         }) else {
             self.swing = None;
+            self.look = None;
+            if self.cast_until.take().is_some() {
+                // Its shot's slow goes before the give-up's slow comes (module docs, "Shooters").
+                acts.push(Act::Cast {
+                    slow: None,
+                    walking: !self.running,
+                });
+            }
             self.state = State::Return;
             acts.push(Act::State(MobState::GiveUp));
+            self.running = false;
             self.head_for(now, here, self.home, WALK_SPEED, acts);
             return;
         };
@@ -926,33 +1066,113 @@ impl Brain {
                 }
             }
         }
+        if self.cast_until.is_some_and(|until| now >= until) {
+            self.cast_until = None;
+            acts.push(Act::Cast {
+                slow: None,
+                walking: !self.running,
+            });
+        }
         let away = distance_3d(here, at);
         if away <= ranged.range && now >= self.next_swing {
             self.next_swing = now + ranged.period;
             self.engaged = now;
             self.swing = Some((now + ranged.wind_up, target));
             acts.push(Act::Swing { target });
+            // Each shot slows it for a while, moving or not (OBSERVED, module docs).
+            if self.cast_until.is_none() {
+                acts.push(Act::Cast {
+                    slow: Some(ranged.cast_slow),
+                    walking: !self.running,
+                });
+            }
+            self.cast_until = Some(now + ranged.cast);
         }
+        if now >= self.tactic_until {
+            self.pick_tactic(now, away, ranged);
+        }
+        // It shoots on its way, as the official one did: a stop and a start at each shot would
+        // change its locomotion state twice in the shot (module docs, "Shooters").
         let towards = yaw_to(here, at);
-        let (heading, speed) = if away > ranged.range {
-            (towards, CHASE_SPEED)
-        } else if away < ranged.keep_away {
-            (towards + std::f32::consts::PI, WALK_SPEED)
+        self.look = Some(towards);
+        // Its course holds until the client's state is ready to show its first change.
+        if now < self.fight_from + ENGAGE {
+            return;
+        }
+        // Its way and its pace; it faces its way.
+        let walk = CHASE_SPEED * ranged.walk_slow;
+        let way = if self.tactic == Tactic::BackAway {
+            if away < ranged.keep_away {
+                // It backs away for as long as the target stays near (FACT).
+                self.tactic_until = now + TACTIC_PERIOD;
+                Some((towards + std::f32::consts::PI, walk))
+            } else {
+                // Far enough: it picks again at the next tick (FACT).
+                self.tactic_until = now;
+                None
+            }
+        } else if away > ranged.range {
+            Some((towards, CHASE_SPEED))
         } else {
-            (
-                towards + self.circle * std::f32::consts::FRAC_PI_2,
-                WALK_SPEED,
-            )
+            match self.tactic {
+                // Along the chord of its circle.
+                Tactic::Circle(side) => Some((
+                    towards + side * (std::f32::consts::FRAC_PI_2 - STEER_ANGLE / 2.0),
+                    walk,
+                )),
+                Tactic::Stand | Tactic::BackAway => None,
+            }
+        };
+        let Some((heading, pace)) = way else {
+            self.face(now, here, at, acts);
+            return;
+        };
+        // A shot's slow on top of its pace.
+        let casting = self.cast_until.is_some();
+        let speed = if casting {
+            pace * ranged.cast_slow
+        } else {
+            pace
         };
         let velocity = [heading.sin() * speed, 0.0, heading.cos() * speed];
         let course = self.velocity[0].atan2(self.velocity[2]);
-        let off = angle_between(heading, course).max(angle_between(towards, self.yaw));
+        let off = angle_between(heading, course);
         let due = now.saturating_duration_since(self.steered) >= STEER_PERIOD;
         let held = self.held.is_some();
-        if (!self.moving() && !held) || ((due || held) && off > STEER_ANGLE) {
-            // It faces its target whichever way it goes, as the official shooters turned to theirs.
-            self.yaw = towards;
+        let running = pace > walk;
+        if (!self.moving() && !held)
+            || ((due || held) && off > STEER_ANGLE)
+            || running != self.running
+            || (speed - self.told_speed).abs() > 1e-3
+        {
+            if running != self.running {
+                self.running = running;
+                acts.push(Act::Pace {
+                    slow: (!running).then_some(ranged.walk_slow),
+                    casting,
+                });
+            }
+            // It faces its way: the client moves it along its facing (module docs, "Shooters").
+            self.yaw = heading;
             self.set_motion(now, here, velocity, acts);
+        }
+    }
+
+    /// A shooting mob's pick of its tactic (FACT, `FUN_14061e570`; module docs, "Shooters"),
+    /// which holds [`TACTIC_PERIOD`].
+    fn pick_tactic(&mut self, now: Instant, away: f32, ranged: Ranged) {
+        self.tactic_until = now + TACTIC_PERIOD;
+        if away < ranged.keep_away && self.unit() < ranged.back_away {
+            self.tactic = Tactic::BackAway;
+            return;
+        }
+        if self.unit() * (1.0 + self.circle_weight) < 1.0 {
+            self.tactic = Tactic::Stand;
+            self.circle_weight = 1.0;
+        } else {
+            let side = if self.unit() < 0.5 { 1.0 } else { -1.0 };
+            self.tactic = Tactic::Circle(side);
+            self.circle_weight *= CIRCLE_DECAY;
         }
     }
 
@@ -1001,9 +1221,11 @@ impl Brain {
         self.since = now;
         self.steered = now;
         self.told_position = now;
+        self.told_speed = velocity[0].hypot(velocity[2]);
         acts.push(Act::Move {
             position: at,
             yaw: self.yaw,
+            look: self.look.unwrap_or(self.yaw),
             velocity,
         });
     }
@@ -1374,20 +1596,301 @@ mod tests {
         assert!(velocity[0] > 0.0, "towards +x: {velocity:?}");
     }
 
+    /// The speed of `velocity` on the ground plane.
+    fn ground_speed(velocity: [f32; 3]) -> f32 {
+        velocity[0].hypot(velocity[2])
+    }
+
     #[test]
-    fn a_shooter_circles_its_target_in_range_and_backs_away_from_a_near_one() {
+    fn a_shooter_in_range_never_runs_at_a_target_that_stands_still() {
+        // The owner's check of 2026-10-25: a firefly that circled its target all the time drifted
+        // out of its range and ran back in, again and again.
         let start = Instant::now();
-        // At 10 blocks, between 8 and 12: across the line to the player, facing it.
         let mut brain = shooter([0.5, 85.0, 0.5], start);
-        let acts = run(&mut brain, start, 0.2, &[(PLAYER, [10.5, 85.0, 0.5])]);
-        let (_, velocity) = moves(&acts)[0];
-        assert!(velocity[0].abs() < 1e-3 && (velocity[2].abs() - WALK_SPEED).abs() < 1e-3);
-        assert!((brain.yaw() - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
-        // At 5 blocks, nearer than 8: straight away from it.
+        let player = [10.5, 85.0, 0.5];
+        let mut acts = Vec::new();
+        for step in 1..=1500u32 {
+            let now = start + TICK * step;
+            acts.extend(brain.think(now, &[(PLAYER, player)], &flat()));
+            // It keeps its distance, inside its range.
+            let away = distance(brain.position(now), player);
+            assert!((9.5..=10.5).contains(&away), "{away} at {step}");
+        }
+        let speeds: Vec<f32> = acts
+            .iter()
+            .filter_map(|act| match act {
+                Act::Move { velocity, .. } => Some(ground_speed(*velocity)),
+                _ => None,
+            })
+            .collect();
+        // Never at the chase speed; both standing (stops, turns) and circling, at its walking
+        // pace and, in a shot, at the shot's slower one.
+        let walk = CHASE_SPEED * Ranged::FIREFLY.walk_slow;
+        assert!(
+            speeds.iter().all(|speed| *speed <= walk + 1e-3),
+            "{speeds:?}"
+        );
+        assert!(speeds.iter().any(|speed| (speed - walk).abs() < 1e-3));
+        assert!(
+            speeds
+                .iter()
+                .any(|speed| (speed - walk * Ranged::FIREFLY.cast_slow).abs() < 1e-3)
+        );
+        assert!(speeds.contains(&0.0) || acts.iter().any(|act| matches!(act, Act::Turn { .. })));
+        // And it shoots all the while, every 2 s.
+        let shots = acts
+            .iter()
+            .filter(|act| matches!(act, Act::Swing { .. }))
+            .count();
+        assert!((29..=31).contains(&shots), "{shots}");
+        // The client moves a mob along its facing (module docs, "Shooters"): moving, it faces its
+        // way, and it walks only once it told the players so (it ran at the aggro, the chase's
+        // pace). It looks at its target all the while.
+        let mut running = true;
+        for act in &acts {
+            match act {
+                Act::Pace { slow, .. } => running = slow.is_none(),
+                Act::Move {
+                    position,
+                    yaw,
+                    look,
+                    velocity,
+                } => {
+                    let bearing = yaw_to(*position, player);
+                    assert!(angle_between(*look, bearing) < 1e-3, "{look} {position:?}");
+                    if ground_speed(*velocity) > 0.0 {
+                        let heading = velocity[0].atan2(velocity[2]);
+                        assert!(angle_between(*yaw, heading) < 1e-3, "{yaw} {velocity:?}");
+                        assert!(!running, "walking while told it runs");
+                    }
+                }
+                _ => {}
+            }
+        }
+        // It shoots on its way, as the official firefly did: it stops only to stand, a tactic it
+        // picks at most every 6 s, never for a shot (the owner's check of the build that stopped
+        // at each shot and set off after it: the firefly turned sideways in its shots and at
+        // times showed no model after them). So some bullets leave it on the move.
+        let stops = acts
+            .iter()
+            .filter(
+                |act| matches!(act, Act::Move { velocity, .. } if ground_speed(*velocity) == 0.0),
+            )
+            .count();
+        assert!(stops <= 11, "{stops} stops");
+        let mut moving = false;
+        let mut on_the_move = 0;
+        for act in &acts {
+            match act {
+                Act::Move { velocity, .. } => moving = ground_speed(*velocity) > 0.0,
+                Act::Shoot { .. } if moving => on_the_move += 1,
+                _ => {}
+            }
+        }
+        assert!(on_the_move > 0, "every bullet left a standing mob");
+    }
+
+    #[test]
+    fn each_shot_slows_a_shooter_for_a_while_and_its_slows_go_out_as_they_stand() {
+        // The official firefly: from each shot (`UseItemInSlot`) its ability's slow, ×0.6, for
+        // 0.85 s, beside its walking slow of ×0.4; it moved at 1.63 blocks/s in it, 2.72 out of it.
+        let start = Instant::now();
         let mut brain = shooter([0.5, 85.0, 0.5], start);
-        let acts = run(&mut brain, start, 0.2, &[(PLAYER, [5.5, 85.0, 0.5])]);
-        let (_, velocity) = moves(&acts)[0];
-        assert!((velocity[0] + WALK_SPEED).abs() < 1e-3 && velocity[2].abs() < 1e-3);
+        let acts = run(&mut brain, start, 30.0, &[(PLAYER, [10.5, 85.0, 0.5])]);
+        let firefly = Ranged::FIREFLY;
+        let walk = CHASE_SPEED * firefly.walk_slow;
+        // The two slows as the players were last told them (the 0x0E modifiers): the aggro takes
+        // the walking one off, and each change says how the other one stands.
+        let (mut walking, mut casting) = (true, false);
+        let mut cast_from = None;
+        let mut swings = 0;
+        let mut casts = 0;
+        for (at, act) in &acts {
+            match act {
+                Act::State(MobState::Chase { .. }) => walking = false,
+                Act::State(MobState::GiveUp) => {
+                    assert!(!casting, "a give-up's slow beside a shot's");
+                    walking = true;
+                }
+                Act::Pace {
+                    slow,
+                    casting: told,
+                } => {
+                    assert_eq!(*told, casting, "at {at:?}");
+                    assert!(slow.is_none_or(|slow| slow == firefly.walk_slow));
+                    walking = slow.is_some();
+                }
+                Act::Cast {
+                    slow,
+                    walking: told,
+                } => {
+                    assert_eq!(*told, walking, "at {at:?}");
+                    match slow {
+                        Some(slow) => {
+                            assert_eq!(*slow, firefly.cast_slow);
+                            assert!(!casting);
+                            cast_from = Some(*at);
+                            casts += 1;
+                        }
+                        None => {
+                            let lasted = *at - cast_from.take().unwrap();
+                            assert!(lasted >= firefly.cast && lasted < firefly.cast + TICK);
+                        }
+                    }
+                    casting = slow.is_some();
+                }
+                Act::Swing { .. } => swings += 1,
+                Act::Move { velocity, .. } => {
+                    // Moving, it goes at its pace, slowed in a shot.
+                    let speed = ground_speed(*velocity);
+                    let pace = if casting { firefly.cast_slow } else { 1.0 };
+                    if speed > 0.0 {
+                        let expected = if walking { walk } else { CHASE_SPEED };
+                        assert!((speed - expected * pace).abs() < 1e-3, "{speed} at {at:?}");
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(swings >= 14, "{swings}");
+        assert_eq!(casts, swings);
+        // A give-up in a shot ends the shot's slow first.
+        let mut brain = shooter([0.5, 85.0, 0.5], start);
+        let fight = run(&mut brain, start, 0.2, &[(PLAYER, [10.5, 85.0, 0.5])]);
+        assert!(
+            fight
+                .iter()
+                .any(|(_, act)| matches!(act, Act::Cast { slow: Some(_), .. }))
+        );
+        let later = start + Duration::from_millis(200) + TICK;
+        let gone = brain.think(later, &[], &flat());
+        let cast_off = gone
+            .iter()
+            .position(|act| matches!(act, Act::Cast { slow: None, .. }));
+        let give_up = gone
+            .iter()
+            .position(|act| matches!(act, Act::State(MobState::GiveUp)));
+        assert!(cast_off.unwrap() < give_up.unwrap(), "{gone:?}");
+    }
+
+    #[test]
+    fn a_shooter_keeps_its_course_a_moment_after_its_chase_begins() {
+        // The real client turns a shooter's model and upper body to its target only at a
+        // locomotion change it receives once its `shootattack` state is on; a firefly that circled
+        // in its aggro's frame flew sideways until its next change (seen with a debugger,
+        // 2026-10-25). So its first move waits ENGAGE, in range or out of it, aggro or provoked.
+        for player in [[10.5, 85.0, 0.5], [13.0, 85.0, 0.5]] {
+            let start = Instant::now();
+            let mut brain = shooter([0.5, 85.0, 0.5], start);
+            let acts = run(&mut brain, start, 3.0, &[(PLAYER, player)]);
+            let chase = acts
+                .iter()
+                .find(|(_, act)| matches!(act, Act::State(MobState::Chase { .. })))
+                .map(|(at, _)| *at)
+                .unwrap();
+            let first = acts
+                .iter()
+                .find(|(_, act)| matches!(act, Act::Move { .. } | Act::Turn { .. }))
+                .map(|(at, _)| *at)
+                .unwrap();
+            assert!(
+                first >= chase + ENGAGE,
+                "{player:?}: {chase:?} then {first:?}"
+            );
+            assert!(first < chase + ENGAGE + TICK * 2, "{player:?}: {first:?}");
+        }
+        let start = Instant::now();
+        let mut brain = shooter([0.5, 85.0, 0.5], start);
+        let hit = start + Duration::from_millis(400);
+        assert!(brain.hurt(1.0, PLAYER, hit).unwrap().provoked);
+        let mut now = hit;
+        let mut first = None;
+        while first.is_none() {
+            now += TICK;
+            let acts = brain.think(now, &[(PLAYER, [10.5, 85.0, 0.5])], &flat());
+            if acts
+                .iter()
+                .any(|act| matches!(act, Act::Move { .. } | Act::Turn { .. }))
+            {
+                first = Some(now);
+            }
+        }
+        assert!(first.unwrap() >= hit + ENGAGE);
+    }
+
+    #[test]
+    fn a_shooter_runs_into_range_facing_its_target_then_walks() {
+        let start = Instant::now();
+        let mut brain = shooter([0.5, 85.0, 0.5], start);
+        // Out of range, then in: it runs at the player, then, circling or backing away, it is
+        // told to walk before it walks.
+        let acts = run(&mut brain, start, 6.0, &[(PLAYER, [13.5, 85.0, 0.5])]);
+        let first = acts
+            .iter()
+            .find_map(|(_, act)| match act {
+                Act::Move { yaw, velocity, .. } => Some((*yaw, *velocity)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            (first.0 - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+            "faces +x: {first:?}"
+        );
+        assert!((ground_speed(first.1) - CHASE_SPEED).abs() < 1e-3);
+        let walk = CHASE_SPEED * Ranged::FIREFLY.walk_slow;
+        let mut running = true;
+        for (_, act) in &acts {
+            match act {
+                Act::Pace { slow, .. } => running = slow.is_none(),
+                Act::Move { velocity, .. } => {
+                    let speed = ground_speed(*velocity);
+                    if speed > walk + 1e-3 {
+                        assert!(running, "running while told it walks");
+                    } else if speed > 0.0 {
+                        assert!(!running, "walking while told it runs");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_near_target_is_backed_away_from_now_and_then() {
+        let start = Instant::now();
+        let player = [5.5, 85.0, 0.5];
+        let mut backed = 0;
+        let mut other = 0;
+        // Many fireflies, each its own way: a pick with the target nearer than 8 backs away one
+        // time in five (FACT, shooterBasic field 3); the others stand or circle.
+        for n in 0..200 {
+            let seed = seed().with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+            let mut brain = Brain::new(EntityId(MOB.0 + n), [0.5, 85.0, 0.5], 0.0, &seed, start);
+            let acts = run(&mut brain, start + WAKE, 1.0, &[(PLAYER, player)]);
+            // Its first move, which it makes looking at the player: backing away, it looks behind
+            // it, which the client shows as walking backwards facing the player (module docs).
+            let first = acts.iter().find_map(|(_, act)| match act {
+                Act::Move {
+                    yaw,
+                    look,
+                    velocity,
+                    ..
+                } if ground_speed(*velocity) > 0.0 => Some((*yaw, *look, *velocity)),
+                _ => None,
+            });
+            match first {
+                Some((yaw, look, velocity)) if velocity[0] < 0.0 && velocity[2].abs() < 1e-3 => {
+                    assert!((angle_between(yaw, look) - std::f32::consts::PI).abs() < 1e-3);
+                    backed += 1;
+                }
+                _ => other += 1,
+            }
+        }
+        // One in five of the 200 picks, give or take.
+        assert!(
+            (20..=60).contains(&backed),
+            "backed {backed}, other {other}"
+        );
     }
 
     #[test]

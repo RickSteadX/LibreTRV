@@ -371,7 +371,7 @@ fn parsers_accept_the_official_delta_forms() {
     // nor a transform as an activation.
     let others = [
         activated,
-        entity_update(70_000, &[mob_motion_component(true)]),
+        entity_update(70_000, &[mob_motion_component(2)]),
         mob_state(70_000, MobState::Chase { target: 4242 }),
         mob_state(70_000, MobState::GiveUp),
         mob_state(70_000, MobState::Dead),

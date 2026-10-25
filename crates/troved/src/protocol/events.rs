@@ -33,7 +33,9 @@ use bytes::Bytes;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Blob, Message, RawField, RawMessage, RawValue};
 
-use super::entities::{entity_update, mob_motion_component, mob_position, yaw_quaternion};
+use super::entities::{
+    entity_update, mob_locomotion, mob_motion_component, mob_position, yaw_quaternion,
+};
 use crate::world::net_event::{self, Param};
 
 /// A `WORLD_NET_EVENT {0: actor, 1: params, 2: name, 4: constant}` from the server, the actor
@@ -311,7 +313,8 @@ pub fn set_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
 }
 
 /// A mob sets off from `position` facing `yaw` at `velocity`, or stops there (a zero velocity), in
-/// one frame: `SetRotationLocal`, `SetVelocity`, then an update of 0x58 and one of its transform.
+/// one frame: `SetRotationLocal`, `SetVelocity`, then an update of 0x58 with the locomotion state
+/// of where it looks, `look`, against that facing ([`mob_locomotion`]) and one of its transform.
 /// The official server sent the facing a tick before the velocity and the first transform about a
 /// second later (OBSERVED, s8-mob-motion section 4.1); troved sends all at once, with the position,
 /// so that every client starts the mob from the same place (ours).
@@ -320,13 +323,16 @@ pub fn mob_motion(
     entity: u64,
     position: [f32; 3],
     yaw: f32,
+    look: f32,
     velocity: [f32; 3],
 ) -> Vec<RawMessage> {
-    let moving = velocity != [0.0; 3];
     vec![
         rotation_local(entity, yaw),
         set_velocity(entity, velocity),
-        entity_update(entity, &[mob_motion_component(moving)]),
+        entity_update(
+            entity,
+            &[mob_motion_component(mob_locomotion(yaw, look, velocity))],
+        ),
         mob_position(entity, position, velocity, yaw),
     ]
 }

@@ -3286,14 +3286,34 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
     let firefly = protocol::mob("firefly").unwrap();
-    f.host.spawn_objects(alice, firefly, 1).unwrap();
+    let mob = f.host.spawn_objects(alice, firefly, 1).unwrap().entities[0].0;
     drain(&mut to_alice);
     drain(&mut to_bob);
-    // Beside Alice it shoots at her: Bob is shown the bullet as she is, its hit costs her health,
-    // and the bullet goes for both.
+    // The firefly's 0x0E updates: whether each adds a shot's slow (key 1) or removes it.
+    let cast = |message: &RawMessage| -> Option<bool> {
+        if message.type_id != wire::WorldEntityUpdate::TYPE_ID
+            || message.field(0)?.value.as_int()? != i128::from(mob)
+        {
+            return None;
+        }
+        let (_, stats) = update_components(message)
+            .into_iter()
+            .find(|(kind, _)| *kind == trove_entity::wires::STATS)?;
+        let added = [0x12, 0x00, 0x10, 0x10, 0x08, 0x24];
+        if stats.windows(added.len()).any(|window| window == added) {
+            Some(true)
+        } else {
+            stats.ends_with(&[0x16, 0x08, 0x1e]).then_some(false)
+        }
+    };
+    // Beside Alice it shoots at her: Bob is shown the bullet as she is, and the shot's slow on
+    // the firefly; its hit costs her health, the bullet is told the velocity that ends its way
+    // in the hit's frame, and it goes for both.
     let start = Instant::now();
     let mut now = start;
-    let (mut bullet, mut hit, mut gone) = (None, false, 0);
+    let (mut bullet, mut hit, mut stopped, mut gone) = (None, false, 0, 0);
+    // Per player, the shots' slows added and removed.
+    let mut slowed = [[0, 0], [0, 0]];
     while now < start + Duration::from_secs(4) && gone < 2 {
         now += mobs::TICK;
         f.host.think(now);
@@ -3308,13 +3328,31 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
                 if to_her && set_health(&message).is_some_and(|(entity, _)| entity == 41) {
                     hit = true;
                 }
+                if let Some((entity, velocity)) = set_velocity_of(&message)
+                    && Some(entity) == bullet
+                {
+                    let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    assert!(speed <= f32::from(protocol::FIREFLY_SHOT.speed) + 1e-3);
+                    stopped += 1;
+                }
                 if bullet.is_some() && reading::parse_object_despawn(&message) == bullet {
                     gone += 1;
+                }
+                if let Some(added) = cast(&message) {
+                    slowed[usize::from(!to_her)][usize::from(!added)] += 1;
                 }
             }
         }
     }
     assert!(bullet.is_some(), "a bullet");
     assert!(hit, "its hit");
+    assert_eq!(stopped, 2, "its last velocity for both");
     assert_eq!(gone, 2, "gone for both");
+    // Each shot's slow went out to both, and each that ended too: at most the last one is on.
+    assert_eq!(slowed[0], slowed[1]);
+    let [added, removed] = slowed[0];
+    assert!(
+        added >= 1 && (0..=1).contains(&(added - removed)),
+        "{slowed:?}"
+    );
 }

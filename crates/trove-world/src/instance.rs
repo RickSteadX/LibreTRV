@@ -1694,8 +1694,8 @@ impl Instance {
 
     /// What the player of `session`, who comes after the births, is shown of each live mob at
     /// `now`, in spawn order: its birth and its activation, then where it is and how it moves when
-    /// that is no longer where and how it was born, its AI state when it is not idle, and its
-    /// health when it is hurt.
+    /// that is no longer where and how it was born, its AI state when it is not idle, a fighting
+    /// shooter's slows, and its health when it is hurt.
     pub(crate) fn show_mobs(&self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for mob in self.mobs.iter().filter(|mob| mob.remove_at.is_none()) {
@@ -1709,11 +1709,30 @@ impl Instance {
                     mob: entity,
                     position,
                     yaw: mob.brain.yaw(),
+                    look: mob.brain.look(),
                     velocity: mob.brain.velocity(),
                 });
             }
             if let Some(state) = mob.brain.shown_state() {
                 show(WorldEvent::MobState { mob: entity, state });
+            }
+            // A fighting shooter's slows, after the chase's state took its walking slow off.
+            if let Some((walk, cast)) = mob.brain.shown_slows() {
+                if walk.is_some() {
+                    show(WorldEvent::MobPace {
+                        mob: entity,
+                        slow: walk,
+                        casting: false,
+                    });
+                }
+                if cast.is_some() {
+                    show(WorldEvent::MobCast {
+                        mob: entity,
+                        ability: mob.view.ability,
+                        slow: cast,
+                        walking: walk.is_some(),
+                    });
+                }
             }
             if mob.brain.health() < mob.view.max_health {
                 show(WorldEvent::MobHealth {
@@ -2085,14 +2104,27 @@ impl Instance {
                     Act::Move {
                         position,
                         yaw,
+                        look,
                         velocity,
                     } => WorldEvent::MobMoved {
                         mob: entity,
                         position,
                         yaw,
+                        look,
                         velocity,
                     },
                     Act::Turn { yaw } => WorldEvent::MobTurned { mob: entity, yaw },
+                    Act::Pace { slow, casting } => WorldEvent::MobPace {
+                        mob: entity,
+                        slow,
+                        casting,
+                    },
+                    Act::Cast { slow, walking } => WorldEvent::MobCast {
+                        mob: entity,
+                        ability: mob.view.ability,
+                        slow,
+                        walking,
+                    },
                     Act::Velocity { velocity } => WorldEvent::MobVelocity {
                         mob: entity,
                         velocity,
@@ -2121,7 +2153,8 @@ impl Instance {
         }
         self.mobs = mobs;
         // Last tick's bullets fly on before this tick's leave their mobs.
-        told.extend(self.fly_bullets(now, &mut hits));
+        let mut stops = Vec::new();
+        told.extend(self.fly_bullets(now, &mut hits, &mut stops));
         for (mob, kind, target, from, velocity) in shots {
             let bullet = self.ids.next();
             let flight = self
@@ -2173,18 +2206,29 @@ impl Instance {
         for (mob, target) in hits {
             events.extend(self.mob_hits(&sessions, mob, target, now, deaths));
         }
+        // A stopping bullet's last velocity after its hit, as the official frame had it.
+        events.extend(stops.into_iter().flat_map(|event: WorldEvent| {
+            sessions
+                .iter()
+                .map(move |&to| Outgoing::new(to, event.clone()))
+        }));
         events
     }
 
-    /// The bullets' part of the tick (crate::mobs, "Shooters"): each flies on from where it was at
-    /// the last tick; one whose path passed within [`BULLET_REACH`] of its target's middle hits it
-    /// (`hits`, landing as a swing does), one that met a block or flew its time out stops, and a
-    /// bullet that stopped last tick is gone now, as the official server removed a bullet in the
-    /// frame after its hit (OBSERVED, docs/research/s8-mob-attacks.md section 3).
+    /// The bullets' part of the tick (crate::mobs, "Shooters"). Each one's way is checked a tick
+    /// ahead, from where the last check ended: one whose path passes within [`BULLET_REACH`] of
+    /// its target's middle hits it now (`hits`, landing as a swing does), and one that meets a
+    /// block stops there; either is told the velocity that takes it to that point in a tick
+    /// (`stops`, [`WorldEvent::BulletStopped`]), and one that flew its time out stops where it is.
+    /// A bullet that stopped last tick is gone now. So the official server did it: the hit's
+    /// frame held the bullet's `SetVelocity` along its way, scaled down to the impact (5 of 5 of
+    /// the firefly's bullets), and its removal came in the next frame (OBSERVED,
+    /// docs/research/s8-mob-attacks.md section 8.2).
     fn fly_bullets(
         &mut self,
         now: Instant,
         hits: &mut Vec<(EntityId, EntityId)>,
+        stops: &mut Vec<WorldEvent>,
     ) -> Vec<WorldEvent> {
         if self.bullets.is_empty() {
             return Vec::new();
@@ -2206,21 +2250,29 @@ impl Instance {
                 });
                 return false;
             }
-            let (from, to) = (bullet.at(bullet.checked), bullet.at(now));
-            bullet.checked = now;
+            let ahead = now + crate::mobs::TICK;
+            let (from, to) = (bullet.at(bullet.checked), bullet.at(ahead));
+            bullet.checked = ahead;
+            let mut stop = |bullet: &mut Bullet, at: [f32; 3]| {
+                bullet.gone = Some(at);
+                stops.push(WorldEvent::BulletStopped {
+                    bullet: bullet.entity,
+                    velocity: bullet.velocity_to(now, at),
+                });
+            };
             if let Some(feet) = targets.get(&bullet.target) {
                 let middle = [feet[0], feet[1] + AIM_HEIGHT, feet[2]];
                 let (near, nearest) = nearest_on(from, to, middle);
                 if near <= BULLET_REACH {
                     hits.push((bullet.mob, bullet.target));
-                    bullet.gone = Some(nearest);
+                    stop(bullet, nearest);
                     return true;
                 }
             }
-            if let Some(stop) = first_block(from, to, &blocks) {
-                bullet.gone = Some(stop);
+            if let Some(at) = first_block(from, to, &blocks) {
+                stop(bullet, at);
             } else if now.saturating_duration_since(bullet.spawned) >= bullet.flight {
-                bullet.gone = Some(to);
+                bullet.gone = Some(bullet.at(now));
             }
             true
         });
@@ -2580,7 +2632,7 @@ struct Bullet {
     /// Where it left the mob, and how fast it flies.
     from: [f32; 3],
     velocity: [f32; 3],
-    /// When it left the mob, and when its way was last checked.
+    /// When it left the mob, and up to when its way is checked.
     spawned: Instant,
     checked: Instant,
     /// How long it flies at most ([`crate::mobs::Ranged::flight`]).
@@ -2598,6 +2650,26 @@ impl Bullet {
             self.from[1] + self.velocity[1] * seconds,
             self.from[2] + self.velocity[2] * seconds,
         ]
+    }
+
+    /// The velocity along its way that takes it from where it is at `now` to `stop` in a tick
+    /// ([`crate::mobs::TICK`]); none when it is there or past it already.
+    fn velocity_to(&self, now: Instant, stop: [f32; 3]) -> [f32; 3] {
+        let here = self.at(now);
+        let left = [stop[0] - here[0], stop[1] - here[1], stop[2] - here[2]];
+        let square = self.velocity.iter().map(|axis| axis * axis).sum::<f32>();
+        if square <= f32::EPSILON {
+            return [0.0; 3];
+        }
+        let along = self
+            .velocity
+            .iter()
+            .zip(left)
+            .map(|(axis, left)| axis * left)
+            .sum::<f32>()
+            / square;
+        let share = along.max(0.0) / crate::mobs::TICK.as_secs_f32();
+        self.velocity.map(|axis| axis * share)
     }
 }
 

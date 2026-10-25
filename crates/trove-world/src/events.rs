@@ -22,10 +22,10 @@
 //! | object removed (by a player, an admin, an admin reset) | [`WorldEvent::ObjectRemoved`] | every player present |
 //! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob | every player present, the spawner included |
 //! | mobs activated ([`crate::Registry::activate_mobs`]) | [`WorldEvent::MobActivated`] per mob | the players told of their births who are still present |
-//! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`] and [`WorldEvent::MobHealth`] where it moved, is not idle or is hurt | that player |
+//! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`], a fighting shooter's [`WorldEvent::MobPace`] and [`WorldEvent::MobCast`], and [`WorldEvent::MobHealth`] where it moved, is not idle, has its slows on or is hurt | that player |
 //! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::MobRemoved`] per mob | every player present |
 //! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit | every player present, the attacker included |
-//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobHealed`]) in mob order, [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
+//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) and the bullets ([`WorldEvent::MobShot`], [`WorldEvent::BulletGone`]) in mob order, [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing or bullet that lands, then [`WorldEvent::BulletStopped`] per bullet that stops | every player present |
 //! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
 //! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
 //! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose [`crate::combat::RESPAWN_DELAY`] ran out | that player |
@@ -248,6 +248,9 @@ pub enum WorldEvent {
         position: [f32; 3],
         /// The way it faces.
         yaw: f32,
+        /// The way it looks: a shooting mob's target's bearing while it fights, else `yaw`
+        /// (crate::mobs, "Shooters").
+        look: f32,
         /// Its velocity, in blocks per second.
         velocity: [f32; 3],
     },
@@ -288,6 +291,14 @@ pub enum WorldEvent {
         /// Its velocity, in blocks per second.
         velocity: [f32; 3],
     },
+    /// A mob's bullet stops within the next tick, where it hits its target or meets a block: it
+    /// flies there at `velocity`, its way, and is gone at the next tick ([`WorldEvent::BulletGone`]).
+    BulletStopped {
+        /// The bullet.
+        bullet: EntityId,
+        /// The velocity that takes it to where it stops in a tick.
+        velocity: [f32; 3],
+    },
     /// A mob's bullet is gone where it stopped: it hit its target, met a block or flew its time
     /// out, or its mob was despawned.
     BulletGone {
@@ -295,6 +306,27 @@ pub enum WorldEvent {
         bullet: EntityId,
         /// Where it stopped.
         position: [f32; 3],
+    },
+    /// A shooting mob's pace changed: it runs at its target, its walking slow off, or it walks
+    /// round its target or away from it, the slow on (crate::mobs, "Shooters").
+    MobPace {
+        /// The mob.
+        mob: EntityId,
+        /// Its walking slow, a factor on its movement speed; `None` while it runs.
+        slow: Option<f32>,
+        /// Whether a shot's slow is on beside it ([`WorldEvent::MobCast`]).
+        casting: bool,
+    },
+    /// A shooting mob's shot began or ended slowing it (crate::mobs, "Shooters").
+    MobCast {
+        /// The mob.
+        mob: EntityId,
+        /// Its ability, the source of the slow ([`crate::MobView::ability`]).
+        ability: EntityId,
+        /// The shot's slow, a factor on its movement speed; `None` when it ends.
+        slow: Option<f32>,
+        /// Whether its walking slow is on beside it ([`WorldEvent::MobPace`]).
+        walking: bool,
     },
     /// The mob turned where it stands.
     MobTurned {

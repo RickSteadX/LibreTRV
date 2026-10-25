@@ -27,11 +27,14 @@
 //! | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`trove_world::Instance::column`]) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the placed objects in them follow as `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
 //! | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
 //! | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]) | world, reliable | OBSERVED (section 4.1) |
-//! | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1) |
+//! | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1); the states FACT and OBSERVED (`mob_locomotion`) |
 //! | `MobPosition` | the transform with position, velocity and facing ([`protocol::mob_position`]) | world, lossy | OBSERVED |
 //! | `MobShot` | the bullet's form-A `WORLD_SPAWN_ENTITY` with the shooter in field 6 ([`protocol::bullet_spawn`]): its prefab and lifetime the mob table's ([`protocol::Shot`]), the world's time from its clock ([`WorldHost::world_time`]), facing its way | world, reliable | OBSERVED form (every mob bullet of S1, s8-mob-attacks section 8.2) |
+//! | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets) |
 //! | `BulletGone` | `WORLD_ENTITY_POSITION` with the bullet's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (the bullet that hit, removed in the next frame, 5 of 5) |
 //! | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
+//! | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor, to walk ([`protocol::mob_pace`]) | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics INFERRED |
+//! | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]) | world, reliable | OBSERVED (each of the firefly's shots in S1) |
 //! | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
 //! | `MobState` | the AI state's update ([`protocol::mob_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
 //! | `MobAttack` | `UseItemInSlot (0)` ([`protocol::mob_attack`]) | world, reliable | OBSERVED (s8-mob-attacks section 2.1) |
@@ -362,9 +365,10 @@ impl WorldHost {
                 mob,
                 position,
                 yaw,
+                look,
                 velocity,
             } => vec![(
-                protocol::mob_motion(mob.0, *position, *yaw, *velocity),
+                protocol::mob_motion(mob.0, *position, *yaw, *look, *velocity),
                 world,
             )],
             WorldEvent::MobPosition {
@@ -401,12 +405,24 @@ impl WorldHost {
                         world,
                     )
                 }),
+            WorldEvent::BulletStopped { bullet, velocity } => {
+                one(protocol::set_velocity(bullet.0, *velocity), world)
+            }
             WorldEvent::BulletGone { bullet, position } => {
                 one(protocol::object_despawn(bullet.0, *position), world)
             }
             WorldEvent::MobVelocity { mob, velocity } => {
                 one(protocol::set_velocity(mob.0, *velocity), world)
             }
+            WorldEvent::MobPace { mob, slow, casting } => {
+                one(protocol::mob_pace(mob.0, *slow, *casting), world)
+            }
+            WorldEvent::MobCast {
+                mob,
+                ability,
+                slow,
+                walking,
+            } => one(protocol::mob_cast(mob.0, ability.0, *slow, *walking), world),
             WorldEvent::MobTurned { mob, yaw } => one(
                 protocol::rotation_local(mob.0, *yaw),
                 Via::World(Delivery::Lossy),

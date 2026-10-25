@@ -205,7 +205,7 @@ pub const MELEE_STATE: &str = "meleeattack";
 /// A mob an admin's `!spawn <name>` can place: the name the command takes, the asset path its
 /// `WORLD_SPAWN_ENTITY` names (field 2, the client's prefab `prefabs/<path>.binfab`, over which
 /// [`crate::world::content::MobCatalog`] builds its birth), and how it attacks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mob {
     /// The name `!spawn` takes: lower-case ASCII letters, digits and `_`.
     pub name: &'static str,
@@ -223,9 +223,11 @@ pub struct Mob {
     pub shot: Option<Shot>,
 }
 
+impl Eq for Mob {}
+
 /// What a shooting mob's shot is beside its prefab's behaviour (OBSERVED for the firefly in S1,
-/// docs/research/s8-mob-attacks.md section 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// docs/research/s8-mob-attacks.md sections 3 and 8.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shot {
     /// The bullet's prefab, field 2 of its `WORLD_SPAWN_ENTITY`.
     pub bullet: &'static str,
@@ -238,7 +240,17 @@ pub struct Shot {
     pub wind_up: Duration,
     /// The bullet's speed, in blocks per second.
     pub speed: u16,
+    /// Its walking slow in a fight, the `npcmovement` modifier's factor while it walks round its
+    /// target or away from it.
+    pub walk_slow: f32,
+    /// How long each shot slows it, from the shot.
+    pub cast: Duration,
+    /// The slow of a shot, its ability's modifier's factor.
+    pub cast_slow: f32,
 }
+
+// The factors are the mob table's constants, never NaN, so equality is total.
+impl Eq for Shot {}
 
 /// The firefly's bullet (OBSERVED: 5 of 5 of the firefly's bullets in S1).
 pub const FIREFLY_SHOT: Shot = Shot {
@@ -247,6 +259,9 @@ pub const FIREFLY_SHOT: Shot = Shot {
     period: Duration::from_millis(2000),
     wind_up: Duration::from_millis(525),
     speed: 45,
+    walk_slow: 0.4,
+    cast: Duration::from_millis(850),
+    cast_slow: 0.6,
 };
 
 /// A melee mob of `asset_path` that `!spawn` calls `name`.
@@ -702,19 +717,45 @@ pub use trove_entity::wires::HEALTH as HEALTH_COMPONENT;
 /// the walk or idle animation).
 pub use trove_entity::wires::LOCOMOTION as MOB_MOTION_COMPONENT;
 
-/// A delta of [`MOB_MOTION_COMPONENT`]: `58 04 00 <4 or 16> 1e 1e`, section 0's field 0 and an
-/// empty second section (OBSERVED, 2,531 starts and 2,642 stops; s8-mob-motion section 3.3).
+/// A delta of [`MOB_MOTION_COMPONENT`] with the locomotion state `state`: `58 04 00 <zigzag> 1e
+/// 1e`, section 0's field 0 and an empty second section (OBSERVED, 2,531 starts with 2 and 2,642
+/// stops with 8; s8-mob-motion section 3.3).
 #[must_use]
-pub fn mob_motion_component(moving: bool) -> Vec<u8> {
+pub fn mob_motion_component(state: i64) -> Vec<u8> {
     let mut locomotion = Delta::new(wires::LOCOMOTION).expect(IN_SCHEMA);
     // F2 of docs/refactor.md: the client never writes the locomotion state (flag 0x1), and the
-    // official server sent it at every start and stop of a mob (OBSERVED, above). Whether the
-    // client's reader takes it is UNKNOWN until step 4.2 (R1).
-    let state = if moving { 2 } else { 8 };
+    // official server sent it at every start and stop of a mob (OBSERVED, above); the client's
+    // reader takes it in a mob's updates (FACT, R1 of docs/refactor.md, settled 2026-10-23).
     locomotion
         .set_observed(0, 0, Val::Int(state))
         .expect(IN_SCHEMA);
     framed_delta(&locomotion)
+}
+
+/// The locomotion state of a mob facing `yaw` and looking towards `look` that moves at `velocity`:
+/// 8 standing, else where it looks against its facing in eighths of a turn, `state × 45° − 90°`,
+/// the angle the client's `FUN_140778750` takes a state for: 2 ahead, 4 to the facing's +90°, 6
+/// behind and 0 to its −90°.
+///
+/// For a creature (entity kind 0x2C) the client moves the mob straight ahead whatever its state,
+/// and shows the state (FACT, `FUN_140778750` and `FUN_140776ba0`): 6 plays `move_backward` with
+/// the model turned half round, every other moving state `move_forward` with the model on its
+/// facing, and 8 and 9 stand. While its `shootattack` state runs (`FUN_14061e2d0` sets the look
+/// flag at +0x2C8, `FUN_140613880` keeps its target's middle at +0x2D0), a moving mob's upper body
+/// (`Character|Upper AimAt IK`) and a standing mob's whole model turn to that target, by the angle
+/// the client works out when the state changes. The official firefly circled with 0 or 4, its
+/// target on that side (OBSERVED, S1, s8-mob-attacks section 8.2); a mob that looks ahead gets 2
+/// moving, as every official chase and wander did.
+#[must_use]
+pub fn mob_locomotion(yaw: f32, look: f32, velocity: [f32; 3]) -> i64 {
+    if velocity[0].hypot(velocity[2]) <= 1e-3 {
+        return 8;
+    }
+    let against = (look - yaw).rem_euclid(std::f32::consts::TAU);
+    let eighths = ((against + std::f32::consts::FRAC_PI_2) / std::f32::consts::FRAC_PI_4).round();
+    // An angle in [0, 2π) gives 2 to 10 eighths; the modulo keeps 0 to 7.
+    #[allow(clippy::cast_possible_truncation)]
+    (eighths as i64).rem_euclid(8)
 }
 
 /// The locomotion state ([`MOB_MOTION_COMPONENT`] section 0 field 0) the movement keys of a
@@ -813,26 +854,63 @@ fn brain(target: u64, targeting: Option<bool>) -> Body {
     brain
 }
 
-/// The `npcmovement` slow (×0.3 on stat 8, `MovementSpeed`) as modifier 0 of the stats map (0x0E
-/// f1), added or removed: the activation adds it, a chase removes it so that the mob runs at its
-/// full speed, and a give-up adds it again (OBSERVED, s8-mob-motion section 3.3).
-fn slow(on: bool) -> Delta {
+/// The stat the slows act on: 8, `MovementSpeed` (OBSERVED in every slow).
+const MOVEMENT_SPEED: i64 = 8;
+
+/// The `npcmovement` slow of a mob's activation and give-up: ×0.3 on its movement speed, its
+/// walking pace (OBSERVED, s8-mob-motion section 3.3).
+pub const WALK_SLOW: f32 = 0.3;
+
+/// The key of the walking slow in the stats' modifier map (0x0E f1): 0, the activation's
+/// (OBSERVED). The official server put a shooter's ×0.4 under a new key at its first shot; troved
+/// keeps it under 0 (ours: a key names the entry, s8-mob-attacks section 8.2).
+const WALK_SLOW_KEY: u64 = 0;
+
+/// The key of a shot's slow in the modifier map: 1, the one the official server gave a firefly's
+/// first (OBSERVED); later ones took fresh keys, troved's take 1 again (ours).
+const CAST_SLOW_KEY: u64 = 1;
+
+/// The `npcmovement` slow (×`factor` on stat 8, `MovementSpeed`) as modifier 0 of the stats map
+/// (0x0E f1), added, or removed for `None`: the activation adds it, a chase removes it so that the
+/// mob runs at its full speed, and a give-up adds it again (OBSERVED, s8-mob-motion section 3.3).
+fn walk_slow(factor: Option<f32>) -> Delta {
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
-    if on {
+    if let Some(factor) = factor {
         // A `ModData`: f0 the stat, f1 4, f2 the factor, f3 the slow's name, f4 -1 and f5 51, as
         // the official server sent them (the meanings of f1, f4 and f5 UNKNOWN).
         let modifier = Obj::new()
-            .with(0, Val::Int(8))
+            .with(0, Val::Int(MOVEMENT_SPEED))
             .with(1, Val::Int(4))
-            .with(2, Val::F32(0.3))
+            .with(2, Val::F32(factor))
             .with(3, Val::Str("npcmovement".to_owned()))
             .with(4, Val::I64(-1))
             .with(5, Val::Int(51));
         stats
-            .insert_entry(1, 0, Val::Obj(modifier))
+            .insert_entry(1, WALK_SLOW_KEY, Val::Obj(modifier))
             .expect(IN_SCHEMA);
     } else {
-        stats.remove_entry(1, 0).expect(IN_SCHEMA);
+        stats.remove_entry(1, WALK_SLOW_KEY).expect(IN_SCHEMA);
+    }
+    stats
+}
+
+/// The slow of a shot (×`factor` on `MovementSpeed`), added with its source, the mob's ability
+/// `ability`, or removed for `None`: `{f0 8, f1 4, f2 factor, f4 ability}` with no name (OBSERVED,
+/// each of the firefly's shots in S1, s8-mob-attacks section 8.2).
+fn cast_slow(ability: u64, factor: Option<f32>) -> Delta {
+    let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
+    if let Some(factor) = factor {
+        let modifier = Obj::new()
+            .with(0, Val::Int(MOVEMENT_SPEED))
+            .with(1, Val::Int(4))
+            .with(2, Val::F32(factor))
+            // The id's eight bytes as they are.
+            .with(4, Val::I64(ability as i64));
+        stats
+            .insert_entry(1, CAST_SLOW_KEY, Val::Obj(modifier))
+            .expect(IN_SCHEMA);
+    } else {
+        stats.remove_entry(1, CAST_SLOW_KEY).expect(IN_SCHEMA);
     }
     stats
 }
@@ -843,8 +921,8 @@ fn slow(on: bool) -> Delta {
 fn behaviour(key: i64, patched: &[u64]) -> Delta {
     let mut behaviour = Delta::new(wires::BEHAVIOUR).expect(IN_SCHEMA);
     // F2 of docs/refactor.md: the client never writes the state's key (flag 0x1), and the official
-    // server sent it in every state change (OBSERVED, above). Whether the client's reader takes it
-    // is UNKNOWN until step 4.2 (R1).
+    // server sent it in every state change (OBSERVED, above); the client's reader takes it in a
+    // mob's updates (FACT, R1 of docs/refactor.md, settled 2026-10-23).
     behaviour
         .set_observed(0, 0, Val::Int(key))
         .expect(IN_SCHEMA);
@@ -877,14 +955,46 @@ pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
         MobState::Idle => run.push_delta(&behaviour(1, &[])),
         MobState::Chase { target } => run
             .push(&brain(target, Some(true)))
-            .push_delta(&slow(false))
+            .push_delta(&walk_slow(None))
             .push_delta(&behaviour(2, &[2])),
         MobState::GiveUp => run
             .push(&brain(0, Some(false)))
-            .push_delta(&slow(true))
+            .push_delta(&walk_slow(Some(WALK_SLOW)))
             .push_delta(&behaviour(6, &[2, 6])),
         MobState::Dead => run.push(&brain(0, None)).push_delta(&behaviour(4, &[2])),
     };
+    entity_update(entity, &[run.bytes()])
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x0E slow>}`: a shooting mob runs, its walking slow off (as at a
+/// chase), or walks, the slow on at `slow`; the map's size after the change counts a shot's slow
+/// too while `casting` ([`mob_cast`]). The client moves a creature at the speed its modifiers give
+/// (INFERRED, trove_world::mobs "Shooters"); the official server changed the firefly's modifiers
+/// in its fight (OBSERVED, 0x0E updates of the S1 fireflies).
+#[must_use]
+pub fn mob_pace(entity: u64, slow: Option<f32>, casting: bool) -> RawMessage {
+    let mut stats = walk_slow(slow);
+    stats
+        .map_count(1, u64::from(slow.is_some()) + u64::from(casting))
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&stats);
+    entity_update(entity, &[run.bytes()])
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x0E>}`: a shooting mob's shot slows it, its ability
+/// `ability` the slow's source, or stops slowing it (`None`); the map's size after the change counts
+/// the walking slow too while `walking` ([`mob_pace`]). The official server sent these at each of
+/// the firefly's shots and 0.85 s later, `ce 01 ae 02 <key 1 or 3> 00 10 10 08 24 <0.6> 46 <ability>
+/// 1e 08 1e` and `ce 01 ae 01 <its key, removed> 08 1e` (OBSERVED, s8-mob-attacks section 8.2).
+#[must_use]
+pub fn mob_cast(entity: u64, ability: u64, slow: Option<f32>, walking: bool) -> RawMessage {
+    let mut stats = cast_slow(ability, slow);
+    stats
+        .map_count(1, u64::from(slow.is_some()) + u64::from(walking))
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&stats);
     entity_update(entity, &[run.bytes()])
 }
 

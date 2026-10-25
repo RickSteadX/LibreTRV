@@ -298,3 +298,62 @@ fn mobs_that_chase_one_player_stand_apart_around_it() {
         }
     }
 }
+
+#[test]
+fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
+    use trove_world::{MobAttack, Ranged};
+
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let start = Instant::now();
+    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    let mob = t
+        .registry
+        .spawn_mobs(SessionId(1), firefly, 1, start)
+        .unwrap()
+        .mobs[0]
+        .clone();
+    // It fights Alice until it walks round her in a shot: both of its slows are on.
+    let (mut walking, mut casting) = (false, false);
+    let mut now = start;
+    while !(walking && casting) {
+        now += TICK;
+        assert!(
+            now < start + Duration::from_secs(60),
+            "never walking in a shot"
+        );
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobPace { slow, .. } => walking = slow.is_some(),
+                WorldEvent::MobCast { slow, .. } => casting = slow.is_some(),
+                WorldEvent::MobState { .. } => walking = false,
+                _ => {}
+            }
+        }
+    }
+    // One who comes now is told its chase, then its walking slow and the shot's, each counting
+    // the other as the players present were told them.
+    let shown = to(&t.registry.show_mobs(SessionId(1), now).unwrap(), 1);
+    let state = shown
+        .iter()
+        .position(|event| matches!(event, WorldEvent::MobState { .. }))
+        .unwrap();
+    let firefly = Ranged::FIREFLY;
+    assert_eq!(
+        shown[state + 1..state + 3],
+        [
+            WorldEvent::MobPace {
+                mob: mob.entity,
+                slow: Some(firefly.walk_slow),
+                casting: false,
+            },
+            WorldEvent::MobCast {
+                mob: mob.entity,
+                ability: mob.ability,
+                slow: Some(firefly.cast_slow),
+                walking: true,
+            },
+        ]
+    );
+}

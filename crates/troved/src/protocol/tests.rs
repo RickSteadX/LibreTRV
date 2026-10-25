@@ -222,8 +222,8 @@ fn builders_reproduce_the_observed_bytes() {
             "18 00 00 00 38 46 81 0c 03 f0 a2 04 0e 0d 02 0b e6 02 00 00 00 00 00 50 6f 40 1e \
              0f",
         ),
-        (mob_motion_component(true), "58 04 00 04 1e 1e"),
-        (mob_motion_component(false), "58 04 00 10 1e 1e"),
+        (mob_motion_component(2), "58 04 00 04 1e 1e"),
+        (mob_motion_component(8), "58 04 00 10 1e 1e"),
         (
             message(mob_state(70_000, MobState::Idle)),
             "11 00 00 00 38 46 81 0c 03 f0 a2 04 0e 06 76 04 00 02 1e 1e 0f",
@@ -327,9 +327,12 @@ fn builders_reproduce_the_observed_bytes() {
     }
     for (moving, raw) in [(true, MOB_MOVING), (false, MOB_STANDING)] {
         let motion = framed_as_before(0x58, &[0x00, raw, OBJECT_END, OBJECT_END]);
-        assert_eq!(mob_motion_component(moving), motion);
+        assert_eq!(mob_motion_component(if moving { 2 } else { 8 }), motion);
         let velocity = if moving { v } else { [0.0; 3] };
-        assert_eq!(run_of(&mob_motion(70_000, p, 1.25, velocity)[2]), motion);
+        assert_eq!(
+            run_of(&mob_motion(70_000, p, 1.25, 1.25, velocity)[2]),
+            motion
+        );
     }
     // The AI states from the old constants, each target's eight bytes as they are.
     let target = |id: u64, flag: Option<u8>| {
@@ -1590,4 +1593,106 @@ fn a_mobs_bullet_spawns_in_the_official_form() {
         Duration::ZERO,
     );
     assert_ne!(other.field(7).unwrap().value, spawn.field(7).unwrap().value);
+}
+
+#[test]
+fn a_mobs_pace_is_the_slow_of_its_chase_or_its_give_up() {
+    // The 0x0E component of an update; a pace's update holds it alone.
+    let stats = |message: &RawMessage| {
+        let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        let view = UpdateView::parse(&run).unwrap();
+        view.component(wires::STATS).unwrap().body().to_vec()
+    };
+    for (slow, casting) in [(None, false), (Some(0.4), true)] {
+        let run = run_of(&mob_pace(9, slow, casting));
+        let view = UpdateView::parse(&run).unwrap();
+        assert_eq!(view.wires().collect::<Vec<_>>(), [wires::STATS]);
+    }
+    // Running and walking at the give-up's slow are the chase's and the give-up's deltas.
+    let chase = mob_state(9, MobState::Chase { target: 7 });
+    let give_up = mob_state(9, MobState::GiveUp);
+    assert_eq!(stats(&mob_pace(9, None, false)), stats(&chase));
+    assert_eq!(stats(&mob_pace(9, Some(WALK_SLOW), false)), stats(&give_up));
+    // A shooter's ×0.4 (`cd cc cc 3e`) beside a shot's slow: the map holds two after it, as the
+    // official server's did.
+    let mut walking = SLOW_ON.to_vec();
+    walking[2..4].copy_from_slice(&[0xae, 0x02]);
+    walking[10..14].copy_from_slice(&0.4f32.to_le_bytes());
+    assert_eq!(&walking[10..14], &[0xcd, 0xcc, 0xcc, 0x3e]);
+    assert_eq!(stats(&mob_pace(9, Some(0.4), true)), walking);
+    // Running in a shot: the walking slow goes, the shot's stays.
+    assert_eq!(
+        stats(&mob_pace(9, None, true)),
+        [0xce, 0x01, 0xae, 0x01, 0x06, 0x08, 0x1e]
+    );
+}
+
+#[test]
+fn a_shot_slows_its_mob_from_its_ability_as_the_official_server_sent_it() {
+    let stats = |message: &RawMessage| {
+        let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        let view = UpdateView::parse(&run).unwrap();
+        assert_eq!(view.wires().collect::<Vec<_>>(), [wires::STATS]);
+        view.component(wires::STATS).unwrap().body().to_vec()
+    };
+    let ability: u64 = 0x0001_2345;
+    // Added beside the walking slow: `ce 01 ae 02 12 00 10 10 08 24 <0.6> 46 <ability> 1e 08 1e`.
+    let mut on = vec![0xce, 0x01, 0xae, 0x02, 0x12, 0x00, 0x10, 0x10, 0x08, 0x24];
+    on.extend(0.6f32.to_le_bytes());
+    on.push(0x46);
+    on.extend(ability.to_le_bytes());
+    on.extend([0x1e, 0x08, 0x1e]);
+    assert_eq!(&on[10..14], &[0x9a, 0x99, 0x19, 0x3f]);
+    assert_eq!(stats(&mob_cast(9, ability, Some(0.6), true)), on);
+    // Removed with the walking slow left: `ce 01 ae 01 16 08 1e`, as 0.85 s after each shot.
+    assert_eq!(
+        stats(&mob_cast(9, ability, None, true)),
+        [0xce, 0x01, 0xae, 0x01, 0x16, 0x08, 0x1e]
+    );
+    // Without the walking slow the map holds one, then none.
+    let mut alone = on.clone();
+    alone[3] = 0x01;
+    assert_eq!(stats(&mob_cast(9, ability, Some(0.6), false)), alone);
+    assert_eq!(
+        stats(&mob_cast(9, ability, None, false)),
+        [0xce, 0x01, 0x2e, 0x16, 0x08, 0x1e]
+    );
+}
+
+#[test]
+fn a_mobs_locomotion_state_is_where_it_looks_against_its_facing() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    let walking = [0.0, 0.0, 2.04];
+    // Facing +z (yaw 0): looking ahead, to +x (yaw +90°), behind and to -x; standing, and a fall
+    // alone, whatever it looks at.
+    assert_eq!(mob_locomotion(0.0, 0.0, walking), 2);
+    assert_eq!(mob_locomotion(0.0, FRAC_PI_2, walking), 4);
+    assert_eq!(mob_locomotion(0.0, PI, walking), 6);
+    assert_eq!(mob_locomotion(0.0, -FRAC_PI_2, walking), 0);
+    assert_eq!(mob_locomotion(0.0, FRAC_PI_2, [0.0; 3]), 8);
+    assert_eq!(mob_locomotion(0.0, PI, [0.0, -5.0, 0.0]), 8);
+    // The same against any facing, the diagonals between: the angle the client takes a state
+    // for, `state × 45° − 90°` (FUN_140778750).
+    for yaw in [-PI, -1.0, 0.3, FRAC_PI_2, 3.0] {
+        for state in 0..8i64 {
+            #[allow(clippy::cast_precision_loss)]
+            let a = (state as f32).mul_add(PI / 4.0, -FRAC_PI_2);
+            assert_eq!(
+                mob_locomotion(yaw, yaw + a, walking),
+                state,
+                "yaw {yaw} state {state}"
+            );
+        }
+    }
+    // The official firefly's circling (S1): facing its way with its target 92° to its left, and
+    // 90° to its right.
+    let degrees = f32::to_radians;
+    assert_eq!(mob_locomotion(degrees(131.0), degrees(39.1), walking), 0);
+    assert_eq!(mob_locomotion(degrees(336.8), degrees(67.2), walking), 4);
+    // A mob that looks ahead moves with 2, the state of every official chase and wander.
+    assert_eq!(
+        run_of(&mob_motion(1, [0.0; 3], 1.25, 1.25, [1.25f32.sin(), 0.0, 1.25f32.cos()])[2]),
+        mob_motion_component(2)
+    );
 }
