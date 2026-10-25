@@ -24,6 +24,7 @@
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
+//! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
 //! | `FinishPing`, `FinishTeleport` | nothing | nothing |
 //!
 //! # Attacks
@@ -306,6 +307,8 @@ pub(super) struct Answer {
     pub(super) builds: Vec<BuildRequest>,
     /// A new facing (yaw, radians) for the world host to keep.
     pub(super) facing: Option<f32>,
+    /// The player asks to respawn, for the world host.
+    pub(super) respawn: bool,
 }
 
 impl Answer {
@@ -329,6 +332,7 @@ impl Answer {
         self.strikes.extend(other.strikes);
         self.builds.extend(other.builds);
         self.facing = other.facing.or(self.facing);
+        self.respawn |= other.respawn;
     }
 }
 
@@ -489,6 +493,10 @@ impl Actions {
                     Answer::for_others(vec![protocol::start_emote(entity, emote)], Delivery::Lossy)
                 })
             }
+            net_event::REQUEST_IMMEDIATE_RESPAWN => Some(Answer {
+                respawn: true,
+                ..Answer::default()
+            }),
             // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
             _ => Some(Answer::default()),
         }
@@ -1021,15 +1029,31 @@ impl Actions {
             self.dropped_relays += 1;
             return;
         };
-        let posted = shared.store.post_world(move |_, world| {
+        let posted = shared.store.post_world(move |store, world| {
             let _slot = slot;
             let now = std::time::Instant::now();
             for strike in strikes {
-                world.strike(session, strike, now);
+                world.strike(store, session, strike, now);
             }
         });
         if !posted {
             trace!("the world host is gone; strike dropped");
+        }
+    }
+
+    /// Asks the world host to respawn `session`'s dead player ([`super::host::WorldHost::respawn`]),
+    /// under the same bound as the relays.
+    pub(super) fn post_respawn(&mut self, shared: &Shared, session: SessionId) {
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.dropped_relays += 1;
+            return;
+        };
+        let posted = shared.store.post_world(move |_, world| {
+            let _slot = slot;
+            world.respawn(session);
+        });
+        if !posted {
+            trace!("the world host is gone; respawn request dropped");
         }
     }
 

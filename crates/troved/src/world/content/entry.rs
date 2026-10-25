@@ -56,7 +56,10 @@ use super::captured::{
     Captured, CapturedEntryContent, Ids, MAP_DATA, OWN_ENTITY_FIELD, PLAYER_LOADED, Subst,
     WORLD_DATA, encode_base64,
 };
-use super::{EntryContext, OwnIds, PlayerBuilder, PlayerProfile, wire};
+use super::{Changes, EntryContext, OwnIds, PlayerBuilder, PlayerProfile, wire};
+
+/// [`super::START_LEVEL`] as the builder's levels count.
+const START_LEVEL_U64: u64 = super::START_LEVEL.unsigned_abs();
 
 /// The codec name of `WORLD_LOCAL_PLAYER_LOADED` field 2 in the schema set.
 const OWN_ENTITY_CODEC: &str = "ReflectionBody";
@@ -724,11 +727,18 @@ impl HubEntry {
         f64::from(self.players.stats().max_health())
     }
 
-    /// The ability bar of a player in class `class` whose own entity got `ids`: each ability's
-    /// prefab path and the id its entity gives it ([`PlayerBuilder::bar`]).
+    /// The ability bar of a player in class `class` at the start level whose own entity got
+    /// `ids` ([`HubEntry::ability_bar_at`]).
     #[must_use]
     pub fn ability_bar(&self, class: i64, ids: &OwnIds) -> Vec<(String, u64)> {
-        self.players.bar(class, ids)
+        self.ability_bar_at(class, START_LEVEL_U64, ids)
+    }
+
+    /// The ability bar of a player in class `class` at `level` whose own entity got `ids`: each
+    /// ability's prefab path and the id its entity gives it ([`PlayerBuilder::bar`]).
+    #[must_use]
+    pub fn ability_bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
+        self.players.bar_at(class, level, ids)
     }
 
     /// How many fresh entity ids each entry's own entity needs besides the player's: the
@@ -846,13 +856,72 @@ impl HubEntry {
             .ok()
     }
 
-    /// The equipment component's body (0x84) of a player of class `class` whose chosen block is
-    /// at global inventory slot `placeable` ([`PlayerBuilder::equipment_body`]). `None`, logged,
-    /// when the builder fails, a bug.
+    /// What a `WORLD_ENTITY_UPDATE` of the player's entity carries when the player of `before`,
+    /// whose own entity got `before_ids`, becomes the player of `after` with `after_ids` in place:
+    /// a level up or a newly chosen collectable, each item that stays at its slot with its id
+    /// ([`PlayerBuilder::changes`]). `None`, logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn changes(
+        &self,
+        before: &PlayerProfile,
+        before_ids: &OwnIds,
+        after: &PlayerProfile,
+        after_ids: &OwnIds,
+    ) -> Option<Changes> {
+        self.players
+            .changes(before, before_ids, after, after_ids)
+            .inspect_err(|error| error!(%error, "the player's changes could not be built"))
+            .ok()
+    }
+
+    /// The index into [`OwnIds::embedded`] of the id the chosen collectable of kind `kind` has
+    /// ([`PlayerBuilder::collectable_role`]); `None` for a kind no built player holds.
+    #[must_use]
+    pub fn collectable_role(&self, kind: i64) -> Option<usize> {
+        self.players.collectable_role(kind)
+    }
+
+    /// The collections' body (0x1BC) of the player of `profile`
+    /// ([`PlayerBuilder::collections_body`]). `None`, logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn collections(&self, profile: &PlayerProfile) -> Option<Vec<u8>> {
+        self.players
+            .collections_body(profile)
+            .inspect_err(|build| error!(%build, "the collections could not be built"))
+            .ok()
+    }
+
+    /// Whether every built player owns the collectable of kind `kind` (a `KCollectionType`) keyed
+    /// `key` ([`PlayerBuilder::collectable`]).
+    #[must_use]
+    pub fn owns_collectable(&self, kind: i64, key: &str) -> bool {
+        self.players.collectable(kind, key).is_some()
+    }
+
+    /// The class progression's body (0x14) of the player of `profile`
+    /// ([`PlayerBuilder::class_progress_body`]). `None`, logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn class_progress(&self, profile: &PlayerProfile) -> Option<Vec<u8>> {
+        self.players
+            .class_progress_body(profile)
+            .inspect_err(|build| error!(%build, "the class progression could not be built"))
+            .ok()
+    }
+
+    /// The equipment component's body (0x84) of a player of class `class` at the start level
+    /// ([`HubEntry::equipment_at`]).
     #[must_use]
     pub fn equipment(&self, class: i64, placeable: Option<i64>) -> Option<Vec<u8>> {
+        self.equipment_at(class, START_LEVEL_U64, placeable)
+    }
+
+    /// The equipment component's body (0x84) of a player of class `class` at `level` whose chosen
+    /// block is at global inventory slot `placeable` ([`PlayerBuilder::equipment_body`]). `None`,
+    /// logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn equipment_at(&self, class: i64, level: u64, placeable: Option<i64>) -> Option<Vec<u8>> {
         self.players
-            .equipment_body(class, placeable)
+            .equipment_body_at(class, level, placeable)
             .inspect_err(|build| error!(%build, "the equipment could not be built"))
             .ok()
     }

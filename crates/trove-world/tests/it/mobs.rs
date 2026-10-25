@@ -68,7 +68,11 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     let expected: Vec<MobView> = [(3, MOB_OFFSETS[0]), (5, MOB_OFFSETS[1])]
         .into_iter()
         .map(|(id, offset)| {
-            let (position, home, yaw) = mob_place(at, offset);
+            let (mut position, mut home, yaw) = mob_place(at, offset);
+            // Each stands on the ground under its spot (trove_world::mobs::settle): this fixture's
+            // plaza block has no material and stops nothing, so the stone under it, a block lower.
+            position[1] -= 1.0;
+            home[1] -= 1;
             MobView {
                 entity: EntityId(id),
                 ability: EntityId(id + 1),

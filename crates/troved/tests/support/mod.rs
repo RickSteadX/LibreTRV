@@ -407,17 +407,34 @@ pub fn session_data(inner: impl Into<wire::AuthSessionDataInner>) -> RawMessage 
     wire::AuthSessionData::wrap(inner).to_raw()
 }
 
-/// A chat line as the real client sends it on the AS: `SD_SEND_CHAT` holding `CHAT_MESSAGE {7:
-/// text, 9: channel, 10: 1}` (S1).
+/// The say channel of the harness's hub, world -80001.
+pub const HUB_SAY: &str = "$Channel_Say#-80001";
+
+/// A chat line as the real client sends it on the AS, on the hub's say channel ([`chat_line_on`]).
 pub fn chat_line(text: &str) -> RawMessage {
+    chat_line_on(text, HUB_SAY)
+}
+
+/// A chat line on `channel` as the real client sends it on the AS: `SD_SEND_CHAT` holding
+/// `CHAT_MESSAGE {7: text, 9: channel, 10: 1}` (S1).
+pub fn chat_line_on(text: &str, channel: &str) -> RawMessage {
     session_data(wire::SdSendChat {
         chat: wire::ChatMessage {
             text: Secret::new(text.to_owned()),
-            channel: "$Channel_Say#-80001".to_owned(),
+            channel: channel.to_owned(),
             unknown_10: Some(true),
             ..wire::ChatMessage::default()
         },
         unknown_fields: Vec::new(),
+    })
+}
+
+/// The client's request to join the global chat channel `name` on the AS (S1).
+pub fn global_join(name: &str) -> RawMessage {
+    session_data(wire::ChannelJoin {
+        channel_name: name.to_owned(),
+        channel_class: None,
+        ..Default::default()
     })
 }
 
@@ -967,6 +984,21 @@ pub async fn expect_system_line(conn: &mut Client) -> String {
     reading::parse_system_line(&message).expect("a system line")
 }
 
+/// Reads a player's chat line on the AS connection.
+pub async fn expect_player_line(conn: &mut Client) -> reading::PlayerLine {
+    let message = conn.expect(wire::NetNm::TYPE_ID).await;
+    reading::parse_player_line(&message).expect("a player line")
+}
+
+/// The player line `text` from `sender` on `channel`.
+pub fn said(sender: &str, text: &str, channel: &str) -> reading::PlayerLine {
+    reading::PlayerLine {
+        sender: sender.to_owned(),
+        text: text.to_owned(),
+        channel: channel.to_owned(),
+    }
+}
+
 /// Reads `count` mob births: `(entity, asset path, position)` each, in order.
 pub async fn expect_mobs(conn: &mut Client, count: usize) -> Vec<(u64, String, [f32; 3])> {
     expect_births(conn, count)
@@ -1170,6 +1202,8 @@ pub struct Player {
     pub mapdata: Client,
     pub entity: u64,
     pub assignment: WorldAssignment,
+    /// The `WORLD_LOCAL_PLAYER_LOADED` that brought it in, its own entity in field 2.
+    pub loaded: RawMessage,
 }
 
 /// Logs `glyph` in and walks it into the hub, as the real client did in S1.
@@ -1216,5 +1250,6 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
         mapdata,
         entity,
         assignment: session.assignment,
+        loaded,
     }
 }

@@ -1,6 +1,7 @@
 //! Combat and the tick (docs/refactor.md step 5.2): players' strikes wear mobs down and kill them,
-//! in a PvP world players hit each other down to a knockout, mobs' swings cost players health that
-//! comes back, and worn blocks regrow. troved turns these events into messages; the tests read
+//! in a PvP world players hit each other down to a death, mobs' swings cost players health that
+//! comes back and can kill them, a dead player is out of the fight until its respawn, and worn
+//! blocks regrow. troved turns these events into messages; the tests read
 //! the events.
 
 use std::time::{Duration, Instant};
@@ -8,11 +9,14 @@ use std::time::{Duration, Instant};
 use trove_store::WorldId;
 use trove_world::combat::{
     ABILITY_FACTOR, MOB_HIT_SHARE, PLAYER_DAMAGE, PVP_HIT_SHARE, REGEN_PERIOD, REMOVE_AFTER_DEATH,
+    RESPAWN_DELAY,
 };
 use trove_world::mobs::TICK;
+use trove_world::progress::{KILL_XP, Progress};
 use trove_world::wear::REGROW_AFTER;
 use trove_world::{
-    BlockPos, EntityId, HitKind, MobSeed, Position, Rotation, SessionId, Strike, WorldEvent,
+    BlockPos, EntityId, HitKind, MobSeed, Position, RespawnRefusal, Rotation, SessionId, Strike,
+    WorldEvent,
 };
 
 use crate::common::{Harness, SURFACE, recipients, server, to};
@@ -84,8 +88,9 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             .unwrap();
         assert_eq!(outcome.hits, 1);
         hits += 1;
-        // Both players are told the same hit.
+        // Both players are told the same hit, and a kill grants the killer experience.
         assert_eq!(to(&outcome.events, 1), to(&outcome.events, 2));
+        let told = to(&outcome.events, 1);
         let [
             WorldEvent::MobHit {
                 mob: hit,
@@ -99,7 +104,8 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
                 stopped,
                 ..
             },
-        ] = to(&outcome.events, 1)[..]
+            ..,
+        ] = told[..]
         else {
             panic!("one hit on the mob: {:?}", outcome.events);
         };
@@ -107,6 +113,34 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             (hit, attacker, kind),
             (mob, EntityId(1), HitKind::of(strike))
         );
+        if died {
+            assert_eq!(
+                told[1..],
+                [WorldEvent::ExperienceGained {
+                    player: EntityId(1),
+                    class: t.hub().player(SessionId(1)).unwrap().class,
+                    amount: KILL_XP,
+                    progress: Progress {
+                        level: 1,
+                        xp: KILL_XP
+                    },
+                    levels: 0,
+                }]
+            );
+            assert_eq!(
+                t.registry
+                    .player_progress(SessionId(1))
+                    .unwrap()
+                    .into_values()
+                    .collect::<Vec<_>>(),
+                [Progress {
+                    level: 1,
+                    xp: KILL_XP
+                }]
+            );
+        } else {
+            assert_eq!(told.len(), 1);
+        }
         let factor = if kind == HitKind::Ability {
             ABILITY_FACTOR
         } else {
@@ -160,7 +194,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
 }
 
 #[test]
-fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
+fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     let mut t = Harness::new();
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
     // Entities 1, 2 and 3, each with the default maximum of 1,000.
@@ -203,7 +237,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
             health_after,
             amount,
             critical,
-            knocked_out,
+            killed,
         },
     ] = to(&hit.events, 3)[..]
     else {
@@ -211,7 +245,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
     };
     let share = PVP_HIT_SHARE * ABILITY_FACTOR * if critical { 1.5 } else { 1.0 };
     assert_eq!(
-        (victim, attacker, kind, knocked_out),
+        (victim, attacker, kind, killed),
         (EntityId(2), EntityId(1), HitKind::Ability, false)
     );
     assert_eq!(amount, 1000.0 * share);
@@ -227,9 +261,9 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
     let carol_health = t.registry.player_health(SessionId(3)).unwrap();
     assert_eq!(carol_health.now, carol_health.max);
 
-    // More hits until a knockout: Bob's health shows 1, then he is whole again and goes to the
-    // spawn.
-    let mut knocked = false;
+    // More hits until a death: Bob's health shows 0, and every player is told he died, from
+    // Alice's side (she stands west of him).
+    let mut died_at = None;
     for _ in 0..10 {
         let hit = t
             .registry
@@ -239,26 +273,92 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
         if let [
             WorldEvent::PlayerHurt {
                 health_after,
-                knocked_out: true,
+                killed: true,
                 ..
             },
-            WorldEvent::Knockout {
+            WorldEvent::PlayerDied {
                 victim,
-                health,
-                spawn: back,
+                killer,
+                away,
             },
         ] = told[..]
         {
-            assert_eq!(health_after, 1.0);
-            assert_eq!((victim, health, back), (EntityId(2), 1000.0, spawn));
-            // Every player is told both, in that order.
+            assert_eq!(health_after, 0.0);
+            assert_eq!(
+                (victim, killer, away),
+                (EntityId(2), EntityId(1), [1.0, 0.0, 0.0])
+            );
             assert_eq!(to(&hit.events, 1), told);
-            assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 1000.0);
-            knocked = true;
+            assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
+            assert!(t.registry.is_dead(SessionId(2)));
+            died_at = Some(now);
             break;
         }
     }
-    assert!(knocked, "no knockout within ten hits");
+    let died_at = died_at.expect("no death within ten hits");
+    // Dead, Bob is out of the fight: Alice's hits pass him, his own strike does nothing, nothing
+    // heals him, and his respawn is not allowed yet.
+    let passed = t
+        .registry
+        .strike(SessionId(1), Strike::Ability, now, &unseen)
+        .unwrap();
+    assert_eq!(passed.hits, 0);
+    let his = t
+        .registry
+        .strike(SessionId(2), Strike::Ability, now, &everyone)
+        .unwrap();
+    assert_eq!((his.hits, his.events.len()), (0, 0));
+    assert_eq!(
+        t.registry.respawn(SessionId(2)),
+        Err(RespawnRefusal::TooSoon)
+    );
+    assert_eq!(t.registry.respawn(SessionId(1)), Err(RespawnRefusal::Alive));
+    assert_eq!(
+        t.registry.respawn(SessionId(9)),
+        Err(RespawnRefusal::NotInWorld)
+    );
+    // RESPAWN_DELAY after his death the tick tells him alone that he may respawn, once.
+    let early = t.registry.tick(died_at + RESPAWN_DELAY - TICK);
+    assert!(
+        !early
+            .iter()
+            .any(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
+    );
+    assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
+    let allowed = t.registry.tick(died_at + RESPAWN_DELAY);
+    let allowed: Vec<_> = allowed
+        .iter()
+        .filter(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
+        .collect();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0].to, SessionId(2));
+    assert_eq!(
+        allowed[0].event,
+        WorldEvent::RespawnAllowed {
+            entity: EntityId(2)
+        }
+    );
+    assert!(
+        !t.registry
+            .tick(died_at + RESPAWN_DELAY + TICK)
+            .iter()
+            .any(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
+    );
+    // He respawns at the spawn, whole, and every player is told.
+    let back = t.registry.respawn(SessionId(2)).unwrap();
+    assert_eq!(recipients(&back).into_iter().collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(
+        to(&back, 1),
+        [WorldEvent::PlayerRespawned {
+            entity: EntityId(2),
+            health: 1000.0,
+            spawn,
+        }]
+    );
+    assert!(!t.registry.is_dead(SessionId(2)));
+    let health = t.registry.player_health(SessionId(2)).unwrap();
+    assert_eq!((health.now, health.regen_at), (1000.0, None));
+    assert_eq!(t.registry.respawn(SessionId(2)), Err(RespawnRefusal::Alive));
 
     // Switched off, hits stop.
     t.registry
@@ -293,11 +393,11 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
                 health_after,
                 amount,
                 critical,
-                knocked_out,
+                killed,
             } = event
             {
                 assert_eq!((victim, attacker, kind), (EntityId(1), mob, HitKind::Mob));
-                assert_eq!((critical, knocked_out), (false, false));
+                assert_eq!((critical, killed), (false, false));
                 assert!((amount - 1000.0 * MOB_HIT_SHARE).abs() < 1e-9);
                 healths.push(health_after);
             }
@@ -373,4 +473,324 @@ fn damaged_blocks_regrow_unless_they_go() {
         t.registry.wear_block(WorldId(404), grass, 50, 100, later),
         0
     );
+}
+
+#[test]
+fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let start = Instant::now();
+    let spawned = t
+        .registry
+        .spawn_mobs(SessionId(1), MobSeed::new("fae", HEALTH), 5, start)
+        .unwrap();
+    let mobs: Vec<EntityId> = spawned.mobs.iter().map(|mob| mob.entity).collect();
+    // Five fae around her swing until she dies: the last hit shows 0 and her death follows it.
+    let mut now = start;
+    let mut death = None;
+    while now < start + Duration::from_secs(60) && death.is_none() {
+        now += TICK;
+        let told = to(&t.registry.tick(now), 1);
+        for (at, event) in told.iter().enumerate() {
+            if let WorldEvent::PlayerDied { victim, killer, .. } = event {
+                assert_eq!(*victim, EntityId(1));
+                assert!(mobs.contains(killer), "{killer:?}");
+                assert!(matches!(
+                    told[at - 1],
+                    WorldEvent::PlayerHurt {
+                        health_after: 0.0,
+                        killed: true,
+                        ..
+                    }
+                ));
+                death = Some(now);
+            }
+        }
+    }
+    let died = death.expect("no death within a minute");
+    assert!(t.registry.is_dead(SessionId(1)));
+    // Dead, she is out of their sight: every chase ends, no swing lands, nothing heals her, and
+    // RESPAWN_DELAY after her death she may respawn.
+    let mut gave_up = std::collections::BTreeSet::new();
+    let mut allowed = false;
+    while now < died + RESPAWN_DELAY + TICK {
+        now += TICK;
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::PlayerHurt { .. } => panic!("a hit on the dead"),
+                WorldEvent::HealthRegenerated { .. } => panic!("the dead healed"),
+                WorldEvent::MobState {
+                    mob,
+                    state: trove_world::MobState::GiveUp,
+                } => {
+                    gave_up.insert(mob);
+                }
+                WorldEvent::RespawnAllowed { entity } => {
+                    assert_eq!(entity, EntityId(1));
+                    allowed = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(allowed);
+    assert_eq!(gave_up.len(), mobs.len(), "{gave_up:?}");
+    let back = t.registry.respawn(SessionId(1)).unwrap();
+    assert!(matches!(
+        to(&back, 1)[..],
+        [WorldEvent::PlayerRespawned { health: 1000.0, .. }]
+    ));
+}
+
+#[test]
+fn with_deaths_off_a_hit_to_0_is_a_knockout() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let spawn = t.hub().spawn();
+    step(&mut t, 2, [spawn.x + 2.0, spawn.y, spawn.z]);
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, server(), hub, true, None)
+        .unwrap();
+    t.registry.set_player_death(false);
+    let now = Instant::now();
+    for _ in 0..12 {
+        let hit = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, now, &everyone)
+            .unwrap();
+        if let [
+            WorldEvent::PlayerHurt {
+                health_after,
+                killed,
+                ..
+            },
+            WorldEvent::Knockout {
+                victim,
+                health,
+                spawn: back,
+            },
+        ] = to(&hit.events, 2)[..]
+        {
+            // The hit shows 1, he is whole again and goes to the spawn; nobody died.
+            assert_eq!((health_after, killed), (1.0, false));
+            assert_eq!((victim, health, back), (EntityId(2), 1000.0, spawn));
+            assert!(!t.registry.is_dead(SessionId(2)));
+            assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 1000.0);
+            return;
+        }
+    }
+    panic!("no knockout within twelve hits");
+}
+
+#[test]
+fn a_kill_near_the_next_level_takes_the_class_up() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    // Alice joins with her class 2 short of level 4 (120 takes level 3 to 4).
+    let class = t.registry.content().classes.iter().next().unwrap().id;
+    let seed = trove_world::PlayerSeed::new(alice).with_progress(
+        [(class, Progress { level: 3, xp: 118 })]
+            .into_iter()
+            .collect(),
+    );
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), seed)
+        .unwrap();
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), class)
+        .unwrap();
+    let now = Instant::now();
+    let (_, at) = fae_beside(&mut t, now);
+    step(&mut t, 1, [at[0] - 1.0, at[1], at[2]]);
+    for _ in 0..10 {
+        let outcome = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, now, &everyone)
+            .unwrap();
+        if let Some(gained) = to(&outcome.events, 1)
+            .into_iter()
+            .find(|event| matches!(event, WorldEvent::ExperienceGained { .. }))
+        {
+            assert_eq!(
+                gained,
+                WorldEvent::ExperienceGained {
+                    player: EntityId(1),
+                    class,
+                    amount: KILL_XP,
+                    progress: Progress {
+                        level: 4,
+                        xp: KILL_XP - 2
+                    },
+                    levels: 1,
+                }
+            );
+            return;
+        }
+    }
+    panic!("no kill within ten abilities");
+}
+
+#[test]
+fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
+    use trove_world::{MobAttack, Ranged};
+
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let start = Instant::now();
+    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    let mob = t
+        .registry
+        .spawn_mobs(SessionId(1), firefly, 1, start)
+        .unwrap()
+        .mobs[0]
+        .entity;
+    // Beside her it shoots; the bullet leaves it with an id of its own, hits her, and is gone
+    // the tick after the hit.
+    let mut now = start;
+    let (mut shot, mut hit, mut gone) = (None, None, None);
+    while now < start + Duration::from_secs(5) && gone.is_none() {
+        now += TICK;
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobShot {
+                    mob: by,
+                    kind,
+                    bullet,
+                    velocity,
+                    ..
+                } if shot.is_none() => {
+                    assert_eq!((by, kind.as_str()), (mob, "firefly"));
+                    let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    assert!((speed - Ranged::FIREFLY.speed).abs() < 1e-3);
+                    shot = Some((bullet, now));
+                }
+                WorldEvent::PlayerHurt {
+                    attacker,
+                    kind: HitKind::Mob,
+                    ..
+                } if shot.is_some() && hit.is_none() => {
+                    assert_eq!(attacker, mob);
+                    hit = Some(now);
+                }
+                WorldEvent::BulletGone { bullet, .. } => {
+                    assert_eq!(Some(bullet), shot.map(|(bullet, _)| bullet));
+                    gone = Some(now);
+                }
+                _ => {}
+            }
+        }
+    }
+    let (bullet, shot_at) = shot.expect("a shot within 5 s");
+    let hit_at = hit.expect("its hit");
+    // Within its range of 12 blocks at 45 blocks/s, give or take a tick.
+    let flight = Duration::from_secs_f32(Ranged::FIREFLY.range / Ranged::FIREFLY.speed) + TICK;
+    assert!(hit_at - shot_at <= flight, "{:?}", hit_at - shot_at);
+    assert_eq!(gone, Some(hit_at + TICK), "gone the tick after its hit");
+    assert!(
+        bullet.0 > mob.0 + 1,
+        "after the mob's own and its ability's ids"
+    );
+}
+
+#[test]
+fn a_bullet_that_misses_flies_its_time_out() {
+    use trove_world::{MobAttack, Ranged};
+
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let start = Instant::now();
+    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    t.registry
+        .spawn_mobs(SessionId(1), firefly, 1, start)
+        .unwrap();
+    let here = t
+        .registry
+        .instance(t.hub)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let mut now = start;
+    let mut shot = None;
+    let mut gone = None;
+    while now < start + Duration::from_secs(6) && gone.is_none() {
+        now += TICK;
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobShot { bullet, .. } if shot.is_none() => {
+                    shot = Some((bullet, now));
+                    // She steps far aside as it leaves: it flies on past her.
+                    step(&mut t, 1, [here.x, here.y, here.z + 6.0]);
+                }
+                WorldEvent::BulletGone { bullet, .. } if Some(bullet) == shot.map(|s| s.0) => {
+                    gone = Some(now);
+                }
+                WorldEvent::PlayerHurt { .. } => panic!("the bullet hit"),
+                _ => {}
+            }
+        }
+    }
+    let (_, shot_at) = shot.expect("a shot");
+    let gone_at = gone.expect("gone");
+    let flown = gone_at - shot_at;
+    assert!(
+        flown >= Ranged::FIREFLY.flight && flown <= Ranged::FIREFLY.flight + TICK * 2,
+        "{flown:?}"
+    );
+}
+
+#[test]
+fn a_bullet_flies_on_after_its_mob_is_gone() {
+    use trove_world::{MobAttack, Ranged};
+
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let start = Instant::now();
+    // A firefly one blow kills.
+    let firefly = MobSeed::new("firefly", 1.0).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    t.registry
+        .spawn_mobs(SessionId(1), firefly, 1, start)
+        .unwrap();
+    let here = t
+        .registry
+        .instance(t.hub)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let mut now = start;
+    let (mut shot, mut removed, mut gone) = (None, None, None);
+    while now < start + Duration::from_secs(6) && gone.is_none() {
+        now += TICK;
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobShot { bullet, .. } if shot.is_none() => {
+                    shot = Some(bullet);
+                    // She kills it as its bullet leaves, then steps aside: the bullet flies on.
+                    let outcome = t
+                        .registry
+                        .strike(SessionId(1), Strike::Ability, now, &everyone)
+                        .unwrap();
+                    assert_eq!(outcome.hits, 1, "the blow reaches it");
+                    step(&mut t, 1, [here.x, here.y, here.z + 6.0]);
+                }
+                WorldEvent::MobRemoved { .. } => removed = Some(now),
+                WorldEvent::BulletGone { bullet, .. } if Some(bullet) == shot => {
+                    gone = Some(now);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(shot.is_some(), "a shot");
+    let removed = removed.expect("the dead mob went");
+    let gone = gone.expect("its bullet went");
+    assert!(removed < gone, "the bullet outlived its mob");
 }

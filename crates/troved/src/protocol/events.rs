@@ -401,6 +401,84 @@ pub fn play_dying_effects(mob: u64, yaw: f32) -> RawMessage {
     )
 }
 
+/// `PlayDyingEffects {0: player, 1: (uint 2, vec3f away, f32 1.0, f32 2.0), 4: 32}` of a dying
+/// player: `away` the unit vector from its killer to it on the ground plane, and 2.0 where a
+/// mob's death has 4.0 (the PS4 server stub's death capture, INFERRED for PC,
+/// docs/research/ps4-stub.md section 4).
+#[must_use]
+pub fn player_dying_effects(player: u64, away: [f32; 3]) -> RawMessage {
+    action_event(
+        player,
+        net_event::PLAY_DYING_EFFECTS,
+        &[
+            Param::Uint(2),
+            Param::Vec3f(away),
+            Param::F32(1.0),
+            Param::F32(2.0),
+        ],
+        DYING_EFFECTS_COMPONENT_ID,
+    )
+}
+
+/// `GrantExperience {0: own, 1: (int amount), 4: 10}`: experience the player's active class gained,
+/// to its own client, which shows "+n XP" (OBSERVED form in S1's kill frames, 36 B; FACT what the
+/// client does, `FUN_14021bf00`).
+#[must_use]
+pub fn grant_experience(own: u64, amount: u32) -> RawMessage {
+    action_event(
+        own,
+        net_event::GRANT_EXPERIENCE,
+        &[Param::Int(i64::from(amount))],
+        net_event::CLASS_PROGRESS_COMPONENT,
+    )
+}
+
+/// `ApplyLevelUpEffects {0: player, 1: (int level, uint 0), 4: 10}`: the player's class reached
+/// `level`, not by prestige; every client that sees the player plays the level-up particles (FACT,
+/// `FUN_14021b220`; the form OBSERVED on other players in S1).
+#[must_use]
+pub fn apply_level_up_effects(player: u64, level: u32) -> RawMessage {
+    action_event(
+        player,
+        net_event::APPLY_LEVEL_UP_EFFECTS,
+        &[Param::Int(i64::from(level)), Param::Uint(0)],
+        net_event::CLASS_PROGRESS_COMPONENT,
+    )
+}
+
+/// `OnDeathSave {0: own, 1: (), 4: 1}`: the first message of a player's death, to its own client
+/// (the PS4 stub's death capture, INFERRED for PC; docs/research/ps4-stub.md section 4).
+#[must_use]
+pub fn on_death_save(own: u64) -> RawMessage {
+    action_event(own, net_event::ON_DEATH_SAVE, &[], HEALTH_COMPONENT_ID)
+}
+
+/// `ShowDeathUI {0: own, 1: (bool show), 4: 346}`: the death screen, shown while the player's
+/// health is 0 or below, or put away (FACT, the handler `FUN_140241990`).
+#[must_use]
+pub fn show_death_ui(own: u64, show: bool) -> RawMessage {
+    action_event(
+        own,
+        net_event::SHOW_DEATH_UI,
+        &[Param::Uint(u64::from(show))],
+        net_event::DEATH_SCREEN_COMPONENT,
+    )
+}
+
+/// `OnPlayerDeath {0: player, 1: ()}`, no field 4: the player died; its own client turns the
+/// respawn keys on (FACT, `FUN_140491270`).
+#[must_use]
+pub fn on_player_death(player: u64) -> RawMessage {
+    action_event(player, net_event::ON_PLAYER_DEATH, &[], 0)
+}
+
+/// `OnPlayerResurrect {0: player, 1: ()}`, no field 4: the dead player lives again (FACT,
+/// `FUN_1404912e0`).
+#[must_use]
+pub fn on_player_resurrect(player: u64) -> RawMessage {
+    action_event(player, net_event::ON_PLAYER_RESURRECT, &[], 0)
+}
+
 /// `QueueCombatText {0: attacker, 1: (i64 attacker, i64 target, i64 amount, int kind), 4: 308}`,
 /// to the attacker only: the number over the target. Kind 3 on about a fifth of the hits
 /// (INFERRED: a critical hit), 1 otherwise (OBSERVED, s8-combat sections 4.1 and 4.2).

@@ -24,9 +24,12 @@
 //! | mobs activated ([`crate::Registry::activate_mobs`]) | [`WorldEvent::MobActivated`] per mob | the players told of their births who are still present |
 //! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`] and [`WorldEvent::MobHealth`] where it moved, is not idle or is hurt | that player |
 //! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::MobRemoved`] per mob | every player present |
-//! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::Knockout`] after it) per player hit | every player present, the attacker included |
-//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobHealed`]) in mob order, [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] per swing that lands | every player present |
+//! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit | every player present, the attacker included |
+//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobHealed`]) in mob order, [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
 //! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
+//! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
+//! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose [`crate::combat::RESPAWN_DELAY`] ran out | that player |
+//! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`] | every player present, the respawned one included |
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
 //! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`] and [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
 //! | a protection switch's re-send ([`crate::Registry::resend_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
@@ -52,6 +55,7 @@ use crate::combat::HitKind;
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::mobs::{MobState, MobView};
 use crate::objects::ObjectView;
+use crate::progress::Progress;
 use crate::provisional;
 
 /// troved's handle for one connected client. Opaque to this crate.
@@ -259,6 +263,39 @@ pub enum WorldEvent {
         /// The way it faces.
         yaw: f32,
     },
+    /// The mob's velocity changed on its way: each tick of a fall, its landing (vertical 0), a
+    /// block that stopped an axis of its move (crate::mobs, "Over the blocks"). A client that
+    /// misses it carries the mob on along the velocity before.
+    MobVelocity {
+        /// The mob.
+        mob: EntityId,
+        /// Its velocity now, in blocks per second.
+        velocity: [f32; 3],
+    },
+    /// The shooting mob `mob`, of `kind`, shot the bullet `bullet`: a projectile entity of the
+    /// kind's bullet, from the registry's counter, leaving `position` at `velocity`
+    /// (crate::mobs, "Shooters").
+    MobShot {
+        /// The mob.
+        mob: EntityId,
+        /// The mob's kind ([`crate::MobSeed::kind`]): the host's name for it, which names the
+        /// bullet's prefab.
+        kind: String,
+        /// The bullet.
+        bullet: EntityId,
+        /// Where it leaves the mob.
+        position: [f32; 3],
+        /// Its velocity, in blocks per second.
+        velocity: [f32; 3],
+    },
+    /// A mob's bullet is gone where it stopped: it hit its target, met a block or flew its time
+    /// out, or its mob was despawned.
+    BulletGone {
+        /// The bullet.
+        bullet: EntityId,
+        /// Where it stopped.
+        position: [f32; 3],
+    },
     /// The mob turned where it stands.
     MobTurned {
         /// The mob.
@@ -334,15 +371,14 @@ pub enum WorldEvent {
         attacker: EntityId,
         /// What hit it.
         kind: HitKind,
-        /// Its health after the hit as the hit shows it: never below 1, and 1 for a knockout
-        /// ([`WorldEvent::Knockout`] follows it, with the health the player has again).
+        /// Its health after the hit: 0 when the hit killed it.
         health_after: f64,
         /// The health the hit took.
         amount: f64,
         /// Whether a player's hit was critical; a mob's never is.
         critical: bool,
-        /// Whether the hit knocked the player out.
-        knocked_out: bool,
+        /// Whether the hit killed the player ([`WorldEvent::PlayerDied`] follows it).
+        killed: bool,
     },
     /// A hurt player's health came back by [`crate::combat::REGEN_SHARE`] of its maximum.
     HealthRegenerated {
@@ -353,14 +389,55 @@ pub enum WorldEvent {
         /// Whether it is whole again, which ends its regeneration.
         full: bool,
     },
-    /// A player knocked out in a PvP world is whole again and goes to the world's spawn (after
-    /// its [`WorldEvent::PlayerHurt`]).
+    /// A player died of the hit before it, a [`WorldEvent::PlayerHurt`] that `killed` it: it is
+    /// out of the fight until its respawn ([`crate::combat`]).
+    PlayerDied {
+        /// The player entity.
+        victim: EntityId,
+        /// The mob or player entity whose hit killed it.
+        killer: EntityId,
+        /// The unit vector on the ground plane from the killer to it (+z when they stand on one
+        /// spot).
+        away: [f32; 3],
+    },
+    /// With deaths off ([`crate::Registry::set_player_death`]), a hit that would have killed a
+    /// player knocks it out instead: it is whole again and goes to the world's spawn (after its
+    /// [`WorldEvent::PlayerHurt`], which shows 1).
     Knockout {
         /// The player entity.
         victim: EntityId,
         /// Its health again, its most.
         health: f64,
         /// Where it goes: the world's spawn.
+        spawn: Position,
+    },
+    /// A player's kill of a mob granted its active class experience ([`crate::progress`]), after
+    /// the kill's [`WorldEvent::MobHit`].
+    ExperienceGained {
+        /// The player entity.
+        player: EntityId,
+        /// The class that gained it, the player's active one.
+        class: ClassId,
+        /// How much it gained.
+        amount: u32,
+        /// The class's progress now.
+        progress: Progress,
+        /// How many levels the experience took it up.
+        levels: u32,
+    },
+    /// A dead player's respawn is allowed, [`crate::combat::RESPAWN_DELAY`] after its death; to
+    /// that player alone.
+    RespawnAllowed {
+        /// The player entity.
+        entity: EntityId,
+    },
+    /// A dead player lives again ([`crate::Registry::respawn`]).
+    PlayerRespawned {
+        /// The player entity.
+        entity: EntityId,
+        /// Its health again, its most.
+        health: f64,
+        /// Where it lives again: the world's spawn.
         spawn: Position,
     },
     /// A hit of the block tool wore the block, or the placed object, at `pos` down by `amount`,

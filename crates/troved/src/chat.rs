@@ -1,8 +1,21 @@
-//! Admin chat commands. A chat line the client sends on the AS (`SD_SEND_CHAT`) that starts with
-//! `!` and comes from an account in `admin.chat_accounts` is a command: troved carries it out and
-//! answers with a system line on the same AS connection ([`protocol::system_line`]). Every other
-//! line, a `!` line of any other account included, is not relayed, as before. An empty
-//! `admin.chat_accounts`, the default, turns commands off.
+//! Players' chat lines and admin chat commands. A chat line the client sends on the AS
+//! (`SD_SEND_CHAT`) that starts with `!` and comes from an account in `admin.chat_accounts` is a
+//! command: troved carries it out and answers with a system line on the same AS connection
+//! ([`protocol::system_line`]). An empty `admin.chat_accounts`, the default, turns commands off.
+//!
+//! Every other line, a `!` line of any other account included, is relayed ([`relay`]) as the
+//! official server relayed lines: a player's line ([`protocol::player_line`]) to each listener's
+//! AS connection, and the same line back to the speaker, whose client shows its own line only so
+//! (OBSERVED, docs/research/s7-spawn-and-chat.md section 6.2). Who hears it goes by its channel:
+//!
+//! | Channel | Who gets the line |
+//! |---|---|
+//! | the say channel of the speaker's world | the players of its world shown the speaker; their clients show it over the speaker's head within 40 blocks and drop it farther away (FACT, [`protocol::player_line`]) |
+//! | the world channel of the speaker's world | the players of its world shown the speaker |
+//! | a global channel the speaker joined | every player in a world who joined a global channel of the same language (the part of its name after `#`), each on its own channel's name: S1's client got the other players' global lines on the name it had joined, 27 of 27 (OBSERVED, s7-spawn-and-chat section 6.2), and a name holds the player's own name (INFERRED) |
+//!
+//! A line on any other channel, and a line from a player in no world, is not relayed. A line is
+//! never logged, nor a channel's name: the relay logs the channel's kind and how many heard it.
 //!
 //! | Command | What it does |
 //! |---|---|
@@ -37,14 +50,14 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use trove_content::kiwi::Cell;
 use trove_store::AccountId;
 
 use crate::net::{Conn, ConnError};
 use crate::protocol::{self, Mob};
 use crate::server::Shared;
-use crate::sessions::Session;
+use crate::sessions::{Session, channel_language};
 use crate::world::host::{
     ObjectRefusal, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
 };
@@ -821,6 +834,132 @@ fn where_text(at: &Whereabouts) -> String {
          here.",
         at.name, at.world, position.x, position.y, position.z, at.players, at.objects
     )
+}
+
+/// Who hears a player's chat line, by the channel it came on (module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Audience {
+    /// The say channel of the speaker's world.
+    Say,
+    /// The world channel of the speaker's world.
+    World,
+    /// A global channel the speaker joined, of this language.
+    Global(String),
+}
+
+impl Audience {
+    /// The channel's kind, for logs.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Say => "say",
+            Self::World => "world",
+            Self::Global(_) => "global",
+        }
+    }
+}
+
+/// Who hears a line `session` sent on `channel`: `None` for a channel that is neither the say nor
+/// the world channel of its world, nor a global channel its client joined.
+fn audience(session: &Session, channel: &str) -> Option<Audience> {
+    let world = protocol::wire_world_id(session.assignment.world.0);
+    if channel == protocol::world_channel_name(protocol::SAY_CHANNEL, world) {
+        Some(Audience::Say)
+    } else if channel == protocol::world_channel_name(protocol::WORLD_CHANNEL, world) {
+        Some(Audience::World)
+    } else if channel.starts_with(protocol::GLOBAL_CHANNEL_PREFIX) && session.joined(channel) {
+        Some(Audience::Global(channel_language(channel).to_owned()))
+    } else {
+        None
+    }
+}
+
+/// Relays `session`'s chat line `text`, which holds no command, on `channel` to those who hear it
+/// and echoes it to the speaker (module docs). Never logs the text or the channel's name.
+pub(crate) async fn relay(
+    shared: &Shared,
+    conn: &mut Conn,
+    session: &Session,
+    text: &str,
+    channel: &str,
+) -> Result<(), ConnError> {
+    if text.trim().is_empty() {
+        debug!("an empty chat line; not relayed");
+        return Ok(());
+    }
+    let Some(audience) = audience(session, channel) else {
+        debug!("a chat line on a channel troved does not relay");
+        return Ok(());
+    };
+    let account = session.account.id;
+    let speaker = shared
+        .store
+        .call_world(move |_, host| {
+            host.session_of_account(account)
+                .and_then(|player| host.listeners(player))
+        })
+        .await;
+    let Ok(Some(speaker)) = speaker else {
+        debug!("a chat line from a player in no world; not relayed");
+        return Ok(());
+    };
+    let mut heard = 0;
+    match &audience {
+        Audience::Say | Audience::World => {
+            let class = if audience == Audience::Say {
+                protocol::SAY_CHANNEL
+            } else {
+                protocol::WORLD_CHANNEL
+            };
+            for account in &speaker.accounts {
+                let Some(listener) = shared.registry.in_world(*account) else {
+                    continue;
+                };
+                let name = protocol::world_channel_name(
+                    class,
+                    protocol::wire_world_id(listener.assignment.world.0),
+                );
+                if listener.post_line(protocol::player_line(
+                    listener.id,
+                    &speaker.name,
+                    text,
+                    &name,
+                )) {
+                    heard += 1;
+                }
+            }
+        }
+        Audience::Global(language) => {
+            for listener in shared.registry.in_world_sessions() {
+                if listener.id == session.id {
+                    continue;
+                }
+                let Some(name) = listener.global_channel(language) else {
+                    continue;
+                };
+                if listener.post_line(protocol::player_line(
+                    listener.id,
+                    &speaker.name,
+                    text,
+                    &name,
+                )) {
+                    heard += 1;
+                }
+            }
+        }
+    }
+    debug!(
+        session = session.id,
+        channel = audience.name(),
+        heard,
+        "chat line relayed"
+    );
+    conn.send(&protocol::player_line(
+        session.id,
+        &speaker.name,
+        text,
+        channel,
+    ))
+    .await
 }
 
 /// Answers a `!` line of an account in `admin.chat_accounts`: carries the command out, logs its

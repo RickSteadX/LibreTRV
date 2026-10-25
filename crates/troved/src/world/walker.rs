@@ -24,6 +24,8 @@
 //! than [`TURN_STEP`] off, and a jump when a block too high to step onto stops it.
 
 use tokio::time::Instant;
+pub(crate) use trove_world::motion::Terrain;
+use trove_world::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, STEP_SLOPE, body_box, climb, sweep};
 
 use crate::world::content::{PLAYER_BOUNDS, PLAYER_GRAVITY};
 
@@ -45,31 +47,14 @@ const AIR_ACCELERATION: f32 = 35.0;
 /// How fast a player in the air slows, in blocks per second squared (FACT, `FUN_1408d74d0`).
 const AIR_FRICTION: f32 = 5.0;
 
-/// The fastest fall, in blocks per second (FACT, `FUN_140775ce0`'s default, -30; OBSERVED as the
-/// fastest players' `SetVelocity`, 16 times exactly).
-const FALL_LIMIT: f32 = -30.0;
-
 /// A jump's upward speed, in blocks per second: the first `SetVelocity` after a relayed
 /// `BeginJumpWithId`, in its frame, held 10.1 in 683 of the 830 jumps of the hub capture
 /// (OBSERVED, s10 section 5); under [`PLAYER_GRAVITY`] a jump rises 1.76 blocks.
 pub(crate) const JUMP_SPEED: f32 = 10.1;
 
-/// How high a step a player climbs as it walks into it, in blocks: the client lifts the box by
-/// 1.00001, moves it on and sets it down on what it finds (FACT, `FUN_1408d8420`).
-const STEP_UP: f32 = 1.000_01;
-
-/// How far a player that walks off an edge is set down instead of falling, in blocks (FACT,
+/// The client climbs or steps down at most once in this long, in seconds (FACT, `FUN_1408d8420`,
 /// `FUN_1408d82b0`).
-const STEP_DOWN: f32 = 1.01;
-
-/// The client climbs or steps down at most once in this long, in seconds (FACT, both functions).
 const STEP_GAP: f32 = 0.02;
-
-/// The client climbs only a move whose slope is below 30° (FACT, `FUN_1408d8420`): tan 30°.
-const STEP_SLOPE: f32 = 0.577_350_3;
-
-/// The least blocked move the client climbs for, in blocks (FACT, `FUN_1408d8420`'s 1e-6 squared).
-const STEP_REST: f32 = 0.001;
 
 /// The least turn a [`Pilot`] makes, in radians: 5°, the turn below which the official server
 /// tells no one of a player's new facing (FACT, `FUN_1408fa5e0`).
@@ -93,17 +78,6 @@ const STANDING: f32 = 0.001;
 /// toward it; ours: so that it neither walks past a goal it set off for from close by nor spins on
 /// the spot.
 const NEAR: f32 = 0.5;
-
-/// A little play at a block's face, in blocks; ours: a box resting on a face does not count the
-/// cell beyond it as one it is in.
-const SKIN: f32 = 1e-4;
-
-/// What a walker moves through: the blocks of a world.
-pub(crate) trait Terrain {
-    /// Whether the block in `cell` stops a player, as the client's collision decides
-    /// ([`trove_world::block_kinds::collides`]).
-    fn solid(&self, cell: [i32; 3]) -> bool;
-}
 
 /// -1, 0 or 1, as the client reads a sign (0 for both zeros).
 fn sign(value: f32) -> i8 {
@@ -132,77 +106,9 @@ fn approach(current: f32, delta: f32, limit: f32) -> f32 {
     along * sum.abs().min(limit.abs())
 }
 
-/// A box standing on `feet`: its least and greatest corners, [`PLAYER_BOUNDS`] wide and tall,
-/// as the client puts a player's box on its position (FACT, `FUN_1405f28e0`).
-fn player_box(feet: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let [width, height, depth] = PLAYER_BOUNDS;
-    (
-        [feet[0] - width / 2.0, feet[1], feet[2] - depth / 2.0],
-        [
-            feet[0] + width / 2.0,
-            feet[1] + height,
-            feet[2] + depth / 2.0,
-        ],
-    )
-}
-
-/// The cells from `low` to `high` on one axis.
-fn span(low: f32, high: f32) -> std::ops::RangeInclusive<i32> {
-    ((low + SKIN).floor() as i32)..=((high - SKIN).floor() as i32)
-}
-
-/// Whether any cell the box covers stops a player.
-fn overlaps((low, high): ([f32; 3], [f32; 3]), terrain: &impl Terrain) -> bool {
-    span(low[0], high[0]).any(|x| {
-        span(low[1], high[1]).any(|y| span(low[2], high[2]).any(|z| terrain.solid([x, y, z])))
-    })
-}
-
-/// How far the box moves along `axis` by `delta` before a block stops it, and whether one did.
-/// Only the cells the box moves into count, so a box that touches a block's face slides along it.
-fn sweep(
-    (low, high): ([f32; 3], [f32; 3]),
-    axis: usize,
-    delta: f32,
-    terrain: &impl Terrain,
-) -> (f32, bool) {
-    if delta == 0.0 {
-        return (0.0, false);
-    }
-    let (a, b) = match axis {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    };
-    let stops = |at: i32| {
-        span(low[a], high[a]).any(|i| {
-            span(low[b], high[b]).any(|j| {
-                let mut cell = [0; 3];
-                cell[axis] = at;
-                cell[a] = i;
-                cell[b] = j;
-                terrain.solid(cell)
-            })
-        })
-    };
-    if delta > 0.0 {
-        let first = (high[axis] - SKIN).floor() as i32 + 1;
-        let last = (high[axis] + delta - SKIN).floor() as i32;
-        for at in first..=last {
-            if stops(at) {
-                return ((at as f32 - high[axis]).clamp(0.0, delta), true);
-            }
-        }
-    } else {
-        let first = (low[axis] + SKIN).floor() as i32 - 1;
-        let last = (low[axis] + delta + SKIN).floor() as i32;
-        for at in (last..=first).rev() {
-            if stops(at) {
-                return (((at + 1) as f32 - low[axis]).clamp(delta, 0.0), true);
-            }
-        }
-    }
-    (delta, false)
+/// A player's box standing on `feet`, [`PLAYER_BOUNDS`] wide and tall ([`body_box`]).
+fn player_box(feet: [f32; 3]) -> trove_world::motion::Aabb {
+    body_box(feet, PLAYER_BOUNDS)
 }
 
 /// A player moving over a world's blocks by the client's motion step (module docs).
@@ -311,7 +217,7 @@ impl Walker {
         if (hit_x || hit_z) && rest[0].hypot(rest[1]) > STEP_REST {
             if self.since_step > STEP_GAP
                 && climbing
-                && let Some(onto) = climb(at, rest, terrain)
+                && let Some(onto) = climb(at, rest, PLAYER_BOUNDS, terrain)
             {
                 moved[0] += onto[0] - at[0];
                 moved[2] += onto[2] - at[2];
@@ -368,26 +274,6 @@ impl Walker {
         let speed = self.speed_now();
         speed * speed / (2.0 * FRICTION)
     }
-}
-
-/// Where a box stopped at `at` by a block ends up when it climbs onto it, moving on by `rest` on
-/// the ground plane, as the client climbs (FACT, `FUN_1408d8420`): lifted by [`STEP_UP`] where
-/// nothing is above it, moved on without touching a block, and set down on one; `None` when it
-/// cannot.
-fn climb(at: [f32; 3], rest: [f32; 2], terrain: &impl Terrain) -> Option<[f32; 3]> {
-    let mut up = [at[0], at[1] + STEP_UP, at[2]];
-    if overlaps(player_box(up), terrain) {
-        return None;
-    }
-    let (along_x, hit_x) = sweep(player_box(up), 0, rest[0], terrain);
-    up[0] += along_x;
-    let (along_z, hit_z) = sweep(player_box(up), 2, rest[1], terrain);
-    up[2] += along_z;
-    if hit_x || hit_z {
-        return None;
-    }
-    let (down, found) = sweep(player_box(up), 1, -STEP_UP, terrain);
-    found.then_some([up[0], up[1] + down, up[2]])
 }
 
 /// What the others must be told of a [`Pilot`]'s inputs, at once and in one frame.

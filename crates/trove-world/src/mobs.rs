@@ -22,9 +22,39 @@
 //! A mob's own swing lands [`HIT_DELAY`] after it if the target is still within [`HIT_REACH`]
 //! (ours: no clean melee hit was captured, s8-mob-attacks section 3).
 //!
-//! A mob moves in straight lines at the height of its home block and knows nothing of the terrain,
-//! so it suits flat ground such as the hub's plaza (s8-mob-motion section 9: "On a flat hub,
-//! troved can skip pathfinding and collision").
+//! # Over the blocks
+//!
+//! A mob's body moves over the blocks the world shows its players ([`crate::Instance::blocks`]) by
+//! the client's motion rules ([`crate::motion`]), with its own box and gravity ([`MobSeed`]): each
+//! tick its move is swept against the blocks. The official server simulated its mobs against the
+//! voxel world (INFERRED, s8-mob-motion section 7), and each of its rules below is that section's:
+//!
+//! | On the way | Official (OBSERVED) | trove-world |
+//! |---|---|---|
+//! | a step of one block up | no vertical velocity; the next transform carries the higher y | the box climbs it as the client's step does, and its position goes out at once (ours: the client draws the climb as a slide, not a second late) |
+//! | a step of one block down | `SetVelocity` with one tick of gravity, then vy 0 | the box is set down on it, and its position goes out at once (ours, as up) |
+//! | a longer fall | `SetVelocity` every tick, vy growing by gravity (−29 blocks/s²); vy 0 on landing | the same ([`crate::WorldEvent::MobVelocity`]), and its position on landing (ours) |
+//! | a block it cannot climb | the move stops early and the blocked axis is zeroed | the blocked axis is zeroed and the velocity goes out; a chasing mob held there heads anew only when its target moves aside, and one walking home that stays held [`GIVE_UP`] makes its home where it stands (ours) |
+//!
+//! A mob is born on the ground under its spot, lifted out of a block it would stand in
+//! ([`settle`]). On flat ground none of this changes its course: it moves in straight lines at its
+//! home's height, as before (s8-mob-motion section 9: "On a flat hub, troved can skip pathfinding
+//! and collision").
+//!
+//! # Shooters
+//!
+//! A mob whose behaviour is `shooterBasic` (the firefly's) attacks from afar ([`MobAttack::Ranged`]),
+//! by the client's `shootattack` state (FACT, the 103-457 exe; docs/research/s8-mob-attacks.md
+//! section 8.2): it chases its target until it is within [`Ranged::range`], then circles it at a
+//! right angle to the line between them, left or right, and backs away from one nearer than
+//! [`Ranged::keep_away`]. Every [`Ranged::period`] it shoots (`UseItemInSlot`, as a swing), and
+//! [`Ranged::wind_up`] later its bullet leaves it (`Act::Shoot`) from [`MUZZLE_HEIGHT`] above its
+//! feet towards the target's middle, at [`Ranged::speed`] (OBSERVED, s8-mob-attacks section 3).
+//! The bullet is the instance's ([`crate::Instance`]): it hits its target when its path passes
+//! within [`BULLET_REACH`] of the target's middle, stops at a block, and is gone after
+//! [`Ranged::flight`]; its hit lands as a swing's does. A chase ends [`Ranged::give_up`] after the
+//! aggro or the last shot (FACT, the state's own time; restarting it at a shot is ours, as a
+//! swing restarts a melee mob's).
 //!
 //! # Births
 //!
@@ -39,6 +69,7 @@ use std::time::{Duration, Instant};
 
 use crate::events::EntityId;
 use crate::geom::Position;
+use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
 
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
 /// s8-mob-motion section 1). troved runs [`crate::Registry::tick`] this often.
@@ -88,8 +119,11 @@ pub const ATTACK_REACH: f32 = 2.0;
 /// Time between two swings of one mob (OBSERVED 1.29 to 1.42 s, s8-mob-attacks section 8).
 pub const ATTACK_PERIOD: Duration = Duration::from_millis(1330);
 
-/// How long after a swing its hit lands; ours.
-pub const HIT_DELAY: Duration = Duration::from_millis(300);
+/// How long after a swing its hit lands: 0.32 s from `UseItemInSlot` to the damage in the one melee
+/// hit the PS4 server stub measured (INFERRED for PC, docs/research/ps4-stub.md section 3; S1 caught
+/// no clean melee hit, s8-mob-attacks section 3). One delay for every mob for now; it is to come from
+/// each mob's own attack later (the owner, 2026-10-25; docs/backlog.md).
+pub const HIT_DELAY: Duration = Duration::from_millis(320);
 
 /// A swing hits only a target still this near when it lands, in blocks; ours.
 pub const HIT_REACH: f32 = 3.0;
@@ -160,6 +194,79 @@ pub enum MobState {
     Dead,
 }
 
+/// The collision box of a mob whose host gives none, in blocks (width, height, depth): 0x2A field
+/// 0 of the prefab of every mob troved spawns, the fae's, the spider's and the T-rex's alike
+/// (OBSERVED in the install, 2026-10-25).
+pub const MOB_BOUNDS: [f32; 3] = [0.5, 1.5, 0.5];
+
+/// The gravity of a mob whose host gives none, in blocks per second squared: 0x2E field 3 of the
+/// prefab of every mob troved spawns (OBSERVED in the install, 2026-10-25), and the official mobs'
+/// falls (29.0 median, s8-mob-motion section 7).
+pub const MOB_GRAVITY: f32 = -29.0;
+
+/// How high above its feet a shooting mob's bullet leaves it, in blocks (OBSERVED: the firefly's
+/// bullets 0.669 above its feet, s8-mob-attacks section 3).
+pub const MUZZLE_HEIGHT: f32 = 0.669;
+
+/// How high above its feet a bullet is aimed at its target, in blocks; ours: about the middle of a
+/// player's box.
+pub const AIM_HEIGHT: f32 = 0.55;
+
+/// A bullet whose path passes this near its target's middle hits it, in blocks; ours.
+pub const BULLET_REACH: f32 = 0.8;
+
+/// How a mob attacks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MobAttack {
+    /// It runs at its target and swings at it within [`ATTACK_REACH`] (`meleeBasic`; module docs).
+    Melee,
+    /// It shoots at its target from afar (`shooterBasic`; module docs, "Shooters").
+    Ranged(Ranged),
+}
+
+/// What a shooting mob's attack takes (module docs, "Shooters").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ranged {
+    /// It shoots at a target this near (3D), and chases one farther away, in blocks (FACT: the
+    /// `shootattack` state's +0x180, `shooterBasic` field 1; the firefly's 12).
+    pub range: f32,
+    /// It backs away from a target nearer than this, in blocks (FACT: the state's +0x150,
+    /// `shooterBasic` field 0; the firefly's 8).
+    pub keep_away: f32,
+    /// A chase ends this long after its aggro or its last shot (FACT: the state's +0x120,
+    /// `shooterBasic` field 2; the firefly's 10 s).
+    pub give_up: Duration,
+    /// Time between two shots (OBSERVED: the firefly's shots 1.94 to 2.03 s apart).
+    pub period: Duration,
+    /// From the shot to its bullet's spawn (OBSERVED: the firefly's 0.525 to 0.528 s).
+    pub wind_up: Duration,
+    /// The bullet's speed, in blocks per second (OBSERVED: 45.0 for each of the firefly's).
+    pub speed: f32,
+    /// How long a bullet flies at most (FACT: the client removes a projectile its lifetime plus 1 s
+    /// after its spawn, and the firefly's bullets get a lifetime of 1 s).
+    pub flight: Duration,
+}
+
+impl Ranged {
+    /// The firefly's (`npc/bee_firefly`, its `shooterBasic` and `firefly_shoot`).
+    pub const FIREFLY: Self = Self {
+        range: 12.0,
+        keep_away: 8.0,
+        give_up: Duration::from_secs(10),
+        period: Duration::from_millis(2000),
+        wind_up: Duration::from_millis(525),
+        speed: 45.0,
+        flight: Duration::from_secs(2),
+    };
+}
+
+/// How far a birth is lifted out of the blocks it would stand in, at most, in blocks
+/// ([`settle`]); ours.
+pub const BIRTH_RISE: f32 = 3.0;
+
+/// How far a birth is set down onto the ground under it, at most, in blocks ([`settle`]); ours.
+pub const BIRTH_DROP: f32 = 16.0;
+
 /// What kind of mob [`crate::Registry::spawn_mobs`] brings into being.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobSeed {
@@ -169,16 +276,68 @@ pub struct MobSeed {
     /// Its health at birth, which is also its most: finite and above 0
     /// ([`crate::WorldError::InvalidMaxHealth`]).
     pub max_health: f64,
+    /// Its collision box, width, height and depth in blocks ([`MOB_BOUNDS`] unless the host gives
+    /// its prefab's).
+    pub bounds: [f32; 3],
+    /// Its gravity, in blocks per second squared ([`MOB_GRAVITY`] unless the host gives its
+    /// prefab's).
+    pub gravity: f32,
+    /// How it attacks ([`MobAttack::Melee`] unless the host says it shoots).
+    pub attack: MobAttack,
 }
 
 impl MobSeed {
-    /// A mob of `kind` born with `max_health`.
+    /// A melee mob of `kind` born with `max_health`, with [`MOB_BOUNDS`] and [`MOB_GRAVITY`].
     pub fn new(kind: impl Into<String>, max_health: f64) -> Self {
         Self {
             kind: kind.into(),
             max_health,
+            bounds: MOB_BOUNDS,
+            gravity: MOB_GRAVITY,
+            attack: MobAttack::Melee,
         }
     }
+
+    /// This seed attacking as `attack`.
+    #[must_use]
+    pub fn with_attack(mut self, attack: MobAttack) -> Self {
+        self.attack = attack;
+        self
+    }
+
+    /// This seed with the collision box `bounds` and the gravity `gravity` of its prefab; a value
+    /// that is not finite and positive (the box) or finite and negative (the gravity) keeps the
+    /// default.
+    #[must_use]
+    pub fn with_body(mut self, bounds: [f32; 3], gravity: f32) -> Self {
+        if bounds.iter().all(|side| side.is_finite() && *side > 0.0) {
+            self.bounds = bounds;
+        }
+        if gravity.is_finite() && gravity < 0.0 {
+            self.gravity = gravity;
+        }
+        self
+    }
+}
+
+/// Where a mob of `bounds` born at `at` stands: lifted out of the blocks it would stand in, by up
+/// to [`BIRTH_RISE`], then set down on the ground under it within [`BIRTH_DROP`]; `at` when it
+/// finds no room or no ground.
+pub fn settle(at: [f32; 3], bounds: [f32; 3], terrain: &impl Terrain) -> [f32; 3] {
+    let mut feet = at;
+    let mut rise = 0.0;
+    while overlaps(body_box(feet, bounds), terrain) {
+        rise += 1.0;
+        if rise > BIRTH_RISE {
+            return at;
+        }
+        feet[1] = at[1] + rise;
+    }
+    let (down, found) = sweep(body_box(feet, bounds), 1, -BIRTH_DROP, terrain);
+    if found {
+        feet[1] += down;
+    }
+    feet
 }
 
 /// A spawned mob as it was born: what the players are told of its birth.
@@ -231,6 +390,8 @@ pub(crate) enum Act {
     },
     /// The mob turns where it stands.
     Turn { yaw: f32 },
+    /// The mob's velocity changed on its way, a fall or a block in its way (module docs).
+    Velocity { velocity: [f32; 3] },
     /// Where the mob is now, while it moves (a correction of the client's own reckoning).
     Position {
         position: [f32; 3],
@@ -239,8 +400,14 @@ pub(crate) enum Act {
     },
     /// Its AI state changed.
     State(MobState),
-    /// The mob swings at the player entity `target`, facing it.
+    /// The mob swings at the player entity `target`, facing it; a shooting mob shoots at it.
     Swing { target: EntityId },
+    /// A shooting mob's bullet leaves it from `from` at `velocity`, towards `target`.
+    Shoot {
+        target: EntityId,
+        from: [f32; 3],
+        velocity: [f32; 3],
+    },
     /// Its swing lands on the player entity `target`.
     Hit { target: EntityId },
     /// It is home and whole again: its health is `health`.
@@ -294,12 +461,24 @@ pub(crate) struct Brain {
     steered: Instant,
     /// When it may swing next.
     next_swing: Instant,
-    /// The swing on its way: when it lands, and on whom.
+    /// The swing on its way: when it lands, and on whom; for a shooting mob, when its bullet
+    /// leaves it.
     swing: Option<(Instant, EntityId)>,
+    /// How it attacks ([`MobSeed`]).
+    attack: MobAttack,
+    /// Which way a shooting mob circles its target: 1 to its left, -1 to its right.
+    circle: f32,
     /// When its chase began or it last swung.
     engaged: Instant,
     /// Its place around its target while others chase the same one ([`surround_offset`]).
     place: Option<[f32; 2]>,
+    /// Its collision box and gravity ([`MobSeed`]).
+    bounds: [f32; 3],
+    gravity: f32,
+    /// Whether it stands on the ground; it falls when not.
+    grounded: bool,
+    /// Since when a block stops its move altogether, while one does.
+    held: Option<Instant>,
     health: f64,
     max_health: f64,
     /// xorshift64 state, seeded from the entity id: each mob wanders its own way, the same way
@@ -308,14 +487,16 @@ pub(crate) struct Brain {
 }
 
 impl Brain {
-    /// A mob of `max_health` born at `position` facing `yaw` at `now`; its home is where it stands.
+    /// A mob of `seed` born at `position` facing `yaw` at `now`, on the ground; its home is where
+    /// it stands.
     pub(crate) fn new(
         entity: EntityId,
         position: [f32; 3],
         yaw: f32,
-        max_health: f64,
+        seed: &MobSeed,
         now: Instant,
     ) -> Self {
+        let max_health = seed.max_health;
         Self {
             home: position,
             origin: position,
@@ -331,6 +512,16 @@ impl Brain {
             swing: None,
             engaged: now,
             place: None,
+            attack: seed.attack,
+            circle: if entity.0.is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            },
+            bounds: seed.bounds,
+            gravity: seed.gravity,
+            grounded: true,
+            held: None,
             health: max_health,
             max_health,
             rng: entity.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
@@ -343,6 +534,11 @@ impl Brain {
         let [x, y, z] = self.origin;
         let [vx, vy, vz] = self.velocity;
         [x + vx * elapsed, y + vy * elapsed, z + vz * elapsed]
+    }
+
+    /// How it attacks.
+    pub(crate) fn attack(&self) -> MobAttack {
+        self.attack
     }
 
     /// Its velocity (zero while it stands).
@@ -426,14 +622,22 @@ impl Brain {
         })
     }
 
-    /// Decides what the mob does at `now`, given the players of its world (entity id, position),
-    /// and returns what the players should be told.
-    pub(crate) fn think(&mut self, now: Instant, players: &[(EntityId, [f32; 3])]) -> Vec<Act> {
+    /// Moves the mob to `now` over `terrain` and decides what it does, given the players of its
+    /// world (entity id, position); returns what the players should be told.
+    pub(crate) fn think(
+        &mut self,
+        now: Instant,
+        players: &[(EntityId, [f32; 3])],
+        terrain: &impl Terrain,
+    ) -> Vec<Act> {
         let mut acts = Vec::new();
-        let here = self.position(now);
         if now < self.awake {
             return acts;
         }
+        if !self.dead() {
+            self.over_terrain(now, terrain, &mut acts);
+        }
+        let here = self.position(now);
         match self.state {
             State::Dead => return acts,
             State::Idle | State::Walk => {
@@ -450,6 +654,13 @@ impl Brain {
             }
             State::Chase { .. } => self.chase(now, here, players, &mut acts),
             State::Return => {
+                // Held on its way home this long, it makes its home where it stands.
+                if self
+                    .held
+                    .is_some_and(|since| now.saturating_duration_since(since) >= GIVE_UP)
+                {
+                    self.home = here;
+                }
                 if self.arrived(here, self.home) {
                     self.set_motion(now, self.home, [0.0; 3], &mut acts);
                     self.state = State::Idle;
@@ -476,6 +687,92 @@ impl Brain {
             });
         }
         acts
+    }
+
+    /// Its move since the last tick against `terrain` (module docs): the client's sweep of its box,
+    /// one axis at a time, with the climb of a one-block step, the step down one, the fall under its
+    /// gravity and the landing. On flat ground and in the air with nothing in the way the course it
+    /// set stays as it was, and nothing is told.
+    fn over_terrain(&mut self, now: Instant, terrain: &impl Terrain, acts: &mut Vec<Act>) {
+        let dt = now.saturating_duration_since(self.since).as_secs_f32();
+        if dt <= 0.0 {
+            return;
+        }
+        let bounds = self.bounds;
+        let [vx, vy, vz] = self.velocity;
+        let vy = if self.grounded {
+            vy
+        } else {
+            (vy + self.gravity * dt).max(FALL_LIMIT)
+        };
+        let want = [vx * dt, vy * dt, vz * dt];
+        let mut at = self.origin;
+        let (fall, hit_y) = sweep(body_box(at, bounds), 1, want[1], terrain);
+        at[1] += fall;
+        let (along_x, hit_x) = sweep(body_box(at, bounds), 0, want[0], terrain);
+        at[0] += along_x;
+        let (along_z, hit_z) = sweep(body_box(at, bounds), 2, want[2], terrain);
+        at[2] += along_z;
+        let mut velocity = [vx, vy, vz];
+        let mut stepped = false;
+        if hit_x || hit_z {
+            let rest = [want[0] - along_x, want[2] - along_z];
+            let onto = (self.grounded && rest[0].hypot(rest[1]) > STEP_REST)
+                .then(|| climb(at, rest, bounds, terrain))
+                .flatten();
+            if let Some(onto) = onto {
+                at = onto;
+                stepped = true;
+            } else {
+                if hit_x {
+                    velocity[0] = 0.0;
+                }
+                if hit_z {
+                    velocity[2] = 0.0;
+                }
+            }
+        }
+        let landed = !self.grounded && hit_y && want[1] < 0.0;
+        let mut grounded = self.grounded || landed;
+        if landed {
+            velocity[1] = 0.0;
+        }
+        if self.grounded && !stepped && !on_ground(at, bounds, terrain) {
+            let (drop, found) = sweep(body_box(at, bounds), 1, -STEP_DOWN, terrain);
+            if found {
+                at[1] += drop;
+                stepped = true;
+            } else {
+                // It walked off an edge since the last tick: one tick of gravity, as the official
+                // server's first.
+                grounded = false;
+                velocity[1] = self.gravity * dt.min(TICK.as_secs_f32());
+            }
+        }
+        let horizontal = |v: [f32; 3]| v[0] != 0.0 || v[2] != 0.0;
+        if horizontal(self.velocity) && !horizontal(velocity) {
+            self.held.get_or_insert(now);
+        } else if horizontal(velocity) {
+            self.held = None;
+        }
+        if at == self.position(now) && velocity == self.velocity && grounded == self.grounded {
+            return;
+        }
+        self.origin = at;
+        self.since = now;
+        self.grounded = grounded;
+        if velocity != self.velocity {
+            self.velocity = velocity;
+            acts.push(Act::Velocity { velocity });
+        }
+        if stepped || landed {
+            self.told_position = now;
+            acts.push(Act::Position {
+                position: at,
+                velocity,
+                yaw: self.yaw,
+            });
+        }
     }
 
     /// The nearest player within [`AGGRO_RADIUS`] (3D).
@@ -532,8 +829,12 @@ impl Brain {
             .iter()
             .find(|(entity, _)| *entity == target)
             .map(|(_, at)| *at);
+        let give_up = match self.attack {
+            MobAttack::Melee => GIVE_UP,
+            MobAttack::Ranged(ranged) => ranged.give_up,
+        };
         let Some(at) = found.filter(|_| {
-            now.saturating_duration_since(self.engaged) < GIVE_UP
+            now.saturating_duration_since(self.engaged) < give_up
                 && distance(here, self.home) <= LEASH_RADIUS
         }) else {
             self.swing = None;
@@ -542,6 +843,10 @@ impl Brain {
             self.head_for(now, here, self.home, WALK_SPEED, acts);
             return;
         };
+        if let MobAttack::Ranged(ranged) = self.attack {
+            self.shoot(now, here, at, target, ranged, players, acts);
+            return;
+        }
         if let Some((lands, on)) = self.swing
             && now >= lands
         {
@@ -580,8 +885,74 @@ impl Brain {
         let heading = yaw_to(here, aim);
         let off = angle_between(heading, self.yaw);
         let due = now.saturating_duration_since(self.steered) >= STEER_PERIOD;
-        if !self.moving() || (due && off > STEER_ANGLE) {
+        // A mob a block holds heads anew only when its target moved aside, not into the block
+        // again every tick.
+        let held = self.held.is_some();
+        if (!self.moving() && !held) || ((due || held) && off > STEER_ANGLE) {
             self.head_for(now, here, aim, CHASE_SPEED, acts);
+        }
+    }
+
+    /// One tick of a shooting mob's chase of `target` at `at` (module docs, "Shooters"): its
+    /// bullet when the wind-up is over, a shot when one is due within range, and its way: after a
+    /// target out of range, away from one too near, round one between.
+    #[allow(clippy::too_many_arguments)]
+    fn shoot(
+        &mut self,
+        now: Instant,
+        here: [f32; 3],
+        at: [f32; 3],
+        target: EntityId,
+        ranged: Ranged,
+        players: &[(EntityId, [f32; 3])],
+        acts: &mut Vec<Act>,
+    ) {
+        if let Some((leaves, on)) = self.swing
+            && now >= leaves
+        {
+            self.swing = None;
+            if let Some((_, aim)) = players.iter().find(|(entity, _)| *entity == on) {
+                let from = [here[0], here[1] + MUZZLE_HEIGHT, here[2]];
+                let to = [aim[0], aim[1] + AIM_HEIGHT, aim[2]];
+                let way = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+                let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt();
+                if length > f32::EPSILON {
+                    let velocity = way.map(|axis| axis / length * ranged.speed);
+                    acts.push(Act::Shoot {
+                        target: on,
+                        from,
+                        velocity,
+                    });
+                }
+            }
+        }
+        let away = distance_3d(here, at);
+        if away <= ranged.range && now >= self.next_swing {
+            self.next_swing = now + ranged.period;
+            self.engaged = now;
+            self.swing = Some((now + ranged.wind_up, target));
+            acts.push(Act::Swing { target });
+        }
+        let towards = yaw_to(here, at);
+        let (heading, speed) = if away > ranged.range {
+            (towards, CHASE_SPEED)
+        } else if away < ranged.keep_away {
+            (towards + std::f32::consts::PI, WALK_SPEED)
+        } else {
+            (
+                towards + self.circle * std::f32::consts::FRAC_PI_2,
+                WALK_SPEED,
+            )
+        };
+        let velocity = [heading.sin() * speed, 0.0, heading.cos() * speed];
+        let course = self.velocity[0].atan2(self.velocity[2]);
+        let off = angle_between(heading, course).max(angle_between(towards, self.yaw));
+        let due = now.saturating_duration_since(self.steered) >= STEER_PERIOD;
+        let held = self.held.is_some();
+        if (!self.moving() && !held) || ((due || held) && off > STEER_ANGLE) {
+            // It faces its target whichever way it goes, as the official shooters turned to theirs.
+            self.yaw = towards;
+            self.set_motion(now, here, velocity, acts);
         }
     }
 
@@ -616,9 +987,17 @@ impl Brain {
         self.set_motion(now, here, velocity, acts);
     }
 
+    /// Sets off from `at` at `velocity` on the ground plane (a zero velocity: it stops there);
+    /// a falling mob keeps its fall.
     fn set_motion(&mut self, now: Instant, at: [f32; 3], velocity: [f32; 3], acts: &mut Vec<Act>) {
+        let velocity = if self.grounded {
+            velocity
+        } else {
+            [velocity[0], self.velocity[1], velocity[2]]
+        };
         self.origin = at;
         self.velocity = velocity;
+        self.held = None;
         self.since = now;
         self.steered = now;
         self.told_position = now;
@@ -663,6 +1042,11 @@ pub(crate) struct Mob {
     pub(crate) remove_at: Option<Instant>,
 }
 
+/// Whether a box of `bounds` standing on `feet` rests on a block.
+fn on_ground(feet: [f32; 3], bounds: [f32; 3], terrain: &impl Terrain) -> bool {
+    sweep(body_box(feet, bounds), 1, -0.01, terrain).1
+}
+
 /// Distance on the ground plane (x, z).
 pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (b[0] - a[0]).hypot(b[2] - a[2])
@@ -691,9 +1075,34 @@ mod tests {
     const PLAYER: EntityId = EntityId(113_802);
     const HEALTH: f64 = 1100.0;
 
+    /// Solid below `top`, and in `blocks`.
+    struct Ground {
+        top: i32,
+        blocks: Vec<[i32; 3]>,
+    }
+
+    impl Terrain for Ground {
+        fn solid(&self, cell: [i32; 3]) -> bool {
+            cell[1] < self.top || self.blocks.contains(&cell)
+        }
+    }
+
+    /// The flat ground the mobs of these tests stand on, its top at y 85.
+    fn flat() -> Ground {
+        Ground {
+            top: 85,
+            blocks: Vec::new(),
+        }
+    }
+
+    /// A fae with the default body.
+    fn seed() -> MobSeed {
+        MobSeed::new("fae", HEALTH)
+    }
+
     /// A mob born [`WAKE`] before `start`: awake from `start` on.
     fn brain(at: [f32; 3], start: Instant) -> Brain {
-        Brain::new(MOB, at, 0.0, HEALTH, start - WAKE)
+        Brain::new(MOB, at, 0.0, &seed(), start - WAKE)
     }
 
     #[test]
@@ -750,7 +1159,7 @@ mod tests {
     #[test]
     fn a_newborn_mob_keeps_still_until_it_wakes() {
         let start = Instant::now();
-        let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, HEALTH, start);
+        let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, &seed(), start);
         let near = [(PLAYER, [2.5, 85.0, 0.5])];
         assert!(run(&mut brain, start, WAKE.as_secs_f32() - 0.04, &near).is_empty());
         let acts = run(&mut brain, start + WAKE - TICK, 0.08, &near);
@@ -763,15 +1172,260 @@ mod tests {
         seconds: f32,
         players: &[(EntityId, [f32; 3])],
     ) -> Vec<(Duration, Act)> {
+        run_on(brain, from, seconds, players, &flat())
+    }
+
+    /// [`run`] over `terrain`.
+    fn run_on(
+        brain: &mut Brain,
+        from: Instant,
+        seconds: f32,
+        players: &[(EntityId, [f32; 3])],
+        terrain: &impl Terrain,
+    ) -> Vec<(Duration, Act)> {
         let mut acts = Vec::new();
         let steps = (seconds / TICK.as_secs_f32()).round() as u32;
         for step in 1..=steps {
             let now = from + TICK * step;
-            for act in brain.think(now, players) {
+            for act in brain.think(now, players, terrain) {
                 acts.push((now - from, act));
             }
         }
         acts
+    }
+
+    /// `brain` set walking from where it stands at `now` along +x at the walking speed, as a
+    /// wander leg sets it off.
+    fn walk_east(brain: &mut Brain, now: Instant) {
+        let here = brain.position(now);
+        let mut acts = Vec::new();
+        brain.head_for(
+            now,
+            here,
+            [here[0] + 10.0, here[1], here[2]],
+            WALK_SPEED,
+            &mut acts,
+        );
+        brain.state = State::Walk;
+        brain.next_think = now + Duration::from_secs(60);
+    }
+
+    fn velocities(acts: &[(Duration, Act)]) -> Vec<[f32; 3]> {
+        acts.iter()
+            .filter_map(|(_, act)| match act {
+                Act::Velocity { velocity } => Some(*velocity),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn positions(acts: &[(Duration, Act)]) -> Vec<[f32; 3]> {
+        acts.iter()
+            .filter_map(|(_, act)| match act {
+                Act::Position { position, .. } => Some(*position),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Ground whose top is at y 85 west of x 3 and at y 80 from x 3 on.
+    struct Ledge;
+
+    impl Terrain for Ledge {
+        fn solid(&self, [x, y, _]: [i32; 3]) -> bool {
+            y < if x < 3 { 85 } else { 80 }
+        }
+    }
+
+    #[test]
+    fn a_mob_walks_off_a_ledge_falls_by_its_gravity_and_lands() {
+        let start = Instant::now();
+        let mut brain = brain([1.5, 85.0, 0.5], start);
+        walk_east(&mut brain, start);
+        let acts = run_on(&mut brain, start, 3.0, &[], &Ledge);
+        // Each tick of the fall tells the velocity, its vertical part one tick of gravity more,
+        // and the landing tells vertical 0 and where it landed.
+        let told = velocities(&acts);
+        let tick = MOB_GRAVITY * TICK.as_secs_f32();
+        assert!((told[0][1] - tick).abs() < 1e-4, "{told:?}");
+        for pair in told.windows(2).take_while(|pair| pair[1][1] != 0.0) {
+            assert!((pair[1][1] - pair[0][1] - tick).abs() < 1e-3, "{told:?}");
+        }
+        let landing = told.iter().position(|v| v[1] == 0.0).unwrap();
+        assert!(
+            landing >= 5,
+            "a fall of 5 blocks takes 6 ticks or more: {told:?}"
+        );
+        assert!(told[..landing].iter().all(|v| v[0] == WALK_SPEED));
+        // With the landing, in the same tick, where it landed.
+        let lands_at = acts
+            .iter()
+            .find(|(_, act)| matches!(act, Act::Velocity { velocity } if velocity[1] == 0.0))
+            .map(|(at, _)| *at)
+            .unwrap();
+        let landed: Vec<[f32; 3]> = acts
+            .iter()
+            .filter(|(at, _)| *at == lands_at)
+            .filter_map(|(_, act)| match act {
+                Act::Position { position, .. } => Some(*position),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(landed.len(), 1, "{acts:?}");
+        assert!((landed[0][1] - 80.0).abs() < 1e-4, "{landed:?}");
+        // It walks on below, on the ground.
+        let later = brain.position(start + Duration::from_millis(3500));
+        assert!((later[1] - 80.0).abs() < 1e-4 && later[0] > landed[0][0]);
+    }
+
+    #[test]
+    fn a_mob_climbs_a_step_and_steps_down_one_telling_where_it_is() {
+        let start = Instant::now();
+        // A row of blocks one high at x 3 across the mob's way.
+        let step = Ground {
+            top: 85,
+            blocks: (-2..=2).map(|z| [3, 85, z]).collect(),
+        };
+        let mut brain = brain([1.5, 85.0, 0.5], start);
+        walk_east(&mut brain, start);
+        let acts = run_on(&mut brain, start, 2.0, &[], &step);
+        // No velocity changes on the way: up onto the row and down off it, each told at once.
+        assert!(velocities(&acts).is_empty(), "{acts:?}");
+        let heights: Vec<f32> = positions(&acts).iter().map(|at| at[1]).collect();
+        assert_eq!(heights.len(), 2, "{acts:?}");
+        assert!((heights[0] - 86.0).abs() < 1e-3 && (heights[1] - 85.0).abs() < 1e-3);
+        assert!(brain.position(start + Duration::from_secs(2))[0] > 4.0);
+    }
+
+    #[test]
+    fn a_wall_stops_a_chaser_until_its_target_moves_aside() {
+        let start = Instant::now();
+        // A wall two high at x 3, too high to climb.
+        let wall = Ground {
+            top: 85,
+            blocks: (-3..=3).flat_map(|z| [[3, 85, z], [3, 86, z]]).collect(),
+        };
+        let mut brain = brain([1.5, 85.0, 0.5], start);
+        let behind = [(PLAYER, [6.5, 85.0, 0.5])];
+        let acts = run_on(&mut brain, start, 1.0, &behind, &wall);
+        // It runs at the player, the wall zeroes its x, and it does not run into it again.
+        assert_eq!(moves(&acts).len(), 1, "{acts:?}");
+        let told = velocities(&acts);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0][0], 0.0);
+        assert!(!brain.moving());
+        let at = brain.position(start + Duration::from_secs(1));
+        assert!(at[0] < 2.76 && at[0] > 2.7, "{at:?}");
+        // The player steps aside along the wall: the mob heads anew.
+        let aside = [(PLAYER, [2.5, 85.0, 5.5])];
+        let acts = run_on(
+            &mut brain,
+            start + Duration::from_secs(1),
+            0.2,
+            &aside,
+            &wall,
+        );
+        assert_eq!(moves(&acts).len(), 1, "{acts:?}");
+    }
+
+    /// A firefly born [`WAKE`] before `start`.
+    fn shooter(at: [f32; 3], start: Instant) -> Brain {
+        let seed = seed().with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+        Brain::new(MOB, at, 0.0, &seed, start - WAKE)
+    }
+
+    #[test]
+    fn a_shooter_runs_into_range_and_shoots_on_its_period() {
+        let start = Instant::now();
+        let mut brain = shooter([0.5, 85.0, 0.5], start);
+        // Aggro at 13 blocks, out of its range of 12: it runs at the player first.
+        let player = [(PLAYER, [13.5, 85.0, 0.5])];
+        let acts = run(&mut brain, start, 5.0, &player);
+        let first_move = moves(&acts)[0];
+        assert!(
+            (first_move.1[0] - CHASE_SPEED).abs() < 1e-3,
+            "{first_move:?}"
+        );
+        let at = |kind: fn(&Act) -> bool| -> Vec<f32> {
+            acts.iter()
+                .filter(|(_, act)| kind(act))
+                .map(|(t, _)| t.as_secs_f32())
+                .collect()
+        };
+        let swings = at(|act| matches!(act, Act::Swing { .. }));
+        let shots = at(|act| matches!(act, Act::Shoot { .. }));
+        // A shot every 2 s once in range, each bullet leaving 0.525 s after its shot.
+        assert!(swings.len() >= 2, "{acts:?}");
+        assert!((swings[1] - swings[0] - 2.0).abs() < 0.05, "{swings:?}");
+        for (swing, shot) in swings.iter().zip(&shots) {
+            assert!((shot - swing - 0.525).abs() < 0.05, "{swings:?} {shots:?}");
+        }
+        // The bullet flies at 45 blocks/s from the muzzle towards the player's middle.
+        let (from, velocity) = acts
+            .iter()
+            .find_map(|(_, act)| match act {
+                Act::Shoot { from, velocity, .. } => Some((*from, *velocity)),
+                _ => None,
+            })
+            .unwrap();
+        let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((speed - 45.0).abs() < 1e-3);
+        assert!((from[1] - (85.0 + MUZZLE_HEIGHT)).abs() < 1e-3);
+        assert!(velocity[0] > 0.0, "towards +x: {velocity:?}");
+    }
+
+    #[test]
+    fn a_shooter_circles_its_target_in_range_and_backs_away_from_a_near_one() {
+        let start = Instant::now();
+        // At 10 blocks, between 8 and 12: across the line to the player, facing it.
+        let mut brain = shooter([0.5, 85.0, 0.5], start);
+        let acts = run(&mut brain, start, 0.2, &[(PLAYER, [10.5, 85.0, 0.5])]);
+        let (_, velocity) = moves(&acts)[0];
+        assert!(velocity[0].abs() < 1e-3 && (velocity[2].abs() - WALK_SPEED).abs() < 1e-3);
+        assert!((brain.yaw() - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+        // At 5 blocks, nearer than 8: straight away from it.
+        let mut brain = shooter([0.5, 85.0, 0.5], start);
+        let acts = run(&mut brain, start, 0.2, &[(PLAYER, [5.5, 85.0, 0.5])]);
+        let (_, velocity) = moves(&acts)[0];
+        assert!((velocity[0] + WALK_SPEED).abs() < 1e-3 && velocity[2].abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_birth_stands_on_the_ground_under_its_spot() {
+        let ground = flat();
+        // In the air: set down on the ground.
+        assert_eq!(
+            settle([0.5, 90.0, 0.5], MOB_BOUNDS, &ground),
+            [0.5, 85.0, 0.5]
+        );
+        // In the ground: lifted out of it.
+        assert_eq!(
+            settle([0.5, 83.0, 0.5], MOB_BOUNDS, &ground),
+            [0.5, 85.0, 0.5]
+        );
+        // On it: where it is.
+        assert_eq!(
+            settle([0.5, 85.0, 0.5], MOB_BOUNDS, &ground),
+            [0.5, 85.0, 0.5]
+        );
+        // Too deep, or nothing under it within reach: where it was put.
+        assert_eq!(
+            settle([0.5, 70.0, 0.5], MOB_BOUNDS, &ground),
+            [0.5, 70.0, 0.5]
+        );
+        let void = Ground {
+            top: 0,
+            blocks: Vec::new(),
+        };
+        assert_eq!(
+            settle([0.5, 90.0, 0.5], MOB_BOUNDS, &void),
+            [0.5, 90.0, 0.5]
+        );
+        // A prefab's body replaces the defaults; a nonsense one does not.
+        let body = seed().with_body([1.0, 2.0, 1.0], -20.0);
+        assert_eq!((body.bounds, body.gravity), ([1.0, 2.0, 1.0], -20.0));
+        let kept = seed().with_body([0.0, 2.0, 1.0], 5.0);
+        assert_eq!((kept.bounds, kept.gravity), (MOB_BOUNDS, MOB_GRAVITY));
     }
 
     fn moves(acts: &[(Duration, Act)]) -> Vec<([f32; 3], [f32; 3])> {
@@ -877,7 +1531,7 @@ mod tests {
         let mut acts = Vec::new();
         while brain.target().is_some() || now == start {
             now += TICK;
-            acts.extend(brain.think(now, &[(PLAYER, player)]));
+            acts.extend(brain.think(now, &[(PLAYER, player)], &flat()));
             assert!(now - start < Duration::from_secs(7));
         }
         let gave_up = now - start;
@@ -924,14 +1578,18 @@ mod tests {
             }
         );
         assert_eq!(brain.target(), Some(PLAYER));
-        let acts = brain.think(now + TICK, &[(PLAYER, far)]);
+        let acts = brain.think(now + TICK, &[(PLAYER, far)], &flat());
         assert!(matches!(acts[..], [Act::Move { .. }]), "{acts:?}");
         assert!(!brain.hurt(400.0, PLAYER, now + TICK).unwrap().provoked);
         let last = brain.hurt(400.0, PLAYER, now + TICK * 2).unwrap();
         assert!(last.died && last.health == 0.0);
         assert!(brain.dead() && !brain.moving());
         assert_eq!(brain.hurt(1.0, PLAYER, now + TICK * 3), None);
-        assert!(brain.think(now + TICK * 4, &[(PLAYER, far)]).is_empty());
+        assert!(
+            brain
+                .think(now + TICK * 4, &[(PLAYER, far)], &flat())
+                .is_empty()
+        );
     }
 
     #[test]
@@ -956,13 +1614,13 @@ mod tests {
         let home = [0.5, 85.0, 0.5];
         let mut brain = brain(home, start);
         // It runs at a player for 0.3 s (2 blocks), the player goes, and it walks back...
-        brain.think(start + TICK, &[(PLAYER, [8.5, 85.0, 0.5])]);
+        brain.think(start + TICK, &[(PLAYER, [8.5, 85.0, 0.5])], &flat());
         let gone = start + TICK + Duration::from_millis(300);
-        let acts = brain.think(gone, &[]);
+        let acts = brain.think(gone, &[], &flat());
         assert!(acts.contains(&Act::State(MobState::GiveUp)), "{acts:?}");
         // ...and the host's thread stalls past the moment it gets home.
         let late = gone + Duration::from_secs(3);
-        let acts = brain.think(late, &[]);
+        let acts = brain.think(late, &[], &flat());
         assert!(acts.contains(&Act::State(MobState::Idle)), "{acts:?}");
         assert_eq!(brain.position(late), home);
         assert!(!brain.moving());
@@ -972,7 +1630,7 @@ mod tests {
     fn mobs_wander_their_own_ways() {
         let start = Instant::now();
         let first = |entity: EntityId| {
-            let mut brain = Brain::new(entity, [0.5, 85.0, 0.5], 0.0, HEALTH, start);
+            let mut brain = Brain::new(entity, [0.5, 85.0, 0.5], 0.0, &seed(), start);
             run(&mut brain, start, 30.0, &[])
                 .into_iter()
                 .find_map(|(at, act)| matches!(act, Act::Move { .. }).then_some((at, act)))

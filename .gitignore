@@ -3,11 +3,15 @@
 
 # Copy of the Ghidra 12.1.4 release from ~/Tools/ghidra (third-party, about 880 MB). Never commit.
 /ghidra/
+/tools/ghidra/
 
 # Key material, captures and anything holding account identifiers or tickets
 /secrets/
 /captures/raw/
 /captures/sessions/
+/captures/golden/
+# Third-party code studied in place (docs/research/ps4-stub.md)
+/captures/source_py/
 *.pcap
 *.pcapng
 # trovecap session files: the unredacted ones hold the Glyph ticket; redacted ones are reviewed before any commit

@@ -3,7 +3,9 @@ use std::time::Duration;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_store::Store;
-use trove_world::combat::{ABILITY_FACTOR, PLAYER_DAMAGE, REGEN_PERIOD, REMOVE_AFTER_DEATH};
+use trove_world::combat::{
+    ABILITY_FACTOR, PLAYER_DAMAGE, REGEN_PERIOD, REMOVE_AFTER_DEATH, RESPAWN_DELAY,
+};
 use trove_world::mobs::{self, MAX_WORLD_MOBS, MOB_OFFSETS, mob_place};
 
 use trove_content::blueprint::Blueprint;
@@ -169,9 +171,13 @@ impl Fixture {
                     outbox,
                     map,
                     seat,
-                    // Ability ids as troved's counter would give them, after the entity's.
-                    embedded: (1..=3).map(|n| entity * 1000 + n).collect(),
+                    // One id per role of what its own entity embeds, as troved's counter would
+                    // give them, after the entity's.
+                    embedded: (1..=self.host.entry.embedded_entities() as u64)
+                        .map(|n| entity * 1000 + n)
+                        .collect(),
                     shown_name: None,
+                    clock: None,
                 },
             )
             .unwrap();
@@ -821,7 +827,9 @@ fn players_see_each_others_built_entity() {
     let profile = PlayerProfile::new("Alice", 0, f.spawn).with_health(Some(1000.0));
     let ids = OwnIds {
         entity: 41,
-        embedded: vec![41_001, 41_002, 41_003],
+        embedded: (1..=content.embedded_entities() as u64)
+            .map(|n| 41_000 + n)
+            .collect(),
     };
     assert_eq!(content.others_entity(&profile, &ids, alice.0), Some(blob));
 
@@ -916,7 +924,8 @@ fn players_see_each_others_built_entity() {
         .set_pvp(&mut f.store, Actor::server(), hub, true, None)
         .unwrap();
     assert_eq!(
-        f.host.strike(SessionId(2), Strike::Ability, Instant::now()),
+        f.host
+            .strike(&mut f.store, SessionId(2), Strike::Ability, Instant::now()),
         1
     );
     let hurt = f.host.registry().player_health(SessionId(1)).unwrap().now;
@@ -1272,6 +1281,173 @@ fn fae_beside(f: &mut Fixture, alice: AccountId) -> [f32; 3] {
 }
 
 #[test]
+fn a_chosen_collectable_takes_its_slot_alone_and_is_stored() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_entity::{Change, ComponentView, Val};
+
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    // An unknown key, or a key under another kind, is refused and changes nothing.
+    assert!(matches!(
+        f.host
+            .equip(&mut f.store, SessionId(1), 2, "collections/mount/nope"),
+        Err(EquipRefusal::Unknown)
+    ));
+    assert!(matches!(
+        f.host.equip(&mut f.store, SessionId(1), 7, &mount),
+        Err(EquipRefusal::Unknown)
+    ));
+    assert!(drain(&mut to_alice).is_empty());
+    let before = f.host.own_ids(EntityId(41)).embedded;
+    f.host.equip(&mut f.store, SessionId(1), 2, &mount).unwrap();
+    // The mount takes a fresh id; every other item keeps its own.
+    let after = f.host.own_ids(EntityId(41)).embedded;
+    let role = f.host.entry.collectable_role(2).unwrap();
+    let renewed: Vec<usize> = (0..before.len())
+        .filter(|i| before[*i] != after[*i])
+        .collect();
+    assert_eq!(renewed, [role]);
+    // Alice gets one update: the mount's bar slot, its binding and her collections.
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(own.len(), 1);
+    assert_eq!(names(&own[0]), [update.as_str()]);
+    let components = update_components(&own[0][0]);
+    let wires: Vec<u64> = components.iter().map(|(wire, _)| *wire).collect();
+    assert_eq!(wires, [0x194, 0x84, 0x1bc]);
+    let bar = ComponentView::parse_delta(0x194, &components[0].1).unwrap();
+    let patch = bar.patch(0, 0).unwrap();
+    assert_eq!(patch.count, 60);
+    let [(slot, Change::Update(Val::Obj(held)))] = &patch.entries[..] else {
+        panic!("one slot changes: {:?}", patch.entries);
+    };
+    let Some(Val::Prefab { path, id, .. }) = held.get(0, 0) else {
+        panic!("the slot holds an item: {held:?}");
+    };
+    assert_eq!(
+        (path.as_str(), *id),
+        (mount.as_str(), i64::try_from(after[role]).unwrap())
+    );
+    // The mount's slot type (12) is bound to that slot again.
+    let equipment = ComponentView::parse_delta(0x84, &components[1].1).unwrap();
+    let global = 400 + i64::try_from(*slot).unwrap();
+    assert_eq!(
+        equipment.patch(0, 0).unwrap().entries,
+        [(12, Change::Update(Val::Int(global)))]
+    );
+    // Bob gets the slot and the binding, not her collections, which only she gets.
+    let seen = drain_frames(&mut to_bob);
+    assert_eq!(seen.len(), 1);
+    let seen = update_components(&seen[0][0]);
+    assert_eq!(seen, components[..2]);
+    // The same choice again changes nothing.
+    f.host.equip(&mut f.store, SessionId(1), 2, &mount).unwrap();
+    assert!(drain(&mut to_alice).is_empty());
+    assert!(drain(&mut to_bob).is_empty());
+    // The store keeps it, and the profile carries it from then on.
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert_eq!(profile.selected.get(&2), Some(&mount));
+}
+
+#[test]
+fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
+    use trove_store::Character;
+
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    // Alice's class stands 2 short of level 4 in the store (120 takes level 3 to 4).
+    let (_, _) = f.join(1, alice, 41);
+    let wire = f
+        .host
+        .player_profile(&mut f.store, SessionId(1))
+        .unwrap()
+        .active_class;
+    f.host.leave(&mut f.store, SessionId(1));
+    let class_id = u32::try_from(wire).unwrap();
+    f.store
+        .profile()
+        .upsert_character_local(
+            alice,
+            &Character {
+                class_id,
+                level: 3,
+                xp: 118,
+                prestige: 0,
+                gear: None,
+            },
+        )
+        .unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    // The entry read it.
+    assert_eq!(f.host.level(SessionId(1)), 3);
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert_eq!(
+        profile.progress_of(wire),
+        trove_world::Progress { level: 3, xp: 118 }
+    );
+    let mob = fae_beside(&mut f, alice);
+    f.moved(1, [mob[0] - 1.0, mob[1], mob[2]]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let embedded_before = f.host.own_ids(EntityId(41)).embedded;
+    let now = Instant::now();
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    for _ in 0..10 {
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now);
+        let own = drain_frames(&mut to_alice);
+        let seen = drain_frames(&mut to_bob);
+        if own.len() < 2 {
+            continue;
+        }
+        // The kill, then GrantExperience, the level up and what level 4 changes in place: the
+        // fixture's classes unlock nothing past level 1 and wear one skin, so her class
+        // progression alone.
+        assert_eq!(
+            names(&own[1]),
+            ["GrantExperience", "ApplyLevelUpEffects", update.as_str()]
+        );
+        let changed: Vec<u64> = update_components(&own[1][2])
+            .iter()
+            .map(|(wire, _)| *wire)
+            .collect();
+        assert_eq!(changed, [0x14]);
+        // Bob sees the level up; nothing of his view of her changes.
+        assert_eq!(names(&seen[1]), ["ApplyLevelUpEffects"]);
+        // Every item keeps its id: an ability that runs stays the entity the client holds.
+        assert_eq!(f.host.own_ids(EntityId(41)).embedded, embedded_before);
+        assert_eq!(f.host.level(SessionId(1)), 4);
+        let stored: Vec<Character> = f
+            .store
+            .profile()
+            .load(alice)
+            .unwrap()
+            .characters
+            .into_iter()
+            .map(|row| row.value)
+            .collect();
+        assert_eq!(
+            stored,
+            [Character {
+                class_id,
+                level: 4,
+                xp: 4,
+                prestige: 0,
+                gear: None,
+            }]
+        );
+        return;
+    }
+    panic!("no kill within ten abilities");
+}
+
+#[test]
 fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
@@ -1286,8 +1462,12 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
     let (east, west) = (std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2);
     // Facing away it misses; a class ability hits at any angle; a shot along +x hits.
     assert_eq!(
-        f.host
-            .strike(SessionId(1), Strike::Swing { yaw: Some(west) }, now),
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            Strike::Swing { yaw: Some(west) },
+            now
+        ),
         0
     );
     assert!(drain(&mut to_alice).is_empty());
@@ -1302,16 +1482,23 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             },
             _ => Strike::Swing { yaw: Some(east) },
         };
-        assert_eq!(f.host.strike(SessionId(1), strike, now), 1);
+        assert_eq!(f.host.strike(&mut f.store, SessionId(1), strike, now), 1);
         hits += 1;
         damage += match strike {
             Strike::Ability => PLAYER_DAMAGE * ABILITY_FACTOR,
             _ => PLAYER_DAMAGE,
         };
-        let (own, seen) = (drain_frames(&mut to_alice), drain_frames(&mut to_bob));
-        assert_eq!((own.len(), seen.len()), (1, 1));
-        let (own, seen) = (names(&own[0]), names(&seen[0]));
+        let (own_frames, seen) = (drain_frames(&mut to_alice), drain_frames(&mut to_bob));
+        assert_eq!(seen.len(), 1);
+        let (own, seen) = (names(&own_frames[0]), names(&seen[0]));
         let died = own.contains(&"PlayDyingEffects".to_owned());
+        // A kill's experience follows the kill for the killer alone: GrantExperience (6) and the
+        // class progression (trove_world::progress).
+        assert_eq!(own_frames.len(), if died { 2 } else { 1 });
+        if died {
+            let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+            assert_eq!(names(&own_frames[1]), ["GrantExperience", update.as_str()]);
+        }
         let shown: &[&str] = if died {
             &["SetHealthLocal", "DamageReceived", "PlayDyingEffects"]
         } else {
@@ -1334,7 +1521,11 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
     }
     assert!(damage >= MOB_HEALTH - PLAYER_DAMAGE * 1.5, "{damage}");
     // A dead mob takes no more hits and goes away REMOVE_AFTER_DEATH after the blow.
-    assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 0);
+    assert_eq!(
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+        0
+    );
     f.host.think(now + REMOVE_AFTER_DEATH / 2);
     assert!(drain(&mut to_alice).is_empty());
     f.host.think(now + REMOVE_AFTER_DEATH);
@@ -1349,7 +1540,42 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
 }
 
 #[test]
-fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
+fn with_player_death_off_a_hit_to_0_is_a_knockout() {
+    let mut f = Fixture::new();
+    f.host.set_player_health(1000.0);
+    f.host.set_player_death(false);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(2, [2.0, 0.0, 0.0]);
+    let hub = f.hub;
+    f.host
+        .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let now = Instant::now();
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    for _ in 0..12 {
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now);
+        let frames = drain_frames(&mut to_bob);
+        if frames.len() == 2 {
+            // Bob's health shows 1, then comes back in full, and he is sent to the spawn.
+            assert_eq!(set_health(&frames[0][0]), Some((42, 1)));
+            assert_eq!(
+                names(&frames[1]),
+                [update.as_str(), "SetHealthLocal", "TeleportTo"]
+            );
+            assert_eq!(set_health(&frames[1][1]), Some((42, 1000)));
+            return;
+        }
+    }
+    panic!("no knockout within twelve hits");
+}
+
+#[test]
+fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     let mut f = Fixture::new();
     f.host.set_player_health(1000.0);
     let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
@@ -1364,7 +1590,11 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
     drain(&mut to_carol);
     let now = Instant::now();
     // PvE: an ability within reach of Bob does nothing to him.
-    assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 0);
+    assert_eq!(
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+        0
+    );
     assert!(drain(&mut to_bob).is_empty());
 
     // PvP on: the ability costs Bob twice PVP_HIT_SHARE, half again on a critical hit.
@@ -1374,7 +1604,11 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
             .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
             .unwrap()
     );
-    assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 1);
+    assert_eq!(
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+        1
+    );
     let hit = drain_frames(&mut to_bob).remove(0);
     assert_eq!(
         names(&hit),
@@ -1401,25 +1635,96 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
         "the hidden puppet was not hit"
     );
 
-    // More hits until a knockout: Bob's health shows 1, then comes back in full, and he is
-    // sent to the spawn.
-    let mut knocked_out = false;
+    // More hits until a death (docs/research/ps4-stub.md section 4): Bob's own client gets
+    // OnDeathSave before the hit, then the dying effects, its death screen, OnPlayerDeath and the
+    // death update; Alice the hit with her numbers, then the dying effects, OnPlayerDeath and the
+    // shared part of the update.
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    let mut died = false;
     for _ in 0..10 {
-        f.host.strike(SessionId(1), Strike::Ability, now);
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now);
         let frames = drain_frames(&mut to_bob);
         if frames.len() == 2 {
-            assert_eq!(set_health(&frames[0][0]), Some((42, 1)));
-            let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+            assert_eq!(
+                names(&frames[0]),
+                [
+                    "OnDeathSave",
+                    "SetHealthLocal",
+                    "DamageReceived",
+                    "CancelFishing"
+                ]
+            );
+            assert_eq!(set_health(&frames[0][1]), Some((42, 0)));
             assert_eq!(
                 names(&frames[1]),
-                [update.as_str(), "SetHealthLocal", "TeleportTo"]
+                [
+                    "PlayDyingEffects",
+                    "ShowDeathUI",
+                    "OnPlayerDeath",
+                    update.as_str()
+                ]
             );
-            assert_eq!(set_health(&frames[1][1]), Some((42, 1000)));
-            knocked_out = true;
+            let seen = drain_frames(&mut to_alice);
+            assert_eq!(seen.len(), 2);
+            assert_eq!(
+                names(&seen[1]),
+                ["PlayDyingEffects", "OnPlayerDeath", update.as_str()]
+            );
+            died = true;
             break;
         }
+        drain(&mut to_alice);
     }
-    assert!(knocked_out, "no knockout within ten hits");
+    assert!(died, "no death within ten hits");
+    // Dead, Bob takes no more hits, and his respawn waits for its gate.
+    assert_eq!(
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+        0
+    );
+    f.host.respawn(SessionId(2));
+    assert!(drain(&mut to_bob).is_empty());
+    f.host.think(now + RESPAWN_DELAY);
+    let opened = drain_frames(&mut to_bob);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(names(&opened[0]), [update.as_str()]);
+    assert!(
+        drain(&mut to_alice).iter().all(|message| message.type_id
+            != wire::WorldEntityUpdate::TYPE_ID
+            || message.field(0).and_then(|f| f.value.as_int()) != Some(42)),
+        "only Bob hears of his gate"
+    );
+    // His respawn: Bob's client goes to the spawn and lives again; Alice sees him live again.
+    f.host.respawn(SessionId(2));
+    let back = drain_frames(&mut to_bob);
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        names(&back[0]),
+        [
+            update.as_str(),
+            "TeleportTo",
+            update.as_str(),
+            "OnPlayerResurrect",
+            "SetHealthLocal",
+            update.as_str(),
+            "ShowDeathUI",
+            update.as_str()
+        ]
+    );
+    assert_eq!(set_health(&back[0][4]), Some((42, 1000)));
+    assert_eq!(
+        names(&drain_frames(&mut to_alice).remove(0)),
+        ["OnPlayerResurrect", update.as_str(), update.as_str()]
+    );
+    // Alive again, he is a target again.
+    assert_eq!(
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+        1
+    );
+    drain(&mut to_alice);
+    drain(&mut to_bob);
 
     // The switch is stored: a restarted host has it; switched off, hits stop.
     let content = tables::placeholder();
@@ -1442,7 +1747,11 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_knockout() {
             .unwrap()
     );
     drain(&mut to_bob);
-    assert_eq!(f.host.strike(SessionId(1), Strike::Ability, now), 0);
+    assert_eq!(
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+        0
+    );
     assert!(drain(&mut to_bob).is_empty());
 }
 
@@ -2924,6 +3233,7 @@ fn a_switch_while_a_player_entered_reaches_it_at_its_join() {
                     seat: Seat::Client,
                     embedded: Vec::new(),
                     shown_name: None,
+                    clock: None,
                 },
             )
             .unwrap();
@@ -2966,4 +3276,45 @@ fn the_protection_command_reports_and_switches_the_players_world() {
         world_audit(&mut f.store).contains(&("world.protection".to_owned(), note)),
         "audited as the server, naming the account"
     );
+}
+
+#[test]
+fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
+    let mut f = Fixture::new();
+    f.host.set_player_health(1000.0);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let firefly = protocol::mob("firefly").unwrap();
+    f.host.spawn_objects(alice, firefly, 1).unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // Beside Alice it shoots at her: Bob is shown the bullet as she is, its hit costs her health,
+    // and the bullet goes for both.
+    let start = Instant::now();
+    let mut now = start;
+    let (mut bullet, mut hit, mut gone) = (None, false, 0);
+    while now < start + Duration::from_secs(4) && gone < 2 {
+        now += mobs::TICK;
+        f.host.think(now);
+        for (reader, to_her) in [(&mut to_alice, true), (&mut to_bob, false)] {
+            for message in drain(reader) {
+                if let Some(shown) = reading::parse_object_spawn(&message)
+                    && shown.asset_path.as_deref() == Some(protocol::FIREFLY_SHOT.bullet)
+                {
+                    assert!(bullet.is_none_or(|known| known == shown.entity));
+                    bullet = Some(shown.entity);
+                }
+                if to_her && set_health(&message).is_some_and(|(entity, _)| entity == 41) {
+                    hit = true;
+                }
+                if bullet.is_some() && reading::parse_object_despawn(&message) == bullet {
+                    gone += 1;
+                }
+            }
+        }
+    }
+    assert!(bullet.is_some(), "a bullet");
+    assert!(hit, "its hit");
+    assert_eq!(gone, 2, "gone for both");
 }

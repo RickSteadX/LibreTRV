@@ -32,7 +32,7 @@ use trove_store::{
 use crate::block::{Block, BlockCatalog};
 use crate::class::ClassId;
 use crate::columns::COLUMN_EDGE;
-use crate::combat::{Dice, Strike, StrikeOutcome};
+use crate::combat::{Dice, RespawnRefusal, Strike, StrikeOutcome};
 use crate::content::WorldContent;
 use crate::cornerstone;
 use crate::error::{CornerstoneRejection, WorldError};
@@ -44,6 +44,7 @@ use crate::instance::{
 };
 use crate::mobs::{MobSeed, MobView};
 use crate::objects::{ObjectSpec, ObjectView};
+use crate::progress::Progress;
 use crate::provisional;
 use crate::terrain::FlatTerrain;
 use crate::voxels::{self, VoxelSet};
@@ -191,6 +192,9 @@ pub struct PlayerSeed {
     /// receives none counts as holding every column ([`Instance::has_column`]). True by
     /// [`PlayerSeed::new`].
     pub columns: bool,
+    /// The player's progress in its classes ([`crate::progress`]), from the host's records; a
+    /// class it lacks starts at [`Progress::START`]. Empty by [`PlayerSeed::new`].
+    pub progress: BTreeMap<ClassId, Progress>,
 }
 
 /// Checks an in-game name; the error does not repeat it, since a name that fails may be an email.
@@ -216,7 +220,15 @@ impl PlayerSeed {
             entity: None,
             max_health: provisional::DEFAULT_MAX_HEALTH,
             columns: true,
+            progress: BTreeMap::new(),
         }
+    }
+
+    /// This seed with the player's progress in its classes (see [`PlayerSeed::progress`]).
+    #[must_use]
+    pub fn with_progress(mut self, progress: BTreeMap<ClassId, Progress>) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// This seed receiving map columns or not (see [`PlayerSeed::columns`]).
@@ -497,6 +509,8 @@ pub struct Registry {
     ids: EntityIds,
     /// The dice for critical hits, one for every world ([`crate::combat`]).
     dice: Dice,
+    /// Whether a hit to 0 kills a player, else knocks it out ([`Registry::set_player_death`]).
+    deaths: bool,
 }
 
 impl fmt::Debug for Registry {
@@ -601,6 +615,7 @@ impl Registry {
             pending_saves: BTreeMap::new(),
             ids,
             dice: Dice::default(),
+            deaths: true,
         }
     }
 
@@ -1037,6 +1052,7 @@ impl Registry {
                 entity: seed.entity,
                 health: Health::full(seed.max_health),
                 columns: seed.columns,
+                progress: seed.progress,
             },
         )?;
         self.sessions.insert(session, world);
@@ -1492,7 +1508,41 @@ impl Registry {
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownSession(session))?;
-        instance.strike(session, strike, now, &mut self.dice, sees)
+        instance.strike(session, strike, now, &mut self.dice, sees, self.deaths)
+    }
+
+    /// Whether a hit that takes a player to 0 kills it, as it does by default, or knocks it out
+    /// ([`crate::combat`]; troved's `world.player_death`).
+    pub fn set_player_death(&mut self, on: bool) {
+        self.deaths = on;
+    }
+
+    /// The respawn of `session`'s dead player ([`crate::combat`]): back at its world's spawn with
+    /// its most health, [`crate::WorldEvent::PlayerRespawned`] to every player there. Refused while
+    /// it lives, before its respawn is allowed, or when it is in no world.
+    pub fn respawn(&mut self, session: SessionId) -> Result<Vec<Outgoing>, RespawnRefusal> {
+        let world = self.world_of(session).ok_or(RespawnRefusal::NotInWorld)?;
+        self.instances
+            .get_mut(&world)
+            .ok_or(RespawnRefusal::NotInWorld)?
+            .respawn(session)
+    }
+
+    /// `session`'s player's progress in its classes ([`crate::progress`]): every class it has any
+    /// in; `None` when it is in no world.
+    pub fn player_progress(&self, session: SessionId) -> Option<BTreeMap<ClassId, Progress>> {
+        let (_, instance) = self.located(session).ok()?;
+        instance
+            .player_state(session)
+            .map(|player| player.progress.clone())
+    }
+
+    /// Whether `session`'s player is dead ([`crate::combat`]); `false` when it is in no world.
+    pub fn is_dead(&self, session: SessionId) -> bool {
+        self.located(session)
+            .ok()
+            .and_then(|(_, instance)| instance.player_state(session))
+            .is_some_and(|player| player.death.is_some())
     }
 
     // ----- the tick -----
@@ -1502,9 +1552,10 @@ impl Registry {
     /// land on players, hurt players heal and worn blocks regrow (the table at the top of
     /// `events.rs` gives the events and their order).
     pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
+        let deaths = self.deaths;
         self.instances
             .values_mut()
-            .flat_map(|instance| instance.tick(now))
+            .flat_map(|instance| instance.tick(now, deaths))
             .collect()
     }
 
@@ -1816,6 +1867,7 @@ impl Registry {
                 entity: None,
                 health: player.health,
                 columns: player.columns,
+                progress: player.progress,
             },
         )?;
         events.extend(target.show_objects(session));

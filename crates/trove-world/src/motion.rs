@@ -1,0 +1,211 @@
+//! A box moving over a world's blocks as the client's motion step moves one: swept against the
+//! blocks one axis at a time, climbing a step of a block and stepping down one (FACT, the client's
+//! character motion, docs/research/s10-remote-player-motion.md sections 3 and 4).
+//!
+//! troved's walker moves its puppets by these rules with the players' box, and a mob's body moves
+//! by them with its own ([`crate::mobs`]), both over the cells a world shows its players
+//! ([`crate::Instance::blocks`]).
+
+use crate::block_kinds;
+use crate::geom::BlockPos;
+use crate::instance::Instance;
+
+/// How high a step a box climbs as it moves into it, in blocks: the client lifts the box by
+/// 1.00001, moves it on and sets it down on what it finds (FACT, `FUN_1408d8420`).
+pub const STEP_UP: f32 = 1.000_01;
+
+/// How far a box that moves off an edge is set down instead of falling, in blocks (FACT,
+/// `FUN_1408d82b0`).
+pub const STEP_DOWN: f32 = 1.01;
+
+/// The client climbs only a move whose slope is below 30° (FACT, `FUN_1408d8420`): tan 30°.
+pub const STEP_SLOPE: f32 = 0.577_350_3;
+
+/// The least blocked move the client climbs for, in blocks (FACT, `FUN_1408d8420`'s 1e-6 squared).
+pub const STEP_REST: f32 = 0.001;
+
+/// The fastest fall, in blocks per second (FACT, `FUN_140775ce0`'s default, -30; OBSERVED as the
+/// fastest players' `SetVelocity`, 16 times exactly).
+pub const FALL_LIMIT: f32 = -30.0;
+
+/// A little play at a block's face, in blocks; ours: a box resting on a face does not count the
+/// cell beyond it as one it is in.
+const SKIN: f32 = 1e-4;
+
+/// What a box moves through: the blocks of a world.
+pub trait Terrain {
+    /// Whether the block in `cell` stops a box, as the client's collision decides
+    /// ([`block_kinds::collides`]).
+    fn solid(&self, cell: [i32; 3]) -> bool;
+}
+
+/// A box's least and greatest corners.
+pub type Aabb = ([f32; 3], [f32; 3]);
+
+/// The box of `bounds` (width, height, depth) standing on `feet`, as the client puts a body's box
+/// on its position (FACT, `FUN_1405f28e0`, the bounds of component 0x2A).
+#[must_use]
+pub fn body_box(feet: [f32; 3], bounds: [f32; 3]) -> Aabb {
+    let [width, height, depth] = bounds;
+    (
+        [feet[0] - width / 2.0, feet[1], feet[2] - depth / 2.0],
+        [
+            feet[0] + width / 2.0,
+            feet[1] + height,
+            feet[2] + depth / 2.0,
+        ],
+    )
+}
+
+/// The cells from `low` to `high` on one axis.
+fn span(low: f32, high: f32) -> std::ops::RangeInclusive<i32> {
+    ((low + SKIN).floor() as i32)..=((high - SKIN).floor() as i32)
+}
+
+/// Whether any cell the box covers is solid.
+#[must_use]
+pub fn overlaps((low, high): Aabb, terrain: &impl Terrain) -> bool {
+    span(low[0], high[0]).any(|x| {
+        span(low[1], high[1]).any(|y| span(low[2], high[2]).any(|z| terrain.solid([x, y, z])))
+    })
+}
+
+/// How far the box moves along `axis` by `delta` before a block stops it, and whether one did.
+/// Only the cells the box moves into count, so a box that touches a block's face slides along it.
+#[must_use]
+pub fn sweep((low, high): Aabb, axis: usize, delta: f32, terrain: &impl Terrain) -> (f32, bool) {
+    if delta == 0.0 {
+        return (0.0, false);
+    }
+    let (a, b) = match axis {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let stops = |at: i32| {
+        span(low[a], high[a]).any(|i| {
+            span(low[b], high[b]).any(|j| {
+                let mut cell = [0; 3];
+                cell[axis] = at;
+                cell[a] = i;
+                cell[b] = j;
+                terrain.solid(cell)
+            })
+        })
+    };
+    if delta > 0.0 {
+        let first = (high[axis] - SKIN).floor() as i32 + 1;
+        let last = (high[axis] + delta - SKIN).floor() as i32;
+        for at in first..=last {
+            if stops(at) {
+                return ((at as f32 - high[axis]).clamp(0.0, delta), true);
+            }
+        }
+    } else {
+        let first = (low[axis] + SKIN).floor() as i32 - 1;
+        let last = (low[axis] + delta + SKIN).floor() as i32;
+        for at in (last..=first).rev() {
+            if stops(at) {
+                return (((at + 1) as f32 - low[axis]).clamp(delta, 0.0), true);
+            }
+        }
+    }
+    (delta, false)
+}
+
+/// Where a box of `bounds` stopped at `at` by a block ends up when it climbs onto it, moving on by
+/// `rest` on the ground plane, as the client climbs (FACT, `FUN_1408d8420`): lifted by [`STEP_UP`]
+/// where nothing is above it, moved on without touching a block, and set down on one; `None` when
+/// it cannot.
+#[must_use]
+pub fn climb(
+    at: [f32; 3],
+    rest: [f32; 2],
+    bounds: [f32; 3],
+    terrain: &impl Terrain,
+) -> Option<[f32; 3]> {
+    let mut up = [at[0], at[1] + STEP_UP, at[2]];
+    if overlaps(body_box(up, bounds), terrain) {
+        return None;
+    }
+    let (along_x, hit_x) = sweep(body_box(up, bounds), 0, rest[0], terrain);
+    up[0] += along_x;
+    let (along_z, hit_z) = sweep(body_box(up, bounds), 2, rest[1], terrain);
+    up[2] += along_z;
+    if hit_x || hit_z {
+        return None;
+    }
+    let (down, found) = sweep(body_box(up, bounds), 1, -STEP_UP, terrain);
+    found.then_some([up[0], up[1] + down, up[2]])
+}
+
+/// The blocks of an instance as its players are shown them ([`Instance::blocks`]).
+#[derive(Clone, Copy)]
+pub struct Blocks<'a> {
+    pub(crate) instance: &'a Instance,
+    pub(crate) open: bool,
+}
+
+impl Terrain for Blocks<'_> {
+    /// Solid below the world's floor, and wherever the cell the players are shown, in the variant
+    /// the world's protection switch puts in force, is one the client collides with.
+    fn solid(&self, [x, y, z]: [i32; 3]) -> bool {
+        y < 0
+            || self
+                .instance
+                .cell_at(BlockPos::new(x, y, z), self.open)
+                .is_some_and(|cell| block_kinds::collides(cell.kind))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Solid below `floor`, and in `walls`.
+    struct Ground {
+        floor: i32,
+        walls: Vec<[i32; 3]>,
+    }
+
+    impl Terrain for Ground {
+        fn solid(&self, cell: [i32; 3]) -> bool {
+            cell[1] < self.floor || self.walls.contains(&cell)
+        }
+    }
+
+    const BOUNDS: [f32; 3] = [0.5, 1.5, 0.5];
+
+    #[test]
+    fn a_box_falls_onto_the_floor_and_slides_along_a_wall() {
+        let ground = Ground {
+            floor: 10,
+            walls: vec![[3, 10, 0]],
+        };
+        let (fall, hit) = sweep(body_box([0.5, 12.0, 0.5], BOUNDS), 1, -5.0, &ground);
+        assert!(hit);
+        assert!((fall + 2.0).abs() < 1e-5);
+        // Moving +x into the wall stops at its face; moving +z beside it does not.
+        let (along, hit) = sweep(body_box([2.0, 10.0, 0.5], BOUNDS), 0, 1.0, &ground);
+        assert!(hit);
+        assert!((along - 0.75).abs() < 1e-5);
+        let (along, hit) = sweep(body_box([2.0, 10.0, 1.5], BOUNDS), 0, 1.0, &ground);
+        assert!(!hit);
+        assert!((along - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_box_climbs_a_step_of_one_block_and_not_of_two() {
+        let step = Ground {
+            floor: 10,
+            walls: vec![[3, 10, 0]],
+        };
+        let onto = climb([2.74, 10.0, 0.5], [0.5, 0.0], BOUNDS, &step).unwrap();
+        assert!((onto[1] - 11.0).abs() < 1e-4, "{onto:?}");
+        let wall = Ground {
+            floor: 10,
+            walls: vec![[3, 10, 0], [3, 11, 0]],
+        };
+        assert_eq!(climb([2.74, 10.0, 0.5], [0.5, 0.0], BOUNDS, &wall), None);
+    }
+}

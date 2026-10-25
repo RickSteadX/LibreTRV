@@ -52,8 +52,9 @@ use trove_codec::generated::exe_103_457 as wire;
 use trove_store::{WorldKind, mask_glyph_id};
 
 pub use self::built::{
-    BaseStats, ClassBody, Equippable, MOTION_MODE, OWN_COMPONENTS, PLAYER_BOUNDS, PLAYER_GRAVITY,
-    PLAYER_SCALE, PlayerBuilder, PlayerBuilderError, START_LEVEL, STAT_COUNT, SYNTHETIC_MARK,
+    BaseStats, COLLECTION_KINDS, Changes, ClassBody, CollectionKind, Equippable, MOTION_MODE,
+    OWN_COMPONENTS, PLAYER_BOUNDS, PLAYER_GRAVITY, PLAYER_SCALE, PlayerBuilder, PlayerBuilderError,
+    START_LEVEL, STAT_COUNT, SYNTHETIC_MARK,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};

@@ -1375,3 +1375,219 @@ fn the_parse_limits_are_strict_before_login() {
     .to_raw();
     assert!(wire::WorldLogin::from_raw_with(&login, pre).is_ok());
 }
+
+/// A net event's name, actor, field 4 and parameters.
+fn event_parts(message: &RawMessage) -> (String, u64, Option<u32>, Vec<Param>) {
+    let event = wire::WorldNetEvent::from_raw(&round_trip(message)).unwrap();
+    (
+        event.event_name.clone(),
+        event.entity_id,
+        event.event_constant,
+        net_event::parse_params(&event.params.bytes).unwrap(),
+    )
+}
+
+#[test]
+fn a_players_death_and_respawn_events_have_the_stubs_forms() {
+    // docs/research/ps4-stub.md section 4: the names and components FACT, the forms the stub's.
+    assert_eq!(
+        event_parts(&on_death_save(41)),
+        ("OnDeathSave".to_owned(), 41, Some(1), vec![])
+    );
+    assert_eq!(
+        event_parts(&show_death_ui(41, true)),
+        (
+            "ShowDeathUI".to_owned(),
+            41,
+            Some(346),
+            vec![Param::Uint(1)]
+        )
+    );
+    assert_eq!(event_parts(&show_death_ui(41, false)).3, [Param::Uint(0)]);
+    assert_eq!(
+        event_parts(&on_player_death(41)),
+        ("OnPlayerDeath".to_owned(), 41, None, vec![])
+    );
+    assert_eq!(
+        event_parts(&on_player_resurrect(41)),
+        ("OnPlayerResurrect".to_owned(), 41, None, vec![])
+    );
+    assert_eq!(
+        event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8])),
+        (
+            "PlayDyingEffects".to_owned(),
+            41,
+            Some(32),
+            vec![
+                Param::Uint(2),
+                Param::Vec3f([0.6, 0.0, 0.8]),
+                Param::F32(1.0),
+                Param::F32(2.0),
+            ]
+        )
+    );
+}
+
+#[test]
+fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
+    let read = |message: &RawMessage| {
+        let message = round_trip(message);
+        assert_eq!(message.field(0).unwrap().value.as_int(), Some(41));
+        message.field(1).unwrap().value.as_bytes().unwrap().to_vec()
+    };
+    // The own client's: the stub's four components in its order, read without notes.
+    let own = read(&death_update(41, true));
+    let view = UpdateView::parse(&own).unwrap();
+    assert_eq!(
+        view.wires().collect::<Vec<_>>(),
+        [
+            wires::RESPAWN_GATE,
+            wires::EQUIPMENT,
+            wires::HEALTH,
+            wires::RIGID_BODY
+        ]
+    );
+    let get = |wire, num| view.component(wire).and_then(|c| c.get(0, num));
+    assert_eq!(get(wires::RESPAWN_GATE, 0), Some(Val::F64(-1.0)));
+    assert_eq!(get(wires::HEALTH, 11), Some(Val::F64(-10.0)));
+    assert_eq!(
+        get(wires::RIGID_BODY, 11),
+        Some(Val::Int(DEAD_COLLISION_MASK))
+    );
+    assert!(view.components().iter().all(|c| c.notes().is_empty()));
+    // The stub's bytes of the respawn gate (less the stray zero its hex holds), the hide mask,
+    // health f11 and the collision mask (ps4-stub.md section 4).
+    assert!(
+        hex(&own).starts_with("36 0a 06 00 00 00 00 00 00 f0 bf 1e"),
+        "{}",
+        hex(&own)
+    );
+    assert!(
+        hex(&own).contains("84 01 08 be 02 d0 06 04 20 08 1e"),
+        "{}",
+        hex(&own)
+    );
+    assert!(hex(&own).ends_with("0a 04 b0 01 60 1e"), "{}", hex(&own));
+    // The others': the shared two.
+    let others = read(&death_update(41, false));
+    assert_eq!(
+        UpdateView::parse(&others)
+            .unwrap()
+            .wires()
+            .collect::<Vec<_>>(),
+        [wires::EQUIPMENT, wires::RIGID_BODY]
+    );
+    // The gate open, then closed again at the respawn.
+    let open = read(&respawn_gate_open(41));
+    let view = UpdateView::parse(&open).unwrap();
+    let gate = view.component(wires::RESPAWN_GATE).unwrap();
+    assert_eq!(gate.get(0, 1), Some(Val::Bool(true)));
+    assert_eq!(gate.get(0, 2), Some(Val::F64(0.0)));
+    let closed = read(&respawn_gate_closed(41));
+    let view = UpdateView::parse(&closed).unwrap();
+    let gate = view.component(wires::RESPAWN_GATE).unwrap();
+    assert_eq!(gate.get(0, 0), Some(Val::F64(0.0)));
+    assert_eq!(gate.get(0, 1), Some(Val::Bool(false)));
+    // The ground kind, and what a respawn puts back.
+    let ground = read(&ground_update(41, RESPAWN_GROUND_KIND));
+    assert_eq!(hex(&ground), "26 03 10 76 1e");
+    let alive = read(&alive_update(41));
+    let view = UpdateView::parse(&alive).unwrap();
+    assert_eq!(
+        view.component(wires::RIGID_BODY).and_then(|c| c.get(0, 11)),
+        Some(Val::Int(COLLISION_MASK))
+    );
+    assert!(
+        hex(&alive).starts_with("84 01 08 be 02 d0 06 04 00 08 1e"),
+        "{}",
+        hex(&alive)
+    );
+}
+
+#[test]
+fn experience_and_level_ups_go_on_the_class_progression() {
+    assert_eq!(
+        event_parts(&grant_experience(41, 6)),
+        (
+            "GrantExperience".to_owned(),
+            41,
+            Some(10),
+            vec![Param::Int(6)]
+        )
+    );
+    // 36 B with a three-byte entity id, as S1's grants (s1-gameplay-messages section 2).
+    assert_eq!(grant_experience(100_000, 6).encode().unwrap().len(), 36);
+    assert_eq!(
+        event_parts(&apply_level_up_effects(41, 4)),
+        (
+            "ApplyLevelUpEffects".to_owned(),
+            41,
+            Some(10),
+            vec![Param::Int(4), Param::Uint(0)]
+        )
+    );
+}
+
+#[test]
+fn a_mobs_bullet_spawns_in_the_official_form() {
+    let spawn = round_trip(&bullet_spawn(
+        70_010,
+        70_000,
+        FIREFLY_SHOT.bullet,
+        [66.5, 85.7, -3.5],
+        [27.0, -0.9, 36.0],
+        0.6,
+        302.25,
+        FIREFLY_SHOT.lifetime,
+    ));
+    assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
+    // Fields 0 to 7: its id, the overrides, the prefab, the cell, the shooter and a number.
+    let numbers: Vec<u32> = spawn.fields.iter().map(|field| field.num).collect();
+    assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(spawn.field(0).unwrap().wire, 3);
+    assert_eq!(
+        &spawn.field(2).unwrap().value.as_bytes().unwrap()[..],
+        b"abilities/npc/firefly_shoot_bullet"
+    );
+    assert!(matches!(
+        spawn.field(6).unwrap().value,
+        RawValue::Varint(70_000)
+    ));
+    assert!(matches!(spawn.field(7).unwrap().value, RawValue::Varint(n) if n < 1 << 63));
+    // The overrides: the transform, the projectile, the team and the predicted spawn, in the
+    // official order.
+    let run = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let overrides = UpdateView::parse(&run).unwrap();
+    let wires: Vec<u64> = overrides.wires().collect();
+    assert_eq!(wires, [0x2e, 0xae, 0x0c, 0x28]);
+    let component = |wire| overrides.component(wire).unwrap();
+    let transform = component(0x2e);
+    assert_eq!(transform.fields(0), [0, 1, 6]);
+    assert_eq!(
+        transform.field(1),
+        Some(Val::Floats(vec![27.0, -0.9, 36.0]))
+    );
+    let projectile = component(0xae);
+    assert_eq!(
+        (projectile.field(1), projectile.field(2)),
+        (Some(Val::F32(302.25)), Some(Val::F32(1.0)))
+    );
+    let team = component(0x0c);
+    assert_eq!(
+        (team.field(0), team.field(1)),
+        (Some(Val::I64(70_000)), Some(Val::I64(MOB_TEAM)))
+    );
+    assert_eq!(component(0x28).field(0), Some(Val::Bool(true)));
+    // Two bullets get numbers of their own.
+    let other = bullet_spawn(
+        70_011,
+        70_000,
+        "b",
+        [0.0; 3],
+        [1.0; 3],
+        0.0,
+        0.0,
+        Duration::ZERO,
+    );
+    assert_ne!(other.field(7).unwrap().value, spawn.field(7).unwrap().value);
+}

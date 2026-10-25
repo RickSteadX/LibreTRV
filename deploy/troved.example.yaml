@@ -92,6 +92,10 @@ world:
   # The seed of the generated ground, an integer, 0 by default. Another seed gives other hills,
   # and the world's stored edits behind the plaza then sit on other ground.
   # map_seed: 0
+  # What a hit that takes a player to 0 does. `experimental`, the default: the player dies, its
+  # death screen shows, and a few seconds later its key brings it back at the spawn (untried on
+  # the real client). `off`: a knockout instead, whole again at the spawn, as troved did before.
+  # player_death: experimental
 
 store:
   # SQLite database (WAL). Lives in troved's StateDirectory.

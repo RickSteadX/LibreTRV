@@ -24,13 +24,13 @@
 //! | Component | The birth writes |
 //! |---|---|
 //! | 0x2E transform | f0, the position |
-//! | 0x16 ability slots | f0 as a delta of the prefab's 16 slots: slot 0 is {f0 the ability [`BASIC_ATTACK`], which the client builds from its prefab with the id given and the override 0x62 {f22 1}; f1 1} |
+//! | 0x16 ability slots | f0 as a delta of the prefab's 16 slots: slot 0 is {f0 the mob's attack ([`Mob::ability`]: [`BASIC_ATTACK`], the firefly's `abilities/npc/firefly_shoot`), which the client builds from its prefab with the id given and the override 0x62 {f22 1}; f1 1} |
 //! | 0x56 mob AI | f15 the home block, f26 the yaw |
 //! | 0xD4 tags | f1, the biome tags: the one tag given, [`HUB_TAG`] in the hub |
-//! | 0x0E stats | f0 as a delta of the prefab's 47 stats: 0 PhysicalDamage and 1 SpellDamage 6, 2 MaxHealth 1,100, 6 Stability 5, 8 MovementSpeed 68, 12 (a damage modifier) 0.95, 18 CooldownSpeed 100, 27 ShootProjectileSpeedMultiplier 1 |
-//! | 0x02 health | f22, the current health: [`MOB_HEALTH`] |
+//! | 0x0E stats | f0 as a delta of the prefab's 47 stats: 0 PhysicalDamage and 1 SpellDamage 6, 2 MaxHealth the mob's health ([`Mob::health`]: 1,100, the firefly's 825), 6 Stability 5, 8 MovementSpeed 68, 12 (a damage modifier) 0.95, 18 CooldownSpeed 100, 27 ShootProjectileSpeedMultiplier 1 |
+//! | 0x02 health | f22, the current health: the mob's health ([`Mob::health`], [`MOB_HEALTH`] for a melee mob) |
 //! | 0xDE behaviour host | f1, 59: the registry index of 0x76, the component that runs the behaviour (FACT, a wire id is twice the index) |
-//! | 0x76 behaviour state machine | section 1 f0 as a map delta adding the states 1 `idlewander`, 2 `meleeattack`, 3 `heal` and 6 `return`, each {f0 its name, f1 an empty object}; section 0 as the client has it |
+//! | 0x76 behaviour state machine | section 1 f0 as a map delta adding the states 1 `idlewander`, 2 the mob's attack state ([`Mob::attack_state`]: `meleeattack`, the firefly's `shootattack`), 3 `heal` and 6 `return`, each {f0 its name, f1 an empty object}; section 0 as the client has it |
 //!
 //! The rest is the prefab's: its name (0x56 f4; the captured births send none), its attacks (0x56
 //! f19), its loot tags (0xD4 f0), its rig and animations, the 15 other slots and the 39 other
@@ -66,19 +66,21 @@ pub const MOB_SLOTS: u64 = 16;
 /// section 5; OBSERVED 47 in every mob prefab of the mob table and both captured births).
 pub const MOB_STATS: u64 = STAT_COUNT as u64;
 
-/// The ability a birth puts in slot 0, the basic melee attack (OBSERVED in both captured births).
-/// The prefabs of the mob table but `npc/trex_dev` name it as their one attack (0x56 f19), with the
-/// directory spelled `NPC`; the official server spelled it `npc` on the wire, as this does
-/// (s7-mob-assets.md sections 1.1 and 4).
-pub const BASIC_ATTACK: &str = "abilities/npc/basic_attack_melee";
+/// The ability a melee mob's birth puts in slot 0, the basic melee attack (OBSERVED in both
+/// captured births). The prefabs of the mob table but `npc/trex_dev` and the firefly's name it as
+/// their one attack (0x56 f19), with the directory spelled `NPC`; the official server spelled it
+/// `npc` on the wire, as this does (s7-mob-assets.md sections 1.1 and 4). A mob's own is its
+/// table entry's ([`Mob::ability`]).
+pub const BASIC_ATTACK: &str = protocol::BASIC_ATTACK;
 
 /// The biome tag of a mob born in the hub (OBSERVED: the hub's own fae carry it, while the
 /// adventure world's mobs carried `highlands`, s7-spawn-and-chat.md sections 2.3 and 3.2).
 pub const HUB_TAG: &str = "hub";
 
-/// A mob's health at birth: 0x02 f22, equal to its MaxHealth (stat 2) in every mob birth of S1
-/// (OBSERVED, s7-spawn-and-chat.md section 3.2).
-pub const MOB_HEALTH: f64 = 1100.0;
+/// A melee mob's health at birth: 0x02 f22, equal to its MaxHealth (stat 2) in every mob birth of
+/// S1 (OBSERVED, s7-spawn-and-chat.md section 3.2). A mob's own is its table entry's
+/// ([`Mob::health`]).
+pub const MOB_HEALTH: f64 = protocol::MOB_HEALTH as f64;
 
 /// The components a birth names, in their order (OBSERVED in both captured births,
 /// s7-mob-assets.md section 5.4).
@@ -101,18 +103,21 @@ pub const ACTIVATION_COMPONENTS: [u64; 4] = [
     wires::BEHAVIOUR,
 ];
 
-/// The base stats a birth sets, by index (OBSERVED, s7-spawn-and-chat.md section 3.2): stat 2 is
-/// the MaxHealth the health equals.
-const BASE_STATS: [(u64, f32); 8] = [
+/// The base stats a birth sets, by index (OBSERVED, s7-spawn-and-chat.md section 3.2), but stat
+/// 2, [`MAX_HEALTH_STAT`].
+const BASE_STATS: [(u64, f32); 7] = [
     (0, 6.0),
     (1, 6.0),
-    (2, MOB_HEALTH as f32),
     (6, 5.0),
     (8, 68.0),
     (12, 0.95),
     (18, 100.0),
     (27, 1.0),
 ];
+
+/// The stat a birth sets to the mob's health, its MaxHealth, which the health equals (OBSERVED:
+/// 1,100 in the fae's births and 825 in the firefly's).
+const MAX_HEALTH_STAT: u64 = 2;
 
 /// The component of the ability entity a birth overrides, and its override: f22 1 (OBSERVED;
 /// what it does is UNKNOWN, R3 of docs/refactor.md). The schema gives 0x62 f22 as an enum
@@ -128,13 +133,12 @@ const SLOT_F1: i64 = 1;
 /// both captured births).
 const BEHAVIOUR_INDEX: i64 = (wires::BEHAVIOUR / 2) as i64;
 
-/// The AI states a birth adds to 0x76's map, by key (OBSERVED).
-const STATES: [(u64, &str); 4] = [
-    (1, "idlewander"),
-    (2, "meleeattack"),
-    (3, "heal"),
-    (6, "return"),
-];
+/// The AI states a birth adds to 0x76's map, by key, but the attack state of key 2, the mob's own
+/// ([`Mob::attack_state`]; OBSERVED).
+const STATES: [(u64, &str); 3] = [(1, "idlewander"), (3, "heal"), (6, "return")];
+
+/// The key of the attack state in 0x76's map (OBSERVED: `meleeattack` or `shootattack`).
+const ATTACK_STATE: u64 = 2;
 
 /// The activation's 0x58 locomotion state: 8, standing, as at every stop of a mob (OBSERVED,
 /// docs/research/s8-mob-motion.md section 3.3).
@@ -204,22 +208,68 @@ pub enum MobRefusal {
     NotLoaded,
 }
 
+/// The bounds component, whose field 0 is an entity's collision box (FACT, `FUN_1405f28e0`).
+const BOUNDS: u64 = 0x2A;
+
 /// A mob whose birth can be built over its prefab: the counts of the vectors the birth changes in
-/// part, as the prefab holds them ([`MobCatalog::load`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// part, as the prefab holds them, and the body it moves with ([`MobCatalog::load`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MobPrefab {
     /// The ability slots of 0x16 f0.
     pub slots: u64,
     /// The stats of 0x0E f0.
     pub stats: u64,
+    /// Its collision box, 0x2A f0 (width, height, depth), trove-world's default when the prefab
+    /// has none ([`trove_world::mobs::MOB_BOUNDS`]).
+    pub bounds: [f32; 3],
+    /// Its gravity, 0x2E f3, trove-world's default when the prefab has none
+    /// ([`trove_world::mobs::MOB_GRAVITY`]).
+    pub gravity: f32,
+    /// The numbers of its `shooterBasic` behaviour (0xDE f0), for a mob that shoots; `None` for
+    /// any other behaviour.
+    pub shooter: Option<Shooter>,
+}
+
+/// The numbers of a `shooterBasic` behaviour, 0xDE f0's f1, as the client's `shootattack` state
+/// takes them (FACT, docs/research/s8-mob-attacks.md section 8.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shooter {
+    /// Field 0: it backs away from a target nearer than this, in blocks.
+    pub keep_away: f32,
+    /// Field 1: it shoots at a target this near, in blocks.
+    pub range: f32,
+    /// Field 2: its chase ends this long after the aggro, in seconds.
+    pub give_up: f64,
+}
+
+impl Shooter {
+    /// The firefly's (OBSERVED in its prefab: 8, 12 and 10.0).
+    pub const FIREFLY: Self = Self {
+        keep_away: 8.0,
+        range: 12.0,
+        give_up: 10.0,
+    };
 }
 
 impl MobPrefab {
-    /// The counts of the births S1 showed, which every mob prefab of the mob table holds.
+    /// The counts of the births S1 showed and the body, which every mob prefab of the mob table
+    /// holds (OBSERVED in the install).
     pub const OBSERVED: Self = Self {
         slots: MOB_SLOTS,
         stats: MOB_STATS,
+        bounds: trove_world::mobs::MOB_BOUNDS,
+        gravity: trove_world::mobs::MOB_GRAVITY,
+        shooter: None,
     };
+
+    /// [`MobPrefab::OBSERVED`] for `mob`: a shooting mob's with the firefly's `shooterBasic`.
+    #[must_use]
+    pub fn observed(mob: &Mob) -> Self {
+        Self {
+            shooter: mob.shot.map(|_| Shooter::FIREFLY),
+            ..Self::OBSERVED
+        }
+    }
 
     /// The prefab `data` read from `path` in the install, if a birth can be built over it (module
     /// docs).
@@ -268,28 +318,46 @@ impl MobPrefab {
                 })
             }
         };
+        let field = |wire: u64, num: u64| {
+            entity
+                .component(wire)
+                .and_then(|body| ComponentView::parse(wire, body).ok()?.field(num))
+        };
+        let bounds = match field(BOUNDS, 0) {
+            Some(Val::Floats(sides)) => <[f32; 3]>::try_from(sides).ok(),
+            _ => None,
+        };
+        let gravity = match field(wires::TRANSFORM, 3) {
+            Some(Val::F32(gravity)) => Some(gravity),
+            _ => None,
+        };
         Ok(Self {
             slots: count(wires::ABILITY_SLOTS, MOB_SLOTS)?,
             stats: count(wires::STATS, MOB_STATS)?,
+            bounds: bounds.unwrap_or(trove_world::mobs::MOB_BOUNDS),
+            gravity: gravity.unwrap_or(trove_world::mobs::MOB_GRAVITY),
+            shooter: field(wires::BEHAVIOUR_HOST, 0).and_then(|behaviour| shooter(&behaviour)),
         })
     }
 
-    /// The override list of a mob born at `position` on the home block `home`, facing `yaw`, its
+    /// The override list of `mob` born at `position` on the home block `home`, facing `yaw`, its
     /// ability entity of id `ability`, with the biome tag `tag` (module docs).
     fn birth(
         &self,
+        mob: &Mob,
         ability: u64,
         position: [f32; 3],
         home: [i32; 3],
         yaw: f32,
         tag: &str,
     ) -> Vec<u8> {
-        self.build_birth(ability, position, home, yaw, tag)
+        self.build_birth(mob, ability, position, home, yaw, tag)
             .expect(FORMS)
     }
 
     fn build_birth(
         &self,
+        mob: &Mob,
         ability: u64,
         position: [f32; 3],
         home: [i32; 3],
@@ -305,7 +373,7 @@ impl MobPrefab {
         let slot = Obj::new()
             .with(
                 0,
-                Val::prefab_with(BASIC_ATTACK, id, vec![(ABILITY_COMPONENT, over.encode())]),
+                Val::prefab_with(mob.ability, id, vec![(ABILITY_COMPONENT, over.encode())]),
             )
             .with(1, Val::Int(SLOT_F1));
         let mut slots = Delta::new(wires::ABILITY_SLOTS)?;
@@ -316,15 +384,24 @@ impl MobPrefab {
         let mut tags = Body::new(wires::TAGS)?;
         tags.set(1, Val::List(vec![Val::Str(tag.to_owned())]))?;
         let mut stats = Delta::new(wires::STATS)?;
-        for (index, value) in BASE_STATS {
+        let most = f64::from(mob.health);
+        #[allow(clippy::cast_possible_truncation)]
+        let most_stat = (MAX_HEALTH_STAT, most as f32);
+        let mut base = BASE_STATS.to_vec();
+        base.push(most_stat);
+        base.sort_by_key(|(index, _)| *index);
+        for (index, value) in base {
             stats.set_index(0, self.stats, index, Val::F32(value))?;
         }
         let mut health = Body::new(wires::HEALTH)?;
-        health.set(22, Val::F64(MOB_HEALTH))?;
+        health.set(22, Val::F64(most))?;
         let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
         host.set(1, Val::Int(BEHAVIOUR_INDEX))?;
         let mut states = Delta::new(wires::BEHAVIOUR)?;
-        for (key, name) in STATES {
+        let mut named = STATES.to_vec();
+        named.push((ATTACK_STATE, mob.attack_state));
+        named.sort_by_key(|(key, _)| *key);
+        for (key, name) in named {
             let state = Obj::new()
                 .with(0, Val::Str(name.to_owned()))
                 .with(1, Val::Obj(Obj::new()));
@@ -342,6 +419,30 @@ impl MobPrefab {
             .push_delta(&states);
         Ok(run.bytes())
     }
+}
+
+/// The numbers of a behaviour definition (0xDE f0) that is `shooterBasic`; `None` for any other.
+fn shooter(behaviour: &Val) -> Option<Shooter> {
+    let Val::Obj(definition) = behaviour else {
+        return None;
+    };
+    let named = matches!(definition.get(0, 0), Some(Val::Str(name)) if name.eq_ignore_ascii_case("shooterBasic"));
+    let Some(Val::Obj(numbers)) = definition.get(0, 1).filter(|_| named) else {
+        return None;
+    };
+    let float = |num| match numbers.get(0, num) {
+        Some(Val::F32(value)) => Some(*value),
+        _ => None,
+    };
+    let give_up = match numbers.get(0, 2) {
+        Some(Val::F64(value)) => *value,
+        _ => Shooter::FIREFLY.give_up,
+    };
+    Some(Shooter {
+        keep_away: float(0).unwrap_or(Shooter::FIREFLY.keep_away),
+        range: float(1).unwrap_or(Shooter::FIREFLY.range),
+        give_up,
+    })
 }
 
 /// The mobs of the mob table, each with what its birth needs of its prefab or the reason it cannot
@@ -383,7 +484,7 @@ impl MobCatalog {
         Self {
             mobs: protocol::mobs()
                 .iter()
-                .map(|mob| (mob, Ok(MobPrefab::OBSERVED)))
+                .map(|mob| (mob, Ok(MobPrefab::observed(mob))))
                 .collect(),
         }
     }
@@ -433,7 +534,9 @@ impl MobCatalog {
         yaw: f32,
         tag: &str,
     ) -> Result<Vec<u8>, MobRefusal> {
-        Ok(self.prefab(mob)?.birth(ability, position, home, yaw, tag))
+        Ok(self
+            .prefab(mob)?
+            .birth(mob, ability, position, home, yaw, tag))
     }
 
     /// The activation update's field 1, the same for every mob: the components of
@@ -591,6 +694,62 @@ mod tests {
             framed(0x76, &states),
         ]
         .concat()
+    }
+
+    #[test]
+    fn a_firefly_is_born_with_its_shot_its_attack_state_and_its_health() {
+        use trove_entity::{Change, ComponentView};
+
+        let catalog = MobCatalog::synthetic();
+        let firefly = mob("firefly");
+        let birth = catalog
+            .birth(
+                firefly,
+                70_001,
+                [66.5, 87.0, 3.5],
+                [66, 87, 3],
+                1.25,
+                HUB_TAG,
+            )
+            .unwrap();
+        let run = trove_entity::UpdateView::parse(&birth).unwrap();
+        assert_eq!(run.wires().collect::<Vec<_>>(), BIRTH_COMPONENTS);
+        // Its shot in slot 0, in place of the melee attack.
+        let slots = run.component(wires::ABILITY_SLOTS).unwrap();
+        let [(0, Change::Update(Val::Obj(slot)))] = &slots.patch(0, 0).unwrap().entries[..] else {
+            panic!("one slot");
+        };
+        assert!(matches!(
+            slot.get(0, 0),
+            Some(Val::Prefab { path, id: 70_001, .. }) if path == "abilities/npc/firefly_shoot"
+        ));
+        // Its health, 825, and its MaxHealth with it.
+        let health = run.component(wires::HEALTH).unwrap();
+        assert_eq!(health.field(22), Some(Val::F64(825.0)));
+        let stats =
+            ComponentView::parse_delta(wires::STATS, run.component(wires::STATS).unwrap().body())
+                .unwrap();
+        let entries = stats.patch(0, 0).unwrap().entries;
+        assert!(entries.contains(&(MAX_HEALTH_STAT, Change::Update(Val::F32(825.0)))));
+        assert_eq!(entries.len(), BASE_STATS.len() + 1);
+        // Its attack state, shootattack, at key 2.
+        let behaviour = run.component(wires::BEHAVIOUR).unwrap();
+        let states = behaviour.patch(1, 0).unwrap().entries;
+        let names: Vec<(u64, Option<Val>)> = states
+            .iter()
+            .map(|(key, change)| match change {
+                Change::Replace(Val::Obj(state)) | Change::Update(Val::Obj(state)) => {
+                    (*key, state.get(0, 0).cloned())
+                }
+                _ => (*key, None),
+            })
+            .collect();
+        assert_eq!(names[1], (2, Some(Val::Str("shootattack".into()))));
+        // The synthetic catalog gives it the firefly's behaviour numbers.
+        assert_eq!(
+            catalog.prefab(firefly).unwrap().shooter,
+            Some(Shooter::FIREFLY)
+        );
     }
 
     #[test]
@@ -860,6 +1019,7 @@ mod tests {
         let stranger = Mob {
             name: "zq_nobody",
             asset_path: "npc/zq_nobody",
+            ..*mob("fae")
         };
         assert_eq!(catalog.prefab(&stranger), Err(MobRefusal::NotLoaded));
         assert_eq!(
@@ -923,7 +1083,12 @@ mod tests {
         // slots {f0 a null pointer, f1 an int}, 47 floats, a name and an attack list, and no state
         // machine. Counts only.
         for mob in protocol::mobs() {
-            assert_eq!(catalog.prefab(mob), Ok(MobPrefab::OBSERVED), "{}", mob.name);
+            assert_eq!(
+                catalog.prefab(mob),
+                Ok(MobPrefab::observed(mob)),
+                "{}",
+                mob.name
+            );
             let data = install.read(&prefab_path(mob)).unwrap();
             let entity = binfab::parse_entity(&data).unwrap();
             let root = |wire| {

@@ -175,7 +175,9 @@ mod geom;
 mod guard;
 mod instance;
 pub mod mobs;
+pub mod motion;
 mod objects;
+pub mod progress;
 pub mod provisional;
 mod registry;
 pub mod stream;
@@ -195,7 +197,7 @@ pub use columns::{
     KiwiShell, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, SKY_LIGHT, SOLID_LIGHT, ShellTemplate,
     block_cell, column_index, column_origin, material_cell, open_cell,
 };
-pub use combat::{HitKind, Strike, StrikeOutcome};
+pub use combat::{HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::WorldContent;
 pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE};
 pub use edits::FlushPolicy;
@@ -208,8 +210,9 @@ pub use guard::{EditTarget, Protection};
 pub use instance::{
     EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };
-pub use mobs::{MobSeed, MobState, MobView};
+pub use mobs::{MobAttack, MobSeed, MobState, MobView, Ranged};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
+pub use progress::Progress;
 pub use registry::{
     CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds, FlushReport,
     MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement, ObjectRemoval, ObjectsPlaced,

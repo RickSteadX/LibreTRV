@@ -43,6 +43,10 @@
 //! class switch (`class`) is stored for its account as a client's is; a class the account does not
 //! own is granted to it first, as a store purchase grants one.
 //!
+//! A puppet that dies (a mob's or a PvP hit, `trove_world::combat`) stands still, and once its
+//! respawn is allowed asks for it as a client's death screen does (`RequestImmediateRespawn`,
+//! [`crate::world::host::WorldHost::respawn`]); it comes back at the spawn.
+//!
 //! A puppet's account must be an allowed local account that is not in a world. Puppets live in
 //! troved's memory only and end with it.
 
@@ -145,6 +149,9 @@ const FORWARD: i64 = 1;
 /// 2026-10-23, s7-net-events section 3.5); the others' clients swing the attacker from it.
 const ATTACK_KEY: i64 = 16;
 
+/// How often a dead puppet asks to respawn once it may; ours.
+const RESPAWN_RETRY: Duration = Duration::from_millis(500);
+
 /// Shortest and longest rest between two legs of a wander, in milliseconds; ours.
 const WANDER_REST_MS: (u64, u64) = (1_000, 3_500);
 
@@ -236,7 +243,7 @@ pub(crate) struct PuppetReport {
     pub(crate) position: [f32; 3],
     pub(crate) yaw_degrees: f32,
     /// What it is doing: `idle`, `walking`, `following`, `attacking`, `fighting`, `jumping`,
-    /// `wandering`.
+    /// `wandering`, or `dead` until its respawn.
     pub(crate) mode: &'static str,
     /// Its health as a share of its maximum, in percent (`None` for a maximum that is not above
     /// 0, which the world host never gives).
@@ -355,6 +362,7 @@ impl Puppets {
                     seat: Seat::Puppet { visible },
                     embedded,
                     shown_name,
+                    clock: None,
                 };
                 let direct = world.join(store, join).map_err(|error| error.to_string())?;
                 let position = world
@@ -408,6 +416,7 @@ impl Puppets {
             move_keys: 0,
             keys: 0,
             seed: u64::from(id).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ nanos_now(),
+            respawn_asked: None,
         };
         shared.tracker.spawn(puppet.run(inbox));
         lock(&self.board).insert(
@@ -645,6 +654,10 @@ struct View {
     players: HashMap<u64, Carried>,
     received: HashMap<String, u64>,
     note: Option<String>,
+    /// When it died, until its `OnPlayerResurrect`.
+    died: Option<Instant>,
+    /// Where a `TeleportTo` of its own put it, until its driver takes it.
+    teleported: Option<[f32; 3]>,
 }
 
 impl View {
@@ -664,6 +677,8 @@ impl View {
             players: HashMap::new(),
             received: HashMap::new(),
             note: None,
+            died: None,
+            teleported: None,
         }
     }
 
@@ -704,7 +719,11 @@ impl View {
             visible,
             position: self.position,
             yaw_degrees: self.yaw.to_degrees(),
-            mode: self.mode,
+            mode: if self.died.is_some() {
+                "dead"
+            } else {
+                self.mode
+            },
             health_percent,
             hits_dealt: self.hits_dealt,
             damage_dealt: self.damage_dealt,
@@ -829,6 +848,13 @@ impl View {
                 }
             }
             net_event::DAMAGE_RECEIVED if actor == own => self.hits_taken += 1,
+            net_event::ON_PLAYER_DEATH if actor == own => self.died = Some(now),
+            net_event::ON_PLAYER_RESURRECT if actor == own => self.died = None,
+            net_event::TELEPORT_TO if actor == own => {
+                if let Some(Param::Vec3f(to)) = params.first() {
+                    self.teleported = Some(*to);
+                }
+            }
             net_event::QUEUE_COMBAT_TEXT if actor == own => {
                 self.hits_dealt += 1;
                 self.damage_dealt += int64(2).unwrap_or(0);
@@ -929,6 +955,8 @@ struct Puppet {
     keys: i64,
     /// The state of its random walk ([`Puppet::random`]).
     seed: u64,
+    /// When it last asked to respawn, while it is dead.
+    respawn_asked: Option<Instant>,
 }
 
 /// Nanoseconds of the wall clock, to seed a wander.
@@ -1020,6 +1048,42 @@ impl Puppet {
         lock(&self.view).mode = "gone";
     }
 
+    /// Stands at `to` at once, as a teleport puts it: still, in the air until its walker lands.
+    fn land_at(&mut self, to: [f32; 3], now: Instant) {
+        self.pilot.walker.position = to;
+        self.pilot.walker.velocity = [0.0; 3];
+        self.pilot.walker.grounded = false;
+        self.moving = false;
+        self.tell_position([0.0; 3], now);
+    }
+
+    /// A drive while it is dead (it died at `at`): it does nothing, as a dead player cannot, and
+    /// once [`trove_world::combat::RESPAWN_DELAY`] has passed it asks to respawn every
+    /// [`RESPAWN_RETRY`], as a client's death screen does when its key is pressed.
+    async fn dead(&mut self, at: Instant, now: Instant) {
+        if !matches!(self.mode, Mode::Idle) {
+            self.set_mode(Mode::Idle);
+            self.end_shown();
+            let inputs = self.pilot.halt();
+            self.send_inputs(inputs);
+        }
+        let due = now.saturating_duration_since(at) >= trove_world::combat::RESPAWN_DELAY;
+        if !due
+            || self
+                .respawn_asked
+                .is_some_and(|asked| now - asked < RESPAWN_RETRY)
+        {
+            return;
+        }
+        self.respawn_asked = Some(now);
+        let session = self.session;
+        let _ = self
+            .shared
+            .store
+            .call_world(move |_, world| world.respawn(session))
+            .await;
+    }
+
     /// Carries out a command; `Ok` with a note worth reporting, `Err` with a refusal.
     async fn act(&mut self, action: PuppetAction) -> Result<Option<String>, String> {
         let now = Instant::now();
@@ -1031,11 +1095,7 @@ impl Puppet {
                 let inputs = self.pilot.halt();
                 self.send_inputs(inputs);
                 // Where it lands, if `to` is in the air, its next moves tell.
-                self.pilot.walker.position = to;
-                self.pilot.walker.velocity = [0.0; 3];
-                self.pilot.walker.grounded = false;
-                self.moving = false;
-                self.tell_position([0.0; 3], now);
+                self.land_at(to, now);
             }
             PuppetAction::Face { yaw_degrees } => {
                 let yaw = self.pilot.face(yaw_degrees.to_radians(), 0.0);
@@ -1304,6 +1364,17 @@ impl Puppet {
     /// moves told to the world ([`Puppet::tell_moves`]).
     async fn drive(&mut self) {
         let now = Instant::now();
+        let (died, teleported) = {
+            let mut view = lock(&self.view);
+            (view.died, view.teleported.take())
+        };
+        if let Some(to) = teleported {
+            self.land_at(to, now);
+        }
+        if let Some(at) = died {
+            self.dead(at, now).await;
+            return;
+        }
         self.advance(now).await;
         if self.jump_key.is_some_and(|due| now >= due) {
             self.jump_key = None;
@@ -1545,7 +1616,9 @@ impl Puppet {
         let session = self.session;
         self.shared
             .store
-            .call_world(move |_, world| world.strike(session, strike, std::time::Instant::now()))
+            .call_world(move |store, world| {
+                world.strike(store, session, strike, std::time::Instant::now())
+            })
             .await
             .unwrap_or(0)
     }

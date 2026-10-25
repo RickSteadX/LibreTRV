@@ -494,6 +494,19 @@ pub fn parse_health_update(message: &RawMessage) -> Option<(u64, f64)> {
     }
 }
 
+/// Reads whether a respawn is allowed in an update of the respawn gate 0x36
+/// ([`respawn_gate_open`](crate::protocol::respawn_gate_open),
+/// [`respawn_gate_closed`](crate::protocol::respawn_gate_closed)) that leads it, for test clients:
+/// its field 1; `None` for another update, or one that leaves field 1 alone.
+#[must_use]
+pub fn parse_respawn_gate(message: &RawMessage) -> Option<bool> {
+    let (_, update) = read_entity_update(message)?;
+    match leading(&update, wires::RESPAWN_GATE)?.get(0, 1)? {
+        Val::Bool(allowed) => Some(allowed),
+        _ => None,
+    }
+}
+
 // ===== The store =================================================================================
 
 /// Reads an update of a player's class (for test clients): a built player's own update after a

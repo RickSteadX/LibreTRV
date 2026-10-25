@@ -190,15 +190,75 @@ pub const FAE: &str = "npc/fae_shadow_mwarrior";
 /// See [`FAE`].
 pub const SPIDER: &str = "npc/spider_brown";
 
-/// A mob an admin's `!spawn <name>` can place: the name the command takes and the asset path its
+/// The ability a melee mob's birth puts in slot 0, the basic melee attack (OBSERVED in the
+/// births of S1; the prefabs spell the directory `NPC`, the official server `npc`, as this does:
+/// s7-mob-assets.md sections 1.1 and 4).
+pub const BASIC_ATTACK: &str = "abilities/npc/basic_attack_melee";
+
+/// A melee mob's health at birth: 0x02 f22, equal to its MaxHealth (stat 2), 1,100 in the fae's
+/// and the spider's births (OBSERVED, s7-spawn-and-chat.md section 3.2).
+pub const MOB_HEALTH: u32 = 1100;
+
+/// The name of a melee mob's attack state, key 2 of its 0x76 (OBSERVED).
+pub const MELEE_STATE: &str = "meleeattack";
+
+/// A mob an admin's `!spawn <name>` can place: the name the command takes, the asset path its
 /// `WORLD_SPAWN_ENTITY` names (field 2, the client's prefab `prefabs/<path>.binfab`, over which
-/// [`crate::world::content::MobCatalog`] builds its birth).
+/// [`crate::world::content::MobCatalog`] builds its birth), and how it attacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mob {
     /// The name `!spawn` takes: lower-case ASCII letters, digits and `_`.
     pub name: &'static str,
     /// `WORLD_SPAWN_ENTITY` field 2.
     pub asset_path: &'static str,
+    /// The ability its birth puts in slot 0, its attack ([`BASIC_ATTACK`], or the firefly's shot;
+    /// OBSERVED in the births).
+    pub ability: &'static str,
+    /// The name of its attack state in 0x76 ([`MELEE_STATE`], or the firefly's `shootattack`;
+    /// OBSERVED in the births).
+    pub attack_state: &'static str,
+    /// Its health at birth, its MaxHealth ([`MOB_HEALTH`], or the firefly's 825; OBSERVED).
+    pub health: u32,
+    /// Its shot, for a mob that shoots; `None` for a melee mob.
+    pub shot: Option<Shot>,
+}
+
+/// What a shooting mob's shot is beside its prefab's behaviour (OBSERVED for the firefly in S1,
+/// docs/research/s8-mob-attacks.md section 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shot {
+    /// The bullet's prefab, field 2 of its `WORLD_SPAWN_ENTITY`.
+    pub bullet: &'static str,
+    /// The bullet's lifetime, 0xAE f2 of its spawn in seconds: the client removes it this much
+    /// plus a second after it came (FACT, `FUN_140787340`).
+    pub lifetime: Duration,
+    /// Time between two shots.
+    pub period: Duration,
+    /// From the shot (`UseItemInSlot`) to the bullet's spawn.
+    pub wind_up: Duration,
+    /// The bullet's speed, in blocks per second.
+    pub speed: u16,
+}
+
+/// The firefly's bullet (OBSERVED: 5 of 5 of the firefly's bullets in S1).
+pub const FIREFLY_SHOT: Shot = Shot {
+    bullet: "abilities/npc/firefly_shoot_bullet",
+    lifetime: Duration::from_secs(1),
+    period: Duration::from_millis(2000),
+    wind_up: Duration::from_millis(525),
+    speed: 45,
+};
+
+/// A melee mob of `asset_path` that `!spawn` calls `name`.
+const fn melee(name: &'static str, asset_path: &'static str) -> Mob {
+    Mob {
+        name,
+        asset_path,
+        ability: BASIC_ATTACK,
+        attack_state: MELEE_STATE,
+        health: MOB_HEALTH,
+        shot: None,
+    }
 }
 
 /// Every mob `!spawn` knows, in the order `!help` lists them.
@@ -208,37 +268,26 @@ pub struct Mob {
 /// (docs/research/s7-mob-assets.md section 4); they share the spider's 26-component layout (section
 /// 5.1) and hold what the births write over in the same shape (section 5.4), so they are born
 /// with the same overrides (INFERRED). `trex` names an ability and an animation the client lacks
-/// (mob-assets section 4).
+/// (mob-assets section 4). `firefly` shoots: S1 showed its births in the adventure world, the
+/// fae's eight components with its shot in slot 0, `shootattack` for its attack state and 825 for
+/// its health (OBSERVED, docs/research/s8-mob-attacks.md section 8.2).
 #[must_use]
 pub fn mobs() -> &'static [Mob] {
     const MOBS: &[Mob] = &[
+        melee("fae", FAE),
+        melee("spider", SPIDER),
+        melee("tortoise", "npc/tortoise_giant"),
+        melee("tortoise_small", "npc/tortoise_small"),
+        melee("hoppet", "npc/hoppet_greybox"),
+        melee("howlug", "npc/howlug_greybox"),
+        melee("trex", "npc/trex_dev"),
         Mob {
-            name: "fae",
-            asset_path: FAE,
-        },
-        Mob {
-            name: "spider",
-            asset_path: SPIDER,
-        },
-        Mob {
-            name: "tortoise",
-            asset_path: "npc/tortoise_giant",
-        },
-        Mob {
-            name: "tortoise_small",
-            asset_path: "npc/tortoise_small",
-        },
-        Mob {
-            name: "hoppet",
-            asset_path: "npc/hoppet_greybox",
-        },
-        Mob {
-            name: "howlug",
-            asset_path: "npc/howlug_greybox",
-        },
-        Mob {
-            name: "trex",
-            asset_path: "npc/trex_dev",
+            name: "firefly",
+            asset_path: "npc/bee_firefly",
+            ability: "abilities/npc/firefly_shoot",
+            attack_state: "shootattack",
+            health: 825,
+            shot: Some(FIREFLY_SHOT),
         },
     ];
     MOBS
@@ -323,6 +372,72 @@ pub fn object_despawn(entity: u64, position: [f32; 3]) -> RawMessage {
     fields.extend(cell_fields(1, position));
     RawMessage {
         type_id: wire::WorldEntityPosition::TYPE_ID,
+        fields,
+    }
+}
+
+/// The team every mob's bullet carries in 0x0C f1 (OBSERVED: 2 in all 31 mob bullets of S1).
+pub const MOB_TEAM: i64 = 2;
+
+/// `WORLD_SPAWN_ENTITY {0: bullet, 1: overrides, 2: prefab, 3/4/5: cell, 6: shooter, 7: n}`: a
+/// mob's bullet `bullet` of the prefab `path`, leaving `position` at `velocity` facing `yaw`
+/// (OBSERVED, every mob bullet of S1; docs/research/s8-mob-attacks.md section 8.2). The overrides
+/// over its prefab, in their order: the transform 0x2E {0: position, 1: velocity, 6: rotation}; the
+/// projectile 0xAE {1: `world_time`, the world clock's seconds at the spawn, 2: `lifetime`}; the
+/// team 0x0C {0: the shooter, 1: [`MOB_TEAM`]}; and the predicted spawn 0x28 {0: true}. Field 6
+/// names the shooter, which re-keys the client's own prediction only when it is the client's
+/// player (FACT, `FUN_1404ebb50`), and field 7 is that prediction's id, a number of the bullet's
+/// own for a mob's (OBSERVED: a different one per bullet).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn bullet_spawn(
+    bullet: u64,
+    shooter: u64,
+    path: &str,
+    position: [f32; 3],
+    velocity: [f32; 3],
+    yaw: f32,
+    world_time: f64,
+    lifetime: Duration,
+) -> RawMessage {
+    let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    transform
+        .set(0, Val::Floats(position.to_vec()))
+        .and_then(|t| t.set(1, Val::Floats(velocity.to_vec())))
+        .and_then(|t| t.set(6, Val::Floats(yaw_quaternion(yaw).to_vec())))
+        .expect(IN_SCHEMA);
+    let mut projectile = Delta::new(wires::PROJECTILE).expect(IN_SCHEMA);
+    // F2 of docs/refactor.md: the client never writes 0xAE f1 (flag 0x1); the official server
+    // sent the world time there in every bullet spawn (OBSERVED, trove_entity's OBSERVED list).
+    #[allow(clippy::cast_possible_truncation)]
+    projectile
+        .set_observed(0, 1, Val::F32(world_time as f32))
+        .and_then(|p| p.set(2, Val::F32(lifetime.as_secs_f32())))
+        .expect(IN_SCHEMA);
+    let mut team = Delta::new(wires::TEAM).expect(IN_SCHEMA);
+    let shooter_id = i64::try_from(shooter).unwrap_or(i64::MAX);
+    team.set(0, Val::I64(shooter_id))
+        .and_then(|t| t.set(1, Val::I64(MOB_TEAM)))
+        .expect(IN_SCHEMA);
+    let mut predicted = Delta::new(wires::PREDICTED).expect(IN_SCHEMA);
+    predicted.set(0, Val::Bool(true)).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&transform)
+        .push_delta(&projectile)
+        .push_delta(&team)
+        .push_delta(&predicted);
+    let mut fields = vec![
+        RawField::new(0, RawValue::Varint(bullet)),
+        RawField::bytes(1, run.bytes()),
+        RawField::text(2, path),
+    ];
+    fields.extend(cell_fields(3, position));
+    fields.push(RawField::new(6, RawValue::Varint(shooter)));
+    // A number of the bullet's own, below i64::MAX as the official ones were.
+    let prediction = bullet.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1;
+    fields.push(RawField::new(7, RawValue::Varint(prediction)));
+    RawMessage {
+        type_id: wire::WorldSpawnEntity::TYPE_ID,
         fields,
     }
 }
@@ -431,6 +546,105 @@ pub fn hide_mask_component(mask: i64) -> Vec<u8> {
         .set_index(2, EQUIPMENT_SLOTS, 0, Val::Int(mask))
         .expect(IN_SCHEMA);
     framed_delta(&equipment)
+}
+
+/// The collision mask of a player's rigid body, 0x0A f11: the groups it collides with, the
+/// client's default (FACT, `FUN_1408c77a0`).
+pub const COLLISION_MASK: i64 = 0xD1;
+
+/// The collision mask of a dead player (the PS4 server stub's death update, INFERRED for PC;
+/// docs/research/ps4-stub.md section 4).
+pub const DEAD_COLLISION_MASK: i64 = 0x30;
+
+/// The hide-mask bit of a dead player, element 0 of 0x84 f2 (the stub's death update, INFERRED
+/// for PC).
+pub const DEAD_HIDE_MASK: i64 = 16;
+
+/// The kind of block the PS4 stub's respawn puts the player in for a moment, 0x26 f1, before 0:
+/// 59, a kind without collision (INFERRED for PC; why UNKNOWN).
+pub const RESPAWN_GROUND_KIND: i64 = 59;
+
+/// The respawn gate 0x36 with `values` set (f0 a double whose use is UNKNOWN, f1 whether a respawn
+/// is allowed, f2 the world time it is allowed after; FACT, `FUN_1407413d0`, `FUN_140741390`).
+fn respawn_gate(values: &[(u64, Val)]) -> Vec<u8> {
+    let mut gate = Body::new(wires::RESPAWN_GATE).expect(IN_SCHEMA);
+    for (num, value) in values {
+        gate.set(*num, value.clone()).expect(IN_SCHEMA);
+    }
+    framed(&gate)
+}
+
+/// The rigid body 0x0A with its collision mask `mask`.
+fn collision_mask(mask: i64) -> Vec<u8> {
+    let mut body = Body::new(wires::RIGID_BODY).expect(IN_SCHEMA);
+    body.set(11, Val::Int(mask)).expect(IN_SCHEMA);
+    framed(&body)
+}
+
+/// `WORLD_ENTITY_UPDATE` of a player's death, after its `OnPlayerDeath`, in the order of the PS4
+/// server stub's death capture (INFERRED for PC; docs/research/ps4-stub.md section 4): to its own
+/// client 0x36 {f0: -1.0}, the hide mask [`DEAD_HIDE_MASK`], 0x02 {f11: -10.0} and the collision
+/// mask [`DEAD_COLLISION_MASK`]; to the others the hide mask and the collision mask, the shared
+/// fields of these (0x02 f11 is the owner's alone, 0x36 f0's use is UNKNOWN). The stub's delta
+/// also removes stat modifier 49, which a built player does not have; troved leaves it out.
+#[must_use]
+pub fn death_update(player: u64, own: bool) -> RawMessage {
+    let mut components = Vec::new();
+    if own {
+        components.push(respawn_gate(&[(0, Val::F64(-1.0))]));
+    }
+    components.push(hide_mask_component(DEAD_HIDE_MASK));
+    if own {
+        let mut health = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+        health.set(11, Val::F64(-10.0)).expect(IN_SCHEMA);
+        components.push(framed(&health));
+    }
+    components.push(collision_mask(DEAD_COLLISION_MASK));
+    entity_update(player, &components)
+}
+
+/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f1: true, f2: 0.0}}`: the respawn gate open, to the
+/// dead player's own client. Its death screen's key asks to respawn once f1 is true and the world
+/// clock is past f2 (FACT, `FUN_140741390`, `FUN_140241930`), so 0.0 opens it at once. The PS4 stub
+/// never set them (its client's gate is UNKNOWN); troved sends this a while after the death
+/// (`trove_world::combat::RESPAWN_DELAY`).
+#[must_use]
+pub fn respawn_gate_open(own: u64) -> RawMessage {
+    entity_update(
+        own,
+        &[respawn_gate(&[(1, Val::Bool(true)), (2, Val::F64(0.0))])],
+    )
+}
+
+/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f0: 0.0, f1: false}}`: the respawn gate as a living
+/// player's, first in a respawn (the stub's f0 0.0, INFERRED; f1 back to its default, ours).
+#[must_use]
+pub fn respawn_gate_closed(own: u64) -> RawMessage {
+    entity_update(
+        own,
+        &[respawn_gate(&[(0, Val::F64(0.0)), (1, Val::Bool(false))])],
+    )
+}
+
+/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x26 {f1: kind}}`: the kind of block the player is in, which
+/// the stub's respawn sets to [`RESPAWN_GROUND_KIND`] and then 0 (INFERRED for PC).
+#[must_use]
+pub fn ground_update(own: u64, kind: i64) -> RawMessage {
+    let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
+    ground.set(1, Val::Int(kind)).expect(IN_SCHEMA);
+    entity_update(own, &[framed(&ground)])
+}
+
+/// `WORLD_ENTITY_UPDATE {0: player, 1: <0x84 hide mask 0> <0x0A collision mask>}`: what the death
+/// update changed of the shared fields, put back at a respawn, to the player and the others
+/// (ours: the stub's respawn sends neither, and the client's resurrection does not reset them,
+/// FACT `FUN_1404912e0`).
+#[must_use]
+pub fn alive_update(player: u64) -> RawMessage {
+    entity_update(
+        player,
+        &[hide_mask_component(0), collision_mask(COLLISION_MASK)],
+    )
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: the components one after the other}`, each framed

@@ -108,7 +108,7 @@
 //! basic attack, class abilities, shots; `crate::world::actions`), and trove-world decides every
 //! hit ([`Registry::strike`], [`trove_world::combat`]): the mobs it reaches lose health, chase the
 //! attacker or die, and in a world whose PvP switch is on the other players it reaches are hurt
-//! too, down to a knockout. The host tells trove-world which players the attacker sees: a hidden
+//! too, down to their death (a knockout with `world.player_death: off`). The host tells trove-world which players the attacker sees: a hidden
 //! puppet is no target of a client's ([`WorldHost::strike`]).
 //!
 //! # Game actions
@@ -119,28 +119,31 @@
 //! outbox holds frames, so messages that share a frame on the official wire (a jump's two events)
 //! share one here too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
-use trove_store::{Aabb, AccountId, Actor, Store, StoreError, World, WorldId, WorldKind};
+use trove_store::{
+    Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
+};
 use trove_world::wear::BlockTool;
 use trove_world::{
-    Block, BlockId, BlockPos, ClassId, EditApplied, EntityId, EntityIds, FlatWorlds, Instance,
-    ObjectView, Outgoing, PlayerSeed, Position, Registry, RegistryOptions, Rotation, SessionId,
-    WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, block_kinds, provisional,
+    Block, BlockId, BlockPos, ClassId, EditApplied, EntityId, EntityIds, FlatWorlds, ObjectView,
+    Outgoing, PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId,
+    WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, provisional,
 };
 
 use crate::protocol;
+use crate::world::actions::WorldClock;
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities};
 use crate::world::content::{BaseStats, HubEntry, MobCatalog, OwnIds, PlayerProfile};
 use crate::world::net_event::MovementUpdate;
-use crate::world::walker::{Terrain, Walker};
+use crate::world::walker::Walker;
 
 mod admin;
 mod encode;
@@ -194,24 +197,6 @@ struct TickSlot(Arc<AtomicUsize>);
 impl Drop for TickSlot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// A world's blocks as a walker meets them ([`WorldHost::walk`]): the cell its players are shown
-/// at a place ([`Instance::cell_at`]) stops it when the client's collision takes its kind
-/// ([`block_kinds::collides`]), and the world has a floor below height 0.
-struct Cells<'a> {
-    instance: &'a Instance,
-    open: bool,
-}
-
-impl Terrain for Cells<'_> {
-    fn solid(&self, [x, y, z]: [i32; 3]) -> bool {
-        y < 0
-            || self
-                .instance
-                .cell_at(BlockPos::new(x, y, z), self.open)
-                .is_some_and(|cell| block_kinds::collides(cell.kind))
     }
 }
 
@@ -274,6 +259,9 @@ pub(crate) struct Join {
     /// The name the others' view shows instead of the account's display name (a puppet's
     /// `puppet.add` name); `None` for a client.
     pub(crate) shown_name: Option<String>,
+    /// Its world's clock (a client's instance's); `None` for a puppet. The host keeps the first it
+    /// gets of each world for the spawns that carry the world's time ([`WorldHost::world_time`]).
+    pub(crate) clock: Option<Arc<WorldClock>>,
 }
 
 /// A world as the host reports it: its store row and the block players appear on, `None` when
@@ -282,6 +270,39 @@ pub(crate) struct Join {
 pub(crate) struct HostedWorld {
     pub(crate) world: World,
     pub(crate) spawn: Option<[i32; 3]>,
+}
+
+/// The key of `profile_meta`'s `extra` under which troved keeps a player's chosen collectables:
+/// an object from the `KCollectionType` (as text) to the key (`WorldHost::equip`).
+pub(crate) const COLLECTIONS_KEY: &str = "collections";
+
+/// `profile`, whose active class is at `progress` after a level up of `levels`, as it was before:
+/// that class at the level it came from ([`HubEntry::changes`] lays both out).
+pub(crate) fn before_level_up(
+    profile: &PlayerProfile,
+    progress: Progress,
+    levels: u32,
+) -> PlayerProfile {
+    let mut before = profile.clone();
+    before.progress.insert(
+        profile.active_class,
+        Progress {
+            level: progress.level.saturating_sub(levels),
+            xp: 0,
+        },
+    );
+    before
+}
+
+/// Why a collectable was not chosen ([`WorldHost::equip`]). Messages hold no key.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum EquipRefusal {
+    #[error("the player is in no world")]
+    NotInWorld,
+    #[error("no collectable of that kind and key is owned")]
+    Unknown,
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 /// Why a class switch did not happen. Messages hold local ids and class numbers only.
@@ -349,10 +370,15 @@ struct Member {
     /// Its map-data connection's outbox, `None` for a puppet.
     map: Option<Outbox>,
     /// The ids of the entities its own entity embeds ([`Join::embedded`]), renewed when a class
-    /// switch rebuilds a built player's abilities ([`ClassSwitch::ids`]).
+    /// switch rebuilds a built player's abilities ([`ClassSwitch::ids`]); a newly chosen
+    /// collectable renews its own alone ([`WorldHost::equip`]).
     embedded: Vec<u64>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
     shown_name: Option<String>,
+    /// The collectables it chose, by kind, as the store keeps them ([`COLLECTIONS_KEY`]): read
+    /// at the join and kept with each choice, so that its own entity and the others' view of it
+    /// hold the same ones.
+    selected: BTreeMap<i64, String>,
 }
 
 /// trove-world's registry and troved's delivery around it (module docs).
@@ -360,6 +386,8 @@ pub(crate) struct WorldHost {
     registry: Registry,
     classes: ClassNumbering,
     members: HashMap<SessionId, Member>,
+    /// Each world's clock, from the first client that joined it ([`Join::clock`]).
+    clocks: HashMap<WorldId, Arc<WorldClock>>,
     /// The maximum health the players get at their entry, in their seeds (module docs).
     player_health: f64,
     /// The hub when its terrain is the entry's map columns (module docs): the world whose columns
@@ -403,8 +431,11 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         | WorldEvent::PlayerMoved { entity, .. }
         | WorldEvent::ClassChanged { entity, .. }
         | WorldEvent::HealthRegenerated { entity, .. } => Some(entity.0),
-        WorldEvent::PlayerHurt { victim, .. } | WorldEvent::Knockout { victim, .. } => {
-            Some(victim.0)
+        WorldEvent::PlayerHurt { victim, .. }
+        | WorldEvent::PlayerDied { victim, .. }
+        | WorldEvent::Knockout { victim, .. } => Some(victim.0),
+        WorldEvent::RespawnAllowed { entity } | WorldEvent::PlayerRespawned { entity, .. } => {
+            Some(entity.0)
         }
         _ => None,
     }
@@ -424,6 +455,9 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::ObjectPlaced(_) => "object placed",
         WorldEvent::ObjectRemoved { .. } => "object removed",
         WorldEvent::ColumnsDue { .. } => "columns due",
+        WorldEvent::PlayerDied { .. } => "player died",
+        WorldEvent::RespawnAllowed { .. } => "respawn allowed",
+        WorldEvent::PlayerRespawned { .. } => "player respawned",
         _ => "other",
     }
 }
@@ -544,6 +578,7 @@ impl WorldHost {
             registry,
             classes,
             members: HashMap::new(),
+            clocks: HashMap::new(),
             player_health: f64::from(BaseStats::troved().max_health()),
             column_world: map.as_ref().map(|_| hub),
             block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
@@ -569,6 +604,12 @@ impl WorldHost {
         if max.is_finite() && max > 0.0 {
             self.player_health = max;
         }
+    }
+
+    /// Whether a hit that takes a player to 0 kills it or knocks it out (`world.player_death`;
+    /// [`trove_world::Registry::set_player_death`]).
+    pub(crate) fn set_player_death(&mut self, on: bool) {
+        self.registry.set_player_death(on);
     }
 
     /// The accounts that may take any placed object away (`admin.chat_accounts`).
@@ -629,8 +670,13 @@ impl WorldHost {
         let seed = PlayerSeed::new(join.account)
             .with_entity(join.entity)
             .with_max_health(self.player_health)
-            .with_columns(join.map.is_some());
+            .with_columns(join.map.is_some())
+            .with_progress(self.stored_progress(store, join.account));
+        let selected = self.stored_selections(store, join.account);
         let events = self.registry.join(store, join.world, join.session, seed)?;
+        if let Some(clock) = join.clock {
+            self.clocks.entry(join.world).or_insert(clock);
+        }
         let now = Instant::now();
         self.members.insert(
             join.session,
@@ -647,6 +693,7 @@ impl WorldHost {
                 map: join.map,
                 embedded: join.embedded,
                 shown_name: join.shown_name,
+                selected,
             },
         );
         // The entry's map data went out in the variant then in force: when a protection switch
@@ -678,8 +725,9 @@ impl WorldHost {
 
     /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
     /// the name trove-world gave it (the account's display name, from the accounts table), its
-    /// class (stored in `profile_meta`, or the starter) and position, and the classes its account
-    /// owns, as wire numbers. `None` when it is in no world or its class has no wire number.
+    /// class (stored in `profile_meta`, or the starter) and position, the classes its account
+    /// owns, as wire numbers, its classes' progress and the collectables it chose. `None` when it
+    /// is in no world or its class has no wire number.
     pub(crate) fn player_profile(
         &self,
         store: &mut Store,
@@ -707,7 +755,14 @@ impl WorldHost {
         let at = view.position;
         Some(
             PlayerProfile::new(view.name.unwrap_or_default(), active, [at.x, at.y, at.z])
-                .with_owned(owned),
+                .with_owned(owned)
+                .with_progress(self.wire_progress(session))
+                .with_selected(
+                    self.members
+                        .get(&session)
+                        .map(|member| member.selected.clone())
+                        .unwrap_or_default(),
+                ),
         )
     }
 
@@ -927,17 +982,13 @@ impl WorldHost {
 
     /// Moves `walker` on by `seconds` over the blocks of `session`'s world, as the client moves a
     /// player there ([`crate::world::walker`]): through the cells the world shows its players, in
-    /// the variant its protection switch puts in force ([`Cells`]). `None` when the session is in
-    /// no world.
+    /// the variant its protection switch puts in force ([`trove_world::Instance::blocks`]). `None`
+    /// when the session is in no world.
     pub(crate) fn walk(&self, session: SessionId, walker: Walker, seconds: f32) -> Option<Walker> {
         let world = self.registry.world_of(session)?;
         let instance = self.registry.instance(world)?;
-        let cells = Cells {
-            instance,
-            open: !self.protection(world),
-        };
         let mut walker = walker;
-        walker.advance(seconds, &cells);
+        walker.advance(seconds, &instance.blocks());
         Some(walker)
     }
 
@@ -950,7 +1001,101 @@ impl WorldHost {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
         let class = self.classes.wire(view.class)?;
-        Some(self.entry.ability_bar(class, &self.own_ids(view.entity)))
+        let level = self.level(session);
+        Some(
+            self.entry
+                .ability_bar_at(class, level, &self.own_ids(view.entity)),
+        )
+    }
+
+    /// The world clock's seconds now in `session`'s player's world, as its clients' clocks read
+    /// it ([`Join::clock`]); 0 for a world no client joined, which no client is shown anything of.
+    pub(crate) fn world_time(&self, session: SessionId) -> f64 {
+        self.registry
+            .world_of(session)
+            .and_then(|world| self.clocks.get(&world))
+            .map_or(0.0, |clock| clock.now())
+    }
+
+    /// `session`'s player's progress in its classes, by wire number (trove_world::progress);
+    /// empty when it is in no world.
+    pub(crate) fn wire_progress(&self, session: SessionId) -> BTreeMap<i64, Progress> {
+        self.registry
+            .player_progress(session)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(class, progress)| Some((self.classes.wire(class)?, progress)))
+            .collect()
+    }
+
+    /// The level of `session`'s player's active class, as the builder lays out its abilities; the
+    /// start level when it is in no world.
+    pub(crate) fn level(&self, session: SessionId) -> u64 {
+        let class = self
+            .registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world)?.player(session))
+            .map(|view| view.class);
+        let progress = class
+            .and_then(|class| self.registry.player_progress(session)?.get(&class).copied())
+            .unwrap_or_default();
+        u64::from(progress.level)
+    }
+
+    /// The progress the store holds of `account`'s classes ([`trove_store::Character`], whose
+    /// class ids are wire numbers), as trove-world's classes; a class the numbering lacks is left
+    /// out, and a store that cannot be read gives none, logged.
+    fn stored_progress(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> BTreeMap<ClassId, Progress> {
+        match store.profile().load(account) {
+            Ok(profile) => profile
+                .characters
+                .iter()
+                .filter_map(|row| {
+                    let class = self.classes.class(i64::from(row.value.class_id))?;
+                    Some((
+                        class,
+                        Progress::new(i64::from(row.value.level), row.value.xp),
+                    ))
+                })
+                .collect(),
+            Err(error) => {
+                warn!(
+                    account = %account,
+                    %error,
+                    "the class levels could not be read; every class starts at level 1"
+                );
+                BTreeMap::new()
+            }
+        }
+    }
+
+    /// Keeps `progress` of the class of wire number `wire` for `account` in the store, its
+    /// prestige and gear as they were; a failed write is logged.
+    fn store_progress(&self, store: &mut Store, account: AccountId, wire: i64, progress: Progress) {
+        let Ok(class_id) = u32::try_from(wire) else {
+            return;
+        };
+        let before = store.profile().load(account).ok().and_then(|profile| {
+            profile
+                .characters
+                .into_iter()
+                .map(|row| row.value)
+                .find(|row| row.class_id == class_id)
+        });
+        let character = Character {
+            class_id,
+            level: progress.level,
+            xp: i64::from(progress.xp),
+            prestige: before.as_ref().map_or(0, |row| row.prestige),
+            gear: before.and_then(|row| row.gear),
+        };
+        if let Err(error) = store.profile().upsert_character_local(account, &character) {
+            warn!(account = %account, %error, "the class's progress could not be stored");
+        }
     }
 
     /// Who hears `session`'s player speak ([`Listeners`]): the name the others know it by and
@@ -1126,8 +1271,16 @@ impl WorldHost {
     /// A player's attack (module docs), as trove-world works it out ([`Registry::strike`]): the
     /// mobs of its world it hits lose health, chase the attacker or die, and in a PvP world the
     /// other players it sees are hurt too; a hidden puppet is no target of a client's
-    /// ([`WorldHost::shown_to`]). Returns how many mobs and players it hit.
-    pub(crate) fn strike(&mut self, session: SessionId, strike: Strike, now: Instant) -> usize {
+    /// ([`WorldHost::shown_to`]). A kill's experience is kept in the store, and the striker's
+    /// own client gets its class's progress after the kill ([`WorldHost::progress_made`]).
+    /// Returns how many mobs and players it hit.
+    pub(crate) fn strike(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        strike: Strike,
+        now: Instant,
+    ) -> usize {
         if !self.members.contains_key(&session) {
             return 0;
         }
@@ -1145,8 +1298,216 @@ impl WorldHost {
                 return 0;
             }
         };
+        let gained: Vec<(Progress, u32)> = outcome
+            .events
+            .iter()
+            .filter(|outgoing| outgoing.to == session)
+            .filter_map(|outgoing| match outgoing.event {
+                WorldEvent::ExperienceGained {
+                    progress, levels, ..
+                } => Some((progress, levels)),
+                _ => None,
+            })
+            .collect();
+        let amounts: Vec<u32> = outcome
+            .events
+            .iter()
+            .filter(|outgoing| outgoing.to == session)
+            .filter_map(|outgoing| match outgoing.event {
+                WorldEvent::ExperienceGained { amount, .. } => Some(amount),
+                _ => None,
+            })
+            .collect();
         self.route(outcome.events, None);
+        for ((progress, levels), amount) in gained.into_iter().zip(amounts) {
+            self.progress_made(store, session, amount, progress, levels);
+        }
         outcome.hits
+    }
+
+    /// `session`'s player's active class gained `amount` experience and is at `progress` now,
+    /// `levels` higher (trove_world::progress): the store keeps it, and its own client gets
+    /// `GrantExperience`, its class progression and, after a level up, `ApplyLevelUpEffects` and
+    /// what the new level changes in place ([`HubEntry::changes`]): the class progression, the
+    /// abilities it unlocks into their empty slots and the skin of the level, every item it held
+    /// kept with its id. The others are told of the level up as the encode table says.
+    fn progress_made(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        amount: u32,
+        progress: Progress,
+        levels: u32,
+    ) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (account, entity) = (member.account, member.entity);
+        let Some(profile) = self.player_profile(store, session) else {
+            return;
+        };
+        self.store_progress(store, account, profile.active_class, progress);
+        let mut frame = vec![protocol::grant_experience(entity.0, amount)];
+        if levels > 0 {
+            frame.push(protocol::apply_level_up_effects(entity.0, progress.level));
+            let ids = self.own_ids(entity);
+            let before = before_level_up(&profile, progress, levels);
+            if let Some(changes) = self.entry.changes(&before, &ids, &profile, &ids)
+                && !changes.own.is_empty()
+            {
+                frame.push(class_switch_update(entity.0, changes.own));
+            }
+            info!(
+                account = %account,
+                level = progress.level,
+                "a player's class went up a level"
+            );
+        } else if let Some(body) = self.entry.class_progress(&profile) {
+            frame.push(class_switch_update(
+                entity.0,
+                vec![(protocol::CLASS_COMPONENT, body)],
+            ));
+        }
+        self.deliver_frame(session, frame, Delivery::Reliable);
+    }
+
+    /// `session`'s player chose the collectable `key` of kind `kind` (a `KCollectionType`) in its
+    /// collections window (`Equip`, `crate::world::game`): the store keeps the choice
+    /// (`profile_meta`'s `extra`, [`COLLECTIONS_KEY`]), the collectable takes a fresh id in the
+    /// kind's bar slot, and one `WORLD_ENTITY_UPDATE` goes to the player's own client (0x1BC, the
+    /// slot and its binding) and one to the others of its world (the slot and its binding), every
+    /// other item kept with its id ([`HubEntry::changes`]), as the official server answered
+    /// `Equip` (OBSERVED, s7-net-events section 8). The key it holds already changes nothing. A
+    /// collectable troved's players do not own is refused.
+    pub(crate) fn equip(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        kind: i64,
+        key: &str,
+    ) -> Result<(), EquipRefusal> {
+        let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
+        let (account, entity) = (member.account, member.entity);
+        if !self.entry.owns_collectable(kind, key) {
+            return Err(EquipRefusal::Unknown);
+        }
+        if member.selected.get(&kind).map(String::as_str) == Some(key) {
+            return Ok(());
+        }
+        let mut meta = store
+            .profile()
+            .load(account)?
+            .meta
+            .map(|row| row.value)
+            .unwrap_or_default();
+        let mut extra = meta.extra.take().unwrap_or_else(|| serde_json::json!({}));
+        if !extra.is_object() {
+            extra = serde_json::json!({});
+        }
+        let chosen = extra
+            .as_object_mut()
+            .and_then(|object| {
+                object
+                    .entry(COLLECTIONS_KEY)
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+            })
+            .ok_or(EquipRefusal::Unknown)?;
+        chosen.insert(kind.to_string(), serde_json::Value::String(key.to_owned()));
+        meta.extra = Some(extra);
+        store.profile().upsert_profile_meta_local(account, &meta)?;
+        let before = self
+            .player_profile(store, session)
+            .ok_or(EquipRefusal::NotInWorld)?;
+        let before_ids = self.own_ids(entity);
+        let role = self.entry.collectable_role(kind);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.selected.insert(kind, key.to_owned());
+            if let Some(role) = role {
+                // One id per role up to the kind's (a member that got fewer gets them now), and
+                // a fresh one for the collectable.
+                while member.embedded.len() <= role {
+                    member.embedded.push(self.registry.next_entity_id().0);
+                }
+                member.embedded[role] = self.registry.next_entity_id().0;
+            }
+        }
+        let after = self
+            .player_profile(store, session)
+            .ok_or(EquipRefusal::NotInWorld)?;
+        let Some(changes) = self
+            .entry
+            .changes(&before, &before_ids, &after, &self.own_ids(entity))
+        else {
+            return Ok(());
+        };
+        if !changes.own.is_empty() {
+            self.deliver_frame(
+                session,
+                vec![class_switch_update(entity.0, changes.own)],
+                Delivery::Reliable,
+            );
+        }
+        if !changes.others.is_empty() {
+            let update = class_switch_update(entity.0, changes.others);
+            for other in self.world_mates(session) {
+                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
+            }
+        }
+        debug!(account = %account, kind, "a collectable chosen");
+        Ok(())
+    }
+
+    /// The other players of `session`'s player's world who are shown it ([`WorldHost::shown_to`]),
+    /// the players who hold its entity.
+    fn world_mates(&self, session: SessionId) -> Vec<SessionId> {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
+            return Vec::new();
+        };
+        let Some(instance) = self
+            .registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world))
+        else {
+            return Vec::new();
+        };
+        instance
+            .players()
+            .map(|(other, _)| other)
+            .filter(|other| *other != session && self.shown_to(entity, *other))
+            .collect()
+    }
+
+    /// The collectables `account` chose, by kind, as the store keeps them (`profile_meta`'s
+    /// `extra`, [`COLLECTIONS_KEY`]); none when it chose none or the store cannot be read.
+    fn stored_selections(&self, store: &mut Store, account: AccountId) -> BTreeMap<i64, String> {
+        let Ok(profile) = store.profile().load(account) else {
+            return BTreeMap::new();
+        };
+        profile
+            .meta
+            .and_then(|row| row.value.extra)
+            .and_then(|extra| extra.get(COLLECTIONS_KEY).cloned())
+            .and_then(|chosen| chosen.as_object().cloned())
+            .map(|chosen| {
+                chosen
+                    .into_iter()
+                    .filter_map(|(kind, key)| Some((kind.parse().ok()?, key.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `session`'s dead player asks to respawn (`RequestImmediateRespawn`, crate::world::actions):
+    /// trove-world brings it back at the spawn and every player who sees it is told; a request of
+    /// a living player, or before the respawn is allowed, changes nothing (trove_world::combat).
+    pub(crate) fn respawn(&mut self, session: SessionId) {
+        match self.registry.respawn(session) {
+            Ok(events) => {
+                self.route(events, None);
+            }
+            Err(refusal) => debug!(session = %session, %refusal, "a respawn request refused"),
+        }
     }
 
     // ----- block edits (crate::world::build) -------------------------------------------------

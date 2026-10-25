@@ -1,6 +1,6 @@
 //! Combat: players' strikes on mobs and, in a PvP world, on each other, mobs' hits on players,
-//! knockouts and the players' health coming back (docs/refactor.md step 5.2 moved it here from
-//! troved's world host).
+//! players' deaths and respawns, and the players' health coming back (docs/refactor.md step 5.2
+//! moved it here from troved's world host).
 //!
 //! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s (troved: the swings of a held
 //! basic attack, class abilities and shots its game connection reads). The registry decides every
@@ -9,13 +9,21 @@
 //! hit, one in [`CRITICAL_ONE_IN`], half as much again), makes the mob chase the attacker, and kills
 //! it at 0; it goes away [`REMOVE_AFTER_DEATH`] later (s8-combat sections 4, 5 and 8). In a world
 //! whose PvP switch is on ([`crate::Registry::set_pvp`]) the other players the attacker sees are
-//! hit too: [`PVP_HIT_SHARE`] of the victim's maximum per hit, and a hit that would take a player to
-//! 0 is a knockout instead, full health and back to the world's spawn, until a capture shows how the
-//! official server kills a player (docs/showcase.md, D11).
+//! hit too: [`PVP_HIT_SHARE`] of the victim's maximum per hit. A mob's swing that lands on a player
+//! ([`crate::Registry::tick`]) costs [`MOB_HIT_SHARE`] of the player's maximum; a hurt player's
+//! health comes back by [`REGEN_SHARE`] every [`REGEN_PERIOD`].
 //!
-//! A mob's swing that lands on a player ([`crate::Registry::tick`]) costs [`MOB_HIT_SHARE`] of the
-//! player's maximum, never below 1 (no player death was captured, docs/research/s8-mob-attacks.md
-//! section 7); a hurt player's health comes back by [`REGEN_SHARE`] every [`REGEN_PERIOD`].
+//! A hit that would leave a player below 1 kills it ([`crate::WorldEvent::PlayerDied`] after its
+//! [`crate::WorldEvent::PlayerHurt`]). A dead player is out of the fight: mobs neither see nor hit
+//! it, it strikes nothing, other players' hits pass it and nothing heals it. [`RESPAWN_DELAY`]
+//! after its death its respawn is allowed ([`crate::WorldEvent::RespawnAllowed`], to it alone),
+//! and when it asks ([`crate::Registry::respawn`]) it lives again at the world's spawn with its
+//! most health ([`crate::WorldEvent::PlayerRespawned`]). No PC capture shows a death; the order
+//! comes from the PS4 server stub's death capture and the respawn gate from the client's code
+//! (docs/research/ps4-stub.md section 4). With deaths off ([`crate::Registry::set_player_death`],
+//! troved's `world.player_death: off`) such a hit is a knockout instead, as before deaths: the
+//! hit shows 1, the player is whole again and goes to the world's spawn
+//! ([`crate::WorldEvent::Knockout`]).
 //!
 //! The dice for critical hits are one xorshift64 per registry with a fixed seed, so the same hits
 //! roll the same way in every run.
@@ -80,6 +88,24 @@ pub const REGEN_SHARE: f64 = 0.01;
 /// See [`REGEN_SHARE`].
 pub const REGEN_PERIOD: Duration = Duration::from_millis(1054);
 
+/// How long after its death a dead player's respawn is allowed; ours (the client's death screen
+/// waits for the server's word, FACT, docs/research/ps4-stub.md section 4).
+pub const RESPAWN_DELAY: Duration = Duration::from_secs(3);
+
+/// Why a respawn was refused ([`crate::Registry::respawn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RespawnRefusal {
+    /// The session is in no world.
+    #[error("the player is in no world")]
+    NotInWorld,
+    /// The player is alive.
+    #[error("the player is alive")]
+    Alive,
+    /// The player died less than [`RESPAWN_DELAY`] ago.
+    #[error("the player died too recently to respawn")]
+    TooSoon,
+}
+
 /// The dice's seed (module docs); ours.
 const DICE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
@@ -142,7 +168,7 @@ pub struct StrikeOutcome {
     /// How many mobs and players it hit.
     pub hits: usize,
     /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit, then
-    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::Knockout`]) per player hit.
+    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::PlayerDied`]) per player hit.
     pub events: Vec<Outgoing>,
 }
 

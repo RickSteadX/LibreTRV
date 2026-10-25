@@ -417,6 +417,7 @@ async fn enter(
         seat: host::Seat::Client,
         embedded: embedded.clone(),
         shown_name: None,
+        clock: Some(Arc::clone(&player.instance.clock)),
     };
     let session = player.session;
     let joined = player
@@ -489,6 +490,7 @@ async fn net_event(
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
         net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
+        net_event::EQUIP => equip(player, entry, &event, &name).await,
         store if shop::STORE_EVENTS.contains(&store) => {
             store_event(player, conn, entry, &event, &name).await
         }
@@ -542,6 +544,9 @@ async fn game_action(
     entry
         .actions
         .post_builds(player.shared, player.session, answer.builds);
+    if answer.respawn {
+        entry.actions.post_respawn(player.shared, player.session);
+    }
     for frame in &answer.own {
         conn.send_frame(frame).await?;
     }
@@ -551,12 +556,26 @@ async fn game_action(
         && params.first().and_then(net_event::Param::as_i64) == Some(0)
         && entry.placeable.take().is_some()
         && let Some(class) = entry.class
-        && let Some(body) = player.shared.hub_entry.equipment(class, None)
     {
-        conn.send_all(&[equipment_update(player.entity.0, body)])
-            .await?;
+        let level = class_level(player).await;
+        if let Some(body) = player.shared.hub_entry.equipment_at(class, level, None) {
+            conn.send_all(&[equipment_update(player.entity.0, body)])
+                .await?;
+        }
     }
     Ok(())
+}
+
+/// The level of the player's active class, which lays out its abilities and so its bindings
+/// (`trove_world::progress`): the world host's; the start level when the host is gone.
+async fn class_level(player: &Player<'_>) -> u64 {
+    let session = player.session;
+    player
+        .shared
+        .store
+        .call_world(move |_, world| world.level(session))
+        .await
+        .unwrap_or(1)
 }
 
 /// `WORLD_ENTITY_UPDATE` of `entity` with the whole equipment component `body`
@@ -681,13 +700,52 @@ async fn equip_item(
         );
         return Ok(());
     }
-    let Some(body) = hub_entry.equipment(class, Some(slot)) else {
+    let level = class_level(player).await;
+    let Some(body) = hub_entry.equipment_at(class, level, Some(slot)) else {
         return Ok(());
     };
     entry.placeable = Some(slot);
     debug!(slot, "block chosen");
     conn.send_all(&[equipment_update(player.entity.0, body)])
         .await?;
+    Ok(())
+}
+
+/// An `Equip (int kind, string key)` from the collections window: the world host keeps the choice
+/// and rebuilds the player ([`host::WorldHost::equip`]). The key is never logged.
+async fn equip(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    if !entry.joined {
+        debug!("Equip before the player entered its world; ignored");
+        return Ok(());
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let (Some(kind), Some(net_event::Param::Text(key))) = (
+        params.first().and_then(net_event::Param::as_i64),
+        params.get(1),
+    ) else {
+        note_event(entry, name, "Equip without a kind and a key; ignored");
+        return Ok(());
+    };
+    let Ok(key) = std::str::from_utf8(key.expose()).map(str::to_owned) else {
+        note_event(entry, name, "Equip with a key that is no text; ignored");
+        return Ok(());
+    };
+    let session = player.session;
+    match player
+        .shared
+        .store
+        .call_world(move |store, world| world.equip(store, session, kind, &key))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => debug!(%refusal, kind, "Equip refused"),
+        Err(gone) => debug!(%gone, "Equip not done"),
+    }
     Ok(())
 }
 

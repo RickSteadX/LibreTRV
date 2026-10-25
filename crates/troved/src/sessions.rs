@@ -95,11 +95,18 @@ pub(crate) struct Session {
     /// Lines from elsewhere in troved for this session's client, which its AS connection sends
     /// ([`Session::post_line`]).
     lines: Lines,
+    /// The global chat channels its client joined, at most [`MAX_CHANNELS`] (their names hold
+    /// the player's name: never logged).
+    channels: Mutex<Vec<String>>,
     state: Mutex<State>,
 }
 
 /// Most lines waiting for a session's AS connection ([`Session::post_line`]); ours.
 pub(crate) const LINES_WAITING: usize = 16;
+
+/// Most global chat channels a session keeps ([`Session::join_channel`]); ours (S1's client
+/// joined one per login).
+pub(crate) const MAX_CHANNELS: usize = 4;
 
 /// A session's queue of lines for its AS connection: the sending side, and the receiving side
 /// until the AS connection takes it.
@@ -174,6 +181,41 @@ impl Session {
     pub(crate) fn take_lines(&self) -> Option<mpsc::Receiver<RawMessage>> {
         lock(&self.lines.rx).take()
     }
+
+    /// Notes that its client joined the global chat channel `name`: `false`, and nothing is
+    /// noted, when it already keeps [`MAX_CHANNELS`] others.
+    pub(crate) fn join_channel(&self, name: &str) -> bool {
+        let mut channels = lock(&self.channels);
+        if channels.iter().any(|joined| joined == name) {
+            return true;
+        }
+        if channels.len() >= MAX_CHANNELS {
+            return false;
+        }
+        channels.push(name.to_owned());
+        true
+    }
+
+    /// Whether its client joined the global chat channel `name`.
+    pub(crate) fn joined(&self, name: &str) -> bool {
+        lock(&self.channels).iter().any(|joined| joined == name)
+    }
+
+    /// The global chat channel its client joined for `language`, the part of a channel's name
+    /// after its last `#` ([`channel_language`]); the first one when it joined more.
+    pub(crate) fn global_channel(&self, language: &str) -> Option<String> {
+        lock(&self.channels)
+            .iter()
+            .find(|joined| channel_language(joined) == language)
+            .cloned()
+    }
+}
+
+/// The language of a global chat channel, the part of its name after its last `#`
+/// (`Global_<name>#<language>`, OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 2.6);
+/// empty when it has no `#`.
+pub(crate) fn channel_language(name: &str) -> &str {
+    name.rsplit_once('#').map_or("", |(_, language)| language)
 }
 
 /// Why an AS login could not start.
@@ -405,6 +447,7 @@ impl Registry {
             started: SystemTime::now(),
             cancel: CancellationToken::new(),
             lines: Lines::new(),
+            channels: Mutex::new(Vec::new()),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
                 resp1: Some(resp1),
@@ -672,6 +715,17 @@ impl Registry {
             .values()
             .filter_map(|slot| slot.session.clone())
             .find(|session| session.account.id == account && session.phase() == Phase::InWorld)
+    }
+
+    /// Every session whose world login succeeded, oldest first.
+    pub(crate) fn in_world_sessions(&self) -> Vec<Arc<Session>> {
+        let mut sessions: Vec<Arc<Session>> = lock(&self.inner.slots)
+            .values()
+            .filter_map(|slot| slot.session.clone())
+            .filter(|session| session.phase() == Phase::InWorld)
+            .collect();
+        sessions.sort_by_key(|session| session.id);
+        sessions
     }
 
     /// Ends every session (shutdown).

@@ -1,7 +1,10 @@
 //! A player as the hub entry gets it from troved's records ([`PlayerProfile`]), and the ids of its
 //! own entity ([`OwnIds`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
+
+use trove_world::Progress;
 
 /// A player as its own entity shows it ([`super::HubEntry::player_loaded_messages`]), and as the
 /// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name and the
@@ -21,6 +24,12 @@ pub struct PlayerProfile {
     pub facing: f32,
     /// Its current health, for the others' view; `None` gives the content's maximum.
     pub health: Option<f64>,
+    /// Its progress in its classes, by wire number; a class without an entry is at
+    /// [`Progress::START`] (`trove_world::progress`).
+    pub progress: BTreeMap<i64, Progress>,
+    /// The collectable it chose of each collection kind (`KCollectionType` to key,
+    /// [`super::COLLECTION_KINDS`]); a kind without one takes the builder's first.
+    pub selected: BTreeMap<i64, String>,
 }
 
 impl PlayerProfile {
@@ -35,7 +44,35 @@ impl PlayerProfile {
             position,
             facing: 0.0,
             health: None,
+            progress: BTreeMap::new(),
+            selected: BTreeMap::new(),
         }
+    }
+
+    /// This profile with the collectables it chose, by collection kind.
+    #[must_use]
+    pub fn with_selected(mut self, selected: BTreeMap<i64, String>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// This profile with its progress in its classes, by wire number.
+    #[must_use]
+    pub fn with_progress(mut self, progress: BTreeMap<i64, Progress>) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// Its progress in the class of wire number `class`.
+    #[must_use]
+    pub fn progress_of(&self, class: i64) -> Progress {
+        self.progress.get(&class).copied().unwrap_or_default()
+    }
+
+    /// The level of its active class, as the builder lays out the class's abilities and skin.
+    #[must_use]
+    pub fn level(&self) -> u64 {
+        u64::from(self.progress_of(self.active_class).level)
     }
 
     /// This profile facing `yaw` (radians).
@@ -73,6 +110,8 @@ impl fmt::Debug for PlayerProfile {
             .field("position", &self.position)
             .field("facing", &self.facing)
             .field("health", &self.health.map(|_| "given"))
+            .field("progress", &self.progress.len())
+            .field("selected", &self.selected.len())
             .finish()
     }
 }

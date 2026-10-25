@@ -33,7 +33,7 @@
 //! instance in memory and do not survive a restart.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, error, warn};
 use trove_content::blueprint::Blueprint;
@@ -41,14 +41,14 @@ use trove_content::kiwi::Cell;
 use trove_store::{Aabb, AccountId, Actor, AreaId, ProtectedArea, Store, WorldId, WorldKind};
 use trove_world::{
     Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
-    MobSeed, ObjectId, ObjectView, PlayerView, Position, Protection, SessionId, StampedCell,
-    TransferDecision, WorldError, WorldTarget,
+    MobAttack, MobSeed, ObjectId, ObjectView, PlayerView, Position, Protection, Ranged, SessionId,
+    StampedCell, TransferDecision, WorldError, WorldTarget,
 };
 
 use super::{Delivery, HostedWorld, WorldHost, block_of};
 use crate::protocol;
 use crate::world::build;
-use crate::world::content::{MOB_HEALTH, MobCatalog};
+use crate::world::content::MobCatalog;
 use crate::world::stamp::{self, PlanError, QuarterTurn};
 
 /// Where a player stands, as `!where` reports it.
@@ -301,14 +301,26 @@ impl WorldHost {
             .and_then(|_| self.session_of_account(account))
             .ok_or(ObjectRefusal::NotInWorld)?;
         let unspawnable = ObjectRefusal::Unspawnable { mob: mob.name };
-        let usable = self
-            .mobs
-            .as_deref()
-            .is_some_and(|mobs| mobs.prefab(mob).is_ok());
-        if !usable {
+        let Some(prefab) = self.mobs.as_deref().and_then(|mobs| mobs.prefab(mob).ok()) else {
             return Err(unspawnable);
-        }
-        let seed = MobSeed::new(mob.name, MOB_HEALTH);
+        };
+        // It moves over the blocks with its prefab's box and gravity, and a mob that shoots takes
+        // its range, keep-away and give-up from its prefab's behaviour and the rest from its shot.
+        let attack = match (mob.shot, prefab.shooter) {
+            (Some(shot), Some(shooter)) => MobAttack::Ranged(Ranged {
+                range: shooter.range,
+                keep_away: shooter.keep_away,
+                give_up: Duration::from_secs_f64(shooter.give_up.max(0.0)),
+                period: shot.period,
+                wind_up: shot.wind_up,
+                speed: f32::from(shot.speed),
+                flight: shot.lifetime + Duration::from_secs(1),
+            }),
+            _ => MobAttack::Melee,
+        };
+        let seed = MobSeed::new(mob.name, f64::from(mob.health))
+            .with_body(prefab.bounds, prefab.gravity)
+            .with_attack(attack);
         let spawned = self
             .registry
             .spawn_mobs(session, seed, count, Instant::now())

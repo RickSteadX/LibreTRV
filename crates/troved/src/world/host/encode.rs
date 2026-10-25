@@ -29,6 +29,9 @@
 //! | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]) | world, reliable | OBSERVED (section 4.1) |
 //! | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1) |
 //! | `MobPosition` | the transform with position, velocity and facing ([`protocol::mob_position`]) | world, lossy | OBSERVED |
+//! | `MobShot` | the bullet's form-A `WORLD_SPAWN_ENTITY` with the shooter in field 6 ([`protocol::bullet_spawn`]): its prefab and lifetime the mob table's ([`protocol::Shot`]), the world's time from its clock ([`WorldHost::world_time`]), facing its way | world, reliable | OBSERVED form (every mob bullet of S1, s8-mob-attacks section 8.2) |
+//! | `BulletGone` | `WORLD_ENTITY_POSITION` with the bullet's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (the bullet that hit, removed in the next frame, 5 of 5) |
+//! | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
 //! | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
 //! | `MobState` | the AI state's update ([`protocol::mob_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
 //! | `MobAttack` | `UseItemInSlot (0)` ([`protocol::mob_attack`]) | world, reliable | OBSERVED (s8-mob-attacks section 2.1) |
@@ -36,11 +39,17 @@
 //! | `MobHit` | `SetHealthLocal`, `DamageReceived`, at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` and `OnDamageDealt`, then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
 //! | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
 //! | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` and `CancelFishing` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours |
-//! | `Knockout` | the health bar full, and for the victim's own client `SetHealthLocal` and `TeleportTo` the spawn, in one frame after its `PlayerHurt` | world, reliable | ours (docs/showcase.md, D11) |
+//! | `PlayerHurt` that kills | the same, led for the victim's own client by `OnDeathSave` | world, reliable | the PS4 server stub's death capture (docs/research/ps4-stub.md section 4), INFERRED for PC |
+//! | `PlayerDied` | `PlayDyingEffects` and `OnPlayerDeath` on the player, then the death update ([`protocol::death_update`]); the victim's own client also gets `ShowDeathUI (true)` before `OnPlayerDeath`, which shows its death screen, in one frame | world, reliable | the stub's order and forms, INFERRED for PC; `ShowDeathUI` and what the death events do FACT (ps4-stub.md section 4) |
+//! | `Knockout` (`world.player_death: off`) | the health bar full, and for the victim's own client `SetHealthLocal` and `TeleportTo` the spawn, in one frame after its `PlayerHurt` | world, reliable | ours (docs/showcase.md, D11) |
+//! | `ExperienceGained` | to the others, after a level up: `ApplyLevelUpEffects (level, 0)` ([`protocol::apply_level_up_effects`]) and, when the level changes their view, an update of what it changes in place, every item kept with its id (`WorldHost::level_up_seen`, `HubEntry::changes`: the abilities it unlocks into their empty slots, the skin of the level); the own client's frames come from the host after the kill (`WorldHost::progress_made`): `GrantExperience (amount)`, then the class progression, or after a level up `ApplyLevelUpEffects` and the same changes with the class progression | world, reliable | the forms OBSERVED (S1's kill frames, s8-combat section 4; level ups on other players); the in-place update ours, after the official answer to `Equip`: a rebuild under fresh ids crashed the real client while an ability ran (FACT, docs/research/client-crashes.md) |
+//! | `RespawnAllowed` | the respawn gate open ([`protocol::respawn_gate_open`]), to the dead player's own client, whose death screen's key then asks to respawn | world, reliable | FACT, the client's gate; when, ours |
+//! | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours |
 //! | `HealthRegenerated` | the health bar's update | world, lossy; reliable for the step to full health, which ends the updates | OBSERVED cadence (s8-mob-attacks section 5) |
 //!
 //! The events about a player (`PlayerSpawned`, `PlayerDespawned`, `PlayerMoved`, `ClassChanged`,
-//! `PlayerHurt`, `Knockout`, `HealthRegenerated`) reach only the players it is shown to
+//! `PlayerHurt`, `PlayerDied`, `PlayerRespawned`, `Knockout`, `HealthRegenerated`) reach only the
+//! players it is shown to
 //! ([`WorldHost::shown_to`]): a hidden puppet, its hits and its health stay among the puppets. A
 //! puppet has no map-data connection: what the table sends there does not reach it.
 //!
@@ -52,7 +61,7 @@
 use tracing::{debug, warn};
 use trove_codec::RawMessage;
 use trove_entity::UpdateBuilder;
-use trove_world::{EntityId, MobView, ObjectView, PlayerView, SessionId, WorldEvent};
+use trove_world::{EntityId, MobView, ObjectView, PlayerView, Progress, SessionId, WorldEvent};
 
 use super::mapdata::column_message;
 use super::{Delivery, Member, WorldHost};
@@ -225,7 +234,7 @@ impl WorldHost {
     /// The encode table (module docs): the frames that tell the player of `to` of `event`, in
     /// order, each with the connection it takes and how it is delivered; none for an event without
     /// a wire form. The numbers of a hit go to the attacker's own client, a mob's damage dealt and
-    /// a knockout's return to the spawn to the victim's.
+    /// what only a dying or respawning player is told to the victim's.
     pub(super) fn encode(&self, event: &WorldEvent, to: SessionId) -> Vec<(Vec<RawMessage>, Via)> {
         let own = |entity: EntityId| {
             self.members
@@ -367,6 +376,37 @@ impl WorldHost {
                 protocol::mob_position(mob.0, *position, *velocity, *yaw),
                 Via::World(Delivery::Lossy),
             ),
+            // A bullet carries the world's time; the mob table names its prefab and lifetime.
+            WorldEvent::MobShot {
+                mob,
+                kind,
+                bullet,
+                position,
+                velocity,
+            } => protocol::mob(kind)
+                .and_then(|known| known.shot)
+                .map_or_else(Vec::new, |shot| {
+                    let yaw = velocity[0].atan2(velocity[2]);
+                    one(
+                        protocol::bullet_spawn(
+                            bullet.0,
+                            mob.0,
+                            shot.bullet,
+                            *position,
+                            *velocity,
+                            yaw,
+                            self.world_time(to),
+                            shot.lifetime,
+                        ),
+                        world,
+                    )
+                }),
+            WorldEvent::BulletGone { bullet, position } => {
+                one(protocol::object_despawn(bullet.0, *position), world)
+            }
+            WorldEvent::MobVelocity { mob, velocity } => {
+                one(protocol::set_velocity(mob.0, *velocity), world)
+            }
             WorldEvent::MobTurned { mob, yaw } => one(
                 protocol::rotation_local(mob.0, *yaw),
                 Via::World(Delivery::Lossy),
@@ -415,9 +455,13 @@ impl WorldHost {
                 health_after,
                 amount,
                 critical,
-                ..
-            } => vec![(
-                player_hurt_frame(
+                killed,
+            } => {
+                let mut frame = Vec::new();
+                if *killed && own(*victim) {
+                    frame.push(protocol::on_death_save(victim.0));
+                }
+                frame.extend(player_hurt_frame(
                     victim.0,
                     attacker.0,
                     *kind,
@@ -426,9 +470,9 @@ impl WorldHost {
                     *critical,
                     own(*victim),
                     own(*attacker),
-                ),
-                world,
-            )],
+                ));
+                vec![(frame, world)]
+            }
             WorldEvent::HealthRegenerated {
                 entity,
                 health,
@@ -445,6 +489,16 @@ impl WorldHost {
                     Via::World(delivery),
                 )
             }
+            WorldEvent::PlayerDied { victim, away, .. } => {
+                let mine = own(*victim);
+                let mut frame = vec![protocol::player_dying_effects(victim.0, *away)];
+                if mine {
+                    frame.push(protocol::show_death_ui(victim.0, true));
+                }
+                frame.push(protocol::on_player_death(victim.0));
+                frame.push(protocol::death_update(victim.0, mine));
+                vec![(frame, world)]
+            }
             WorldEvent::Knockout {
                 victim,
                 health,
@@ -456,6 +510,51 @@ impl WorldHost {
                     back.push(protocol::teleport_to(victim.0, spawn.to_array()));
                 }
                 vec![(back, world)]
+            }
+            // The own client's experience goes out with the store's word on it
+            // (`WorldHost::progress_made`); the others see a level up.
+            WorldEvent::ExperienceGained {
+                player,
+                class,
+                progress,
+                levels,
+                ..
+            } if *levels > 0 && !own(*player) => {
+                let mut frame = vec![protocol::apply_level_up_effects(player.0, progress.level)];
+                if let Some(wire) = self.classes.wire(*class)
+                    && let Some(update) = self.level_up_seen(*player, wire, *progress, *levels)
+                {
+                    frame.push(update);
+                }
+                vec![(frame, world)]
+            }
+            WorldEvent::RespawnAllowed { entity } if own(*entity) => {
+                one(protocol::respawn_gate_open(entity.0), world)
+            }
+            WorldEvent::PlayerRespawned {
+                entity,
+                health,
+                spawn,
+            } => {
+                let frame = if own(*entity) {
+                    vec![
+                        protocol::respawn_gate_closed(entity.0),
+                        protocol::teleport_to(entity.0, spawn.to_array()),
+                        protocol::ground_update(entity.0, protocol::RESPAWN_GROUND_KIND),
+                        protocol::on_player_resurrect(entity.0),
+                        protocol::set_health_local(entity.0, health.round() as i64),
+                        protocol::ground_update(entity.0, 0),
+                        protocol::show_death_ui(entity.0, false),
+                        protocol::alive_update(entity.0),
+                    ]
+                } else {
+                    vec![
+                        protocol::on_player_resurrect(entity.0),
+                        protocol::health_update(entity.0, *health),
+                        protocol::alive_update(entity.0),
+                    ]
+                };
+                vec![(frame, world)]
             }
             // `Joined` (the entry sends `WORLD_LOCAL_PLAYER_LOADED`), the cornerstones (S7c).
             _ => Vec::new(),
@@ -532,9 +631,9 @@ impl WorldHost {
 
     /// The player `view` as the others see it, in the class `class` (a wire number): the name
     /// they are shown ([`Join::shown_name`], else the one trove-world gave it), where it stands
-    /// and faces, and its current health, trove-world's ([`Registry::player_health`]). Of the
-    /// classes it owns the profile names the active one: the host does not read them here, and
-    /// only their owner gets them.
+    /// and faces, its current health, trove-world's ([`Registry::player_health`]), its classes'
+    /// progress and the collectables it chose. Of the classes it owns the profile names the
+    /// active one: the host does not read them here, and only their owner gets them.
     fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let health = self
@@ -546,9 +645,19 @@ impl WorldHost {
             .or_else(|| view.name.clone())
             .unwrap_or_default();
         let at = view.position;
+        let progress = self
+            .session_of_entity(view.entity)
+            .map(|session| self.wire_progress(session))
+            .unwrap_or_default();
         PlayerProfile::new(name, class, [at.x, at.y, at.z])
             .facing(view.rotation.yaw)
             .with_health(health)
+            .with_progress(progress)
+            .with_selected(
+                member
+                    .map(|member| member.selected.clone())
+                    .unwrap_or_default(),
+            )
     }
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the
@@ -575,6 +684,25 @@ impl WorldHost {
             return None;
         };
         Some(protocol::player_full_data_of(view.entity.0, &entity))
+    }
+
+    /// What the other players get of a level up of `entity`'s player, whose class `wire` is at
+    /// `progress` now, `levels` higher: an update of its entity with what the level changes of the
+    /// others' view in place ([`HubEntry::changes`]: the abilities it unlocks, the skin of the
+    /// level), every item kept with its id. `None` when nothing of the view changes or the
+    /// builder fails (a bug, logged).
+    fn level_up_seen(
+        &self,
+        entity: EntityId,
+        wire: i64,
+        progress: Progress,
+        levels: u32,
+    ) -> Option<RawMessage> {
+        let after = self.shown_profile(&self.view_of(entity)?, wire);
+        let before = super::before_level_up(&after, progress, levels);
+        let ids = self.own_ids(entity);
+        let changes = self.entry.changes(&before, &ids, &after, &ids)?;
+        (!changes.others.is_empty()).then(|| class_switch_update(entity.0, changes.others))
     }
 
     /// What the other players get when `entity`'s player switches to the class `wire`: an update

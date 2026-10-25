@@ -16,11 +16,11 @@ use crate::schema::{ComponentDef, ElementDef, FieldDef, FieldType, Schema};
 use crate::wires;
 
 /// The never-sent fields (flag 0x1) [`Delta::set_observed`] takes, by wire, section and number:
-/// the three the official server sends and troved sends after it (F2 of docs/refactor.md). The
+/// the four the official server sends and troved sends after it (F2 of docs/refactor.md). The
 /// client's writer leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2
 /// of docs/refactor.md reads the visitor of the component reader `FUN_1408c5f30` (R1), and its
 /// answer lands here.
-const OBSERVED: [(u64, usize, u64); 3] = [
+const OBSERVED: [(u64, usize, u64); 4] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
     (wires::LOCOMOTION, 0, 0),
@@ -31,6 +31,10 @@ const OBSERVED: [(u64, usize, u64); 3] = [
     // locomotion state (OBSERVED 4,905 times over 50 players in the hub capture of 2026-10-21,
     // docs/research/s7-net-events.md section 3.5).
     (wires::INPUT, 0, 0),
+    // A projectile's world time at its spawn, in every mob bullet's spawn: the world clock's
+    // seconds, two shots 2.01 s apart differing by 2.011 (OBSERVED 31 times in S1,
+    // docs/research/s8-mob-attacks.md section 8.2).
+    (wires::PROJECTILE, 0, 1),
 ];
 
 /// A component delta under construction: a component's body as `WORLD_ENTITY_UPDATE` field 1 and
@@ -110,6 +114,11 @@ impl Delta {
     /// The component's wire id.
     pub fn wire(&self) -> u64 {
         self.wire
+    }
+
+    /// Whether the delta changes nothing: no field of it is set.
+    pub fn is_empty(&self) -> bool {
+        self.sections.iter().all(Vec::is_empty)
     }
 
     /// Sets field `num` whole, in the one section that has it, as [`Body::set`] does; a vector or
@@ -223,11 +232,12 @@ impl Delta {
 
     /// Sets field `num` of section `section` whole, a field the client never writes (flag 0x1)
     /// that the official server sends: the audited way past the never-sent flag (F2 of
-    /// docs/refactor.md), for the three such fields troved sends after the official server, each
-    /// section 0's field 0: 0x58's locomotion state, 0x76's state key and 0x24's movement keys. The client's writer
-    /// leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2 of
+    /// docs/refactor.md), for the four such fields troved sends after the official server: section
+    /// 0's field 0 of 0x58 (the locomotion state), 0x76 (the state key) and 0x24 (the movement
+    /// keys), and 0xAE's field 1 (a projectile's world time). The client's writer leaves them out
+    /// (FACT); whether its reader takes them is UNKNOWN until step 4.2 of
     /// docs/refactor.md reads the component reader's visitor (R1). Every caller says at the call
-    /// which of the three it sets and where the official server sent it.
+    /// which of the four it sets and where the official server sent it.
     ///
     /// Every other field is refused ([`BuildError::NotObserved`]): one the client writes goes
     /// through [`Delta::set`], and a never-sent field the official server was not seen sending is

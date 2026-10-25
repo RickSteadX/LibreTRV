@@ -286,7 +286,7 @@ test_static() {
 	for f in "$REPO"/tools/*.sh; do
 		expect_rc 0 "bash -n ${f#"$REPO"/}" bash -n "$f"
 	done
-	check "dns/hostnames.txt lists 12 names" test "${#HOSTNAMES[@]}" -eq 12
+	check "dns/hostnames.txt lists 13 names" test "${#HOSTNAMES[@]}" -eq 13
 	want=$(names_sorted)
 	rendered=$(awk '/^# BEGIN troveps-redirect$/ { on = 1 } on && $1 == "@ADDR@" { print $2 } /^# END troveps-redirect$/ { on = 0 }' "$REPO/dns/hosts.block.template" | LC_ALL=C sort)
 	check "hosts.block.template maps exactly dns/hostnames.txt" test "$rendered" == "$want"
@@ -474,7 +474,7 @@ test_redirect() {
 	check "dry run made no backup" test ! -e "$T/hosts.troveps.bak"
 
 	expect_rc 0 "on (default 127.0.0.1)" "$r" on
-	check "12 names now map to 127.0.0.1" test "$(block_lines_with '127\.0\.0\.1')" -eq 12
+	check "13 names now map to 127.0.0.1" test "$(block_lines_with '127\.0\.0\.1')" -eq 13
 	check "backup holds the original" cmp -s "$T/hosts.troveps.bak" "$T/hosts.orig"
 	sum=$(sha256sum <"$T/hosts")
 	expect_rc 0 "on again is idempotent" "$r" on
@@ -482,18 +482,18 @@ test_redirect() {
 	check "second on left the file byte-identical" test "$(sha256sum <"$T/hosts")" == "$sum"
 
 	expect_rc 0 "on 10.0.1.12 replaces the address" "$r" on 10.0.1.12
-	check "12 names now map to 10.0.1.12" test "$(block_lines_with '10\.0\.1\.12')" -eq 12
+	check "13 names now map to 10.0.1.12" test "$(block_lines_with '10\.0\.1\.12')" -eq 13
 	check "still exactly one BEGIN marker" test "$(grep -c '^# BEGIN troveps-redirect$' "$T/hosts")" -eq 1
 	check "backup still holds the original" cmp -s "$T/hosts.troveps.bak" "$T/hosts.orig"
 
 	expect_rc 0 "status shows ON" "$r" status
 	expect_out 'redirect: +ON' "status reports ON"
 	expect_out 'ams-c12-b01\.ams\.triongames\.com +10\.0\.1\.12 +51\.77\.91\.76' "status shows hosts-file and resolver answers"
-	expect_out 'Proton sees all 12' "status verdict: all names redirected"
+	expect_out 'Proton sees all 13' "status verdict: all names redirected"
 
 	expect_rc 0 "off --dry-run" "$r" off --dry-run
 	expect_out '^-# BEGIN troveps-redirect' "dry run shows the block being removed"
-	check "off --dry-run wrote nothing" test "$(block_lines_with '10\.0\.1\.12')" -eq 12
+	check "off --dry-run wrote nothing" test "$(block_lines_with '10\.0\.1\.12')" -eq 13
 	expect_rc 0 "off" "$r" off
 	check "off restores the original byte for byte" cmp -s "$T/hosts" "$T/hosts.orig"
 	expect_rc 0 "off again" "$r" off
@@ -542,7 +542,7 @@ test_redirect() {
 	expect_rc 0 "status on an incomplete block" "$r" status --offline
 	expect_out 'does not map' "status lists the missing names"
 	expect_rc 0 "on refreshes an incomplete block" "$r" on
-	check "refreshed block maps all 12 names" test "$(block_lines_with '127\.0\.0\.1')" -eq 12
+	check "refreshed block maps all 13 names" test "$(block_lines_with '127\.0\.0\.1')" -eq 13
 	expect_rc 0 "off" "$r" off
 
 	# A write that breaks off (disk full): the exact previous content is kept for a restore.
@@ -1051,6 +1051,35 @@ test_rehearsal() {
 	fi
 }
 
+# tools/crash-sink.py on a high port as this user: uploads of both framings are answered 200 and
+# kept byte for byte, private, and its output names neither the query nor the content.
+test_crash_sink() {
+	local port dir pid
+	printf '\n## crash-sink.py\n'
+	expect_rc 0 "crash-sink.py parses" python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$REPO/tools/crash-sink.py"
+	if ! have curl; then
+		skip "crash-sink uploads (no curl)"
+		return
+	fi
+	port=$((20000 + RANDOM % 20000))
+	dir=$T/crashes
+	python3 -I "$REPO/tools/crash-sink.py" --port "$port" --dir "$dir" >"$T/sink.log" 2>&1 &
+	pid=$!
+	for _ in $(seq 50); do
+		grep -q listening "$T/sink.log" && break
+		sleep 0.1
+	done
+	head -c 200000 /dev/urandom >"$T/report.bin"
+	run curl -s -o /dev/null -w '%{http_code}' -H 'Expect: 100-continue' --data-binary @"$T/report.bin" "http://127.0.0.1:$port/upload?account=secretname"
+	check "an upload with Expect: 100-continue is answered 200" test "$OUT" == 200
+	run curl -s -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked' --data-binary @"$T/report.bin" "http://127.0.0.1:$port/upload"
+	check "a chunked upload is answered 200" test "$OUT" == 200
+	check "both bodies are kept as they came" bash -c "for f in '$dir'/*.body; do cmp -s \"\$f\" '$T/report.bin' || exit 1; done; test \$(ls '$dir'/*.body | wc -l) -eq 2"
+	check "the reports are 0600 in a 0700 directory" bash -c "test \$(stat -c %a '$dir') = 700 && ! stat -c %a '$dir'/* | grep -qv '^600\$'"
+	check "the output names no query" bash -c "! grep -q secretname '$T/sink.log'"
+	kill "$pid" 2>/dev/null || true
+}
+
 main() {
 	setup
 	printf 'ops-selftest: working in %s\n' "$T"
@@ -1062,6 +1091,7 @@ main() {
 	test_capture_edges
 	test_capture_glue
 	test_rehearsal
+	test_crash_sink
 	if [[ $(sha256sum /etc/hosts) == "$HOSTS_SUM" ]]; then
 		ok "/etc/hosts unchanged"
 	else

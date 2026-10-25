@@ -169,6 +169,23 @@ pub struct WorldConfig {
     /// world's stored edits behind the plaza then sit on other ground.
     #[serde(default)]
     pub map_seed: u64,
+    /// What a hit that takes a player to 0 does ([`trove_world::combat`]): `experimental`, the
+    /// default, kills it, and its client respawns it at the world's spawn (forms from the PS4
+    /// server stub and the client's code, untried on the real client; docs/research/ps4-stub.md
+    /// section 4); `off` knocks it out instead, whole again at the spawn, as before deaths.
+    #[serde(default)]
+    pub player_death: PlayerDeath,
+}
+
+/// `world.player_death`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerDeath {
+    /// A hit to 0 kills; the player respawns when its client asks.
+    #[default]
+    Experimental,
+    /// A hit to 0 is a knockout.
+    Off,
 }
 
 /// `world.map_beyond`.
@@ -1536,6 +1553,36 @@ admin:
         assert_eq!(issue_keys(&no_stream), ["world.map_columns"]);
         let empty = on.replace(columns, "  map_columns: ''\n");
         assert_eq!(issue_keys(&empty), ["world.map_columns"]);
+    }
+
+    #[test]
+    fn player_death_is_on_unless_switched_off() {
+        assert_eq!(
+            parse(MINIMAL).unwrap().world.player_death,
+            PlayerDeath::Experimental
+        );
+        let with = |keys: &str| MINIMAL.replace("world:\n", &format!("world:\n{keys}"));
+        assert_eq!(
+            parse(&with("  player_death: off\n"))
+                .unwrap()
+                .world
+                .player_death,
+            PlayerDeath::Off
+        );
+        assert_eq!(
+            parse(&with("  player_death: experimental\n"))
+                .unwrap()
+                .world
+                .player_death,
+            PlayerDeath::Experimental
+        );
+        for bad in ["  player_death: on\n", "  player_death: true\n"] {
+            let error = parse(&with(bad)).unwrap_err();
+            assert!(
+                matches!(error, ConfigError::Parse { .. }),
+                "{bad:?}: {error}"
+            );
+        }
     }
 
     #[test]

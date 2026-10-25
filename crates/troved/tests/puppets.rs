@@ -335,3 +335,62 @@ async fn a_puppet_is_granted_a_class_its_account_does_not_own() {
         "already shadowhunter"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_killed_in_pvp_respawns_by_itself() {
+    use trove_admin::results::WorldPvpReport;
+    use trove_admin::{WorldName, WorldPvpParams, WorldRef};
+    use trove_codec::Blob;
+    use troved::world::net_event;
+
+    let harness = Harness::start().await;
+    assert_eq!(harness.allow_and_skip(PLAYER, "Watcher").await, 1);
+    assert_eq!(harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await, 2);
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, 2, true).await;
+    let (shown, ..) = expect_arrival(&mut player.world).await;
+    assert_eq!(shown, puppet.entity);
+    let pvp: WorldPvpReport = harness
+        .admin()
+        .await
+        .call_as(&Request::WorldPvp(WorldPvpParams {
+            world: WorldRef::Name(WorldName::new("hub").unwrap()),
+            enabled: true,
+        }))
+        .await
+        .unwrap();
+    assert!(pvp.world.pvp);
+
+    // The player's class abilities at the spawn, where the puppet stands too, until it dies.
+    let ability = |counter: i64| {
+        wire::WorldNetEvent {
+            entity_id: player.entity,
+            params: Blob::new(
+                "NetEventParams",
+                net_event::encode_params(&[
+                    Param::Int64(9001),
+                    Param::Int64(counter),
+                    Param::Text(b"abilities/knight/shieldbash".to_vec().into()),
+                ]),
+            ),
+            event_name: net_event::BEGIN_OR_QUEUE_INTERACTION.to_owned(),
+            ..Default::default()
+        }
+        .to_raw()
+    };
+    let mut dead = false;
+    for counter in 1..=12 {
+        player.world.send(&ability(counter)).await;
+        let health = until_event(&mut player.world, puppet.entity, "SetHealthLocal").await;
+        if health == [Param::Int64(0)] {
+            dead = true;
+            break;
+        }
+    }
+    assert!(dead, "the puppet still lives after twelve abilities");
+    until_event(&mut player.world, puppet.entity, "OnPlayerDeath").await;
+    // RESPAWN_DELAY later it asks to respawn, as a client does, and the player sees it live again.
+    let died = std::time::Instant::now();
+    until_event(&mut player.world, puppet.entity, "OnPlayerResurrect").await;
+    assert!(died.elapsed() >= trove_world::combat::RESPAWN_DELAY - Duration::from_millis(200));
+}

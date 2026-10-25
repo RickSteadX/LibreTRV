@@ -456,8 +456,9 @@ async fn on_message(
 }
 
 /// `AUTH_SESSION_DATA` after the login: a request to join a global chat channel is confirmed as
-/// the official AS did (s2b-s7a section 2.6), a chat line holding an admin command is answered
-/// ([`crate::chat`]), everything else is logged by inner type.
+/// the official AS did (s2b-s7a section 2.6) and kept for the relay, a chat line holding an admin
+/// command is answered and any other is relayed ([`crate::chat`]), everything else is logged by
+/// inner type.
 async fn session_data(
     shared: &Shared,
     conn: &mut Conn,
@@ -477,10 +478,14 @@ async fn session_data(
             if channel.starts_with(protocol::GLOBAL_CHANNEL_PREFIX)
                 && channel.len() <= protocol::MAX_CHANNEL_NAME
             {
-                // The name holds the player's name: it is echoed, never logged.
+                // The name holds the player's name: it is echoed and kept for the chat relay,
+                // never logged.
+                if !session.join_channel(&channel) {
+                    debug!("a global chat channel past the most a session keeps; not relayed");
+                }
                 conn.send(&protocol::global_channel_joined(session.id, &channel))
                     .await?;
-                debug!("global chat channel joined (chat is not relayed)");
+                debug!("global chat channel joined");
             } else {
                 debug!("a channel join troved does not confirm; ignored");
             }
@@ -490,19 +495,18 @@ async fn session_data(
             info!("world change request ignored: world changes are not implemented yet (S7c)")
         }
         Some(wire::SdSendChat::TYPE_ID) => {
-            // The text is read for a command only; it is never logged.
-            let command = match envelope.inner_with(conn.parse_limits()) {
-                Ok(wire::AuthSessionDataInner::SdSendChat(line)) => shared
-                    .chat_accounts
-                    .command(session.account.id, line.chat.text.expose()),
+            // The text is read for a command and relayed otherwise; it is never logged.
+            let line = match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::SdSendChat(line)) => line,
                 _ => {
                     debug!("chat line does not decode; not relayed");
                     return Ok(());
                 }
             };
-            match command {
+            let text = line.chat.text.expose();
+            match shared.chat_accounts.command(session.account.id, text) {
                 Some(parsed) => crate::chat::answer(shared, conn, session, parsed).await?,
-                None => debug!("chat line not relayed"),
+                None => crate::chat::relay(shared, conn, session, text, &line.chat.channel).await?,
             }
         }
         Some(other) => debug!(inner = %type_name(other), "session data not handled"),

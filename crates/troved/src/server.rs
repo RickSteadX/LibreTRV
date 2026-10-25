@@ -30,7 +30,7 @@ use trove_world::{EntityIds, WorldContent, WorldError};
 
 use crate::admin::Backend;
 use crate::chat::ChatAccounts;
-use crate::config::{Config, ContentSource};
+use crate::config::{Config, ContentSource, PlayerDeath};
 use crate::net::{Acl, ConnLimiter, ConnPermit, ConnSettings, lock, peer_ip, tune_socket};
 use crate::notify::{NoopNotifier, Notifier};
 use crate::pending::PendingLogins;
@@ -279,6 +279,7 @@ pub struct ServerBuilder {
     map_beyond: MapBeyond,
     product_books: Option<Arc<ProductBooks>>,
     blueprints: Option<Arc<Blueprints>>,
+    player_death: bool,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -343,6 +344,7 @@ impl ServerBuilder {
             map_beyond: MapBeyond::default(),
             product_books: None,
             blueprints: None,
+            player_death: true,
         }
     }
 
@@ -394,6 +396,7 @@ impl ServerBuilder {
             });
         }
         builder = builder.map_beyond(config.world.beyond());
+        builder = builder.player_death(config.world.player_death == PlayerDeath::Experimental);
         builder.build_profile = build_profile;
         Ok(builder)
     }
@@ -551,6 +554,14 @@ impl ServerBuilder {
     #[must_use]
     pub fn map_beyond(mut self, beyond: MapBeyond) -> Self {
         self.map_beyond = beyond;
+        self
+    }
+
+    /// Whether a hit that takes a player to 0 kills it, the default, or knocks it out
+    /// (`world.player_death`; [`trove_world::combat`]).
+    #[must_use]
+    pub fn player_death(mut self, on: bool) -> Self {
+        self.player_death = on;
         self
     }
 
@@ -732,6 +743,7 @@ impl ServerBuilder {
         }
         // Every player has health: the maximum the hub entry's players have (crate::world::host).
         let player_health = entry.player_health();
+        let player_death = self.player_death;
         // The entry's map columns give the hub its terrain and the cells block edits put back;
         // with streaming they are needed, without it they are used when they decode. They are
         // read into trove-world's model of them, which every column troved sends comes from, and
@@ -876,6 +888,7 @@ impl ServerBuilder {
                 )
                 .map(|(mut host, worlds)| {
                     host.set_player_health(player_health);
+                    host.set_player_death(player_death);
                     host.set_admins(admins);
                     if let Some(mobs) = host_mobs {
                         host.set_mobs(mobs);

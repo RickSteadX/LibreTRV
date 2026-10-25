@@ -14,6 +14,11 @@
 pub const ENTITY: u64 = 0x00;
 /// Health: f22 the current health, f5 the current energy.
 pub const HEALTH: u64 = 0x02;
+/// Rigid body (collision shape and physics): f11 the collision mask, f12 the collision group.
+pub const RIGID_BODY: u64 = 0x0A;
+/// Team (allegiance): f1 the team or faction; a mob's bullet carries its shooter in f0 and team 2
+/// in f1 (OBSERVED, docs/research/s8-mob-attacks.md section 8.2).
+pub const TEAM: u64 = 0x0C;
 /// Stats: f0 the base values, f1 the modifiers (`ModData`).
 pub const STATS: u64 = 0x0E;
 /// Class progression: f2 the active class, f0 and f4 the per-class levels and ownership.
@@ -25,8 +30,12 @@ pub const ABILITY_SLOTS: u64 = 0x16;
 pub const INPUT: u64 = 0x24;
 /// Ground and liquid state: f1 the kind of the block the entity is in or on.
 pub const GROUND: u64 = 0x26;
+/// Predicted spawn: f0 whether the server confirmed an entity the client may have made ahead of it.
+pub const PREDICTED: u64 = 0x28;
 /// Transform: f0 the position, f1 the velocity, f6 the rotation.
 pub const TRANSFORM: u64 = 0x2E;
+/// Respawn gate: f1 whether a respawn is allowed, f2 the world time it is allowed after.
+pub const RESPAWN_GATE: u64 = 0x36;
 /// Mob AI (brain): f8 the target, f15 the home block, f26 the yaw.
 pub const AI: u64 = 0x56;
 /// Locomotion and emote animation: section 0 f0 the locomotion state, which the client never
@@ -43,6 +52,9 @@ pub const EQUIPMENT: u64 = 0x84;
 pub const CONVEYANCE: u64 = 0xA2;
 /// Cash store (MTX): f2 the credits balance; the store's events travel on it.
 pub const STORE: u64 = 0xA6;
+/// Projectile: f1 the world time of its spawn (never written by the client, sent by troved, F2),
+/// f2 its lifetime in seconds.
+pub const PROJECTILE: u64 = 0xAE;
 /// Tags: f1 the added tags.
 pub const TAGS: u64 = 0xD4;
 /// Behaviour host: f1 the registry index of the component that runs the behaviour.
@@ -69,11 +81,13 @@ mod tests {
                  component, and other kinds have their own)",
             ),
             (HEALTH, "health"),
+            (RIGID_BODY, "rigid body (collision shape and physics)"),
             (STATS, "stats"),
             (CLASS, "class progression"),
             (ABILITY_SLOTS, "FlatInventory"),
             (GROUND, "ground and liquid state"),
             (TRANSFORM, "transform"),
+            (RESPAWN_GATE, "respawn gate"),
             (AI, "mob AI (brain)"),
             (LOCOMOTION, "locomotion and emote animation"),
             (QUICK_SLOT, "hotbar mode and quick slots"),

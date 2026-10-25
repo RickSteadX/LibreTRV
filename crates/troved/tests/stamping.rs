@@ -380,8 +380,13 @@ async fn without_blueprints_or_rights_nothing_is_stamped() {
         say(&mut admin, "!stamp e_test_hut 45").await,
         "Usage: !stamp <blueprint> [0|90|180|270]; !blueprints <prefix> lists the names."
     );
-    // Another account's `!` line is no command: no reply, no blocks.
+    // Another account's `!` line is no command: chat, which comes back as its line, and no
+    // blocks.
     other.as_conn.send(&chat_line("!stamp e_test_hut")).await;
+    assert_eq!(
+        expect_player_line(&mut other.as_conn).await,
+        said("Watcher", "!stamp e_test_hut", HUB_SAY)
+    );
     other.as_conn.stays_open(Duration::from_millis(300)).await;
     admin.mapdata.stays_open(Duration::from_millis(100)).await;
 }

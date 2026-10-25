@@ -316,12 +316,16 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         (PUPPET_NAME, format!("so {SAID} here").as_str())
     );
 
-    // Chat lines holding a marker: a plain line (not relayed), an unknown command and a name
-    // `!spawn` does not know (both answered by system lines), then a command that works. Only the
-    // command names and outcomes may be logged.
+    // Chat lines holding a marker: a plain line (relayed, so it comes back), an unknown command
+    // and a name `!spawn` does not know (both answered by system lines), then a command that
+    // works. Only the command names and outcomes, and the relay's channel kind, may be logged.
     as_conn
         .send(&chat_line(&format!("hello {CHAT} there")))
         .await;
+    assert_eq!(
+        expect_player_line(&mut as_conn).await.text,
+        format!("hello {CHAT} there")
+    );
     for line in [
         format!("!{CHAT}"),
         format!("!spawn {CHAT}"),

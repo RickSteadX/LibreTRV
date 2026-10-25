@@ -51,7 +51,7 @@
 //! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store": the class page troved builds from its class table at 0 credits (`crate::world::content::ClassPage`), an empty book for other categories, the payment methods, a class purchase answered as the class coin's grant, anything else refused in S1's form; the own update after a class switch or purchase is a built player's class rebuilt by the builder | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the book's classes FACT; the purchase of a class INFERRED from the coin's grant |
 //! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
 //! | Players arrive as [`player_full_data_of`] with the entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]: the player's own entity less what only its owner gets), and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components it builds for them ([`crate::HubEntry::class_change_components`]), never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
-//! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is not relayed | `auth`, `chat` | the system line's form OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
+//! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is relayed as a [`player_line`] to the players who hear its channel (its world's say or world channel, or a global channel of the same language) and echoed to the speaker | `auth`, `chat` | the system line's and the player line's forms OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
 //! | `!spawn` brings a mob of the mob table [`mobs`] into being for every player of the admin's world as a form-A [`object_spawn`] whose override list troved builds over the mob's own prefab ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are trove-world's decisions (docs/refactor.md step 5.2), which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, trove-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
 //!
 //! What this server never does: send `WORLD_XC_CHALLENGE` (docs/03 §2.5), invent a type id the
@@ -90,24 +90,28 @@ pub use auth::{
     world_channel_name, world_info, world_kind_number,
 };
 pub use entities::{
-    ACTIVATION_DELAY, CLASS_COMPONENT, CONVEYANCE_COMPONENT, CONVEYANCE_HIDE_REASON,
-    EQUIPMENT_COMPONENT, FAE, HEALTH_COMPONENT, MOB_MOTION_COMPONENT, Mob, MobState, ON_FOOT,
-    QUICK_SLOT_COMPONENT, SPIDER, TRANSFORM_COMPONENT, WINGS_KIND, WINGS_SLOT, build_mode_update,
-    cell_origin, conveyance_component, conveyance_kind, conveyance_update, entity_update,
-    health_component, health_update, hide_mask_component, hide_mask_update, input_update,
-    locomotion_state, mob, mob_motion_component, mob_position, mob_state, mob_transform_component,
-    mobs, object_activation, object_despawn, object_spawn, placed_object_position,
-    placed_object_spawn, placed_object_yaw, player_full_data_of, player_removed,
-    transform_component, transform_update, yaw_quaternion, zlib_unfinished,
+    ACTIVATION_DELAY, BASIC_ATTACK, CLASS_COMPONENT, COLLISION_MASK, CONVEYANCE_COMPONENT,
+    CONVEYANCE_HIDE_REASON, DEAD_COLLISION_MASK, DEAD_HIDE_MASK, EQUIPMENT_COMPONENT, FAE,
+    FIREFLY_SHOT, HEALTH_COMPONENT, MELEE_STATE, MOB_HEALTH, MOB_MOTION_COMPONENT, MOB_TEAM, Mob,
+    MobState, ON_FOOT, QUICK_SLOT_COMPONENT, RESPAWN_GROUND_KIND, SPIDER, Shot,
+    TRANSFORM_COMPONENT, WINGS_KIND, WINGS_SLOT, alive_update, build_mode_update, bullet_spawn,
+    cell_origin, conveyance_component, conveyance_kind, conveyance_update, death_update,
+    entity_update, ground_update, health_component, health_update, hide_mask_component,
+    hide_mask_update, input_update, locomotion_state, mob, mob_motion_component, mob_position,
+    mob_state, mob_transform_component, mobs, object_activation, object_despawn, object_spawn,
+    placed_object_position, placed_object_spawn, placed_object_yaw, player_full_data_of,
+    player_removed, respawn_gate_closed, respawn_gate_open, transform_component, transform_update,
+    yaw_quaternion, zlib_unfinished,
 };
 pub use events::{
     COMBAT_TEXT_COMPONENT_ID, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
-    HEALTH_COMPONENT_ID, HitKind, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD, begin_interaction,
-    cancel_fishing, cancel_interaction, class_switch_reply, confirm_event, cooldown_complete,
-    damage_received, end_interaction, jump_begin_relay, jump_end_relay, mob_attack, mob_motion,
-    net_event_message, on_damage_dealt, ping_answer, play_dying_effects, queue_combat_text,
-    rotation_local, set_health_local, set_velocity, start_emote, teleport_to, wings_movement,
-    world_time_sync,
+    HEALTH_COMPONENT_ID, HitKind, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
+    apply_level_up_effects, begin_interaction, cancel_fishing, cancel_interaction,
+    class_switch_reply, confirm_event, cooldown_complete, damage_received, end_interaction,
+    grant_experience, jump_begin_relay, jump_end_relay, mob_attack, mob_motion, net_event_message,
+    on_damage_dealt, on_death_save, on_player_death, on_player_resurrect, ping_answer,
+    play_dying_effects, player_dying_effects, queue_combat_text, rotation_local, set_health_local,
+    set_velocity, show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
 pub use mapdata::{
     CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,

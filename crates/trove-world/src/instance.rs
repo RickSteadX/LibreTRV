@@ -34,8 +34,8 @@ use crate::columns::{
 };
 use crate::combat::{
     Dice, HitKind, MOB_HIT_SHARE, PLAYER_DAMAGE, PVP_HIT_SHARE, REGEN_PERIOD, REGEN_SHARE,
-    REMOVE_AFTER_DEATH, SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, ability_hits, shot_hits,
-    swing_hits,
+    REMOVE_AFTER_DEATH, RESPAWN_DELAY, RespawnRefusal, SHOT_ORIGIN_SLACK, Strike, StrikeOutcome,
+    ability_hits, shot_hits, swing_hits,
 };
 use crate::content::WorldContent;
 use crate::cornerstone::{CornerstoneGeometry, CornerstoneView, PlacedCornerstone};
@@ -46,8 +46,13 @@ use crate::events::{
 };
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
-use crate::mobs::{Act, Brain, MAX_WORLD_MOBS, MOB_OFFSETS, Mob, MobSeed, MobView, mob_place};
+use crate::mobs::{
+    AIM_HEIGHT, Act, BULLET_REACH, Brain, MAX_WORLD_MOBS, MOB_OFFSETS, Mob, MobAttack, MobSeed,
+    MobView, mob_place, settle,
+};
+use crate::motion::{Blocks, Terrain};
 use crate::objects::{self, MAX_WORLD_OBJECTS, ObjectSpec, ObjectView};
+use crate::progress::{KILL_XP, Progress};
 use crate::provisional;
 use crate::registry::{MobsSpawned, ToolHits};
 use crate::stream::{ColumnViews, MAX_STREAM_RADIUS, StreamSettings};
@@ -199,6 +204,103 @@ pub(crate) struct Player {
     pub(crate) health: Health,
     /// Whether it receives map columns ([`crate::PlayerSeed::columns`]).
     pub(crate) columns: bool,
+    /// Its death, while it is dead ([`crate::combat`]).
+    pub(crate) death: Option<Death>,
+    /// Its progress in each class it has any in ([`crate::progress`]); a class without an entry
+    /// is at [`Progress::START`].
+    pub(crate) progress: BTreeMap<ClassId, Progress>,
+}
+
+/// A dead player's death ([`crate::combat`]): when it died, and whether its respawn is allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Death {
+    pub(crate) at: Instant,
+    pub(crate) allowed: bool,
+}
+
+/// What a hit did to a player ([`wound`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wounded {
+    /// It lives on.
+    Hurt,
+    /// It died.
+    Killed,
+    /// With deaths off, it was knocked out: whole again.
+    KnockedOut,
+}
+
+/// Takes `share` of `player`'s maximum health from it at `now` ([`crate::combat`]): its health
+/// before and after as the hit shows it, and what the hit did. A hit that would leave it below 1
+/// kills it (its health is 0, its regeneration stops and its death begins), or with `deaths` off
+/// knocks it out (the hit shows 1 and it is whole again).
+fn wound(player: &mut Player, share: f64, now: Instant, deaths: bool) -> (f64, f64, Wounded) {
+    let before = player.health.now;
+    let after = before - player.health.max * share;
+    if after < 1.0 && !deaths {
+        player.health.now = player.health.max;
+        return (before, 1.0, Wounded::KnockedOut);
+    }
+    if after < 1.0 {
+        player.health.now = 0.0;
+        player.health.regen_at = None;
+        player.death = Some(Death {
+            at: now,
+            allowed: false,
+        });
+        return (before, 0.0, Wounded::Killed);
+    }
+    player.health.now = after;
+    if player.health.regen_at.is_none_or(|at| at <= now) {
+        player.health.regen_at = Some(now + REGEN_PERIOD);
+    }
+    (before, after, Wounded::Hurt)
+}
+
+/// What follows a [`WorldEvent::PlayerHurt`] of `player` hit from `from` by `killer`, as `wounded`
+/// says: its death, or its knockout to `spawn`.
+fn after_hurt(
+    wounded: Wounded,
+    player: &Player,
+    killer: EntityId,
+    from: [f32; 3],
+    spawn: Position,
+) -> Option<WorldEvent> {
+    match wounded {
+        Wounded::Hurt => None,
+        Wounded::Killed => Some(WorldEvent::PlayerDied {
+            victim: player.entity,
+            killer,
+            away: away(from, player.position.to_array()),
+        }),
+        Wounded::KnockedOut => Some(WorldEvent::Knockout {
+            victim: player.entity,
+            health: player.health.max,
+            spawn,
+        }),
+    }
+}
+
+/// `hurt`, then `died` (a death or a knockout) after it, to every player of `sessions`, in session
+/// order.
+fn tell(sessions: &[SessionId], hurt: WorldEvent, died: Option<WorldEvent>) -> Vec<Outgoing> {
+    sessions
+        .iter()
+        .flat_map(|&to| {
+            std::iter::once(Outgoing::new(to, hurt.clone()))
+                .chain(died.clone().map(|event| Outgoing::new(to, event)))
+        })
+        .collect()
+}
+
+/// The unit vector on the ground plane from `from` to `to`; +z when they stand on one spot.
+fn away(from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let length = (dx * dx + dz * dz).sqrt();
+    if length < 1e-4 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [dx / length, 0.0, dz / length]
+    }
 }
 
 impl Player {
@@ -226,6 +328,8 @@ pub(crate) struct Arrival {
     pub(crate) health: Health,
     /// Whether it receives map columns ([`crate::PlayerSeed::columns`]).
     pub(crate) columns: bool,
+    /// Its progress in its classes ([`crate::PlayerSeed::progress`]).
+    pub(crate) progress: BTreeMap<ClassId, Progress>,
 }
 
 /// The result of an accepted block edit.
@@ -321,6 +425,8 @@ pub struct Instance {
     ids: EntityIds,
     /// Spawned mobs, in spawn order, the dead ones not yet gone among them ([`crate::mobs`]).
     mobs: Vec<Mob>,
+    /// The shooting mobs' bullets in flight (crate::mobs, "Shooters").
+    bullets: Vec<Bullet>,
     /// The damaged blocks ([`crate::wear`]).
     wear: BlockWear,
     /// Which map columns each player holds, and the entries sent before a join
@@ -424,6 +530,7 @@ impl Instance {
             in_range: BTreeSet::new(),
             ids,
             mobs: Vec::new(),
+            bullets: Vec::new(),
             wear: BlockWear::default(),
             views,
         })
@@ -644,6 +751,15 @@ impl Instance {
         block_cell(&self.content.blocks, self.block_at(pos))
     }
 
+    /// The world's blocks as its players are shown them, in the variant its protection switch puts
+    /// in force ([`Instance::cell_at`]): what a body moving here collides with ([`crate::motion`]).
+    pub fn blocks(&self) -> Blocks<'_> {
+        Blocks {
+            instance: self,
+            open: !self.world.protection,
+        }
+    }
+
     /// The map column at `origin` (a multiple of 16 on both axes) as the client is sent it now:
     /// the terrain's column opened when `open` ([`ColumnTerrain::encode_column`]), with the cell
     /// of every position inside it that a world edit or a cornerstone holds baked in, as
@@ -848,6 +964,8 @@ impl Instance {
             rotation: Rotation::default(),
             health: arrival.health,
             columns: arrival.columns,
+            death: None,
+            progress: arrival.progress,
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1520,7 +1638,10 @@ impl Instance {
             // The ability's id follows the mob's, as the official server numbered them.
             let entity = self.ids.next();
             let ability = self.ids.next();
-            let (position, home, yaw) = mob_place(at, offset);
+            let (position, mut home, yaw) = mob_place(at, offset);
+            // On the ground under its spot, out of any block it would stand in.
+            let position = settle(position, seed.bounds, &self.blocks());
+            home[1] = position[1].floor() as i32;
             let view = MobView {
                 entity,
                 ability,
@@ -1532,7 +1653,7 @@ impl Instance {
             };
             self.mobs.push(Mob {
                 view: view.clone(),
-                brain: Brain::new(entity, position, yaw, seed.max_health, now),
+                brain: Brain::new(entity, position, yaw, seed, now),
                 remove_at: None,
             });
             born.push(view);
@@ -1608,12 +1729,16 @@ impl Instance {
     /// present where each was at `now`. Returns how many there were.
     pub(crate) fn despawn_mobs(&mut self, now: Instant) -> (usize, Vec<Outgoing>) {
         let mobs = std::mem::take(&mut self.mobs);
-        let gone: Vec<WorldEvent> = mobs
+        let gone: Vec<WorldEvent> = std::mem::take(&mut self.bullets)
             .iter()
-            .map(|mob| WorldEvent::MobRemoved {
+            .map(|bullet| WorldEvent::BulletGone {
+                bullet: bullet.entity,
+                position: bullet.at(now),
+            })
+            .chain(mobs.iter().map(|mob| WorldEvent::MobRemoved {
                 mob: mob.view.entity,
                 position: mob.brain.position(now),
-            })
+            }))
             .collect();
         let events = self
             .players
@@ -1641,17 +1766,24 @@ impl Instance {
         now: Instant,
         dice: &mut Dice,
         sees: &dyn Fn(EntityId) -> bool,
+        deaths: bool,
     ) -> Result<StrikeOutcome, WorldError> {
         let attacker = self
             .players
             .get(&session)
             .ok_or(WorldError::UnknownSession(session))?;
         let (attacker_entity, at) = (attacker.entity, attacker.position.to_array());
-        // In a PvP world, the other players the attacker sees are targets too.
+        if attacker.death.is_some() {
+            debug!(session = %session, "a strike of a dead player; ignored");
+            return Ok(StrikeOutcome::default());
+        }
+        // In a PvP world, the other living players the attacker sees are targets too.
         let players: Vec<(SessionId, EntityId, [f32; 3])> = if self.world.pvp {
             self.players
                 .iter()
-                .filter(|&(&other, player)| other != session && sees(player.entity))
+                .filter(|&(&other, player)| {
+                    other != session && player.death.is_none() && sees(player.entity)
+                })
                 .map(|(&other, player)| (other, player.entity, player.position.to_array()))
                 .collect()
         } else {
@@ -1729,6 +1861,7 @@ impl Instance {
         let kind = HitKind::of(strike);
         let sessions: Vec<SessionId> = self.players.keys().copied().collect();
         let mut events = Vec::new();
+        let mut kills = 0u32;
         for &index in &hit {
             let critical = dice.critical();
             let amount = PLAYER_DAMAGE * kind.factor() * if critical { 1.5 } else { 1.0 };
@@ -1743,6 +1876,7 @@ impl Instance {
             let stopped = (hurt.died && was_moving).then(|| mob.brain.position(now));
             if hurt.died {
                 mob.remove_at = Some(now + REMOVE_AFTER_DEATH);
+                kills += 1;
             }
             let event = WorldEvent::MobHit {
                 mob: mob.view.entity,
@@ -1758,8 +1892,20 @@ impl Instance {
             };
             events.extend(sessions.iter().map(|&to| Outgoing::new(to, event.clone())));
         }
+        if kills > 0
+            && let Some(gained) = self.grant(session, KILL_XP.saturating_mul(kills))
+        {
+            events.extend(sessions.iter().map(|&to| Outgoing::new(to, gained.clone())));
+        }
         for &victim in &victims {
-            events.extend(self.hurt_player(&sessions, attacker_entity, victim, kind, now, dice));
+            events.extend(self.hurt_player(
+                &sessions,
+                (attacker_entity, at),
+                victim,
+                kind,
+                (now, deaths),
+                dice,
+            ));
         }
         Ok(StrikeOutcome {
             hits: hit.len() + victims.len(),
@@ -1769,15 +1915,15 @@ impl Instance {
 
     /// A player's hit on the player of `victim` in a PvP world (crate::combat): it loses
     /// [`PVP_HIT_SHARE`] of its maximum health times the strike's factor, half again on a critical
-    /// hit; a hit that would take it below 1 is a knockout instead: its health shows 1, then is
-    /// whole again and the victim goes to the world's spawn. Every player of `sessions` is told.
+    /// hit, and a hit that would leave it below 1 kills it (or with `deaths` off knocks it out).
+    /// Every player of `sessions` is told.
     fn hurt_player(
         &mut self,
         sessions: &[SessionId],
-        attacker: EntityId,
+        (attacker, from): (EntityId, [f32; 3]),
         victim: SessionId,
         kind: HitKind,
-        now: Instant,
+        (now, deaths): (Instant, bool),
         dice: &mut Dice,
     ) -> Vec<Outgoing> {
         let critical = dice.critical();
@@ -1785,77 +1931,118 @@ impl Instance {
         let Some(player) = self.players.get_mut(&victim) else {
             return Vec::new();
         };
-        let target = player.entity;
-        let health = &mut player.health;
         let share = PVP_HIT_SHARE * kind.factor() * if critical { 1.5 } else { 1.0 };
-        let before = health.now;
-        let knocked_out = before - health.max * share < 1.0;
-        let after = if knocked_out {
-            1.0
-        } else {
-            before - health.max * share
-        };
-        let max = health.max;
-        if knocked_out {
-            health.now = max;
-        } else {
-            health.now = after;
-            if health.regen_at.is_none_or(|at| at <= now) {
-                health.regen_at = Some(now + REGEN_PERIOD);
-            }
-        }
-        if knocked_out {
-            debug!(
-                attacker = %attacker,
-                victim = %target,
-                "PvP knockout; the victim goes to the spawn"
-            );
+        let (before, after, wounded) = wound(player, share, now, deaths);
+        if wounded != Wounded::Hurt {
+            debug!(attacker = %attacker, victim = %player.entity, ?wounded, "PvP hit to 0");
         }
         let hurt = WorldEvent::PlayerHurt {
-            victim: target,
+            victim: player.entity,
             attacker,
             kind,
             health_after: after,
             amount: before - after,
             critical,
-            knocked_out,
+            killed: wounded == Wounded::Killed,
         };
-        let knockout = knocked_out.then_some(WorldEvent::Knockout {
-            victim: target,
-            health: max,
-            spawn,
-        });
-        sessions
-            .iter()
-            .flat_map(|&to| {
-                std::iter::once(Outgoing::new(to, hurt.clone()))
-                    .chain(knockout.clone().map(|event| Outgoing::new(to, event)))
-            })
-            .collect()
+        let died = after_hurt(wounded, player, attacker, from, spawn);
+        tell(sessions, hurt, died)
+    }
+
+    /// `amount` experience for the active class of `session`'s player (crate::progress): its
+    /// [`WorldEvent::ExperienceGained`]; `None` when it is not here.
+    fn grant(&mut self, session: SessionId, amount: u32) -> Option<WorldEvent> {
+        let player = self.players.get_mut(&session)?;
+        let class = player.class;
+        let before = player.progress.get(&class).copied().unwrap_or_default();
+        let (progress, levels) = before.gain(amount);
+        player.progress.insert(class, progress);
+        Some(WorldEvent::ExperienceGained {
+            player: player.entity,
+            class,
+            amount,
+            progress,
+            levels,
+        })
     }
 
     // ----- the tick -----
 
     /// The tick at `now` (crate::mobs, crate::combat, crate::wear): every mob thinks and the
     /// players are told what it does, dead mobs whose time is up go away, mobs' swings land, hurt
-    /// players heal, and worn blocks regrow.
-    pub(crate) fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
-        let mut events = self.tick_mobs(now);
+    /// players heal, worn blocks regrow and dead players learn that they may respawn.
+    pub(crate) fn tick(&mut self, now: Instant, deaths: bool) -> Vec<Outgoing> {
+        let mut events = self.tick_mobs(now, deaths);
         events.extend(self.regenerate(now));
         events.extend(self.regrow(now));
+        events.extend(self.allow_respawns(now));
         events
+    }
+
+    /// The dead players whose [`RESPAWN_DELAY`] ran out by `now` may respawn; each is told alone
+    /// (crate::combat).
+    fn allow_respawns(&mut self, now: Instant) -> Vec<Outgoing> {
+        let mut told = Vec::new();
+        for (&session, player) in &mut self.players {
+            if let Some(death) = &mut player.death
+                && !death.allowed
+                && now.saturating_duration_since(death.at) >= RESPAWN_DELAY
+            {
+                death.allowed = true;
+                told.push(Outgoing::new(
+                    session,
+                    WorldEvent::RespawnAllowed {
+                        entity: player.entity,
+                    },
+                ));
+            }
+        }
+        told
+    }
+
+    /// The respawn of `session`'s dead player (crate::combat): it lives again at the world's spawn
+    /// with its most health, and every player present is told. Refused while it lives or before
+    /// its respawn is allowed.
+    pub(crate) fn respawn(&mut self, session: SessionId) -> Result<Vec<Outgoing>, RespawnRefusal> {
+        let spawn = self.spawn();
+        let player = self
+            .players
+            .get_mut(&session)
+            .ok_or(RespawnRefusal::NotInWorld)?;
+        match player.death {
+            None => return Err(RespawnRefusal::Alive),
+            Some(death) if !death.allowed => return Err(RespawnRefusal::TooSoon),
+            Some(_) => {}
+        }
+        player.death = None;
+        player.health = Health::full(player.health.max);
+        player.position = spawn;
+        let event = WorldEvent::PlayerRespawned {
+            entity: player.entity,
+            health: player.health.max,
+            spawn,
+        };
+        debug!(player = %player.entity, "a dead player respawned at the spawn");
+        Ok(self
+            .players
+            .keys()
+            .map(|&to| Outgoing::new(to, event.clone()))
+            .collect())
     }
 
     /// The mobs' part of the tick: what each mob does, in spawn order, to every player present
     /// (they think with the players where they are at the tick's start), the removals due, then
     /// the swings that land.
-    fn tick_mobs(&mut self, now: Instant) -> Vec<Outgoing> {
-        if self.mobs.is_empty() {
+    fn tick_mobs(&mut self, now: Instant, deaths: bool) -> Vec<Outgoing> {
+        // A bullet flies on after its mob is gone.
+        if self.mobs.is_empty() && self.bullets.is_empty() {
             return Vec::new();
         }
+        // The dead are out of the fight: mobs neither aggro on them nor go on chasing them.
         let players: Vec<(EntityId, [f32; 3])> = self
             .players
             .values()
+            .filter(|player| player.death.is_none())
             .map(|player| (player.entity, player.position.to_array()))
             .collect();
         let sessions: Vec<SessionId> = self.players.keys().copied().collect();
@@ -1869,7 +2056,11 @@ impl Instance {
         }
         let mut told = Vec::new();
         let mut hits = Vec::new();
-        for mob in &mut self.mobs {
+        let mut shots = Vec::new();
+        // The mobs move over the world's blocks, which they are not part of.
+        let mut mobs = std::mem::take(&mut self.mobs);
+        let blocks = self.blocks();
+        for mob in &mut mobs {
             let entity = mob.view.entity;
             let place = mob.brain.target().and_then(|target| {
                 let together = chasers.get(&target)?;
@@ -1877,10 +2068,18 @@ impl Instance {
                 crate::mobs::surround_offset(index, together.len())
             });
             mob.brain.surround(place);
-            for act in mob.brain.think(now, &players) {
+            for act in mob.brain.think(now, &players, &blocks) {
                 told.push(match act {
                     Act::Hit { target } => {
                         hits.push((entity, target));
+                        continue;
+                    }
+                    Act::Shoot {
+                        target,
+                        from,
+                        velocity,
+                    } => {
+                        shots.push((entity, mob.view.kind.clone(), target, from, velocity));
                         continue;
                     }
                     Act::Move {
@@ -1894,6 +2093,10 @@ impl Instance {
                         velocity,
                     },
                     Act::Turn { yaw } => WorldEvent::MobTurned { mob: entity, yaw },
+                    Act::Velocity { velocity } => WorldEvent::MobVelocity {
+                        mob: entity,
+                        velocity,
+                    },
                     Act::Position {
                         position,
                         velocity,
@@ -1916,6 +2119,39 @@ impl Instance {
                 });
             }
         }
+        self.mobs = mobs;
+        // Last tick's bullets fly on before this tick's leave their mobs.
+        told.extend(self.fly_bullets(now, &mut hits));
+        for (mob, kind, target, from, velocity) in shots {
+            let bullet = self.ids.next();
+            let flight = self
+                .mobs
+                .iter()
+                .find(|candidate| candidate.view.entity == mob)
+                .and_then(|candidate| match candidate.brain.attack() {
+                    MobAttack::Ranged(ranged) => Some(ranged.flight),
+                    MobAttack::Melee => None,
+                })
+                .unwrap_or_default();
+            self.bullets.push(Bullet {
+                entity: bullet,
+                mob,
+                target,
+                from,
+                velocity,
+                spawned: now,
+                checked: now,
+                flight,
+                gone: None,
+            });
+            told.push(WorldEvent::MobShot {
+                mob,
+                kind,
+                bullet,
+                position: from,
+                velocity,
+            });
+        }
         self.mobs.retain(|mob| match mob.remove_at {
             Some(at) if at <= now => {
                 told.push(WorldEvent::MobRemoved {
@@ -1935,36 +2171,91 @@ impl Instance {
             })
             .collect();
         for (mob, target) in hits {
-            events.extend(self.mob_hits(&sessions, mob, target, now));
+            events.extend(self.mob_hits(&sessions, mob, target, now, deaths));
         }
         events
     }
 
+    /// The bullets' part of the tick (crate::mobs, "Shooters"): each flies on from where it was at
+    /// the last tick; one whose path passed within [`BULLET_REACH`] of its target's middle hits it
+    /// (`hits`, landing as a swing does), one that met a block or flew its time out stops, and a
+    /// bullet that stopped last tick is gone now, as the official server removed a bullet in the
+    /// frame after its hit (OBSERVED, docs/research/s8-mob-attacks.md section 3).
+    fn fly_bullets(
+        &mut self,
+        now: Instant,
+        hits: &mut Vec<(EntityId, EntityId)>,
+    ) -> Vec<WorldEvent> {
+        if self.bullets.is_empty() {
+            return Vec::new();
+        }
+        let targets: HashMap<EntityId, [f32; 3]> = self
+            .players
+            .values()
+            .filter(|player| player.death.is_none())
+            .map(|player| (player.entity, player.position.to_array()))
+            .collect();
+        let mut bullets = std::mem::take(&mut self.bullets);
+        let blocks = self.blocks();
+        let mut told = Vec::new();
+        bullets.retain_mut(|bullet| {
+            if let Some(position) = bullet.gone {
+                told.push(WorldEvent::BulletGone {
+                    bullet: bullet.entity,
+                    position,
+                });
+                return false;
+            }
+            let (from, to) = (bullet.at(bullet.checked), bullet.at(now));
+            bullet.checked = now;
+            if let Some(feet) = targets.get(&bullet.target) {
+                let middle = [feet[0], feet[1] + AIM_HEIGHT, feet[2]];
+                let (near, nearest) = nearest_on(from, to, middle);
+                if near <= BULLET_REACH {
+                    hits.push((bullet.mob, bullet.target));
+                    bullet.gone = Some(nearest);
+                    return true;
+                }
+            }
+            if let Some(stop) = first_block(from, to, &blocks) {
+                bullet.gone = Some(stop);
+            } else if now.saturating_duration_since(bullet.spawned) >= bullet.flight {
+                bullet.gone = Some(to);
+            }
+            true
+        });
+        self.bullets = bullets;
+        told
+    }
+
     /// The swing of the mob `mob` lands on the player entity `target` (crate::combat): it costs
-    /// [`MOB_HIT_SHARE`] of the player's maximum health, never below 1, and every player of
-    /// `sessions` is told.
+    /// [`MOB_HIT_SHARE`] of the player's maximum health, and a hit that would leave it below 1
+    /// kills it (or with `deaths` off knocks it out); every player of `sessions` is told. A player
+    /// already dead takes no hit.
     fn mob_hits(
         &mut self,
         sessions: &[SessionId],
         mob: EntityId,
         target: EntityId,
         now: Instant,
+        deaths: bool,
     ) -> Vec<Outgoing> {
+        let spawn = self.spawn();
+        let from = self
+            .mobs
+            .iter()
+            .find(|candidate| candidate.view.entity == mob)
+            .map(|candidate| candidate.brain.position(now));
         let Some(player) = self
             .players
             .iter_mut()
             .find(|(session, player)| player.entity == target && sessions.contains(session))
             .map(|(_, player)| player)
+            .filter(|player| player.death.is_none())
         else {
             return Vec::new();
         };
-        let health = &mut player.health;
-        let before = health.now;
-        health.now = (health.now - health.max * MOB_HIT_SHARE).max(1.0);
-        if health.regen_at.is_none_or(|at| at <= now) {
-            health.regen_at = Some(now + REGEN_PERIOD);
-        }
-        let after = health.now;
+        let (before, after, wounded) = wound(player, MOB_HIT_SHARE, now, deaths);
         let hurt = WorldEvent::PlayerHurt {
             victim: target,
             attacker: mob,
@@ -1972,12 +2263,11 @@ impl Instance {
             health_after: after,
             amount: before - after,
             critical: false,
-            knocked_out: false,
+            killed: wounded == Wounded::Killed,
         };
-        sessions
-            .iter()
-            .map(|&to| Outgoing::new(to, hurt.clone()))
-            .collect()
+        let at = player.position.to_array();
+        let died = after_hurt(wounded, player, mob, from.unwrap_or(at), spawn);
+        tell(sessions, hurt, died)
     }
 
     /// Hurt players heal by [`REGEN_SHARE`] of their maximum every [`REGEN_PERIOD`] up to it, and
@@ -1985,6 +2275,9 @@ impl Instance {
     fn regenerate(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut healed = Vec::new();
         for player in self.players.values_mut() {
+            if player.death.is_some() {
+                continue;
+            }
             let health = &mut player.health;
             if health.now >= health.max || health.regen_at.is_some_and(|at| at > now) {
                 continue;
@@ -2274,4 +2567,74 @@ impl Instance {
     pub(crate) fn cornerstones_mut(&mut self) -> impl Iterator<Item = &mut PlacedCornerstone> {
         self.cornerstones.values_mut()
     }
+}
+
+/// A shooting mob's bullet in flight (crate::mobs, "Shooters").
+#[derive(Debug, Clone)]
+struct Bullet {
+    /// Its entity id, from the registry's counter.
+    entity: EntityId,
+    /// The mob that shot it, and the player entity it was shot at.
+    mob: EntityId,
+    target: EntityId,
+    /// Where it left the mob, and how fast it flies.
+    from: [f32; 3],
+    velocity: [f32; 3],
+    /// When it left the mob, and when its way was last checked.
+    spawned: Instant,
+    checked: Instant,
+    /// How long it flies at most ([`crate::mobs::Ranged::flight`]).
+    flight: std::time::Duration,
+    /// Where it stopped, when it did: it is gone at the next tick.
+    gone: Option<[f32; 3]>,
+}
+
+impl Bullet {
+    /// Where it is at `at`.
+    fn at(&self, at: Instant) -> [f32; 3] {
+        let seconds = at.saturating_duration_since(self.spawned).as_secs_f32();
+        [
+            self.from[0] + self.velocity[0] * seconds,
+            self.from[1] + self.velocity[1] * seconds,
+            self.from[2] + self.velocity[2] * seconds,
+        ]
+    }
+}
+
+/// How near the segment from `a` to `b` passes `point`, and its point nearest to it.
+fn nearest_on(a: [f32; 3], b: [f32; 3], point: [f32; 3]) -> (f32, [f32; 3]) {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ap = [point[0] - a[0], point[1] - a[1], point[2] - a[2]];
+    let length = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    let t = if length > 0.0 {
+        ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let nearest = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+    let gap = [
+        point[0] - nearest[0],
+        point[1] - nearest[1],
+        point[2] - nearest[2],
+    ];
+    (
+        (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt(),
+        nearest,
+    )
+}
+
+/// The first point of the segment from `a` to `b`, in steps of a quarter block, inside a block of
+/// `terrain`; `None` when it meets none.
+fn first_block(a: [f32; 3], b: [f32; 3], terrain: &impl Terrain) -> Option<[f32; 3]> {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let length = (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]).sqrt();
+    // A bullet flies a few blocks a tick, so the steps are few.
+    let steps = (length / 0.25).ceil().max(1.0) as u32;
+    (1..=steps).find_map(|step| {
+        let t = step as f32 / steps as f32;
+        let at = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+        terrain
+            .solid(at.map(|axis| axis.floor() as i32))
+            .then_some(at)
+    })
 }

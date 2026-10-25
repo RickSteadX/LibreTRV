@@ -569,3 +569,198 @@ async fn hostile_game_actions_change_nothing_and_close_nothing() {
         .await;
     assert_eq!(expect_event(&mut a.world).await.1, "Ping".to_owned());
 }
+
+/// The net events on `conn` up to and with the first that `last` names, skipping every other
+/// message; their names.
+async fn events_until(conn: &mut Client, last: &str) -> Vec<(u64, String, Vec<Param>)> {
+    let mut seen = Vec::new();
+    loop {
+        let message = conn.next().await;
+        if message.type_id != wire::WorldNetEvent::TYPE_ID {
+            continue;
+        }
+        let event = server_event(&message);
+        let done = event.1 == last;
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
+    use trove_admin::results::WorldPvpReport;
+    use trove_admin::{Request, WorldName, WorldPvpParams, WorldRef};
+
+    let harness = Harness::start().await;
+    let (mut a, mut b) = two_players(&harness, (900_000_000_000_331, 900_000_000_000_332)).await;
+    let pvp: WorldPvpReport = harness
+        .admin()
+        .await
+        .call_as(&Request::WorldPvp(WorldPvpParams {
+            world: WorldRef::Name(WorldName::new("hub").unwrap()),
+            enabled: true,
+        }))
+        .await
+        .unwrap();
+    assert!(pvp.world.pvp);
+
+    // A's class abilities hit B, who stands beside it at the spawn, until B dies: B's client
+    // is told OnDeathSave before the killing hit's SetHealthLocal (0), then the dying effects,
+    // its death screen and OnPlayerDeath.
+    let mut died = None;
+    for counter in 1..=12 {
+        a.world
+            .send(&client_event(
+                a.entity,
+                net_event::BEGIN_OR_QUEUE_INTERACTION,
+                &[
+                    Param::Int64(9001),
+                    Param::Int64(counter),
+                    text("abilities/knight/shieldbash"),
+                ],
+                None,
+            ))
+            .await;
+        let hit = events_until(&mut b.world, "SetHealthLocal").await;
+        if hit.iter().any(|(_, name, _)| name == "OnDeathSave") {
+            assert_eq!(hit.last().unwrap().2, [Param::Int64(0)]);
+            died = Some(Instant::now());
+            break;
+        }
+    }
+    let died = died.expect("B still lives after twelve abilities");
+    let death: Vec<String> = events_until(&mut b.world, "OnPlayerDeath")
+        .await
+        .into_iter()
+        .map(|(actor, name, _)| {
+            assert_eq!(actor, b.entity);
+            name
+        })
+        .collect();
+    assert_eq!(
+        death[death.len() - 3..],
+        ["PlayDyingEffects", "ShowDeathUI", "OnPlayerDeath"]
+    );
+
+    // The respawn gate opens RESPAWN_DELAY later; B's client then asks, as its death screen's key
+    // does, and comes back at the spawn with its health whole; A sees it live again.
+    let gate = loop {
+        let message = b.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+        if reading::parse_respawn_gate(&message) == Some(true) {
+            break Instant::now();
+        }
+    };
+    assert!(
+        gate - died >= trove_world::combat::RESPAWN_DELAY - Duration::from_millis(100),
+        "{:?}",
+        gate - died
+    );
+    b.world
+        .send(&client_event(
+            b.entity,
+            net_event::REQUEST_IMMEDIATE_RESPAWN,
+            &[],
+            Some(27),
+        ))
+        .await;
+    let back = events_until(&mut b.world, "ShowDeathUI").await;
+    let names: Vec<&str> = back.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(
+        names[names.len() - 4..],
+        [
+            "TeleportTo",
+            "OnPlayerResurrect",
+            "SetHealthLocal",
+            "ShowDeathUI"
+        ]
+    );
+    let spawn = harness.server().worlds()[0].spawn;
+    let Param::Vec3f(to) = &back[names.len() - 4].2[0] else {
+        panic!("TeleportTo's position: {:?}", back[names.len() - 4]);
+    };
+    assert_eq!(to.map(|value| value.floor() as i32), spawn);
+    assert!(matches!(back[names.len() - 2].2[..], [Param::Int64(health)] if health > 0));
+    assert_eq!(back[names.len() - 1].2, [Param::Uint(0)]);
+    let seen = events_until(&mut a.world, "OnPlayerResurrect").await;
+    assert_eq!(seen.last().unwrap().0, b.entity);
+}
+
+/// The mount `entity_blob`'s collections 0x1BC hold chosen for the class at `class`, and how many
+/// mounts they own.
+fn chosen_mount(blob: &[u8], class: usize) -> (Option<String>, usize) {
+    use trove_entity::{EntityView, Val};
+    let entity = EntityView::parse(blob).unwrap();
+    let Some(Val::Obj(mounts)) = entity.component(0x1bc).and_then(|c| c.get(0, 2)) else {
+        return (None, 0);
+    };
+    let owned = match mounts.get(0, 0) {
+        Some(Val::List(owned)) => owned.len(),
+        _ => 0,
+    };
+    let chosen = match mounts.get(0, 1) {
+        Some(Val::List(chosen)) => match chosen.get(class) {
+            Some(Val::Str(key)) => Some(key.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    (chosen, owned)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_mount_is_on_the_next_entry_too() {
+    use troved::world::content::SYNTHETIC_MARK;
+
+    let harness = Harness::start().await;
+    let glyph = 900_000_000_000_341;
+    harness.allow_and_skip(glyph, "Rider").await;
+    let mut a = enter(&harness, glyph, EMAIL_A, 31).await;
+    let own = |player: &Player| {
+        player
+            .loaded
+            .field(2)
+            .and_then(|f| f.value.as_bytes())
+            .unwrap()
+            .to_vec()
+    };
+    // The harness's starter class is wire number 9; every mount is owned, the first chosen.
+    let first = format!("collections/mount/{SYNTHETIC_MARK}_1");
+    let second = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    assert_eq!(chosen_mount(&own(&a), 9), (Some(first), 2));
+    // The collections window's Equip (kind 2, the key): the own update holds the choice.
+    a.world
+        .send(&client_event(
+            a.entity,
+            net_event::EQUIP,
+            &[Param::Int(2), text(&second)],
+            Some(222),
+        ))
+        .await;
+    let update = loop {
+        let message = a.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+        let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        let view = trove_entity::UpdateView::parse(&run).unwrap();
+        if view.component(0x1bc).is_some() {
+            break view.component(0x1bc).unwrap().get(0, 2);
+        }
+    };
+    let Some(trove_entity::Val::Obj(mounts)) = update else {
+        panic!("the mounts in the update");
+    };
+    assert_eq!(
+        mounts.get(0, 1),
+        Some(&trove_entity::Val::List(vec![
+            trove_entity::Val::Str(
+                second.clone()
+            );
+            18
+        ]))
+    );
+    drop(a);
+    harness.wait_for_sessions(0).await;
+    // Back in: the choice is kept.
+    let again = enter(&harness, glyph, EMAIL_A, 32).await;
+    assert_eq!(chosen_mount(&own(&again), 9), (Some(second), 2));
+}

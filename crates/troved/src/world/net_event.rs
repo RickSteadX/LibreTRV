@@ -198,6 +198,47 @@ pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
 /// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
 pub const CANCEL_FISHING: &str = "CancelFishing";
+
+// ----- collections (crate::world::content::COLLECTION_KINDS) ------------------------------------
+
+/// The client chose a collectable, `(int KCollectionType, string key)`, on the collections
+/// component 0x1BC (OBSERVED: kinds 2 mount, 5 magrider, 7 wings with their `collections/` keys,
+/// docs/research/s7-net-events.md section 8).
+pub const EQUIP: &str = "Equip";
+
+// ----- class levels and experience (trove_world::progress) -------------------------------------
+
+/// Experience a player's active class gained, `(int amount)`, on the class progression 0x14: the
+/// client shows "+n XP" (FACT, `FUN_14021bf00`; OBSERVED on the killer in S1's kill frames,
+/// docs/research/s8-combat.md section 4).
+pub const GRANT_EXPERIENCE: &str = "GrantExperience";
+/// A player's class went up a level, `(int level, uint prestige)`, on the class progression: every
+/// client plays the level-up particles from level 2 on (FACT, `FUN_14021b220`; OBSERVED on other
+/// players in S1, docs/research/s7-net-events.md section 4).
+pub const APPLY_LEVEL_UP_EFFECTS: &str = "ApplyLevelUpEffects";
+/// Field 4 of both: 10, the class progression 0x14, the set's component of them.
+pub const CLASS_PROGRESS_COMPONENT: u32 = component(GRANT_EXPERIENCE);
+
+// ----- a player's death and respawn (docs/research/ps4-stub.md section 4) ----------------------
+
+/// A player's death begins, `()`, on the health component: first in the PS4 server stub's death
+/// capture (INFERRED for PC; the name and its component FACT).
+pub const ON_DEATH_SAVE: &str = "OnDeathSave";
+/// The death screen shown or put away, `(bool)`, on the death screen component 0x2B4: shown only
+/// while the player's health is 0 or below (FACT, the handler `FUN_140241990`).
+pub const SHOW_DEATH_UI: &str = "ShowDeathUI";
+/// Field 4 of `ShowDeathUI`: 346, the death screen 0x2B4, the set's component of it.
+pub const DEATH_SCREEN_COMPONENT: u32 = component(SHOW_DEATH_UI);
+/// A player died, `()`, no field 4: the own client turns its respawn keys on (FACT, slot 0x208 of
+/// the player entity's vtable, `FUN_140491270`, `FUN_140241510`).
+pub const ON_PLAYER_DEATH: &str = "OnPlayerDeath";
+/// A dead player lives again, `()`, no field 4: every client puts the player's death effects
+/// away, and the own client its death screen and respawn keys (FACT, slot 0x210, `FUN_1404912e0`,
+/// `FUN_1402416f0`).
+pub const ON_PLAYER_RESURRECT: &str = "OnPlayerResurrect";
+/// The client asks to respawn, `()`: its death screen's key sends it once the respawn gate 0x36 is
+/// open (FACT, `FUN_140241930`, the gate `FUN_140741390`, the sender `FUN_140492400`).
+pub const REQUEST_IMMEDIATE_RESPAWN: &str = "RequestImmediateRespawn";
 /// An item RPC from the client, `(i64 item, string rpc, int component, i64 counter, string
 /// payload)`, field 4 the container of the item (OBSERVED, s7-net-events section 9.1).
 ///
@@ -289,7 +330,7 @@ pub const START_EMOTE: &str = "StartEmote";
 pub const EMOTE_COMPONENT_ID: u32 = component(START_EMOTE);
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
-pub const ACTION_EVENTS: [&str; 15] = [
+pub const ACTION_EVENTS: [&str; 16] = [
     PING,
     FINISH_PING,
     SET_INPUT,
@@ -305,6 +346,7 @@ pub const ACTION_EVENTS: [&str; 15] = [
     RECEIVE_ITEM_RPC_FROM_CLIENT,
     SET_MODE,
     START_EMOTE,
+    REQUEST_IMMEDIATE_RESPAWN,
 ];
 
 #[cfg(test)]

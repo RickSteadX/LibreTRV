@@ -94,8 +94,9 @@ pub(crate) struct Instance {
     pub(crate) addrs: Vec<SocketAddr>,
     /// The block players appear on, from trove-world's instance (PROVISIONAL, crate::protocol).
     pub(crate) spawn: [i32; 3],
-    /// The world clock its players' `MovementUpdate`, `Ping` and time synchronizations use.
-    pub(crate) clock: actions::WorldClock,
+    /// The world clock its players' `MovementUpdate`, `Ping` and time synchronizations use, which
+    /// the world host reads for the spawns that carry the world's time (a mob's bullet).
+    pub(crate) clock: Arc<actions::WorldClock>,
 }
 
 impl Instance {
@@ -230,7 +231,7 @@ impl WorldManager {
             port: bound.port,
             addrs: bound.addrs,
             spawn,
-            clock: actions::WorldClock::new(shared.started),
+            clock: Arc::new(actions::WorldClock::new(shared.started)),
         });
         for listener in bound.listeners {
             let instance = Arc::clone(&instance);

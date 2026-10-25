@@ -1,10 +1,11 @@
-//! Admin chat commands end to end: the `!` lines of an account in `admin.chat_accounts` are
-//! answered with system lines on its AS connection; `!spawn` brings mobs into being, born from
-//! their prefabs as the mob catalog builds them (the synthetic catalog: the counts of the observed
-//! births, no install), for every player of its world, with their activation updates, and for
-//! those who enter later; `!despawn` takes them away; the `!` lines of anyone else, or of everyone
-//! when the list is empty, change nothing. Spawn templates are made up (tests/support), never
-//! captured bytes.
+//! Chat end to end. Players' lines reach those who hear their channel, and come back to the
+//! speaker: the say and world channels of its world, and the global channels of its language. The
+//! `!` lines of an account in `admin.chat_accounts` are answered with system lines on its AS
+//! connection; `!spawn` brings mobs into being, born from their prefabs as the mob catalog builds
+//! them (the synthetic catalog: the counts of the observed births, no install), for every player
+//! of its world, with their activation updates, and for those who enter later; `!despawn` takes
+//! them away; the `!` lines of anyone else, or of everyone when the list is empty, are chat and
+//! change nothing. Spawn templates are made up (tests/support), never captured bytes.
 
 mod support;
 
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use trove_codec::Message;
+use trove_codec::generated::exe_103_457 as wire;
 use trove_entity::{Change, UpdateView, Val, wires};
 use troved::protocol::{self, FAE, SPIDER};
 use troved::world::content::{BASIC_ATTACK, BIRTH_COMPONENTS, HUB_TAG, MOB_HEALTH, MobCatalog};
@@ -123,7 +125,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
          !unstamp, !blueprints <prefix>, !pickup. !spawn takes fae, spider, tortoise, \
-         tortoise_small, hoppet, howlug, trex."
+         tortoise_small, hoppet, howlug, trex, firefly."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -211,7 +213,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         (
             "!spawn nobody",
             "Nothing is called nobody; !spawn takes fae, spider, tortoise, tortoise_small, \
-             hoppet, howlug, trex.",
+             hoppet, howlug, trex, firefly.",
         ),
         ("!where now", "Usage: !where"),
         ("!pvp maybe", "Usage: !pvp, !pvp on or !pvp off"),
@@ -222,7 +224,16 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     ] {
         assert_eq!(command(&mut admin.as_conn, line).await, answer, "{line}");
     }
+    // A plain line is chat: the watcher hears it and the admin gets it back.
     admin.as_conn.send(&chat_line("hello")).await;
+    assert_eq!(
+        expect_player_line(&mut watcher.as_conn).await,
+        said("Admin", "hello", HUB_SAY)
+    );
+    assert_eq!(
+        expect_player_line(&mut admin.as_conn).await,
+        said("Admin", "hello", HUB_SAY)
+    );
     admin.as_conn.stays_open(Duration::from_millis(200)).await;
     watcher.world.stays_open(Duration::from_millis(10)).await;
 
@@ -308,9 +319,21 @@ async fn anyone_elses_commands_change_nothing() {
     expect_arrival(&mut other.world).await;
     expect_arrival(&mut player.world).await;
 
-    // The player is not in admin.chat_accounts: its `!` lines are chat like any other.
-    for line in ["!spawn fae 5", "!help", "!where", "!despawn", "!fly"] {
+    // The player is not in admin.chat_accounts: its `!` lines are chat like any other, heard by
+    // the other player and echoed to it.
+    let lines = ["!spawn fae 5", "!help", "!where", "!despawn", "!fly"];
+    for line in lines {
         player.as_conn.send(&chat_line(line)).await;
+    }
+    for line in lines {
+        assert_eq!(
+            expect_player_line(&mut other.as_conn).await,
+            said("Watcher", line, HUB_SAY)
+        );
+        assert_eq!(
+            expect_player_line(&mut player.as_conn).await,
+            said("Watcher", line, HUB_SAY)
+        );
     }
     player.as_conn.stays_open(Duration::from_millis(300)).await;
     player.world.stays_open(Duration::from_millis(10)).await;
@@ -345,12 +368,108 @@ async fn chat_commands_are_off_by_default() {
     let mut watcher = enter(&harness, WATCHER, EMAIL_B, 2).await;
     expect_arrival(&mut watcher.world).await;
     expect_arrival(&mut first.world).await;
-    for line in ["!help", "!spawn fae", "!where"] {
+    let lines = ["!help", "!spawn fae", "!where"];
+    for line in lines {
         first.as_conn.send(&chat_line(line)).await;
+    }
+    for line in lines {
+        assert_eq!(
+            expect_player_line(&mut watcher.as_conn).await,
+            said("Admin", line, HUB_SAY)
+        );
+        assert_eq!(
+            expect_player_line(&mut first.as_conn).await,
+            said("Admin", line, HUB_SAY)
+        );
     }
     first.as_conn.stays_open(Duration::from_millis(300)).await;
     first.world.stays_open(Duration::from_millis(10)).await;
     watcher.world.stays_open(Duration::from_millis(10)).await;
+}
+
+/// Joins the global chat channel `name` and reads the AS's confirmation.
+async fn join_global(conn: &mut Client, name: &str) {
+    conn.send(&global_join(name)).await;
+    let confirmed = conn.expect(wire::NetNm::TYPE_ID).await;
+    let Ok(wire::NetNmInner::ChannelJoin(join)) =
+        wire::NetNm::from_raw(&confirmed).unwrap().inner()
+    else {
+        panic!("a channel join's confirmation");
+    };
+    assert_eq!(join.channel_name, name);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn players_hear_each_others_lines_by_channel() {
+    let harness = Harness::start().await;
+    harness.allow_and_skip(ADMIN, "Alpha").await;
+    harness.allow_and_skip(WATCHER, "Beta").await;
+    harness.allow_and_skip(LATER, "Gamma").await;
+    let mut alpha = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let mut beta = enter(&harness, WATCHER, EMAIL_B, 2).await;
+    let mut gamma = enter(&harness, LATER, EMAIL_C, 3).await;
+    for player in [&mut alpha, &mut beta, &mut gamma] {
+        expect_arrival(&mut player.world).await;
+        expect_arrival(&mut player.world).await;
+    }
+    // Each global channel's name differs, as one holding the player's name does; two share a
+    // language.
+    join_global(&mut alpha.as_conn, "Global_Alpha#en").await;
+    join_global(&mut beta.as_conn, "Global_Beta#en").await;
+    join_global(&mut gamma.as_conn, "Global_Gamma#de").await;
+
+    // The say and world channels of the hub: everyone in it hears the line, and the speaker gets
+    // it back.
+    let world = "$Channel_World#-80001";
+    for (text, channel) in [("near", HUB_SAY), ("far", world)] {
+        alpha.as_conn.send(&chat_line_on(text, channel)).await;
+        for listener in [&mut beta, &mut gamma, &mut alpha] {
+            assert_eq!(
+                expect_player_line(&mut listener.as_conn).await,
+                said("Alpha", text, channel)
+            );
+        }
+    }
+
+    // A global channel: the players of its language hear it, each on the name it joined.
+    alpha
+        .as_conn
+        .send(&chat_line_on("all", "Global_Alpha#en"))
+        .await;
+    assert_eq!(
+        expect_player_line(&mut beta.as_conn).await,
+        said("Alpha", "all", "Global_Beta#en")
+    );
+    assert_eq!(
+        expect_player_line(&mut alpha.as_conn).await,
+        said("Alpha", "all", "Global_Alpha#en")
+    );
+    gamma
+        .as_conn
+        .send(&chat_line_on("hallo", "Global_Gamma#de"))
+        .await;
+    assert_eq!(
+        expect_player_line(&mut gamma.as_conn).await,
+        said("Gamma", "hallo", "Global_Gamma#de")
+    );
+
+    // Not relayed, and not echoed: a global channel the speaker did not join, another world's
+    // say channel, a channel troved does not know and an empty line.
+    for (text, channel) in [
+        ("theirs", "Global_Beta#en"),
+        ("elsewhere", "$Channel_Say#-80002"),
+        ("odd", "$Channel_Trade#-80001"),
+        ("   ", HUB_SAY),
+    ] {
+        alpha.as_conn.send(&chat_line_on(text, channel)).await;
+    }
+    for listener in [&mut alpha, &mut beta, &mut gamma] {
+        listener
+            .as_conn
+            .stays_open(Duration::from_millis(300))
+            .await;
+        listener.world.stays_open(Duration::from_millis(10)).await;
+    }
 }
 
 /// The install's prefabs, once: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test
@@ -541,4 +660,99 @@ async fn an_admin_switches_the_protection_of_its_world() {
         .await
         .unwrap();
     assert!(worlds.iter().all(|world| world.protection));
+}
+
+/// The active class's experience in the class progression 0x14 of an update of the own entity:
+/// field 1 at the index field 2 names.
+fn class_xp(message: &trove_codec::RawMessage) -> Option<i64> {
+    let run = message.field(1)?.value.as_bytes()?.to_vec();
+    let view = UpdateView::parse(&run).ok()?;
+    let class = view.component(wires::CLASS)?;
+    let Val::Int(active) = class.get(0, 2)? else {
+        return None;
+    };
+    match class.get(0, 1)? {
+        Val::List(values) => match values.get(usize::try_from(active).ok()?)? {
+            Val::Int(xp) => Some(*xp),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Uses class abilities beside a spawned fae until it dies; the experience the kill granted and
+/// the own update that followed it.
+async fn kill_a_fae(
+    admin: &mut Player,
+) -> (
+    Vec<troved::world::net_event::Param>,
+    trove_codec::RawMessage,
+) {
+    use trove_codec::Blob;
+    use troved::world::net_event::{self, Param};
+
+    assert!(
+        command(&mut admin.as_conn, "!spawn fae")
+            .await
+            .starts_with("Spawned 1 fae beside you")
+    );
+    for counter in 1..=12 {
+        admin
+            .world
+            .send(
+                &wire::WorldNetEvent {
+                    entity_id: admin.entity,
+                    params: Blob::new(
+                        "NetEventParams",
+                        net_event::encode_params(&[
+                            Param::Int64(9001),
+                            Param::Int64(counter),
+                            Param::Text(b"abilities/knight/shieldbash".to_vec().into()),
+                        ]),
+                    ),
+                    event_name: net_event::BEGIN_OR_QUEUE_INTERACTION.to_owned(),
+                    ..Default::default()
+                }
+                .to_raw(),
+            )
+            .await;
+        // Up to the strike's frame: the kill's GrantExperience, or the next hit.
+        loop {
+            let message = admin.world.next().await;
+            if message.type_id != wire::WorldNetEvent::TYPE_ID {
+                continue;
+            }
+            let (_, name, params) = server_event(&message);
+            if name == "GrantExperience" {
+                let update = admin.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+                return (params, update);
+            }
+            if name == "OnDamageDealt" {
+                break;
+            }
+        }
+    }
+    panic!("the fae still lives after twelve abilities");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kill_grants_experience_that_the_next_entry_keeps() {
+    use troved::world::net_event::Param;
+
+    let harness = chat_harness().await;
+    assert_eq!(
+        harness.allow_and_skip(ADMIN, "Admin").await,
+        ADMIN_ACCOUNT as u64
+    );
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let (granted, update) = kill_a_fae(&mut admin).await;
+    assert_eq!(granted, [Param::Int(6)]);
+    assert_eq!(class_xp(&update), Some(6));
+    drop(admin);
+    harness.wait_for_sessions(0).await;
+
+    // Back in, the class kept its experience: the next kill takes it to 12.
+    let mut again = enter(&harness, ADMIN, EMAIL_A, 2).await;
+    let (_, update) = kill_a_fae(&mut again).await;
+    assert_eq!(class_xp(&update), Some(12));
 }
