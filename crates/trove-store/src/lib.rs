@@ -1,6 +1,6 @@
 //! SQLite persistence for troved: the account allow-list, imported profiles and their local
-//! progress, cornerstones, worlds and protected areas, chunk edits, placed objects, and the
-//! append-only audit log
+//! progress, players' held items, cornerstones, worlds and protected areas, chunk edits, placed
+//! objects, and the append-only audit log
 //! (docs/03-investigation-answers.md §2.7, docs/05-recommended-architecture.md).
 //!
 //! # Ownership and concurrency
@@ -16,8 +16,8 @@
 //! edits) commit on their own.
 //!
 //! Operations are grouped behind short-lived handles: [`Store::accounts`], [`Store::profile`],
-//! [`Store::import`], [`Store::cornerstones`], [`Store::worlds`], [`Store::chunk_edits`],
-//! [`Store::objects`] and [`Store::audit`].
+//! [`Store::items`], [`Store::import`], [`Store::cornerstones`], [`Store::worlds`],
+//! [`Store::chunk_edits`], [`Store::objects`] and [`Store::audit`].
 //!
 //! # Import policy
 //!
@@ -147,6 +147,7 @@ mod encoding;
 mod error;
 mod ids;
 pub mod import;
+pub mod items;
 mod migrate;
 pub mod objects;
 pub mod profile;
@@ -163,13 +164,14 @@ pub use import::{
     ApplyMode, ApplyOptions, ApplyReport, Import, ImportAction, ImportKind, ImportState,
     ProfileTable, StagedRow, TableCounts,
 };
+pub use items::{ItemRow, Items, MAX_ITEM_PREFAB};
 pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
 pub use profile::{
     CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile, ProfileMeta,
     ProfileSnapshot, Profiles, RESET_ACTION, ResetReport, Tracked,
 };
 pub use worlds::{
-    Aabb, InvalidAabb, NewWorld, ProtectedArea, World, WorldKind, WorldReset, Worlds,
+    Aabb, InvalidAabb, MAX_TIER, NewWorld, ProtectedArea, World, WorldKind, WorldReset, Worlds,
 };
 
 /// Tunables for [`Store::open_with`].
@@ -268,6 +270,11 @@ impl Store {
     /// Profile reads and gameplay writes (`upsert_*_local`).
     pub fn profile(&mut self) -> Profiles<'_> {
         Profiles { store: self }
+    }
+
+    /// Players' held items.
+    pub fn items(&mut self) -> Items<'_> {
+        Items { store: self }
     }
 
     /// The import state machine.

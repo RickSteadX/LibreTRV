@@ -135,6 +135,7 @@ pub fn options() -> RegistryOptions {
         server: server(),
         hub_name: "hub".into(),
         starter_class: None,
+        world_seed: 0,
     }
 }
 

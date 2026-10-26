@@ -4,6 +4,7 @@ mod accounts;
 mod common;
 mod cornerstones;
 mod import_state;
+mod items;
 mod merge_policy;
 mod objects;
 mod persistence;

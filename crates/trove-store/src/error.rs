@@ -69,6 +69,10 @@ pub enum StoreError {
     #[error("a world named {0:?} already exists")]
     WorldNameTaken(String),
 
+    /// One adventure world per tier.
+    #[error("an adventure world of tier {0} already exists")]
+    TierTaken(u8),
+
     /// No protected area has this id.
     #[error("protected area {0} not found")]
     AreaNotFound(AreaId),

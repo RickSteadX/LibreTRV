@@ -17,6 +17,29 @@ use super::base64;
 /// The wire number of a starter class: the knight.
 pub const STARTER: i64 = 0;
 
+/// Whether every mark of the synthetic class bodies (`SYNTHETIC_MARK`) in `bytes`, a store's
+/// files or one of its values, begins the prefab path of an item a new player holds, its starter
+/// weapons and blocks (`PlayerBuilder::starter_items`), whole or as much as a page of the store
+/// kept of it: the store keeps those paths by design (docs/gear-plan.md step 3), and the class
+/// bodies' other strings never reach it.
+pub fn marks_only_held_items(bytes: &[u8]) -> bool {
+    let mark = troved::world::content::SYNTHETIC_MARK.as_bytes();
+    let dirs: Vec<String> = PlayerBuilder::synthetic()
+        .starter_items()
+        .into_iter()
+        .filter_map(|(_, _, stack)| {
+            let at = stack.prefab.find(troved::world::content::SYNTHETIC_MARK)?;
+            Some(stack.prefab[..at].to_owned())
+        })
+        .collect();
+    !dirs.is_empty()
+        && bytes
+            .windows(mark.len())
+            .enumerate()
+            .filter(|(_, window)| *window == mark)
+            .all(|(at, _)| dirs.iter().any(|dir| bytes[..at].ends_with(dir.as_bytes())))
+}
+
 /// The `message` record of an entry file holding `message` in `phase`, `extra` added to it
 /// (substitutions, an own-entity marking), as `trovecap world-entry` writes it.
 pub fn message_line(phase: &str, message: &RawMessage, extra: &str) -> String {

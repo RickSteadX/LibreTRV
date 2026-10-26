@@ -379,7 +379,7 @@ fn first_import_fills_an_empty_profile_and_snapshots_it_first() {
     assert_eq!(snapshots.len(), 1);
     assert_eq!(
         snapshots[0].snapshot_json,
-        r#"{"characters":[],"collections":[],"cornerstone":null,"format":1,"inventory":[],"profile_meta":null}"#
+        r#"{"characters":[],"collections":[],"cornerstone":null,"format":2,"inventory":[],"items":[],"profile_meta":null}"#
     );
     assert_eq!(snapshots[0].reason, "before import.apply_first");
 

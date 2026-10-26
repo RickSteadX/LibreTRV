@@ -33,6 +33,7 @@ pub mod columns;
 pub mod content;
 mod game;
 pub(crate) mod host;
+mod inventory;
 mod mapdata;
 pub mod net_event;
 pub mod ops;

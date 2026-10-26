@@ -226,6 +226,6 @@ fn objects_survive_a_reopen() {
             .unwrap();
     }
     let mut store = trove_store::Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 6);
     assert_eq!(store.objects().list(hub).unwrap(), [placed]);
 }

@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use trove_world::Progress;
+use trove_world::inventory::Inventory;
 
 /// A player as its own entity shows it ([`super::HubEntry::player_loaded_messages`]), and as the
-/// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name and the
-/// health out.
+/// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name, the health
+/// and the items out.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PlayerProfile {
@@ -30,11 +31,15 @@ pub struct PlayerProfile {
     /// The collectable it chose of each collection kind (`KCollectionType` to key,
     /// [`super::COLLECTION_KINDS`]); a kind without one takes the builder's first.
     pub selected: BTreeMap<i64, String>,
+    /// What it holds, as trove-world keeps it (`trove_world::Registry::inventory`): its containers
+    /// with their items and its quick slots.
+    pub inventory: Inventory,
 }
 
 impl PlayerProfile {
     /// A player named `name` in class `active_class` (a wire number), owning that class only,
-    /// at `position`, facing yaw 0, with no current health given.
+    /// at `position`, facing yaw 0, with no current health given, holding nothing in the
+    /// standard containers ([`Inventory::new`]).
     #[must_use]
     pub fn new(name: impl Into<String>, active_class: i64, position: [f32; 3]) -> Self {
         Self {
@@ -46,7 +51,15 @@ impl PlayerProfile {
             health: None,
             progress: BTreeMap::new(),
             selected: BTreeMap::new(),
+            inventory: Inventory::new(),
         }
+    }
+
+    /// This profile holding `inventory`.
+    #[must_use]
+    pub fn with_inventory(mut self, inventory: Inventory) -> Self {
+        self.inventory = inventory;
+        self
     }
 
     /// This profile with the collectables it chose, by collection kind.
@@ -112,6 +125,7 @@ impl fmt::Debug for PlayerProfile {
             .field("health", &self.health.map(|_| "given"))
             .field("progress", &self.progress.len())
             .field("selected", &self.selected.len())
+            .field("items", &self.inventory.items().count())
             .finish()
     }
 }
@@ -121,9 +135,10 @@ impl fmt::Debug for PlayerProfile {
 pub struct OwnIds {
     /// The player's entity id.
     pub entity: u64,
-    /// Fresh ids for the entities its components embed (a built player's abilities, weapon and
-    /// blocks), [`super::HubEntry::embedded_entities`] of them, from troved's entity
-    /// counter; where one is missing, the builder makes one from the entity id.
+    /// Fresh ids for the entities its ability bar embeds (a built player's abilities and chosen
+    /// collectables), [`super::HubEntry::embedded_entities`] of them, from troved's entity
+    /// counter; where one is missing, the builder makes one from the entity id. The items it
+    /// holds have the ids trove-world gave them ([`PlayerProfile::inventory`]).
     pub embedded: Vec<u64>,
 }
 

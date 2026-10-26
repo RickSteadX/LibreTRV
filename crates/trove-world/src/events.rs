@@ -33,6 +33,11 @@
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
 //! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`] and [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
 //! | a protection switch's re-send ([`crate::Registry::resend_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
+//! | loot given ([`crate::Registry::drop_loot`]) | [`WorldEvent::InventoryChanged`] with every slot it filled | the owner |
+//! | loot given | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
+//! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
+//! | a player's inventory request | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
+//! | a player's power rank changes (from gear step 7) | [`WorldEvent::PowerRankChanged`] | that player |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.
@@ -53,6 +58,7 @@ use crate::block::Block;
 use crate::class::ClassId;
 use crate::combat::HitKind;
 use crate::geom::{BlockPos, Position, Rotation};
+use crate::inventory::InventoryUpdate;
 use crate::mobs::{MobState, MobView};
 use crate::objects::ObjectView;
 use crate::progress::Progress;
@@ -503,6 +509,27 @@ pub enum WorldEvent {
         origins: Vec<[i32; 2]>,
         /// Whether they go out opened: the world's protection switch is off.
         open: bool,
+    },
+    /// Slots of a player's inventory changed: to the player, every slot that changed; to the
+    /// others, the slots of the containers they are shown ([`InventoryUpdate::for_others`]).
+    /// Each slot holds what it holds now; an item that kept its id stays the same entity on the
+    /// client, so the host sends only the slots named (docs/research/gear-inventory.md section
+    /// 3.1).
+    InventoryChanged {
+        /// The player entity whose inventory it is.
+        player: EntityId,
+        /// What changed.
+        update: InventoryUpdate,
+    },
+    /// The player's power rank changed ([`crate::Registry::power_rank`]); to that player. Its
+    /// client computes the same number from the stats it gets with the change that caused it, so
+    /// the host sends nothing for it; it tells the world's own rules (worlds' admission). Nothing
+    /// raises it before gear step 7.
+    PowerRankChanged {
+        /// The player entity.
+        player: EntityId,
+        /// Its power rank now.
+        power_rank: i64,
     },
 }
 

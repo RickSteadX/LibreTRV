@@ -61,6 +61,7 @@
 //! Integers go out by trove-codec's value rule, except that the client leaves out fields whose
 //! value is 0, as the official encoders do (game §8.3).
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -693,6 +694,67 @@ pub fn local_player_entity(msg: &RawMessage) -> Option<u64> {
 pub fn local_player_position(msg: &RawMessage) -> Option<Vec3> {
     let entity = msg.field(2)?.value.as_bytes()?;
     entity_transform(entity)?.position
+}
+
+/// The own player's containers the client reads from its entity ([`local_player_containers`]):
+/// the bag (0x196), the build bag (0x192), the class inventory (0x1C0), the currency bag
+/// (0x120), the geode, discovery and module bags (0x368, 0x374, 0x3AA), the six personal chests
+/// (0xF2, 0xF4, 0xF6, 0xF8, 0x390, 0x82E), the Deleted list (0x2AA) and the overflow (0x150).
+/// Each holds its slots in field 0 (docs/research/gear-inventory.md section 2).
+pub const OWN_CONTAINERS: [u64; 15] = [
+    0x196, 0x192, 0x1c0, 0x120, 0x368, 0x374, 0x3aa, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa,
+    0x150,
+];
+
+/// A slot of one of the own player's containers ([`local_player_containers`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldSlot {
+    /// The item's prefab path, below `prefabs/`, and its entity id, when the slot holds an item in
+    /// the prefab form (`00`, the path, the id, its overrides); `None` for an empty slot or an
+    /// item in another form.
+    pub item: Option<(String, i64)>,
+    /// How many: 0 for an empty slot.
+    pub count: i64,
+}
+
+/// The own player's containers in `WORLD_LOCAL_PLAYER_LOADED` field 2, by component wire id:
+/// each of [`OWN_CONTAINERS`] the entity holds, with its slots in order, each `{f0: the item, f1:
+/// its count}` (docs/research/gear-inventory.md section 2.2). Empty when the field is absent or
+/// its entity does not read.
+#[must_use]
+pub fn local_player_containers(msg: &RawMessage) -> BTreeMap<u64, Vec<HeldSlot>> {
+    let Some(entity) = msg.field(2).and_then(|field| field.value.as_bytes()) else {
+        return BTreeMap::new();
+    };
+    let Ok(entity) = EntityView::parse_lenient(entity) else {
+        return BTreeMap::new();
+    };
+    OWN_CONTAINERS
+        .iter()
+        .filter_map(|wire| match entity.component(*wire)?.get(0, 0)? {
+            Val::List(slots) => Some((*wire, slots.iter().map(held_slot).collect())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A container slot's item and count.
+fn held_slot(slot: &Val) -> HeldSlot {
+    let Val::Obj(obj) = slot else {
+        return HeldSlot {
+            item: None,
+            count: 0,
+        };
+    };
+    let item = match obj.get(0, 0) {
+        Some(Val::Prefab { path, id, .. }) => Some((path.clone(), *id)),
+        _ => None,
+    };
+    let count = match obj.get(0, 1) {
+        Some(Val::Int(count)) => *count,
+        _ => 0,
+    };
+    HeldSlot { item, count }
 }
 
 /// Whether a world message is game content P1 hands to its API handler, which exists only from
@@ -1789,6 +1851,56 @@ mod tests {
             entity_transform(&entity).and_then(|t| t.rotation),
             Some([0.0, 0.0, 0.0, 1.0])
         );
+    }
+
+    #[test]
+    fn the_local_player_shows_its_containers() {
+        use trove_entity::{Body, EntityBuilder, Obj};
+
+        // A made-up own entity: a bag of three slots, the second holding two of an item built
+        // from its prefab; a class inventory of none.
+        let slot = |item: Val, count| Val::Obj(Obj::new().with(0, item).with(1, Val::Int(count)));
+        let mut bag = Body::new(0x196).unwrap();
+        bag.set(
+            0,
+            Val::List(vec![
+                slot(Val::Null, 0),
+                slot(Val::prefab("item/zq_potion", 77), 2),
+                slot(Val::Null, 0),
+            ]),
+        )
+        .unwrap();
+        let mut entity = EntityBuilder::new(0, 4242);
+        entity.push(&bag);
+        entity.push(&Body::new(0x1c0).unwrap());
+        let typed = msgs::WorldLocalPlayerLoaded {
+            entity_id: 4242,
+            own_entity: Some(trove_codec::Blob::new("ReflectionBody", entity.assemble())),
+            ..Default::default()
+        }
+        .to_raw();
+        let empty = HeldSlot {
+            item: None,
+            count: 0,
+        };
+        let held = local_player_containers(&typed);
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), [0x196]);
+        assert_eq!(
+            held[&0x196],
+            [
+                empty.clone(),
+                HeldSlot {
+                    item: Some(("item/zq_potion".to_owned(), 77)),
+                    count: 2,
+                },
+                empty,
+            ]
+        );
+        let none = RawMessage {
+            type_id: msgs::WorldLocalPlayerLoaded::TYPE_ID,
+            fields: vec![RawField::new(0, RawValue::Varint(4242))],
+        };
+        assert!(local_player_containers(&none).is_empty());
     }
 
     #[test]

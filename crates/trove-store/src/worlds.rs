@@ -50,7 +50,16 @@ pub struct World {
     /// goes to the clients as captured, column owners and protected cells included. On by
     /// default; off, troved sends the map data opened, so that every block can be mined.
     pub protection: bool,
+    /// For the one adventure world of a zone level, that level: 0 (Novice) to [`MAX_TIER`]
+    /// (Uber 12). `None` for every other world.
+    pub tier: Option<u8>,
+    /// For a world of a tier, the version of the built-in recipe it was made with
+    /// ([`Worlds::regenerate`] changes it), so that it stays the same world after an upgrade.
+    pub recipe: Option<u32>,
 }
+
+/// The highest tier, the zone level of Uber 12 (trove-world's zone levels).
+pub const MAX_TIER: u8 = 15;
 
 /// Parameters for [`Worlds::create`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,16 +72,22 @@ pub struct NewWorld {
     pub seed: Option<i64>,
     /// Content/worldgen profile identifier.
     pub profile_id: Option<String>,
+    /// The tier of an adventure world of a tier ([`World::tier`]), with [`NewWorld::recipe`].
+    pub tier: Option<u8>,
+    /// The recipe version of a world of a tier ([`World::recipe`]).
+    pub recipe: Option<u32>,
 }
 
 impl NewWorld {
-    /// A world with no seed and no profile id.
+    /// A world with no seed, no profile id and no tier.
     pub fn new(name: impl Into<String>, kind: WorldKind) -> Self {
         Self {
             name: name.into(),
             kind,
             seed: None,
             profile_id: None,
+            tier: None,
+            recipe: None,
         }
     }
 }
@@ -166,7 +181,8 @@ pub struct ProtectedArea {
     pub created_at: OffsetDateTime,
 }
 
-const WORLD_COLUMNS: &str = "id, name, kind, seed, profile_id, created_at, pvp, protection";
+const WORLD_COLUMNS: &str =
+    "id, name, kind, seed, profile_id, created_at, pvp, protection, tier, recipe";
 const AREA_COLUMNS: &str =
     "id, world_id, min_x, min_y, min_z, max_x, max_y, max_z, label, created_at";
 
@@ -180,6 +196,8 @@ fn world_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<World> {
         created_at: row.get::<_, Ts>(5)?.0,
         pvp: row.get(6)?,
         protection: row.get(7)?,
+        tier: row.get(8)?,
+        recipe: row.get(9)?,
     })
 }
 
@@ -248,6 +266,21 @@ impl Worlds<'_> {
                     .into(),
             ));
         }
+        match (world.tier, world.recipe) {
+            (None, None) => {}
+            (Some(tier), Some(recipe)) => {
+                if world.kind != WorldKind::Adventure || tier > MAX_TIER || recipe == 0 {
+                    return Err(StoreError::InvalidInput(format!(
+                        "a tier is 0 to {MAX_TIER}, of an adventure world, with a recipe version from 1"
+                    )));
+                }
+            }
+            _ => {
+                return Err(StoreError::InvalidInput(
+                    "a world of a tier has a recipe version, and only it has one".into(),
+                ));
+            }
+        }
         let tx = self.store.conn.transaction()?;
         let taken: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM worlds WHERE name = ?1)",
@@ -257,12 +290,34 @@ impl Worlds<'_> {
         if taken {
             return Err(StoreError::WorldNameTaken(world.name.clone()));
         }
+        if let Some(tier) = world.tier {
+            let tier_taken: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM worlds WHERE tier = ?1)",
+                [tier],
+                |row| row.get(0),
+            )?;
+            if tier_taken {
+                return Err(StoreError::TierTaken(tier));
+            }
+        }
         tx.execute(
-            "INSERT INTO worlds (name, kind, seed, profile_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![world.name, world.kind, world.seed, world.profile_id, Ts(ts::now())],
+            "INSERT INTO worlds (name, kind, seed, profile_id, created_at, tier, recipe) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                world.name,
+                world.kind,
+                world.seed,
+                world.profile_id,
+                Ts(ts::now()),
+                world.tier,
+                world.recipe
+            ],
         )?;
         let id = WorldId(tx.last_insert_rowid());
-        let note = format!("{} {:?}", world.kind, world.name);
+        let note = match world.tier {
+            Some(tier) => format!("{} {:?} of tier {tier}", world.kind, world.name),
+            None => format!("{} {:?}", world.kind, world.name),
+        };
         audit::append(
             &tx,
             actor,
@@ -293,6 +348,19 @@ impl Worlds<'_> {
     /// The world with this id, if any.
     pub fn get(&self, id: WorldId) -> Result<Option<World>> {
         get_world(&self.store.conn, id)
+    }
+
+    /// The adventure world of `tier`, if one was made ([`World::tier`]).
+    pub fn by_tier(&self, tier: u8) -> Result<Option<World>> {
+        Ok(self
+            .store
+            .conn
+            .query_row(
+                &format!("SELECT {WORLD_COLUMNS} FROM worlds WHERE tier = ?1"),
+                [tier],
+                world_from_row,
+            )
+            .optional()?)
     }
 
     /// The world with this name, if any.
@@ -330,6 +398,58 @@ impl Worlds<'_> {
         tx.commit()?;
         info!(world = %world, chunks, objects, %actor, "world reset");
         Ok(removed)
+    }
+
+    /// Makes `world` anew from `seed`, and a world of a tier from the recipe version `recipe` too:
+    /// every block edit and placed object goes, as [`Worlds::reset`] discards them, since they
+    /// stood on the ground of the old seed; protected areas stay. Returns what went. Audited as
+    /// `world.regenerate`. A world of a tier needs a recipe version and no other world takes one.
+    pub fn regenerate(
+        &mut self,
+        actor: Actor,
+        world: WorldId,
+        seed: i64,
+        recipe: Option<u32>,
+    ) -> Result<WorldReset> {
+        let tx = self.store.conn.transaction()?;
+        let row = load_world(&tx, world)?;
+        match (row.tier, recipe) {
+            (Some(_), Some(version)) if version >= 1 => {}
+            (None, None) => {}
+            _ => {
+                return Err(StoreError::InvalidInput(
+                    "a world of a tier is made anew with a recipe version from 1, and only it"
+                        .into(),
+                ));
+            }
+        }
+        tx.execute(
+            "UPDATE worlds SET seed = ?1, recipe = ?2 WHERE id = ?3",
+            params![seed, recipe, world],
+        )?;
+        let chunks = tx.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
+        let objects = tx.execute("DELETE FROM placed_objects WHERE world_id = ?1", [world])?;
+        let note = match recipe {
+            Some(version) => format!(
+                "a new seed, recipe {version}; {chunks} edited chunk(s) and {objects} placed object(s) discarded"
+            ),
+            None => format!(
+                "a new seed; {chunks} edited chunk(s) and {objects} placed object(s) discarded"
+            ),
+        };
+        audit::append(
+            &tx,
+            actor,
+            &AuditRecord {
+                action: "world.regenerate",
+                target: Some(&world.audit_target()),
+                note: Some(&note),
+                ..AuditRecord::default()
+            },
+        )?;
+        tx.commit()?;
+        info!(world = %world, chunks, objects, %actor, "world regenerated");
+        Ok(WorldReset { chunks, objects })
     }
 
     /// Turns PvP on or off for `world`, with `note` in the audit row (who asked, for a chat command

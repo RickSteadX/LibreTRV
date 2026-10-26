@@ -286,3 +286,107 @@ Decisions the owner may want a say in: D1, the cut at column edges or at the wal
 captured surroundings stay as an option once the check passes; D3, the relief (16 blocks up and down,
 hills about 100 blocks apart, 48 blocks of gentle ground next to the wall); D4, water and a biome look;
 D5, what happens to old edits behind the plaza.
+
+## 6. The adventure ground
+
+Built on 2026-10-26 for adventure worlds (step W4 of [worlds-plan.md](worlds-plan.md)): `trove_world::adventure`,
+whose `AdventureGround` makes every map column of a world of a tier, and `ColumnSet::adventure`, which puts it
+behind a `ColumnTerrain` as the hub's generated ground is (section 3). The ground is a pure function of the world's
+tier, seed and recipe version and the position; its profile id is `adventure/1 tier=... seed=... recipe=...`.
+
+### What decides a block column
+
+The zone the client's own layout gives the column's centre (`trove_world::zones`, the port of
+[research/w2-zone-layout-and-map.md](research/w2-zone-layout-and-map.md) sections 3 and 4) gives its biome, and
+the biome its ground. The map draws the same zones (w2 section 5), so the ground under every cell of the map is
+that cell's zone's: parity by construction.
+
+- **Height**: each biome has a field, its base plus its relief times three octaves of value noise of its
+  wavelength (the hub ground's noise, section 2), seeded by the world and the biome. The fields of the cells near
+  a column blend: a cell whose site lies `e` blocks farther than the nearest weighs `smoothstep(1 - e / 96)`, so
+  the blend reaches 48 blocks into each side of a zone border, on the line through the two sites, and the height
+  is continuous across it. The block columns of one map column share their cells' sites, so a column and its
+  cells read one by one agree to the bit. Within 12 blocks of the spawn the ground is flat at the spawn zone's
+  base (84, the starting region's peaceful hills), ramping to the blend over 24 more. Heights stay within 8 and
+  240.
+- **Cells**: they follow the column's own zone, not the blend, so the surface switches on the client's border
+  and nowhere else. From the top: the biome's surface; its soil down to 5 to 9 blocks (7 and a noise of ±2); its
+  stone. Ground at most one block above the sea is sand (kind 20, value 1, the install's only sand), two blocks
+  deep. Water (kind 19, value 0) fills the ground's hollows up to y 60, its top cell of light 11 and each below 4
+  less. The floor: bedrock (kind 15) at y 0 and 1, at y 2 in half the columns by a hash, then one cell of kind 35,
+  then stone. Air above is `AIR_CELL`, light 15.
+- **The two-level biome** (w2 section 9): its upper level, grass of value 9 over giantlands stone, lies near y 129;
+  where a noise of its own falls below its threshold, and along its zones' borders, its sub-biome takes the
+  ground: the lower level, giantlands stone near y 66. Measured on our noise (five Uber 12 worlds, 70,924 columns
+  8 blocks apart), the lower level holds 23.8 % of the biome's columns. Near its zones' borders the sub-biome
+  holds the ground, 16 blocks in, so the fields its neighbours blend with hold none of its cliffs.
+
+The biome table (ours, but for the cells, which are the install's natural blocks of each biome, FACT, section 2;
+the official medians are OBSERVED, below):
+
+| Biome | Base | Relief | Wavelength | Surface, soil, stone | Official median surface |
+|---|---:|---:|---:|---|---|
+| sea (the edge ring) | 40 | 6 | 128 | sand, sand, stone 0 | the sea floor some 20 blocks under y 60 |
+| highlands | 102 | 14 | 112 | grass 0, dirt 0, stone 0 | 99 to 108 |
+| peaceful hills | 84 | 6 | 128 | grass 2, dirt 2, stone 2 | 83 or 84 |
+| cursed vale | 92 | 12 | 96 | grass 1, dirt 1, stone 1 | none captured |
+| fae forest | 96 | 12 | 96 | grass 4, dirt 3, stone 3 | none captured |
+| desert frontier | 86 | 10 | 96 | grass 6, dirt 5, stone 5 | 78 to 93 |
+| permafrost | 104 | 8 | 128 | snow (kind 100), tundra dirt (kind 102), stone 6 | 104 |
+| candoria | 104 | 10 | 96 | grass 7, dirt 6, stone 7 | 102 to 104 |
+| dragonfire peaks | 108 | 18 | 144 | grass 5, dirt 4, stone 4 | none captured |
+| radiant ruins | 96 | 12 | 96 | grass 9, dirt 8, stone 9 | none captured |
+| saurian swamp | 68 | 8 | 96 | grass 12, dirt 10, stone 15 | none captured |
+| sundered uplands, upper / lower | 129 / 66 | 3 / 3 | 96 / 72 | grass 9, stone 17, stone 17 / stone 17 | 128 to 131 / 63 to 69 |
+
+A relief over its wavelength of at most 1/8 keeps a field's steps under a block, so that blended and rounded,
+every step between neighbouring land columns is two blocks or fewer and 95 % of them one or none (the unit tests,
+on tiers 0, 3 and 15), the two-level biome's cliffs apart.
+
+### What the official worlds hold
+
+OBSERVED with the env-gated `crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand
+on 2026-10-26 on S1, c1 and the capture of 2026-10-26, counts and heights only. Per biome, the zones of one biome
+path together; the surface is a column's highest cell of a ground kind or water:
+
+- Surfaces: the highlands of three worlds lie at a median of 99 to 108 (tenth percentile 92 or 93, ninetieth 115 to
+  133), the peaceful hills at 83 or 84, the frontier at 78 to 93, the tundra at 104 (snow on 93 % of it), the
+  candy biomes at 102 to 104, the two-level biome at 128 to 131 and 63 to 69. One candy biome lies on nothing at
+  27 % of its columns: they show the bedrock.
+- Under the surface: the first stone lies a median 7 or 8 blocks down in every land biome (tenth percentile 4
+  or 5, ninetieth 10 or 11). The candy biomes' underground is coloured blocks (kind 21) to the bedrock; troved's
+  candy ground has the install's candy stone instead.
+- Steps between neighbouring surfaces: one block or none at 92 to 98 % of the pairs, two or fewer at 95 to 99 %,
+  nine or more (cliffs) at 0.4 to 1.7 %; 4.0 % in the two-level biome.
+- The sea: its water's top lies at y 60 in three worlds; the capture's sea is 20 blocks deep at the median (14
+  at the tenth percentile, 41 at the ninetieth), on sand two deep (97 % of its floor). Its top water cells hold
+  value 0 and light 11, and the cells below 7, 3 and then 0. Elsewhere water lies in ponds one block deep, at
+  their own heights.
+- The floor, in every world: bedrock at y 0 and 1; at y 2 bedrock in 49 to 51 % of the columns and kind 35 in the
+  rest; at y 3 kind 35 where y 2 is bedrock, else the biome's stone. Air two blocks above the surface holds light
+  15 (some with upper bits set, U2).
+- Borders (w2 section 8): the official ground's switch wanders a few blocks about the client's border, within
+  4 blocks of it at 57.5 to 62.1 % of the crossings. troved's switches on it.
+
+### What stays ours or the server's
+
+No overhangs and no caves (step W6), no trees or decorations (W5), no ores (W6). The official two-level biome's
+upper level overhangs its lower one; troved's is a heightmap with cliffs. The client's alternate biomes (zone f20)
+stay unused, as in the official worlds.
+
+### Cost
+
+In a release build: an adventure world's ground made in 0.09 ms; a column in 0.84 ms and encoded in 0.50 ms,
+about 1.1 KB; a height in 1.2 µs (a scratch probe on 256 columns of an Uber 12 world). Columns go through the
+memo of `ColumnTerrain::encode_column` as the hub's do.
+
+### Tests
+
+trove-world, synthetic only: every biome's cells are the install's; the ground is deterministic and another seed
+changes it; on lines across tiers 3 and 15 every column shows its own zone's ground and the surface switches at
+every border between two biomes and nowhere else; heights step two blocks at most and one or none at 95 %; a
+column's cells are those `cell` gives one by one; the floor's two forms; the sea's water and sand; the spawn's
+plateau; the two-level biome's lower level in 15 to 35 % of its columns, below its upper one and never outside its
+zones; an adventure set's columns, spawn, profile id and memo. trove-tools: the private measurements, whose
+synthetic twin measures troved's own ground and gets back its plateau, soil depth, sea level, water light and
+floor.

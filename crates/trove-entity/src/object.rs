@@ -107,7 +107,7 @@ mod tests {
     use trove_content::binfab::{self, Element, Value};
 
     use super::*;
-    use crate::schema::FieldType;
+    use crate::schema::{FieldType, POLYMORPHIC};
 
     fn parse(bytes: &[u8]) -> binfab::Document<'_> {
         let doc = binfab::parse_sections(bytes);
@@ -344,5 +344,138 @@ mod tests {
             update.set(4, Val::Int(0)),
             Err(BuildError::NoSuchField { num: 4, .. })
         ));
+    }
+
+    /// The vector or map field `num` of `object`, with its element tag and length.
+    fn container(object: &binfab::Object<'_>, num: u64) -> (Element, usize) {
+        match object.get(num) {
+            Some(Value::Vector { items, element, .. }) => (*element, items.len()),
+            Some(Value::Map {
+                entries, element, ..
+            }) => (*element, entries.len()),
+            other => panic!("f{num} is no container: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_containers_at_any_depth_take_the_tags_the_client_reads() {
+        // A zone with empty arrays, in a scenario with empty ones of its own, in a world
+        // definition: every empty container is written with the element tag the client's reader
+        // takes for its field, as its class gives it, however deep it sits.
+        let mut zone = ObjectBuilder::new("ScenarioObjective").unwrap();
+        zone.set(0, text("$Zq_zone"))
+            .unwrap()
+            .set(9, Val::List(Vec::new()))
+            .unwrap()
+            .set(17, Val::List(Vec::new()))
+            .unwrap()
+            .set(27, Val::List(Vec::new()))
+            .unwrap();
+        let mut scenario = ObjectBuilder::new("Scenario").unwrap();
+        scenario
+            .set(2, Val::List(vec![zone.into_val()]))
+            .unwrap()
+            .set(28, Val::Map(Vec::new()))
+            .unwrap()
+            .set(31, Val::List(Vec::new()))
+            .unwrap();
+        let mut world = ObjectBuilder::new("class_14094d980").unwrap();
+        world.set(8, scenario.into_val()).unwrap();
+        let bytes = world.encode();
+        let doc = parse(&bytes);
+        let scenario = doc.root().unwrap().get(8).unwrap().as_object().unwrap();
+        // Strings, objects (InvaderData), enums and a map of objects.
+        let zone = scenario.items(2).unwrap()[0].as_object().unwrap();
+        assert_eq!(container(zone, 9), (Element::Scalar(0x8), 0));
+        assert_eq!(container(zone, 17), (Element::Scalar(0x8), 0));
+        assert_eq!(container(zone, 27), (Element::Composite(2), 0));
+        assert_eq!(container(scenario, 31), (Element::Scalar(0x0), 0));
+        assert_eq!(container(scenario, 28), (Element::Composite(2), 0));
+        // Where the client reads only objects, a builder may put nothing else.
+        let mut scenario = ObjectBuilder::new("Scenario").unwrap();
+        assert!(matches!(
+            scenario.set(2, Val::List(vec![text("$Zq_zone")])),
+            Err(BuildError::BadElements { num: 2, .. })
+        ));
+        assert!(matches!(
+            scenario.set(31, Val::List(vec![text("Zq")])),
+            Err(BuildError::BadElements { num: 31, .. })
+        ));
+    }
+
+    /// A made-up atlas requirement: the zone level 3, not by world.
+    fn level_requirement() -> Val {
+        let mut level = ObjectBuilder::new("ZoneRankPowerRank").unwrap();
+        level
+            .set_in(1, 0, Val::Int(3))
+            .unwrap()
+            .set_in(1, 1, Val::Bool(false))
+            .unwrap();
+        let mut holder = ObjectBuilder::new(POLYMORPHIC).unwrap();
+        holder
+            .set(0, text("ZoneRankPowerRank"))
+            .unwrap()
+            .set(1, level.into_val())
+            .unwrap();
+        holder.into_val()
+    }
+
+    #[test]
+    fn a_polymorphic_object_holds_the_class_its_f0_names() {
+        let mut portal = ObjectBuilder::new("portaldata").unwrap();
+        portal
+            .set(29, Val::List(vec![level_requirement()]))
+            .unwrap();
+        let bytes = portal.encode();
+        // f1 holds both sections of ZoneRankPowerRank, the base's empty: `ae 01`, END, `00 06 10
+        // 00` (f0 3, f1 false), END, then the holder's END.
+        let held = [0xae, 0x01, 0x1e, 0x00, 0x06, 0x10, 0x00, 0x1e, 0x1e];
+        assert!(bytes.windows(held.len()).any(|w| w == held), "{bytes:02x?}");
+        parse(&bytes);
+
+        // The held object is checked against the class f0 names: ZoneRankPowerRank's own section
+        // has no field 2, and its f0 is an int.
+        let mut holder = ObjectBuilder::new(POLYMORPHIC).unwrap();
+        let wrong = Obj {
+            sections: vec![Vec::new(), vec![(2, Val::Int(1))]],
+        };
+        holder
+            .set(0, text("ZoneRankPowerRank"))
+            .unwrap()
+            .set(1, Val::Obj(wrong))
+            .unwrap();
+        assert!(matches!(
+            portal.set(29, Val::List(vec![holder.into_val()])),
+            Err(BuildError::NoSuchField {
+                section: 1,
+                num: 2,
+                ..
+            })
+        ));
+        let mut holder = ObjectBuilder::new(POLYMORPHIC).unwrap();
+        let wrong = Obj {
+            sections: vec![Vec::new(), vec![(0, text("3"))]],
+        };
+        holder
+            .set(0, text("ZoneRankPowerRank"))
+            .unwrap()
+            .set(1, Val::Obj(wrong))
+            .unwrap();
+        assert!(matches!(
+            portal.set(29, Val::List(vec![holder.into_val()])),
+            Err(BuildError::WrongType {
+                num: 0,
+                expected: FieldType::Int,
+                ..
+            })
+        ));
+        // A name the schema does not have leaves f1 unchecked, as an object of no known class.
+        let mut holder = ObjectBuilder::new(POLYMORPHIC).unwrap();
+        holder
+            .set(0, text("ZqRequirement"))
+            .unwrap()
+            .set(1, Val::Obj(Obj::new().with(9, Val::Int(1))))
+            .unwrap();
+        portal.set(29, Val::List(vec![holder.into_val()])).unwrap();
     }
 }

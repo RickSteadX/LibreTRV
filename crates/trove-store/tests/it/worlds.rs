@@ -403,3 +403,159 @@ fn the_protection_switch_is_stored_and_audited_once_per_change() {
         Err(StoreError::WorldNotFound(_))
     ));
 }
+
+#[test]
+fn one_adventure_world_per_tier() {
+    let mut store = store();
+    let tier = |name: &str, tier: u8, recipe: u32| NewWorld {
+        seed: Some(77),
+        tier: Some(tier),
+        recipe: Some(recipe),
+        ..NewWorld::new(name, WorldKind::Adventure)
+    };
+    let novice = store
+        .worlds()
+        .create(server(), &tier("zq-novice", 0, 1))
+        .unwrap();
+    assert_eq!(
+        (novice.tier, novice.recipe, novice.seed),
+        (Some(0), Some(1), Some(77))
+    );
+    let top = store
+        .worlds()
+        .create(server(), &tier("zq-uber-12", 15, 2))
+        .unwrap();
+    assert_eq!(store.worlds().by_tier(0).unwrap(), Some(novice.clone()));
+    assert_eq!(store.worlds().by_tier(15).unwrap(), Some(top));
+    assert_eq!(store.worlds().by_tier(1).unwrap(), None);
+    // The plain worlds have none.
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("zq-hub", WorldKind::Hub))
+        .unwrap();
+    assert_eq!((hub.tier, hub.recipe), (None, None));
+
+    let again = store.worlds().create(server(), &tier("zq-novice-2", 0, 1));
+    assert!(matches!(again, Err(StoreError::TierTaken(0))), "{again:?}");
+    let refused = [
+        tier("zq-a", 16, 1),
+        tier("zq-b", 1, 0),
+        NewWorld {
+            tier: Some(1),
+            ..NewWorld::new("zq-c", WorldKind::Adventure)
+        },
+        NewWorld {
+            recipe: Some(1),
+            ..NewWorld::new("zq-d", WorldKind::Adventure)
+        },
+        NewWorld {
+            tier: Some(1),
+            recipe: Some(1),
+            ..NewWorld::new("zq-e", WorldKind::Hub)
+        },
+    ];
+    for world in refused {
+        let result = store.worlds().create(server(), &world);
+        assert!(
+            matches!(result, Err(StoreError::InvalidInput(_))),
+            "{result:?}"
+        );
+    }
+    let creates = audit_rows(&mut store)
+        .into_iter()
+        .filter(|row| row.action == "world.create")
+        .count();
+    assert_eq!(creates, 3, "refused creates are not audited");
+}
+
+#[test]
+fn a_world_of_a_tier_is_made_anew_without_its_edits() {
+    let mut store = store();
+    let world = store
+        .worlds()
+        .create(
+            server(),
+            &NewWorld {
+                seed: Some(5),
+                tier: Some(4),
+                recipe: Some(1),
+                ..NewWorld::new("zq-uber-1", WorldKind::Adventure)
+            },
+        )
+        .unwrap()
+        .id;
+    store.chunk_edits().upsert(world, 0, 0, 0, b"a").unwrap();
+    store.chunk_edits().upsert(world, 1, 0, 0, b"b").unwrap();
+
+    let gone = store
+        .worlds()
+        .regenerate(admin(), world, -9, Some(2))
+        .unwrap();
+    assert_eq!((gone.chunks, gone.objects), (2, 0));
+    assert!(store.chunk_edits().load_all(world).unwrap().is_empty());
+    let row = store.worlds().get(world).unwrap().unwrap();
+    assert_eq!(
+        (row.seed, row.tier, row.recipe),
+        (Some(-9), Some(4), Some(2))
+    );
+    let audited = audit_rows(&mut store)
+        .into_iter()
+        .find(|row| row.action == "world.regenerate")
+        .unwrap();
+    assert_eq!(audited.target, Some(format!("world:{world}")));
+    assert_eq!(audited.actor, admin());
+    assert_eq!(
+        audited.note.as_deref(),
+        Some("a new seed, recipe 2; 2 edited chunk(s) and 0 placed object(s) discarded")
+    );
+
+    // A world of a tier takes a recipe version, and no other world does.
+    assert!(matches!(
+        store.worlds().regenerate(admin(), world, 1, None),
+        Err(StoreError::InvalidInput(_))
+    ));
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("zq-hub", WorldKind::Hub))
+        .unwrap()
+        .id;
+    assert!(matches!(
+        store.worlds().regenerate(admin(), hub, 1, Some(1)),
+        Err(StoreError::InvalidInput(_))
+    ));
+    assert_eq!(
+        store
+            .worlds()
+            .regenerate(admin(), hub, 1, None)
+            .unwrap()
+            .chunks,
+        0
+    );
+    assert!(matches!(
+        store.worlds().regenerate(admin(), WorldId(999), 1, None),
+        Err(StoreError::WorldNotFound(_))
+    ));
+}
+
+#[test]
+fn a_world_of_a_tier_survives_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let made = {
+        let mut store = trove_store::Store::open(&path).unwrap();
+        store
+            .worlds()
+            .create(
+                server(),
+                &NewWorld {
+                    seed: Some(i64::from(u32::MAX)),
+                    tier: Some(7),
+                    recipe: Some(3),
+                    ..NewWorld::new("zq-uber-4", WorldKind::Adventure)
+                },
+            )
+            .unwrap()
+    };
+    let mut store = trove_store::Store::open(&path).unwrap();
+    assert_eq!(store.worlds().by_tier(7).unwrap(), Some(made));
+}

@@ -13,13 +13,19 @@
 //! (`UpdateView::parse_lenient`, `EntityView::parse_lenient`).
 //!
 //! The readers come in the order of the builders' connection phases: the AS, the world login,
-//! the map-data connection, entities and their updates, and the store.
+//! the world data, the map-data connection, entities and their updates, and the store.
 
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
-use trove_entity::{Change, ComponentView, EntityView, UpdateView, Val, wires};
+use trove_entity::{
+    Change, ComponentView, EntityView, Obj, ObjectView, Schema, UpdateView, Val, wires,
+};
+use trove_world::zones::{CellSeeds, Placement, ZoneRule};
 
-use crate::protocol::{CellOverride, INFO_CHANNEL, PLAYER_LINE_KIND, SYSTEM_LINE_KIND};
+use crate::protocol::{
+    CellOverride, INFO_CHANNEL, PLAYER_LINE_KIND, SCENARIO_CLASS, SYSTEM_LINE_KIND, Scenario,
+    WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone,
+};
 
 // ===== The AS ====================================================================================
 
@@ -110,6 +116,176 @@ pub fn parse_local_player_loaded(message: &RawMessage) -> Option<u64> {
     wire::WorldLocalPlayerLoaded::from_raw(message)
         .ok()
         .map(|loaded| loaded.entity_id)
+}
+
+// ===== The world data ============================================================================
+
+/// Reads a `WORLD_DATA` back as [`world_data`](crate::protocol::world_data) writes it, or as the
+/// official server did, for test clients and tools: the world definition's fields troved models,
+/// each one the object leaves out at the client's constructor default (the component schema's
+/// defaults, [`FieldDef::default_val`](trove_entity::FieldDef::default_val)). `None` for another
+/// message, a world object that does not parse, and a field that does not read as its type.
+#[must_use]
+pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
+    let data = wire::WorldData::from_raw(message).ok()?;
+    let view = ObjectView::parse(WORLD_DEFINITION_CLASS, &data.world).ok()?;
+    let world = Fields::new(WORLD_DEFINITION_CLASS, view.to_obj()?);
+    let scenario = Fields::new(SCENARIO_CLASS, world.obj(8)?);
+    let zones = scenario
+        .list(2)?
+        .into_iter()
+        .map(|zone| {
+            let Val::Obj(zone) = zone else {
+                return None;
+            };
+            let zone = Fields::new(ZONE_CLASS, zone);
+            let [a, b] = zone.ints(3)?;
+            let rule = ZoneRule {
+                placement: Placement::from_mode(zone.int(4)?),
+                a,
+                b,
+                count: zone.int(19)?,
+            };
+            Some(Zone {
+                rule,
+                name: zone.text(0)?,
+                biome: zone.text(1)?,
+                level: zone.int(2)?,
+                lighting: zone.text(6)?,
+                colour: match zone.get(11)? {
+                    Val::Color(colour) => colour,
+                    _ => return None,
+                },
+                on_map: zone.flag(14)?,
+                effects: zone.text(15)?,
+                tags: zone
+                    .list(17)?
+                    .into_iter()
+                    .map(|tag| match tag {
+                        Val::Str(tag) => Some(tag),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+                key: zone.text(24)?,
+            })
+        })
+        .collect::<Option<_>>()?;
+    Some(WorldDefinition {
+        id: world.int64(0)?,
+        name: world.text(7)?,
+        scenario_name: world.text(10)?,
+        // A uint: the official server writes it plain, troved as the signed 32-bit number of
+        // its bits (crate::protocol::WorldDefinition::encode).
+        seed: match world.get(4)? {
+            Val::Int(seed) => u32::try_from(seed)
+                .ok()
+                .or_else(|| i32::try_from(seed).ok().map(i32::cast_unsigned))?,
+            _ => return None,
+        },
+        cell_seeds: if world.flag(13)? {
+            CellSeeds::Integer
+        } else {
+            CellSeeds::Float
+        },
+        level: world.int(14)?,
+        spawn: world.ints(15)?,
+        scenario: Scenario {
+            display: scenario.text(19)?,
+            mode: scenario.int(10)?,
+            hex_size: scenario.floats(5)?,
+            jitter_factor: match scenario.get(12)? {
+                Val::F32(factor) => factor,
+                _ => return None,
+            },
+            noise_scale: scenario.floats(7)?,
+            ring_random: scenario.flag(3)?,
+            zones,
+        },
+    })
+}
+
+/// An object's first section read by its class, each field the object leaves out at the
+/// schema's default.
+struct Fields {
+    class: &'static str,
+    obj: Obj,
+}
+
+impl Fields {
+    fn new(class: &'static str, obj: Obj) -> Self {
+        Self { class, obj }
+    }
+
+    /// Field `num`, or its default.
+    fn get(&self, num: u64) -> Option<Val> {
+        self.obj.get(0, num).cloned().or_else(|| {
+            Schema::get()
+                .class(self.class)?
+                .field(0, num)?
+                .default_val()
+        })
+    }
+
+    fn int<T: TryFrom<i64>>(&self, num: u64) -> Option<T> {
+        match self.get(num)? {
+            Val::Int(value) => T::try_from(value).ok(),
+            _ => None,
+        }
+    }
+
+    fn int64(&self, num: u64) -> Option<i64> {
+        match self.get(num)? {
+            Val::I64(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn flag(&self, num: u64) -> Option<bool> {
+        match self.get(num)? {
+            Val::Bool(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn text(&self, num: u64) -> Option<String> {
+        match self.get(num)? {
+            Val::Str(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn ints<const N: usize>(&self, num: u64) -> Option<[i32; N]> {
+        match self.get(num)? {
+            Val::Ints(values) => values
+                .into_iter()
+                .map(|v| i32::try_from(v).ok())
+                .collect::<Option<Vec<_>>>()?
+                .try_into()
+                .ok(),
+            _ => None,
+        }
+    }
+
+    fn floats<const N: usize>(&self, num: u64) -> Option<[f32; N]> {
+        match self.get(num)? {
+            Val::Floats(values) => values.try_into().ok(),
+            _ => None,
+        }
+    }
+
+    fn list(&self, num: u64) -> Option<Vec<Val>> {
+        match self.get(num)? {
+            Val::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn obj(&self, num: u64) -> Option<Obj> {
+        match self.get(num)? {
+            Val::Obj(obj) => Some(obj),
+            _ => None,
+        }
+    }
 }
 
 // ===== The map-data connection ===================================================================

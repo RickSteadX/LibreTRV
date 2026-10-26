@@ -4,11 +4,13 @@
 //! see the markers are all walked: a full login with movement and a clean close, a login of an
 //! unknown account, and a world login with a token changed on the way.
 //!
-//! A class switch (`SetClass`) and an unhandled net event are part of the login's in-game part.
+//! A class switch (`SetClass`), an unhandled net event and inventory requests (a trash, a split and
+//! a split the rules refuse, its count a marker) are part of the login's in-game part.
 //! troved builds its players into its synthetic shared entry from made-up class bodies
 //! (`HubEntry::synthetic`), so the own entity it builds carries the player's display
 //! name: a marker name, and the mark every string of the class bodies carries, must reach the
-//! client but never the logs, the client's output or (the class body's) the database. A second
+//! client but never the logs, the client's output or (the class body's) the database, but for
+//! the prefab paths of the items the player holds, which the items table keeps. A second
 //! player comes in meanwhile, so each is shown the other: the other's marker name and the class
 //! body's strings reach the other client in `WORLD_PLAYER_FULL_DATA`, never the logs or either
 //! client's output.
@@ -53,6 +55,8 @@ const CLASS_MARKER: &str = troved::world::content::SYNTHETIC_MARK;
 const GLYPH_B: u64 = 918_273_645_546_383;
 const EMAIL_B: &str = "zq.e2e.marker9@example.invalid";
 const NAME_B: &str = "Zqnamemarker9";
+/// The count of an inventory request the rules refuse: never in the logs.
+const COUNT_MARKER: i64 = 735_102_468;
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -161,6 +165,35 @@ async fn logs_never_contain_secrets() {
         })
         .await
         .unwrap();
+    // Inventory requests on the build bag's blocks, whose paths carry the class body's mark: the
+    // second stack thrown away, a split of the first, and a split of more than the stack holds,
+    // which the rules refuse.
+    let entity = i64::try_from(entity_a).unwrap();
+    let split = |count| trove_client::NetEvent {
+        name: "SwapItemsWithinInventory".to_owned(),
+        params: vec![
+            trove_client::NetParam::Int64(entity),
+            trove_client::NetParam::Int(201),
+            trove_client::NetParam::Int(0),
+            trove_client::NetParam::Int(54),
+            trove_client::NetParam::Int(count),
+        ],
+        constant: None,
+    };
+    for request in [
+        trove_client::NetEvent {
+            name: "TrashItem".to_owned(),
+            params: vec![
+                trove_client::NetParam::Int(1),
+                trove_client::NetParam::Int(100),
+            ],
+            constant: Some(201),
+        },
+        split(10),
+        split(COUNT_MARKER),
+    ] {
+        session.send_net_event(&request).await.unwrap();
+    }
     let events = drain_until(
         &mut session,
         tokio::time::Instant::now() + Duration::from_millis(200),
@@ -327,6 +360,7 @@ async fn logs_never_contain_secrets() {
         PLACEHOLDER_TOKEN.to_owned(),
         PLACEHOLDER_SIGNATURE.to_owned(),
         "authTicket".to_owned(),
+        COUNT_MARKER.to_string(),
     ];
     // Tokens are random below 2^63 and the nonce a random i32; a value with fewer than seven
     // digits (a nonce, one time in a few thousand) would match ordinary log text, so it is left
@@ -370,8 +404,10 @@ async fn logs_never_contain_secrets() {
         db_bytes.extend(std::fs::read(&path).unwrap_or_default());
     }
     assert!(!db_bytes.is_empty());
+    // The class body's strings stay out of the store, but for the prefab paths of the items a
+    // new player holds, which the items table keeps by design.
     assert!(
-        !contains(&db_bytes, CLASS_MARKER.as_bytes()),
+        support::entry::marks_only_held_items(&db_bytes),
         "{CLASS_MARKER} reached the database"
     );
     for marker in markers

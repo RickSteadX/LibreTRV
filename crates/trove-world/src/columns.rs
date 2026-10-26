@@ -21,10 +21,12 @@
 //!
 //! A column that came from no capture is a [`ColumnData`] too: [`ColumnData::generated`] takes its
 //! cells and makes its shell from a [`ShellTemplate`], the fixed parts of captured chunks per
-//! height. Beyond a set's columns lies either one flat column, the same at every origin
-//! ([`ColumnSet::from_entry`]), or the generated ground behind the hub's plaza
-//! ([`ColumnSet::with_plaza`], [`crate::worldgen`], docs/worldgen.md), whose every column the
-//! generator makes the same way, when [`ColumnTerrain::encode_column`] does not keep it already.
+//! height. Beyond a set's columns lies one flat column, the same at every origin
+//! ([`ColumnSet::from_entry`]), the generated ground behind the hub's plaza
+//! ([`ColumnSet::with_plaza`], [`crate::worldgen`], docs/worldgen.md), or an adventure world's
+//! ground, which has no columns of its own ([`ColumnSet::adventure`], [`crate::adventure`]). A
+//! generator makes each of its columns the same way, when [`ColumnTerrain::encode_column`] does
+//! not keep it already.
 //!
 //! For trove-world itself the terrain keeps only what it can be sure of, whether a cell holds a
 //! block, and shows every block as one ground block from the palette. The cells hold blueprint
@@ -44,6 +46,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use trove_content::kiwi::{self, Anchor, Cell, ChunkCells, KiwiChunk, KiwiColumn};
 use trove_content::tables::PlacementMaterial;
 
+use crate::adventure::AdventureGround;
 use crate::block::{Block, BlockCatalog, BlockId};
 use crate::error::WorldError;
 use crate::geom::{BlockPos, Position};
@@ -871,6 +874,9 @@ pub enum Beyond {
     /// A column of generated ground per origin, made on demand ([`ColumnSet::with_plaza`],
     /// [`Generator`]).
     Generated(Arc<Generator>),
+    /// An adventure world's ground, a column per origin made on demand
+    /// ([`ColumnSet::adventure`], [`AdventureGround`]).
+    Adventure(Arc<AdventureGround>),
 }
 
 impl fmt::Debug for Beyond {
@@ -878,6 +884,7 @@ impl fmt::Debug for Beyond {
         match self {
             Self::Flat(flat) => f.debug_tuple("Flat").field(flat).finish(),
             Self::Generated(generator) => f.debug_tuple("Generated").field(generator).finish(),
+            Self::Adventure(ground) => f.debug_tuple("Adventure").field(ground).finish(),
         }
     }
 }
@@ -887,16 +894,29 @@ impl Beyond {
     pub fn flat(&self) -> Option<&Arc<ColumnData>> {
         match self {
             Self::Flat(flat) => Some(flat),
-            Self::Generated(_) => None,
+            Self::Generated(_) | Self::Adventure(_) => None,
         }
     }
 
-    /// The generator, when the ground is generated.
+    /// The generator of the ground behind the hub's plaza, when the ground is that.
     pub fn generator(&self) -> Option<&Arc<Generator>> {
         match self {
-            Self::Flat(_) => None,
             Self::Generated(generator) => Some(generator),
+            Self::Flat(_) | Self::Adventure(_) => None,
         }
+    }
+
+    /// The adventure world's ground, when the ground is that.
+    pub fn adventure(&self) -> Option<&Arc<AdventureGround>> {
+        match self {
+            Self::Adventure(ground) => Some(ground),
+            Self::Flat(_) | Self::Generated(_) => None,
+        }
+    }
+
+    /// Whether every origin beyond the set's columns is generated, not the flat column.
+    pub fn is_generated(&self) -> bool {
+        !matches!(self, Self::Flat(_))
     }
 }
 
@@ -904,8 +924,10 @@ impl Beyond {
 enum Spot<'a> {
     /// A column the model holds: the set's own, or the flat one.
     Column(&'a Arc<ColumnData>),
-    /// The generated ground.
+    /// The generated ground behind the hub's plaza.
     Generated(&'a Generator),
+    /// An adventure world's ground.
+    Adventure(&'a AdventureGround),
 }
 
 /// The flat column's layers as [`ColumnSet::from_entry`] takes them from a world entry's edge.
@@ -1195,16 +1217,42 @@ impl ColumnSet {
         })
     }
 
+    /// The columns of an adventure world: none of its own, every origin its `ground`'s
+    /// ([`AdventureGround`]), and the origins `entry` the entry sends ([`ColumnSet::entry_origins`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
+    pub fn adventure(
+        ground: AdventureGround,
+        entry: impl IntoIterator<Item = [i32; 2]>,
+    ) -> Result<Self, WorldError> {
+        let mut origins = BTreeSet::new();
+        for origin in entry {
+            check_origin(origin)?;
+            origins.insert(origin);
+        }
+        let template = ground.template().clone();
+        Ok(Self {
+            columns: HashMap::new(),
+            entry: origins.into_iter().collect(),
+            beyond: Beyond::Adventure(Arc::new(ground)),
+            template,
+            flat: FlatSummary::default(),
+            plaza: None,
+        })
+    }
+
     /// Adds captured columns past the entry's: a column at an origin the set has already is left
     /// out. Returns how many were added and how many left out. A set with generated ground takes
-    /// its captured columns when it is made ([`ColumnSet::with_plaza`]) and leaves out every one
-    /// given here.
+    /// its captured columns when it is made ([`ColumnSet::with_plaza`]), or has none
+    /// ([`ColumnSet::adventure`]), and leaves out every one given here.
     pub fn add_captured(
         &mut self,
         columns: impl IntoIterator<Item = Arc<ColumnData>>,
     ) -> (usize, usize) {
         let (mut added, mut left_out) = (0, 0);
-        let generated = self.beyond.generator().is_some();
+        let generated = self.beyond.is_generated();
         for column in columns {
             if generated || self.columns.contains_key(&column.origin) {
                 left_out += 1;
@@ -1249,15 +1297,20 @@ impl ColumnSet {
         &self.beyond
     }
 
-    /// The generator of the ground beyond the set's columns, when it is generated.
+    /// The generator of the ground behind the hub's plaza, when the set's beyond is that.
     pub fn generator(&self) -> Option<&Arc<Generator>> {
         self.beyond.generator()
     }
 
+    /// The adventure world's ground, when the set's beyond is that ([`ColumnSet::adventure`]).
+    pub fn adventure_ground(&self) -> Option<&Arc<AdventureGround>> {
+        self.beyond.adventure()
+    }
+
     /// Whether the column at `origin` is generated ground: the set holds none there and its
-    /// beyond is generated.
+    /// beyond is generated, behind a plaza or in an adventure world.
     pub fn generates(&self, origin: [i32; 2]) -> bool {
-        self.beyond.generator().is_some() && !self.columns.contains_key(&origin)
+        self.beyond.is_generated() && !self.columns.contains_key(&origin)
     }
 
     /// The shell template the ground beyond is made with.
@@ -1283,6 +1336,7 @@ impl ColumnSet {
         match (self.columns.get(&origin), &self.beyond) {
             (Some(column), _) | (None, Beyond::Flat(column)) => Spot::Column(column),
             (None, Beyond::Generated(generator)) => Spot::Generated(generator),
+            (None, Beyond::Adventure(ground)) => Spot::Adventure(ground),
         }
     }
 }
@@ -1595,7 +1649,9 @@ impl ColumnTerrain {
     /// as [`crate::FlatTerrain::plain`] picks it) and the spawn on the column `spawn_column`. With
     /// a flat column beyond, its profile id is the one [`ColumnTerrain::new`] gives the same solid
     /// cells (`columns/1`); with generated ground it digests the set's columns and names the
-    /// generator ([`Generator::profile`]): `columns/2 ... beyond=gen/1 seed=... h0=...`.
+    /// generator ([`Generator::profile`]): `columns/2 ... beyond=gen/1 seed=... h0=...`, or an
+    /// adventure world's ground ([`AdventureGround::profile`]): `columns/2 ...
+    /// beyond=adventure/1 tier=... seed=... recipe=...`.
     ///
     /// # Errors
     ///
@@ -1656,6 +1712,7 @@ impl ColumnTerrain {
                             .collect(),
                     ),
                     Beyond::Generated(generator) => Past::Generated(generator.profile()),
+                    Beyond::Adventure(ground) => Past::Generated(ground.profile()),
                 };
                 (set.columns.len(), past)
             }
@@ -1694,7 +1751,8 @@ impl ColumnTerrain {
     }
 
     /// The highest solid height of the profile beyond the columns; with generated ground, its
-    /// base height `H0` ([`Generator::ground`]).
+    /// base height `H0` ([`Generator::ground`]); in an adventure world, its spawn plateau's
+    /// ([`AdventureGround::plateau`]).
     pub fn beyond_top(&self) -> Option<i32> {
         match &self.inner.source {
             Source::Solid { beyond, .. } => top_of(beyond),
@@ -1706,6 +1764,7 @@ impl ColumnTerrain {
                         .is_some_and(|cell| cell.is_solid())
                 }),
                 Beyond::Generated(generator) => Some(generator.ground()),
+                Beyond::Adventure(ground) => Some(ground.plateau()),
             },
         }
     }
@@ -1784,7 +1843,7 @@ impl ColumnTerrain {
                     edited: !baked.is_empty(),
                 }
             }
-            Spot::Generated(_) => MemoKey {
+            Spot::Generated(_) | Spot::Adventure(_) => MemoKey {
                 origin: Some(origin),
                 open: false,
                 edited: !baked.is_empty(),
@@ -1802,6 +1861,7 @@ impl ColumnTerrain {
                 let blob: Arc<[u8]> = match spot {
                     Spot::Column(data) => data.encode(open, baked)?,
                     Spot::Generated(generator) => generator.column(origin)?.encode(false, baked)?,
+                    Spot::Adventure(ground) => ground.column(origin)?.encode(false, baked)?,
                 }
                 .into();
                 self.inner
@@ -1815,7 +1875,7 @@ impl ColumnTerrain {
         let (owner, apply_owner) = match spot {
             Spot::Column(data) if open => (None, data.captured),
             Spot::Column(data) => (data.owner, data.apply_owner),
-            Spot::Generated(_) => (None, false),
+            Spot::Generated(_) | Spot::Adventure(_) => (None, false),
         };
         Ok(EncodedColumn {
             x: origin[0],
@@ -1849,14 +1909,19 @@ impl Inner {
             Spot::Generated(generator) => {
                 (y < kiwi::COLUMN_HEIGHT).then(|| generator.cell(pos.x, pos.y, pos.z))
             }
+            Spot::Adventure(ground) => {
+                (y < kiwi::COLUMN_HEIGHT).then(|| ground.cell(pos.x, pos.y, pos.z))
+            }
         }
     }
 
-    /// The generator of the ground at the block column `(x, z)`, when it is generated there.
-    fn generated_at(&self, x: i32, z: i32) -> Option<&Generator> {
+    /// The height of the generated ground at the block column `(x, z)`, when it is generated
+    /// there: every cell at or below it holds a block, none above (water is no block).
+    fn generated_height(&self, x: i32, z: i32) -> Option<i32> {
         match &self.source {
             Source::Cells(set) => match set.spot(column_origin(x, z)) {
-                Spot::Generated(generator) => Some(generator),
+                Spot::Generated(generator) => Some(generator.height(x, z)),
+                Spot::Adventure(ground) => Some(ground.height(x, z)),
                 Spot::Column(_) => None,
             },
             Source::Solid { .. } => None,
@@ -1867,9 +1932,8 @@ impl Inner {
         if !(0..COLUMN_HEIGHT).contains(&y) {
             return false;
         }
-        if let Some(generator) = self.generated_at(x, z) {
-            // Every cell at or below the ground holds a block.
-            return y <= generator.height(x, z);
+        if let Some(height) = self.generated_height(x, z) {
+            return y <= height;
         }
         match &self.source {
             Source::Solid { columns, beyond } => {
@@ -1886,8 +1950,8 @@ impl Inner {
     }
 
     fn top_solid_y(&self, x: i32, z: i32) -> Option<i32> {
-        if let Some(generator) = self.generated_at(x, z) {
-            return Some(generator.height(x, z));
+        if let Some(height) = self.generated_height(x, z) {
+            return Some(height);
         }
         (0..COLUMN_HEIGHT).rev().find(|&y| self.is_solid(x, y, z))
     }
@@ -2935,5 +2999,97 @@ mod tests {
         // The unedited blob is still kept beside the edited one.
         let unedited = terrain.encode_column(origin, true, &[]).unwrap();
         assert!(Arc::ptr_eq(&plain.column, &unedited.column));
+    }
+
+    /// The terrain of an adventure world of tier 3 and seed 77, with fixed parts from a synthetic
+    /// captured column.
+    fn adventure_terrain() -> (ColumnTerrain, crate::AdventureGround) {
+        use crate::worlds::{TierWorld, ZoneLevel};
+        let column = crate::worldgen::tests::captured(
+            [0, 0],
+            None,
+            false,
+            crate::worldgen::tests::layered(40),
+        );
+        let template = ShellTemplate::from_shells(&[column.shell()]);
+        let world = TierWorld::new(ZoneLevel::new(3).unwrap(), 77);
+        let ground = crate::AdventureGround::new(world, template).unwrap();
+        let set = ColumnSet::adventure(ground.clone(), [[0, 0], [-16, 0]]).unwrap();
+        assert!(set.is_empty());
+        assert_eq!(set.entry_origins(), [[-16, 0], [0, 0]]);
+        assert!(set.generates([0, 0]) && set.generates([4_096, -4_096]));
+        assert!(set.generator().is_none() && set.adventure_ground().is_some());
+        let terrain = ColumnTerrain::from_set(set, &catalog(), ground.spawn_column()).unwrap();
+        (terrain, ground)
+    }
+
+    #[test]
+    fn an_adventure_world_streams_its_own_ground() {
+        let (terrain, ground) = adventure_terrain();
+        // The spawn stands on the plateau.
+        let plateau = ground.plateau();
+        assert_eq!(
+            terrain.spawn(),
+            Position::standing_on(BlockPos::new(0, plateau, 0))
+        );
+        assert_eq!(terrain.beyond_top(), Some(plateau));
+        assert!(
+            terrain
+                .profile_id()
+                .contains(" beyond=adventure/1 tier=3 seed=77 recipe=2 "),
+            "{}",
+            terrain.profile_id()
+        );
+        let block = Block::Palette(BlockId(1));
+        // The spawn's column, a biome's and the sea's past the edge.
+        for origin in [[0, 0], [400, -416], [3_008, 0]] {
+            let plain = terrain.encode_column(origin, false, &[]).unwrap();
+            let open = terrain.encode_column(origin, true, &[]).unwrap();
+            assert!(Arc::ptr_eq(&plain.column, &open.column), "{origin:?}");
+            assert_eq!((plain.owner, plain.apply_owner), (None, false));
+            let column = decode_blob(&plain.column);
+            assert_eq!(column, ground.column(origin).unwrap().to_kiwi(false, &[]));
+            for (x, z) in [(0, 0), (5, 11), (15, 15)] {
+                let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+                let height = ground.height(wx, wz);
+                for y in 0..256 {
+                    let held = column.cell(x, y, z).unwrap_or(AIR_CELL);
+                    let pos = BlockPos::new(wx, y as i32, wz);
+                    assert_eq!(terrain.cell_at(pos), Some(held), "{pos:?}");
+                }
+                // The ground is solid, the water and the air above it are not.
+                assert_eq!(terrain.top_solid_y(wx, wz), Some(height));
+                assert_eq!(terrain.block_at(BlockPos::new(wx, height, wz)), block);
+                assert_eq!(
+                    terrain.block_at(BlockPos::new(wx, height + 1, wz)),
+                    Block::Air
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_adventure_worlds_memo_stays_within_its_budget() {
+        let (terrain, _) = adventure_terrain();
+        let first = terrain.encode_column([1_024, 1_024], false, &[]).unwrap();
+        let budget = first.column.len() * 6;
+        terrain
+            .inner
+            .memo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .budget = budget;
+        for i in 0..20 {
+            terrain
+                .encode_column([1_024 + 16 * i, 2_048], false, &[])
+                .unwrap();
+        }
+        let memo = terrain
+            .inner
+            .memo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(memo.bytes <= budget, "{} of {budget}", memo.bytes);
+        assert!(memo.entries.len() < 20);
     }
 }

@@ -12,7 +12,9 @@
 use trove_content::binfab::{self, Element, Field, Object, Pointer, Value};
 use trove_content::varint::{write_uleb, zigzag};
 
-use crate::schema::{ElementDef, FieldDef, FieldType, Schema};
+use crate::schema::{
+    ElementDef, Expect, FieldDef, FieldType, POLYMORPHIC, Schema, container_element,
+};
 
 /// A field value, owned.
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +201,16 @@ pub enum BuildError {
         /// The value's kind.
         got: &'static str,
     },
+    /// An empty plain array whose element type the schema does not know: the client's array
+    /// reader takes it only under its element type's tag (FACT, `FUN_14091d010`), which nothing
+    /// here can tell, where a list with elements takes its tag from the first.
+    #[error("{at}: field {num} is an empty array of an element type the schema does not know")]
+    UnknownElement {
+        /// Where.
+        at: String,
+        /// The field number.
+        num: u64,
+    },
     /// A list mixes element kinds, or its kind does not fit the element type.
     #[error("{at}: field {num}: {why}")]
     BadElements {
@@ -334,14 +346,15 @@ pub(crate) fn only_section(
 
 /// An object's bytes, a component's body or a nested class's object: each section's set fields in
 /// ascending number, each section closed by END. `defs`, the class's sections, give a container
-/// left empty its element type.
+/// left empty its element type, at any depth: a nested object's containers take theirs from its
+/// class.
 pub(crate) fn encode_obj(obj: &Obj, defs: &[Vec<FieldDef>]) -> Vec<u8> {
     let payloads = Payloads::of(obj.sections.iter().flatten().map(|(_, value)| value));
     let sections: Vec<Object<'_>> = obj
         .sections
         .iter()
         .enumerate()
-        .map(|(i, fields)| object(fields, defs.get(i).map(Vec::as_slice), &payloads))
+        .map(|(i, fields)| object(fields, defs.get(i).map(Vec::as_slice), None, &payloads))
         .collect();
     binfab::encode_sections(&sections)
 }
@@ -386,6 +399,14 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
             check_obj(field.class.as_deref(), obj, &format!("{at} f{num}"))
         }
         (T::Array | T::Objectarray | T::Formatstring, Val::List(items)) => {
+            if items.is_empty()
+                && container_element(Some(field.kind), field.element.as_ref()).is_none()
+            {
+                return Err(BuildError::UnknownElement {
+                    at: at.to_owned(),
+                    num,
+                });
+            }
             check_elements(field, items.iter(), at)
         }
         (T::Map | T::Bigmap, Val::Map(entries)) => {
@@ -398,8 +419,9 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
     }
 }
 
-/// Checks container elements: one kind throughout, fitting the element type where it is known,
-/// objects against their class.
+/// Checks container elements: one kind throughout, objects only where the client reads only
+/// objects ([`container_element`]), fitting the element type where it is known, objects against
+/// their class.
 pub(crate) fn check_elements<'v>(
     field: &FieldDef,
     items: impl Iterator<Item = &'v Val>,
@@ -411,6 +433,8 @@ pub(crate) fn check_elements<'v>(
         why,
     };
     let element = field.element.as_ref();
+    let objects_only =
+        container_element(Some(field.kind), element) == Some(binfab::Element::Composite(2));
     let mut first: Option<&'static str> = None;
     for (i, item) in items.enumerate() {
         let kind = kind_name(item);
@@ -418,6 +442,9 @@ pub(crate) fn check_elements<'v>(
             None => first = Some(kind),
             Some(k) if k != kind => return Err(bad("the elements are of more than one kind")),
             Some(_) => {}
+        }
+        if objects_only && !matches!(item, Val::Obj(_)) {
+            return Err(bad("the client reads only objects in this container"));
         }
         if let Some(ElementDef {
             kind: elem_kind,
@@ -433,7 +460,7 @@ pub(crate) fn check_elements<'v>(
                 }
                 (FieldType::Objectarray, Val::List(_)) => true,
                 (FieldType::Object, _) => false,
-                _ => !matches!(item, Val::Obj(_)),
+                (kind, item) => scalar_fits(*kind, item),
             };
             if !fits {
                 return Err(bad("an element does not fit the element type"));
@@ -443,7 +470,30 @@ pub(crate) fn check_elements<'v>(
     Ok(())
 }
 
-/// Checks an object's fields against its class, when the class is known.
+/// Whether a value of this kind is what a field of the scalar or fixed-array type `kind` takes, as
+/// [`check_value`] has it; `false` for a container or object type.
+fn scalar_fits(kind: FieldType, value: &Val) -> bool {
+    use FieldType as T;
+    match (kind, value) {
+        (T::Int | T::Enum | T::Uint, Val::Int(_))
+        | (T::Bool, Val::Bool(_))
+        | (T::Float, Val::F32(_))
+        | (T::Color, Val::Color(_))
+        | (T::Double, Val::F64(_))
+        | (T::Int64 | T::Uint64, Val::I64(_))
+        | (T::String | T::Formatstring, Val::Str(_))
+        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab { .. }) => true,
+        (T::Vector2, Val::Floats(v)) => v.len() == 2,
+        (T::Vector3, Val::Floats(v)) => v.len() == 3,
+        (T::Vector4 | T::Quaternion, Val::Floats(v)) => v.len() == 4,
+        (T::Coordinate, Val::Ints(v)) => v.len() == 3,
+        (T::Intpair, Val::Ints(v)) => v.len() == 2,
+        _ => false,
+    }
+}
+
+/// Checks an object's fields against its class, when the class is known; a polymorphicobject's
+/// f1 against the class its f0 names, when the schema has that class ([`POLYMORPHIC`]).
 fn check_obj(class: Option<&str>, obj: &Obj, at: &str) -> Result<(), BuildError> {
     let Some(def) = class.and_then(|name| Schema::get().class(name)) else {
         return Ok(());
@@ -460,7 +510,20 @@ fn check_obj(class: Option<&str>, obj: &Obj, at: &str) -> Result<(), BuildError>
             check(field, value, at)?;
         }
     }
+    if class == Some(POLYMORPHIC)
+        && let (Some(named), Some(Val::Obj(held))) = (polymorphic_class(obj), obj.get(0, 1))
+    {
+        check_obj(Some(named), held, &format!("{at} f1 ({named})"))?;
+    }
     Ok(())
+}
+
+/// The class a polymorphicobject's f0 names, when the schema has it.
+fn polymorphic_class(obj: &Obj) -> Option<&str> {
+    match obj.get(0, 0) {
+        Some(Val::Str(name)) if Schema::get().class(name).is_some() => Some(name),
+        _ => None,
+    }
 }
 
 fn kind_name(value: &Val) -> &'static str {
@@ -519,10 +582,13 @@ impl<'v> Payloads<'v> {
     }
 }
 
-/// An object section as the binfab tree: its set fields in ascending number.
+/// An object section as the binfab tree: its set fields in ascending number, each as its field in
+/// `defs` (the class's section) has it. In a polymorphicobject's section, `held` is the class f1's
+/// object has ([`POLYMORPHIC`]).
 fn object<'a>(
     fields: &'a [(u64, Val)],
     defs: Option<&[FieldDef]>,
+    held: Option<&str>,
     payloads: &'a Payloads<'_>,
 ) -> Object<'a> {
     let mut fields: Vec<&(u64, Val)> = fields.iter().collect();
@@ -531,22 +597,29 @@ fn object<'a>(
         fields: fields
             .into_iter()
             .map(|(num, value)| {
-                let def = defs.and_then(|d| d.iter().find(|f| f.num == *num));
+                let expect = match (num, held) {
+                    (1, Some(class)) => Expect::object(class),
+                    _ => defs
+                        .and_then(|d| d.iter().find(|f| f.num == *num))
+                        .map_or_else(Expect::default, Expect::field),
+                };
                 Field {
                     number: *num,
-                    value: tree(value, def.and_then(|d| d.element.as_ref()), payloads),
+                    value: tree(value, expect, payloads),
                 }
             })
             .collect(),
     }
 }
 
-/// A value as the binfab tree; a prefab's payload comes from `payloads`.
+/// A value as the binfab tree, as `expect` has it: a container takes its element tag and an
+/// object its class's field types from there. A prefab's payload comes from `payloads`.
 pub(crate) fn tree<'a>(
     value: &'a Val,
-    element: Option<&ElementDef>,
+    expect: Expect<'_>,
     payloads: &'a Payloads<'_>,
 ) -> Value<'a> {
+    let element = Expect::element(expect.element);
     match value {
         Val::Int(v) => Value::Varint(zigzag(*v)),
         Val::Bool(b) => Value::Varint(if *b { zigzag(1) } else { 0 }),
@@ -563,29 +636,29 @@ pub(crate) fn tree<'a>(
             items: v.iter().map(|i| Value::Varint(zigzag(*i))).collect(),
             element: Element::Scalar(0x0),
         },
-        Val::Obj(obj) => element_object(obj, payloads),
+        Val::Obj(obj) => element_object(obj, expect.class, payloads),
         Val::List(items) => Value::Vector {
             items: items
                 .iter()
-                .map(|item| tree(item, None, payloads))
+                .map(|item| tree(item, element, payloads))
                 .collect(),
-            element: element_tag(items.first(), element, payloads),
+            element: element_tag(items.first(), expect, payloads),
             header_extra: 0,
         },
         Val::Map(entries) => Value::Map {
             entries: entries
                 .iter()
-                .map(|(key, item)| (*key, tree(item, None, payloads)))
+                .map(|(key, item)| (*key, tree(item, element, payloads)))
                 .collect(),
-            element: element_tag(entries.first().map(|(_, v)| v), element, payloads),
+            element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
             header_extra: 0,
         },
         Val::StrMap(entries) => Value::StringMap {
             entries: entries
                 .iter()
-                .map(|(key, item)| (key.as_bytes(), tree(item, None, payloads)))
+                .map(|(key, item)| (key.as_bytes(), tree(item, element, payloads)))
                 .collect(),
-            element: element_tag(entries.first().map(|(_, v)| v), element, payloads),
+            element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
             header_extra: [0, 0],
         },
         Val::Null => Value::Pointer(Pointer::Null),
@@ -602,49 +675,44 @@ pub(crate) fn tree<'a>(
     }
 }
 
-/// An object as a field value or element: one section as an object, several as sections.
-fn element_object<'a>(obj: &'a Obj, payloads: &'a Payloads<'_>) -> Value<'a> {
+/// An object as a field value or element, its fields as its class has them: one section as an
+/// object, several as sections.
+fn element_object<'a>(obj: &'a Obj, class: Option<&str>, payloads: &'a Payloads<'_>) -> Value<'a> {
+    let def = class.and_then(|name| Schema::get().class(name));
+    let held = if class == Some(POLYMORPHIC) {
+        polymorphic_class(obj)
+    } else {
+        None
+    };
+    let section = |i: usize, fields: &'a [(u64, Val)]| {
+        let defs = def.and_then(|d| d.sections.get(i)).map(Vec::as_slice);
+        object(fields, defs, held, payloads)
+    };
     if obj.sections.len() <= 1 {
         let fields = obj.sections.first().map_or(&[][..], Vec::as_slice);
-        Value::Object(object(fields, None, payloads))
+        Value::Object(section(0, fields))
     } else {
         Value::Sections(
             obj.sections
                 .iter()
-                .map(|fields| object(fields, None, payloads))
+                .enumerate()
+                .map(|(i, fields)| section(i, fields))
                 .collect(),
         )
     }
 }
 
-/// The element tag of a container: from its first element, or from the schema's element type when
-/// it is empty.
+/// The element tag of a container: from its first element, or, when it is empty, the tag the
+/// client's reader takes for the field ([`container_element`]).
 pub(crate) fn element_tag(
     first: Option<&Val>,
-    element: Option<&ElementDef>,
+    expect: Expect<'_>,
     payloads: &Payloads<'_>,
 ) -> Element {
     if let Some(value) = first {
-        return tree(value, None, payloads).element();
+        return tree(value, Expect::default(), payloads).element();
     }
-    match element.map(|e| e.kind) {
-        Some(FieldType::Float | FieldType::Color) => Element::Scalar(0x4),
-        Some(FieldType::Double | FieldType::Int64 | FieldType::Uint64) => Element::Scalar(0x6),
-        Some(FieldType::String) => Element::Scalar(0x8),
-        Some(
-            FieldType::Vector2
-            | FieldType::Vector3
-            | FieldType::Vector4
-            | FieldType::Quaternion
-            | FieldType::Coordinate
-            | FieldType::Intpair,
-        ) => Element::Scalar(0xC),
-        Some(FieldType::Object) => Element::Composite(2),
-        Some(FieldType::Objectarray | FieldType::Array) => Element::Composite(3),
-        Some(FieldType::Map) => Element::Composite(4),
-        Some(FieldType::Custom) => Element::Composite(5),
-        _ => Element::Scalar(0x0),
-    }
+    container_element(expect.kind, expect.element).unwrap_or(Element::Scalar(0x0))
 }
 
 #[cfg(test)]
@@ -727,6 +795,53 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_array_of_an_unknown_element_is_refused() {
+        // A plain array the schema gives no element type, as the export listed 319 before the
+        // element tags were read out of the exe (spikes/protomap/arraytags.py).
+        let array = |element: FieldType, kind: FieldType| FieldDef {
+            num: 4,
+            kind,
+            flags: 0,
+            default: None,
+            element: Some(ElementDef {
+                kind: element,
+                class: None,
+                name: None,
+                vtable: Some("0x140fe7ab8".into()),
+            }),
+            class: None,
+            meaning: None,
+        };
+        let unknown = array(FieldType::Unknown, FieldType::Array);
+        assert_eq!(
+            check(&unknown, &Val::List(Vec::new()), "zq"),
+            Err(BuildError::UnknownElement {
+                at: "zq".into(),
+                num: 4
+            })
+        );
+        // With an element its tag is the first element's, and with a known element type the
+        // empty array takes that type's.
+        assert_eq!(check(&unknown, &Val::List(vec![Val::Int(3)]), "zq"), Ok(()));
+        let ints = array(FieldType::Int, FieldType::Array);
+        assert_eq!(check(&ints, &Val::List(Vec::new()), "zq"), Ok(()));
+        // A format string without an element type is an array too (FACT, its constructor calls the
+        // array's); a container of objects always takes an object's tag.
+        let mut format = array(FieldType::Unknown, FieldType::Formatstring);
+        format.element = None;
+        assert!(matches!(
+            check(&format, &Val::List(Vec::new()), "zq"),
+            Err(BuildError::UnknownElement { num: 4, .. })
+        ));
+        assert_eq!(check(&format, &Val::Str("zq".into()), "zq"), Ok(()));
+        let objects = array(FieldType::Unknown, FieldType::Objectarray);
+        assert_eq!(check(&objects, &Val::List(Vec::new()), "zq"), Ok(()));
+        // At any depth: an object's own empty array is checked by its class.
+        let mut zone = crate::ObjectBuilder::new("ScenarioObjective").unwrap();
+        zone.set(17, Val::List(Vec::new())).unwrap();
+    }
+
+    #[test]
     fn containers_and_nested_objects_follow_their_classes() {
         // The model rig: a skeleton and a map of PartAttachment {0 model, 1 attach point, 3 scale}.
         let part = |model: &str, point: &str| {
@@ -796,7 +911,7 @@ mod tests {
         let section = Object {
             fields: vec![Field {
                 number: 1,
-                value: tree(&entity, None, &none),
+                value: tree(&entity, Expect::default(), &none),
             }],
         };
         let bytes = binfab::encode_sections(&[section]);
@@ -810,7 +925,7 @@ mod tests {
         let prefab = Val::prefab("abilities/jump/multi", 300);
         let payloads = Payloads::of([&prefab]);
         let mut out = Vec::new();
-        binfab::encode_value(&tree(&prefab, None, &payloads), &mut out);
+        binfab::encode_value(&tree(&prefab, Expect::default(), &payloads), &mut out);
         let mut expected = vec![24, 0x00, 20];
         expected.extend_from_slice(b"abilities/jump/multi");
         expected.extend_from_slice(&[0xd8, 0x04]);
@@ -823,7 +938,7 @@ mod tests {
         );
         let payloads = Payloads::of([&with]);
         let mut out = Vec::new();
-        binfab::encode_value(&tree(&with, None, &payloads), &mut out);
+        binfab::encode_value(&tree(&with, Expect::default(), &payloads), &mut out);
         let mut expected = vec![35, 0x00, 26];
         expected.extend_from_slice(b"abilities/npc/made_up_bite");
         expected.extend_from_slice(&[0x0a, 0x62, 0x04, 0xe0, 0x02, 0x02, 0x1e]);

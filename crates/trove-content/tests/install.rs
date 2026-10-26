@@ -2,7 +2,8 @@
 //!
 //! The install is found through `TROVE_INSTALL`, else `<workspace>/Trove/Games/Trove/Live`, and is
 //! only read. Figures pinned to build STABLE-103-455-A-339046 (from docs/research/s6-content-census.md
-//! and docs/research/p4-content-formats.md) are asserted only when the manifest names that build;
+//! and docs/research/p4-content-formats.md) are asserted only when the manifest names that build, and
+//! the gear figures pinned to STABLE-103-457-A-339204 (docs/research/gear-items.md) only on that one;
 //! the structural checks (every hash verifies, every blueprint decodes, ...) run on any build.
 //!
 //! The passes over all archives run on up to 8 threads. Even on one CPU in the dev profile the full
@@ -21,6 +22,8 @@ use trove_content::tables::{self, LanguageTable};
 use trove_content::{Entry, Error, Install, trove_hash};
 
 const PINNED_BUILD: &str = "STABLE-103-455-A-339046";
+/// The build of the gear figures.
+const GEAR_BUILD: &str = "STABLE-103-457-A-339204";
 
 fn install_root() -> PathBuf {
     match std::env::var_os("TROVE_INSTALL") {
@@ -63,6 +66,21 @@ fn pinned(install: &Install) -> bool {
             eprintln!("install is {version}, not {PINNED_BUILD}: skipping build-pinned figures");
         }
         version == PINNED_BUILD
+    })
+}
+
+/// Whether the install is the build the gear figures were measured on.
+fn gear_pinned(install: &Install) -> bool {
+    static PINNED: OnceLock<bool> = OnceLock::new();
+    *PINNED.get_or_init(|| {
+        let version = fingerprint::read_manifest_version(
+            &install.root().join(fingerprint::MANIFEST_FILE_NAME),
+        )
+        .expect("manifest version");
+        if version != GEAR_BUILD {
+            eprintln!("install is {version}, not {GEAR_BUILD}: skipping the gear figures");
+        }
+        version == GEAR_BUILD
     })
 }
 
@@ -1101,4 +1119,365 @@ fn every_class_has_a_look_and_its_skins() {
         classes += 1;
     }
     assert_eq!(classes, 18);
+}
+
+/// The item catalog reads every prefab with the identity component, and each names its own prefab
+/// (docs/research/gear-items.md section 2.1; docs/research/s7-action-content.md section 4.1).
+#[test]
+fn the_item_catalog_reads_every_item_prefab() {
+    let install = require_install!();
+    let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    assert!(!catalog.is_empty());
+    for pair in catalog.items.windows(2) {
+        assert!(
+            pair[0].path.to_ascii_lowercase() < pair[1].path.to_ascii_lowercase(),
+            "sorted and unique"
+        );
+    }
+    for item in &catalog.items {
+        assert!(item.has(tables::IDENTITY_COMPONENT), "{}", item.path);
+        // Blocks and currencies stack, gems do not (0x62 field 8).
+        match item.category.as_str() {
+            "Blocks" | "Currency" => assert!(item.stackable, "{}", item.path),
+            "Gems" => assert!(!item.stackable, "{}", item.path),
+            _ => {}
+        }
+        let prefab = format!("prefabs/{}.binfab", item.path);
+        assert!(install.entry(&prefab).is_some(), "{prefab}");
+        if let Some(equip) = &item.equip {
+            assert!(
+                tables::slot_type::name(equip.slot_type).is_some(),
+                "{}: slot type {}",
+                item.path,
+                equip.slot_type
+            );
+        }
+    }
+    if !gear_pinned(install) {
+        return;
+    }
+    assert_eq!(catalog.len(), 18_784);
+    assert_eq!(catalog.items.iter().filter(|i| i.stackable).count(), 11_544);
+    let kinds = catalog
+        .items
+        .iter()
+        .fold(BTreeMap::new(), |mut kinds, item| {
+            *kinds.entry(item.kind).or_insert(0) += 1;
+            kinds
+        });
+    assert_eq!(kinds, BTreeMap::from([(0x36, 17_402), (0x4e, 1_382)]));
+    let equipment: Vec<_> = catalog.under("equipment/").collect();
+    assert_eq!(equipment.len(), 826);
+    let with = |component| equipment.iter().filter(|i| i.has(component)).count();
+    assert_eq!((with(0x100), with(0x1ba)), (236, 234));
+    assert_eq!(equipment.iter().filter(|i| i.gear.is_some()).count(), 236);
+    // One equipment prefab writes item type 0, which the exe's table does not name.
+    let unnamed: Vec<_> = catalog
+        .items
+        .iter()
+        .filter(|i| tables::item_type::name(i.item_type).is_none())
+        .collect();
+    assert_eq!(unnamed.len(), 1);
+    assert_eq!(unnamed[0].item_type, 0);
+    // The 508 gems are of item type Gem, and the 545 banners equip as PVPBanner.
+    let gems: Vec<_> = catalog.items.iter().filter(|i| i.gem.is_some()).collect();
+    assert_eq!(gems.len(), 508);
+    assert!(gems.iter().all(|g| g.item_type == tables::item_type::GEM));
+    let banners = catalog
+        .items
+        .iter()
+        .filter(|i| i.item_type == tables::item_type::PVP_BANNER)
+        .count();
+    assert_eq!(banners, 545);
+    assert!(
+        catalog
+            .items
+            .iter()
+            .filter(|i| i.item_type == tables::item_type::PVP_BANNER)
+            .all(|i| i.equip.as_ref().map(|e| e.slot_type) == Some(tables::slot_type::PVP_BANNER))
+    );
+}
+
+/// Every ally names an NPC prefab the install has; the dragons' collection bonus carries the Dragon
+/// key (docs/research/gear-items.md sections 6.2 and 6.3).
+#[test]
+fn allies_name_their_npcs_and_dragons_their_bonus() {
+    let install = require_install!();
+    let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    let allies: Vec<_> = catalog
+        .under("collections/pet/")
+        .filter(|i| i.ally_npc.is_some())
+        .collect();
+    for ally in &allies {
+        let npc = ally.ally_npc.as_deref().unwrap_or_default();
+        assert!(
+            install.entry(&format!("prefabs/{npc}.binfab")).is_some(),
+            "{}: {npc}",
+            ally.path
+        );
+        let equip = ally.equip.as_ref().expect("an ally equips");
+        assert_eq!(equip.slot_type, tables::slot_type::PET, "{}", ally.path);
+    }
+    let bonuses: Vec<_> = catalog
+        .items
+        .iter()
+        .filter_map(|i| Some((i, i.collection_bonus.as_ref()?)))
+        .collect();
+    for (item, bonus) in &bonuses {
+        if bonus.power_rank_key != 0 {
+            assert!(!bonus.power_rank_label.is_empty(), "{}", item.path);
+        }
+    }
+    if !gear_pinned(install) {
+        return;
+    }
+    assert_eq!(allies.len(), 1_225);
+    let keys = allies.iter().fold(BTreeMap::new(), |mut keys, ally| {
+        let key = ally.equip.as_ref().map_or(-1, |e| e.power_rank_key);
+        *keys.entry(key).or_insert(0) += 1;
+        keys
+    });
+    use tables::power_rank_key::{ALLY_COMMON, ALLY_RARE, ALLY_UNCOMMON, DRAGON};
+    assert_eq!(
+        keys,
+        BTreeMap::from([
+            (0, 13),
+            (ALLY_COMMON, 231),
+            (ALLY_UNCOMMON, 794),
+            (ALLY_RARE, 187)
+        ])
+    );
+    // 83 mounts carry 0x2E2, 66 of them the Dragon key and 13 nothing at all.
+    assert_eq!(bonuses.len(), 83);
+    assert!(
+        bonuses
+            .iter()
+            .all(|(i, _)| i.path.starts_with("collections/mount/"))
+    );
+    assert_eq!(
+        bonuses
+            .iter()
+            .filter(|(_, b)| b.power_rank_key == DRAGON)
+            .count(),
+        66
+    );
+    assert_eq!(bonuses.iter().filter(|(_, b)| b.is_empty()).count(), 13);
+}
+
+/// The power rank table has a row for the rarities, the allies, the dragons and the banners, every
+/// key one the exe names (docs/research/gear-items.md section 8.2).
+#[test]
+fn the_power_rank_table_has_the_exes_keys() {
+    let install = require_install!();
+    let table = tables::PowerRankTable::load(install).expect("power rank table");
+    use tables::power_rank_key as key;
+    let named = |k: i64| {
+        k == 0
+            || (key::EQUIPMENT_RARITY_COMMON..=32).contains(&k)
+            || [
+                key::META_LEVEL,
+                key::GEODE_META_LEVEL,
+                key::META_LEVEL_AFTER_CAP,
+                key::FLASK_VIAL_GOOD,
+                key::FLASK_EMBLEM_GOOD,
+                key::ALLY_COMMON,
+                key::ALLY_UNCOMMON,
+                key::ALLY_RARE,
+                key::DRAGON,
+                key::GEM_ABILITY_AUGMENT,
+            ]
+            .contains(&k)
+            || (key::GEM_TIER1_STAT..key::GEM_TIER1_STAT + 48).contains(&k)
+            || (key::GEM_TIER109_STAT..key::GEM_TIER109_STAT + 20).contains(&k)
+            || (key::EQUIPMENT_BANNER01..=key::EQUIPMENT_BANNER13).contains(&k)
+    };
+    for k in table.rows.keys() {
+        assert!(named(*k), "key {k}");
+    }
+    for rarity in tables::item_rarity::COMMON..=tables::item_rarity::MYSTIC5 {
+        assert!(table.of_rarity(rarity) > 0, "rarity {rarity}");
+    }
+    if !gear_pinned(install) {
+        return;
+    }
+    assert_eq!(table.len(), 124);
+    let rarities: Vec<i64> = (0..7).map(|r| table.of_rarity(r)).collect();
+    assert_eq!(rarities, [1, 7, 13, 19, 25, 33, 43]);
+    assert_eq!(table.of_rarity(tables::item_rarity::MYSTIC5), 1_400);
+    assert_eq!(
+        (table.get(key::ALLY_RARE), table.get(key::DRAGON)),
+        (75, 30)
+    );
+    let banners: Vec<i64> = (key::EQUIPMENT_BANNER01..=key::EQUIPMENT_BANNER13)
+        .map(|k| table.get(k))
+        .collect();
+    assert_eq!(banners, (0..13).map(|n| 50 + 25 * n).collect::<Vec<_>>());
+}
+
+/// The loot pools hold the appearances of every kind of gear but the rings
+/// (docs/research/s7-action-content.md section 4.1).
+#[test]
+fn appearance_pools_hold_the_gear_looks() {
+    let install = require_install!();
+    let pools = tables::AppearancePools::load(install).expect("pools");
+    let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    // Each appearance names a model, or a banner's prefab that the install has.
+    let mut banners = BTreeMap::new();
+    for pool in &pools.pools {
+        for appearance in pool.appearances() {
+            if appearance.blueprint.is_empty() {
+                assert!(
+                    catalog.get(&appearance.prefab).is_some(),
+                    "{}: {}",
+                    pool.name,
+                    appearance.name_key
+                );
+                *banners.entry(pool.name.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    if !gear_pinned(install) {
+        return;
+    }
+    let counts: Vec<(&str, usize, usize)> = pools
+        .pools
+        .iter()
+        .map(|p| (p.name.as_str(), p.groups.len(), p.appearances().count()))
+        .collect();
+    assert_eq!(banners, BTreeMap::from([("pvpbanner", 114)]));
+    assert_eq!(
+        counts,
+        [
+            ("dailybonus", 7, 0),
+            ("face", 46, 545),
+            ("hat", 67, 1_294),
+            ("pvpbanner", 22, 183),
+            ("ring_lasermancy", 21, 0),
+            ("ring_magicdamage", 44, 0),
+            ("ring_maxhealth", 21, 0),
+            ("ring_physicaldamage", 44, 0),
+            ("weapon_bow", 48, 585),
+            ("weapon_fist", 47, 268),
+            ("weapon_melee", 50, 1_036),
+            ("weapon_pistol", 48, 695),
+            ("weapon_spear", 48, 492),
+            ("weapon_staff", 51, 733),
+        ]
+    );
+}
+
+/// Twelve gem slots in four groups of three, the third of each the empowered one
+/// (docs/research/gear-items.md section 5.1).
+#[test]
+fn gem_slots_are_four_groups_of_three() {
+    let install = require_install!();
+    let slots = tables::GemSlots::load(install).expect("gem slots");
+    if !gear_pinned(install) {
+        return;
+    }
+    assert_eq!(slots.len(), 12);
+    assert_eq!(slots.groups.len(), 4);
+    let mut colours = Vec::new();
+    for group in &slots.groups {
+        let tiers: Vec<(i64, i64)> = group.iter().map(|s| (s.min_tier, s.max_tier)).collect();
+        assert_eq!(tiers, [(0, 99), (0, 99), (100, 999)]);
+        assert!(
+            group
+                .iter()
+                .all(|s| s.colour == group[0].colour && !s.needs_unlock)
+        );
+        colours.push(group[0].colour);
+    }
+    colours.sort_unstable();
+    colours.dedup();
+    assert_eq!(colours.len(), 4, "one colour per group");
+}
+
+/// Every full class may equip its starter weapon and hangs it, its hat and its face on attach
+/// points of its own; its level map gives stat records (docs/research/gear-items.md sections 3.2
+/// and 7.2).
+#[test]
+fn every_class_hangs_its_gear_on_its_attach_points() {
+    let install = require_install!();
+    let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    use tables::item_type::{FACE, HAT};
+    let mut classes = BTreeMap::new();
+    for entry in install
+        .entries_in_dir(tables::CLASS_DIR)
+        .filter(|e| is_ext(e, "binfab") && !e.name().contains("_ultimate"))
+    {
+        let data = install.read_entry(entry).expect("read");
+        let gear = tables::class_gear(&data).expect("gear");
+        let look = tables::class_look(&data).expect("look");
+        let name = entry.name().trim_end_matches(".binfab").to_owned();
+        assert!(!gear.item_types.is_empty(), "{name}");
+        for item_type in gear.item_types.iter().copied().chain([HAT, FACE]) {
+            assert!(
+                gear.attach_points_of(item_type).count() > 0,
+                "{name}: {item_type}"
+            );
+        }
+        assert_eq!(
+            gear.attach_points_of(HAT).next().map(|p| p.part.as_str()),
+            Some("AP_hat")
+        );
+        assert_eq!(
+            gear.attach_points_of(FACE).next().map(|p| p.part.as_str()),
+            Some("AP_face")
+        );
+        for item in &look.starter_items {
+            let path = item.strip_suffix(".prefab").unwrap_or(item);
+            let starter = catalog
+                .get(path)
+                .unwrap_or_else(|| panic!("{name}: {path}"));
+            assert!(
+                gear.item_types.contains(&starter.item_type),
+                "{name}: {path}"
+            );
+            assert_eq!(
+                starter.equip.as_ref().map(|e| e.slot_type),
+                Some(tables::slot_type::WEAPON),
+                "{name}: {path}"
+            );
+        }
+        assert!(gear.stats_at(30).count() > 0, "{name}");
+        classes.insert(name, gear);
+    }
+    assert_eq!(classes.len(), 18);
+    if !gear_pinned(install) {
+        return;
+    }
+    let points = |class: &str| -> Vec<(String, String, i64, i64)> {
+        classes[class]
+            .attach_points
+            .iter()
+            .filter(|p| p.item_type != HAT && p.item_type != FACE)
+            .map(|p| (p.part.clone(), p.effects.clone(), p.item_type, p.part_mode))
+            .collect()
+    };
+    let point = |part: &str, effects: &str, item_type, mode| {
+        (part.to_owned(), effects.to_owned(), item_type, mode)
+    };
+    use tables::item_type::{WEAPON_BOW, WEAPON_MELEE, WEAPON_PISTOL};
+    assert_eq!(classes["knight"].item_types, [WEAPON_MELEE]);
+    assert_eq!(
+        points("knight"),
+        [point("AP_r_prop", "AP_r_prop", WEAPON_MELEE, 0)]
+    );
+    assert_eq!(
+        points("gunslinger"),
+        [
+            point("prop_r_JNT", "VFX_weapon_r", WEAPON_PISTOL, 0),
+            point("prop_l_JNT", "VFX_weapon_l", WEAPON_PISTOL, 3),
+        ]
+    );
+    assert_eq!(
+        points("shadowhunter"),
+        [
+            point("AP_bow_up", "VFX_weapon_l", WEAPON_BOW, 1),
+            point("AP_bow_lo", "", WEAPON_BOW, 2),
+        ]
+    );
+    assert_eq!(classes["adventurer"].item_types, [WEAPON_BOW, WEAPON_MELEE]);
+    assert!(classes.values().all(|g| g.level_stats.len() >= 29));
 }

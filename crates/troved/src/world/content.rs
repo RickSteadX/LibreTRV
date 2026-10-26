@@ -54,7 +54,7 @@ use trove_store::{WorldKind, mask_glyph_id};
 pub use self::built::{
     BaseStats, COLLECTION_KINDS, Changes, ClassBody, CollectionKind, Equippable, MOTION_MODE,
     OWN_COMPONENTS, PLAYER_BOUNDS, PLAYER_GRAVITY, PLAYER_SCALE, PlayerBuilder, PlayerBuilderError,
-    START_LEVEL, STAT_COUNT, SYNTHETIC_MARK,
+    START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS, STAT_COUNT, SYNTHETIC_MARK,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
@@ -100,9 +100,9 @@ pub struct EntryContext {
     /// troved fills it in at `WORLD_READY`, before [`HubEntry::player_loaded_messages`]; `None`
     /// before.
     pub profile: Option<PlayerProfile>,
-    /// Fresh entity ids for the entities the own entity embeds (its abilities, weapon and
-    /// blocks), [`HubEntry::embedded_entities`] of them, from troved's entity counter; filled in
-    /// with [`EntryContext::profile`].
+    /// Fresh entity ids for the entities the own entity's ability bar embeds (its abilities and
+    /// chosen collectables), [`HubEntry::embedded_entities`] of them, from troved's entity
+    /// counter; filled in with [`EntryContext::profile`].
     pub embedded_ids: Vec<u64>,
 }
 

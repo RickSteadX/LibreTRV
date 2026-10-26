@@ -181,6 +181,14 @@ impl Session {
         self.machine.own_position()
     }
 
+    /// The slots of the own player's container `wire` (a component of
+    /// [`crate::choices::OWN_CONTAINERS`]) as `WORLD_LOCAL_PLAYER_LOADED` gave them; `None`
+    /// before it came, or for a container its entity does not hold.
+    #[must_use]
+    pub fn own_container(&self, wire: u64) -> Option<&[crate::choices::HeldSlot]> {
+        self.machine.own_container(wire)
+    }
+
     /// The world address the auth server assigned (`NM_WORLD_INFO` field 1).
     #[must_use]
     pub fn world_address(&self) -> Option<&WorldAddress> {

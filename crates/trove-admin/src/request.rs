@@ -102,9 +102,9 @@ pub enum Request {
     #[serde(rename = "account.allow_pending")]
     AccountAllowPending(AllowPendingParams),
     /// `account.reset_profile`: wipe an account's profile (characters, inventory, collections
-    /// with its owned classes, profile metadata) after snapshotting it, so that its next login
-    /// starts from the generic profile and the starter class (requires `confirm: true`; refused
-    /// while the account is online). Cornerstones are kept. Returns
+    /// with its owned classes, profile metadata, held items) after snapshotting it, so that its
+    /// next login starts from the generic profile and the starter class (requires `confirm:
+    /// true`; refused while the account is online). Cornerstones are kept. Returns
     /// [`ProfileResetReport`](crate::results::ProfileResetReport).
     #[serde(rename = "account.reset_profile")]
     AccountResetProfile(AccountResetProfileParams),

@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
+use trove_content::binfab;
 
+use crate::body::{Obj, Val};
 use crate::wires;
 
 /// The schema file, as committed.
@@ -106,13 +108,61 @@ impl FieldDef {
     pub fn owner_only(&self) -> bool {
         self.flags & FLAG_OWNER_ONLY != 0
     }
+
+    /// The value the client holds for the field when a body or object leaves it out, as a reader
+    /// gives it: the constructor's default where the schema writes one, and the empty value of a
+    /// string, a container or an object, which the constructors start empty (FACT, the string
+    /// and container constructors the schema's types name); `None` otherwise, and for a default
+    /// that does not fit the field's type.
+    pub fn default_val(&self) -> Option<Val> {
+        use FieldType as T;
+        let Some(value) = &self.default else {
+            return match self.kind {
+                T::String => Some(Val::Str(String::new())),
+                T::Array | T::Objectarray => Some(Val::List(Vec::new())),
+                T::Map | T::Bigmap => Some(Val::Map(Vec::new())),
+                T::Stringmap => Some(Val::StrMap(Vec::new())),
+                T::Object => Some(Val::Obj(Obj::new())),
+                _ => None,
+            };
+        };
+        let int = |value: &serde_norway::Value| match value {
+            serde_norway::Value::Number(n) => n.as_i64(),
+            serde_norway::Value::String(s) => i64::from_str_radix(s.strip_prefix("0x")?, 16).ok(),
+            _ => None,
+        };
+        let float = |value: &serde_norway::Value| value.as_f64();
+        let list = |value: &serde_norway::Value| value.as_sequence().cloned();
+        Some(match self.kind {
+            T::Int | T::Enum | T::Uint => Val::Int(int(value)?),
+            T::Int64 | T::Uint64 => Val::I64(int(value)?),
+            T::Bool => Val::Bool(value.as_bool()?),
+            T::Float => Val::F32(float(value)? as f32),
+            T::Double => Val::F64(float(value)?),
+            T::Color => Val::Color(u32::try_from(int(value)?).ok()?),
+            T::Vector2 | T::Vector3 | T::Vector4 | T::Quaternion => Val::Floats(
+                list(value)?
+                    .iter()
+                    .map(|v| float(v).map(|f| f as f32))
+                    .collect::<Option<_>>()?,
+            ),
+            T::Coordinate | T::Intpair => {
+                Val::Ints(list(value)?.iter().map(int).collect::<Option<_>>()?)
+            }
+            T::String | T::Formatstring => Val::Str(value.as_str()?.to_owned()),
+            _ => return None,
+        })
+        .filter(|val| crate::body::check_value(self, val, "default").is_ok())
+    }
 }
 
 /// A container's element.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ElementDef {
-    /// The element's serializer type; `unknown` where the registry did not record it (plain arrays).
+    /// The element's serializer type: a plain array's the tag its constructor passes to the array
+    /// property's (FACT, `spikes/protomap/arraytags.py`), `object` in an objectarray or a map;
+    /// `unknown` where the exe did not tell.
     #[serde(rename = "type")]
     pub kind: FieldType,
     /// An object element's class.
@@ -121,9 +171,102 @@ pub struct ElementDef {
     /// The element name the code gives, when no class was read.
     #[serde(default)]
     pub name: Option<String>,
-    /// The element's vtable, for an element whose type is unknown.
+    /// The element's vtable, for an element whose type is unknown or an object element whose class
+    /// is.
     #[serde(default)]
     pub vtable: Option<String>,
+}
+
+/// What the schema expects of a value, as the builders write it and the reader reads it: a
+/// field's or a container element's type, element and class.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Expect<'s> {
+    /// The type, `None` where the schema has none: the value is read by its wire type.
+    pub(crate) kind: Option<FieldType>,
+    /// A container's element.
+    pub(crate) element: Option<&'s ElementDef>,
+    /// An object's class.
+    pub(crate) class: Option<&'s str>,
+}
+
+impl<'s> Expect<'s> {
+    /// What field `def` holds.
+    pub(crate) fn field(def: &'s FieldDef) -> Self {
+        Self {
+            kind: known(def.kind),
+            element: def.element.as_ref(),
+            class: def.class.as_deref(),
+        }
+    }
+
+    /// What an element of a container whose element is `def` is.
+    pub(crate) fn element(def: Option<&'s ElementDef>) -> Self {
+        def.map_or_else(Self::default, |def| Self {
+            kind: known(def.kind),
+            element: None,
+            class: def.class.as_deref(),
+        })
+    }
+
+    /// An object of class `class`.
+    pub(crate) fn object(class: &'s str) -> Self {
+        Self {
+            kind: Some(FieldType::Object),
+            element: None,
+            class: Some(class),
+        }
+    }
+}
+
+fn known(kind: FieldType) -> Option<FieldType> {
+    (kind != FieldType::Unknown).then_some(kind)
+}
+
+/// The class whose objects carry an object of another class: f0 names that class and f1 holds the
+/// object (FACT, its constructor 0x14088cfb0 and the setter `FUN_14088d190`, which makes f1's
+/// object once the name is in). f1's object has every section of the class f0 names, base first.
+pub const POLYMORPHIC: &str = "polymorphicobject";
+
+/// The element tag of elements of type `kind` (FACT, `FUN_14091c4e0`, the wire each type tag
+/// travels in); `None` for a type the schema does not know.
+pub(crate) fn element_of(kind: FieldType) -> Option<binfab::Element> {
+    use FieldType as T;
+    use binfab::Element;
+    Some(match kind {
+        T::Int | T::Enum | T::Bool => Element::Scalar(0x0),
+        T::Uint => Element::Scalar(0x2),
+        T::Float | T::Color => Element::Scalar(0x4),
+        T::Int64 | T::Double | T::Uint64 => Element::Scalar(0x6),
+        T::String => Element::Scalar(0x8),
+        T::Vector2 | T::Vector3 | T::Vector4 | T::Quaternion | T::Coordinate | T::Intpair => {
+            Element::Scalar(0xC)
+        }
+        T::Object => Element::Composite(2),
+        T::Objectarray | T::Array | T::Formatstring => Element::Composite(3),
+        T::Map => Element::Composite(4),
+        T::Custom => Element::Composite(5),
+        T::Bigmap => Element::Composite(6),
+        T::Stringmap => Element::Composite(7),
+        T::Unknown => return None,
+    })
+}
+
+/// The element tag the client's reader takes in a container field of type `kind` whose element is
+/// `element`; `None` where the schema does not say. The array reader `FUN_14091d010` fails the
+/// field unless the tag is its element type's ([`element_of`]); the objectarray and map readers
+/// take elements only under wire 23, an object's, whatever the element class (FACT, `FUN_14091c9b0`,
+/// `FUN_14091c850` and docs/research/protocol-map/encoding.md section 3.1).
+pub(crate) fn container_element(
+    kind: Option<FieldType>,
+    element: Option<&ElementDef>,
+) -> Option<binfab::Element> {
+    use FieldType as T;
+    match kind {
+        Some(T::Objectarray | T::Map | T::Bigmap | T::Stringmap) => {
+            Some(binfab::Element::Composite(2))
+        }
+        _ => element.and_then(|def| element_of(def.kind)),
+    }
 }
 
 /// A serializer type tag (encoding.md section 3), by the name the exe's type table gives it.
@@ -348,6 +491,115 @@ mod tests {
         let rig = schema.component(0x50).expect("model rig");
         assert_eq!(rig.field(0, 0).map(|f| f.kind), Some(FieldType::String));
         assert_eq!(rig.field(0, 1).map(|f| f.kind), Some(FieldType::Map));
+    }
+
+    #[test]
+    fn defaults_read_as_their_fields_take_them() {
+        let schema = Schema::get();
+        let field = |class: &str, section: usize, num: u64| {
+            schema
+                .class(class)
+                .and_then(|c| c.field(section, num))
+                .and_then(FieldDef::default_val)
+        };
+        // FACT, the constructors of the world definition, the scenario and a zone.
+        assert_eq!(field("class_14094d980", 0, 14), Some(Val::Int(-1)));
+        assert_eq!(field("class_14094d980", 0, 13), Some(Val::Bool(false)));
+        assert_eq!(
+            field("class_14094d980", 0, 15),
+            Some(Val::Ints(vec![0, 0, 0]))
+        );
+        assert_eq!(
+            field("class_14094d980", 0, 7),
+            Some(Val::Str(String::new()))
+        );
+        assert_eq!(
+            field("Scenario", 0, 5),
+            Some(Val::Floats(vec![290.0, 290.0]))
+        );
+        assert_eq!(field("Scenario", 0, 12), Some(Val::F32(1.0)));
+        assert_eq!(field("Scenario", 0, 2), Some(Val::List(Vec::new())));
+        assert_eq!(
+            field("ScenarioObjective", 0, 11),
+            Some(Val::Color(0xff2a_c4b1))
+        );
+        assert_eq!(field("ScenarioObjective", 0, 14), Some(Val::Bool(true)));
+        assert_eq!(field("class_14094d980", 0, 8), Some(Val::Obj(Obj::new())));
+        // The player's own coordinate, written in hex; an int the schema gives no default.
+        let own = schema
+            .component(wires::ENTITY)
+            .unwrap()
+            .field(1, 0)
+            .unwrap();
+        assert_eq!(
+            own.default_val(),
+            Some(Val::Ints(vec![0x7fff_ffff, 0x7fff_ffff, 0x7fff_ffff]))
+        );
+        assert_eq!(field("portaldata", 0, 1), None);
+        // Every default the file writes reads as its field's type.
+        let unread: Vec<(String, u64)> = schema
+            .components()
+            .map(|c| (format!("{:#x}", c.wire), &c.sections))
+            .chain(
+                schema
+                    .classes
+                    .iter()
+                    .map(|(name, c)| (name.clone(), &c.sections)),
+            )
+            .flat_map(|(at, sections)| {
+                sections
+                    .iter()
+                    .flatten()
+                    .filter(|f| f.default.is_some() && f.default_val().is_none())
+                    .map(move |f| (at.clone(), f.num))
+            })
+            .collect();
+        assert_eq!(unread, []);
+    }
+
+    #[test]
+    fn every_container_has_its_element_type() {
+        // Every plain array and format string of the committed schema has the element type its
+        // constructor gives (FACT, spikes/protomap/arraytags.py), every objectarray and map holds
+        // objects, so no empty container needs a guessed tag (BuildError::UnknownElement).
+        let schema = Schema::get();
+        let mut arrays = 0;
+        let mut unknown = Vec::new();
+        let sections = schema
+            .components()
+            .map(|c| (format!("{:#x}", c.wire), &c.sections))
+            .chain(
+                schema
+                    .classes
+                    .iter()
+                    .map(|(name, c)| (name.clone(), &c.sections)),
+            );
+        for (at, sections) in sections {
+            for field in sections.iter().flatten() {
+                let container = matches!(
+                    field.kind,
+                    FieldType::Array
+                        | FieldType::Formatstring
+                        | FieldType::Objectarray
+                        | FieldType::Map
+                        | FieldType::Bigmap
+                        | FieldType::Stringmap
+                );
+                if !container {
+                    continue;
+                }
+                arrays += usize::from(matches!(field.kind, FieldType::Array));
+                let element = field.element.as_ref().map(|e| e.kind);
+                if matches!(element, None | Some(FieldType::Unknown)) {
+                    unknown.push((at.clone(), field.num));
+                }
+                if container_element(Some(field.kind), field.element.as_ref()).is_none() {
+                    unknown.push((at.clone(), field.num));
+                }
+            }
+        }
+        assert!(arrays > 300, "{arrays}");
+        assert_eq!(unknown, []);
     }
 
     #[test]

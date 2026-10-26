@@ -12,7 +12,7 @@ use trove_content::varint::write_uleb;
 use crate::body::{
     Body, BuildError, Payloads, Val, check, check_elements, check_value, element_tag, tree,
 };
-use crate::schema::{ComponentDef, ElementDef, FieldDef, FieldType, Schema};
+use crate::schema::{ComponentDef, Expect, FieldDef, FieldType, Schema};
 use crate::wires;
 
 /// The never-sent fields (flag 0x1) [`Delta::set_observed`] takes, by wire, section and number:
@@ -143,6 +143,49 @@ impl Delta {
         value: Val,
     ) -> Result<&mut Self, BuildError> {
         let (section, field) = self.section_of(num, is_vector, "a vector element")?;
+        self.set_element(section, field, num, count, index, value)
+    }
+
+    /// [`Delta::set_index`] of the vector `num` of section `section`, for a component whose
+    /// sections both hold a field of that number (the Deleted list 0x2AA's slots and its
+    /// timepoints, both field 0).
+    pub fn set_index_in(
+        &mut self,
+        section: usize,
+        num: u64,
+        count: u64,
+        index: u64,
+        value: Val,
+    ) -> Result<&mut Self, BuildError> {
+        let at = self.at();
+        let field = self
+            .def()
+            .field(section, num)
+            .ok_or(BuildError::NoSuchField {
+                at: at.clone(),
+                section,
+                num,
+            })?;
+        if !is_vector(field.kind) {
+            return Err(BuildError::WrongType {
+                at,
+                num,
+                expected: field.kind,
+                got: "a vector element",
+            });
+        }
+        self.set_element(section, field, num, count, index, value)
+    }
+
+    fn set_element(
+        &mut self,
+        section: usize,
+        field: &'static FieldDef,
+        num: u64,
+        count: u64,
+        index: u64,
+        value: Val,
+    ) -> Result<&mut Self, BuildError> {
         let at = self.at();
         sent(field, &at)?;
         let bad = |why| BuildError::BadDelta {
@@ -299,13 +342,13 @@ impl Delta {
                     fields: fields
                         .into_iter()
                         .map(|(num, edit)| {
-                            let element = defs
+                            let expect = defs
                                 .iter()
                                 .find(|f| f.num == *num)
-                                .and_then(|f| f.element.as_ref());
+                                .map_or_else(Expect::default, Expect::field);
                             Field {
                                 number: *num,
-                                value: edit.as_tree(element, &payloads),
+                                value: edit.as_tree(expect, &payloads),
                             }
                         })
                         .collect(),
@@ -416,23 +459,20 @@ impl Edit {
     }
 
     /// The change as the binfab tree: a whole value as [`Body`] writes it, a vector or map in
-    /// delta form ([`Delta`]).
-    fn as_tree<'a>(
-        &'a self,
-        element: Option<&ElementDef>,
-        payloads: &'a Payloads<'_>,
-    ) -> Value<'a> {
+    /// delta form ([`Delta`]), as the field `expect` describes has it.
+    fn as_tree<'a>(&'a self, expect: Expect<'_>, payloads: &'a Payloads<'_>) -> Value<'a> {
+        let element = Expect::element(expect.element);
         match self {
-            Self::Whole(value) => tree(value, element, payloads),
+            Self::Whole(value) => tree(value, expect, payloads),
             Self::Elements { count, items } => {
                 let mut items: Vec<&(u64, Val)> = items.iter().collect();
                 items.sort_by_key(|(index, _)| *index);
                 Value::VectorDelta {
                     count: *count,
-                    element: element_tag(items.first().map(|(_, value)| value), element, payloads),
+                    element: element_tag(items.first().map(|(_, value)| value), expect, payloads),
                     entries: items
                         .into_iter()
-                        .map(|(index, value)| (*index, tree(value, None, payloads)))
+                        .map(|(index, value)| (*index, tree(value, element, payloads)))
                         .collect(),
                 }
             }
@@ -444,7 +484,7 @@ impl Edit {
                     count: count.unwrap_or(named as u64),
                     element: element_tag(
                         items.iter().find_map(|(_, e)| e.value()),
-                        element,
+                        expect,
                         payloads,
                     ),
                     entries: items
@@ -452,10 +492,10 @@ impl Edit {
                         .map(|(key, entry)| {
                             let change = match entry {
                                 Entry::Insert(value) => {
-                                    DeltaEntry::Replace(tree(value, None, payloads))
+                                    DeltaEntry::Replace(tree(value, element, payloads))
                                 }
                                 Entry::Patch(value) => {
-                                    DeltaEntry::Update(tree(value, None, payloads))
+                                    DeltaEntry::Update(tree(value, element, payloads))
                                 }
                                 Entry::Remove => DeltaEntry::Remove,
                             };
@@ -825,6 +865,39 @@ mod tests {
             ]
             .map(|(key, name)| (key, Change::Replace(state(name))))
         );
+    }
+
+    #[test]
+    fn a_vector_of_a_numbered_section_takes_its_elements() {
+        // The Deleted list holds a field 0 in each of its two sections: its slots and their
+        // timepoints. `set_index` cannot tell them apart; `set_index_in` names the section.
+        let mut deleted = Delta::new(0x2aa).unwrap();
+        let slot = Obj::new().with(0, Val::Null).with(1, Val::Int(0));
+        assert!(matches!(
+            deleted.set_index(0, 100, 4, Val::Obj(slot.clone())),
+            Err(BuildError::Ambiguous { num: 0, .. })
+        ));
+        deleted.set_index_in(0, 0, 100, 4, Val::Obj(slot)).unwrap();
+        let when = Obj::new().with(0, Val::I64(1_000));
+        deleted.set_index_in(1, 0, 100, 4, Val::Obj(when)).unwrap();
+        assert!(matches!(
+            deleted.set_index_in(1, 7, 100, 4, Val::Int(0)),
+            Err(BuildError::NoSuchField { num: 7, .. })
+        ));
+        assert!(matches!(
+            deleted.set_index_in(0, 1, 100, 4, Val::Bool(true)),
+            Err(BuildError::WrongType { num: 1, .. })
+        ));
+        let bytes = deleted.encode();
+        let doc = binfab::parse_sections_delta(&bytes);
+        assert!(doc.is_complete());
+        assert_eq!(doc.sections.len(), 2);
+        for section in &doc.sections {
+            assert!(matches!(
+                section.get(0),
+                Some(Value::VectorDelta { count: 100, entries, .. }) if entries.len() == 1 && entries[0].0 == 4
+            ));
+        }
     }
 
     #[test]

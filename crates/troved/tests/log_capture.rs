@@ -16,7 +16,8 @@
 //! - in the database: neither in the raw bytes of its files (tokens as decimal text and as
 //!   little- and big-endian integers) nor in a dump of every table, where the Glyph account id
 //!   may appear in `accounts.glyph_account_id` only (trove-store looks accounts up by it, by
-//!   design) and no integer column holds a token or the nonce.
+//!   design), the class body's string only in the prefab paths of the items the player holds
+//!   (kept by design too), and no integer column holds a token or the nonce.
 //!
 //! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
 
@@ -407,6 +408,15 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         ))
         .await
         .unwrap();
+    // The player held what a new player holds: every class's starter weapon and the blocks.
+    let held = troved::world::content::PlayerBuilder::synthetic()
+        .starter_items()
+        .len();
+    assert_eq!(
+        reset["removed"]["items"],
+        serde_json::json!(held),
+        "the reset counts the held items too: {reset}"
+    );
     admin_results.push_str(&reset.to_string());
     harness.stop().await;
 
@@ -498,13 +508,22 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         files.push(file_bytes(std::path::Path::new(&path)));
     }
     assert!(!files[0].is_empty());
+    // The class bodies' mark only where the store keeps the prefab paths of the items a new
+    // player holds (`support::entry::marks_only_held_items`).
     for (index, bytes) in files.iter().enumerate() {
-        for marker in markers.iter().filter(|marker| **marker != glyph) {
+        for marker in markers
+            .iter()
+            .filter(|marker| **marker != glyph && **marker != CLASS_MARKER)
+        {
             assert!(
                 !contains(bytes, marker.as_bytes()),
                 "{marker} reached database file {index}"
             );
         }
+        assert!(
+            support::entry::marks_only_held_items(bytes),
+            "{CLASS_MARKER} reached database file {index}"
+        );
         for value in &token_values {
             for encoded in [value.to_le_bytes(), value.to_be_bytes()] {
                 assert!(
@@ -530,7 +549,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
                 "{table}.{column} holds a token, the nonce or the account id"
             ),
             ValueDump::Text(text) => {
-                for marker in &markers {
+                for marker in markers.iter().filter(|marker| **marker != CLASS_MARKER) {
                     let allowed = *marker == glyph
                         && table == "accounts"
                         && column == "glyph_account_id"
@@ -540,6 +559,10 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
                         "{marker} reached {table}.{column}"
                     );
                 }
+                assert!(
+                    support::entry::marks_only_held_items(text.as_bytes()),
+                    "{CLASS_MARKER} reached {table}.{column}"
+                );
             }
         }
     }

@@ -2,10 +2,13 @@
 //! entity into the hub entry, here the synthetic builder's made-up classes with the knight as the
 //! starter class, and trove-client logs in, switches class and buys one. A tap between them reads
 //! what troved sends. The own entity in `WORLD_LOCAL_PLAYER_LOADED` field 2 keeps the client's
-//! rules for an own player, the 130 components in the official order and the starter class; a
-//! class the player does not own is refused until it is bought, and a bought class rebuilds the
-//! player as a switch does; a switch gives the switcher and the others the same class
-//! components, the others without what only the owner gets. Every value is made up.
+//! rules for an own player, the 130 components in the official order and the starter class, and
+//! trove-client sees its containers in it: the bag, and the class inventory with every class's
+//! starter weapon (docs/gear-plan.md step 4); a class the player does not own is refused until it
+//! is bought, and a bought class rebuilds the player as a switch does, the class inventory kept
+//! and the weapon binding moved to the new class's; a switch gives the switcher and the others
+//! the same class components, the others without what only the owner gets. Every value is made
+//! up.
 
 mod support;
 
@@ -34,9 +37,25 @@ const ICEMAGE: i64 = 6;
 /// The entries of 0x14's per-class vectors: the exe's class enum has 18 classes.
 const CLASSES: usize = 18;
 /// The components a class switch rewrites, in the official update's order: the ability bar, the
-/// class inventory, the animation set, the rig, the equipment, the class progression, then the
-/// head's scale.
-const SWITCH_ORDER: [u64; 7] = [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178];
+/// animation set, the rig, the equipment, the class progression, then the head's scale. The
+/// class inventory stays as it is: every class's gear is held at once.
+const SWITCH_ORDER: [u64; 6] = [0x194, 0x52, 0x50, 0x84, 0x14, 0x178];
+/// The class inventory's slot of a class's weapon: `class × 6 + 3` (FACT, `FUN_1406492a0`).
+fn weapon_slot(class: i64) -> usize {
+    usize::try_from(class * 6 + 3).unwrap()
+}
+
+/// The global slot 0x84 binds a slot type to, in `component`'s field 0 (an equipment body or
+/// delta).
+fn binding(component: &ComponentView<'_>, slot_type: usize) -> Option<i64> {
+    match component.get(0, 0) {
+        Some(Val::List(bindings)) => match bindings.get(slot_type) {
+            Some(Val::Int(global)) => Some(*global),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// The synthetic builder with the knight as the starter class, so that classes are owned; the
 /// store sells the class page troved builds from its class table.
@@ -212,6 +231,33 @@ async fn a_built_player_enters_with_its_own_entity_and_the_rules_hold() {
         session.own_position().is_some(),
         "the client's own position"
     );
+    // trove-client sees its bag, 150 empty slots, and its class inventory: every class's starter
+    // weapon at its class's weapon slot, the starter class's bound.
+    let bag = session.own_container(0x196).expect("the bag");
+    assert_eq!(bag.len(), 150);
+    assert!(bag.iter().all(|slot| slot.item.is_none()));
+    let gear = session.own_container(0x1c0).expect("the class inventory");
+    assert_eq!(gear.len(), 108);
+    assert_eq!(
+        gear.iter().filter(|slot| slot.item.is_some()).count(),
+        CLASSES
+    );
+    let weapon = gear[weapon_slot(STARTER)]
+        .item
+        .as_ref()
+        .expect("the weapon");
+    assert!(weapon.0.contains("starterweapon"), "{}", weapon.0);
+    assert_eq!(gear[weapon_slot(STARTER)].count, 1);
+    let blocks = session.own_container(0x192).expect("the build bag");
+    assert_eq!(
+        blocks.iter().filter(|slot| slot.item.is_some()).count(),
+        troved::world::content::STARTER_BLOCKS.len()
+    );
+    let equipment = entity.component(0x84).expect("the equipment");
+    assert_eq!(
+        binding(equipment, 0),
+        Some(700 + i64::try_from(weapon_slot(STARTER)).unwrap())
+    );
 
     drop(session);
     harness.wait_for_sessions(0).await;
@@ -256,6 +302,11 @@ async fn a_bought_class_rebuilds_the_built_player() {
     let bar = prefab_ids(bought.component(0x194).unwrap());
     assert!(!bar.is_empty());
     assert!(bar.iter().all(|id| !entry_bar.contains(id)), "fresh ids");
+    // The weapon binding moves to the ice mage's weapon slot; the class inventory stays.
+    assert_eq!(
+        binding(bought.component(0x84).unwrap(), 0),
+        Some(700 + i64::try_from(weapon_slot(ICEMAGE)).unwrap())
+    );
     assert_eq!(replies(&tap), 1);
     switched(&mut a, ICEMAGE).await;
     assert_eq!(own_switches(&mut a, 200).await, [], "reported once");

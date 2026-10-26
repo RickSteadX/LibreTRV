@@ -129,11 +129,13 @@ use trove_codec::RawMessage;
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
 };
+use trove_world::inventory::{ContainerKind, resolve_global};
 use trove_world::wear::BlockTool;
 use trove_world::{
-    Block, BlockId, BlockPos, ClassId, EditApplied, EntityId, EntityIds, FlatWorlds, ObjectView,
-    Outgoing, PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId,
-    WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, provisional,
+    Block, BlockId, BlockPos, ClassId, EditApplied, EntityId, EntityIds, FlatWorlds,
+    InventoryError, InventoryRequest, ObjectView, Outgoing, PlayerSeed, Position, Progress,
+    Registry, RegistryOptions, Rotation, SessionId, WorldContent, WorldError, WorldEvent,
+    WorldFactory, WorldSpec, provisional,
 };
 
 use crate::protocol;
@@ -251,8 +253,8 @@ pub(crate) struct Join {
     /// The map-data connection's outbox ([`map_outbox`]); `None` for a puppet.
     pub(crate) map: Option<Outbox>,
     pub(crate) seat: Seat,
-    /// The ids of the entities its own entity embeds (its abilities, weapon and blocks), as its
-    /// own entity got them: the others' entity of it names the same
+    /// The ids of the entities its own entity's bar embeds (its abilities and chosen
+    /// collectables), as its own entity got them: the others' entity of it names the same
     /// ([`HubEntry::others_entity`]) until a class switch gives its new abilities fresh ones
     /// ([`ClassSwitch::ids`]).
     pub(crate) embedded: Vec<u64>,
@@ -437,6 +439,7 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         WorldEvent::RespawnAllowed { entity } | WorldEvent::PlayerRespawned { entity, .. } => {
             Some(entity.0)
         }
+        WorldEvent::InventoryChanged { player, .. } => Some(player.0),
         _ => None,
     }
 }
@@ -458,6 +461,8 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::PlayerDied { .. } => "player died",
         WorldEvent::RespawnAllowed { .. } => "respawn allowed",
         WorldEvent::PlayerRespawned { .. } => "player respawned",
+        WorldEvent::InventoryChanged { .. } => "inventory changed",
+        WorldEvent::PowerRankChanged { .. } => "power rank changed",
         _ => "other",
     }
 }
@@ -551,6 +556,7 @@ impl WorldHost {
             server: Actor::server(),
             hub_name,
             starter_class,
+            ..RegistryOptions::default()
         };
         let mut registry = Registry::new(world_content, factory, options, ids);
         let hub = registry.ensure_hub(store)?;
@@ -617,6 +623,12 @@ impl WorldHost {
         self.admins = admins.into_iter().collect();
     }
 
+    /// Forgets the inventory changes trove-world has not yet written for `account`
+    /// ([`Registry::discard_unsaved_items`]): before an admin resets its profile.
+    pub(crate) fn discard_unsaved_items(&mut self, account: AccountId) -> bool {
+        self.registry.discard_unsaved_items(account)
+    }
+
     /// The registry, for reads.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
@@ -670,6 +682,8 @@ impl WorldHost {
         let seed = PlayerSeed::new(join.account)
             .with_entity(join.entity)
             .with_max_health(self.player_health)
+            .with_base_power_rank(BaseStats::troved().power_rank())
+            .with_starter_items(self.entry.starter_items())
             .with_columns(join.map.is_some())
             .with_progress(self.stored_progress(store, join.account));
         let selected = self.stored_selections(store, join.account);
@@ -726,8 +740,8 @@ impl WorldHost {
     /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
     /// the name trove-world gave it (the account's display name, from the accounts table), its
     /// class (stored in `profile_meta`, or the starter) and position, the classes its account
-    /// owns, as wire numbers, its classes' progress and the collectables it chose. `None` when it
-    /// is in no world or its class has no wire number.
+    /// owns, as wire numbers, its classes' progress, the collectables it chose and what it holds
+    /// (`Registry::inventory`). `None` when it is in no world or its class has no wire number.
     pub(crate) fn player_profile(
         &self,
         store: &mut Store,
@@ -762,8 +776,64 @@ impl WorldHost {
                         .get(&session)
                         .map(|member| member.selected.clone())
                         .unwrap_or_default(),
+                )
+                .with_inventory(
+                    self.registry
+                        .inventory(session)
+                        .cloned()
+                        .unwrap_or_default(),
                 ),
         )
+    }
+
+    /// `session`'s player's inventory request (`crate::world::inventory`), as trove-world applies
+    /// it ([`Registry::inventory_request`]) at `now`: the slots that changed go to the player, and
+    /// those of the containers others are shown to the other players of its world, as the encode
+    /// table sends `InventoryChanged`; the registry writes the change at its next flush. A refused
+    /// request changes nothing and tells nobody (the client changed nothing of its own).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryError`], why nothing changed.
+    pub(crate) fn inventory_request(
+        &mut self,
+        session: SessionId,
+        request: InventoryRequest,
+        now: Instant,
+    ) -> Result<(), InventoryError> {
+        let unix_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let events = self
+            .registry
+            .inventory_request(session, request, now, unix_secs)?;
+        self.route(events, None);
+        Ok(())
+    }
+
+    /// Whether global inventory slot `slot` of `session`'s player holds an item of its build bag:
+    /// a block it can choose to place (`EquipItem`, `crate::world::game`).
+    pub(crate) fn holds_block(&self, session: SessionId, slot: i64) -> bool {
+        let Some((ContainerKind::Build, at)) = resolve_global(slot) else {
+            return false;
+        };
+        self.registry
+            .inventory(session)
+            .and_then(|inventory| inventory.container(ContainerKind::Build)?.get(at))
+            .is_some()
+    }
+
+    /// The equipment component's body (0x84) of `session`'s player whose chosen block is at
+    /// global inventory slot `placeable` ([`HubEntry::equipment`]): its bar's bindings and its
+    /// active class's gear. `None` when it is in no world or the builder fails, logged.
+    pub(crate) fn equipment(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+        placeable: Option<i64>,
+    ) -> Option<Vec<u8>> {
+        let profile = self.player_profile(store, session)?;
+        self.entry.equipment(&profile, placeable)
     }
 
     /// Takes a player out of its world (its connection ended). Saves happen as trove-world does

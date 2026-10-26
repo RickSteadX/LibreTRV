@@ -6,7 +6,9 @@
 //! ([`ComponentView::patch`]). [`EntityView`] frames an entity as `WORLD_LOCAL_PLAYER_LOADED`
 //! field 2 and the spawn messages carry it, [`UpdateView`] a bare run of delta components as
 //! `WORLD_ENTITY_UPDATE` field 1 and a form-A spawn's field 1 carry it (FACT,
-//! docs/research/protocol-map/entities.md sections 4 and 8). [`embedded`] lists the entities a
+//! docs/research/protocol-map/entities.md sections 4 and 8). [`ObjectView`] reads one object of a
+//! nested class that no component holds, as [`crate::ObjectBuilder`] writes it: the world
+//! definition `WORLD_DATA` field 1 carries, the store's book. [`embedded`] lists the entities a
 //! value embeds.
 //!
 //! The reader takes what came and says what it did not expect ([`Note`]): a component the schema
@@ -20,12 +22,14 @@
 //! [`Body`]: crate::Body
 
 use trove_content::binfab::{
-    self, DeltaEntry, Element, Failure, FailureKind, Object, Pointer, Value,
+    self, DeltaEntry, Element, Failure, FailureKind, Field, Object, Pointer, Value,
 };
 use trove_content::varint::{self, VarintError, unzigzag, zigzag};
 
 use crate::body::{EmbeddedEntity, Obj, Val};
-use crate::schema::{ComponentDef, ElementDef, FieldDef, FieldType, Schema};
+use crate::schema::{
+    ClassDef, ComponentDef, Expect, FieldDef, FieldType, POLYMORPHIC, Schema, container_element,
+};
 
 /// Embedded entities are searched for further embedded entities this deep, as trovecap's scan and
 /// the profile template follow them.
@@ -45,6 +49,14 @@ pub enum ReadError {
         /// Where and why the grammar stopped, counted from the start of the body.
         failure: Failure,
     },
+    /// An object of a nested class stops before its end ([`ObjectView`]).
+    #[error("class {class:?}: {failure}")]
+    Object {
+        /// The class the object was read as.
+        class: String,
+        /// Where and why the grammar stopped, counted from the start of the object.
+        failure: Failure,
+    },
 }
 
 /// Something in a body the schema does not lead the reader to expect. A note never stops the
@@ -53,6 +65,9 @@ pub enum ReadError {
 pub enum Note {
     /// The schema has no such component: every field is read by its wire type.
     UnknownComponent,
+    /// The schema has no class of the name an [`ObjectView`] was given: every field is read by
+    /// its wire type.
+    UnknownClass,
     /// A section past the class's last (a class that reflects no field has one, empty); its
     /// fields are read by their wire types.
     ExtraSection(usize),
@@ -71,7 +86,9 @@ pub enum Note {
         /// The field number.
         num: u64,
     },
-    /// A field whose value, or a part of it, does not fit the field's type or a nested class:
+    /// A field whose value, or a part of it, does not fit the field's type or a nested class, a
+    /// container's element tag among them where the client's reader takes only one (FACT, the
+    /// array, objectarray and map readers of docs/research/protocol-map/encoding.md section 3):
     /// that part is read by its wire type.
     Mistyped {
         /// The section.
@@ -254,33 +271,13 @@ impl<'a> ComponentView<'a> {
 
     /// The first field `num` of section `section` and what the schema expects of it.
     fn lookup(&self, section: usize, num: u64) -> Option<(&Value<'a>, Expect<'static>)> {
-        let value = self.sections.get(section)?.get(num)?;
-        let expect = self
-            .def
-            .and_then(|def| def.field(section, num))
-            .map_or_else(Expect::default, Expect::field);
-        Some((value, expect))
+        lookup(self.defs(), &self.sections, section, num)
     }
 
     /// The one section that holds field `num`: in the schema, or for a field it does not know in
     /// the body.
     fn section_of(&self, num: u64) -> Option<usize> {
-        let in_schema: Vec<usize> = self.def.map_or_else(Vec::new, |def| {
-            (0..def.sections.len())
-                .filter(|&i| def.field(i, num).is_some())
-                .collect()
-        });
-        let holders = if in_schema.is_empty() {
-            (0..self.sections.len())
-                .filter(|&i| self.sections[i].get(num).is_some())
-                .collect()
-        } else {
-            in_schema
-        };
-        match holders.as_slice() {
-            [one] => Some(*one),
-            _ => None,
-        }
+        section_of(self.defs(), &self.sections, num)
     }
 
     /// The notes of the body, in body order.
@@ -289,45 +286,192 @@ impl<'a> ComponentView<'a> {
         if self.def.is_none() {
             notes.push(Note::UnknownComponent);
         }
-        for (section, object) in self.sections.iter().enumerate() {
-            // A class that reflects no field (no section in the schema) writes one END (FACT,
-            // docs/research/protocol-map/entities.md section 2), so its first section is its own.
-            let extra = self
-                .def
-                .is_some_and(|def| section >= def.sections.len().max(1));
-            if extra {
-                notes.push(Note::ExtraSection(section));
-            }
-            let mut ranks = Ranks::default();
-            for field in &object.fields {
-                let num = field.number;
-                let rank = ranks.next(num);
-                let def = self
-                    .def
-                    .and_then(|def| nth_field(&def.sections, section, num, rank));
-                if self.def.is_some() && def.is_none() && !extra {
-                    notes.push(Note::UnknownField { section, num });
-                }
-                if def.is_some_and(FieldDef::never_sent) {
-                    notes.push(Note::NeverSent { section, num });
-                }
-                let expect = def.map_or_else(Expect::default, Expect::field);
-                let mut flags = Flags::default();
-                if field.value.is_delta() {
-                    patch(&field.value, expect, &mut flags);
-                } else {
-                    read(&field.value, expect, &mut flags);
-                }
-                if flags.mistyped {
-                    notes.push(Note::Mistyped { section, num });
-                }
-                if flags.unreadable {
-                    notes.push(Note::Unreadable { section, num });
-                }
-            }
-        }
+        notes.extend(check_sections(self.defs(), &self.sections));
         notes
     }
+
+    fn defs(&self) -> Option<&'static [Vec<FieldDef>]> {
+        self.def.map(|def| def.sections.as_slice())
+    }
+}
+
+/// One object of a nested class read against the schema: the reader beside
+/// [`crate::ObjectBuilder`], for objects no component holds, such as the world definition
+/// `WORLD_DATA` field 1 carries (docs/research/w2-zone-layout-and-map.md section 2). It notes what
+/// it does not expect as [`ComponentView`] does.
+#[derive(Debug, Clone)]
+pub struct ObjectView<'a> {
+    class: String,
+    bytes: &'a [u8],
+    def: Option<&'static ClassDef>,
+    sections: Vec<Object<'a>>,
+    notes: Vec<Note>,
+}
+
+impl<'a> ObjectView<'a> {
+    /// Reads `bytes` as one object of the schema's class `class`: its sections, each closed by
+    /// END.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Object`] where the grammar of [`binfab::parse_sections`] stops.
+    pub fn parse(class: &str, bytes: &'a [u8]) -> Result<Self, ReadError> {
+        let doc = binfab::parse_sections(bytes);
+        if let Some(failure) = doc.failure {
+            return Err(ReadError::Object {
+                class: class.to_owned(),
+                failure,
+            });
+        }
+        let mut view = Self {
+            class: class.to_owned(),
+            bytes,
+            def: Schema::get().class(class),
+            sections: doc.sections,
+            notes: Vec::new(),
+        };
+        if view.def.is_none() {
+            view.notes.push(Note::UnknownClass);
+        }
+        view.notes
+            .extend(check_sections(view.defs(), &view.sections));
+        Ok(view)
+    }
+
+    /// The class the object was read as.
+    pub fn class(&self) -> &str {
+        &self.class
+    }
+
+    /// The object as it came.
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The class in the schema, if it has one.
+    pub fn def(&self) -> Option<&'static ClassDef> {
+        self.def
+    }
+
+    /// The object's sections as the binfab tree.
+    pub fn sections(&self) -> &[Object<'a>] {
+        &self.sections
+    }
+
+    /// The numbers of the fields section `section` holds, in object order.
+    pub fn fields(&self, section: usize) -> Vec<u64> {
+        self.sections
+            .get(section)
+            .map(|object| object.fields.iter().map(|f| f.number).collect())
+            .unwrap_or_default()
+    }
+
+    /// Field `num` of section `section` as its type reads it, as [`ComponentView::get`] does.
+    pub fn get(&self, section: usize, num: u64) -> Option<Val> {
+        let (value, expect) = lookup(self.defs(), &self.sections, section, num)?;
+        read(value, expect, &mut Flags::default())
+    }
+
+    /// Field `num` of the one section that has it, as [`ComponentView::field`] reads it.
+    pub fn field(&self, num: u64) -> Option<Val> {
+        self.get(section_of(self.defs(), &self.sections, num)?, num)
+    }
+
+    /// The whole object as its class reads it, every section; `None` when no [`Val`] holds a
+    /// part of it ([`Note::Unreadable`]).
+    pub fn to_obj(&self) -> Option<Obj> {
+        obj(
+            &self.sections,
+            self.def.map(|_| self.class.as_str()),
+            &mut Flags::default(),
+        )
+    }
+
+    /// What the object holds that the schema does not lead the reader to expect, in object order;
+    /// empty for every object [`crate::ObjectBuilder`] writes.
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+
+    fn defs(&self) -> Option<&'static [Vec<FieldDef>]> {
+        self.def.map(|def| def.sections.as_slice())
+    }
+}
+
+/// The first field `num` of section `section` of `sections` and what `defs`, the class's
+/// sections, expect of it.
+fn lookup<'v, 'a>(
+    defs: Option<&'static [Vec<FieldDef>]>,
+    sections: &'v [Object<'a>],
+    section: usize,
+    num: u64,
+) -> Option<(&'v Value<'a>, Expect<'static>)> {
+    let value = sections.get(section)?.get(num)?;
+    let expect = defs
+        .and_then(|defs| defs.get(section)?.iter().find(|f| f.num == num))
+        .map_or_else(Expect::default, Expect::field);
+    Some((value, expect))
+}
+
+/// The one section that holds field `num`: in `defs`, or for a field they do not know in
+/// `sections`.
+fn section_of(defs: Option<&[Vec<FieldDef>]>, sections: &[Object<'_>], num: u64) -> Option<usize> {
+    let in_schema: Vec<usize> = defs.map_or_else(Vec::new, |defs| {
+        (0..defs.len())
+            .filter(|&i| defs[i].iter().any(|f| f.num == num))
+            .collect()
+    });
+    let holders = if in_schema.is_empty() {
+        (0..sections.len())
+            .filter(|&i| sections[i].get(num).is_some())
+            .collect()
+    } else {
+        in_schema
+    };
+    match holders.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+/// The notes of `sections` read against `defs`, a class's sections (`None` when the schema has no
+/// class for them), in order.
+fn check_sections(defs: Option<&'static [Vec<FieldDef>]>, sections: &[Object<'_>]) -> Vec<Note> {
+    let mut notes = Vec::new();
+    for (section, object) in sections.iter().enumerate() {
+        // A class that reflects no field (no section in the schema) writes one END (FACT,
+        // docs/research/protocol-map/entities.md section 2), so its first section is its own.
+        let extra = defs.is_some_and(|defs| section >= defs.len().max(1));
+        if extra {
+            notes.push(Note::ExtraSection(section));
+        }
+        let mut ranks = Ranks::default();
+        for field in &object.fields {
+            let num = field.number;
+            let rank = ranks.next(num);
+            let def = defs.and_then(|defs| nth_field(defs, section, num, rank));
+            if defs.is_some() && def.is_none() && !extra {
+                notes.push(Note::UnknownField { section, num });
+            }
+            if def.is_some_and(FieldDef::never_sent) {
+                notes.push(Note::NeverSent { section, num });
+            }
+            let expect = def.map_or_else(Expect::default, Expect::field);
+            let mut flags = Flags::default();
+            if field.value.is_delta() {
+                patch(&field.value, expect, &mut flags);
+            } else {
+                read(&field.value, expect, &mut flags);
+            }
+            if flags.mistyped {
+                notes.push(Note::Mistyped { section, num });
+            }
+            if flags.unreadable {
+                notes.push(Note::Unreadable { section, num });
+            }
+        }
+    }
+    notes
 }
 
 /// An entity read against the schema, its bodies whole: `[kind][zigzag id][uleb length]` and the
@@ -596,39 +740,6 @@ fn uleb(data: &[u8], pos: &mut usize) -> Result<u64, Failure> {
     Ok(value)
 }
 
-/// What the schema expects of a value: a field's or an element's type, element and class.
-#[derive(Debug, Clone, Copy, Default)]
-struct Expect<'s> {
-    /// The type, `None` where the schema has none: the value is read by its wire type.
-    kind: Option<FieldType>,
-    /// A container's element.
-    element: Option<&'s ElementDef>,
-    /// An object's class.
-    class: Option<&'s str>,
-}
-
-impl<'s> Expect<'s> {
-    fn field(def: &'s FieldDef) -> Self {
-        Self {
-            kind: known(def.kind),
-            element: def.element.as_ref(),
-            class: def.class.as_deref(),
-        }
-    }
-
-    fn element(def: Option<&'s ElementDef>) -> Self {
-        def.map_or_else(Self::default, |def| Self {
-            kind: known(def.kind),
-            element: None,
-            class: def.class.as_deref(),
-        })
-    }
-}
-
-fn known(kind: FieldType) -> Option<FieldType> {
-    (kind != FieldType::Unknown).then_some(kind)
-}
-
 /// What reading one field met: a part that does not fit its type, a part no [`Val`] holds.
 #[derive(Debug, Default)]
 struct Flags {
@@ -641,7 +752,7 @@ struct Flags {
 /// (`flags.unreadable`).
 fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val> {
     use FieldType as T;
-    if expect.kind.is_some_and(|kind| !fits(kind, value)) {
+    if expect.kind.is_some_and(|kind| !fits(kind, value)) || !element_fits(expect, value) {
         flags.mistyped = true;
         return read(value, Expect::default(), flags);
     }
@@ -759,21 +870,57 @@ fn fits(kind: FieldType, value: &Value<'_>) -> bool {
     }
 }
 
+/// Whether a container's element tag is the one the client's reader takes for the field `expect`
+/// describes ([`container_element`]); true for any other value, and where the schema does not
+/// say.
+fn element_fits(expect: Expect<'_>, value: &Value<'_>) -> bool {
+    let tag = match value {
+        Value::Vector { element, .. }
+        | Value::VectorDelta { element, .. }
+        | Value::Map { element, .. }
+        | Value::MapDelta { element, .. }
+        | Value::IntMap { element, .. }
+        | Value::IntMapDelta { element, .. }
+        | Value::StringMap { element, .. }
+        | Value::StringMapDelta { element, .. } => element,
+        _ => return true,
+    };
+    container_element(expect.kind, expect.element).is_none_or(|want| *tag == want)
+}
+
 /// An object's sections, read by its class where the schema has the class's layout. A nested
 /// class with no section in the schema lacks one because the export did not read it:
 /// `class_unknown`, the export's name for a class it did not resolve, and classes such as
 /// `TinyQuestsComponent.ActiveTinyQuest`, whose fields components.md and the mockups list. Every
 /// field is kept, a repeated number too ([`nth_field`]); [`Obj::get`] gives the first.
+///
+/// A polymorphicobject whose f0 names a class of the schema has f1 read as that class
+/// ([`polymorphic`]).
 fn obj(sections: &[Object<'_>], class: Option<&str>, flags: &mut Flags) -> Option<Obj> {
+    if class == Some(POLYMORPHIC)
+        && let Some(held) = polymorphic(sections)
+    {
+        let inner = obj_of(&held.parts, Some(held.class), flags)?;
+        let mut out = Obj::new();
+        out.put(0, 0, Val::Str(held.class.to_owned()));
+        out.put(0, 1, Val::Obj(inner));
+        return Some(out);
+    }
+    let parts: Vec<&[Field<'_>]> = sections.iter().map(|s| s.fields.as_slice()).collect();
+    obj_of(&parts, class, flags)
+}
+
+/// An object's sections, given as their fields, read by its class as [`obj`] reads them.
+fn obj_of(parts: &[&[Field<'_>]], class: Option<&str>, flags: &mut Flags) -> Option<Obj> {
     let def = class
         .and_then(|name| Schema::get().class(name))
         .filter(|def| !def.sections.is_empty());
     let mut out = Obj {
-        sections: vec![Vec::new(); sections.len().max(1)],
+        sections: vec![Vec::new(); parts.len().max(1)],
     };
-    for (i, section) in sections.iter().enumerate() {
+    for (i, fields) in parts.iter().enumerate() {
         let mut ranks = Ranks::default();
-        for field in &section.fields {
+        for field in *fields {
             let rank = ranks.next(field.number);
             let expect = match def.map(|def| nth_field(&def.sections, i, field.number, rank)) {
                 Some(Some(def)) => Expect::field(def),
@@ -788,6 +935,44 @@ fn obj(sections: &[Object<'_>], class: Option<&str>, flags: &mut Flags) -> Optio
         }
     }
     Some(out)
+}
+
+/// The object a polymorphicobject's f1 holds, and the class its f0 names.
+struct Held<'v, 'a> {
+    class: &'v str,
+    parts: Vec<&'v [Field<'a>]>,
+}
+
+/// A polymorphicobject's f1 as the client reads it, from the sections the tree reader makes of the
+/// polymorphicobject. The client reads f1 as every section of the class f0 names (FACT,
+/// [`POLYMORPHIC`]); the tree reader, which knows no class, ends f1 at its first END, so the fields
+/// of the named class's second section land in the polymorphicobject's first section after f1,
+/// those of each further section in a section of the polymorphicobject's own, and its own END
+/// closes one more, empty (OBSERVED: the requirements of the atlas, docs/research/
+/// w1-world-change-and-atlas.md section 5). `None` when the sections are not of that form or f0
+/// names no class of the schema.
+fn polymorphic<'v, 'a>(sections: &'v [Object<'a>]) -> Option<Held<'v, 'a>> {
+    let (first, later) = sections.split_first()?;
+    let [f0, f1, rest @ ..] = first.fields.as_slice() else {
+        return None;
+    };
+    let (0, 1, Value::Bytes(name), Value::Object(base)) =
+        (f0.number, f1.number, &f0.value, &f1.value)
+    else {
+        return None;
+    };
+    let class = std::str::from_utf8(name).ok()?;
+    let def = Schema::get().class(class)?;
+    let mut parts = vec![base.fields.as_slice()];
+    match later.split_last() {
+        None if rest.is_empty() => {}
+        Some((last, middle)) if last.fields.is_empty() => {
+            parts.push(rest);
+            parts.extend(middle.iter().map(|s| s.fields.as_slice()));
+        }
+        _ => return None,
+    }
+    (parts.len() <= def.sections.len().max(1)).then_some(Held { class, parts })
 }
 
 /// The `rank`-th field numbered `num` of section `section` (0 the first). A class may list a
@@ -829,12 +1014,13 @@ impl Ranks {
 
 /// A container in delta form as a [`Patch`], its elements read as `expect`'s element.
 fn patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Patch> {
-    let expect = if expect.kind.is_some_and(|kind| !fits(kind, value)) {
-        flags.mistyped = true;
-        Expect::default()
-    } else {
-        expect
-    };
+    let expect =
+        if expect.kind.is_some_and(|kind| !fits(kind, value)) || !element_fits(expect, value) {
+            flags.mistyped = true;
+            Expect::default()
+        } else {
+            expect
+        };
     let element = Expect::element(expect.element);
     let (count, keyed): (u64, Vec<(u64, &DeltaEntry<'_>)>) = match value {
         Value::VectorDelta { count, entries, .. } => {
@@ -912,7 +1098,7 @@ fn prefab(payload: &[u8]) -> Option<Val> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Body, BuildError, EntityBuilder, wires};
+    use crate::{Body, BuildError, EntityBuilder, ObjectBuilder, wires};
 
     // The delta forms troved sends today, copied from crates/troved/src/protocol/, where steps
     // 2.2 and 2.3 replace them: OBSERVED forms of the official server already in the repository
@@ -1019,13 +1205,17 @@ mod tests {
             wires::TRANSFORM,
             &[(0, 6, Val::Floats(vec![0.0, 0.6, 0.0, 0.8]))],
         );
-        // A string map; format strings as one string and as a list.
+        // A string map, of objects as the client reads them; format strings as one string and
+        // as a list.
         reads_back(
             0x52,
             &[(
                 0,
                 4,
-                Val::StrMap(vec![("zq_a".into(), Val::Str("x".into()))]),
+                Val::StrMap(vec![(
+                    "zq_a".into(),
+                    Val::Obj(Obj::new().with(0, Val::Str("x".into()))),
+                )]),
             )],
         );
         reads_back(
@@ -1659,5 +1849,207 @@ mod tests {
                 }
             )]
         );
+    }
+
+    /// A made-up world definition: its id, seed, cell seeds, level and spawn, and a scenario of
+    /// one zone.
+    fn world_definition() -> ObjectBuilder {
+        let mut zone = ObjectBuilder::new("ScenarioObjective").unwrap();
+        zone.set(0, Val::Str("$Zq_zone".into()))
+            .unwrap()
+            .set(3, Val::Ints(vec![2, 5]))
+            .unwrap()
+            .set(4, Val::Int(0))
+            .unwrap()
+            .set(11, Val::Color(0xff10_2030))
+            .unwrap()
+            .set(14, Val::Bool(false))
+            .unwrap()
+            .set(17, Val::List(vec![Val::Str("zq".into())]))
+            .unwrap()
+            .set(27, Val::List(Vec::new()))
+            .unwrap();
+        let mut scenario = ObjectBuilder::new("Scenario").unwrap();
+        scenario
+            .set(2, Val::List(vec![zone.into_val()]))
+            .unwrap()
+            .set(5, Val::Floats(vec![120.0, 120.0]))
+            .unwrap()
+            .set(10, Val::Int(12))
+            .unwrap()
+            .set(12, Val::F32(0.5))
+            .unwrap()
+            .set(19, Val::Str("$Zq_world".into()))
+            .unwrap();
+        let mut world = ObjectBuilder::new("class_14094d980").unwrap();
+        world
+            .set(0, Val::I64(-80_007))
+            .unwrap()
+            .set(4, Val::Int(-7))
+            .unwrap()
+            .set(8, scenario.into_val())
+            .unwrap()
+            .set(13, Val::Bool(true))
+            .unwrap()
+            .set(14, Val::Int(2))
+            .unwrap()
+            .set(15, Val::Ints(vec![10, -1, -20]))
+            .unwrap();
+        world
+    }
+
+    #[test]
+    fn objects_of_nested_classes_read_back_as_built() {
+        let world = world_definition();
+        let bytes = world.encode();
+        let view = ObjectView::parse("class_14094d980", &bytes).unwrap();
+        assert_eq!(view.notes(), []);
+        assert_eq!(view.class(), "class_14094d980");
+        assert!(view.def().is_some());
+        assert_eq!(view.bytes(), &bytes[..]);
+        assert_eq!(view.fields(0), [0, 4, 8, 13, 14, 15]);
+        for num in [0, 4, 8, 13, 14, 15] {
+            assert_eq!(view.field(num).as_ref(), world.get(0, num), "f{num}");
+        }
+        assert_eq!(
+            view.to_obj(),
+            Some(world.into_val()).and_then(|v| match v {
+                Val::Obj(obj) => Some(obj),
+                _ => None,
+            })
+        );
+        assert_eq!(binfab::encode_sections(view.sections()), bytes);
+    }
+
+    #[test]
+    fn element_tags_the_client_refuses_are_noted() {
+        let vector = |number: u64, element: Element| Field {
+            number,
+            value: Value::Vector {
+                items: Vec::new(),
+                element,
+                header_extra: 0,
+            },
+        };
+        let map = |number: u64, element: Element| Field {
+            number,
+            value: Value::Map {
+                entries: Vec::new(),
+                element,
+                header_extra: 0,
+            },
+        };
+        // Scenario f31 holds enums, f24 strings, f2 zones and f28 a map of objects: the client's
+        // readers fail each under another tag (FACT, container_element).
+        let wrong = Object {
+            fields: vec![
+                vector(2, Element::Scalar(0x0)),
+                vector(24, Element::Scalar(0x0)),
+                map(28, Element::Scalar(0x8)),
+                vector(31, Element::Scalar(0x8)),
+            ],
+        };
+        let bytes = binfab::encode_sections(&[wrong]);
+        let view = ObjectView::parse("Scenario", &bytes).unwrap();
+        let mistyped = |num| Note::Mistyped { section: 0, num };
+        assert_eq!(
+            view.notes(),
+            [mistyped(2), mistyped(24), mistyped(28), mistyped(31)]
+        );
+        let right = Object {
+            fields: vec![
+                vector(2, Element::Composite(2)),
+                vector(24, Element::Scalar(0x8)),
+                map(28, Element::Composite(2)),
+                vector(31, Element::Scalar(0x0)),
+            ],
+        };
+        let bytes = binfab::encode_sections(&[right]);
+        assert_eq!(ObjectView::parse("Scenario", &bytes).unwrap().notes(), []);
+    }
+
+    #[test]
+    fn a_polymorphic_object_reads_as_the_class_its_f0_names() {
+        // portaldata f29 with one requirement in the form the tree reader makes of the official
+        // bytes: f0 the class's name, f1 the requirement's base section (empty), then its own
+        // section's fields, f0 3 and f1 false, in the holder's first section, and the holder's
+        // END closing an empty second one.
+        let holder = |name: &'static [u8]| {
+            Value::Sections(vec![
+                Object {
+                    fields: vec![
+                        Field {
+                            number: 0,
+                            value: Value::Bytes(name),
+                        },
+                        Field {
+                            number: 1,
+                            value: Value::Object(Object { fields: Vec::new() }),
+                        },
+                        Field {
+                            number: 0,
+                            value: Value::Varint(6),
+                        },
+                        Field {
+                            number: 1,
+                            value: Value::Varint(0),
+                        },
+                    ],
+                },
+                Object { fields: Vec::new() },
+            ])
+        };
+        let portal = |name: &'static [u8]| {
+            binfab::encode_sections(&[Object {
+                fields: vec![Field {
+                    number: 29,
+                    value: Value::Vector {
+                        items: vec![holder(name)],
+                        element: Element::Composite(2),
+                        header_extra: 0,
+                    },
+                }],
+            }])
+        };
+        let bytes = portal(b"ZoneRankPowerRank");
+        let view = ObjectView::parse("portaldata", &bytes).unwrap();
+        assert_eq!(view.notes(), []);
+        let level = Obj {
+            sections: vec![Vec::new(), vec![(0, Val::Int(3)), (1, Val::Bool(false))]],
+        };
+        let requirement = Val::Obj(
+            Obj::new()
+                .with(0, Val::Str("ZoneRankPowerRank".into()))
+                .with(1, Val::Obj(level)),
+        );
+        assert_eq!(view.get(0, 29), Some(Val::List(vec![requirement.clone()])));
+        // The builder writes the same bytes.
+        let mut built = ObjectBuilder::new("portaldata").unwrap();
+        built.set(29, Val::List(vec![requirement])).unwrap();
+        assert_eq!(built.encode(), bytes);
+
+        // Named a class of one section, the same holder does not fit: read as it came, noted.
+        let bytes = portal(b"timepoint");
+        let view = ObjectView::parse("portaldata", &bytes).unwrap();
+        assert_eq!(
+            view.notes(),
+            [Note::Mistyped {
+                section: 0,
+                num: 29
+            }]
+        );
+    }
+
+    #[test]
+    fn an_object_of_no_class_reads_by_its_wire_types() {
+        let bytes = world_definition().encode();
+        let view = ObjectView::parse("ZqNoSuchClass", &bytes).unwrap();
+        assert_eq!(view.notes(), [Note::UnknownClass]);
+        assert_eq!(view.get(0, 14), Some(Val::Int(2)));
+        assert!(view.def().is_none());
+        assert!(matches!(
+            ObjectView::parse("Scenario", &bytes[..bytes.len() - 1]),
+            Err(ReadError::Object { class, .. }) if class == "Scenario"
+        ));
     }
 }

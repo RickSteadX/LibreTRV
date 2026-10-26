@@ -100,9 +100,9 @@ pub enum AccountCommand {
         name: Option<DisplayName>,
     },
     /// Wipe an account's profile (characters, inventory, collections and owned classes,
-    /// profile metadata) after snapshotting it; its next login starts from the generic profile
-    /// with the starter class. Cornerstones are kept; refused while the account is online.
-    /// Requires --yes.
+    /// profile metadata, held items) after snapshotting it; its next login starts from the
+    /// generic profile with the starter class. Cornerstones are kept; refused while the account
+    /// is online. Requires --yes.
     ResetProfile {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]

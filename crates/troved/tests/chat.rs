@@ -16,7 +16,7 @@ use trove_codec::Message;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_entity::{Change, UpdateView, Val, wires};
 use troved::protocol::{self, FAE, SPIDER};
-use troved::world::content::{BASIC_ATTACK, BIRTH_COMPONENTS, HUB_TAG, MOB_HEALTH, MobCatalog};
+use troved::world::content::{BIRTH_COMPONENTS, HUB_TAG, MobCatalog};
 
 use support::*;
 
@@ -57,10 +57,19 @@ fn placed(at: [f32; 3], offset: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// A birth read through trove-entity's reader: the eight components of the captured births in
-/// their order, the position, the basic attack built from its prefab with the id after the mob's,
-/// the home block under the mob, a yaw, the hub's tag and the health (docs/refactor.md step 4.2).
-fn check_birth(birth: &Birth) {
+/// The mob table's entry named `name`.
+fn mob_named(name: &str) -> &'static protocol::Mob {
+    protocol::mobs()
+        .iter()
+        .find(|mob| mob.name == name)
+        .unwrap_or_else(|| panic!("{name} is in the mob table"))
+}
+
+/// A birth of `mob` read through trove-entity's reader: the eight components of the captured
+/// births in their order, the position, the mob's attack built from its prefab with the id after
+/// the mob's, the home block under the mob, a yaw, the hub's tag and the mob's health
+/// (docs/refactor.md step 4.2).
+fn check_birth(birth: &Birth, mob: &protocol::Mob) {
     let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
     assert_eq!(view.wires().collect::<Vec<_>>(), BIRTH_COMPONENTS);
     let get = |wire, num| view.component(wire).and_then(|c| c.get(0, num));
@@ -80,7 +89,7 @@ fn check_birth(birth: &Birth) {
     let Some(Val::Prefab { path, id, .. }) = slot.get(0, 0) else {
         panic!("an ability built from its prefab: {slot:?}");
     };
-    assert_eq!((path.as_str(), *id), (BASIC_ATTACK, ability));
+    assert_eq!((path.as_str(), *id), (mob.ability, ability));
     let home: Vec<i64> = birth.position.iter().map(|v| v.floor() as i64).collect();
     assert_eq!(get(wires::AI, 15), Some(Val::Ints(home)));
     assert!(matches!(get(wires::AI, 26), Some(Val::F32(_))));
@@ -88,7 +97,10 @@ fn check_birth(birth: &Birth) {
         get(wires::TAGS, 1),
         Some(Val::List(vec![Val::Str(HUB_TAG.to_owned())]))
     );
-    assert_eq!(get(wires::HEALTH, 22), Some(Val::F64(MOB_HEALTH)));
+    assert_eq!(
+        get(wires::HEALTH, 22),
+        Some(Val::F64(f64::from(mob.health)))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -144,7 +156,9 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         "Spawned 2 fae beside you, shown to 2 player(s) here."
     );
     let births = expect_births(&mut watcher.world, 2).await;
-    births.iter().for_each(check_birth);
+    for birth in &births {
+        check_birth(birth, mob_named("fae"));
+    }
     assert_eq!(expect_births(&mut admin.world, 2).await, births);
     let fae: Vec<(u64, String, [f32; 3])> = births
         .into_iter()
@@ -166,7 +180,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         "Spawned 1 tortoise beside you, shown to 2 player(s) here."
     );
     let born = expect_births(&mut watcher.world, 1).await;
-    check_birth(&born[0]);
+    check_birth(&born[0], mob_named("tortoise"));
     let tortoise: Vec<(u64, String, [f32; 3])> = born
         .into_iter()
         .map(|birth| (birth.entity, birth.asset_path, birth.position))
@@ -516,7 +530,7 @@ async fn the_installs_mobs_are_born_well_formed() {
         let births = expect_births(&mut watcher.world, 2).await;
         for birth in &births {
             assert_eq!(birth.asset_path, mob.asset_path);
-            check_birth(birth);
+            check_birth(birth, mob);
         }
         let entities: Vec<u64> = births.iter().map(|birth| birth.entity).collect();
         assert_eq!(expect_activations(&mut watcher.world, 2).await, entities);

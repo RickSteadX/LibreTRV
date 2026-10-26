@@ -73,7 +73,7 @@ use zeroize::Zeroize;
 use super::actions::{self, Actions};
 use super::content::{HubEntry, PlayerProfile};
 use super::host::{self, ClassRefusal, ClassSwitch, Join, TickGate};
-use super::{Instance, log_end, net_event, shop};
+use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
 use crate::sessions::{WorldGrant, WorldRefusal};
@@ -393,8 +393,8 @@ async fn handle(
 /// The player enters its world at `WORLD_READY`: trove-world takes it in, then the hub entry's
 /// messages after `WORLD_READY` (`WORLD_LOCAL_PLAYER_LOADED` among them) and the players already
 /// there go out. The own entity troved builds into the entry gets the player as trove-world took
-/// it in (name, class, position, owned classes) and fresh entity ids for what it embeds (its
-/// abilities, weapon and blocks).
+/// it in (name, class, position, owned classes, what it holds) and fresh entity ids for what its
+/// ability bar embeds (its abilities and chosen collectables).
 async fn enter(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -402,7 +402,7 @@ async fn enter(
     outbox: host::Outbox,
 ) -> Result<(), ConnError> {
     let shared = player.shared;
-    // The own entity's embedded entities (its abilities, weapon and blocks) get their ids before
+    // The own entity's bar entities (its abilities and chosen collectables) get their ids before
     // the join, so that the others' view of the player names the same ones.
     let embedded: Vec<u64> = (0..shared.hub_entry.embedded_entities())
         .map(|_| shared.next_entity_id())
@@ -462,8 +462,9 @@ async fn enter(
 }
 
 /// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
-/// its class, the game actions go to [`super::actions`], anything else is logged by name and
-/// parameter kinds and ignored. Parameter values are never logged: they can hold player names.
+/// its class, the inventory requests go to the world host ([`inventory_event`]), the game actions
+/// to [`super::actions`], anything else is logged by name and parameter kinds and ignored.
+/// Parameter values are never logged: they can hold player names.
 async fn net_event(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -491,6 +492,10 @@ async fn net_event(
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
         net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
         net_event::EQUIP => equip(player, entry, &event, &name).await,
+        held if inventory::INVENTORY_EVENTS.contains(&held) => {
+            inventory_event(player, entry, &event, &name).await;
+            Ok(())
+        }
         store if shop::STORE_EVENTS.contains(&store) => {
             store_event(player, conn, entry, &event, &name).await
         }
@@ -555,27 +560,20 @@ async fn game_action(
     if event.event_name == net_event::SET_MODE
         && params.first().and_then(net_event::Param::as_i64) == Some(0)
         && entry.placeable.take().is_some()
-        && let Some(class) = entry.class
+        && entry.class.is_some()
     {
-        let level = class_level(player).await;
-        if let Some(body) = player.shared.hub_entry.equipment_at(class, level, None) {
+        let session = player.session;
+        let body = player
+            .shared
+            .store
+            .call_world(move |store, world| world.equipment(store, session, None))
+            .await;
+        if let Ok(Some(body)) = body {
             conn.send_all(&[equipment_update(player.entity.0, body)])
                 .await?;
         }
     }
     Ok(())
-}
-
-/// The level of the player's active class, which lays out its abilities and so its bindings
-/// (`trove_world::progress`): the world host's; the start level when the host is gone.
-async fn class_level(player: &Player<'_>) -> u64 {
-    let session = player.session;
-    player
-        .shared
-        .store
-        .call_world(move |_, world| world.level(session))
-        .await
-        .unwrap_or(1)
 }
 
 /// `WORLD_ENTITY_UPDATE` of `entity` with the whole equipment component `body`
@@ -665,10 +663,11 @@ async fn movement(
         .await
 }
 
-/// `EquipItem (int global slot)`: the player chose the item in that inventory slot. A block of its
-/// block inventory becomes its Placeable binding and the player gets its equipment component with
-/// it (FACT: the client only asks, the authority writes 0x84; `FUN_1407c13f0`,
-/// docs/research/protocol-map/player-build.md section 2.5). Anything else is noted and ignored.
+/// `EquipItem (int global slot)`: the player chose the item in that inventory slot. An item of its
+/// build bag becomes its Placeable binding and the player gets its equipment component with it
+/// (FACT: the client only asks, the authority writes 0x84; `FUN_1407c13f0`,
+/// docs/research/protocol-map/player-build.md section 2.5), as the world host holds the player's
+/// items ([`host::WorldHost::holds_block`]). Anything else is noted and ignored.
 async fn equip_item(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -683,8 +682,7 @@ async fn equip_item(
             None
         }
     };
-    let hub_entry = &player.shared.hub_entry;
-    let (Some(slot), Some(class)) = (slot, entry.class) else {
+    let (Some(slot), Some(_)) = (slot, entry.class) else {
         note_event(
             entry,
             name,
@@ -692,23 +690,105 @@ async fn equip_item(
         );
         return Ok(());
     };
-    if !hub_entry.holds_block(slot) {
-        note_event(
-            entry,
-            name,
-            "EquipItem of an item troved does not equip; ignored",
-        );
-        return Ok(());
-    }
-    let level = class_level(player).await;
-    let Some(body) = hub_entry.equipment_at(class, level, Some(slot)) else {
-        return Ok(());
+    let session = player.session;
+    let answer = player
+        .shared
+        .store
+        .call_world(move |store, world| {
+            world
+                .holds_block(session, slot)
+                .then(|| world.equipment(store, session, Some(slot)))
+        })
+        .await;
+    let body = match answer {
+        Ok(Some(Some(body))) => body,
+        Ok(None) => {
+            note_event(
+                entry,
+                name,
+                "EquipItem of an item troved does not equip; ignored",
+            );
+            return Ok(());
+        }
+        Ok(Some(None)) | Err(_) => return Ok(()),
     };
     entry.placeable = Some(slot);
     debug!(slot, "block chosen");
     conn.send_all(&[equipment_update(player.entity.0, body)])
         .await?;
     Ok(())
+}
+
+/// An inventory request ([`inventory`]): the world host applies it, and its answer goes to the
+/// player and the others as the encode table sends `InventoryChanged`
+/// ([`host::WorldHost::inventory_request`]). One troved does not read, or the rules refuse, changes
+/// nothing and is noted by name and reason; slots, counts and ids are never logged.
+async fn inventory_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "inventory event before the player entered its world; ignored");
+        return;
+    }
+    let params = match net_event::parse_params(&event.params.bytes) {
+        Ok(params) => params,
+        Err(error) => {
+            debug!(event = %name, %error, "inventory event parameters do not read");
+            note_event(
+                entry,
+                name,
+                "inventory event whose parameters do not read; ignored",
+            );
+            return;
+        }
+    };
+    let request = match inventory::read(
+        &event.event_name,
+        event.event_constant,
+        &params,
+        player.entity.0,
+    ) {
+        Ok(inventory::Asked::Request(request)) => request,
+        Ok(inventory::Asked::Nothing) => {
+            trace!(event = %name, "an inventory panel shown or hidden; nothing answers it");
+            return;
+        }
+        Ok(inventory::Asked::Expansion) => {
+            note_event(
+                entry,
+                name,
+                "bag expansion asked for; every bag is at its largest, nothing answers it",
+            );
+            return;
+        }
+        Err(unread) => {
+            debug!(event = %name, %unread, "inventory event not served");
+            note_event(
+                entry,
+                name,
+                "inventory event troved does not serve; ignored",
+            );
+            return;
+        }
+    };
+    let session = player.session;
+    let done = player
+        .shared
+        .store
+        .call_world(move |_, world| {
+            world.inventory_request(session, request, std::time::Instant::now())
+        })
+        .await;
+    match done {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            debug!(event = %name, %error, "inventory request refused; nothing changed")
+        }
+        Err(gone) => debug!(%gone, "the world host is gone"),
+    }
 }
 
 /// An `Equip (int kind, string key)` from the collections window: the world host keeps the choice
@@ -1030,7 +1110,7 @@ mod tests {
         (entity, components)
     }
 
-    /// The ids of the entities the slots of a bar or class inventory build from prefabs.
+    /// The ids of the entities the slots of a bar build from prefabs.
     fn prefab_ids(wire: u64, body: &[u8]) -> Vec<i64> {
         let Some(Val::List(slots)) = ComponentView::parse(wire, body).unwrap().field(0) else {
             return Vec::new();
@@ -1056,19 +1136,19 @@ mod tests {
         let update = built_class_update(&hub_entry, &switch, Some(&profile)).unwrap();
 
         // The builder's bodies of the class, whole, in the official update's order: the bar first,
-        // the class progression after the class inventory, the animation, the rig and the
-        // equipment, the head's scale last.
+        // the class progression after the animation, the rig and the equipment, the head's scale
+        // last. The class inventory stays as it is: every class's gear is held at once.
         let (entity, own) = components(&update);
         assert_eq!(entity, Some(41));
         let wires: Vec<u64> = own.iter().map(|(wire, _)| *wire).collect();
-        assert_eq!(wires, [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178]);
+        assert_eq!(wires, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
         let rebuilt = hub_entry.class_switch(&profile, &switch.ids).unwrap();
         for (wire, body) in &own {
             let built = rebuilt.iter().find(|(w, _)| w == wire).unwrap();
             assert_eq!(body, &built.1, "{wire:#x}");
         }
         // The class progression is the builder's: the ice mage active, both classes owned.
-        let class = ComponentView::parse(0x14, &own[5].1).unwrap();
+        let class = ComponentView::parse(0x14, &own[4].1).unwrap();
         assert_eq!(class.field(2), Some(Val::Int(6)));
         let Some(Val::List(owned)) = class.field(4) else {
             panic!("the owned classes");
@@ -1079,7 +1159,7 @@ mod tests {
         );
 
         // The others' update of the same switch comes in the same order and names the same
-        // abilities and weapon: the switch's fresh ids.
+        // abilities: the switch's fresh ids.
         let others = host::class_switch_update(
             41,
             hub_entry
@@ -1090,12 +1170,10 @@ mod tests {
         let seen_wires: Vec<u64> = seen.iter().map(|(wire, _)| *wire).collect();
         assert_eq!(seen_wires, wires);
         let fresh = 900..900 + i64::try_from(embedded).unwrap();
-        for (index, wire) in [(0, 0x194), (1, 0x1c0)] {
-            let ids = prefab_ids(wire, &own[index].1);
-            assert!(!ids.is_empty(), "{wire:#x}");
-            assert!(ids.iter().all(|id| fresh.contains(id)), "{ids:?}");
-            assert_eq!(ids, prefab_ids(wire, &seen[index].1), "{wire:#x}");
-        }
+        let ids = prefab_ids(0x194, &own[0].1);
+        assert!(!ids.is_empty());
+        assert!(ids.iter().all(|id| fresh.contains(id)), "{ids:?}");
+        assert_eq!(ids, prefab_ids(0x194, &seen[0].1));
     }
 
     #[test]
@@ -1113,7 +1191,10 @@ mod tests {
 
     #[test]
     fn the_equipment_goes_whole_in_an_update_of_the_player() {
-        let body = built::builder().equipment_body(0, Some(201)).unwrap();
+        let profile = PlayerProfile::new("Zq", 0, [0.0; 3]);
+        let body = built::builder()
+            .equipment_body(&profile, Some(201))
+            .unwrap();
         let (entity, framed) = components(&equipment_update(41, body.clone()));
         assert_eq!(entity, Some(41));
         assert_eq!(framed, [(protocol::EQUIPMENT_COMPONENT, body)]);

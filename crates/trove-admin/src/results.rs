@@ -110,7 +110,8 @@ pub struct ProfileResetReport {
     pub account: AccountLabel,
     /// Id of the snapshot that holds the profile as it was (`profile_snapshots`).
     pub snapshot: i64,
-    /// Rows removed, per table (`characters`, `inventory`, `collections`, `profile_meta`).
+    /// Rows removed, per table (`characters`, `inventory`, `collections`, `profile_meta`,
+    /// `items`).
     #[serde(default)]
     pub removed: BTreeMap<String, u64>,
 }

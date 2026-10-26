@@ -51,6 +51,8 @@ use bytes::Bytes;
 use tracing::error;
 use trove_codec::typed::Message;
 use trove_codec::{Blob, RawMessage};
+use trove_world::ItemStack;
+use trove_world::inventory::ContainerKind;
 
 use super::captured::{
     Captured, CapturedEntryContent, Ids, MAP_DATA, OWN_ENTITY_FIELD, PLAYER_LOADED, Subst,
@@ -742,8 +744,9 @@ impl HubEntry {
     }
 
     /// How many fresh entity ids each entry's own entity needs besides the player's: the
-    /// abilities, the weapon and the blocks it embeds ([`PlayerBuilder::max_embedded`]). troved
-    /// hands them out from its entity counter ([`EntryContext::embedded_ids`]).
+    /// abilities and chosen collectables its ability bar embeds ([`PlayerBuilder::max_embedded`]).
+    /// troved hands them out from its entity counter ([`EntryContext::embedded_ids`]); the items
+    /// a player holds have trove-world's ids.
     #[must_use]
     pub fn embedded_entities(&self) -> usize {
         self.players.max_embedded()
@@ -908,32 +911,26 @@ impl HubEntry {
             .ok()
     }
 
-    /// The equipment component's body (0x84) of a player of class `class` at the start level
-    /// ([`HubEntry::equipment_at`]).
+    /// The equipment component's body (0x84) of the player of `profile` whose chosen block is at
+    /// global inventory slot `placeable` ([`PlayerBuilder::equipment_body`]). `None`, logged, when
+    /// the builder fails, a bug.
     #[must_use]
-    pub fn equipment(&self, class: i64, placeable: Option<i64>) -> Option<Vec<u8>> {
-        self.equipment_at(class, START_LEVEL_U64, placeable)
-    }
-
-    /// The equipment component's body (0x84) of a player of class `class` at `level` whose chosen
-    /// block is at global inventory slot `placeable` ([`PlayerBuilder::equipment_body`]). `None`,
-    /// logged, when the builder fails, a bug.
-    #[must_use]
-    pub fn equipment_at(&self, class: i64, level: u64, placeable: Option<i64>) -> Option<Vec<u8>> {
+    pub fn equipment(&self, profile: &PlayerProfile, placeable: Option<i64>) -> Option<Vec<u8>> {
         self.players
-            .equipment_body_at(class, level, placeable)
+            .equipment_body(profile, placeable)
             .inspect_err(|build| error!(%build, "the equipment could not be built"))
             .ok()
     }
 
-    /// Whether global inventory slot `slot` holds a block a player can choose.
+    /// What a new player holds ([`PlayerBuilder::starter_items`]): trove-world places it at the
+    /// first join of an account that holds nothing (`trove_world::PlayerSeed::with_starter_items`).
     #[must_use]
-    pub fn holds_block(&self, slot: i64) -> bool {
-        self.players.holds_block(slot)
+    pub fn starter_items(&self) -> Vec<(ContainerKind, usize, ItemStack)> {
+        self.players.starter_items()
     }
 
     /// The profile of an entry troved did not fill in: no name, the starter class (without one the
-    /// builder's first), standing on the spawn block.
+    /// builder's first), standing on the spawn block, holding nothing.
     fn fallback(&self, entry: &EntryContext) -> PlayerProfile {
         let [x, y, z] = entry.spawn_point;
         #[allow(clippy::cast_precision_loss)]
@@ -1660,10 +1657,10 @@ mod tests {
             players.class_switch(&profile, &ids).unwrap()
         );
         assert_eq!(
-            hub.equipment(0, Some(201)),
-            players.equipment_body(0, Some(201)).ok()
+            hub.equipment(&profile, Some(201)),
+            players.equipment_body(&profile, Some(201)).ok()
         );
-        assert!(hub.holds_block(201) && !hub.holds_block(199));
+        assert_eq!(hub.starter_items(), players.starter_items());
         // The others' entity carries the social id the own entity got at the entry: the local
         // account id of the entry context.
         let at = EntryContext::new(3, "hub", WorldKind::Hub, 7, GLYPH, 77, [63, 91, 64])

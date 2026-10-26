@@ -186,13 +186,18 @@ fn private_projection_matches_the_census() {
     let content =
         HubEntry::new(&shared, Arc::new(players), Some(KNIGHT)).unwrap_or_else(|e| panic!("{e}"));
 
-    // A made-up player in a class other than the starter, its own entity as the entry carries
-    // it, and the entity the others get of it.
+    // A made-up player in a class other than the starter, holding what a new player holds, its
+    // own entity as the entry carries it, and the entity the others get of it.
     let entity_id = content.highest_entity_id() + 1;
     let embedded: Vec<u64> = (0..content.embedded_entities() as u64)
         .map(|i| entity_id + 1 + i)
         .collect();
-    let player = PlayerProfile::new("Zq Madeup", 6, [12.5, 90.0, -7.5]).facing(1.0);
+    let held = content
+        .players()
+        .starter_inventory(&trove_world::EntityIds::new(entity_id + 1_000));
+    let player = PlayerProfile::new("Zq Madeup", 6, [12.5, 90.0, -7.5])
+        .facing(1.0)
+        .with_inventory(held);
     let entry = EntryContext::new(
         1,
         "hub",

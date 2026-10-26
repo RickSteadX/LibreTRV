@@ -35,9 +35,9 @@ const ADVENTURER: i64 = 9;
 /// Another class: the ice mage.
 const ICEMAGE: i64 = 6;
 /// The components a class switch rewrites, in the official update's order: the ability bar, the
-/// class inventory, the animation set, the rig, the equipment, the class progression, then the
-/// head's scale.
-const SWITCH_ORDER: [u64; 7] = [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178];
+/// animation set, the rig, the equipment, the class progression, then the head's scale. The
+/// class inventory stays as it is: every class's gear is held at once.
+const SWITCH_ORDER: [u64; 6] = [0x194, 0x52, 0x50, 0x84, 0x14, 0x178];
 
 fn admin_actor() -> Actor {
     Actor::Admin { uid: 0, pid: 1 }

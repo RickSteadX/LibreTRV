@@ -122,6 +122,9 @@ pub struct Options {
     pub product_books: Option<Arc<troved::world::content::ProductBooks>>,
     /// The blueprints `!stamp` places; none by default.
     pub blueprints: Option<Arc<troved::Blueprints>>,
+    /// The world content (`world.content`): the placeholder tables, without an item catalog,
+    /// when `None`.
+    pub world_content: Option<Arc<trove_world::WorldContent>>,
 }
 
 impl Default for Options {
@@ -141,6 +144,7 @@ impl Default for Options {
             map_beyond: None,
             product_books: None,
             blueprints: None,
+            world_content: None,
         }
     }
 }
@@ -160,6 +164,7 @@ struct Settings {
     map_beyond: Option<troved::MapBeyond>,
     product_books: Option<Arc<troved::world::content::ProductBooks>>,
     blueprints: Option<Arc<troved::Blueprints>>,
+    world_content: Option<Arc<trove_world::WorldContent>>,
 }
 
 /// The hub entry troved's tests serve unless they bring their own: the synthetic one, whose
@@ -211,6 +216,7 @@ impl Harness {
                 map_beyond: options.map_beyond,
                 product_books: options.product_books,
                 blueprints: options.blueprints,
+                world_content: options.world_content,
             },
         };
         let server = harness.builder().store(store).start().await.unwrap();
@@ -261,6 +267,9 @@ impl Harness {
         }
         if let Some(blueprints) = &settings.blueprints {
             builder = builder.blueprints(Arc::clone(blueprints));
+        }
+        if let Some(content) = &settings.world_content {
+            builder = builder.world_content(Arc::clone(content));
         }
         builder
     }

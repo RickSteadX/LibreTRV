@@ -98,6 +98,11 @@ pub enum WorldError {
     /// A configuration value is out of range.
     #[error("invalid configuration: {0}")]
     InvalidConfig(String),
+
+    /// The recipe of a world of a tier cannot make it ([`crate::worlds::Recipe::validate`]), or the
+    /// store names a recipe version this build lacks.
+    #[error(transparent)]
+    Recipe(#[from] crate::worlds::RecipeError),
     /// No world has this id.
     #[error("world {0} not found")]
     UnknownWorld(WorldId),

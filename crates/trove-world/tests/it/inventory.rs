@@ -1,0 +1,739 @@
+//! A player's inventory in the registry, and the gear plan's seams with the worlds work: loot given
+//! to its owner ([`Registry::drop_loot`]) and the power rank ([`Registry::power_rank`]).
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use trove_content::tables::{Equip, ItemCatalog, ItemDef, item_rarity, item_type, slot_type};
+use trove_store::{Store, WorldId, WorldKind};
+use trove_world::inventory::{QuickSlotMode, Trashed};
+use trove_world::{
+    ContainerKind, Inventory, InventoryError, InventoryRefusal, InventoryRequest, ItemStack,
+    LootDrop, PlayerSeed, Position, Registry, SessionId, WorldContent, WorldError, WorldEvent,
+    WorldTarget,
+};
+
+use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
+
+const POTION: &str = "item/zq_potion";
+const BLOCK: &str = "placeable/zq_block";
+/// A Shadow hat: equipment above Resplendent, which a trash keeps in the Deleted list.
+const HAT: &str = "equipment/zq_hat";
+
+fn items() -> ItemCatalog {
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let hat = ItemDef {
+        category: "Equipment".into(),
+        rarity: item_rarity::SHADOW1,
+        item_type: item_type::HAT,
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ..ItemDef::new(HAT)
+    };
+    ItemCatalog::from_items(vec![item(POTION, "Items"), item(BLOCK, "Blocks"), hat])
+}
+
+/// A harness whose content has [`items`].
+fn harness() -> Harness {
+    let content = Arc::new(Arc::unwrap_or_clone(content()).with_items(items()));
+    let factory = flat_worlds(&content.blocks);
+    Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory))
+}
+
+fn drop_for(owner: u64, items: Vec<ItemStack>) -> LootDrop {
+    LootDrop {
+        owner: SessionId(owner),
+        at: Position::new(1.0, 2.0, 3.0),
+        items,
+    }
+}
+
+fn hub(registry: &Registry) -> WorldId {
+    registry.hub().unwrap()
+}
+
+#[test]
+fn loot_goes_into_its_owners_inventory_and_others_see_the_bag() {
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    let alice_entity = joined_entity(&t.join(1, alice), 1);
+    t.join(2, bob);
+    let world = hub(&t.registry);
+    let outcome = t
+        .registry
+        .drop_loot(
+            world,
+            drop_for(
+                1,
+                vec![
+                    ItemStack::new(POTION, 3),
+                    ItemStack::new(BLOCK, 5),
+                    ItemStack::new("item/zq_unknown", 1),
+                ],
+            ),
+            Instant::now(),
+        )
+        .unwrap();
+    assert_eq!(
+        outcome.given,
+        [ItemStack::new(POTION, 3), ItemStack::new(BLOCK, 5)]
+    );
+    assert_eq!(
+        outcome.left,
+        [(
+            ItemStack::new("item/zq_unknown", 1),
+            InventoryRefusal::UnknownItem
+        )]
+    );
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(POTION), 3);
+    assert_eq!(inventory.count_of(BLOCK), 5);
+    let held = inventory
+        .container(ContainerKind::Build)
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(held.count, 5);
+    // Alice is told of both slots; Bob of the bag's alone, the build bag being hers.
+    let containers = |event: &WorldEvent| match event {
+        WorldEvent::InventoryChanged { player, update } => {
+            assert_eq!(*player, alice_entity);
+            update
+                .changes
+                .iter()
+                .map(|change| change.container)
+                .collect::<Vec<_>>()
+        }
+        other => panic!("not an inventory change: {other:?}"),
+    };
+    let own = to(&outcome.events, 1);
+    assert_eq!(own.len(), 1);
+    assert_eq!(
+        containers(&own[0]),
+        [ContainerKind::Adventure, ContainerKind::Build]
+    );
+    let seen = to(&outcome.events, 2);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(containers(&seen[0]), [ContainerKind::Adventure]);
+}
+
+#[test]
+fn loot_without_room_is_left_and_nobody_is_told() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    let full = Inventory::empty().with(trove_world::inventory::Container::new(
+        ContainerKind::Adventure,
+        0,
+    ));
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_inventory(full.clone()),
+        )
+        .unwrap();
+    let world = hub(&t.registry);
+    let outcome = t
+        .registry
+        .drop_loot(
+            world,
+            drop_for(1, vec![ItemStack::new(POTION, 1)]),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(outcome.events.is_empty());
+    assert!(outcome.given.is_empty());
+    assert_eq!(outcome.left[0].1, InventoryRefusal::NoRoom);
+    assert_eq!(t.registry.inventory(SessionId(1)), Some(&full));
+}
+
+#[test]
+fn loot_needs_its_owner_in_its_world() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    assert!(matches!(
+        t.registry.drop_loot(
+            world,
+            drop_for(2, vec![ItemStack::new(POTION, 1)]),
+            Instant::now()
+        ),
+        Err(WorldError::UnknownSession(SessionId(2)))
+    ));
+    assert!(matches!(
+        t.registry.drop_loot(
+            WorldId(world.0 + 100),
+            drop_for(1, vec![ItemStack::new(POTION, 1)]),
+            Instant::now()
+        ),
+        Err(WorldError::UnknownWorld(_))
+    ));
+    assert_eq!(t.registry.inventory(SessionId(1)), Some(&Inventory::new()));
+}
+
+#[test]
+fn the_power_rank_is_the_seeds_base_until_gear_step_7() {
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_base_power_rank(100),
+        )
+        .unwrap();
+    t.join(2, bob);
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(100));
+    assert_eq!(
+        t.registry.power_rank(SessionId(2)),
+        Some(0),
+        "the client's own base"
+    );
+    assert_eq!(t.registry.power_rank(SessionId(3)), None, "in no world");
+}
+
+#[test]
+fn the_inventory_and_power_rank_go_with_the_player_to_another_world() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.registry
+        .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, Some(7))
+        .unwrap();
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_base_power_rank(100),
+        )
+        .unwrap();
+    let world = hub(&t.registry);
+    t.registry
+        .drop_loot(
+            world,
+            drop_for(1, vec![ItemStack::new(POTION, 4)]),
+            Instant::now(),
+        )
+        .unwrap();
+    let held = t.registry.inventory(SessionId(1)).cloned().unwrap();
+    let decision = t
+        .registry
+        .request_world_change(
+            &mut t.store,
+            SessionId(1),
+            &WorldTarget::Name("adventure-1".into()),
+        )
+        .unwrap();
+    t.registry.transfer(&mut t.store, &decision).unwrap();
+    assert_eq!(t.registry.inventory(SessionId(1)), Some(&held));
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(100));
+}
+
+/// With the install's item catalog, an item of each category goes to its container, and the
+/// knight's starter weapon to the bag.
+#[test]
+fn the_installs_items_go_where_their_category_says() {
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let install = trove_content::Install::open(&root).unwrap();
+    let content = WorldContent::from_install(&install, "en").unwrap();
+    let ids = crate::common::ids();
+    for (category, kind) in [
+        ("Equipment", ContainerKind::Adventure),
+        ("Items", ContainerKind::Adventure),
+        ("Building", ContainerKind::Build),
+        ("Blocks", ContainerKind::Build),
+        ("Decoration", ContainerKind::Build),
+        ("Currency", ContainerKind::Currency),
+        ("Crafting", ContainerKind::Currency),
+        ("Geode", ContainerKind::Geode),
+        ("Discovery", ContainerKind::Discovery),
+    ] {
+        let item = content
+            .items
+            .items
+            .iter()
+            .find(|item| item.category == category)
+            .unwrap_or_else(|| panic!("no {category} item"));
+        let mut inventory = Inventory::new();
+        let update = inventory
+            .add(&ItemStack::new(item.path.clone(), 1), &content.items, &ids)
+            .unwrap();
+        assert_eq!(
+            update
+                .changes
+                .iter()
+                .map(|change| change.container)
+                .collect::<Vec<_>>(),
+            [kind],
+            "{category}: {}",
+            item.path
+        );
+    }
+    let mut inventory = Inventory::new();
+    inventory
+        .add(
+            &ItemStack::new("equipment/starterweapon_knight", 1),
+            &content.items,
+            &ids,
+        )
+        .unwrap();
+    assert_eq!(inventory.count_of("equipment/starterweapon_knight"), 1);
+}
+
+/// A file-backed harness whose content has [`items`].
+fn reopen(path: &std::path::Path) -> Harness {
+    let content = Arc::new(Arc::unwrap_or_clone(content()).with_items(items()));
+    let factory = flat_worlds(&content.blocks);
+    Harness::with_factory(Store::open(path).unwrap(), content, Box::new(factory))
+}
+
+#[test]
+fn held_items_are_stored_and_come_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let alice;
+    let before;
+    {
+        let mut t = reopen(&path);
+        alice = t.account("Alice");
+        t.join(1, alice);
+        let world = hub(&t.registry);
+        t.registry
+            .drop_loot(
+                world,
+                drop_for(1, vec![ItemStack::new(POTION, 3), ItemStack::new(BLOCK, 5)]),
+                Instant::now(),
+            )
+            .unwrap();
+        // Written at the next flush, a row per filled slot.
+        assert!(t.store.items().load(alice).unwrap().is_empty());
+        let report = t.registry.flush_due(&mut t.store, Instant::now()).unwrap();
+        assert_eq!(report.items_written, 2);
+        let rows = t.store.items().load(alice).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.container, row.slot, row.prefab.as_str(), row.count))
+                .collect::<Vec<_>>(),
+            [(201, 0, BLOCK, 5), (203, 0, POTION, 3)]
+        );
+        // A change before the leave is written by it.
+        t.registry
+            .drop_loot(
+                world,
+                drop_for(1, vec![ItemStack::new(POTION, 2)]),
+                Instant::now(),
+            )
+            .unwrap();
+        before = t.registry.inventory(SessionId(1)).cloned().unwrap();
+        let departure = t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+        assert_eq!(departure.saved.unwrap().items_written, 1);
+    }
+    let mut t = reopen(&path);
+    t.join(2, alice);
+    let after = t.registry.inventory(SessionId(2)).unwrap();
+    assert_eq!(after.count_of(POTION), 5);
+    assert_eq!(after.count_of(BLOCK), 5);
+    // The same items in the same slots; their ids are new.
+    let slots = |inventory: &Inventory| {
+        inventory
+            .items()
+            .map(|(kind, at, slot)| (kind, at, slot.item.prefab.clone(), slot.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slots(after), slots(&before));
+}
+
+#[test]
+fn a_stored_item_the_layout_does_not_hold_stays_in_the_store() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    let row = |slot| trove_store::ItemRow {
+        container: ContainerKind::Adventure.index(),
+        slot,
+        prefab: POTION.into(),
+        count: 1,
+        data: None,
+    };
+    t.store
+        .items()
+        .write(alice, &[row(4), row(150), row(199)], &[])
+        .unwrap();
+    t.join(1, alice);
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(POTION), 1, "the bag holds 150 slots");
+    assert!(
+        inventory
+            .container(ContainerKind::Adventure)
+            .unwrap()
+            .get(4)
+            .is_some()
+    );
+    // The others wait in the store for a layout that holds them.
+    assert_eq!(t.store.items().load(alice).unwrap().len(), 3);
+}
+
+#[test]
+fn unsaved_changes_discarded_before_a_reset_are_not_written() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    t.registry
+        .drop_loot(
+            world,
+            drop_for(1, vec![ItemStack::new(POTION, 3)]),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(t.registry.discard_unsaved_items(alice));
+    assert!(!t.registry.discard_unsaved_items(alice));
+    let report = t.registry.flush_due(&mut t.store, Instant::now()).unwrap();
+    assert_eq!(report.items_written, 0);
+    assert!(t.store.items().load(alice).unwrap().is_empty());
+}
+
+#[test]
+fn a_new_player_gets_its_starter_items_once() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    let starter = vec![
+        (
+            ContainerKind::Class,
+            3,
+            ItemStack::new("equipment/zq_sword", 1),
+        ),
+        (ContainerKind::Build, 0, ItemStack::new(BLOCK, 9_999)),
+        (
+            ContainerKind::Class,
+            999,
+            ItemStack::new("equipment/zq_far", 1),
+        ),
+    ];
+    let join = |t: &mut Harness, session| {
+        t.registry
+            .join_hub(
+                &mut t.store,
+                SessionId(session),
+                PlayerSeed::new(alice).with_starter_items(starter.clone()),
+            )
+            .unwrap();
+    };
+    join(&mut t, 1);
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of("equipment/zq_sword"), 1);
+    assert_eq!(inventory.count_of(BLOCK), 9_999);
+    assert_eq!(inventory.count_of("equipment/zq_far"), 0, "no such slot");
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    assert_eq!(t.store.items().load(alice).unwrap().len(), 2);
+    // The sword given away, the account still holds items: the next join gives no other.
+    t.store
+        .items()
+        .write(alice, &[], &[(ContainerKind::Class.index(), 3)])
+        .unwrap();
+    join(&mut t, 2);
+    let inventory = t.registry.inventory(SessionId(2)).unwrap();
+    assert_eq!(inventory.count_of("equipment/zq_sword"), 0);
+    assert_eq!(inventory.count_of(BLOCK), 9_999);
+}
+
+/// The containers an [`WorldEvent::InventoryChanged`] names, each with its changed slots.
+fn changed(event: &WorldEvent) -> Vec<(ContainerKind, Vec<usize>)> {
+    match event {
+        WorldEvent::InventoryChanged { update, .. } => update
+            .changes
+            .iter()
+            .map(|change| {
+                (
+                    change.container,
+                    change.slots.iter().map(|(at, _)| *at).collect(),
+                )
+            })
+            .collect(),
+        other => panic!("not an inventory change: {other:?}"),
+    }
+}
+
+/// The prefab and count of slot `at` of `kind` of `session`'s player.
+fn held(
+    registry: &Registry,
+    session: u64,
+    kind: ContainerKind,
+    at: usize,
+) -> Option<(String, u32)> {
+    let slot = registry
+        .inventory(SessionId(session))?
+        .container(kind)?
+        .get(at)?;
+    Some((slot.item.prefab.clone(), slot.count))
+}
+
+#[test]
+fn a_players_moves_tell_it_every_slot_and_the_others_the_bags() {
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let world = hub(&t.registry);
+    t.registry
+        .drop_loot(
+            world,
+            drop_for(1, vec![ItemStack::new(POTION, 6), ItemStack::new(BLOCK, 8)]),
+            Instant::now(),
+        )
+        .unwrap();
+    let request = |t: &mut Harness, request| {
+        t.registry
+            .inventory_request(SessionId(1), request, Instant::now(), 1_000)
+    };
+    let bag = ContainerKind::Adventure;
+    // A split: two of the six to slot 4.
+    let events = request(
+        &mut t,
+        InventoryRequest::Swap {
+            container: bag,
+            from: 0,
+            to: 4,
+            count: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(held(&t.registry, 1, bag, 0), Some((POTION.into(), 4)));
+    assert_eq!(held(&t.registry, 1, bag, 4), Some((POTION.into(), 2)));
+    assert_eq!(changed(&to(&events, 1)[0]), [(bag, vec![0, 4])]);
+    assert_eq!(changed(&to(&events, 2)[0]), [(bag, vec![0, 4])]);
+    // A merge back: slot 4 empties into slot 0.
+    request(
+        &mut t,
+        InventoryRequest::Swap {
+            container: bag,
+            from: 4,
+            to: 0,
+            count: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(held(&t.registry, 1, bag, 0), Some((POTION.into(), 6)));
+    assert_eq!(held(&t.registry, 1, bag, 4), None);
+    // A move in the build bag: Alice alone is told, the build bag being hers.
+    let events = request(
+        &mut t,
+        InventoryRequest::Swap {
+            container: ContainerKind::Build,
+            from: 0,
+            to: 9,
+            count: 8,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        held(&t.registry, 1, ContainerKind::Build, 9),
+        Some((BLOCK.into(), 8))
+    );
+    assert_eq!(recipients(&events), [1].into());
+    // A refusal changes nothing and tells nobody.
+    let before = t.registry.inventory(SessionId(1)).cloned();
+    assert_eq!(
+        request(
+            &mut t,
+            InventoryRequest::Swap {
+                container: bag,
+                from: 0,
+                to: 4,
+                count: 0,
+            },
+        ),
+        Err(InventoryError::Refused(InventoryRefusal::BadCount))
+    );
+    assert_eq!(
+        request(
+            &mut t,
+            InventoryRequest::Swap {
+                container: bag,
+                from: 0,
+                to: 150,
+                count: 1,
+            },
+        ),
+        Err(InventoryError::Refused(InventoryRefusal::InvalidSlot))
+    );
+    assert_eq!(t.registry.inventory(SessionId(1)).cloned(), before);
+    assert_eq!(
+        t.registry.inventory_request(
+            SessionId(3),
+            InventoryRequest::QuickSlot {
+                mode: QuickSlotMode::Adventure,
+                index: 0,
+                global: -1,
+            },
+            Instant::now(),
+            1_000,
+        ),
+        Err(InventoryError::NotInWorld)
+    );
+}
+
+#[test]
+fn moves_trashes_chests_and_quick_slots_stay_after_a_rejoin() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    t.registry
+        .drop_loot(
+            world,
+            drop_for(
+                1,
+                vec![
+                    ItemStack::new(POTION, 6),
+                    ItemStack::new(HAT, 1),
+                    ItemStack::new(POTION, 9_999),
+                ],
+            ),
+            Instant::now(),
+        )
+        .unwrap();
+    let bag = ContainerKind::Adventure;
+    let chest = ContainerKind::PersonalChest1;
+    let mut request = |request| {
+        t.registry
+            .inventory_request(SessionId(1), request, Instant::now(), 5_000)
+            .unwrap()
+    };
+    // Three of the potions into the first personal chest, wherever they go there.
+    request(InventoryRequest::Give {
+        from: bag,
+        at: 0,
+        count: 3,
+        to: chest,
+        target: None,
+    });
+    // The hat thrown away: a Shadow hat waits in the Deleted list, noted.
+    request(InventoryRequest::Trash {
+        container: bag,
+        at: 1,
+        count: 1,
+    });
+    // The quick slot of adventure mode 1 names the bag's slot 0.
+    let events = request(InventoryRequest::QuickSlot {
+        mode: QuickSlotMode::Adventure,
+        index: 1,
+        global: 0,
+    });
+    match &to(&events, 1)[0] {
+        WorldEvent::InventoryChanged { update, .. } => {
+            assert!(update.changes.is_empty());
+            assert_eq!(update.quick_slots.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    let before = t.registry.inventory(SessionId(1)).cloned().unwrap();
+    assert_eq!(
+        before.container(ContainerKind::Deleted).unwrap().trashed(0),
+        Some(Trashed {
+            at: 5_000,
+            reason: 2
+        })
+    );
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    t.join(2, alice);
+    let after = t.registry.inventory(SessionId(2)).unwrap();
+    let slots = |inventory: &Inventory| {
+        inventory
+            .items()
+            .map(|(kind, at, slot)| (kind, at, slot.item.prefab.clone(), slot.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slots(after), slots(&before));
+    assert_eq!(after.count_of(POTION), 6 + 9_999);
+    assert_eq!(held(&t.registry, 2, chest, 0), Some((POTION.into(), 3)));
+    assert_eq!(after.quick_slots().of(QuickSlotMode::Adventure)[1], 0);
+    assert_eq!(
+        after.container(ContainerKind::Deleted).unwrap().trashed(0),
+        Some(Trashed {
+            at: 5_000,
+            reason: 2
+        })
+    );
+}
+
+#[test]
+fn a_sort_follows_the_clients_order_and_merges_the_stacks() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    t.registry
+        .drop_loot(
+            world,
+            drop_for(1, vec![ItemStack::new(POTION, 4), ItemStack::new(HAT, 1)]),
+            Instant::now(),
+        )
+        .unwrap();
+    let bag = ContainerKind::Adventure;
+    let mut request = |request| {
+        t.registry
+            .inventory_request(SessionId(1), request, Instant::now(), 1_000)
+    };
+    // A split leaves two stacks of potions, slots 0 and 7, the hat at 1.
+    request(InventoryRequest::Swap {
+        container: bag,
+        from: 0,
+        to: 7,
+        count: 1,
+    })
+    .unwrap();
+    let hat = t
+        .registry
+        .inventory(SessionId(1))
+        .unwrap()
+        .container(bag)
+        .unwrap()
+        .get(1)
+        .unwrap()
+        .item
+        .id;
+    // The client wants the hat first: the potions merge and close up behind it.
+    let events = t
+        .registry
+        .inventory_request(
+            SessionId(1),
+            InventoryRequest::Sort {
+                container: bag,
+                first: 0,
+                end: 150,
+                order: vec![(0, hat)],
+            },
+            Instant::now(),
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(held(&t.registry, 1, bag, 0), Some((HAT.into(), 1)));
+    assert_eq!(held(&t.registry, 1, bag, 1), Some((POTION.into(), 4)));
+    assert_eq!(held(&t.registry, 1, bag, 7), None);
+    assert_eq!(changed(&to(&events, 1)[0]), [(bag, vec![0, 1, 7])]);
+    // Another sort within a second is refused.
+    assert_eq!(
+        t.registry.inventory_request(
+            SessionId(1),
+            InventoryRequest::Sort {
+                container: bag,
+                first: 0,
+                end: 150,
+                order: Vec::new(),
+            },
+            Instant::now(),
+            1_000,
+        ),
+        Err(InventoryError::Refused(InventoryRefusal::TooSoon))
+    );
+}

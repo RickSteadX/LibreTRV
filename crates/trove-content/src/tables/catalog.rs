@@ -1,0 +1,792 @@
+//! The item catalog: what each item prefab of the install is, from the components an item made from
+//! it carries.
+//!
+//! FACT for the fields (the exe's component classes; docs/research/gear-items.md section 2.1), FACT
+//! from the 103-457 install for the files. Every entity prefab with the identity component 0x62 is
+//! an item the client can show: 18,784 of them in 103-457 (docs/research/s7-action-content.md
+//! section 4.1), gear, gems, collectables, blocks, placeables, consumables and the class abilities
+//! among them. An item in a slot names its prefab in component 0's field 0 (the path relative to
+//! `prefabs/`, without the extension), and its components are the prefab's with the item's own
+//! values (docs/research/gear-inventory.md section 2.2).
+//!
+//! An [`ItemDef`] keeps what the inventory, equipment, stats and look need:
+//!
+//! | Component | Fields | [`ItemDef`] |
+//! |---|---|---|
+//! | 0x62 identity | 1 name key, 2 category, 5 description key, 8 stackable, 9 rarity, 10 item type, 17 rarity override | `name_key`, `category`, `description_key`, `stackable`, `rarity`, `item_type`, `rarity_override` |
+//! | 0x4A model | 0 blueprint | `blueprint` |
+//! | 0x82 equippable | 0 slot type, 1 modifiers, 3 power rank key, 4 class | [`Equip`] |
+//! | 0x100 gear | 1 level requirement, 3 upgrades, 7 level, 8 rolls, 9 effects | [`Gear`] |
+//! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
+//! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
+//! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
+//! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 10 level | [`Gem`] |
+
+use serde::{Deserialize, Serialize};
+
+use crate::binfab::{self, Object, Value};
+use crate::{Error, Install};
+
+/// The item identity component (index 49): an entity prefab with it is an item.
+pub const IDENTITY_COMPONENT: u64 = 0x62;
+
+/// A stat modifier, the exe's `ModData`: the records of 0x82 field 1, 0x2E2 field 0 and a class
+/// level's field 2, and the entries of the stats' 0x0E field 1 (FACT,
+/// docs/research/protocol-map/alive-and-stats.md section 3.2, which says how the client applies
+/// them). Field 4, an int64 the recompute does not read, is left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Modifier {
+    /// Field 0: the stat, an index of 0x0E field 0.
+    pub stat: i64,
+    /// Field 1: the operation (0 MultiplySum, 1 Add, 2 Set, 3 Nullify, 4 Multiply, 5 Minimum,
+    /// 6 Maximum).
+    pub op: i64,
+    /// Field 2: the amount.
+    pub amount: f32,
+    /// Field 3: the label.
+    pub label: String,
+    /// Field 5: the context flags, 3 when absent (the class default).
+    pub flags: i64,
+    /// Field 6: in a Delve world, a modifier whose field 7 is 1 has its amount scaled by
+    /// `(depth × field 6)²` (FACT, `FUN_1408f27f0`).
+    pub depth_factor: f32,
+    /// Field 7: 1 to scale by depth (field 6).
+    pub depth_mode: i64,
+    /// Field 8: added to the scaled amount.
+    pub added: f32,
+}
+
+impl Modifier {
+    /// The `ModData` class's default flags (FACT, docs/research/protocol-map/alive-and-stats.md
+    /// section 3.3); every other field defaults to 0 or empty.
+    pub const DEFAULT_FLAGS: i64 = 3;
+
+    /// Reads a `ModData` object; absent fields take the class's defaults.
+    #[must_use]
+    pub fn read(object: &Object<'_>) -> Self {
+        Self {
+            stat: int(object, 0).unwrap_or_default(),
+            op: int(object, 1).unwrap_or_default(),
+            amount: float(object, 2).unwrap_or_default(),
+            label: text(object, 3),
+            flags: int(object, 5).unwrap_or(Self::DEFAULT_FLAGS),
+            depth_factor: float(object, 6).unwrap_or_default(),
+            depth_mode: int(object, 7).unwrap_or_default(),
+            added: float(object, 8).unwrap_or_default(),
+        }
+    }
+
+    /// Reads every `ModData` object of a list field.
+    #[must_use]
+    pub fn read_list(object: &Object<'_>, number: u64) -> Vec<Self> {
+        objects(object, number).map(Self::read).collect()
+    }
+}
+
+/// How an item equips: component 0x82 (index 65).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Equip {
+    /// Field 0: the slot type ([`super::slot_type`]). Prefabs that never equip keep the class
+    /// default, 0, or write −1.
+    pub slot_type: i64,
+    /// Field 1: the stat modifiers the item gives while equipped, empty in equipment prefabs (gear
+    /// gets its stats when it is made) and set in allies' (docs/research/gear-items.md section 6.3).
+    pub modifiers: Vec<Modifier>,
+    /// Field 3: a power rank key ([`super::power_rank_key`]), 0 for none (FACT, `FUN_140760b50`).
+    pub power_rank_key: i64,
+    /// Field 4: the class the item is bound to, −1 for any (FACT, `FUN_140760c20`).
+    pub class: i64,
+}
+
+/// Gear's rolls and level: component 0x100 (index 128).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Gear {
+    /// Field 1: added to the rarity's level requirement (FACT, `FUN_140760c50`).
+    pub level_requirement: i64,
+    /// Field 3: an upgrade count; another upgrade of the first kind needs it below 3 (FACT,
+    /// `FUN_14078a5e0` case 0; the meaning INFERRED).
+    pub upgrades: i64,
+    /// Field 7: the item's level, 0 to 5 (INFERRED; it scales gear's power rank, FACT,
+    /// `FUN_14078aa90`).
+    pub level: i64,
+    /// Field 8: one `StatRollInfo` per rolled stat.
+    pub rolls: Vec<StatRoll>,
+    /// Field 9: a string the weapon's look copies into its effect parts (FACT, `FUN_1407c13f0`,
+    /// `FUN_14077d8b0`), empty in every equipment prefab.
+    pub effects: String,
+}
+
+/// One rolled stat of gear: a `StatRollInfo`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatRoll {
+    /// Field 0: the stat.
+    pub stat: i64,
+    /// Field 7: the stat's boosts; another needs it below 2 (FACT, `FUN_14078a5e0` case 5), and
+    /// their sum scales gear's power rank (FACT, `FUN_14078aa90`).
+    pub boosts: i64,
+    /// Field 8: STUB, the rolled value (0 in the prefabs).
+    pub value: f32,
+    /// Field 9: STUB, the top of its range (0 in the prefabs).
+    pub top: f32,
+}
+
+/// A look gear can wear: the exe's `EquipmentAppearance`, 0x1BA field 0, also the element of the
+/// loot pools ([`super::AppearancePools`]). A banner's look names its prefab instead of a blueprint
+/// (OBSERVED in the install's `pvpbanner` pool).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Appearance {
+    /// Field 0: the model, a blueprint name; empty for a banner.
+    pub blueprint: String,
+    /// Field 1: the name key.
+    pub name_key: String,
+    /// Field 2: the description key.
+    pub description_key: String,
+    /// Field 3: the appearance type ([`super::appearance_type`]), −1 when absent (the class
+    /// default).
+    pub appearance_type: i64,
+    /// Field 4: tags (`$CollectableTag_Gearcrafting`, ...).
+    pub tags: Vec<String>,
+    /// Field 6: a banner's prefab (`equipment/banner/<name>`), empty for others.
+    pub prefab: String,
+}
+
+impl Appearance {
+    /// Reads an appearance object.
+    #[must_use]
+    pub fn read(object: &Object<'_>) -> Self {
+        Self {
+            blueprint: text(object, 0),
+            name_key: text(object, 1),
+            description_key: text(object, 2),
+            appearance_type: int(object, 3).unwrap_or(-1),
+            tags: strings(object, 4),
+            prefab: text(object, 6),
+        }
+    }
+}
+
+/// What owning a collectable grants: component 0x2E2 (index 369; FACT, `FUN_14064c000`,
+/// docs/research/gear-items.md section 6.2).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CollectionBonus {
+    /// Field 0: the modifiers.
+    pub modifiers: Vec<Modifier>,
+    /// Field 1, field 0: the power rank key, 0 for none.
+    pub power_rank_key: i64,
+    /// Field 1, field 1: the label of the power rank modifier.
+    pub power_rank_label: String,
+}
+
+impl CollectionBonus {
+    /// Whether it grants anything: some of the prefabs carry the component empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.modifiers.is_empty() && self.power_rank_key == 0
+    }
+}
+
+/// A gem's definition: component 0x2D2 (index 361).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Gem {
+    /// Field 0: the tier; a gem slot takes the tiers of its range (FACT, `FUN_140691180`).
+    pub tier: i64,
+    /// Field 1: the colours; a slot of a colour takes only a gem that lists it (FACT,
+    /// `FUN_140683040`).
+    pub colours: Vec<i64>,
+    /// Field 2: the class the gem is bound to, −1 for any (FACT, `FUN_140691180`).
+    pub class: i64,
+    /// Field 10: the level (INFERRED: the power rank multiplies by it + 1, `FUN_140682bd0`).
+    pub level: f32,
+}
+
+/// One item prefab (module docs).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ItemDef {
+    /// The prefab path relative to `prefabs/`, without the extension, as an item made from it
+    /// names it (e.g. `equipment/axe_purity`).
+    pub path: String,
+    /// The entity kind of the prefab: 0x36, or 0x4E for 1,382 of the 103-457 items (consumables,
+    /// lootboxes and sails among them, each with the transform 0x2E).
+    pub kind: u8,
+    /// The components the prefab carries, in file order.
+    pub components: Vec<u64>,
+    /// 0x62 field 1: the name key.
+    pub name_key: String,
+    /// 0x62 field 5: the description key.
+    pub description_key: String,
+    /// 0x62 field 2: the display category, which picks the inventory an added item goes to (FACT,
+    /// `FUN_1408d4bd0`; docs/research/gear-inventory.md section 2.2).
+    pub category: String,
+    /// 0x62 field 8: whether stacks of the item merge. A count joins a slot's stack only when its
+    /// item is stackable and the same item (FACT, `FUN_140744a60`, `FUN_140745600`, `FUN_140768410`).
+    pub stackable: bool,
+    /// 0x62 field 9: the rarity ([`super::item_rarity`]).
+    pub rarity: i64,
+    /// 0x62 field 17: a rarity that overrides field 9, −1 for none (FACT, `FUN_140768630`). Gear's
+    /// power rank reads field 9 itself (FACT, `FUN_14078aa90`).
+    pub rarity_override: i64,
+    /// 0x62 field 10: the item type ([`super::item_type`]), −1 for none.
+    pub item_type: i64,
+    /// 0x4A field 0: the model, a blueprint name.
+    pub blueprint: Option<String>,
+    /// 0x82: how it equips.
+    pub equip: Option<Equip>,
+    /// 0x100: gear's rolls and level.
+    pub gear: Option<Gear>,
+    /// 0x1BA field 0: the look the item was made with.
+    pub appearance: Option<Appearance>,
+    /// 0x9A field 0: an ally's NPC prefab (`collections/pet/<name>_npc`).
+    pub ally_npc: Option<String>,
+    /// 0x2E2: what owning the collectable grants.
+    pub collection_bonus: Option<CollectionBonus>,
+    /// 0x2D2: a gem's tier, colours, class and level.
+    pub gem: Option<Gem>,
+}
+
+impl ItemDef {
+    /// An item at `path` with nothing set: the identity component alone, kind 0x36, rarity
+    /// Common, no override and no item type (for tests and hand-made catalogs).
+    #[must_use]
+    pub fn new(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            kind: 0x36,
+            components: vec![IDENTITY_COMPONENT],
+            name_key: String::new(),
+            description_key: String::new(),
+            category: String::new(),
+            stackable: false,
+            rarity: 0,
+            rarity_override: -1,
+            item_type: -1,
+            blueprint: None,
+            equip: None,
+            gear: None,
+            appearance: None,
+            ally_npc: None,
+            collection_bonus: None,
+            gem: None,
+        }
+    }
+
+    /// The rarity that counts: field 17 when it is not −1, else field 9 (FACT, `FUN_140768630`).
+    #[must_use]
+    pub fn effective_rarity(&self) -> i64 {
+        if self.rarity_override == -1 {
+            self.rarity
+        } else {
+            self.rarity_override
+        }
+    }
+
+    /// Whether the prefab carries a component.
+    #[must_use]
+    pub fn has(&self, component: u64) -> bool {
+        self.components.contains(&component)
+    }
+}
+
+/// Reads an item prefab (a whole `.binfab` entity file) at `path` (relative to `prefabs/`, no
+/// extension). `None` when it is not an entity or has no identity component.
+#[must_use]
+pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
+    let entity = binfab::parse_entity(prefab).ok()?;
+    let identity = component(&entity, IDENTITY_COMPONENT, |o| ItemDef {
+        name_key: text(o, 1),
+        category: text(o, 2),
+        description_key: text(o, 5),
+        stackable: int(o, 8).is_some_and(|v| v != 0),
+        rarity: int(o, 9).unwrap_or_default(),
+        item_type: int(o, 10).unwrap_or(-1),
+        rarity_override: int(o, 17).unwrap_or(-1),
+        ..ItemDef::new(path)
+    })?;
+    Some(ItemDef {
+        kind: entity.kind,
+        components: entity.components.iter().map(|(kind, _)| *kind).collect(),
+        blueprint: component(&entity, 0x4a, |o| text(o, 0)),
+        equip: component(&entity, 0x82, |o| Equip {
+            slot_type: int(o, 0).unwrap_or_default(),
+            modifiers: Modifier::read_list(o, 1),
+            power_rank_key: int(o, 3).unwrap_or_default(),
+            class: int(o, 4).unwrap_or(-1),
+        }),
+        gear: component(&entity, 0x100, |o| Gear {
+            level_requirement: int(o, 1).unwrap_or_default(),
+            upgrades: int(o, 3).unwrap_or_default(),
+            level: int(o, 7).unwrap_or_default(),
+            rolls: objects(o, 8)
+                .map(|roll| StatRoll {
+                    stat: int(roll, 0).unwrap_or_default(),
+                    boosts: int(roll, 7).unwrap_or_default(),
+                    value: float(roll, 8).unwrap_or_default(),
+                    top: float(roll, 9).unwrap_or_default(),
+                })
+                .collect(),
+            effects: text(o, 9),
+        }),
+        appearance: component(&entity, 0x1ba, |o| {
+            o.get(0).and_then(Value::as_object).map(Appearance::read)
+        })
+        .flatten(),
+        ally_npc: component(&entity, 0x9a, |o| text(o, 0)),
+        collection_bonus: component(&entity, 0x2e2, |o| {
+            let power_rank = o.get(1).and_then(Value::as_object);
+            CollectionBonus {
+                modifiers: Modifier::read_list(o, 0),
+                power_rank_key: power_rank.and_then(|p| int(p, 0)).unwrap_or_default(),
+                power_rank_label: power_rank.map(|p| text(p, 1)).unwrap_or_default(),
+            }
+        }),
+        gem: component(&entity, 0x2d2, |o| Gem {
+            tier: int(o, 0).unwrap_or_default(),
+            colours: o
+                .items(1)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Value::as_zigzag)
+                .collect(),
+            class: int(o, 2).unwrap_or(-1),
+            level: float(o, 10).unwrap_or_default(),
+        }),
+        ..identity
+    })
+}
+
+/// Reads the first section of a component the entity carries (an empty one when its body has
+/// none, so absent fields take their defaults); `None` when it lacks the component.
+fn component<T>(
+    entity: &binfab::Entity<&[u8]>,
+    kind: u64,
+    read: impl FnOnce(&Object<'_>) -> T,
+) -> Option<T> {
+    let doc = binfab::parse_sections(entity.component(kind)?);
+    let empty = Object::default();
+    Some(read(doc.root().unwrap_or(&empty)))
+}
+
+/// The item prefabs of an install, sorted by path.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ItemCatalog {
+    /// The items, sorted by path (ASCII case ignored) and unique.
+    pub items: Vec<ItemDef>,
+}
+
+impl ItemCatalog {
+    /// Reads every entity prefab under `prefabs/` with the identity component, inflating each
+    /// archive once. Prefabs that do not parse are skipped.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when an archive entry cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        let mut items = Vec::new();
+        for (entry, data) in install.scan(install.entries("prefabs/**.binfab")?) {
+            let data = data?;
+            let Some(path) = entry
+                .path()
+                .strip_prefix("prefabs/")
+                .and_then(|path| path.strip_suffix(".binfab"))
+            else {
+                continue;
+            };
+            items.extend(item_def(path, &data));
+        }
+        Ok(Self::from_items(items))
+    }
+
+    /// A catalog of these items, sorted, the first of a path kept.
+    #[must_use]
+    pub fn from_items(mut items: Vec<ItemDef>) -> Self {
+        items.sort_by(|a, b| folded_cmp(&a.path, &b.path));
+        items.dedup_by(|a, b| a.path.eq_ignore_ascii_case(&b.path));
+        Self { items }
+    }
+
+    /// Number of items.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The item at `path` (relative to `prefabs/`, no extension; ASCII case ignored).
+    #[must_use]
+    pub fn get(&self, path: &str) -> Option<&ItemDef> {
+        self.items
+            .binary_search_by(|item| folded_cmp(&item.path, path))
+            .ok()
+            .and_then(|at| self.items.get(at))
+    }
+
+    /// The items whose path starts with `prefix` (ASCII case ignored), in path order.
+    pub fn under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a ItemDef> {
+        self.items.iter().filter(move |item| {
+            item.path
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })
+    }
+}
+
+/// Orders paths as their ASCII-lowercase forms order.
+fn folded_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
+
+/// A zigzag int field.
+pub(super) fn int(object: &Object<'_>, number: u64) -> Option<i64> {
+    object.get(number).and_then(Value::as_zigzag)
+}
+
+/// A float field.
+pub(super) fn float(object: &Object<'_>, number: u64) -> Option<f32> {
+    object.get(number).and_then(Value::as_f32)
+}
+
+/// A string field, empty when absent.
+pub(super) fn text(object: &Object<'_>, number: u64) -> String {
+    object.str(number).unwrap_or_default().to_owned()
+}
+
+/// The strings of a list field.
+pub(super) fn strings(object: &Object<'_>, number: u64) -> Vec<String> {
+    object
+        .items(number)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The objects of a list field: each element's first section.
+pub(super) fn objects<'v, 'a>(
+    object: &'v Object<'a>,
+    number: u64,
+) -> impl Iterator<Item = &'v Object<'a>> {
+    object
+        .items(number)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|value| value.as_sections().and_then(<[_]>::first))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binfab::{Element, Entity, Field, assemble_entity, encode_sections};
+    use crate::varint::zigzag;
+
+    fn field(number: u64, value: Value<'static>) -> Field<'static> {
+        Field { number, value }
+    }
+
+    fn int(number: u64, value: i64) -> Field<'static> {
+        field(number, Value::Varint(zigzag(value)))
+    }
+
+    fn string(number: u64, value: &'static str) -> Field<'static> {
+        field(number, Value::Bytes(value.as_bytes()))
+    }
+
+    fn float(number: u64, value: f32) -> Field<'static> {
+        field(number, Value::Fixed32(value.to_bits()))
+    }
+
+    fn object(fields: Vec<Field<'static>>) -> Value<'static> {
+        Value::Object(Object { fields })
+    }
+
+    fn list(items: Vec<Value<'static>>, element: Element) -> Value<'static> {
+        Value::Vector {
+            items,
+            element,
+            header_extra: 0,
+        }
+    }
+
+    fn body(fields: Vec<Field<'static>>) -> Vec<u8> {
+        encode_sections(&[Object { fields }])
+    }
+
+    fn modifier(stat: i64, amount: f32, label: &'static str) -> Value<'static> {
+        object(vec![
+            int(0, stat),
+            int(1, 1),
+            float(2, amount),
+            string(3, label),
+            field(4, Value::Fixed64(0)),
+            int(5, 1),
+            float(6, 0.0),
+            int(7, 0),
+            float(8, 0.0),
+        ])
+    }
+
+    fn prefab(components: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+        assemble_entity(&Entity {
+            kind: 0x36,
+            id: 0,
+            components,
+        })
+    }
+
+    /// The identity of a made-up legendary hat: 0x62 with a rarity override of −1.
+    fn identity() -> Vec<u8> {
+        body(vec![
+            string(1, "$zq_hat_name"),
+            string(2, "Equipment"),
+            string(5, "$zq_hat_desc"),
+            string(6, ""),
+            int(8, 0),
+            int(9, 4),
+            int(10, 12),
+            int(17, -1),
+        ])
+    }
+
+    #[test]
+    fn reads_an_equipment_prefab() {
+        let item = item_def(
+            "equipment/zq_hat",
+            &prefab(vec![
+                (0x00, body(vec![string(0, ""), int(2, 2)])),
+                (IDENTITY_COMPONENT, identity()),
+                (
+                    0x4a,
+                    body(vec![string(0, "zq_hat.blueprint"), float(1, 1.0 / 12.0)]),
+                ),
+                (
+                    0x82,
+                    body(vec![
+                        int(0, 4),
+                        field(1, list(Vec::new(), Element::Composite(2))),
+                        int(3, 0),
+                        int(4, -1),
+                    ]),
+                ),
+                (
+                    0x100,
+                    body(vec![
+                        int(1, 2),
+                        int(3, 1),
+                        int(7, 5),
+                        field(
+                            8,
+                            list(
+                                vec![object(vec![
+                                    int(0, 22),
+                                    float(1, 0.0),
+                                    int(3, 1),
+                                    int(7, 1),
+                                ])],
+                                Element::Composite(2),
+                            ),
+                        ),
+                        string(9, ""),
+                    ]),
+                ),
+                (
+                    0x1ba,
+                    body(vec![field(
+                        0,
+                        object(vec![
+                            string(0, "zq_hat.blueprint"),
+                            string(1, "$zq_hat_name"),
+                            string(2, "$zq_hat_desc"),
+                            int(3, 1),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )
+        .expect("an item");
+        assert_eq!(item.path, "equipment/zq_hat");
+        assert_eq!(item.kind, 0x36);
+        assert_eq!(item.components, [0x00, 0x62, 0x4a, 0x82, 0x100, 0x1ba]);
+        assert!(item.has(0x100) && !item.has(0x2d2));
+        assert_eq!(
+            (item.name_key.as_str(), item.description_key.as_str()),
+            ("$zq_hat_name", "$zq_hat_desc")
+        );
+        assert_eq!(item.category, "Equipment");
+        assert!(!item.stackable);
+        assert_eq!((item.rarity, item.item_type), (4, 12));
+        assert_eq!(item.effective_rarity(), 4);
+        assert_eq!(item.blueprint.as_deref(), Some("zq_hat.blueprint"));
+        let equip = item.equip.as_ref().expect("0x82");
+        assert_eq!(
+            (equip.slot_type, equip.power_rank_key, equip.class),
+            (4, 0, -1)
+        );
+        assert!(equip.modifiers.is_empty());
+        let gear = item.gear.as_ref().expect("0x100");
+        assert_eq!(
+            (gear.level_requirement, gear.upgrades, gear.level),
+            (2, 1, 5)
+        );
+        assert_eq!(gear.rolls.len(), 1);
+        assert_eq!((gear.rolls[0].stat, gear.rolls[0].boosts), (22, 1));
+        let look = item.appearance.as_ref().expect("0x1BA");
+        assert_eq!(
+            (look.blueprint.as_str(), look.appearance_type),
+            ("zq_hat.blueprint", 1)
+        );
+        assert!(look.tags.is_empty());
+        assert_eq!((item.ally_npc.as_ref(), item.gem.as_ref()), (None, None));
+    }
+
+    #[test]
+    fn reads_allies_bonuses_and_gems() {
+        let ally = item_def(
+            "collections/pet/zq_bee",
+            &prefab(vec![
+                (IDENTITY_COMPONENT, identity()),
+                (
+                    0x82,
+                    body(vec![
+                        int(0, 11),
+                        field(
+                            1,
+                            list(vec![modifier(9, 7.0, "zq_bee_jump")], Element::Composite(2)),
+                        ),
+                        int(3, 401),
+                        int(4, -1),
+                    ]),
+                ),
+                (
+                    0x9a,
+                    body(vec![
+                        string(0, "collections/pet/zq_bee_npc"),
+                        field(1, Value::Fixed64(0)),
+                        int(2, 0),
+                        string(3, ""),
+                    ]),
+                ),
+            ]),
+        )
+        .expect("an ally");
+        assert_eq!(ally.ally_npc.as_deref(), Some("collections/pet/zq_bee_npc"));
+        let equip = ally.equip.as_ref().expect("0x82");
+        assert_eq!((equip.slot_type, equip.power_rank_key), (11, 401));
+        let jump = &equip.modifiers[0];
+        assert_eq!((jump.stat, jump.op, jump.amount), (9, 1, 7.0));
+        assert_eq!((jump.label.as_str(), jump.flags), ("zq_bee_jump", 1));
+
+        let bonus = |modifiers, key, label| {
+            item_def(
+                "collections/mount/zq_dragon",
+                &prefab(vec![
+                    (IDENTITY_COMPONENT, identity()),
+                    (
+                        0x2e2,
+                        body(vec![
+                            field(0, list(modifiers, Element::Composite(2))),
+                            field(1, object(vec![int(0, key), string(1, label)])),
+                        ]),
+                    ),
+                ]),
+            )
+            .and_then(|item| item.collection_bonus)
+            .expect("0x2E2")
+        };
+        let dragon = bonus(
+            vec![modifier(2, 1000.0, "zq_dragon_maxhealth")],
+            500,
+            "zq_pr",
+        );
+        assert_eq!(dragon.modifiers.len(), 1);
+        assert_eq!(
+            (dragon.power_rank_key, dragon.power_rank_label.as_str()),
+            (500, "zq_pr")
+        );
+        assert!(!dragon.is_empty());
+        assert!(bonus(Vec::new(), 0, "").is_empty());
+
+        let gem = item_def(
+            "item/gem/small/zq_blue_t2",
+            &prefab(vec![
+                (IDENTITY_COMPONENT, identity()),
+                (
+                    0x2d2,
+                    body(vec![
+                        int(0, 2),
+                        field(1, list(vec![Value::Varint(zigzag(1))], Element::Scalar(0))),
+                        int(2, -1),
+                        float(10, 3.0),
+                    ]),
+                ),
+            ]),
+        )
+        .and_then(|item| item.gem)
+        .expect("0x2D2");
+        assert_eq!(
+            (gem.tier, gem.colours.as_slice(), gem.class),
+            (2, &[1][..], -1)
+        );
+        assert_eq!(gem.level, 3.0);
+    }
+
+    #[test]
+    fn the_rarity_override_wins_and_defaults_fill_in() {
+        // 0x62 with the name, the stackable flag and an override: rarity 0, no item type; an
+        // empty 0x82 body reads as the class defaults.
+        let item = item_def(
+            "item/zq",
+            &prefab(vec![
+                (
+                    IDENTITY_COMPONENT,
+                    body(vec![string(1, "$zq"), int(8, 1), int(17, 13)]),
+                ),
+                (0x82, Vec::new()),
+            ]),
+        )
+        .expect("an item");
+        assert!(item.stackable);
+        assert_eq!((item.rarity, item.rarity_override), (0, 13));
+        assert_eq!(item.effective_rarity(), 13);
+        assert_eq!(item.item_type, -1);
+        let equip = item.equip.expect("an empty 0x82 is still 0x82");
+        assert_eq!((equip.slot_type, equip.class), (0, -1));
+        // Not an item: no identity, or not an entity at all.
+        assert_eq!(item_def("x", &prefab(vec![(0x4a, body(Vec::new()))])), None);
+        assert_eq!(item_def("x", b"\x1e"), None);
+    }
+
+    #[test]
+    fn a_modifier_without_flags_takes_the_class_default() {
+        let read = Modifier::read(&Object {
+            fields: vec![int(0, 25), int(1, 1), float(2, 30.0)],
+        });
+        assert_eq!(read.flags, Modifier::DEFAULT_FLAGS);
+        assert_eq!((read.stat, read.amount, read.added), (25, 30.0, 0.0));
+        assert!(read.label.is_empty());
+    }
+
+    #[test]
+    fn lookups_ignore_case_and_keep_the_first_of_a_path() {
+        let item = |path: &str, rarity| ItemDef {
+            rarity,
+            ..ItemDef::new(path)
+        };
+        let catalog = ItemCatalog::from_items(vec![
+            item("item/Zq_b", 1),
+            item("equipment/zq_a", 2),
+            item("item/zq_B", 3),
+            item("item/zq_c", 4),
+        ]);
+        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog.get("ITEM/ZQ_B").map(|i| i.rarity), Some(1));
+        assert_eq!(catalog.get("equipment/zq_a").map(|i| i.rarity), Some(2));
+        assert!(catalog.get("item/zq_d").is_none());
+        assert_eq!(catalog.under("Item/").count(), 2);
+    }
+}

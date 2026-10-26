@@ -17,7 +17,8 @@
 //!   messages carry it; [`UpdateBuilder`] frames bodies and deltas into the component run
 //!   `WORLD_ENTITY_UPDATE` field 1 carries.
 //! - [`ComponentView`], [`EntityView`] and [`UpdateView`] read bodies, entities and update runs
-//!   back against the schema, whole or as deltas, and report what the schema does not expect.
+//!   back against the schema, whole or as deltas, and report what the schema does not expect;
+//!   [`ObjectView`] reads an object of a nested class the same way.
 //! - [`others_view`] is the entity other players get of a player: its own entity without the
 //!   fields only the owner gets, by the schema's flag words (OBSERVED on strangers' entities);
 //!   [`others_body`] is one component of it.
@@ -42,9 +43,11 @@ pub use object::ObjectBuilder;
 pub use project::{PRIVATE_SLOTS, others_body, others_view};
 pub use schema::{
     ClassDef, ComponentDef, ElementDef, FLAG_NEVER_SENT, FLAG_OWNER_ONLY, FORMAT, FieldDef,
-    FieldType, Schema, SchemaError,
+    FieldType, POLYMORPHIC, Schema, SchemaError,
 };
-pub use view::{Change, ComponentView, EntityView, Note, Patch, ReadError, UpdateView, embedded};
+pub use view::{
+    Change, ComponentView, EntityView, Note, ObjectView, Patch, ReadError, UpdateView, embedded,
+};
 
 use trove_content::binfab;
 

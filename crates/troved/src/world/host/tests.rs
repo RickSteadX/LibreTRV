@@ -23,8 +23,8 @@ use crate::world::stamp::QuarterTurn;
 use crate::world::tables;
 
 /// Where the fixture's entity ids start, in trove-world's id space ([`Registry::new`]): above
-/// the ids the tests give players, so that a mob, a placed object or a class switch's new
-/// entities get 100, 101 and so on.
+/// the ids the tests give players, so that the items a new player holds ([`Fixture::starters`]),
+/// then a mob, a placed object or a class switch's new entities get 100, 101 and so on.
 const FIRST_ID: u64 = 100;
 
 struct Fixture {
@@ -78,6 +78,12 @@ impl Fixture {
 
     fn start(map: Option<MapStream>) -> Self {
         Self::start_with(map, synthetic(), None, FIRST_ID)
+    }
+
+    /// How many ids a new account's first join draws from the counter for its starter items
+    /// ([`HubEntry::starter_items`]).
+    fn starters(&self) -> u64 {
+        self.host.entry.starter_items().len() as u64
     }
 
     /// A host whose players see each other as the hub entry `entry` builds them; with
@@ -721,8 +727,8 @@ fn class_switches_are_stored_and_told_as_entity_updates() {
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
     assert_eq!((switch.wire, switch.key.as_str()), (6, "icemage"));
     assert!(switch.changed);
-    // The new class's abilities, weapon and blocks are new entities: every id the own entity
-    // embeds is fresh, none of those it got at the join.
+    // The new class's abilities are new entities: every id the own entity's bar embeds is
+    // fresh, none of those it got at the join.
     assert_eq!(switch.ids.entity, 7);
     assert_eq!(switch.ids.embedded.len(), f.host.entry.embedded_entities());
     assert!(
@@ -790,7 +796,8 @@ fn players_see_each_others_built_entity() {
     // Players troved builds, knights or ice mages of the fixture's body; new ones start as
     // knights and own that class alone, as troved starts the host for the binary's entry.
     let content = Arc::new(entry::hub(built::builder_of(&[0, 6])));
-    // The counter of entity ids from 900,000 on: nothing draws from it before the purchase.
+    // The counter of entity ids from 900,000 on: nothing but Alice's and Bob's starter items
+    // draws from it before the purchase.
     let mut f = Fixture::with_hub_entry(Arc::clone(&content), Some(0), 900_000);
     f.host.set_player_health(1000.0);
     let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
@@ -823,8 +830,11 @@ fn players_see_each_others_built_entity() {
     assert_eq!(own.get(1, 2), Some(Val::Str("Alice".into())));
     assert_eq!(own.get(1, 3), Some(Val::I64(alice.0)));
     // All of it is what the hub entry builds of Alice as the host sees her, with the ids her
-    // own entity got.
-    let profile = PlayerProfile::new("Alice", 0, f.spawn).with_health(Some(1000.0));
+    // own entity got and the items she holds.
+    let held = f.host.registry().inventory(SessionId(1)).unwrap().clone();
+    let profile = PlayerProfile::new("Alice", 0, f.spawn)
+        .with_health(Some(1000.0))
+        .with_inventory(held);
     let ids = OwnIds {
         entity: 41,
         embedded: (1..=content.embedded_entities() as u64)
@@ -833,7 +843,7 @@ fn players_see_each_others_built_entity() {
     };
     assert_eq!(content.others_entity(&profile, &ids, alice.0), Some(blob));
 
-    // The ids of the entities the slots of a bar or class inventory build from prefabs.
+    // The ids of the entities the slots of a bar build from prefabs.
     let prefab_ids = |wire: u64, body: &[u8]| -> Vec<u64> {
         let Some(Val::List(slots)) = ComponentView::parse(wire, body).unwrap().field(0) else {
             return Vec::new();
@@ -850,15 +860,16 @@ fn players_see_each_others_built_entity() {
             .collect()
     };
 
-    // Alice buys the ice mage. Every entity her own entity embeds gets a fresh id from the
-    // counter, as many as the hub entry's players embed, and the purchase reports them.
+    // Alice buys the ice mage. Every entity her own entity's bar embeds gets a fresh id from
+    // the counter, as many as the hub entry's players embed, and the purchase reports them.
     let bought = f
         .host
         .purchase_class(&mut f.store, SessionId(1), "icemage")
         .unwrap()
         .expect("granted: she owned the knight alone");
     let embedded = content.embedded_entities() as u64;
-    let fresh: Vec<u64> = (900_000..900_000 + embedded).collect();
+    let first = 900_000 + 2 * f.starters();
+    let fresh: Vec<u64> = (first..first + embedded).collect();
     assert_eq!(
         (bought.wire, bought.key.as_str(), bought.changed),
         (6, "icemage", true)
@@ -871,22 +882,17 @@ fn players_see_each_others_built_entity() {
         }
     );
     // Bob gets the class switch's components, the ability bar first and the class
-    // progression after the class inventory, the animation, the rig and the equipment, as the
-    // official update has them; the head's scale last. The bar's five abilities and the
-    // weapon are the new entities.
+    // progression after the animation, the rig and the equipment, as the official update has
+    // them; the head's scale last. The bar's five abilities are the new entities; the class
+    // inventory stays as it is, every class's gear held at once.
     let told = drain(&mut to_bob);
     assert_eq!(told.len(), 1);
     assert_eq!(reading::parse_class_update(&told[0]), Some((41, 6)));
     let components = update_components(&told[0]);
     let kinds: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
-    assert_eq!(kinds, [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178]);
-    let named = [
-        prefab_ids(0x194, &components[0].1),
-        prefab_ids(0x1c0, &components[1].1),
-    ]
-    .concat();
-    assert_eq!(named, fresh[..6]);
-    let class = ComponentView::parse(0x14, &components[5].1).unwrap();
+    assert_eq!(kinds, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
+    assert_eq!(prefab_ids(0x194, &components[0].1), fresh[..5]);
+    let class = ComponentView::parse(0x14, &components[4].1).unwrap();
     assert_eq!(
         (class.fields(0), class.field(2)),
         (vec![2], Some(Val::Int(6)))
@@ -901,7 +907,7 @@ fn players_see_each_others_built_entity() {
     assert!(drain(&mut to_bob).is_empty());
     // A switch back to the knight goes the same way, with fresh ids again.
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
-    let again: Vec<u64> = (900_000 + embedded..900_000 + 2 * embedded).collect();
+    let again: Vec<u64> = (first + embedded..first + 2 * embedded).collect();
     assert_eq!(switch.ids.embedded, again);
     let told = drain(&mut to_bob);
     assert_eq!(told.len(), 1);
@@ -954,6 +960,207 @@ fn players_see_each_others_built_entity() {
 }
 
 #[test]
+fn a_held_block_is_chosen_and_the_class_gear_bound() {
+    use trove_entity::{ComponentView, Val};
+
+    // The fixture's players hold what a new player holds: every class's starter weapon at its
+    // class's weapon slot and the generic blocks in the build bag.
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    let session = SessionId(1);
+    let class = f
+        .host
+        .player_profile(&mut f.store, session)
+        .unwrap()
+        .active_class;
+    let blocks = f
+        .host
+        .entry
+        .starter_items()
+        .iter()
+        .filter(|(kind, _, _)| *kind == ContainerKind::Build)
+        .count() as i64;
+    assert!(blocks > 0);
+    assert!(f.host.holds_block(session, 200));
+    assert!(f.host.holds_block(session, 200 + blocks - 1));
+    // Past the build bag's blocks, a class slot holding a weapon, an empty bag slot, no slot.
+    for slot in [200 + blocks, 700 + class * 6 + 3, 0, -1] {
+        assert!(!f.host.holds_block(session, slot), "{slot}");
+    }
+    assert!(!f.host.holds_block(SessionId(9), 200));
+    // The equipment binds the chosen block and the active class's weapon.
+    let body = f.host.equipment(&mut f.store, session, Some(201)).unwrap();
+    let equipment = ComponentView::parse(0x84, &body).unwrap();
+    let Some(Val::List(bound)) = equipment.get(0, 0) else {
+        panic!("the bindings");
+    };
+    assert_eq!(bound[9], Val::Int(201));
+    assert_eq!(bound[0], Val::Int(700 + class * 6 + 3));
+    assert_eq!(f.host.equipment(&mut f.store, SessionId(9), None), None);
+}
+
+#[test]
+fn an_inventory_change_reaches_its_owner_and_the_others_shown_it() {
+    use trove_entity::ComponentView;
+    use trove_world::ItemStack;
+    use trove_world::inventory::Inventory;
+
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // A stack into Alice's bag and one into her build bag, as trove-world tells of them: Alice
+    // every slot, Bob the bag's alone (`InventoryUpdate::for_others`).
+    let ids = EntityIds::new(7_000);
+    let mut held = Inventory::new();
+    let mut update = held
+        .put_new(
+            ContainerKind::Adventure,
+            4,
+            &ItemStack::new("item/zq_potion", 3),
+            &ids,
+        )
+        .unwrap();
+    update.merge(
+        held.put_new(
+            ContainerKind::Build,
+            9,
+            &ItemStack::new("placeable/zq_block", 5),
+            &ids,
+        )
+        .unwrap(),
+    );
+    let changed = |update| WorldEvent::InventoryChanged {
+        player: EntityId(41),
+        update,
+    };
+    let shown = update.for_others();
+    f.host.route(
+        vec![
+            Outgoing::new(SessionId(1), changed(update)),
+            Outgoing::new(SessionId(2), changed(shown)),
+        ],
+        None,
+    );
+    let wires = |message: &RawMessage| -> Vec<u64> {
+        update_components(message)
+            .iter()
+            .map(|(wire, _)| *wire)
+            .collect()
+    };
+    let mine = drain(&mut to_alice);
+    assert_eq!(mine.len(), 1);
+    assert_eq!(wires(&mine[0]), [0x196, 0x192]);
+    let components = update_components(&mine[0]);
+    let bag = ComponentView::parse_delta(0x196, &components[0].1).unwrap();
+    let patch = bag.patch(0, 0).unwrap();
+    assert_eq!(patch.count, 150);
+    assert_eq!(
+        patch.entries.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+        [4]
+    );
+    let seen = drain(&mut to_bob);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(wires(&seen[0]), [0x196]);
+    // The power rank goes to nobody: the client computes it from the stats.
+    f.host.route(
+        vec![Outgoing::new(
+            SessionId(1),
+            WorldEvent::PowerRankChanged {
+                player: EntityId(41),
+                power_rank: 120,
+            },
+        )],
+        None,
+    );
+    assert!(drain(&mut to_alice).is_empty());
+}
+
+#[test]
+fn an_inventory_request_answers_its_player_and_shows_the_others_their_part() {
+    use trove_entity::ComponentView;
+    use trove_world::InventoryRefusal;
+
+    // The fixture's players hold the starter weapons and the build bag's blocks.
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let wires = |message: &RawMessage| -> Vec<u64> {
+        update_components(message)
+            .iter()
+            .map(|(wire, _)| *wire)
+            .collect()
+    };
+    // Two block stacks swap: Alice gets both slots of her build bag, Bob nothing, the build bag
+    // being hers alone.
+    f.host
+        .inventory_request(
+            SessionId(1),
+            InventoryRequest::Swap {
+                container: ContainerKind::Build,
+                from: 0,
+                to: 1,
+                count: 9_999,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+    let mine = drain(&mut to_alice);
+    assert_eq!(mine.len(), 1);
+    assert_eq!(wires(&mine[0]), [0x192]);
+    let components = update_components(&mine[0]);
+    let delta = ComponentView::parse_delta(0x192, &components[0].1).unwrap();
+    let patch = delta.patch(0, 0).unwrap();
+    assert_eq!(
+        patch.entries.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert!(drain(&mut to_bob).is_empty());
+    // A change of the class inventory, which the others are shown: both get it.
+    let class = f
+        .host
+        .player_profile(&mut f.store, SessionId(1))
+        .unwrap()
+        .active_class;
+    let weapon = usize::try_from(class * 6 + 3).unwrap();
+    f.host
+        .inventory_request(
+            SessionId(1),
+            InventoryRequest::Swap {
+                container: ContainerKind::Class,
+                from: weapon,
+                to: weapon + 1,
+                count: 1,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x1c0]);
+    assert_eq!(wires(&drain(&mut to_bob)[0]), [0x1c0]);
+    // A refused request changes nothing and tells nobody.
+    assert_eq!(
+        f.host.inventory_request(
+            SessionId(1),
+            InventoryRequest::Swap {
+                container: ContainerKind::Build,
+                from: 0,
+                to: 1,
+                count: 0,
+            },
+            Instant::now(),
+        ),
+        Err(InventoryError::Refused(InventoryRefusal::BadCount))
+    );
+    assert!(drain(&mut to_alice).is_empty() && drain(&mut to_bob).is_empty());
+}
+
+#[test]
 fn a_built_player_alone_gets_fresh_ids_for_its_new_class() {
     use crate::world::content::testing::{built, entry};
 
@@ -965,11 +1172,12 @@ fn a_built_player_alone_gets_fresh_ids_for_its_new_class() {
     f.join(1, alice, 41);
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
     assert!(switch.changed);
+    let first = 500 + f.starters();
     assert_eq!(
         switch.ids,
         OwnIds {
             entity: 41,
-            embedded: (500..500 + embedded).collect()
+            embedded: (first..first + embedded).collect()
         }
     );
 }
@@ -1128,11 +1336,13 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
 
     // Two tortoises beside Alice, born from their prefab, sent to both players as messages
     // they must not miss; the activations come only when asked for. Their ids are the
-    // counter's first (the refusals drew none), each ability's after its mob's.
+    // counter's first after the two players' starter items (the refusals drew none), each
+    // ability's after its mob's.
+    let first = FIRST_ID + 2 * f.starters();
     let spawned = f.host.spawn_objects(alice, tortoise, 2).unwrap();
     assert_eq!(spawned.told, [SessionId(1), SessionId(2)]);
     let at = Position::new(at[0], at[1], at[2]);
-    let expected: Vec<(u64, [f32; 3])> = [(100, MOB_OFFSETS[0]), (102, MOB_OFFSETS[1])]
+    let expected: Vec<(u64, [f32; 3])> = [(first, MOB_OFFSETS[0]), (first + 2, MOB_OFFSETS[1])]
         .into_iter()
         .map(|(entity, offset)| (entity, mob_place(at, offset).0))
         .collect();
@@ -1155,24 +1365,25 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     // tag, and the activation the catalog's.
     let (position, home, yaw) = mob_place(at, MOB_OFFSETS[0]);
     let birth = mobs
-        .birth(tortoise, 101, position, home, yaw, HUB_TAG)
+        .birth(tortoise, first + 1, position, home, yaw, HUB_TAG)
         .unwrap();
-    let first = &births[0][0];
-    assert_eq!(first.field(1).unwrap().value.as_bytes().unwrap(), &birth);
+    let shown = &births[0][0];
+    assert_eq!(shown.field(1).unwrap().value.as_bytes().unwrap(), &birth);
     assert_eq!(births[0], births[1], "the same births to both");
     let born = f
         .host
         .registry()
         .instance(f.hub)
         .unwrap()
-        .mob(EntityId(100));
+        .mob(EntityId(first));
     assert_eq!(born.unwrap().max_health, MOB_HEALTH);
     assert_eq!(f.host.whereabouts(bob).unwrap().objects, 2);
 
     // The activations go to the players told, Bob gone meanwhile.
     f.host.leave(&mut f.store, SessionId(2));
     assert_eq!(
-        f.host.activate_objects(f.hub, &[100, 102], &spawned.told),
+        f.host
+            .activate_objects(f.hub, &[first, first + 2], &spawned.told),
         2
     );
     let activations = drain(&mut to_alice);
@@ -1180,7 +1391,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
         .iter()
         .filter_map(|message| reading::parse_object_activation(message).map(|(e, _)| e))
         .collect();
-    assert_eq!(activated, [100, 102]);
+    assert_eq!(activated, [first, first + 2]);
     let activation = activations
         .iter()
         .find(|message| reading::parse_object_activation(message).is_some())
@@ -1205,7 +1416,10 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     );
     assert_eq!(kinds, [full, full, event, spawn, update, spawn, update]);
     assert_eq!(set_velocity_of(&direct[2]), Some((41, [1.0, 0.0, -1.0])));
-    assert_eq!(reading::parse_object_activation(&direct[6]).unwrap().0, 102);
+    assert_eq!(
+        reading::parse_object_activation(&direct[6]).unwrap().0,
+        first + 2
+    );
     drain(&mut to_alice);
     drain(&mut to_bob);
 
@@ -1218,8 +1432,8 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
         .iter()
         .map(|message| reading::parse_object_despawn(message).unwrap())
         .collect();
-    assert_eq!(gone, [100, 102]);
-    assert_eq!(f.host.activate_objects(f.hub, &[100], &[SessionId(5)]), 0);
+    assert_eq!(gone, [first, first + 2]);
+    assert_eq!(f.host.activate_objects(f.hub, &[first], &[SessionId(5)]), 0);
     assert_eq!(f.host.despawn_objects(bob), Ok(0));
     let (_to_dave, direct) = f.join(4, dave, 44);
     assert!(
@@ -1534,7 +1748,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             .iter()
             .filter_map(reading::parse_object_despawn)
             .collect();
-        assert_eq!(gone, [100]);
+        assert_eq!(gone, [FIRST_ID + 2 * f.starters()]);
     }
     assert_eq!(f.host.whereabouts(alice).unwrap().objects, 0);
 }
@@ -1779,6 +1993,17 @@ fn every_player_has_health_from_its_entry_on() {
     f.join(2, bob, 42);
     assert_eq!(full(&f, 2), Some(base / 2.0));
     assert_eq!(full(&f, 1), Some(base));
+}
+
+#[test]
+fn every_player_has_the_base_stats_power_rank() {
+    // Until gear step 7 troved sends no power rank modifier, so the power rank the client shows,
+    // and trove-world's, is the base stats' stat 25.
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    assert_eq!(BaseStats::troved().power_rank(), 100);
+    assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(100));
 }
 
 #[test]
@@ -2655,7 +2880,11 @@ fn objects_outlive_a_restart_reach_newcomers_and_admins_take_anyones() {
     assert_eq!(spawns[0].asset_path.as_deref(), Some(PLANT_ITEM));
     assert_eq!(spawns[0].position, Some([105.5, 85.0, 64.5]));
     assert_eq!(spawns[0].yaw, None);
-    assert_eq!(spawns[0].entity, 500_000, "from the shared counter");
+    let plant_id = 500_000 + f.starters();
+    assert_eq!(
+        spawns[0].entity, plant_id,
+        "from the shared counter, after Bob's starter items"
+    );
 
     // !pickup takes the nearest within reach, audited as the server naming the account.
     assert!(matches!(
@@ -2672,7 +2901,7 @@ fn objects_outlive_a_restart_reach_newcomers_and_admins_take_anyones() {
             cell: plant,
         }
     );
-    assert_eq!(objects_in(&drain(&mut to_bob)).1, [500_000]);
+    assert_eq!(objects_in(&drain(&mut to_bob)).1, [plant_id]);
     assert!(f.store.objects().list(f.hub).unwrap().is_empty());
     let picked_note = format!(
         "picked up in chat by account:{}; 1 removed, 0 missing",
@@ -2694,14 +2923,16 @@ fn objects_outlive_a_restart_reach_newcomers_and_admins_take_anyones() {
     );
     let (spawns, _) = objects_in(&drain(&mut to_alice));
     assert_eq!(spawns.len(), 1);
-    assert_eq!(spawns[0].entity, 500_001, "a new id for a new object");
+    // Alice's held items took new ids at her join, as every stored item does.
+    let station_id = plant_id + 1 + f.starters();
+    assert_eq!(spawns[0].entity, station_id, "a new id for a new object");
     f.host.build(
         &mut f.store,
         SessionId(2),
         BuildRequest::Destroy { pos: plant },
         now,
     );
-    assert_eq!(objects_in(&drain(&mut to_alice)).1, [500_001]);
+    assert_eq!(objects_in(&drain(&mut to_alice)).1, [station_id]);
     let broken_note = format!(
         "broken with the block tool by account:{}; 1 removed, 0 missing",
         bob.0

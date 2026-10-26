@@ -1,0 +1,248 @@
+//! The world data: `WORLD_DATA` and the world definition its field 1 carries
+//! (docs/research/w2-zone-layout-and-map.md sections 1 and 2).
+//!
+//! The client lays out a world's zones from this object alone, the seed, the hex grid and the
+//! zones' rules (FACT, w2 sections 3 and 4), and its world map draws that layout (w2 section 5).
+//! [`WorldDefinition::layout`] gives trove-world's [`ScenarioSpec`] of the same numbers, so the
+//! zones troved generates its ground from ([`trove_world::zones::ZoneLayout`]) are the zones the
+//! client computes and draws.
+//!
+//! The object is built field by field against the component schema's classes
+//! ([`WORLD_DEFINITION_CLASS`], [`SCENARIO_CLASS`], [`ZONE_CLASS`]), FACT from the exe's
+//! constructors and visitors. troved writes the fields below and leaves every other at the
+//! client's constructor default, since the reader leaves a field the stream lacks as it is (FACT,
+//! docs/research/protocol-map/encoding.md section 3). The official server writes every field
+//! (OBSERVED). Of those troved leaves out, the layout and the map read only a zone's f5, the name
+//! its markers show, and the scenario's f26 and f27, whose role is UNKNOWN and whose default (0, 0)
+//! S1's worlds hold too (FACT, w2 sections 1 to 5; OBSERVED); what the others do is UNKNOWN until
+//! a world is served (docs/worlds-plan.md W7).
+//!
+//! | Class | Field | troved writes | Basis |
+//! |---|---|---|---|
+//! | world | f0 | the world id, as `WORLD_DATA` field 0 | OBSERVED |
+//! | world | f4 | the seed | FACT |
+//! | world | f7, f10 | the world's name key, the scenario's name | OBSERVED forms; FACT for f10 |
+//! | world | f13 | the cell-seed mode | FACT |
+//! | world | f14, f15 | the zone level, the spawn column | FACT; INFERRED for f15 |
+//! | world | f8 | the scenario | FACT |
+//! | scenario | f2, f3, f5, f7, f12 | the zones, the ring split, the hex size, the noise scale, the jitter | FACT |
+//! | scenario | f10, f19 | the world mode, the display key | OBSERVED |
+//! | zone | f3, f4, f19 | the placement | FACT |
+//! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
+
+use trove_codec::{Message, RawMessage};
+use trove_entity::{ObjectBuilder, Val};
+use trove_world::zones::{CellSeeds, ScenarioSpec, ZoneRule};
+
+use super::wire;
+
+/// The world definition's class in the component schema. It has no name of its own in the exe
+/// (FACT: its vtable's name slot is the generic `FUN_140920e80`), so it takes the export's form,
+/// its constructor's address.
+pub const WORLD_DEFINITION_CLASS: &str = "class_14094d980";
+
+/// The scenario's class (FACT, the exe's name).
+pub const SCENARIO_CLASS: &str = "Scenario";
+
+/// A zone's class (FACT, the exe's name).
+pub const ZONE_CLASS: &str = "ScenarioObjective";
+
+/// Scenario f10 of a hub (OBSERVED in S1, the kind `NM_WORLD_INFO` field 4 carries for it).
+pub const HUB_MODE: i32 = 10;
+
+/// Scenario f10 of an adventure world (OBSERVED in S1, as [`HUB_MODE`]).
+pub const ADVENTURE_MODE: i32 = 12;
+
+/// The zone level of a world that has none: world definition f14's default (FACT, the
+/// constructor), which makes a position's level its zone's (`FUN_14092d250`).
+pub const NO_ZONE_LEVEL: i32 = -1;
+
+/// Why a body here is never refused.
+const IN_SCHEMA: &str = "the world definition's fields are in the component schema, of their types";
+
+/// The world definition troved sends: what the client lays the world out from and what its world
+/// map shows (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldDefinition {
+    /// f0: the world's id on the wire, as `WORLD_DATA` field 0 carries it.
+    pub id: i64,
+    /// f7: a text key naming the world (OBSERVED: `$Hub` in the hub, as its scenario's f19).
+    pub name: String,
+    /// f10: the scenario's name, which a debug command prints (FACT `FUN_140471f60`).
+    pub scenario_name: String,
+    /// f4: the seed of the zone grid and of the scenario (FACT `FUN_140952ef0`).
+    pub seed: u32,
+    /// f13: how a hex's seed is made, [`CellSeeds::Integer`] written as true (FACT `FUN_1409530e0`).
+    pub cell_seeds: CellSeeds,
+    /// f14: the world's zone level; [`NO_ZONE_LEVEL`] for none.
+    pub level: i32,
+    /// f15: INFERRED the spawn column, `y` -1 for on the ground (w2 section 2).
+    pub spawn: [i32; 3],
+    /// f8: the scenario.
+    pub scenario: Scenario,
+}
+
+/// The scenario: the hex grid, the zones and how the client names the world.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scenario {
+    /// f19: the world's display key (OBSERVED: `$Hub`, `$AdventureWorld`).
+    pub display: String,
+    /// f10: the world mode, [`HUB_MODE`] or [`ADVENTURE_MODE`].
+    pub mode: i32,
+    /// f5: the hex size in blocks along x and z.
+    pub hex_size: [f32; 2],
+    /// f12: the jitter factor of the cells' sites.
+    pub jitter_factor: f32,
+    /// f7: the scale of the weighted zones' noise along x and z.
+    pub noise_scale: [f32; 2],
+    /// f3: whether ring zones share a ring by a random draw (true) or by angle.
+    pub ring_random: bool,
+    /// f2: the zones, in the order the layout takes them.
+    pub zones: Vec<Zone>,
+}
+
+/// A zone: its placement and how the client shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zone {
+    /// f4, f3 and f19: the placement mode, its numbers and a scattered zone's count.
+    pub rule: ZoneRule,
+    /// f0: the zone's name, a `$Objective_*` text key (OBSERVED), the map's label.
+    pub name: String,
+    /// f1: a `biome/...` path, which the client only prints (FACT `FUN_140471910`).
+    pub biome: String,
+    /// f2: the zone's own level (FACT `FUN_14092d250`).
+    pub level: i32,
+    /// f6: a `prefabs/zonelighting/...` path (OBSERVED form).
+    pub lighting: String,
+    /// f11: the zone's colour on the map, the four bytes as the client keeps them.
+    pub colour: u32,
+    /// f14: whether the map colours and labels the zone.
+    pub on_map: bool,
+    /// f15: a `prefabs/zonefx/...` path, or empty (OBSERVED forms).
+    pub effects: String,
+    /// f17: tags (OBSERVED: `peaceful`, `startingzone`, `hub`).
+    pub tags: Vec<String>,
+    /// f24: the zone's key, a path (OBSERVED form).
+    pub key: String,
+}
+
+impl WorldDefinition {
+    /// The layout the client computes from this definition, for [`trove_world::zones::ZoneLayout`]
+    /// with [`WorldDefinition::seed`].
+    #[must_use]
+    pub fn layout(&self) -> ScenarioSpec {
+        let scenario = &self.scenario;
+        ScenarioSpec {
+            hex_size: scenario.hex_size,
+            jitter_factor: scenario.jitter_factor,
+            noise_scale: scenario.noise_scale,
+            ring_random: scenario.ring_random,
+            cell_seeds: self.cell_seeds,
+            zones: scenario.zones.iter().map(|zone| zone.rule).collect(),
+        }
+    }
+
+    /// The object's bytes, `WORLD_DATA` field 1.
+    ///
+    /// The seed travels in the uint's zigzag form, which the client's reader takes as well as
+    /// the plain one the official server writes (FACT, the reader's uint case in `FUN_14091dd10`),
+    /// as the signed 32-bit number of its bits: the reader keeps 32 bits of the varint before it
+    /// unzigzags (FACT `FUN_1409f9c90`), so a seed above `i32::MAX` written as itself would lose
+    /// its top bit.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut world = ObjectBuilder::new(WORLD_DEFINITION_CLASS).expect(IN_SCHEMA);
+        world
+            .set(0, Val::I64(self.id))
+            .expect(IN_SCHEMA)
+            .set(4, Val::Int(i64::from(self.seed.cast_signed())))
+            .expect(IN_SCHEMA)
+            .set(7, Val::Str(self.name.clone()))
+            .expect(IN_SCHEMA)
+            .set(8, self.scenario.object())
+            .expect(IN_SCHEMA)
+            .set(10, Val::Str(self.scenario_name.clone()))
+            .expect(IN_SCHEMA)
+            .set(13, Val::Bool(self.cell_seeds == CellSeeds::Integer))
+            .expect(IN_SCHEMA)
+            .set(14, Val::Int(i64::from(self.level)))
+            .expect(IN_SCHEMA)
+            .set(
+                15,
+                Val::Ints(self.spawn.iter().copied().map(i64::from).collect()),
+            )
+            .expect(IN_SCHEMA);
+        world.encode()
+    }
+}
+
+impl Scenario {
+    /// The scenario as world definition f8.
+    fn object(&self) -> Val {
+        let zones = self.zones.iter().map(Zone::object).collect();
+        let mut scenario = ObjectBuilder::new(SCENARIO_CLASS).expect(IN_SCHEMA);
+        scenario
+            .set(2, Val::List(zones))
+            .expect(IN_SCHEMA)
+            .set(3, Val::Bool(self.ring_random))
+            .expect(IN_SCHEMA)
+            .set(5, Val::Floats(self.hex_size.to_vec()))
+            .expect(IN_SCHEMA)
+            .set(7, Val::Floats(self.noise_scale.to_vec()))
+            .expect(IN_SCHEMA)
+            .set(10, Val::Int(i64::from(self.mode)))
+            .expect(IN_SCHEMA)
+            .set(12, Val::F32(self.jitter_factor))
+            .expect(IN_SCHEMA)
+            .set(19, Val::Str(self.display.clone()))
+            .expect(IN_SCHEMA);
+        scenario.into_val()
+    }
+}
+
+impl Zone {
+    /// The zone as an element of scenario f2.
+    fn object(&self) -> Val {
+        let rule = self.rule;
+        let tags = self.tags.iter().cloned().map(Val::Str).collect();
+        let mut zone = ObjectBuilder::new(ZONE_CLASS).expect(IN_SCHEMA);
+        zone.set(0, Val::Str(self.name.clone()))
+            .expect(IN_SCHEMA)
+            .set(1, Val::Str(self.biome.clone()))
+            .expect(IN_SCHEMA)
+            .set(2, Val::Int(i64::from(self.level)))
+            .expect(IN_SCHEMA)
+            .set(3, Val::Ints(vec![i64::from(rule.a), i64::from(rule.b)]))
+            .expect(IN_SCHEMA)
+            .set(4, Val::Int(i64::from(rule.placement.mode())))
+            .expect(IN_SCHEMA)
+            .set(6, Val::Str(self.lighting.clone()))
+            .expect(IN_SCHEMA)
+            .set(11, Val::Color(self.colour))
+            .expect(IN_SCHEMA)
+            .set(14, Val::Bool(self.on_map))
+            .expect(IN_SCHEMA)
+            .set(15, Val::Str(self.effects.clone()))
+            .expect(IN_SCHEMA)
+            .set(17, Val::List(tags))
+            .expect(IN_SCHEMA)
+            .set(19, Val::Int(i64::from(rule.count)))
+            .expect(IN_SCHEMA)
+            .set(24, Val::Str(self.key.clone()))
+            .expect(IN_SCHEMA);
+        zone.into_val()
+    }
+}
+
+/// `WORLD_DATA {0: world id, 1: the world definition}`, the form S1's descriptors have
+/// (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 5); field 2, a result, is left out,
+/// so the client reads field 1 (FACT, the receive handler `FUN_140443510`, w2 section 1).
+#[must_use]
+pub fn world_data(definition: &WorldDefinition) -> RawMessage {
+    wire::WorldData {
+        world_id: Some(definition.id),
+        world: definition.encode().into(),
+        ..Default::default()
+    }
+    .to_raw()
+}

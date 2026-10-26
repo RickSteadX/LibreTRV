@@ -30,6 +30,8 @@ const MIGRATIONS: &[Migration] = &[
     migration!(2, "0002_world_pvp.sql"),
     migration!(3, "0003_placed_objects.sql"),
     migration!(4, "0004_world_protection.sql"),
+    migration!(5, "0005_items.sql"),
+    migration!(6, "0006_world_tiers.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -132,6 +134,7 @@ mod tests {
                 "cornerstones",
                 "import_staging",
                 "inventory",
+                "items",
                 "placed_objects",
                 "profile_meta",
                 "profile_snapshots",
@@ -173,7 +176,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(run(&mut conn).unwrap(), 4);
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
         let protection: i64 = conn
             .query_row(
                 "SELECT protection FROM worlds WHERE name = 'hub'",
@@ -187,6 +190,73 @@ mod tests {
                 .is_err(),
             "a switch is 0 or 1"
         );
+    }
+
+    #[test]
+    fn an_older_store_gains_an_empty_items_table() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 4) {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO accounts (glyph_account_id, created_at) VALUES ('test-glyph-0001', '2026-10-21T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        let insert = |count: i64, prefab: &str| {
+            conn.execute(
+                "INSERT INTO items (account_id, container, slot, prefab, count) VALUES (1, 203, 0, ?1, ?2)",
+                rusqlite::params![prefab, count],
+            )
+        };
+        assert!(insert(0, "item/zq").is_err(), "a count is at least 1");
+        assert!(insert(1, "").is_err(), "a prefab is named");
+        insert(1, "item/zq").unwrap();
+    }
+
+    #[test]
+    fn an_older_store_keeps_its_worlds_without_a_tier() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 5) {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO worlds (name, kind, seed, created_at) VALUES ('zq-old', 'adventure', 7, '2026-10-21T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
+        let (tier, recipe): (Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT tier, recipe FROM worlds WHERE name = 'zq-old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((tier, recipe), (None, None));
+        let insert = |name: &str, tier: i64, recipe: i64| {
+            conn.execute(
+                "INSERT INTO worlds (name, kind, seed, created_at, tier, recipe) VALUES (?1, 'adventure', 1, '2026-10-26T00:00:00Z', ?2, ?3)",
+                rusqlite::params![name, tier, recipe],
+            )
+        };
+        assert!(insert("zq-a", 16, 1).is_err(), "a tier is 0 to 15");
+        assert!(
+            insert("zq-b", 3, 0).is_err(),
+            "a recipe version is at least 1"
+        );
+        insert("zq-c", 3, 1).unwrap();
+        assert!(insert("zq-d", 3, 1).is_err(), "one world per tier");
+        insert("zq-e", 15, 1).unwrap();
     }
 
     #[test]

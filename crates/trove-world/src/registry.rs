@@ -23,10 +23,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
+use serde_json::{Map, Value};
 use tracing::{error, info, warn};
 use trove_store::{
-    Aabb, AccountId, Actor, AreaId, AuditRecord, NewObject, NewWorld, ObjectId, ProfileMeta,
-    ProtectedArea, Store, World, WorldId, WorldKind,
+    Aabb, AccountId, Actor, AreaId, AuditRecord, ItemRow, NewObject, NewWorld, ObjectId,
+    ProfileMeta, ProtectedArea, Store, World, WorldId, WorldKind,
 };
 
 use crate::block::{Block, BlockCatalog};
@@ -40,8 +41,11 @@ use crate::events::{BlockChange, EntityId, EntityIds, Outgoing, SessionId};
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::guard::Protection;
 use crate::instance::{
-    Arrival, EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
+    Arrival, EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, Player,
+    StampedCell,
 };
+use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KEY};
+use crate::loot::ItemStack;
 use crate::mobs::{MobSeed, MobView};
 use crate::objects::{ObjectSpec, ObjectView};
 use crate::progress::Progress;
@@ -49,6 +53,7 @@ use crate::provisional;
 use crate::terrain::FlatTerrain;
 use crate::voxels::{self, VoxelSet};
 use crate::wear::BlockTool;
+use crate::worlds::{RECIPE_VERSION, Recipe, TierWorld, ZoneLevel};
 
 /// What a [`WorldFactory`] is asked to set up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +64,9 @@ pub struct WorldSpec<'a> {
     pub kind: WorldKind,
     /// Its seed.
     pub seed: Option<i64>,
+    /// For the adventure world of a tier, its tier, seed and recipe version ([`TierWorld`]), from
+    /// which its zones and ground are made.
+    pub tier: Option<TierWorld>,
 }
 
 /// Supplies the terrain and settings of a world, when it is created and every time it is loaded.
@@ -151,6 +159,9 @@ pub struct RegistryOptions {
     /// the starter from its first join and the classes granted since ([`Registry::grant_class`]),
     /// and switches only to those. `None`, the default, makes every class available.
     pub starter_class: Option<ClassId>,
+    /// The base of the seeds the worlds of a tier get when they are made
+    /// ([`Registry::tier_world`], [`TierWorld::seed_for`]). Default 0.
+    pub world_seed: u64,
 }
 
 impl Default for RegistryOptions {
@@ -159,6 +170,7 @@ impl Default for RegistryOptions {
             server: Actor::server(),
             hub_name: provisional::HUB_WORLD_NAME.into(),
             starter_class: None,
+            world_seed: 0,
         }
     }
 }
@@ -195,6 +207,19 @@ pub struct PlayerSeed {
     /// The player's progress in its classes ([`crate::progress`]), from the host's records; a
     /// class it lacks starts at [`Progress::START`]. Empty by [`PlayerSeed::new`].
     pub progress: BTreeMap<ClassId, Progress>,
+    /// What the player holds ([`crate::inventory`]), from the host's records; the registry keeps
+    /// it from then on ([`Registry::inventory`]). [`Inventory::new`], empty, by
+    /// [`PlayerSeed::new`].
+    pub inventory: Inventory,
+    /// The base value of the player's power rank, stat 25 of the base stats the host sends it
+    /// ([`Registry::power_rank`]; troved: its base stats' 100). 0, the client's own base (FACT,
+    /// `FUN_1408f5610`), by [`PlayerSeed::new`].
+    pub base_power_rank: i64,
+    /// What a new player holds: at a join of an account with no stored item at all, each stack
+    /// goes into its container's slot, when that is empty, under a new id (troved: every class's
+    /// starter weapon in its class inventory slot and the generic blocks in the build bag, the
+    /// owner's decision 2). None by [`PlayerSeed::new`].
+    pub starter_items: Vec<(ContainerKind, usize, ItemStack)>,
 }
 
 /// Checks an in-game name; the error does not repeat it, since a name that fails may be an email.
@@ -221,6 +246,9 @@ impl PlayerSeed {
             max_health: provisional::DEFAULT_MAX_HEALTH,
             columns: true,
             progress: BTreeMap::new(),
+            inventory: Inventory::new(),
+            base_power_rank: 0,
+            starter_items: Vec::new(),
         }
     }
 
@@ -249,6 +277,27 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_max_health(mut self, max: f64) -> Self {
         self.max_health = max;
+        self
+    }
+
+    /// This seed holding `inventory` (see [`PlayerSeed::inventory`]).
+    #[must_use]
+    pub fn with_inventory(mut self, inventory: Inventory) -> Self {
+        self.inventory = inventory;
+        self
+    }
+
+    /// This seed with the base power rank `base` (see [`PlayerSeed::base_power_rank`]).
+    #[must_use]
+    pub fn with_base_power_rank(mut self, base: i64) -> Self {
+        self.base_power_rank = base;
+        self
+    }
+
+    /// This seed with `items` for a new player (see [`PlayerSeed::starter_items`]).
+    #[must_use]
+    pub fn with_starter_items(mut self, items: Vec<(ContainerKind, usize, ItemStack)>) -> Self {
+        self.starter_items = items;
         self
     }
 }
@@ -304,6 +353,8 @@ pub struct SaveSummary {
     pub cornerstone_revision: Option<u32>,
     /// Edit cells of the world written.
     pub chunks_written: usize,
+    /// Slots of the player's inventory written ([`Registry::flush_due`]).
+    pub items_written: usize,
 }
 
 /// The result of a leave. The player is gone whatever `saved` says.
@@ -490,6 +541,42 @@ pub struct FlushReport {
     pub chunks_written: usize,
     /// Cornerstone revisions saved.
     pub cornerstones_saved: usize,
+    /// Slots of players' inventories written.
+    pub items_written: usize,
+}
+
+/// An account's inventory changes not yet written ([`Registry::flush_due`]): each changed slot's
+/// latest row by container and slot, `None` once emptied, and the quick slots when they changed.
+#[derive(Debug, Default)]
+struct UnsavedItems {
+    slots: BTreeMap<(u32, u32), Option<ItemRow>>,
+    quick_slots: Option<Value>,
+}
+
+/// Writes `quick_slots` into `account`'s profile `extra` under [`QUICK_SLOTS_KEY`], keeping its
+/// other keys.
+fn write_quick_slots(
+    store: &mut Store,
+    account: AccountId,
+    quick_slots: Value,
+) -> Result<(), WorldError> {
+    let mut meta = store
+        .profile()
+        .load(account)?
+        .meta
+        .map(|tracked| tracked.value)
+        .unwrap_or_default();
+    let mut extra = meta
+        .extra
+        .take()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    if let Some(object) = extra.as_object_mut() {
+        object.insert(QUICK_SLOTS_KEY.to_owned(), quick_slots);
+    }
+    meta.extra = Some(extra);
+    store.profile().upsert_profile_meta_local(account, &meta)?;
+    Ok(())
 }
 
 /// Every loaded instance and the routing between them.
@@ -511,6 +598,8 @@ pub struct Registry {
     dice: Dice,
     /// Whether a hit to 0 kills a player, else knocks it out ([`Registry::set_player_death`]).
     deaths: bool,
+    /// Inventory changes not yet written, by account.
+    unsaved_items: BTreeMap<AccountId, UnsavedItems>,
 }
 
 impl fmt::Debug for Registry {
@@ -534,11 +623,16 @@ impl Drop for Registry {
             .flat_map(Instance::cornerstones)
             .filter(|cornerstone| cornerstone.unsaved)
             .count();
-        if cells > 0 || cornerstones > 0 || !self.pending_saves.is_empty() {
+        if cells > 0
+            || cornerstones > 0
+            || !self.pending_saves.is_empty()
+            || !self.unsaved_items.is_empty()
+        {
             warn!(
                 cells,
                 cornerstones,
                 pending = self.pending_saves.len(),
+                inventories = self.unsaved_items.len(),
                 "world registry dropped with unsaved changes; troved must call flush_all before shutdown"
             );
         }
@@ -616,6 +710,7 @@ impl Registry {
             ids,
             dice: Dice::default(),
             deaths: true,
+            unsaved_items: BTreeMap::new(),
         }
     }
 
@@ -683,6 +778,24 @@ impl Registry {
         self.sessions.len()
     }
 
+    /// What `session`'s player holds ([`crate::inventory`]); `None` when it is in no world. It
+    /// comes with the player's seed ([`PlayerSeed::inventory`]) and goes with it from world to
+    /// world.
+    pub fn inventory(&self, session: SessionId) -> Option<&Inventory> {
+        self.player(session).map(|player| &player.inventory)
+    }
+
+    /// `session`'s player, when it is in a world.
+    pub(crate) fn player(&self, session: SessionId) -> Option<&Player> {
+        let (_, instance) = self.located(session).ok()?;
+        instance.player_state(session)
+    }
+
+    /// The loaded instance of `world`, to change.
+    pub(crate) fn instance_mut(&mut self, world: WorldId) -> Option<&mut Instance> {
+        self.instances.get_mut(&world)
+    }
+
     fn located(&self, session: SessionId) -> Result<(WorldId, &Instance), WorldError> {
         let world = self
             .world_of(session)
@@ -746,6 +859,7 @@ impl Registry {
                         name: &name,
                         kind: WorldKind::Hub,
                         seed: None,
+                        tier: None,
                     },
                 )?
             }
@@ -776,6 +890,7 @@ impl Registry {
             name: &world.name,
             kind: world.kind,
             seed: world.seed,
+            tier: TierWorld::of_row(world),
         })?;
         let actor = self.options.server;
         for area in &setup.initial_protection {
@@ -804,6 +919,9 @@ impl Registry {
                 spec.kind
             )));
         }
+        if let Some(tier) = spec.tier {
+            tier.recipe()?.validate()?;
+        }
         let setup = self.factory.setup(spec)?;
         setup.config.validate()?;
         let world = store.worlds().create(
@@ -813,6 +931,8 @@ impl Registry {
                 kind: spec.kind,
                 seed: spec.seed,
                 profile_id: Some(setup.generator.profile_id()),
+                tier: spec.tier.map(|tier| tier.tier.get()),
+                recipe: spec.tier.map(|tier| tier.recipe),
             },
         )?;
         for area in &setup.initial_protection {
@@ -843,7 +963,13 @@ impl Registry {
         seed: Option<i64>,
     ) -> Result<World, WorldError> {
         let actor = self.options.server;
-        self.create(store, actor, &WorldSpec { name, kind, seed })
+        let spec = WorldSpec {
+            name,
+            kind,
+            seed,
+            tier: None,
+        };
+        self.create(store, actor, &spec)
     }
 
     /// `trovectl world create`: like [`Registry::create_world`], audited with the admin actor.
@@ -856,7 +982,82 @@ impl Registry {
         seed: Option<i64>,
     ) -> Result<World, WorldError> {
         require_admin(actor, "world.create")?;
-        self.create(store, actor, &WorldSpec { name, kind, seed })
+        let spec = WorldSpec {
+            name,
+            kind,
+            seed,
+            tier: None,
+        };
+        self.create(store, actor, &spec)
+    }
+
+    /// The adventure world of `tier`, loaded: the one the store holds for the tier, else one made
+    /// now from the tier's newest recipe and a seed from [`RegistryOptions::world_seed`] and the
+    /// tier ([`TierWorld::seed_for`]), named after the tier ([`ZoneLevel::world_name`]) and audited
+    /// with [`RegistryOptions::server`]. One world per tier, kept until an admin makes it anew
+    /// ([`Registry::admin_regenerate`]): the owner's choice (docs/worlds-plan.md section 6).
+    pub fn tier_world(
+        &mut self,
+        store: &mut Store,
+        tier: ZoneLevel,
+    ) -> Result<WorldId, WorldError> {
+        let world = match store.worlds().by_tier(tier.get())? {
+            Some(world) => world.id,
+            None => {
+                let made = TierWorld::new(tier, TierWorld::seed_for(self.options.world_seed, tier));
+                let name = tier.world_name();
+                let spec = WorldSpec {
+                    name: &name,
+                    kind: WorldKind::Adventure,
+                    seed: Some(i64::from(made.seed)),
+                    tier: Some(made),
+                };
+                let actor = self.options.server;
+                self.create(store, actor, &spec)?.id
+            }
+        };
+        self.load(store, world)?;
+        Ok(world)
+    }
+
+    /// `trovectl world regenerate`: makes an unloaded or empty adventure world anew from `seed`,
+    /// and a world of a tier from the newest recipe too. Its block edits and placed objects go,
+    /// as they stood on the old ground (trove-store's `Worlds::regenerate`, audited as
+    /// `world.regenerate`); its protected areas stay. Refused while players are in it; a loaded
+    /// world without players is unloaded first and comes back with the new seed when a player
+    /// next needs it.
+    pub fn admin_regenerate(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        seed: u32,
+    ) -> Result<ResetOutcome, WorldError> {
+        require_admin(actor, "world.regenerate")?;
+        let row = store
+            .worlds()
+            .get(world)?
+            .ok_or(WorldError::UnknownWorld(world))?;
+        if row.kind != WorldKind::Adventure {
+            return Err(WorldError::InvalidConfig(format!(
+                "world {world} is a {} world; only an adventure world is made anew",
+                row.kind
+            )));
+        }
+        let recipe = row.tier.map(|_| RECIPE_VERSION);
+        if let (Some(tier), Some(version)) = (row.tier.and_then(ZoneLevel::new), recipe) {
+            Recipe::of(tier, version)?.validate()?;
+        }
+        self.unload(store, world)?;
+        let removed = store
+            .worlds()
+            .regenerate(actor, world, i64::from(seed), recipe)?;
+        info!(world = %world, %actor, "world made anew");
+        Ok(ResetOutcome {
+            removed_chunks: removed.chunks,
+            removed_objects: removed.objects,
+            events: Vec::new(),
+        })
     }
 
     /// Loads a world if it is not loaded yet.
@@ -874,10 +1075,15 @@ impl Registry {
                 kind: row.kind,
             });
         }
+        let tier = TierWorld::of_row(&row);
+        if let Some(tier) = tier {
+            tier.recipe()?;
+        }
         let setup = self.factory.setup(&WorldSpec {
             name: &row.name,
             kind: row.kind,
             seed: row.seed,
+            tier,
         })?;
         let instance = Instance::open(
             store,
@@ -993,6 +1199,53 @@ impl Registry {
         }
     }
 
+    /// `account`'s inventory at its join: `layout`, the seed's, with the stored items over it,
+    /// each under a new id from the registry's counter, and the stored quick slots; for an
+    /// account with no stored item at all, `starter` in their empty slots, noted for the store.
+    /// The changes a write failed to store when it last left are written first. A stored item
+    /// that does not fit the layout stays in the store and out of the inventory
+    /// ([`Inventory::fill`]).
+    fn stored_inventory(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        mut layout: Inventory,
+        starter: &[(ContainerKind, usize, ItemStack)],
+    ) -> Result<Inventory, WorldError> {
+        self.write_items(store, account)?;
+        let rows = store.items().load(account)?;
+        if rows.is_empty() {
+            let mut given = InventoryUpdate::default();
+            for (kind, at, stack) in starter {
+                match layout.put_new(*kind, *at, stack, &self.ids) {
+                    Ok(update) => given.merge(update),
+                    Err(refusal) => {
+                        warn!(account = %account, %refusal, "a starter item has no place");
+                    }
+                }
+            }
+            self.note_inventory(account, &given, None);
+        }
+        let refused = layout.fill(rows, &self.ids).len();
+        if refused > 0 {
+            warn!(
+                account = %account,
+                refused,
+                "stored items do not fit the player's inventory; they stay in the store"
+            );
+        }
+        let quick_slots = store
+            .profile()
+            .load(account)?
+            .meta
+            .and_then(|meta| meta.value.extra)
+            .and_then(|extra| extra.get(QUICK_SLOTS_KEY).cloned());
+        if let Some(quick_slots) = quick_slots {
+            layout.read_quick_slots(&quick_slots);
+        }
+        Ok(layout)
+    }
+
     /// Puts a session's player into a world (loading it if needed) with the class stored in its
     /// profile (`profile_meta.active_class_id`), else the default class, and full health of the
     /// seed's maximum. The account must exist and be allowed, neither the session nor the account
@@ -1038,6 +1291,8 @@ impl Registry {
         }
         let class = self.stored_class(store, seed.account)?;
         let class = self.owned_class(store, seed.account, class)?;
+        let inventory =
+            self.stored_inventory(store, seed.account, seed.inventory, &seed.starter_items)?;
         self.load(store, world)?;
         let instance = self
             .instances
@@ -1053,6 +1308,8 @@ impl Registry {
                 health: Health::full(seed.max_health),
                 columns: seed.columns,
                 progress: seed.progress,
+                inventory,
+                base_power_rank: seed.base_power_rank,
             },
         )?;
         self.sessions.insert(session, world);
@@ -1135,10 +1392,15 @@ impl Registry {
             Some(instance) => instance.flush(store),
             None => Ok(0),
         };
+        let items = self.write_items(store, player.account);
+        if let Err(err) = &items {
+            warn!(account = %player.account, error = %err, "writing the player's inventory on leave failed; it stays unsaved");
+        }
         let saved = match (cornerstone, flushed) {
             (Ok(cornerstone_revision), Ok(chunks_written)) => Ok(SaveSummary {
                 cornerstone_revision,
                 chunks_written,
+                items_written: 0,
             }),
             (Err(err), Ok(_)) => Err(err),
             (Ok(_), Err(err)) => {
@@ -1149,6 +1411,13 @@ impl Registry {
                 warn!(world = %world, error = %flush_err, "writing block edits on leave failed; they stay pending");
                 Err(err)
             }
+        };
+        let saved = match (saved, items) {
+            (Ok(summary), Ok(items_written)) => Ok(SaveSummary {
+                items_written,
+                ..summary
+            }),
+            (Err(err), _) | (Ok(_), Err(err)) => Err(err),
         };
         Ok(Departure {
             world,
@@ -1868,6 +2137,8 @@ impl Registry {
                 health: player.health,
                 columns: player.columns,
                 progress: player.progress,
+                inventory: player.inventory,
+                base_power_rank: player.base_power_rank,
             },
         )?;
         events.extend(target.show_objects(session));
@@ -1903,9 +2174,11 @@ impl Registry {
         }
     }
 
-    /// troved's timer: writes each world's edits once they are due ([`crate::FlushPolicy`]) and
-    /// retries cornerstone saves that failed. Every instance is tried; the first error is
-    /// returned and what failed stays pending.
+    /// troved's timer: writes each world's edits once they are due ([`crate::FlushPolicy`]),
+    /// retries cornerstone saves that failed, and writes every inventory change since the last
+    /// call (troved calls it each second, so a change is stored within about one; a player's
+    /// leave and [`Registry::flush_all`] write them too). Every write is tried; the first error
+    /// is returned and what failed stays pending.
     pub fn flush_due(
         &mut self,
         store: &mut Store,
@@ -1923,12 +2196,13 @@ impl Registry {
             }
         }
         self.retry_pending_saves(store, &mut report, &mut failure);
+        self.write_all_items(store, &mut report, &mut failure);
         failure.map_or(Ok(report), Err)
     }
 
     /// Writes everything unsaved: every world's edits, every placed cornerstone that changed
-    /// (one new revision each; the cornerstones stay placed) and the pending saves. Call it on
-    /// shutdown. Every write is tried; the first error is returned.
+    /// (one new revision each; the cornerstones stay placed), the pending saves and the inventory
+    /// changes. Call it on shutdown. Every write is tried; the first error is returned.
     pub fn flush_all(&mut self, store: &mut Store) -> Result<FlushReport, WorldError> {
         let mut report = FlushReport::default();
         let mut failure = None;
@@ -1969,7 +2243,85 @@ impl Registry {
             }
         }
         self.retry_pending_saves(store, &mut report, &mut failure);
+        self.write_all_items(store, &mut report, &mut failure);
         failure.map_or(Ok(report), Err)
+    }
+
+    /// Notes `update`, a change of `account`'s inventory, for the next write
+    /// ([`Registry::flush_due`]); `quick_slots` is the inventory's quick slots as the store keeps
+    /// them ([`Inventory::quick_slots_json`]) when the update changed them.
+    pub(crate) fn note_inventory(
+        &mut self,
+        account: AccountId,
+        update: &InventoryUpdate,
+        quick_slots: Option<Value>,
+    ) {
+        if update.is_empty() {
+            return;
+        }
+        let unsaved = self.unsaved_items.entry(account).or_default();
+        let (filled, emptied) = update.rows();
+        for row in filled {
+            unsaved.slots.insert((row.container, row.slot), Some(row));
+        }
+        for slot in emptied {
+            unsaved.slots.insert(slot, None);
+        }
+        if quick_slots.is_some() {
+            unsaved.quick_slots = quick_slots;
+        }
+    }
+
+    /// Writes `account`'s unsaved inventory changes and returns the slots written; what fails
+    /// stays unsaved for the next attempt.
+    fn write_items(&mut self, store: &mut Store, account: AccountId) -> Result<usize, WorldError> {
+        let Some(unsaved) = self.unsaved_items.get_mut(&account) else {
+            return Ok(0);
+        };
+        let written = unsaved.slots.len();
+        if written > 0 {
+            let mut filled = Vec::new();
+            let mut emptied = Vec::new();
+            for (slot, row) in &unsaved.slots {
+                match row {
+                    Some(row) => filled.push(row.clone()),
+                    None => emptied.push(*slot),
+                }
+            }
+            store.items().write(account, &filled, &emptied)?;
+            unsaved.slots.clear();
+        }
+        if let Some(quick_slots) = unsaved.quick_slots.clone() {
+            write_quick_slots(store, account, quick_slots)?;
+            unsaved.quick_slots = None;
+        }
+        self.unsaved_items.remove(&account);
+        Ok(written)
+    }
+
+    /// Writes every account's unsaved inventory changes, noting the first failure.
+    fn write_all_items(
+        &mut self,
+        store: &mut Store,
+        report: &mut FlushReport,
+        failure: &mut Option<WorldError>,
+    ) {
+        let accounts: Vec<AccountId> = self.unsaved_items.keys().copied().collect();
+        for account in accounts {
+            match self.write_items(store, account) {
+                Ok(written) => report.items_written += written,
+                Err(err) => {
+                    warn!(account = %account, error = %err, "writing inventory changes failed; they stay unsaved");
+                    failure.get_or_insert(err);
+                }
+            }
+        }
+    }
+
+    /// Forgets `account`'s inventory changes not yet written: troved calls it before an admin
+    /// resets the profile, which they must not outlive. Returns whether there were any.
+    pub fn discard_unsaved_items(&mut self, account: AccountId) -> bool {
+        self.unsaved_items.remove(&account).is_some()
     }
 
     // ----- switches -----
@@ -2316,5 +2668,100 @@ impl Registry {
             removed_objects: removed.objects,
             events,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use trove_content::tables::ClassInfo;
+
+    use super::*;
+    use crate::BlockKey;
+    use crate::class::ClassCatalog;
+    use crate::inventory::{QuickSlotChange, QuickSlotMode};
+
+    fn registry(store: &mut Store) -> Registry {
+        let blocks =
+            BlockCatalog::from_keys([BlockKey::path("placeable/block/textured/stone_01")]).unwrap();
+        let knight = ClassInfo {
+            id: "knight".into(),
+            display_key: None,
+            display_name: None,
+            is_variant: false,
+        };
+        let content = Arc::new(WorldContent::new(
+            blocks,
+            ClassCatalog::from_classes(&[knight]).unwrap(),
+        ));
+        let factory = FlatWorlds::new(&content.blocks).unwrap();
+        let mut registry = Registry::new(
+            content,
+            Box::new(factory),
+            RegistryOptions::default(),
+            EntityIds::new(1),
+        );
+        registry.ensure_hub(store).unwrap();
+        registry
+    }
+
+    #[test]
+    fn quick_slots_are_written_into_the_profile_and_read_at_the_join() {
+        let mut store = Store::open_in_memory().unwrap();
+        let admin = Actor::Admin { uid: 1000, pid: 1 };
+        let account = store
+            .accounts()
+            .allow(admin, "test-glyph-0001", Some("Alice"))
+            .unwrap()
+            .id;
+        // troved keeps its players' chosen collectables in the same `extra`.
+        store
+            .profile()
+            .upsert_profile_meta_local(
+                account,
+                &ProfileMeta {
+                    active_class_id: None,
+                    extra: Some(json!({ "collections": { "2": "zq_mount" } })),
+                },
+            )
+            .unwrap();
+        let mut registry = registry(&mut store);
+        registry
+            .join_hub(&mut store, SessionId(1), PlayerSeed::new(account))
+            .unwrap();
+        let mut changed = Inventory::new();
+        changed.quick_slots_mut().set(QuickSlotMode::Build, 2, 201);
+        let update = InventoryUpdate {
+            changes: Vec::new(),
+            quick_slots: vec![QuickSlotChange {
+                mode: QuickSlotMode::Build,
+                index: 2,
+                global: 201,
+            }],
+        };
+        registry.note_inventory(account, &update, Some(changed.quick_slots_json()));
+        registry.flush_due(&mut store, Instant::now()).unwrap();
+        let extra = store
+            .profile()
+            .load(account)
+            .unwrap()
+            .meta
+            .unwrap()
+            .value
+            .extra
+            .unwrap();
+        assert_eq!(extra[QUICK_SLOTS_KEY]["1"][2], json!(201));
+        assert_eq!(
+            extra["collections"]["2"],
+            json!("zq_mount"),
+            "other keys stay"
+        );
+        // They come back at the next join.
+        registry.leave(&mut store, SessionId(1)).unwrap();
+        registry
+            .join_hub(&mut store, SessionId(2), PlayerSeed::new(account))
+            .unwrap();
+        let inventory = registry.inventory(SessionId(2)).unwrap();
+        assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[2], 201);
     }
 }

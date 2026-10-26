@@ -1,0 +1,501 @@
+//! A player's containers: what each is, and the slot moves the client's inventory class makes.
+//!
+//! FACT for the kinds, registry indices, global slots and stack limits (docs/research/gear-inventory.md
+//! section 2.1, the component YAML); the sizes are OBSERVED or the owner's decisions
+//! ([`ContainerKind::default_size`]).
+
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use super::InventoryRefusal;
+use super::item::{Item, ItemData, Slot};
+use crate::events::EntityIds;
+
+/// A container of a player's (docs/research/gear-inventory.md section 2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ContainerKind {
+    /// `AdventureInventory`, the bag: gear, gems, consumables, most items.
+    Adventure,
+    /// `BuildInventory`: blocks, decorations, placeables.
+    Build,
+    /// The ability bar (`Transient`): abilities and the chosen collectables. troved's player
+    /// builder fills it; [`super::Inventory::new`] leaves it out.
+    Bar,
+    /// `ClassInventory`: each class's gear, six slots a class ([`super::class_slot`]).
+    Class,
+    /// `CurrencyInventory`: currencies and crafting materials.
+    Currency,
+    /// `GeodeInventory`.
+    Geode,
+    /// `DiscoveryInventory`.
+    Discovery,
+    /// `EquippedModuleInventory`.
+    Modules,
+    /// `GemInventory`: each class's socketed gems ([`super::gem_slot`]).
+    Gems,
+    /// `PersonalChest1`.
+    PersonalChest1,
+    /// `PersonalChest2`.
+    PersonalChest2,
+    /// `PersonalChest3`.
+    PersonalChest3,
+    /// `PersonalChest4`.
+    PersonalChest4,
+    /// `PersonalChest5`.
+    PersonalChest5,
+    /// `PersonalChest6`.
+    PersonalChest6,
+    /// `Deleted`: the items trashed last ([`super::Inventory::trash`]).
+    Deleted,
+    /// `OverflowInventory` (INFERRED: items that did not fit).
+    Overflow,
+}
+
+impl ContainerKind {
+    /// Every kind, in this order.
+    pub const ALL: [Self; 17] = [
+        Self::Adventure,
+        Self::Build,
+        Self::Bar,
+        Self::Class,
+        Self::Currency,
+        Self::Geode,
+        Self::Discovery,
+        Self::Modules,
+        Self::Gems,
+        Self::PersonalChest1,
+        Self::PersonalChest2,
+        Self::PersonalChest3,
+        Self::PersonalChest4,
+        Self::PersonalChest5,
+        Self::PersonalChest6,
+        Self::Deleted,
+        Self::Overflow,
+    ];
+
+    /// The six personal chests.
+    pub const PERSONAL_CHESTS: [Self; 6] = [
+        Self::PersonalChest1,
+        Self::PersonalChest2,
+        Self::PersonalChest3,
+        Self::PersonalChest4,
+        Self::PersonalChest5,
+        Self::PersonalChest6,
+    ];
+
+    /// The component's registry index, by which the client's requests name a container
+    /// (`SwapItemsWithinInventory`'s and `GiveTo`'s container index; FACT). Its wire id is twice
+    /// it.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        match self {
+            Self::Adventure => 203,
+            Self::Build => 201,
+            Self::Bar => 202,
+            Self::Class => 224,
+            Self::Currency => 144,
+            Self::Geode => 436,
+            Self::Discovery => 442,
+            Self::Modules => 469,
+            Self::Gems => 364,
+            Self::PersonalChest1 => 121,
+            Self::PersonalChest2 => 122,
+            Self::PersonalChest3 => 123,
+            Self::PersonalChest4 => 124,
+            Self::PersonalChest5 => 456,
+            Self::PersonalChest6 => 1047,
+            Self::Deleted => 341,
+            Self::Overflow => 168,
+        }
+    }
+
+    /// The kind of a registry index.
+    #[must_use]
+    pub fn from_index(index: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.index() == index)
+    }
+
+    /// Its global slots, when it has any: the first and the end, exclusive (FACT, the table of
+    /// `FUN_1408d3cc0` and `FUN_1408d5060` at `0x14115BCA0`). Requests that name an item in more
+    /// than one container take a global slot ([`super::global_slot`]).
+    #[must_use]
+    pub const fn global_range(self) -> Option<(i64, i64)> {
+        match self {
+            Self::Adventure => Some((0, 200)),
+            Self::Build => Some((200, 400)),
+            Self::Bar => Some((400, 700)),
+            Self::Class => Some((700, 1000)),
+            Self::Currency => Some((1000, 1600)),
+            Self::Geode => Some((1600, 1900)),
+            Self::Discovery => Some((1900, 2100)),
+            Self::Modules => Some((2100, 2200)),
+            _ => None,
+        }
+    }
+
+    /// How many of an item one slot holds: 1,000,000,000 in the currency bag, 9,999 elsewhere
+    /// (FACT, each class's vtable slot 25; the auction's 2^31 − 1 is not modelled).
+    #[must_use]
+    pub const fn stack_limit(self) -> u32 {
+        match self {
+            Self::Currency => 1_000_000_000,
+            _ => 9_999,
+        }
+    }
+
+    /// Whether other players are shown its slots: the bag, the bar, the class inventory, the
+    /// geode bag, the discovery bag and the modules (FACT, each class's predicate at vtable +0x218;
+    /// OBSERVED on the strangers of S1).
+    #[must_use]
+    pub const fn shown_to_others(self) -> bool {
+        matches!(
+            self,
+            Self::Adventure
+                | Self::Bar
+                | Self::Class
+                | Self::Geode
+                | Self::Discovery
+                | Self::Modules
+        )
+    }
+
+    /// Whether it is one of the six personal chests.
+    #[must_use]
+    pub const fn is_personal_chest(self) -> bool {
+        matches!(
+            self,
+            Self::PersonalChest1
+                | Self::PersonalChest2
+                | Self::PersonalChest3
+                | Self::PersonalChest4
+                | Self::PersonalChest5
+                | Self::PersonalChest6
+        )
+    }
+
+    /// Its size in [`super::Inventory::new`]: the bag 150 and the geode bag the same (the owner's
+    /// decision 1; the geode bag is the bag's size in every player of the goldens, OBSERVED), the
+    /// build bag 55, the class inventory 18 classes × 6, the currency bag 500, the discovery bag
+    /// and the modules 25, each personal chest 50, the Deleted list 100, the overflow 1 (OBSERVED
+    /// in the goldens), the gems 18 classes × 12 ([`super::GEM_SLOTS`]) and the bar 60 (FACT, its
+    /// constructor).
+    #[must_use]
+    pub const fn default_size(self) -> usize {
+        match self {
+            Self::Adventure | Self::Geode => 150,
+            Self::Build => 55,
+            Self::Bar => 60,
+            Self::Class => super::CLASS_COUNT * super::CLASS_SLOTS,
+            Self::Currency => 500,
+            Self::Discovery | Self::Modules => 25,
+            Self::Gems => super::CLASS_COUNT * super::GEM_SLOTS,
+            Self::PersonalChest1
+            | Self::PersonalChest2
+            | Self::PersonalChest3
+            | Self::PersonalChest4
+            | Self::PersonalChest5
+            | Self::PersonalChest6 => 50,
+            Self::Deleted => 100,
+            Self::Overflow => 1,
+        }
+    }
+
+    /// The container an item of the display category `category` (0x62 field 2) goes to when it
+    /// is added by path: Adventure, Equipment, Items and Style to the bag; Building, Decoration and
+    /// Blocks to the build bag; Currency and Crafting to the currency bag; Geode and Discovery to
+    /// theirs; anything else to the bar (FACT, `FUN_1408d4bd0`).
+    #[must_use]
+    pub fn for_category(category: &str) -> Self {
+        match category {
+            "Adventure" | "Equipment" | "Items" | "Style" => Self::Adventure,
+            "Building" | "Decoration" | "Blocks" => Self::Build,
+            "Currency" | "Crafting" => Self::Currency,
+            "Geode" => Self::Geode,
+            "Discovery" => Self::Discovery,
+            _ => Self::Bar,
+        }
+    }
+}
+
+/// When an item went into the Deleted list, and why (its second section; FACT, `FUN_140706860`
+/// writes reason 2 for a trash).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trashed {
+    /// Seconds since the Unix epoch.
+    pub at: u64,
+    /// The reason: 2 for a trash.
+    pub reason: i64,
+}
+
+/// One container: its slots, the owner's access and, for the Deleted list, when each item came.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Container {
+    kind: ContainerKind,
+    slots: Vec<Option<Slot>>,
+    /// Whether its owner may put into it and take from it: field 1, which gives the owner the
+    /// access mask 7 (FACT, `FUN_1405f3330`); without it requests that need access 2 fail.
+    open: bool,
+    /// Per slot of the Deleted list, when its item came.
+    trashed: Vec<Option<Trashed>>,
+    /// When its last sort ran (the client's gate of one a second, FACT, `FUN_140746080`).
+    pub(super) last_sort: Option<Instant>,
+}
+
+impl Container {
+    /// An empty, open container of `size` slots.
+    #[must_use]
+    pub fn new(kind: ContainerKind, size: usize) -> Self {
+        Self {
+            kind,
+            slots: vec![None; size],
+            open: true,
+            trashed: if kind == ContainerKind::Deleted {
+                vec![None; size]
+            } else {
+                Vec::new()
+            },
+            last_sort: None,
+        }
+    }
+
+    /// Its kind.
+    #[must_use]
+    pub fn kind(&self) -> ContainerKind {
+        self.kind
+    }
+
+    /// Its slots, empty ones as `None`.
+    #[must_use]
+    pub fn slots(&self) -> &[Option<Slot>] {
+        &self.slots
+    }
+
+    /// Its size.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Whether it has no slots.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// The slot `at`, `None` when it is empty or outside.
+    #[must_use]
+    pub fn get(&self, at: usize) -> Option<&Slot> {
+        self.slots.get(at).and_then(Option::as_ref)
+    }
+
+    /// Whether its owner may use it ([`Container::set_open`]).
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Opens or closes it to its owner (a personal chest the account has not unlocked is closed).
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    /// For the Deleted list, when the item at `at` came.
+    #[must_use]
+    pub fn trashed(&self, at: usize) -> Option<Trashed> {
+        self.trashed.get(at).copied().flatten()
+    }
+
+    /// Puts `slot` at `at`, replacing what was there (a store's load, a test's setup).
+    ///
+    /// # Panics
+    ///
+    /// When `at` lies outside the container.
+    pub fn put(&mut self, at: usize, slot: Option<Slot>) {
+        self.slots[at] = slot;
+    }
+
+    pub(super) fn valid(&self, at: usize) -> bool {
+        at < self.slots.len()
+    }
+
+    /// Whether `count` of the item may go to `at`: an empty slot, or a stack of the same item
+    /// that stacks and has room within the stack limit (FACT, `FUN_140744a60`, vtable +0x100).
+    pub(super) fn can_place(
+        &self,
+        at: usize,
+        prefab: &str,
+        data: &ItemData,
+        stackable: bool,
+        count: u32,
+    ) -> Result<(), InventoryRefusal> {
+        if !self.valid(at) || count < 1 {
+            return Err(InventoryRefusal::InvalidSlot);
+        }
+        match &self.slots[at] {
+            None => Ok(()),
+            Some(held) if !stackable || !held.item.same_as(prefab, data) => {
+                Err(InventoryRefusal::BadCount)
+            }
+            Some(held) if held.count.saturating_add(count) > self.kind.stack_limit() => {
+                Err(InventoryRefusal::NoRoom)
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// The first stack of the same item, when it stacks, with room for `count` more (FACT,
+    /// `FUN_140745600`).
+    fn stack_with_room(
+        &self,
+        prefab: &str,
+        data: &ItemData,
+        stackable: bool,
+        count: u32,
+    ) -> Option<usize> {
+        if !stackable {
+            return None;
+        }
+        let limit = self.kind.stack_limit();
+        self.slots.iter().position(|slot| {
+            slot.as_ref().is_some_and(|held| {
+                held.item.same_as(prefab, data) && held.count.saturating_add(count) <= limit
+            })
+        })
+    }
+
+    /// How [`Container::add_anywhere`] places `count` of the item: the part below a whole stack
+    /// onto the first stack of the same item with room for it, and each whole stack, with that
+    /// part when no stack takes it, into a slot of its own (FACT, `FUN_140744710`).
+    fn plan(
+        &self,
+        prefab: &str,
+        data: &ItemData,
+        stackable: bool,
+        count: u32,
+    ) -> (Option<usize>, u32) {
+        let limit = self.kind.stack_limit();
+        let (whole, rest) = (count / limit, count % limit);
+        if rest == 0 {
+            return (None, whole);
+        }
+        match self.stack_with_room(prefab, data, stackable, rest) {
+            Some(stack) => (Some(stack), whole),
+            None => (None, whole + 1),
+        }
+    }
+
+    /// Whether `count` of the item fits ([`Container::add_anywhere`]): no room is
+    /// [`InventoryRefusal::NoRoom`] (FACT, `FUN_140744710`, `FUN_140745ce0`).
+    pub(super) fn fits(
+        &self,
+        prefab: &str,
+        data: &ItemData,
+        stackable: bool,
+        count: u32,
+    ) -> Result<(), InventoryRefusal> {
+        let (_, slots) = self.plan(prefab, data, stackable, count);
+        let free = self.slots.iter().filter(|slot| slot.is_none()).count();
+        if u64::from(slots) <= free as u64 {
+            Ok(())
+        } else {
+            Err(InventoryRefusal::NoRoom)
+        }
+    }
+
+    /// Adds `count` of `item` wherever it goes, which [`Container::fits`] allowed (FACT,
+    /// `FUN_140744150`, vtable +0xD8): the part below a whole stack onto the first stack of the
+    /// same item with room for it, which keeps its entity, then each whole stack into the first
+    /// empty slot. The last stack placed in a slot of its own is `item`, the ones before it clones
+    /// under ids from `ids`. Returns the slots it changed, in order.
+    pub(super) fn add_anywhere(
+        &mut self,
+        item: Item,
+        stackable: bool,
+        count: u32,
+        ids: &EntityIds,
+    ) -> Vec<usize> {
+        let limit = self.kind.stack_limit();
+        let (stack, slots) = self.plan(&item.prefab, &item.data, stackable, count);
+        let mut changed = Vec::new();
+        let mut left = count;
+        if let Some(at) = stack {
+            let rest = count % limit;
+            if let Some(held) = &mut self.slots[at] {
+                held.count += rest;
+            }
+            left -= rest;
+            changed.push(at);
+        }
+        for placed in 0..slots {
+            let Some(at) = self.slots.iter().position(Option::is_none) else {
+                break;
+            };
+            let n = left.min(limit);
+            let this = if placed + 1 == slots {
+                item.clone()
+            } else {
+                item.clone_as(ids.next())
+            };
+            self.slots[at] = Some(Slot {
+                item: this,
+                count: n,
+            });
+            left -= n;
+            changed.push(at);
+        }
+        changed
+    }
+
+    /// Adds `count` of `item` at `at`, which [`Container::can_place`] allowed: the item itself in
+    /// an empty slot, or the count onto the stack there, which keeps its entity (FACT,
+    /// `FUN_1407444c0`, vtable +0xF8).
+    pub(super) fn add_at(&mut self, at: usize, item: Item, count: u32) {
+        match &mut self.slots[at] {
+            Some(held) => held.count += count,
+            empty @ None => *empty = Some(Slot { item, count }),
+        }
+    }
+
+    /// Adds `count` to the stack at `at` (a merge of a sort's).
+    pub(super) fn grow(&mut self, at: usize, count: u32) {
+        if let Some(Some(held)) = self.slots.get_mut(at) {
+            held.count += count;
+        }
+    }
+
+    /// Takes `count` from the stack at `at`, which empties the slot when nothing is left (FACT,
+    /// `FUN_140745f60`, vtable +0x128). `false` for an empty slot, a count of 0 or more than the
+    /// stack.
+    pub(super) fn remove(&mut self, at: usize, count: u32) -> bool {
+        let Some(Some(held)) = self.slots.get_mut(at) else {
+            return false;
+        };
+        if count < 1 || count > held.count {
+            return false;
+        }
+        held.count -= count;
+        if held.count == 0 {
+            self.slots[at] = None;
+            if let Some(note) = self.trashed.get_mut(at) {
+                *note = None;
+            }
+        }
+        true
+    }
+
+    /// Swaps two slots, each stack keeping its entity (FACT, `FUN_1407468c0`, vtable +0x138).
+    pub(super) fn swap(&mut self, a: usize, b: usize) {
+        self.slots.swap(a, b);
+        if !self.trashed.is_empty() {
+            self.trashed.swap(a, b);
+        }
+    }
+
+    /// Notes when the item at `at` came into the Deleted list.
+    pub(super) fn note_trashed(&mut self, at: usize, note: Trashed) {
+        if let Some(slot) = self.trashed.get_mut(at) {
+            *slot = Some(note);
+        }
+    }
+}

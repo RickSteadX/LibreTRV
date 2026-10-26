@@ -46,6 +46,7 @@ use crate::events::{
 };
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
+use crate::inventory::Inventory;
 use crate::mobs::{
     AIM_HEIGHT, Act, BULLET_REACH, Brain, MAX_WORLD_MOBS, MOB_OFFSETS, Mob, MobAttack, MobSeed,
     MobView, mob_place, settle,
@@ -209,6 +210,10 @@ pub(crate) struct Player {
     /// Its progress in each class it has any in ([`crate::progress`]); a class without an entry
     /// is at [`Progress::START`].
     pub(crate) progress: BTreeMap<ClassId, Progress>,
+    /// What it holds ([`crate::inventory`]).
+    pub(crate) inventory: Inventory,
+    /// The base value of its power rank ([`crate::PlayerSeed::base_power_rank`]).
+    pub(crate) base_power_rank: i64,
 }
 
 /// A dead player's death ([`crate::combat`]): when it died, and whether its respawn is allowed.
@@ -330,6 +335,10 @@ pub(crate) struct Arrival {
     pub(crate) columns: bool,
     /// Its progress in its classes ([`crate::PlayerSeed::progress`]).
     pub(crate) progress: BTreeMap<ClassId, Progress>,
+    /// What it holds ([`crate::PlayerSeed::inventory`]).
+    pub(crate) inventory: Inventory,
+    /// The base value of its power rank ([`crate::PlayerSeed::base_power_rank`]).
+    pub(crate) base_power_rank: i64,
 }
 
 /// The result of an accepted block edit.
@@ -896,6 +905,26 @@ impl Instance {
         self.players.get(&session)
     }
 
+    /// The player of `session`, to change.
+    pub(crate) fn player_mut(&mut self, session: SessionId) -> Option<&mut Player> {
+        self.players.get_mut(&session)
+    }
+
+    /// The sessions of the players present, in session order.
+    pub(crate) fn sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.players.keys().copied()
+    }
+
+    /// The shared content tables.
+    pub(crate) fn content(&self) -> &Arc<WorldContent> {
+        &self.content
+    }
+
+    /// The registry's entity ids.
+    pub(crate) fn ids(&self) -> &EntityIds {
+        &self.ids
+    }
+
     // ----- switches -----
 
     /// Puts the PvP switch the store holds now in force.
@@ -966,6 +995,8 @@ impl Instance {
             columns: arrival.columns,
             death: None,
             progress: arrival.progress,
+            inventory: arrival.inventory,
+            base_power_rank: arrival.base_power_rank,
         };
         let mut events = vec![Outgoing::new(
             session,

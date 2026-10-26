@@ -1696,3 +1696,182 @@ fn a_mobs_locomotion_state_is_where_it_looks_against_its_facing() {
         mob_motion_component(2)
     );
 }
+
+// ===== The world data ============================================================================
+
+/// A made-up world: a ring zone to the edge, a fixed starting cell and two weighted zones, with a
+/// seed above `i32::MAX`.
+fn made_up_world() -> WorldDefinition {
+    use trove_world::zones::{CellSeeds, Placement, ZoneRule};
+    let zone = |rule: ZoneRule, name: &str, colour: u32| Zone {
+        rule,
+        name: format!("$Objective_Zq{name}"),
+        biome: format!("biome/zq_{name}"),
+        level: 2,
+        lighting: "prefabs/zonelighting/zq".to_owned(),
+        colour,
+        on_map: name != "Edge",
+        effects: String::new(),
+        tags: if name == "Start" {
+            vec!["startingzone".to_owned(), "peaceful".to_owned()]
+        } else {
+            Vec::new()
+        },
+        key: format!("adventure/zq_{name}"),
+    };
+    WorldDefinition {
+        id: wire_world_id(7),
+        name: "$Zq_world".to_owned(),
+        scenario_name: "zq_scenario_2".to_owned(),
+        seed: 0x9000_0001,
+        cell_seeds: CellSeeds::Integer,
+        level: 2,
+        spawn: [12, -1, -30],
+        scenario: Scenario {
+            display: "$Zq_world".to_owned(),
+            mode: ADVENTURE_MODE,
+            hex_size: [120.0, 120.0],
+            jitter_factor: 0.75,
+            noise_scale: [250.0, 250.0],
+            ring_random: false,
+            zones: vec![
+                zone(ZoneRule::new(Placement::Ring, 9, 9), "Edge", 0xff00_0000),
+                zone(ZoneRule::new(Placement::Fixed, 0, 0), "Start", 0xff20_a040),
+                zone(
+                    ZoneRule::new(Placement::Weighted, 3, 1),
+                    "Forest",
+                    0xff10_6020,
+                ),
+                zone(
+                    ZoneRule::new(Placement::Weighted, 2, 2),
+                    "Desert",
+                    0xffd0_b060,
+                ),
+            ],
+        },
+    }
+}
+
+#[test]
+fn world_data_carries_the_world_definition() {
+    use trove_entity::ObjectView;
+    use trove_world::zones::ZoneLayout;
+
+    let world = made_up_world();
+    let message = round_trip(&world_data(&world));
+    let data = wire::WorldData::from_raw(&message).unwrap();
+    assert_eq!(data.world_id, Some(world.id));
+    assert_eq!(data.unknown_2, None);
+
+    // The object reads back against the schema's classes without a note, field by field.
+    let view = ObjectView::parse(WORLD_DEFINITION_CLASS, &data.world).unwrap();
+    assert_eq!(view.notes(), []);
+    assert_eq!(view.fields(0), [0, 4, 7, 8, 10, 13, 14, 15]);
+    assert_eq!(view.get(0, 0), Some(Val::I64(world.id)));
+    assert_eq!(view.get(0, 13), Some(Val::Bool(true)));
+    assert_eq!(view.get(0, 14), Some(Val::Int(2)));
+    assert_eq!(view.get(0, 15), Some(Val::Ints(vec![12, -1, -30])));
+    let Some(Val::Obj(scenario)) = view.get(0, 8) else {
+        panic!("f8 is the scenario");
+    };
+    assert_eq!(scenario.get(0, 10), Some(&Val::Int(12)));
+    assert_eq!(scenario.get(0, 5), Some(&Val::Floats(vec![120.0, 120.0])));
+    let Some(Val::List(zones)) = scenario.get(0, 2) else {
+        panic!("f2 is the zones");
+    };
+    let Val::Obj(start) = &zones[1] else {
+        panic!("a zone is an object");
+    };
+    assert_eq!(start.get(0, 4), Some(&Val::Int(1)));
+    assert_eq!(start.get(0, 3), Some(&Val::Ints(vec![0, 0])));
+    assert_eq!(start.get(0, 11), Some(&Val::Color(0xff20_a040)));
+
+    // The seed is the zigzag of its bits as an i32, which fits the client's 32-bit reader whole:
+    // f4's token, then five bytes.
+    let seed = 0x9000_0001u32.cast_signed();
+    let mut token = Writer::with_capacity(8);
+    token.bytes(&[0x40]).zigzag(i64::from(seed));
+    let token = token.into_vec();
+    assert_eq!(token.len(), 6);
+    assert!(data.world.windows(token.len()).any(|w| w == token));
+
+    // The reader gives the definition back, and its layout is the client's: the starting cell
+    // holds the spawn's centre, the edge ring the far cells.
+    assert_eq!(
+        crate::reading::parse_world_data(&message),
+        Some(world.clone())
+    );
+    let layout = ZoneLayout::new(&world.layout(), world.seed);
+    assert_eq!(layout.zone_at(0.0, 0.0), Some(1));
+    assert_eq!(layout.zone_at(20_000.0, 0.0), Some(0));
+}
+
+#[test]
+fn world_data_reads_what_it_leaves_out_as_the_client_does() {
+    use trove_content::binfab::{self, Field, Object, Value};
+    use trove_world::zones::{CellSeeds, Placement};
+
+    // A world object holding only its seed, plain as the official server writes a uint, and a
+    // scenario of one zone with only its name: every other field at the client's default.
+    let zone = Object {
+        fields: vec![Field {
+            number: 0,
+            value: Value::Bytes(b"$Objective_Zq"),
+        }],
+    };
+    let scenario = Object {
+        fields: vec![Field {
+            number: 2,
+            value: Value::Vector {
+                items: vec![Value::Object(zone)],
+                element: binfab::Element::Composite(2),
+                header_extra: 0,
+            },
+        }],
+    };
+    let seed = 0x9000_0001u64;
+    let world = Object {
+        fields: vec![
+            Field {
+                number: 4,
+                value: Value::Signed(trove_content::varint::unzigzag(seed)),
+            },
+            Field {
+                number: 8,
+                value: Value::Object(scenario),
+            },
+        ],
+    };
+    let message = wire::WorldData {
+        world_id: Some(-81_000),
+        world: binfab::encode_sections(&[world]).into(),
+        ..Default::default()
+    }
+    .to_raw();
+    let read = crate::reading::parse_world_data(&message).unwrap();
+    assert_eq!(read.id, 0);
+    assert_eq!(read.seed, 0x9000_0001);
+    assert_eq!(read.cell_seeds, CellSeeds::Float);
+    assert_eq!(read.level, NO_ZONE_LEVEL);
+    assert_eq!(read.spawn, [0, 0, 0]);
+    let scenario = &read.scenario;
+    assert_eq!(scenario.mode, 11);
+    assert_eq!(scenario.hex_size, [290.0, 290.0]);
+    assert_eq!(scenario.noise_scale, [100.0, 100.0]);
+    assert!((scenario.jitter_factor - 1.0).abs() < f32::EPSILON);
+    let zone = &scenario.zones[0];
+    assert_eq!(zone.name, "$Objective_Zq");
+    assert_eq!(zone.rule.placement, Placement::Ring);
+    assert_eq!((zone.rule.a, zone.rule.b, zone.rule.count), (0, 0, 1));
+    assert_eq!(zone.colour, 0xff2a_c4b1);
+    assert!(zone.on_map);
+    // Another message, or a world object that does not parse, reads as nothing.
+    assert_eq!(crate::reading::parse_world_data(&keepalive()), None);
+    let broken = wire::WorldData {
+        world_id: Some(-81_000),
+        world: vec![0x0e].into(),
+        ..Default::default()
+    }
+    .to_raw();
+    assert_eq!(crate::reading::parse_world_data(&broken), None);
+}

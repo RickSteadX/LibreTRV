@@ -1,0 +1,991 @@
+//! A player's inventory: its containers, their slots and the moves the client's inventory makes,
+//! with the authority's rules (docs/research/gear-inventory.md sections 2 and 3).
+//!
+//! An [`Inventory`] holds a player's [`Container`]s ([`ContainerKind`]: the bag, the build bag,
+//! the class inventory, the currency, geode and discovery bags, the modules, the gems, the six
+//! personal chests, the Deleted list and the overflow) and its quick slots. Every held item is an
+//! entity of its own ([`Item`]) that keeps its id while it stays in its container; a move to
+//! another container, a split and a pick-up make a clone under a new id from the registry's
+//! counter, as the official server's did (FACT, `FUN_1408c5e00`, `FUN_14074b920`; OBSERVED, section
+//! 3.1). An operation returns what it changed ([`InventoryUpdate`]): the slots of each container it
+//! touched and the quick slots that followed a moved stack, which troved sends as deltas of those
+//! slots alone (section 3.1, docs/research/client-crashes.md).
+//!
+//! FACT, the authority's code, for each operation:
+//!
+//! | Operation | Client request | Rules |
+//! |---|---|---|
+//! | [`Inventory::swap_within`] | `SwapItemsWithinInventory` | `FUN_1408d0c20`: part of a stack, or a stack onto a filled slot, goes there when it may (an empty slot, or the same stackable item with room) as a clone, a merge keeping the target's entity; anything else swaps the two slots, each keeping its entity, and the quick slots follow |
+//! | [`Inventory::give_to`] | `GiveTo`, `TakeFrom` | `FUN_14074b920`: the count moves to the target slot, or with −1 to where it goes (`Container::add_anywhere`), as a clone under a new id or onto a stack of it |
+//! | [`Inventory::add`] | (the server's grants and loot) | `FUN_140744150`: where it goes, by its category's container (`FUN_1408d4bd0`) |
+//! | [`Inventory::trash`] | `TrashItem` | `FUN_140749ea0`: the count goes; equipment above Resplendent, or a geode companion, waits in the Deleted list (`FUN_140706860`) |
+//! | [`Inventory::sort`] | `ReorderAndCleanUp` | `FUN_140746080`: at most once a second, the client's order, then the stacks merged and the range compacted |
+//! | [`Inventory::set_quick_slot`] | `SetQuickSlot` | `FUN_1407896f0`: −1 clears; else the same global slot leaves the mode's other indices first |
+//!
+//! The containers of [`Inventory::new`] are the standard layout ([`ContainerKind::default_size`]):
+//! the owner's decisions (150 bag slots, every personal chest open) and the sizes the goldens
+//! show. The ability bar is troved's player builder's and is not among them.
+
+mod container;
+mod item;
+mod rows;
+mod slots;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+use trove_content::tables::{ItemCatalog, ItemDef, item_type};
+
+pub use container::{Container, ContainerKind, Trashed};
+pub use item::{GearData, GemData, Item, ItemData, Slot};
+pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
+pub use slots::{
+    CLASS_COUNT, CLASS_SLOTS, GEM_SLOTS, QuickSlotChange, QuickSlotMode, QuickSlots, class_offset,
+    class_slot, gem_slot, gem_slot_id, global_slot, resolve_global,
+};
+
+use crate::events::{EntityId, EntityIds};
+use crate::loot::ItemStack;
+
+/// The reason the Deleted list notes for a trash (FACT, `FUN_140749ea0` passes 2 to
+/// `FUN_140706860`).
+pub const TRASH_REASON: i64 = 2;
+
+/// The age past which the Deleted list, when full, gives up its oldest item whatever its rarity
+/// (FACT, `FUN_140706460`; the 168 is FACT, its unit, hours, INFERRED from the call that makes
+/// the duration).
+pub const DELETED_KEEP_SECS: u64 = 168 * 3600;
+
+/// The least time between two sorts of a container (FACT, `FUN_140746080`).
+pub const SORT_GAP: Duration = Duration::from_secs(1);
+
+/// Why an operation changed nothing. The client's result codes are [`InventoryRefusal::code`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InventoryRefusal {
+    /// A slot outside the container (result 1, `FUN_140744a60`).
+    #[error("no such slot")]
+    InvalidSlot,
+    /// No item where the request names one (result 3, `FUN_14074b920`, `FUN_140745f60`).
+    #[error("no item there")]
+    NoItem,
+    /// A count below 1 or above the stack, or a stack of another item or one that does not stack
+    /// (result 6).
+    #[error("a count or a stack the slot does not take")]
+    BadCount,
+    /// No room for the count (result 7).
+    #[error("no room")]
+    NoRoom,
+    /// The target cannot hold the item: its category belongs elsewhere, or no rule lets it move
+    /// between these containers (result 0xD, `FUN_14074b920`, `FUN_140749530`).
+    #[error("the target cannot hold the item")]
+    CannotHold,
+    /// The owner may not use the container ([`Container::is_open`]; `FUN_1408d0c20`'s `& 2`).
+    #[error("the container is closed to its owner")]
+    NoAccess,
+    /// The inventory has no such container.
+    #[error("no such container")]
+    NoContainer,
+    /// The item's prefab is not in the item catalog.
+    #[error("an item the install does not have")]
+    UnknownItem,
+    /// A sort within [`SORT_GAP`] of the container's last.
+    #[error("sorted less than a second ago")]
+    TooSoon,
+    /// A sort range outside the container or empty (`FUN_140746080`).
+    #[error("a sort range outside the container")]
+    InvalidRange,
+}
+
+impl InventoryRefusal {
+    /// The client's result code of this refusal, when it has one.
+    #[must_use]
+    pub fn code(self) -> Option<u32> {
+        match self {
+            Self::InvalidSlot => Some(1),
+            Self::NoItem => Some(3),
+            Self::BadCount => Some(6),
+            Self::NoRoom => Some(7),
+            Self::CannotHold => Some(0xD),
+            _ => None,
+        }
+    }
+}
+
+/// The slots of one container that an operation changed, each with what it holds now, in slot
+/// order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InventoryChange {
+    /// The container.
+    pub container: ContainerKind,
+    /// Its size, which a delta of it carries (docs/research/gear-inventory.md section 3.1).
+    pub size: usize,
+    /// Each changed slot and what it holds now.
+    pub slots: Vec<(usize, Option<Slot>)>,
+    /// The changed slots that still hold the entity they held before, whose count or values
+    /// changed in place: the client keeps that entity (a split's rest, a merge's target).
+    pub kept: Vec<usize>,
+    /// For the Deleted list, when the item of each changed slot that holds one came, and why
+    /// ([`Container::trashed`]).
+    pub trashed: Vec<(usize, Trashed)>,
+}
+
+/// What an operation changed; empty when nothing did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InventoryUpdate {
+    /// The changed slots, a container at a time, in [`ContainerKind`] order.
+    pub changes: Vec<InventoryChange>,
+    /// The quick slots that changed, in mode and index order.
+    pub quick_slots: Vec<QuickSlotChange>,
+}
+
+impl InventoryUpdate {
+    /// Whether nothing changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.quick_slots.is_empty()
+    }
+
+    /// The changes others are shown: those of the containers whose slots they see
+    /// ([`ContainerKind::shown_to_others`]); quick slots are their owner's alone.
+    #[must_use]
+    pub fn for_others(&self) -> Self {
+        Self {
+            changes: self
+                .changes
+                .iter()
+                .filter(|change| change.container.shown_to_others())
+                .cloned()
+                .collect(),
+            quick_slots: Vec::new(),
+        }
+    }
+
+    /// This update followed by `later`, each slot with what it holds last.
+    pub fn merge(&mut self, later: Self) {
+        for change in later.changes {
+            match self
+                .changes
+                .iter_mut()
+                .find(|mine| mine.container == change.container)
+            {
+                Some(mine) => {
+                    // A slot keeps its entity across both when each kept it, or the earlier did
+                    // not touch it.
+                    let touched: Vec<usize> = mine.slots.iter().map(|(at, _)| *at).collect();
+                    let kept_before = std::mem::take(&mut mine.kept);
+                    let mut kept: Vec<usize> = kept_before
+                        .iter()
+                        .copied()
+                        .filter(|at| !change.slots.iter().any(|(slot, _)| slot == at))
+                        .collect();
+                    kept.extend(
+                        change
+                            .kept
+                            .iter()
+                            .copied()
+                            .filter(|at| !touched.contains(at) || kept_before.contains(at)),
+                    );
+                    // A slot the later change touched has its note, or none.
+                    mine.trashed
+                        .retain(|(at, _)| !change.slots.iter().any(|(slot, _)| slot == at));
+                    mine.trashed.extend(change.trashed);
+                    mine.trashed.sort_by_key(|(at, _)| *at);
+                    for (at, now) in change.slots {
+                        match mine.slots.iter_mut().find(|(slot, _)| *slot == at) {
+                            Some((_, held)) => *held = now,
+                            None => mine.slots.push((at, now)),
+                        }
+                    }
+                    mine.slots.sort_by_key(|(at, _)| *at);
+                    kept.sort_unstable();
+                    mine.kept = kept;
+                    mine.size = change.size;
+                }
+                None => self.changes.push(change),
+            }
+        }
+        self.changes.sort_by_key(|change| change.container);
+        for quick in later.quick_slots {
+            match self
+                .quick_slots
+                .iter_mut()
+                .find(|mine| mine.mode == quick.mode && mine.index == quick.index)
+            {
+                Some(mine) => *mine = quick,
+                None => self.quick_slots.push(quick),
+            }
+        }
+        self.quick_slots
+            .sort_by_key(|quick| (quick.mode, quick.index));
+    }
+}
+
+/// The slots an operation touched, read back into an [`InventoryUpdate`] once it is done, and the
+/// entity each filled slot held when it began.
+struct Touched {
+    slots: BTreeMap<ContainerKind, BTreeSet<usize>>,
+    quick: BTreeSet<(QuickSlotMode, usize)>,
+    before: HashMap<(ContainerKind, usize), EntityId>,
+}
+
+impl Touched {
+    /// Nothing touched yet in `inventory`, as it is before the operation.
+    fn of(inventory: &Inventory) -> Self {
+        Self {
+            slots: BTreeMap::new(),
+            quick: BTreeSet::new(),
+            before: inventory
+                .items()
+                .map(|(kind, at, slot)| ((kind, at), slot.item.id))
+                .collect(),
+        }
+    }
+
+    fn slot(&mut self, kind: ContainerKind, at: usize) {
+        self.slots.entry(kind).or_default().insert(at);
+    }
+
+    fn finish(self, inventory: &Inventory) -> InventoryUpdate {
+        let before = &self.before;
+        let changes = self
+            .slots
+            .into_iter()
+            .filter_map(|(kind, slots)| {
+                let container = inventory.containers.get(&kind)?;
+                let slots: Vec<(usize, Option<Slot>)> = slots
+                    .into_iter()
+                    .map(|at| (at, container.get(at).cloned()))
+                    .collect();
+                let kept = slots
+                    .iter()
+                    .filter(|(at, slot)| {
+                        slot.as_ref()
+                            .is_some_and(|slot| before.get(&(kind, *at)) == Some(&slot.item.id))
+                    })
+                    .map(|(at, _)| *at)
+                    .collect();
+                let trashed = slots
+                    .iter()
+                    .filter(|(_, slot)| slot.is_some())
+                    .filter_map(|(at, _)| Some((*at, container.trashed(*at)?)))
+                    .collect();
+                Some(InventoryChange {
+                    container: kind,
+                    size: container.len(),
+                    slots,
+                    kept,
+                    trashed,
+                })
+            })
+            .collect();
+        let quick_slots = self
+            .quick
+            .into_iter()
+            .map(|(mode, index)| QuickSlotChange {
+                mode,
+                index,
+                global: inventory.quick_slots.of(mode)[index],
+            })
+            .collect();
+        InventoryUpdate {
+            changes,
+            quick_slots,
+        }
+    }
+}
+
+/// A player's inventory (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inventory {
+    containers: BTreeMap<ContainerKind, Container>,
+    quick_slots: QuickSlots,
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Inventory {
+    /// The standard layout, empty and open (module docs): every kind but the ability bar, at its
+    /// [`ContainerKind::default_size`].
+    #[must_use]
+    pub fn new() -> Self {
+        let containers = ContainerKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != ContainerKind::Bar)
+            .map(|kind| (kind, Container::new(kind, kind.default_size())))
+            .collect();
+        Self {
+            containers,
+            quick_slots: QuickSlots::default(),
+        }
+    }
+
+    /// An inventory without containers, to lay out with [`Inventory::with`].
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            containers: BTreeMap::new(),
+            quick_slots: QuickSlots::default(),
+        }
+    }
+
+    /// This inventory with `container` in place of its kind's.
+    #[must_use]
+    pub fn with(mut self, container: Container) -> Self {
+        self.containers.insert(container.kind(), container);
+        self
+    }
+
+    /// The container of `kind`.
+    #[must_use]
+    pub fn container(&self, kind: ContainerKind) -> Option<&Container> {
+        self.containers.get(&kind)
+    }
+
+    /// The container of `kind`, to change it outside the operations (a store's load, a test's
+    /// setup).
+    pub fn container_mut(&mut self, kind: ContainerKind) -> Option<&mut Container> {
+        self.containers.get_mut(&kind)
+    }
+
+    /// Every container, in [`ContainerKind`] order.
+    pub fn containers(&self) -> impl Iterator<Item = &Container> {
+        self.containers.values()
+    }
+
+    /// The quick slots.
+    #[must_use]
+    pub fn quick_slots(&self) -> &QuickSlots {
+        &self.quick_slots
+    }
+
+    /// The quick slots, to set outside the operations (a store's load).
+    pub fn quick_slots_mut(&mut self) -> &mut QuickSlots {
+        &mut self.quick_slots
+    }
+
+    /// The slot a global slot names ([`resolve_global`]), when it is filled.
+    #[must_use]
+    pub fn at_global(&self, global: i64) -> Option<&Slot> {
+        let (kind, at) = resolve_global(global)?;
+        self.containers.get(&kind)?.get(at)
+    }
+
+    /// Every filled slot: its container, its index and what it holds.
+    pub fn items(&self) -> impl Iterator<Item = (ContainerKind, usize, &Slot)> {
+        self.containers.values().flat_map(|container| {
+            container
+                .slots()
+                .iter()
+                .enumerate()
+                .filter_map(move |(at, slot)| Some((container.kind(), at, slot.as_ref()?)))
+        })
+    }
+
+    /// How many of the prefab `prefab` the inventory holds, in every container.
+    #[must_use]
+    pub fn count_of(&self, prefab: &str) -> u64 {
+        self.items()
+            .filter(|(_, _, slot)| slot.item.prefab == prefab)
+            .map(|(_, _, slot)| u64::from(slot.count))
+            .sum()
+    }
+
+    /// The item whose entity id is `id`, with its container and slot.
+    #[must_use]
+    pub fn find(&self, id: EntityId) -> Option<(ContainerKind, usize, &Slot)> {
+        self.items().find(|(_, _, slot)| slot.item.id == id)
+    }
+
+    fn open(&self, kind: ContainerKind) -> Result<&Container, InventoryRefusal> {
+        let container = self
+            .containers
+            .get(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        if container.is_open() {
+            Ok(container)
+        } else {
+            Err(InventoryRefusal::NoAccess)
+        }
+    }
+
+    fn open_mut(&mut self, kind: ContainerKind) -> Result<&mut Container, InventoryRefusal> {
+        self.open(kind)?;
+        self.containers
+            .get_mut(&kind)
+            .ok_or(InventoryRefusal::NoContainer)
+    }
+
+    /// Swaps two slots of `kind` and points the quick slots that name either at the other (the
+    /// swap's listeners, `FUN_1407468c0`; OBSERVED: a quick slot followed a stack moved to an empty
+    /// slot, docs/research/gear-inventory.md section 2.6).
+    fn swap_slots(&mut self, kind: ContainerKind, a: usize, b: usize, touched: &mut Touched) {
+        if a == b {
+            return;
+        }
+        let Some(container) = self.containers.get_mut(&kind) else {
+            return;
+        };
+        container.swap(a, b);
+        touched.slot(kind, a);
+        touched.slot(kind, b);
+        let (Some(global_a), Some(global_b)) = (global_slot(kind, a), global_slot(kind, b)) else {
+            return;
+        };
+        for mode in QuickSlotMode::ALL {
+            for (index, global) in self.quick_slots.of_mut(mode).iter_mut().enumerate() {
+                if *global == global_a {
+                    *global = global_b;
+                    touched.quick.insert((mode, index));
+                } else if *global == global_b {
+                    *global = global_a;
+                    touched.quick.insert((mode, index));
+                }
+            }
+        }
+    }
+
+    /// `SwapItemsWithinInventory (owner, container, from, to, count)` on `kind` (FACT,
+    /// `FUN_1408d0c20`): with a count of at least 1 and both slots in the container, when `from`
+    /// holds an item, `count` is at most its stack, and either part of the stack moves or `to`
+    /// holds something, the count goes to `to` if it may (`Container::can_place`): into an empty
+    /// slot as a clone under a new id, onto the same item's stack, which keeps its entity. In
+    /// every other case the two slots swap, each stack keeping its entity, and the quick slots
+    /// that name either follow it.
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoAccess`],
+    /// [`InventoryRefusal::BadCount`] for a count of 0 and [`InventoryRefusal::InvalidSlot`],
+    /// where the client's authority does nothing.
+    pub fn swap_within(
+        &mut self,
+        kind: ContainerKind,
+        from: usize,
+        to: usize,
+        count: u32,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let container = self.open(kind)?;
+        if count < 1 {
+            return Err(InventoryRefusal::BadCount);
+        }
+        if !container.valid(from) || !container.valid(to) {
+            return Err(InventoryRefusal::InvalidSlot);
+        }
+        let mut touched = Touched::of(self);
+        let moves_part = match container.get(from) {
+            Some(held)
+                if count <= held.count && (count != held.count || container.get(to).is_some()) =>
+            {
+                let stackable = stacks(items, &held.item.prefab);
+                container
+                    .can_place(to, &held.item.prefab, &held.item.data, stackable, count)
+                    .is_ok()
+                    .then(|| held.item.clone())
+            }
+            _ => None,
+        };
+        match moves_part {
+            Some(item) => {
+                let container = self.open_mut(kind)?;
+                let clone = if container.get(to).is_none() {
+                    item.clone_as(ids.next())
+                } else {
+                    item
+                };
+                container.add_at(to, clone, count);
+                container.remove(from, count);
+                touched.slot(kind, from);
+                touched.slot(kind, to);
+            }
+            None => self.swap_slots(kind, from, to, &mut touched),
+        }
+        Ok(touched.finish(self))
+    }
+
+    /// `GiveTo (target, slot, count, target container, requester, target slot)` from `from`'s
+    /// slot `at` to `to`, both the player's own (FACT, `FUN_14074b920`): `count` of the item goes
+    /// to `target`, or with `None` (the client's −1) wherever it goes (`Container::fits`,
+    /// `Container::add_anywhere`), as a clone under a new id or onto a stack of the same item,
+    /// which keeps its entity; the source keeps the rest. `TakeFrom` is the same move started from
+    /// the target (`FUN_14074b710`).
+    ///
+    /// The item may go when one of the two is a personal chest, the Deleted list or the overflow,
+    /// or a crafting material goes from the bag to the currency bag (FACT, the same-owner cases of
+    /// `FUN_140749530`); and a target bag takes only what its category puts there: the build,
+    /// geode and discovery bags their own, the bag its own and the currency bag's (FACT,
+    /// `FUN_14074b920`). The model leaves out what else `FUN_140749530` allows (another entity's
+    /// containers, which troved's community chests will need; the gems, which the gem window
+    /// socket through `TakeFrom`; items that may move anywhere).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoItem`], [`InventoryRefusal::BadCount`],
+    /// [`InventoryRefusal::CannotHold`], [`InventoryRefusal::NoAccess`],
+    /// [`InventoryRefusal::NoContainer`], and what the target slot refuses
+    /// (`Container::can_place`) or [`InventoryRefusal::NoRoom`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn give_to(
+        &mut self,
+        from: ContainerKind,
+        at: usize,
+        count: u32,
+        to: ContainerKind,
+        target: Option<usize>,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let source = self.open(from)?;
+        let held = source.get(at).ok_or(InventoryRefusal::NoItem)?;
+        if count < 1 || count > held.count {
+            return Err(InventoryRefusal::BadCount);
+        }
+        let item = held.item.clone();
+        let def = items.get(&item.prefab);
+        let destination = self.open(to)?;
+        if from == to || !may_move(from, to, def) {
+            return Err(InventoryRefusal::CannotHold);
+        }
+        let stackable = def.is_some_and(|def| def.stackable);
+        match target {
+            Some(slot) => {
+                destination.can_place(slot, &item.prefab, &item.data, stackable, count)?;
+            }
+            None => destination.fits(&item.prefab, &item.data, stackable, count)?,
+        }
+        let mut touched = Touched::of(self);
+        let clone = item.clone_as(ids.next());
+        self.open_mut(from)?.remove(at, count);
+        touched.slot(from, at);
+        let destination = self.open_mut(to)?;
+        match target {
+            Some(slot) => {
+                destination.add_at(slot, clone, count);
+                touched.slot(to, slot);
+            }
+            None => {
+                for slot in destination.add_anywhere(clone, stackable, count, ids) {
+                    touched.slot(to, slot);
+                }
+            }
+        }
+        Ok(touched.finish(self))
+    }
+
+    /// Puts a stack into the container its category names (FACT, `FUN_1408d4bd0`), wherever it
+    /// goes there (`Container::add_anywhere`, FACT, `FUN_140744150`), all of it or nothing (FACT,
+    /// `FUN_140744710`): onto a stack of the same item with room, which keeps its entity, and into
+    /// empty slots as new entities under ids from `ids`. The server's way to give a player items
+    /// (loot until gear step 13, grants).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::UnknownItem`] for a prefab the catalog lacks,
+    /// [`InventoryRefusal::BadCount`] for a count of 0, [`InventoryRefusal::NoContainer`] when the
+    /// category's container is not here (an item of the bar's), and
+    /// [`InventoryRefusal::NoRoom`].
+    pub fn add(
+        &mut self,
+        stack: &ItemStack,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let def = items
+            .get(&stack.prefab)
+            .ok_or(InventoryRefusal::UnknownItem)?;
+        if stack.count < 1 {
+            return Err(InventoryRefusal::BadCount);
+        }
+        let kind = ContainerKind::for_category(&def.category);
+        self.containers
+            .get(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?
+            .fits(&def.path, &stack.data, def.stackable, stack.count)?;
+        let item = Item {
+            id: ids.next(),
+            prefab: def.path.clone(),
+            data: stack.data.clone(),
+        };
+        let mut touched = Touched::of(self);
+        let container = self
+            .containers
+            .get_mut(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        for slot in container.add_anywhere(item, def.stackable, stack.count, ids) {
+            touched.slot(kind, slot);
+        }
+        Ok(touched.finish(self))
+    }
+
+    /// Puts `stack` into the empty slot `at` of `kind` as a new entity under an id from `ids`: the
+    /// server's own placements, a new player's starter items among them
+    /// ([`crate::PlayerSeed::starter_items`]).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::InvalidSlot`],
+    /// [`InventoryRefusal::BadCount`] for a count of 0 and [`InventoryRefusal::NoRoom`] for a
+    /// filled slot.
+    pub fn put_new(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        stack: &ItemStack,
+        ids: &EntityIds,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let container = self
+            .containers
+            .get(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        if !container.valid(at) {
+            return Err(InventoryRefusal::InvalidSlot);
+        }
+        if stack.count < 1 {
+            return Err(InventoryRefusal::BadCount);
+        }
+        if container.get(at).is_some() {
+            return Err(InventoryRefusal::NoRoom);
+        }
+        let mut touched = Touched::of(self);
+        let item = Item {
+            id: ids.next(),
+            prefab: stack.prefab.clone(),
+            data: stack.data.clone(),
+        };
+        if let Some(container) = self.containers.get_mut(&kind) {
+            container.add_at(at, item, stack.count.min(kind.stack_limit()));
+        }
+        touched.slot(kind, at);
+        Ok(touched.finish(self))
+    }
+
+    /// `TrashItem (slot, count)` on `kind` (FACT, `FUN_140749ea0`): `count` of the item goes. An
+    /// equippable item (with 0x82) of a rarity above Resplendent, or a geode companion, waits in
+    /// the Deleted list as a clone of that count under a new id, noted with `now` (seconds since
+    /// the Unix epoch) and [`TRASH_REASON`] (FACT, `FUN_140706860`), in its first empty slot. A full
+    /// list first gives up its oldest item when that one is older than [`DELETED_KEEP_SECS`], else
+    /// the oldest of its lowest rarity (FACT, `FUN_140705d40`, `FUN_140706460`).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
+    /// [`InventoryRefusal::BadCount`].
+    pub fn trash(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        count: u32,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+        now: u64,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let container = self
+            .containers
+            .get(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        let held = container.get(at).ok_or(InventoryRefusal::NoItem)?;
+        if count < 1 || count > held.count {
+            return Err(InventoryRefusal::BadCount);
+        }
+        let item = held.item.clone();
+        let mut touched = Touched::of(self);
+        if kind != ContainerKind::Deleted && kept_when_trashed(&item, items.get(&item.prefab)) {
+            self.keep_trashed(item.clone_as(ids.next()), count, items, now, &mut touched);
+        }
+        if let Some(container) = self.containers.get_mut(&kind) {
+            container.remove(at, count);
+        }
+        touched.slot(kind, at);
+        Ok(touched.finish(self))
+    }
+
+    /// Puts a trashed item into the Deleted list (`FUN_140705d40`).
+    fn keep_trashed(
+        &mut self,
+        item: Item,
+        count: u32,
+        items: &ItemCatalog,
+        now: u64,
+        touched: &mut Touched,
+    ) {
+        let Some(deleted) = self.containers.get_mut(&ContainerKind::Deleted) else {
+            return;
+        };
+        let at = match deleted.slots().iter().position(Option::is_none) {
+            Some(at) => Some(at),
+            None => {
+                let given_up = given_up(deleted, items, now);
+                if let Some(at) = given_up {
+                    let count = deleted.get(at).map_or(0, |slot| slot.count);
+                    deleted.remove(at, count);
+                }
+                given_up
+            }
+        };
+        let Some(at) = at else {
+            return;
+        };
+        let limit = ContainerKind::Deleted.stack_limit();
+        deleted.add_at(at, item, count.min(limit));
+        deleted.note_trashed(
+            at,
+            Trashed {
+                at: now,
+                reason: TRASH_REASON,
+            },
+        );
+        touched.slot(ContainerKind::Deleted, at);
+    }
+
+    /// `ReorderAndCleanUp (first, end, order)` on `kind` (FACT, `FUN_140746080`): at most once a
+    /// [`SORT_GAP`], for `0 ≤ first < end ≤ size`. Each `(slot, id)` of `order` brings the item of
+    /// entity `id` to `slot` by a swap (`FUN_140746200`; INFERRED: the pair is a slot and the id the
+    /// client wants there), then the range's stacks of each stackable item merge into the first
+    /// ones (`FUN_140744e80`) and its items close up toward `first` in their order, by swaps
+    /// (`FUN_140744d80`). Every stack keeps its entity but one a merge empties; the quick slots
+    /// follow the swaps.
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::TooSoon`] and
+    /// [`InventoryRefusal::InvalidRange`].
+    pub fn sort(
+        &mut self,
+        kind: ContainerKind,
+        first: usize,
+        end: usize,
+        order: &[(usize, EntityId)],
+        items: &ItemCatalog,
+        now: Instant,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let container = self
+            .containers
+            .get(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        if container
+            .last_sort
+            .is_some_and(|last| now.saturating_duration_since(last) <= SORT_GAP)
+        {
+            return Err(InventoryRefusal::TooSoon);
+        }
+        if first >= end || end > container.len() {
+            return Err(InventoryRefusal::InvalidRange);
+        }
+        let mut touched = Touched::of(self);
+        // The client's order: a map of entity id to slot, kept as the swaps go.
+        let mut where_is: HashMap<EntityId, usize> = container
+            .slots()
+            .iter()
+            .enumerate()
+            .filter_map(|(at, slot)| Some((slot.as_ref()?.item.id, at)))
+            .collect();
+        for &(slot, id) in order {
+            let Some(&from) = where_is.get(&id) else {
+                continue;
+            };
+            let valid = self
+                .containers
+                .get(&kind)
+                .is_some_and(|container| container.valid(slot));
+            if !valid {
+                continue;
+            }
+            self.swap_slots(kind, from, slot, &mut touched);
+            let container = &self.containers[&kind];
+            for at in [from, slot] {
+                if let Some(held) = container.get(at) {
+                    where_is.insert(held.item.id, at);
+                }
+            }
+        }
+        self.merge_stacks(kind, first, end, items, &mut touched);
+        // Close up: each item goes to the first empty slot before it.
+        let mut free = first;
+        for at in first..end {
+            if self.containers[&kind].get(at).is_none() {
+                continue;
+            }
+            while free < at && self.containers[&kind].get(free).is_some() {
+                free += 1;
+            }
+            if free < at && self.containers[&kind].get(free).is_none() {
+                self.swap_slots(kind, at, free, &mut touched);
+            }
+        }
+        if let Some(container) = self.containers.get_mut(&kind) {
+            container.last_sort = Some(now);
+        }
+        Ok(touched.finish(self))
+    }
+
+    /// The range's stacks of each stackable item, the first ones filled from the later ones up to
+    /// the stack limit, in slot order (FACT, `FUN_140744e80`).
+    fn merge_stacks(
+        &mut self,
+        kind: ContainerKind,
+        first: usize,
+        end: usize,
+        items: &ItemCatalog,
+        touched: &mut Touched,
+    ) {
+        let Some(container) = self.containers.get_mut(&kind) else {
+            return;
+        };
+        let limit = kind.stack_limit();
+        let mut grouped = BTreeSet::new();
+        for start in first..end {
+            if grouped.contains(&start) {
+                continue;
+            }
+            let Some(head) = container.get(start) else {
+                continue;
+            };
+            if !stacks(items, &head.item.prefab) {
+                continue;
+            }
+            let (prefab, data) = (head.item.prefab.clone(), head.item.data.clone());
+            let group: Vec<usize> = (start..end)
+                .filter(|&at| {
+                    container
+                        .get(at)
+                        .is_some_and(|slot| slot.item.same_as(&prefab, &data))
+                })
+                .collect();
+            grouped.extend(group.iter().copied());
+            for (i, &into) in group.iter().enumerate() {
+                for &from in &group[i + 1..] {
+                    let have = container.get(into).map_or(0, |slot| slot.count);
+                    let room = limit.saturating_sub(have);
+                    let there = container.get(from).map_or(0, |slot| slot.count);
+                    if have == 0 || room == 0 {
+                        break;
+                    }
+                    let moved = there.min(room);
+                    if moved > 0 && container.remove(from, moved) {
+                        container.grow(into, moved);
+                        touched.slot(kind, from);
+                        touched.slot(kind, into);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `SetQuickSlot (mode, index, global slot)` (FACT, `FUN_1407896f0`): −1 clears the index;
+    /// otherwise the mode's other indices that name the same global slot are cleared and the index
+    /// names it. The model asks only that the global slot hold an item; the client also checks the
+    /// item against the mode (`FUN_140788f10`), not modelled.
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::InvalidSlot`] for an index the mode lacks, [`InventoryRefusal::NoItem`]
+    /// for a global slot that holds nothing.
+    pub fn set_quick_slot(
+        &mut self,
+        mode: QuickSlotMode,
+        index: usize,
+        global: i64,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        if index >= mode.slot_count() {
+            return Err(InventoryRefusal::InvalidSlot);
+        }
+        if global != -1 && self.at_global(global).is_none() {
+            return Err(InventoryRefusal::NoItem);
+        }
+        let mut touched = Touched::of(self);
+        let slots = self.quick_slots.of_mut(mode);
+        if global != -1 {
+            for (other, named) in slots.iter_mut().enumerate() {
+                if other != index && *named == global {
+                    *named = -1;
+                    touched.quick.insert((mode, other));
+                }
+            }
+        }
+        if slots[index] != global {
+            slots[index] = global;
+            touched.quick.insert((mode, index));
+        }
+        Ok(touched.finish(self))
+    }
+}
+
+/// Whether the prefab's stacks merge (0x62 field 8; an item the catalog lacks does not stack).
+fn stacks(items: &ItemCatalog, prefab: &str) -> bool {
+    items.get(prefab).is_some_and(|def| def.stackable)
+}
+
+/// Whether an item may go from `from` to `to` of one owner ([`Inventory::give_to`]).
+fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bool {
+    let category = def.map_or("", |def| def.category.as_str());
+    let home = ContainerKind::for_category(category);
+    // A target bag takes what its category puts there (FUN_14074b920).
+    let takes = match to {
+        ContainerKind::Build | ContainerKind::Geode | ContainerKind::Discovery => home == to,
+        ContainerKind::Adventure => {
+            matches!(home, ContainerKind::Adventure | ContainerKind::Currency)
+        }
+        _ => true,
+    };
+    // The pairs FUN_140749530 lets through for one owner.
+    let pair = [from, to].into_iter().any(|kind| {
+        kind.is_personal_chest() || matches!(kind, ContainerKind::Deleted | ContainerKind::Overflow)
+    }) || (category == "Crafting"
+        && from == ContainerKind::Adventure
+        && to == ContainerKind::Currency);
+    takes && pair
+}
+
+/// Whether a trashed item waits in the Deleted list (FACT, `FUN_140706860`): it is equippable
+/// (0x82) and of a rarity above Resplendent (0x62 field 9, its own for rolled gear), or a geode
+/// companion.
+fn kept_when_trashed(item: &Item, def: Option<&ItemDef>) -> bool {
+    let Some(def) = def else {
+        return false;
+    };
+    let rarity = match &item.data {
+        ItemData::Gear(gear) => gear.rarity,
+        _ => def.rarity,
+    };
+    def.equip.is_some()
+        && (rarity > trove_content::tables::item_rarity::RESPLENDENT
+            || def.item_type == item_type::GEODE_COMPANION)
+}
+
+/// The slot a full Deleted list gives up (FACT, `FUN_140706460`): its oldest item when that one is
+/// older than [`DELETED_KEEP_SECS`], else the oldest of those of its lowest rarity; the first of
+/// equals.
+fn given_up(deleted: &Container, items: &ItemCatalog, now: u64) -> Option<usize> {
+    let rarity_of = |slot: &Slot| match &slot.item.data {
+        ItemData::Gear(gear) => gear.rarity,
+        _ => items.get(&slot.item.prefab).map_or(0, |def| def.rarity),
+    };
+    let held: Vec<(usize, u64, i64)> = deleted
+        .slots()
+        .iter()
+        .enumerate()
+        .filter_map(|(at, slot)| {
+            let slot = slot.as_ref()?;
+            let when = deleted.trashed(at).map_or(now, |note| note.at);
+            Some((at, when, rarity_of(slot)))
+        })
+        .collect();
+    let oldest = held.iter().min_by_key(|(at, when, _)| (*when, *at))?;
+    if now.saturating_sub(oldest.1) > DELETED_KEEP_SECS {
+        return Some(oldest.0);
+    }
+    let lowest = held.iter().map(|(_, _, rarity)| *rarity).min()?;
+    held.iter()
+        .filter(|(_, _, rarity)| *rarity == lowest)
+        .min_by_key(|(at, when, _)| (*when, *at))
+        .map(|(at, _, _)| *at)
+}
+
+#[cfg(test)]
+mod tests;

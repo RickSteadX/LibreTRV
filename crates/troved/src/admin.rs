@@ -873,6 +873,8 @@ impl Backend {
                     .accounts()
                     .get(id)?
                     .ok_or(StoreError::AccountNotFound(id))?;
+                // Inventory changes a failed write left unsaved must not come back over the wipe.
+                host.discard_unsaved_items(id);
                 let report = store.profile().reset(actor, id)?;
                 Ok(Some((account, report)))
             })
@@ -887,6 +889,7 @@ impl Backend {
                 ("inventory", report.inventory),
                 ("collections", report.collections),
                 ("profile_meta", report.profile_meta),
+                ("items", report.items),
             ]
             .into_iter()
             .map(|(table, rows)| (table.to_owned(), rows))

@@ -33,6 +33,7 @@
 //! | The client's logout notice ([`logout_reason`]) ends the session cleanly | `auth` | OBSERVED (s2b-s7a section 3.4) |
 //! | A world port tells game and map-data connections apart by the first message | `world` | OBSERVED: map data goes to the world connection's IP and port (s1-capture-results section 4.1) |
 //! | `WORLD_DATA` goes out at the first channel join, or at `WORLD_READY` if no join came | `world::game` | OBSERVED order (s2b-s7a section 4.1) |
+//! | A world troved lays out itself gets its own `WORLD_DATA` ([`world_data`]): the world definition built from the layout trove-world generates its ground from, every field troved does not model at the client's default; the hub keeps the captured one | `protocol::world_data` (docs/worlds-plan.md W7) | FACT classes and layout (w2 sections 1 to 5); OBSERVED forms |
 //! | The map-data connection answers with the ack-ack at once and sends its map data [`MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent `WORLD_DATA` | `world::mapdata`, `sessions` | OBSERVED order (s2b-s7a section 4.1); the delay is INFERRED |
 //! | The map-data connection stays open until the world connection ends | [`MAP_DATA_LIFETIME`] | OBSERVED (s1-capture-results section 4.1) |
 //! | `NET_KEEPALIVE` every `timeouts.keepalive` (2 s) on the AS only, and an answer to every [`auth_ping_answer`]; none on world or map data; map data gets [`mapdata_ping`] instead | `auth`, `world::mapdata`, config | OBSERVED (s1-capture-results section 4.2) |
@@ -54,6 +55,10 @@
 //! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is relayed as a [`player_line`] to the players who hear its channel (its world's say or world channel, or a global channel of the same language) and echoed to the speaker | `auth`, `chat` | the system line's and the player line's forms OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
 //! | `!spawn` brings a mob of the mob table [`mobs`] into being for every player of the admin's world as a form-A [`object_spawn`] whose override list troved builds over the mob's own prefab ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are trove-world's decisions (docs/refactor.md step 5.2), which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, trove-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
 //!
+//! A player's containers go out with its own entity as the model holds them, and each change as a
+//! delta of the slots it changed ([`container_body`], [`inventory_update`]; the `inventory`
+//! module's docs say what each form is and where it comes from).
+//!
 //! What this server never does: send `WORLD_XC_CHALLENGE` (docs/03 §2.5), invent a type id the
 //! schema does not have. Known gaps, documented instead of filled:
 //!
@@ -65,8 +70,9 @@
 //!   into the hub entry (`crate::world::content::HubEntry`), not taken from a capture.
 //!
 //! The builders are grouped by connection phase: the AS (the `auth` module), the world login
-//! (`world_login`), the map-data connection (`mapdata`), entities and their updates
-//! (`entities`), net events (`events`) and the store (`store`). Every one of them is
+//! (`world_login`), the world data (`world_data`), the map-data connection (`mapdata`), entities
+//! and their updates (`entities`), a player's containers (`inventory`), net events (`events`) and
+//! the store (`store`). Every one of them is
 //! re-exported here. How troved's own clients (the puppets) and its tests read the messages
 //! these builders make is [`crate::reading`], this module's counterpart.
 
@@ -76,8 +82,10 @@ use trove_codec::{Message, ParseLimits, RawMessage};
 mod auth;
 mod entities;
 mod events;
+mod inventory;
 mod mapdata;
 mod store;
+mod world_data;
 mod world_login;
 
 pub use auth::{
@@ -114,6 +122,10 @@ pub use events::{
     play_dying_effects, player_dying_effects, queue_combat_text, rotation_local, set_health_local,
     set_velocity, show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
+pub use inventory::{
+    container_body, container_delta, container_wire, empty_slot, inventory_update,
+    quick_slots_body, slot_value,
+};
 pub use mapdata::{
     CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,
     MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_damage, column_manifest,
@@ -123,6 +135,10 @@ pub use store::{
     ABILITY_BAR_COMPONENT, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID, STORE_COMPONENT_ID,
     class_grant_reply, grant_complete, payment_methods, product_book_response, purchase_update,
     store_event,
+};
+pub use world_data::{
+    ADVENTURE_MODE, HUB_MODE, NO_ZONE_LEVEL, SCENARIO_CLASS, Scenario, WORLD_DEFINITION_CLASS,
+    WorldDefinition, ZONE_CLASS, Zone, world_data,
 };
 pub use world_login::{
     PRE_CHALLENGE_FIELD_0, WORLD_LOGIN_REFUSED_CODE, post_login_ack_ack, world_handshake_accepted,

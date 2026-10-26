@@ -164,7 +164,7 @@ pub struct GenSettings {
 }
 
 /// The splitmix64 finaliser: a bijection of 64-bit words that spreads every bit over all of them.
-fn mix(mut z: u64) -> u64 {
+pub(crate) fn mix(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
@@ -184,7 +184,7 @@ fn fade(t: f64) -> f64 {
 }
 
 /// Value noise of `octave` with lattice spacing `wave` blocks at `(x, z)`, in -1 to 1.
-fn value_noise(seed: u64, octave: u32, x: f64, z: f64, wave: f64) -> f64 {
+pub(crate) fn value_noise(seed: u64, octave: u32, x: f64, z: f64, wave: f64) -> f64 {
     let (fx, fz) = (x / wave, z / wave);
     let (cx, cz) = (fx.floor(), fz.floor());
     let (tx, tz) = (fade(fx - cx), fade(fz - cz));
@@ -213,7 +213,7 @@ fn noise(seed: u64, x: i32, z: i32) -> f64 {
 }
 
 /// `3t^2 - 2t^3` of `t` kept within 0 to 1.
-fn smoothstep(t: f64) -> f64 {
+pub(crate) fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -1143,6 +1143,12 @@ impl TintField {
             }
         }
         Self { known }
+    }
+
+    /// A field of 0.5 at every corner, both values: the tint of generated ground without a plaza
+    /// (ours), the same at every chunk so that no seam shows.
+    pub fn flat() -> Self {
+        Self::from_columns(&HashMap::new())
     }
 
     /// The lattice corner `(x, z)` of the column at `origin`.

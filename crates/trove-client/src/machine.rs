@@ -9,7 +9,7 @@
 //! between stages: nothing of a later stage is sent before it is asked for. Every protocol rule
 //! comes from [`crate::choices`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -19,8 +19,8 @@ use trove_frame::Flag;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::choices::{
-    self, ClassReply, IN_GAME_NEEDS_LOCAL_PLAYER, KeepalivePolicy, LoginFinished, Logout, Movement,
-    NetEvent, Outgoing, SendFraming, Vec3, WorldAddress, WorldAssignment, msgs,
+    self, ClassReply, HeldSlot, IN_GAME_NEEDS_LOCAL_PLAYER, KeepalivePolicy, LoginFinished, Logout,
+    Movement, NetEvent, Outgoing, SendFraming, Vec3, WorldAddress, WorldAssignment, msgs,
 };
 use crate::config::{ClientConfig, Limits};
 use crate::error::ClientError;
@@ -106,6 +106,8 @@ pub(crate) struct Machine {
     entity: Option<u64>,
     /// Where the player is: from `WORLD_LOCAL_PLAYER_LOADED`, then from its own movement.
     position: Option<Vec3>,
+    /// The own player's containers, as `WORLD_LOCAL_PLAYER_LOADED` gave them.
+    containers: BTreeMap<u64, Vec<HeldSlot>>,
     last_movement: Option<Instant>,
     /// The class of a `PlayInitSound`, with its actor, until `OnClassChangeComplete` follows.
     pending_class: Option<(u64, i64)>,
@@ -171,6 +173,7 @@ impl Machine {
             ready_sent: false,
             entity: None,
             position: None,
+            containers: BTreeMap::new(),
             last_movement: None,
             pending_class: None,
             mapdata_requested: false,
@@ -215,6 +218,10 @@ impl Machine {
 
     pub(crate) fn own_position(&self) -> Option<Vec3> {
         self.position
+    }
+
+    pub(crate) fn own_container(&self, wire: u64) -> Option<&[HeldSlot]> {
+        self.containers.get(&wire).map(Vec::as_slice)
     }
 
     pub(crate) fn world_address(&self) -> Option<&WorldAddress> {
@@ -757,6 +764,7 @@ impl Machine {
                     if let Some(position) = choices::local_player_position(raw) {
                         self.position = Some(position);
                     }
+                    self.containers = choices::local_player_containers(raw);
                 }
                 None => self.note(
                     "WORLD_LOCAL_PLAYER_LOADED without a non-zero wire-3 field 0 was ignored, as P1 does",

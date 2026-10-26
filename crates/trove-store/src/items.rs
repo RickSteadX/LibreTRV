@@ -1,0 +1,156 @@
+//! Held items: what each player holds in its containers, one row per filled slot
+//! (docs/gear-plan.md, step 3).
+//!
+//! A row names its container by the component's registry index (203 the bag, 224 the class
+//! inventory, ...), the slot in it (for the gem inventory, the gem slot's id
+//! `class × 0x10000 + index`), the item's prefab (owned by troved and trove-world; the store only
+//! checks its length and that it holds no control character), its count, at least 1, and what it
+//! holds beyond its prefab as JSON (owned by trove-world; `None` for a plain item). An empty slot
+//! has no row. Entity ids are not stored: a player's items take fresh ids each time they are
+//! loaded. Which containers a player has and how many slots each holds are trove-world's.
+//!
+//! The import's `inventory` table stays the import's. Gameplay writes are not audited;
+//! [`crate::Profiles::reset`] snapshots the rows with the rest of the profile and removes them.
+
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::Store;
+use crate::accounts;
+use crate::encoding::{self, json_column, json_param};
+use crate::error::{Result, StoreError};
+use crate::ids::AccountId;
+
+/// Longest prefab path an item may name, in bytes (the column's check).
+pub const MAX_ITEM_PREFAB: usize = 256;
+
+/// One filled slot (module docs).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemRow {
+    /// The container's registry index.
+    pub container: u32,
+    /// The slot in it; for the gem inventory, the gem slot's id.
+    pub slot: u32,
+    /// The item's prefab, relative to `prefabs/` without the extension.
+    pub prefab: String,
+    /// How many, at least 1.
+    pub count: u32,
+    /// What the item holds beyond its prefab; `None` for a plain item.
+    pub data: Option<Value>,
+}
+
+fn check(row: &ItemRow) -> Result<()> {
+    if row.container == 0 {
+        return Err(StoreError::InvalidInput(
+            "an item's container must not be 0".into(),
+        ));
+    }
+    if row.prefab.is_empty()
+        || row.prefab.len() > MAX_ITEM_PREFAB
+        || row.prefab.chars().any(char::is_control)
+    {
+        return Err(StoreError::InvalidInput(format!(
+            "an item's prefab must be 1 to {MAX_ITEM_PREFAB} bytes without control characters"
+        )));
+    }
+    if row.count == 0 {
+        return Err(StoreError::InvalidInput(
+            "an item's count must be at least 1".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Every held item of `account`, by container, then slot.
+pub(crate) fn load(conn: &Connection, account: AccountId) -> Result<Vec<ItemRow>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT container, slot, prefab, count, data_json FROM items
+         WHERE account_id = ?1 ORDER BY container, slot",
+    )?;
+    let rows = statement
+        .query_map([account], |row| {
+            Ok(ItemRow {
+                container: row.get(0)?,
+                slot: row.get(1)?,
+                prefab: row.get(2)?,
+                count: row.get(3)?,
+                data: json_column(row, 4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Held-item operations; obtained from [`Store::items`].
+pub struct Items<'s> {
+    pub(crate) store: &'s mut Store,
+}
+
+impl Items<'_> {
+    /// Every held item of `account`, by container, then slot.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::AccountNotFound`].
+    pub fn load(&self, account: AccountId) -> Result<Vec<ItemRow>> {
+        accounts::ensure_exists(&self.store.conn, account)?;
+        load(&self.store.conn, account)
+    }
+
+    /// A gameplay write of some of `account`'s slots, in one transaction, all or none: each row
+    /// of `filled` is what its slot holds now, and each `(container, slot)` of `emptied` holds
+    /// nothing now. A slot named in both ends up empty.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::AccountNotFound`], [`StoreError::InvalidInput`] for a row out of range
+    /// (nothing is written then).
+    pub fn write(
+        &mut self,
+        account: AccountId,
+        filled: &[ItemRow],
+        emptied: &[(u32, u32)],
+    ) -> Result<()> {
+        for row in filled {
+            check(row)?;
+        }
+        let tx = self.store.conn.transaction()?;
+        accounts::ensure_exists(&tx, account)?;
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO items (account_id, container, slot, prefab, count, data_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (account_id, container, slot) DO UPDATE SET
+                     prefab = excluded.prefab, count = excluded.count,
+                     data_json = excluded.data_json",
+            )?;
+            for row in filled {
+                upsert
+                    .execute(params![
+                        account,
+                        row.container,
+                        row.slot,
+                        row.prefab,
+                        row.count,
+                        json_param(row.data.as_ref()),
+                    ])
+                    .map_err(|err| {
+                        if encoding::is_foreign_key_violation(&err) {
+                            StoreError::AccountNotFound(account)
+                        } else {
+                            err.into()
+                        }
+                    })?;
+            }
+            let mut delete = tx.prepare_cached(
+                "DELETE FROM items WHERE account_id = ?1 AND container = ?2 AND slot = ?3",
+            )?;
+            for (container, slot) in emptied {
+                delete.execute(params![account, container, slot])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

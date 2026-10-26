@@ -66,7 +66,9 @@
 //! [`voxels`] format, which names blocks by palette path so saved builds survive a palette
 //! reorder. Placed objects are written when they are placed or removed (trove-store's
 //! `placed_objects`) and loaded with their instance. The current class is stored in
-//! `profile_meta.active_class_id`.
+//! `profile_meta.active_class_id`. A player's held items are loaded at its join (trove-store's
+//! `items`, the quick slots in `profile_meta`'s `extra`) and each change is written by the next
+//! [`Registry::flush_due`], the player's leave or [`Registry::flush_all`].
 //!
 //! # Sensitive data
 //!
@@ -113,6 +115,32 @@
 //! moves ([`Registry::columns_due`]) and which go again after a protection switch
 //! ([`Registry::resend_due`]), and placed objects reach the players who hold their column
 //! ([`Instance::has_column`]). troved encodes each column and keeps the flow control.
+//!
+//! # Zones
+//!
+//! An adventure world's zones are the ones the client computes from `WORLD_DATA` and draws on its
+//! map ([`zones`], a port of the client's layout, docs/research/w2-zone-layout-and-map.md): the
+//! terrain made from them agrees with the map at every block column.
+//!
+//! # Worlds of a tier
+//!
+//! Each zone level, 0 Novice to 15 Uber 12 ([`worlds::ZoneLevel`], FACT), has one adventure world,
+//! made on first need from the tier's built-in recipe and a seed ([`Registry::tier_world`]) and
+//! kept until an admin makes it anew ([`Registry::admin_regenerate`]). A recipe ([`worlds::Recipe`],
+//! ours) gives the world's zones: the sea at the edge, the starting region around the spawn and
+//! the tier's biomes, with the game's names and assets. Its ground ([`AdventureGround`],
+//! [`adventure`]) is generated from the zone the client's own layout gives each block column, so
+//! the map, which draws those zones, shows where each biome's ground lies; [`ColumnSet::adventure`]
+//! makes it the columns of a [`ColumnTerrain`].
+//!
+//! # Inventories, loot and power rank
+//!
+//! Each player holds an [`Inventory`] ([`inventory`]): its containers and quick slots, with the
+//! moves the client's inventory makes as the authority's code makes them (docs/gear-plan.md step
+//! 2). It comes with the player's seed ([`PlayerSeed::inventory`]), goes with it from world to
+//! world, and is read back with [`Registry::inventory`]. Loot reaches its owner through
+//! [`Registry::drop_loot`] ([`loot`]), and [`Registry::power_rank`] gives the power rank the
+//! client computes ([`stats`]); both are the seams the worlds work codes against.
 //!
 //! # Example
 //!
@@ -161,6 +189,7 @@
 
 #![warn(missing_docs)]
 
+pub mod adventure;
 mod block;
 pub mod block_kinds;
 mod class;
@@ -174,18 +203,25 @@ mod events;
 mod geom;
 mod guard;
 mod instance;
+pub mod inventory;
+pub mod loot;
 pub mod mobs;
 pub mod motion;
+mod moves;
 mod objects;
 pub mod progress;
 pub mod provisional;
 mod registry;
+pub mod stats;
 pub mod stream;
 mod terrain;
 pub mod voxels;
 pub mod wear;
 pub mod worldgen;
+pub mod worlds;
+pub mod zones;
 
+pub use adventure::AdventureGround;
 pub use block::{
     BLOCK_ITEM_PREFIX, Block, BlockCatalog, BlockEntry, BlockId, BlockKey, COLOUR_TYPE, GLASS_TYPE,
     GLOW_TYPE, METAL_FLAGS, NearestBlock, colour_distance, stand_in, voxel_material,
@@ -210,7 +246,13 @@ pub use guard::{EditTarget, Protection};
 pub use instance::{
     EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };
+pub use inventory::{
+    ContainerKind, Inventory, InventoryChange, InventoryRefusal, InventoryUpdate, Item, ItemData,
+    Slot,
+};
+pub use loot::{ItemStack, LootDrop, LootOutcome};
 pub use mobs::{MobAttack, MobSeed, MobState, MobView, Ranged};
+pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use progress::Progress;
 pub use registry::{
@@ -242,5 +284,7 @@ mod tests {
         assert_send::<Health>();
         assert_send::<MobView>();
         assert_send::<StrikeOutcome>();
+        assert_send::<Inventory>();
+        assert_send::<LootOutcome>();
     }
 }

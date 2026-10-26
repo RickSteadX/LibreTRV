@@ -21,9 +21,9 @@
 //! | 0x0E stats | 0 base stats | troved's base array ([`BaseStats`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
 //! | 0x194 ability bar | 0 slots: the class's abilities, each at its own slot, which stays empty until the level that unlocks it, then dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen mount, magrider and wings, each built by the client from its prefab | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
-//! | 0x1C0 class inventory | 0 slots: the class's starter weapon | the class prefab's field 2 |
-//! | 0x192 block inventory | 0 slots: up to [`BLOCK_SLOTS`] generic blocks in stacks of [`BLOCK_STACK`] | [`trove_content::tables::generic_blocks`] |
-//! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each item's slot type, its prefab's 0x82 field 0 |
+//! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each of the [`STARTER_BLOCKS`] ([`PlayerBuilder::starter_items`]) |
+//! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
+//! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots |
 //!
 //! Every other component goes out with all its fields at the client's defaults: an END per
 //! section. The head (0xDC) in particular takes the client's default head, hair and eyes (FACT,
@@ -38,13 +38,17 @@
 //!
 //! The other players get the same entity with the player's current health, less what only its
 //! owner gets ([`PlayerBuilder::others_entity`], [`trove_entity::others_view`]): 0x02 keeps field
-//! 22, 0x14 the active class, 0x192 none of its blocks, and every other component is the own one,
-//! the ability bar and the class inventory with the entities their pointers build. A class
-//! switch's components go to them the same way ([`PlayerBuilder::class_change_components`]).
+//! 22, 0x14 the active class, the private containers (the build bag, the currency bag, the gems,
+//! the chests, the Deleted list) none of their slots, and every other component is the own one,
+//! the ability bar, the bag and the class inventory with the entities their pointers build. A
+//! class switch's components go to them the same way ([`PlayerBuilder::class_change_components`]);
+//! it leaves the class inventory alone, since every class's gear is held at once, and rebinds
+//! 0x84 to the new class's slots (docs/research/gear-inventory.md section 2.4).
 //!
-//! Every item keeps its bar slot and its entity id while the player holds it: the ids go by role
-//! (each of the class's abilities, each generic ability, each collection kind, the weapon, each
-//! block; [`PlayerBuilder::max_embedded`]), never by position. A level up or a newly chosen
+//! Every item keeps its bar slot and its entity id while the player holds it: the bar's ids go
+//! by role (each of the class's abilities, each generic ability, each collection kind;
+//! [`PlayerBuilder::max_embedded`]), never by position, and a held item's is the one trove-world
+//! gave it. A level up or a newly chosen
 //! collectable then changes only the slots it fills, in place ([`PlayerBuilder::changes`]), as the
 //! official server answered `Equip` (OBSERVED: one bar element and one binding patched, no other
 //! entity renewed, s7-net-events section 8). The client's combat input (0x6A) keeps pointers to the
@@ -59,8 +63,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use trove_content::Install;
-use trove_content::tables::{self, ClassLook, Skin, SkinPart};
+use trove_content::tables::{self, ClassLook, Skin, SkinPart, slot_type};
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val};
+use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
+use trove_world::{EntityIds, ItemStack};
 
 use super::{OwnIds, PlayerProfile};
 use crate::protocol;
@@ -244,20 +250,29 @@ pub const START_LEVEL: i64 = 1;
 pub const BAR_SLOTS: usize = 60;
 /// The equipment's slot types (FACT, the table at `0x141351520`).
 pub const SLOT_TYPES: usize = 53;
-/// The global inventory slot of ability bar slot 0, and of class inventory slot 0 (FACT,
-/// `FUN_1408d5060`).
+/// The global inventory slot of ability bar slot 0 (FACT, `FUN_1408d5060`).
 pub const BAR_BASE: i64 = 400;
-/// The global inventory slot of class inventory slot 0.
-pub const CLASS_INVENTORY_BASE: i64 = 700;
-/// The global inventory slot of block inventory (0x192) slot 0.
-pub const BLOCK_BASE: i64 = 200;
-/// The generic blocks a player gets: the size of the official block inventory (OBSERVED, the s1b
-/// own entity's 55 slots).
-pub const BLOCK_SLOTS: usize = 55;
-/// A generic block stack: the one the scrubbed template of docs/showcase.md step P3 gave each
-/// block (INFERRED within what the client shows, docs/research/showcase-profile-template.md
-/// section 8).
-pub const BLOCK_STACK: i64 = 9_999;
+/// The blocks a new player holds (the owner's decision of 2026-10-26: two kinds of primal colour
+/// block, the two commonest in troved's generated ground): of the install's seven primal colour
+/// blocks, the grey of stone and the green of grass. The hub's generated ground is stone below
+/// its top layers and grass on top (its recipe: grass, then six of dirt, then stone; about 74
+/// stone, 6 dirt and 1 grass cells a column), and no primal block is dirt's brown.
+pub const STARTER_BLOCKS: [&str; 2] = [
+    "placeable/block/primal/grey",
+    "placeable/block/primal/green",
+];
+/// How many of each of the [`STARTER_BLOCKS`] a new player holds.
+pub const STARTER_BLOCK_COUNT: u32 = 100;
+/// The slot types the class inventory holds, each at its own slot of every class
+/// ([`class_slot`]): hat, face, ring, weapon, banner and food (FACT, `FUN_1406492a0`).
+const CLASS_GEAR: [i64; 6] = [
+    slot_type::HAT,
+    slot_type::FACE,
+    slot_type::RING,
+    slot_type::WEAPON,
+    slot_type::PVP_BANNER,
+    slot_type::EDIBLE,
+];
 /// The slot type of a chosen block (Placeable).
 pub const PLACEABLE_SLOT_TYPE: usize = 9;
 /// The abilities every player has besides its class's (OBSERVED on the official bar; slot types
@@ -348,6 +363,14 @@ impl BaseStats {
     pub fn max_energy(&self) -> f32 {
         self.0[MAX_ENERGY]
     }
+
+    /// The power rank, stat 25 ([`trove_world::stats::POWER_RANK`]): with no power rank
+    /// modifier sent yet (gear step 7), the power rank the client shows.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn power_rank(&self) -> i64 {
+        self.0[trove_world::stats::POWER_RANK].round() as i64
+    }
 }
 
 impl fmt::Debug for BaseStats {
@@ -367,7 +390,8 @@ pub struct ClassBody {
     pub skins: BTreeMap<String, Skin>,
     /// Its abilities, each with the level that unlocks it, in level order.
     pub abilities: Vec<(u64, Equippable)>,
-    /// Its starter weapon, the first starter item.
+    /// Its starter weapon, the first starter item, which a new player holds at the class's weapon
+    /// slot ([`PlayerBuilder::starter_items`]).
     pub weapon: Option<Equippable>,
 }
 
@@ -538,14 +562,8 @@ impl PlayerBuilder {
             .iter()
             .map(|path| equippable(path))
             .collect::<Result<Vec<_>, _>>()?;
-        let palette =
-            tables::load_block_palette(install).map_err(|e| PlayerBuilderError::Content {
-                path: tables::BLOCK_MAPPING_PATH.to_owned(),
-                why: e.to_string(),
-            })?;
-        let blocks = tables::generic_blocks(&palette)
+        let blocks = STARTER_BLOCKS
             .iter()
-            .take(BLOCK_SLOTS)
             .map(|path| equippable(path))
             .collect::<Result<Vec<_>, _>>()?;
         let collections = COLLECTION_KINDS
@@ -589,8 +607,8 @@ impl PlayerBuilder {
     /// A builder without an install, for tests: every class of [`CLASS_NUMBERS`] with a made-up
     /// body named after its stem (a skeleton and an animation set, a level-1 skin of two parts,
     /// the basic ability at slot type 17, a passive and a starter weapon), the generic abilities
-    /// at the slot types the official bar gives them, 55 made-up blocks (the official block
-    /// inventory's size) and troved's base stats. Every made-up name carries [`SYNTHETIC_MARK`].
+    /// at the slot types the official bar gives them, two made-up blocks in place of the
+    /// [`STARTER_BLOCKS`] and troved's base stats. Every made-up name carries [`SYNTHETIC_MARK`].
     /// Its players keep the client's rules in every class
     /// ([`trove_entity::rules::check_own_player`]): the basic ability is bound at slot type 17
     /// and the jump at 40, both on filled bar slots.
@@ -608,9 +626,10 @@ impl PlayerBuilder {
                 slot_type: Some(slot_type),
             })
             .collect();
-        let blocks = (0..BLOCK_SLOTS)
-            .map(|n| Equippable {
-                path: format!("placeable/block/{SYNTHETIC_MARK}/block_{n:02}"),
+        let blocks = ["grey", "green"]
+            .iter()
+            .map(|colour| Equippable {
+                path: format!("placeable/block/{SYNTHETIC_MARK}/primal_{colour}"),
                 slot_type: Some(PLACEABLE_SLOT_TYPE),
             })
             .collect();
@@ -701,49 +720,74 @@ impl PlayerBuilder {
         self.classes.keys().copied()
     }
 
-    /// Whether global inventory slot `slot` holds one of a built player's blocks.
+    /// What a new player holds (trove-world's `PlayerSeed::starter_items`): every class's starter
+    /// weapon at its class inventory slot, `class × 6 + 3` (FACT, `FUN_1406492a0`; OBSERVED in the
+    /// strangers of S1, docs/research/gear-inventory.md section 2.4), and the blocks in the build
+    /// bag, [`STARTER_BLOCK_COUNT`] of each ([`STARTER_BLOCKS`]).
     #[must_use]
-    pub fn holds_block(&self, slot: i64) -> bool {
-        usize::try_from(slot - BLOCK_BASE).is_ok_and(|i| i < self.blocks.len())
+    pub fn starter_items(&self) -> Vec<(ContainerKind, usize, ItemStack)> {
+        let weapons = self.classes.iter().filter_map(|(class, body)| {
+            let weapon = body.weapon.as_ref()?;
+            let at = class_slot(
+                usize::try_from(*class).ok()?,
+                i64::try_from(weapon.slot_type?).ok()?,
+            )?;
+            Some((
+                ContainerKind::Class,
+                at,
+                ItemStack::new(weapon.path.clone(), 1),
+            ))
+        });
+        let blocks = self.blocks.iter().enumerate().map(|(at, block)| {
+            (
+                ContainerKind::Build,
+                at,
+                ItemStack::new(block.path.clone(), STARTER_BLOCK_COUNT),
+            )
+        });
+        weapons.chain(blocks).collect()
     }
 
-    /// The equipment component's body of a player of class `class` whose chosen block is at
-    /// global slot `placeable` (none when `None` or not a block).
+    /// The standard inventory holding [`PlayerBuilder::starter_items`] under ids from `ids`: what
+    /// a new player holds, for an entry troved did not fill in and for tests.
+    #[must_use]
+    pub fn starter_inventory(&self, ids: &EntityIds) -> Inventory {
+        let mut inventory = Inventory::new();
+        for (kind, at, stack) in self.starter_items() {
+            // Every starter's slot lies in the standard layout and starts empty.
+            let _ = inventory.put_new(kind, at, &stack, ids);
+        }
+        inventory
+    }
+
+    /// The equipment component's body of the player of `profile`, whose chosen block is at global
+    /// slot `placeable` (none for `None`): the host checks that the slot holds one.
     ///
     /// # Errors
     ///
     /// [`BuildError`] when the body does not fit the client's class, a bug here.
     pub fn equipment_body(
         &self,
-        class: i64,
-        placeable: Option<i64>,
-    ) -> Result<Vec<u8>, BuildError> {
-        self.equipment_body_at(class, START_LEVEL.unsigned_abs(), placeable)
-    }
-
-    /// [`PlayerBuilder::equipment_body`] of a player at `level`.
-    ///
-    /// # Errors
-    ///
-    /// As [`PlayerBuilder::equipment_body`].
-    pub fn equipment_body_at(
-        &self,
-        class: i64,
-        level: u64,
+        profile: &PlayerProfile,
         placeable: Option<i64>,
     ) -> Result<Vec<u8>, BuildError> {
         let ids = OwnIds {
             entity: 0,
             embedded: Vec::new(),
         };
-        let layout = self.layout(class, level, self.chosen(None), &ids);
-        Ok(equipment(&layout, placeable.filter(|s| self.holds_block(*s)))?.encode())
+        let layout = self.layout(
+            profile.active_class,
+            profile.level(),
+            self.chosen(Some(profile)),
+            &ids,
+        );
+        Ok(equipment(&layout, profile, placeable)?.encode())
     }
 
-    /// Where a player of class `class` at `level` holds its items, each with the id of its role from
-    /// `ids` ([`PlayerBuilder::max_embedded`]): the class's abilities each at its own bar slot, the
-    /// slot of one the level has not unlocked left empty, then the generic abilities, then the
-    /// `chosen` collectables ([`PlayerBuilder::chosen`]); the weapon; the blocks. An item keeps its
+    /// Where a player of class `class` at `level` holds its bar's items, each with the id of its
+    /// role from `ids` ([`PlayerBuilder::max_embedded`]): the class's abilities each at its own
+    /// bar slot, the slot of one the level has not unlocked left empty, then the generic
+    /// abilities, then the `chosen` collectables ([`PlayerBuilder::chosen`]). An item keeps its
     /// slot and its id for as long as the player holds it.
     fn layout<'a>(
         &'a self,
@@ -775,20 +819,7 @@ impl PlayerBuilder {
             .chain(chosen)
             .filter(|(slot, _, _)| *slot < BAR_SLOTS)
             .collect();
-        let weapon = body
-            .and_then(|c| c.weapon.as_ref())
-            .map(|item| (item, id_at(ids, self.weapon_role())));
-        let blocks = self
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(b, item)| (item, id_at(ids, self.weapon_role() + 1 + b)))
-            .collect();
-        Layout {
-            bar,
-            weapon,
-            blocks,
-        }
+        Layout { bar }
     }
 
     /// The id roles of the class abilities: as many as the largest class has, the first of each
@@ -810,11 +841,6 @@ impl PlayerBuilder {
             .count()
     }
 
-    /// The weapon's id role: after the abilities, the generic ones and the collection kinds.
-    fn weapon_role(&self) -> usize {
-        self.ability_roles() + self.generic.len() + self.collection_roles()
-    }
-
     /// The id role of the collectables of kind `kind` (a `KCollectionType`): the index into
     /// [`OwnIds::embedded`] of the id the chosen one has; `None` for a kind the builder holds none
     /// of. A newly chosen collectable takes a fresh id there, the one id that changes.
@@ -831,12 +857,12 @@ impl PlayerBuilder {
         Some(self.ability_roles() + self.generic.len() + rank)
     }
 
-    /// The most entities a built player embeds, one per role (`PlayerBuilder::layout`): as many
-    /// abilities as the largest class has, the generic abilities, one collectable per kind, the
-    /// weapon and the blocks.
+    /// The most entities a built player's bar embeds, one per role (`PlayerBuilder::layout`): as
+    /// many abilities as the largest class has, the generic abilities and one collectable per
+    /// kind. The items it holds have trove-world's ids.
     #[must_use]
     pub fn max_embedded(&self) -> usize {
-        self.weapon_role() + 1 + self.blocks.len()
+        self.ability_roles() + self.generic.len() + self.collection_roles()
     }
 
     /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order:
@@ -949,15 +975,21 @@ impl PlayerBuilder {
                 entity.push(&body);
                 continue;
             }
+            if let Some(container) = container_of(&profile.inventory, wire) {
+                entity.push(&protocol::container_body(container)?);
+                continue;
+            }
             match wire {
                 0x00 => {
                     entity.push_raw(wire, entity_section(&profile.name, social_id.max(1)));
                 }
-                0x192 => {
-                    entity.push(&block_inventory(&layout.blocks)?);
-                }
                 0x1bc => {
                     entity.push(&self.collections(profile)?);
+                }
+                protocol::QUICK_SLOT_COMPONENT => {
+                    entity.push(&protocol::quick_slots_body(
+                        profile.inventory.quick_slots(),
+                    )?);
                 }
                 0x2e => {
                     entity.push(&transform(profile.position, profile.facing)?);
@@ -993,10 +1025,17 @@ impl PlayerBuilder {
 
     /// The components a class switch rewrites, for a player now in `profile.active_class`, as
     /// `(wire, body)` pairs for a `WORLD_ENTITY_UPDATE` of the own entity: the class progression,
-    /// the rig, the animation set, the head's scale, the ability bar, the class inventory and the
-    /// bindings. FACT: the client derives none of them from `SetClass`; the authority writes the
-    /// class progression, the skeleton, the animation set, the gear and the bar (entities.md
-    /// section 7, player-build.md section 2). The abilities get the ids of `ids`.
+    /// the rig, the animation set, the head's scale, the ability bar and the bindings. FACT: the
+    /// client derives none of them from `SetClass`; the authority writes the class progression,
+    /// the skeleton, the animation set, the gear's bindings and the bar (entities.md section 7,
+    /// player-build.md section 2). The abilities get the ids of `ids`.
+    ///
+    /// The class inventory stays as it is: every class's gear is held at once, each at its
+    /// class's slots, and the bindings move to the new class's (docs/research/gear-inventory.md
+    /// section 2.4). The official update also patched the old and the new class's filled slots in
+    /// place, each keeping its entity, with the items' looks (OBSERVED, the same section);
+    /// INFERRED that the class's styles were put on again there, which troved's items have none
+    /// of until gear step 9.
     ///
     /// # Errors
     ///
@@ -1038,8 +1077,7 @@ impl PlayerBuilder {
     ///   its id, or empty), as the official answer to `Equip` patched one element (OBSERVED);
     /// - 0x84: a delta of the bindings that changed, and of the slot type of each item placed
     ///   anew even when its binding stays, as that answer rebound the new item's slot type;
-    /// - 0x1C0 whole when the weapon changed, 0x50 (the rig) and 0x178 (the head's scale) whole
-    ///   when the level's skin did;
+    /// - 0x50 (the rig) and 0x178 (the head's scale) whole when the level's skin did;
     /// - for the own entity alone, 0x14 whole when the class progression changed and 0x1BC whole
     ///   when the collections did, both owner-only (the others' 0x14 holds the active class
     ///   alone, which does not change here).
@@ -1080,17 +1118,12 @@ impl PlayerBuilder {
                     placed.extend(item.slot_type);
                     slot(item, *id)
                 }
-                None => empty_slot(),
+                None => protocol::empty_slot(),
             };
             bar.set_index(0, BAR_SLOTS as u64, index as u64, value)?;
         }
         if !bar.is_empty() {
             changes.both(0x194, bar.encode());
-        }
-        let weapon = |layout: &Layout<'_>| layout.weapon.map(|(item, id)| (item.path.clone(), id));
-        if weapon(&old) != weapon(&new) {
-            let body = class_inventory(new.weapon)?.encode();
-            changes.both(0x1c0, trove_entity::others_body(0x1c0, &body)?);
         }
         let skin = |level: u64| {
             self.classes
@@ -1112,7 +1145,7 @@ impl PlayerBuilder {
                 changes.both(0x178, attachments.encode());
             }
         }
-        let (was, now) = (bindings(&old), bindings(&new));
+        let (was, now) = (bindings(&old, before), bindings(&new, after));
         let mut equipment = Delta::new(0x84)?;
         for t in 0..SLOT_TYPES {
             if was[t] != now[t] || placed.contains(&t) {
@@ -1153,8 +1186,7 @@ impl PlayerBuilder {
             }
         }
         bodies.push(ability_bar(&layout.bar)?);
-        bodies.push(class_inventory(layout.weapon)?);
-        bodies.push(equipment(layout, None)?);
+        bodies.push(equipment(layout, profile, None)?);
         Ok(bodies)
     }
 
@@ -1323,53 +1355,32 @@ fn slot_type(prefab: &[u8]) -> Option<usize> {
     usize::try_from(value).ok().filter(|t| *t < SLOT_TYPES)
 }
 
-/// Where a player holds its items: the ability bar's filled slots by index, in slot order, the
-/// class inventory and the block inventory, each item with its entity id.
+/// Where a player holds its bar's items: the ability bar's filled slots by index, in slot order,
+/// each item with its entity id.
 struct Layout<'a> {
     bar: Vec<(usize, &'a Equippable, i64)>,
-    weapon: Option<(&'a Equippable, i64)>,
-    blocks: Vec<(&'a Equippable, i64)>,
 }
 
-/// An inventory slot holding one of the item the client builds from `item`'s prefab with `id`.
+/// The container of `inventory` whose component is `wire`, when it holds one.
+fn container_of(inventory: &Inventory, wire: u64) -> Option<&Container> {
+    ContainerKind::ALL
+        .into_iter()
+        .find(|kind| protocol::container_wire(*kind) == wire)
+        .and_then(|kind| inventory.container(kind))
+}
+
+/// A bar slot holding one of the item the client builds from `item`'s prefab with `id`.
 fn slot(item: &Equippable, id: i64) -> Val {
-    stack(item, id, 1)
-}
-
-/// An inventory slot holding `quantity` of the item the client builds from `item`'s prefab.
-fn stack(item: &Equippable, id: i64, quantity: i64) -> Val {
     Val::Obj(
         Obj::new()
             .with(0, Val::prefab(&item.path, id))
-            .with(1, Val::Int(quantity)),
+            .with(1, Val::Int(1)),
     )
-}
-
-/// The block inventory: the generic blocks in full stacks.
-fn block_inventory(blocks: &[(&Equippable, i64)]) -> Result<Body, BuildError> {
-    let mut body = Body::new(0x192)?;
-    if !blocks.is_empty() {
-        body.set(
-            0,
-            Val::List(
-                blocks
-                    .iter()
-                    .map(|(item, id)| stack(item, *id, BLOCK_STACK))
-                    .collect(),
-            ),
-        )?;
-    }
-    Ok(body)
-}
-
-/// An empty inventory slot.
-fn empty_slot() -> Val {
-    Val::Obj(Obj::new().with(0, Val::Null).with(1, Val::Int(0)))
 }
 
 /// The ability bar: `bar` at its slots, the rest of its [`BAR_SLOTS`] empty.
 fn ability_bar(bar: &[(usize, &Equippable, i64)]) -> Result<Body, BuildError> {
-    let mut slots: Vec<Val> = (0..BAR_SLOTS).map(|_| empty_slot()).collect();
+    let mut slots: Vec<Val> = (0..BAR_SLOTS).map(|_| protocol::empty_slot()).collect();
     for (index, item, id) in bar {
         slots[*index] = slot(item, *id);
     }
@@ -1378,24 +1389,18 @@ fn ability_bar(bar: &[(usize, &Equippable, i64)]) -> Result<Body, BuildError> {
     Ok(body)
 }
 
-/// The class inventory: the starter weapon in slot 0.
-fn class_inventory(weapon: Option<(&Equippable, i64)>) -> Result<Body, BuildError> {
-    let mut body = Body::new(0x1c0)?;
-    if let Some((item, id)) = weapon {
-        body.set(0, Val::List(vec![slot(item, id)]))?;
-    }
-    Ok(body)
-}
-
-/// The equipment: every slot type bound to the global slot of the first item of the bar and the
-/// class inventory that names it, the chosen block (`placeable`) at the Placeable slot type, the
-/// rest -1; all 53 flag words 0. No block is chosen until the player picks one: the official own
-/// entity entered with slot type 9 at -1 (OBSERVED), and with a block bound at entry the real client
-/// kept a placement cursor up outside build mode (the owner's check of 2026-10-22; INFERRED to be
-/// the cause). The client only asks with `EquipItem`; the authority writes the binding
-/// (FACT, `FUN_1407c13f0`, player-build.md section 2.5).
-fn equipment(layout: &Layout<'_>, placeable: Option<i64>) -> Result<Body, BuildError> {
-    let mut bindings = bindings(layout);
+/// The equipment of the player of `profile`: its [`bindings`], the chosen block (`placeable`) at
+/// the Placeable slot type; all 53 flag words 0. No block is chosen until the player picks one:
+/// the official own entity entered with slot type 9 at -1 (OBSERVED), and with a block bound at
+/// entry the real client kept a placement cursor up outside build mode (the owner's check of
+/// 2026-10-22; INFERRED to be the cause). The client only asks with `EquipItem`; the authority
+/// writes the binding (FACT, `FUN_1407c13f0`, player-build.md section 2.5).
+fn equipment(
+    layout: &Layout<'_>,
+    profile: &PlayerProfile,
+    placeable: Option<i64>,
+) -> Result<Body, BuildError> {
+    let mut bindings = bindings(layout, profile);
     if let Some(slot) = placeable {
         bindings[PLACEABLE_SLOT_TYPE] = slot;
     }
@@ -1409,16 +1414,28 @@ fn equipment(layout: &Layout<'_>, placeable: Option<i64>) -> Result<Body, BuildE
 }
 
 /// The bindings of [`equipment`] without a chosen block: every slot type bound to the global slot
-/// of the first item of the bar, in slot order, and the class inventory that names it; the rest -1.
-fn bindings(layout: &Layout<'_>) -> [i64; SLOT_TYPES] {
+/// of the first item of the bar that names it, in slot order, then each of the class inventory's
+/// slot types ([`CLASS_GEAR`]) to the active class's slot of it when that holds an item, as the
+/// official players' 0x84 bound them to `700 + class × 6 + offset` (OBSERVED,
+/// docs/research/gear-inventory.md section 2.4); the rest -1.
+fn bindings(layout: &Layout<'_>, profile: &PlayerProfile) -> [i64; SLOT_TYPES] {
     let mut bindings = [-1i64; SLOT_TYPES];
-    let placed = layout
+    let bar = layout
         .bar
         .iter()
-        .map(|(i, item, _)| (*item, BAR_BASE + *i as i64))
-        .chain(layout.weapon.map(|(item, _)| (item, CLASS_INVENTORY_BASE)));
-    for (item, global) in placed {
-        if let Some(binding) = item.slot_type.and_then(|t| bindings.get_mut(t))
+        .filter_map(|(i, item, _)| Some((item.slot_type?, BAR_BASE + *i as i64)));
+    let class = usize::try_from(profile.active_class).ok();
+    let held = profile.inventory.container(ContainerKind::Class);
+    let gear = CLASS_GEAR.iter().filter_map(|t| {
+        let at = class_slot(class?, *t)?;
+        held?.get(at)?;
+        Some((
+            usize::try_from(*t).ok()?,
+            global_slot(ContainerKind::Class, at)?,
+        ))
+    });
+    for (t, global) in bar.chain(gear) {
+        if let Some(binding) = bindings.get_mut(t)
             && *binding == -1
         {
             *binding = global;
@@ -1560,10 +1577,68 @@ mod tests {
     use super::*;
     use trove_world::Progress;
 
+    /// The components the others' view of a built player holds less of than its own entity: the
+    /// private containers troved fills (the twelve but the auction's), the quick slots, the class
+    /// progression, the collections and the health, in the entity's order.
+    const OWNER_ONLY: [u64; 15] = [
+        0x192, 0x120, 0x5e, 0x14, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa, 0x1bc, 0x150, 0x2d8,
+        0x02,
+    ];
+
+    /// [`OWNER_ONLY`] for a builder without collectables, whose 0x1BC stays at the defaults.
+    fn owner_only_without_collections() -> Vec<u64> {
+        OWNER_ONLY.into_iter().filter(|w| *w != 0x1bc).collect()
+    }
+
+    /// What a new player of `players` holds, under ids from 9,000.
+    fn starters(players: &PlayerBuilder) -> Inventory {
+        players.starter_inventory(&EntityIds::new(9_000))
+    }
+
+    /// The prefab path and id of a slot's item, when it holds one.
+    fn held(slot: &Val) -> Option<(String, i64)> {
+        match slot {
+            Val::Obj(obj) => match obj.get(0, 0) {
+                Some(Val::Prefab { path, id, .. }) => Some((path.clone(), *id)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The slots of container `wire` in `entity`.
+    fn slots_of(entity: &EntityView<'_>, wire: u64) -> Vec<Val> {
+        match entity.component(wire).and_then(|c| c.get(0, 0)) {
+            Some(Val::List(slots)) => slots,
+            other => panic!("{wire:#x}: {other:?}"),
+        }
+    }
+
     fn component<'e>(entity: &'e binfab::Entity<&[u8]>, wire: u64) -> binfab::Document<'e> {
         let doc = binfab::parse_sections(entity.component(wire).expect("component"));
         assert!(doc.is_complete(), "{wire:#x}");
         doc
+    }
+
+    /// What reading `blob`, an entity troved built, against the schema finds that does not fit: a
+    /// value of another type than its field's, a container under another element tag than the
+    /// client's reader takes (trove-entity's `Note::Mistyped`), a part no value holds. Empty for
+    /// every entity the builders write: none writes an empty array of an element type the schema
+    /// does not know, which the builder refuses (`BuildError::UnknownElement`), and every container
+    /// carries the tag its element type travels in.
+    fn misfits(blob: &[u8]) -> Vec<(u64, trove_entity::Note)> {
+        let entity = EntityView::parse(blob).expect("the entity parses");
+        entity
+            .components()
+            .iter()
+            .flat_map(|c| c.notes().iter().map(move |note| (c.wire(), note.clone())))
+            .filter(|(_, note)| {
+                matches!(
+                    note,
+                    trove_entity::Note::Mistyped { .. } | trove_entity::Note::Unreadable { .. }
+                )
+            })
+            .collect()
     }
 
     /// The user's install (`TROVE_INSTALL`, else `<workspace>/Trove/Games/Trove/Live`), if there.
@@ -1588,6 +1663,23 @@ mod tests {
     fn every_class_builds_from_the_install() {
         let Some(install) = install() else { return };
         let players = PlayerBuilder::load(&install, BaseStats::troved()).expect("loads");
+        // The starter blocks are the install's primal grey and green, placeable blocks.
+        let blocks: Vec<(String, u32)> = players
+            .starter_items()
+            .into_iter()
+            .filter(|(kind, _, _)| *kind == ContainerKind::Build)
+            .map(|(_, _, stack)| (stack.prefab, stack.count))
+            .collect();
+        assert_eq!(
+            blocks,
+            STARTER_BLOCKS.map(|path| (path.to_owned(), STARTER_BLOCK_COUNT))
+        );
+        assert!(
+            players
+                .blocks
+                .iter()
+                .all(|block| block.slot_type == Some(PLACEABLE_SLOT_TYPE))
+        );
         for (number, stem) in CLASS_NUMBERS {
             let profile = PlayerProfile::new("Zq", number, [63.5, 91.0, 64.5]);
             let ids = OwnIds {
@@ -1599,6 +1691,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{stem}: {e}"));
             // The client's rules: alive, level, body, animation (trove_entity::rules).
             assert_eq!(trove_entity::rules::check_own_player(&blob), [], "{stem}");
+            assert_eq!(misfits(&blob), [], "{stem}");
             let entity = binfab::parse_entity(&blob).expect(stem);
             let rig = component(&entity, 0x50);
             let root = rig.root().unwrap();
@@ -1634,11 +1727,11 @@ mod tests {
         // players with it).
         let players = PlayerBuilder::synthetic();
         assert_eq!(players.classes.len(), CLASS_NUMBERS.len());
-        // Per player: the class's two abilities and weapon, the six generic abilities, the
-        // chosen mount, magrider and wings, and the blocks.
+        // Per player's bar: the class's two abilities, the six generic abilities and the chosen
+        // mount, magrider and wings. The items it holds have trove-world's ids.
         assert_eq!(
             players.max_embedded(),
-            3 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len() + BLOCK_SLOTS
+            2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len()
         );
         let contains = |haystack: &[u8], needle: &str| {
             haystack
@@ -1646,25 +1739,42 @@ mod tests {
                 .any(|window| window == needle.as_bytes())
         };
         for (number, stem) in CLASS_NUMBERS {
-            let profile = PlayerProfile::new("Zq", number, [63.5, 85.0, 64.5]).with_owned([0]);
+            let profile = PlayerProfile::new("Zq", number, [63.5, 85.0, 64.5])
+                .with_owned([0])
+                .with_inventory(starters(&players));
             let ids = OwnIds {
                 entity: 9,
                 embedded: (100..100 + players.max_embedded() as u64).collect(),
             };
             let blob = players.own(&profile, &ids, 7).unwrap();
             assert_eq!(trove_entity::rules::check_own_player(&blob), [], "{stem}");
+            assert_eq!(misfits(&blob), [], "{stem}");
             assert!(contains(&blob, SYNTHETIC_MARK), "{stem}");
             assert!(contains(&blob, stem), "{stem}");
             let own = EntityView::parse(&blob).unwrap_or_else(|e| panic!("{stem}: {e}"));
             let wires: Vec<u64> = OWN_COMPONENTS.iter().map(|(w, _)| *w).collect();
             assert_eq!(own.wires().collect::<Vec<_>>(), wires, "{stem}");
             // The bar: the class's basic ability first, bound at slot type 17, and the jump at
-            // 40; the class inventory holds the weapon, the block inventory every block.
+            // 40; the class inventory holds every class's weapon, each at its class's weapon
+            // slot, and the class's is bound; the block inventory holds every block.
             let Some(Val::List(bindings)) = own.component(0x84).unwrap().get(0, 0) else {
                 panic!("{stem}: the bindings");
             };
             assert_eq!(bindings[17], Val::Int(BAR_BASE), "{stem}");
             assert_eq!(bindings[40], Val::Int(BAR_BASE + 3), "{stem}");
+            assert_eq!(bindings[0], Val::Int(700 + number * 6 + 3), "{stem}");
+            let gear = slots_of(&own, 0x1c0);
+            assert_eq!(gear.len(), 108, "{stem}");
+            let weapon = usize::try_from(number * 6 + 3).unwrap();
+            assert_eq!(
+                held(&gear[weapon]).map(|(path, _)| path),
+                Some(format!("equipment/{SYNTHETIC_MARK}/starterweapon_{stem}"))
+            );
+            assert_eq!(
+                gear.iter().filter(|slot| held(slot).is_some()).count(),
+                CLASS_NUMBERS.len(),
+                "{stem}"
+            );
             let Some(Val::List(slots)) = own.component(0x194).unwrap().get(0, 0) else {
                 panic!("{stem}: the bar");
             };
@@ -1710,18 +1820,17 @@ mod tests {
             for (slot, (path, _)) in slots.iter().zip(&bar) {
                 assert_eq!(prefab(slot).as_ref(), Some(path), "{stem}");
             }
-            let Some(Val::List(blocks)) = own.component(0x192).unwrap().get(0, 0) else {
-                panic!("{stem}: the blocks");
-            };
-            assert_eq!(blocks.len(), BLOCK_SLOTS, "{stem}");
+            let blocks = slots_of(&own, 0x192);
+            assert_eq!(blocks.len(), 55, "{stem}");
+            assert_eq!(
+                blocks.iter().filter(|slot| held(slot).is_some()).count(),
+                STARTER_BLOCKS.len(),
+                "{stem}"
+            );
             // The others' entity reads whole, and a switch to the class builds.
             let others = players.others_entity(&profile, &ids, 7).unwrap();
             let others = EntityView::parse(&others).unwrap_or_else(|e| panic!("{stem}: {e}"));
-            assert_eq!(
-                differing(&own, &others),
-                [0x192, 0x14, 0x1bc, 0x02],
-                "{stem}"
-            );
+            assert_eq!(differing(&own, &others), OWNER_ONLY, "{stem}");
             for (wire, body) in players.class_switch(&profile, &ids).unwrap() {
                 assert!(
                     binfab::parse_sections(&body).is_complete(),
@@ -1756,12 +1865,14 @@ mod tests {
 
     #[test]
     fn abilities_are_bound_and_the_weapon_equipped() {
-        let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]);
+        let players = builder();
+        let profile =
+            PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]).with_inventory(starters(&players));
         let ids = OwnIds {
             entity: 5,
-            embedded: vec![300, 301, 302, 303, 304, 305],
+            embedded: vec![300, 301, 302, 303, 304],
         };
-        let blob = builder().own(&profile, &ids, 7).unwrap();
+        let blob = players.own(&profile, &ids, 7).unwrap();
         let entity = binfab::parse_entity(&blob).unwrap();
         // The bar: the class's two abilities, then dodge, jump and the block tool, each built
         // by the client from its prefab with a fresh id; 60 slots.
@@ -1780,7 +1891,8 @@ mod tests {
         assert_eq!(jump[22..], [0xde, 0x04]); // the fourth fresh id, 303: zigzag 606
         assert!(pointer(&slots[5]).is_none());
         // The bindings: basic 17 -> bar 0, passive 15 -> 1, dodge 20 -> 2, jump 40 -> 3, block
-        // tool 10 -> 4, weapon 0 -> class inventory 0; the rest -1.
+        // tool 10 -> 4, weapon 0 -> the knight's weapon slot of the class inventory, 3; the rest
+        // -1.
         let equipment = component(&entity, 0x84);
         let bindings: Vec<i64> = equipment
             .root()
@@ -1800,7 +1912,7 @@ mod tests {
         assert_eq!(
             bound,
             [
-                (0, 700),
+                (0, 703),
                 (10, 404),
                 (15, 401),
                 (17, 400),
@@ -1808,27 +1920,179 @@ mod tests {
                 (40, 403)
             ]
         );
-        // The blocks: two full stacks; choosing the second binds it at the Placeable slot type.
-        let blocks = component(&entity, 0x192);
-        assert_eq!(blocks.root().unwrap().items(0).unwrap().len(), 2);
-        let players = builder();
-        assert!(players.holds_block(201) && !players.holds_block(202) && !players.holds_block(199));
-        let body = players.equipment_body(0, Some(201)).unwrap();
-        let doc = binfab::parse_sections(&body);
-        let chosen = doc.root().unwrap().items(0).unwrap()[PLACEABLE_SLOT_TYPE].as_zigzag();
-        assert_eq!(chosen, Some(201));
-        let body = players.equipment_body(0, Some(450)).unwrap();
-        let doc = binfab::parse_sections(&body);
-        let kept = doc.root().unwrap().items(0).unwrap()[PLACEABLE_SLOT_TYPE].as_zigzag();
-        assert_eq!(kept, Some(-1));
-        let inventory = component(&entity, 0x1c0);
-        assert_eq!(inventory.root().unwrap().items(0).unwrap().len(), 1);
+        // The blocks: two stacks in the build bag's 55 slots; choosing the second binds it
+        // at the Placeable slot type, and without a choice nothing is bound there.
+        let view = EntityView::parse(&blob).unwrap();
+        let blocks = slots_of(&view, 0x192);
+        assert_eq!(blocks.len(), 55);
+        assert_eq!(
+            blocks.iter().filter_map(held).collect::<Vec<_>>(),
+            [
+                ("placeable/block/textured/stone_01".to_owned(), 9_001),
+                ("placeable/block/color/blue_01".to_owned(), 9_002),
+            ]
+        );
+        let placed = |placeable| {
+            let body = players.equipment_body(&profile, placeable).unwrap();
+            let doc = binfab::parse_sections(&body);
+            doc.root().unwrap().items(0).unwrap()[PLACEABLE_SLOT_TYPE].as_zigzag()
+        };
+        assert_eq!((placed(Some(201)), placed(None)), (Some(201), Some(-1)));
+        // The class inventory: its 108 slots, the knight's weapon at its weapon slot with the id
+        // trove-world gave it.
+        let gear = slots_of(&view, 0x1c0);
+        assert_eq!(gear.len(), 108);
+        assert_eq!(
+            held(&gear[3]),
+            Some(("equipment/starterweapon_zq".to_owned(), 9_000))
+        );
+        assert_eq!(gear.iter().filter(|slot| held(slot).is_some()).count(), 1);
         // The entity's own fields: two sections, the name and the social id.
         let own = binfab::parse_sections(entity.component(0x00).unwrap());
         assert!(own.is_complete());
         assert_eq!(own.sections.len(), 2);
         assert_eq!(own.sections[1].str(2), Some("Zq"));
         assert_eq!(own.sections[1].get(3), Some(&Value::Fixed64(7)));
+    }
+
+    #[test]
+    fn a_new_player_holds_every_class_weapon_and_the_blocks() {
+        // Each class's starter weapon at its class's weapon slot, class × 6 + 3 (FACT,
+        // FUN_1406492a0), and the blocks in the build bag, a stack each.
+        let players = builder_of(&[0, 6]);
+        let stack = |path: &str, count| ItemStack::new(path, count);
+        assert_eq!(
+            players.starter_items(),
+            [
+                (
+                    ContainerKind::Class,
+                    3,
+                    stack("equipment/starterweapon_zq", 1)
+                ),
+                (
+                    ContainerKind::Class,
+                    39,
+                    stack("equipment/starterweapon_zq", 1)
+                ),
+                (
+                    ContainerKind::Build,
+                    0,
+                    stack("placeable/block/textured/stone_01", STARTER_BLOCK_COUNT)
+                ),
+                (
+                    ContainerKind::Build,
+                    1,
+                    stack("placeable/block/color/blue_01", STARTER_BLOCK_COUNT)
+                ),
+            ]
+        );
+        // The synthetic builder: all 18 classes' weapons and the two blocks, each placed.
+        let players = PlayerBuilder::synthetic();
+        let held = starters(&players);
+        assert_eq!(
+            held.items().count(),
+            CLASS_NUMBERS.len() + STARTER_BLOCKS.len()
+        );
+        for (number, stem) in CLASS_NUMBERS {
+            let at = usize::try_from(number * 6 + 3).unwrap();
+            let slot = held.container(ContainerKind::Class).unwrap().get(at);
+            assert_eq!(
+                slot.map(|slot| slot.item.prefab.as_str()),
+                Some(format!("equipment/{SYNTHETIC_MARK}/starterweapon_{stem}").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_switch_rebinds_the_gear_and_keeps_every_held_item() {
+        // Every class's gear is held at once: a switch leaves the containers alone (no 0x1C0 in
+        // it), keeps every item's id, and binds the new class's weapon slot.
+        let players = builder_of(&[0, 6]);
+        let inventory = starters(&players);
+        let ids = OwnIds {
+            entity: 5,
+            embedded: (300..300 + players.max_embedded() as u64).collect(),
+        };
+        let knight = PlayerProfile::new("Zq", 0, [0.0; 3])
+            .with_owned([6])
+            .with_inventory(inventory.clone());
+        let mut icemage = knight.clone();
+        icemage.active_class = 6;
+        let switched = players.class_switch(&icemage, &ids).unwrap();
+        assert!(switched.iter().all(|(wire, _)| *wire != 0x1c0));
+        let (_, equipment) = switched.iter().find(|(wire, _)| *wire == 0x84).unwrap();
+        let bindings = ComponentView::parse(0x84, equipment).unwrap();
+        let Some(Val::List(bound)) = bindings.get(0, 0) else {
+            panic!("the bindings");
+        };
+        assert_eq!(bound[0], Val::Int(739));
+        // The own entity before and after holds the same containers, byte for byte.
+        let before = players.own(&knight, &ids, 7).unwrap();
+        let after = players.own(&icemage, &ids, 7).unwrap();
+        let (before, after) = (
+            EntityView::parse(&before).unwrap(),
+            EntityView::parse(&after).unwrap(),
+        );
+        for kind in ContainerKind::ALL {
+            let wire = protocol::container_wire(kind);
+            if kind != ContainerKind::Bar {
+                assert_eq!(
+                    before.component(wire).unwrap().body(),
+                    after.component(wire).unwrap().body(),
+                    "{wire:#x}"
+                );
+            }
+        }
+        let ids_of = |entity: &EntityView<'_>| -> Vec<i64> {
+            slots_of(entity, 0x1c0)
+                .iter()
+                .filter_map(held)
+                .map(|(_, id)| id)
+                .collect()
+        };
+        assert_eq!(ids_of(&after), [9_000, 9_001]);
+        assert_eq!(ids_of(&before), ids_of(&after));
+    }
+
+    #[test]
+    fn every_container_reads_back_with_its_size() {
+        // Each container the model holds goes into the own entity whole, the client's reader
+        // taking every slot (trove-entity's reader against the component schema), at its size.
+        let players = PlayerBuilder::synthetic();
+        let inventory = starters(&players);
+        let profile = PlayerProfile::new("Zq", 0, [0.0; 3]).with_inventory(inventory.clone());
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let blob = players.own(&profile, &ids, 7).unwrap();
+        let own = EntityView::parse(&blob).unwrap();
+        for container in inventory.containers() {
+            let wire = protocol::container_wire(container.kind());
+            let body = own.component(wire).unwrap();
+            let misfits: Vec<_> = body
+                .notes()
+                .iter()
+                .filter(|note| {
+                    matches!(
+                        note,
+                        trove_entity::Note::Mistyped { .. } | trove_entity::Note::Unreadable { .. }
+                    )
+                })
+                .collect();
+            assert!(misfits.is_empty(), "{wire:#x}: {misfits:?}");
+            match container.kind() {
+                ContainerKind::Gems => {
+                    let Some(Val::Map(classes)) = body.get(0, 0) else {
+                        panic!("the gems");
+                    };
+                    assert_eq!(classes.len(), 18);
+                }
+                _ => assert_eq!(slots_of(&own, wire).len(), container.len(), "{wire:#x}"),
+            }
+        }
+        // The auction, which the model does not hold, stays at the client's defaults.
+        assert_eq!(own.component(0x2ca).unwrap().body(), [0x1e]);
     }
 
     #[test]
@@ -1852,7 +2116,7 @@ mod tests {
         };
         let switched = builder().class_switch(&profile, &ids).unwrap();
         let wires: Vec<u64> = switched.iter().map(|(w, _)| *w).collect();
-        assert_eq!(wires, [0x14, 0x50, 0x52, 0x178, 0x194, 0x1c0, 0x84]);
+        assert_eq!(wires, [0x14, 0x50, 0x52, 0x178, 0x194, 0x84]);
         for (wire, body) in &switched {
             assert!(binfab::parse_sections(body).is_complete(), "{wire:#x}");
         }
@@ -2259,15 +2523,16 @@ mod tests {
 
     #[test]
     fn the_others_see_the_player_without_what_only_it_gets() {
+        let players = builder();
         let profile = PlayerProfile::new("Zq Player", 0, [63.5, 91.0, 64.5])
             .facing(1.0)
             .with_health(Some(617.25))
-            .with_owned([4]);
+            .with_owned([4])
+            .with_inventory(starters(&players));
         let ids = OwnIds {
             entity: 77,
-            embedded: vec![300, 301, 302, 303, 304, 305],
+            embedded: vec![300, 301, 302, 303, 304],
         };
-        let players = builder();
         let own_blob = players.own(&profile, &ids, 7).unwrap();
         let blob = players.others_entity(&profile, &ids, 7).unwrap();
         let own = EntityView::parse(&own_blob).unwrap();
@@ -2282,8 +2547,9 @@ mod tests {
             let notes = own.component(wire).unwrap().notes();
             assert_eq!(component.notes(), notes, "{wire:#x}");
         }
-        // Three components lose what only the owner gets; the others are the own entity's.
-        assert_eq!(differing(&own, &others), [0x192, 0x14, 0x02]);
+        // The private containers, the class progression and the health lose what only the owner
+        // gets; the others are the own entity's.
+        assert_eq!(differing(&own, &others), owner_only_without_collections());
         let class = others.component(0x14).unwrap();
         assert_eq!(
             (class.fields(0), class.field(2)),
@@ -2296,9 +2562,15 @@ mod tests {
             own.component(0x02).unwrap().field(22),
             Some(Val::F64(1000.0))
         );
-        assert_eq!(others.component(0x192).unwrap().body(), [0x1e]);
+        for wire in owner_only_without_collections() {
+            if PRIVATE_SLOTS.contains(&wire) {
+                let fields = others.component(wire).unwrap().fields(0);
+                assert!(!fields.contains(&0), "{wire:#x}");
+            }
+        }
         // Still there: the name and the social id, the place and the facing, the bar's
-        // abilities and the weapon, built by the client from their prefabs with the own ids.
+        // abilities and the held items of the public containers, built by the client from their
+        // prefabs with the own entity's ids.
         let entity = others.component(0x00).unwrap();
         assert_eq!(entity.get(1, 2), Some(Val::Str("Zq Player".into())));
         assert_eq!(entity.get(1, 3), Some(Val::I64(7)));
@@ -2311,28 +2583,17 @@ mod tests {
             transform.get(0, 6),
             Some(Val::Floats(protocol::yaw_quaternion(1.0).to_vec()))
         );
-        let Some(Val::List(slots)) = others.component(0x194).unwrap().get(0, 0) else {
-            panic!("the bar's slots");
-        };
+        let slots = slots_of(&others, 0x194);
         assert_eq!(slots.len(), BAR_SLOTS);
-        let prefab = |slot: &Val| match slot {
-            Val::Obj(obj) => match obj.get(0, 0) {
-                Some(Val::Prefab { path, id, .. }) => Some((path.clone(), *id)),
-                _ => None,
-            },
-            _ => None,
-        };
+        assert_eq!(held(&slots[3]), Some(("abilities/jump/multi".into(), 303)));
+        assert_eq!(slots_of(&others, 0x1c0), slots_of(&own, 0x1c0));
         assert_eq!(
-            prefab(&slots[3]),
-            Some(("abilities/jump/multi".into(), 303))
+            held(&slots_of(&others, 0x1c0)[3]),
+            Some(("equipment/starterweapon_zq".into(), 9_000))
         );
-        let Some(Val::List(gear)) = others.component(0x1c0).unwrap().get(0, 0) else {
-            panic!("the class inventory's slots");
-        };
-        assert_eq!(
-            prefab(&gear[0]),
-            Some(("equipment/starterweapon_zq".into(), 305))
-        );
+        for wire in [0x196, 0x368, 0x374, 0x3aa] {
+            assert_eq!(slots_of(&others, wire), slots_of(&own, wire), "{wire:#x}");
+        }
         // No field of a component's own sections that only the owner gets is left.
         let schema = Schema::get();
         for component in others.components() {
@@ -2376,7 +2637,7 @@ mod tests {
         let blob = players.others_entity(&profile, &ids, 7).unwrap();
         let others = EntityView::parse(&blob).unwrap();
         let wires: Vec<u64> = change.iter().map(|(w, _)| *w).collect();
-        assert_eq!(wires, [0x14, 0x50, 0x52, 0x178, 0x194, 0x1c0, 0x84]);
+        assert_eq!(wires, [0x14, 0x50, 0x52, 0x178, 0x194, 0x84]);
         for ((wire, body), (_, own)) in change.iter().zip(&switched) {
             assert_eq!(body, others.component(*wire).unwrap().body(), "{wire:#x}");
             // Only the class progression loses fields: the levels, the starter flag, ownership.
@@ -2442,13 +2703,14 @@ mod tests {
     #[test]
     fn every_class_is_seen_by_the_others_as_built() {
         // The install's classes: the others' entity of every one reads whole, differs from the
-        // own one in 0x192, 0x14 and 0x02 only, and holds the class change's components.
+        // own one in what only the owner gets, and holds the class change's components.
         let Some(install) = install() else { return };
         let players = PlayerBuilder::load(&install, BaseStats::troved()).expect("loads");
         for (number, stem) in CLASS_NUMBERS {
             let profile = PlayerProfile::new("Zq", number, [63.5, 91.0, 64.5])
                 .facing(2.0)
-                .with_health(Some(500.0));
+                .with_health(Some(500.0))
+                .with_inventory(starters(&players));
             let ids = OwnIds {
                 entity: 9,
                 embedded: Vec::new(),
@@ -2460,11 +2722,7 @@ mod tests {
             let own = EntityView::parse(&own_blob).unwrap();
             let others = EntityView::parse(&blob).unwrap_or_else(|e| panic!("{stem}: {e}"));
             assert_eq!(others.components().len(), OWN_COMPONENTS.len(), "{stem}");
-            assert_eq!(
-                differing(&own, &others),
-                [0x192, 0x14, 0x1bc, 0x02],
-                "{stem}"
-            );
+            assert_eq!(differing(&own, &others), OWNER_ONLY, "{stem}");
             assert_eq!(others.component(0x192).unwrap().body(), [0x1e], "{stem}");
             let change = players
                 .class_change_components(&profile, &ids)

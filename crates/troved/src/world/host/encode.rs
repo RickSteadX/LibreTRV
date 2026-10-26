@@ -49,10 +49,12 @@
 //! | `RespawnAllowed` | the respawn gate open ([`protocol::respawn_gate_open`]), to the dead player's own client, whose death screen's key then asks to respawn | world, reliable | FACT, the client's gate; when, ours |
 //! | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours |
 //! | `HealthRegenerated` | the health bar's update | world, lossy; reliable for the step to full health, which ends the updates | OBSERVED cadence (s8-mob-attacks section 5) |
+//! | `InventoryChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container that changed, its size and the slots trove-world named, then the quick slots that followed ([`protocol::inventory_update`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED forms (docs/research/gear-inventory.md sections 2.6 and 3.1) |
+//! | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
 //!
 //! The events about a player (`PlayerSpawned`, `PlayerDespawned`, `PlayerMoved`, `ClassChanged`,
-//! `PlayerHurt`, `PlayerDied`, `PlayerRespawned`, `Knockout`, `HealthRegenerated`) reach only the
-//! players it is shown to
+//! `PlayerHurt`, `PlayerDied`, `PlayerRespawned`, `Knockout`, `HealthRegenerated`,
+//! `InventoryChanged`) reach only the players it is shown to
 //! ([`WorldHost::shown_to`]): a hidden puppet, its hits and its health stay among the puppets. A
 //! puppet has no map-data connection: what the table sends there does not reach it.
 //!
@@ -61,7 +63,7 @@
 //! [`crate::world::ops::WorldOps`]) without a wire binding: their messages are unknown until S7c
 //! (docs/flows.md section 7).
 
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
 use trove_entity::UpdateBuilder;
 use trove_world::{EntityId, MobView, ObjectView, PlayerView, Progress, SessionId, WorldEvent};
@@ -572,7 +574,22 @@ impl WorldHost {
                 };
                 vec![(frame, world)]
             }
-            // `Joined` (the entry sends `WORLD_LOCAL_PLAYER_LOADED`), the cornerstones (S7c).
+            // The slots that changed, in place: trove-world gave the owner every one and the others
+            // those of the containers they are shown.
+            WorldEvent::InventoryChanged { player, update } => {
+                match protocol::inventory_update(player.0, update) {
+                    Ok(Some(update)) => one(update, world),
+                    Ok(None) => Vec::new(),
+                    Err(error) => {
+                        // The deltas are checked by the protocol's tests; this is a bug.
+                        error!(%error, "an inventory change could not be built");
+                        Vec::new()
+                    }
+                }
+            }
+            // Deliberately unsent: `PowerRankChanged`, whose number the client computes from the
+            // stats (0x0E) the change that raised it sends. Without a wire form: `Joined` (the
+            // entry sends `WORLD_LOCAL_PLAYER_LOADED`) and the cornerstones (S7c).
             _ => Vec::new(),
         }
     }
@@ -648,21 +665,26 @@ impl WorldHost {
     /// The player `view` as the others see it, in the class `class` (a wire number): the name
     /// they are shown ([`Join::shown_name`], else the one trove-world gave it), where it stands
     /// and faces, its current health, trove-world's ([`Registry::player_health`]), its classes'
-    /// progress and the collectables it chose. Of the classes it owns the profile names the
-    /// active one: the host does not read them here, and only their owner gets them.
+    /// progress, the collectables it chose and what it holds ([`Registry::inventory`], of which
+    /// the others' view keeps the slots of the containers they are shown). Of the classes it owns
+    /// the profile names the active one: the host does not read them here, and only their owner
+    /// gets them.
     fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
-        let health = self
-            .session_of_entity(view.entity)
+        let session = self.session_of_entity(view.entity);
+        let health = session
             .and_then(|session| self.registry.player_health(session))
             .map(|health| health.now);
+        let inventory = session
+            .and_then(|session| self.registry.inventory(session))
+            .cloned()
+            .unwrap_or_default();
         let name = member
             .and_then(|member| member.shown_name.clone())
             .or_else(|| view.name.clone())
             .unwrap_or_default();
         let at = view.position;
-        let progress = self
-            .session_of_entity(view.entity)
+        let progress = session
             .map(|session| self.wire_progress(session))
             .unwrap_or_default();
         PlayerProfile::new(name, class, [at.x, at.y, at.z])
@@ -674,6 +696,7 @@ impl WorldHost {
                     .map(|member| member.selected.clone())
                     .unwrap_or_default(),
             )
+            .with_inventory(inventory)
     }
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the
