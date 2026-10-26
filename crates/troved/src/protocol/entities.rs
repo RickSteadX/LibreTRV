@@ -326,7 +326,7 @@ pub fn cell_origin(position: [f32; 3]) -> [i32; 3] {
 
 /// The cell coordinates as fields `first` to `first + 2`, each left out when 0, as the official
 /// encoder does (OBSERVED, s7-spawn-and-chat section 3.1).
-fn cell_fields(first: u32, position: [f32; 3]) -> impl Iterator<Item = RawField> {
+pub(super) fn cell_fields(first: u32, position: [f32; 3]) -> impl Iterator<Item = RawField> {
     cell_origin(position)
         .into_iter()
         .zip(first..)

@@ -101,7 +101,7 @@ pub use trove_world;
 pub use world::classes::{ClassNumbering, ClassNumberingError};
 pub use world::columns::{
     CapturedColumns, CapturedColumnsError, CapturedColumnsSummary, ColumnsError, ColumnsSummary,
-    MapBeyond, MapStreamSettings, ProtectionSummary,
+    MapBeyond, MapStreamSettings, ProtectionSummary, StreamPacing,
 };
 pub use world::content::{
     EntryContext, HubEntry, SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary,

@@ -114,6 +114,9 @@ pub struct Options {
     pub map_stream: Option<troved::MapStreamSettings>,
     /// How far an adventure world's columns stream; troved's default radius when `None`.
     pub adventure_stream: Option<troved::MapStreamSettings>,
+    /// How streaming paces its columns: at once with every movement tick by default
+    /// (`StreamPacing::IMMEDIATE`), so that a walk is sent its columns as it goes.
+    pub stream_pacing: troved::StreamPacing,
     /// The captured map columns past the entry's (`world.map_columns`); none by default. Needs
     /// `map_stream`.
     pub map_columns: Option<Arc<troved::CapturedColumns>>,
@@ -143,6 +146,7 @@ impl Default for Options {
             spawn_templates: None,
             map_stream: None,
             adventure_stream: None,
+            stream_pacing: troved::StreamPacing::IMMEDIATE,
             map_columns: None,
             map_beyond: None,
             product_books: None,
@@ -164,6 +168,7 @@ struct Settings {
     spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     map_stream: Option<troved::MapStreamSettings>,
     adventure_stream: Option<troved::MapStreamSettings>,
+    stream_pacing: troved::StreamPacing,
     map_columns: Option<Arc<troved::CapturedColumns>>,
     map_beyond: Option<troved::MapBeyond>,
     product_books: Option<Arc<troved::world::content::ProductBooks>>,
@@ -217,6 +222,7 @@ impl Harness {
                 spawn_templates: options.spawn_templates,
                 map_stream: options.map_stream,
                 adventure_stream: options.adventure_stream,
+                stream_pacing: options.stream_pacing,
                 map_columns: options.map_columns,
                 map_beyond: options.map_beyond,
                 product_books: options.product_books,
@@ -245,6 +251,7 @@ impl Harness {
                     .collect(),
             )
             .hub_entry(Arc::clone(&settings.content))
+            .stream_pacing(settings.stream_pacing)
             .notifier(self.notifier.clone());
         if let Some(cidrs) = &settings.allowed_cidrs {
             builder = builder.allowed_cidrs(cidrs.clone());

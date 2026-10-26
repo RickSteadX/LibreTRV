@@ -9143,15 +9143,15 @@ classes:
         - {num: 2, type: "int", flags: 0x0, default: 0, meaning: "the zone's own level (FACT `FUN_14092d250`; w2 section 7)"}
         - {num: 3, type: "intpair", flags: 0x0, default: [0, 0], meaning: "the placement's numbers a and b, read by mode (FACT, w2 section 3)"}
         - {num: 4, type: "enum", flags: 0x0, default: 0, meaning: "the placement mode: 0 ring, 1 fixed, 2 weighted, 3 scattered (FACT, w2 section 3)"}
-        - {num: 5, type: "string", flags: 0x0, meaning: "a name the map's markers show (FACT `FUN_1402ae960`); OBSERVED a music state, `Set_State_mus_biome_<nn>`"}
+        - {num: 5, type: "string", flags: 0x0, meaning: "the zone's music, a state of the exe's music table, which names each state's biome (FACT, the table at 0x1410cea20; OBSERVED `Set_State_mus_biome_<nn>`, each biome's alike); also read by `FUN_1402ae960`"}
         - {num: 6, type: "string", flags: 0x0, meaning: "a `prefabs/zonelighting/...` path (OBSERVED)"}
         - {num: 8, type: "string", flags: 0x0, meaning: "a `biome/gen/...` path, a dungeon list (OBSERVED; w3 section 1)"}
         - {num: 9, type: "array", flags: 0x0, element: {type: "string"}, meaning: "`biome/gen/...` paths, generation layers (OBSERVED; w3 section 1)"}
         - {num: 10, type: "array", flags: 0x0, element: {type: "string"}, meaning: "loot tables, `LootTable_Biome_*` and others (OBSERVED, the capture of 2026-10-26)"}
-        - {num: 11, type: "color", flags: 0x0, default: "0xff2ac4b1", meaning: "the zone's colour on the map: its cells' fill, 97.5 % of each channel and 2.5 % of a tint drawn per cell (FACT `FUN_140531550`, w2 section 5)"}
+        - {num: 11, type: "color", flags: 0x0, default: "0xff2ac4b1", meaning: "the zone's colour on the map: its cells' fill, 97.5 % of each channel and 2.5 % of a tint drawn per cell, opaque (FACT `FUN_140531550`, w2 section 5); red in the high byte of the value as read here, 0xRRGGBBAA, some with alpha 0 (OBSERVED, each biome's alike)"}
         - {num: 12, type: "enum", flags: 0x0, default: 0, meaning: "UNKNOWN; of f13's type (FACT: the same enum vtable 0x1411686a0)"}
-        - {num: 13, type: "enum", flags: 0x0, default: 4, meaning: "UNKNOWN"}
-        - {num: 14, type: "bool", flags: 0x0, default: true, meaning: "whether the map colours and labels the zone (FACT, w2 section 5)"}
+        - {num: 13, type: "enum", flags: 0x0, default: 4, meaning: "the sprite the map draws at the zone's cells, a `KWorldMapSpriteType`: 10 `townsquare`, 18 to 35 a biome's (`biome_forest` to `biome_giantland`) (FACT, the enum's names at 0x141365a98, `FUN_14052e530`; w2 section 5)"}
+        - {num: 14, type: "bool", flags: 0x0, default: true, meaning: "whether the map labels the zone and draws its sprite; the fill colours every zone (FACT, w2 section 5)"}
         - {num: 15, type: "string", flags: 0x0, meaning: "a `prefabs/zonefx/...` path or empty (OBSERVED)"}
         - {num: 17, type: "array", flags: 0x0, element: {type: "string"}, meaning: "tags (OBSERVED: `peaceful`, `startingzone`, `hub`)"}
         - {num: 18, type: "string", flags: 0x0, meaning: "a `prefabs/zoneclouds/...` path or empty (OBSERVED)"}

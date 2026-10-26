@@ -47,6 +47,7 @@ use crate::events::{
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
 use crate::inventory::Inventory;
+use crate::loot::LootClock;
 use crate::mobs::{
     AIM_HEIGHT, Act, BULLET_REACH, Brain, MAX_WORLD_MOBS, MOB_OFFSETS, Mob, MobAttack, MobSeed,
     MobView, mob_place, settle,
@@ -447,6 +448,8 @@ pub struct Instance {
     /// Which map columns each player holds, and the entries sent before a join
     /// ([`crate::stream`]).
     views: ColumnViews,
+    /// The loot cubes in flight and the players' notices due ([`crate::loot`]).
+    loot: LootClock,
 }
 
 impl fmt::Debug for Instance {
@@ -548,6 +551,7 @@ impl Instance {
             bullets: Vec::new(),
             wear: BlockWear::default(),
             views,
+            loot: LootClock::default(),
         })
     }
 
@@ -885,7 +889,7 @@ impl Instance {
         }
     }
 
-    fn to_all(&self, event: &WorldEvent) -> Vec<Outgoing> {
+    pub(crate) fn to_all(&self, event: &WorldEvent) -> Vec<Outgoing> {
         self.players
             .keys()
             .map(|&to| Outgoing::new(to, event.clone()))
@@ -929,6 +933,11 @@ impl Instance {
     /// The registry's entity ids.
     pub(crate) fn ids(&self) -> &EntityIds {
         &self.ids
+    }
+
+    /// The loot cubes in flight and the notices due ([`crate::loot`]).
+    pub(crate) fn loot_clock(&mut self) -> &mut LootClock {
+        &mut self.loot
     }
 
     // ----- switches -----
@@ -2033,6 +2042,8 @@ impl Instance {
         events.extend(self.regenerate(now));
         events.extend(self.regrow(now));
         events.extend(self.allow_respawns(now));
+        let present: Vec<SessionId> = self.players.keys().copied().collect();
+        events.extend(self.loot.due(now, &present));
         events
     }
 

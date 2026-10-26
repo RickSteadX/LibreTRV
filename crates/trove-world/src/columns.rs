@@ -1695,7 +1695,7 @@ impl ColumnTerrain {
     /// cells (`columns/1`); with generated ground it digests the set's columns and names the
     /// generator ([`Generator::profile`]): `columns/2 ... beyond=gen/1 seed=... h0=...`, or an
     /// adventure world's ground ([`AdventureGround::profile`]): `columns/2 ...
-    /// beyond=adventure/5 tier=... seed=... recipe=... decor=...`.
+    /// beyond=adventure/6 tier=... seed=... recipe=... decor=...`.
     ///
     /// # Errors
     ///
@@ -3084,7 +3084,7 @@ mod tests {
         assert!(
             terrain
                 .profile_id()
-                .contains(" beyond=adventure/5 tier=3 seed=77 recipe=2 decor="),
+                .contains(" beyond=adventure/6 tier=3 seed=77 recipe=2 decor="),
             "{}",
             terrain.profile_id()
         );
@@ -3105,15 +3105,20 @@ mod tests {
                     let pos = BlockPos::new(wx, y as i32, wz);
                     assert_eq!(terrain.cell_at(pos), Some(held), "{pos:?}");
                 }
-                // The ground is solid, the water and the air above it are not; a plant on it is.
-                let above = BlockPos::new(wx, height + 1, wz);
-                let plant = terrain
-                    .cell_at(above)
-                    .is_some_and(|cell| cell.kind != 0 && cell.kind != 19);
-                assert_eq!(terrain.top_solid_y(wx, wz), Some(height + i32::from(plant)));
-                assert_eq!(terrain.block_at(BlockPos::new(wx, height, wz)), block);
-                let expected = if plant { block } else { Block::Air };
-                assert_eq!(terrain.block_at(above), expected);
+                // The ground is solid, the water and the air above it are not; a plant or ore
+                // on it is, and the top is the highest of them.
+                let solid = |y: i32| {
+                    terrain
+                        .cell_at(BlockPos::new(wx, y, wz))
+                        .is_some_and(|cell| cell.kind != 0 && cell.kind != 19)
+                };
+                let top = (0..256).rev().find(|&y| solid(y));
+                assert!(top.is_some_and(|top| top >= height), "({wx}, {wz})");
+                assert_eq!(terrain.top_solid_y(wx, wz), top);
+                for y in [height, height + 1, height + 2] {
+                    let expected = if solid(y) { block } else { Block::Air };
+                    assert_eq!(terrain.block_at(BlockPos::new(wx, y, wz)), expected);
+                }
             }
         }
     }
@@ -3123,11 +3128,11 @@ mod tests {
         let (terrain, ground) = adventure_terrain();
         let block = Block::Palette(BlockId(1));
         let (mut cave, mut ore, mut opening) = (None, None, None);
-        for i in 0..64 {
+        for i in 0..100 {
             if cave.is_some() && ore.is_some() && opening.is_some() {
                 break;
             }
-            let origin = [400 + i * 144, -416 + i * 80];
+            let origin = [(i % 10) * 128 - 640, (i / 10) * 128 - 640];
             let column = ground.column(origin).unwrap();
             for x in 0..16usize {
                 for z in 0..16usize {

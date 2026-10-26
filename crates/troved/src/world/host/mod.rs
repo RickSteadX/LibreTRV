@@ -146,7 +146,7 @@ use crate::protocol;
 use crate::world::actions::WorldClock;
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
-use crate::world::columns::{self, BlockEntities};
+use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{HubEntry, MobCatalog, OwnIds, PlayerProfile};
 use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
@@ -375,11 +375,13 @@ pub(crate) struct ClassSwitch {
     /// Whether the class changed (false when the player already had it).
     pub(crate) changed: bool,
     /// The ids of the player's own entity from the switch on: its entity id and those of the
-    /// entities it embeds. The others' view of the switch names them ([`WorldHost::class_change`]),
-    /// and so must the switcher's own update (`crate::world::game`). They are fresh from the
-    /// counter when the class changed, since the switch rebuilds the player's abilities and
-    /// weapon; otherwise they are the ones the player had.
+    /// entities it embeds, fresh from the counter for the items the new class replaced
+    /// ([`HubEntry::renewed_roles`]), the others kept.
     pub(crate) ids: OwnIds,
+    /// The switcher's own update ([`HubEntry::changes`]), which its connection sends after the
+    /// reply (`crate::world::game`): empty when the class did not change, or without the
+    /// player's profile.
+    pub(crate) own: Vec<(u64, Vec<u8>)>,
 }
 
 /// Who hears a player speak ([`WorldHost::listeners`]).
@@ -415,10 +417,17 @@ struct Member {
     carried: Option<([f32; 3], Instant)>,
     /// Its map-data connection's outbox, `None` for a puppet.
     map: Option<Outbox>,
-    /// The ids of the entities its own entity embeds ([`Join::embedded`]), renewed when a class
-    /// switch rebuilds a built player's abilities ([`ClassSwitch::ids`]); a newly chosen
-    /// collectable renews its own alone ([`WorldHost::equip`]).
+    /// When it joined: map streaming holds its columns for a while after ([`StreamPacing`]).
+    joined: Instant,
+    /// When map streaming last sent it columns ([`StreamPacing::period`]).
+    streamed_at: Option<Instant>,
+    /// The ids of the entities its own entity embeds ([`Join::embedded`]): a class switch renews
+    /// those of the class abilities it replaces ([`ClassSwitch::ids`]), a level up those of the
+    /// abilities it unlocks, and a newly chosen collectable its own alone ([`WorldHost::equip`]).
     embedded: Vec<u64>,
+    /// While a level up is told: the ids its own entity had before it, which the own client and
+    /// the others still hold ([`WorldHost::strike`]).
+    level_up_ids: Option<OwnIds>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
     shown_name: Option<String>,
     /// The collectables it chose, by kind, as the store keeps them ([`COLLECTIONS_KEY`]): read
@@ -466,6 +475,9 @@ pub(crate) struct WorldHost {
     /// How often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]; the
     /// host's tests set it to 0, a transform with every tick).
     transform_period: std::time::Duration,
+    /// How map streaming paces the columns past a player's entry ([`StreamPacing::OFFICIAL`];
+    /// troved's tests stream at once).
+    stream_pacing: StreamPacing,
 }
 
 /// Which equip request a player sent ([`WorldHost::equip_request`]).
@@ -515,6 +527,7 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         WorldEvent::InventoryChanged { player, .. }
         | WorldEvent::EquipmentChanged { player, .. }
         | WorldEvent::StatsChanged { player, .. } => Some(player.0),
+        WorldEvent::LootCollected(cube) => Some(cube.owner.0),
         _ => None,
     }
 }
@@ -537,6 +550,9 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::RespawnAllowed { .. } => "respawn allowed",
         WorldEvent::PlayerRespawned { .. } => "player respawned",
         WorldEvent::InventoryChanged { .. } => "inventory changed",
+        WorldEvent::LootCollected(_) => "loot collected",
+        WorldEvent::LootGone { .. } => "loot gone",
+        WorldEvent::LootNoticed { .. } => "loot noticed",
         WorldEvent::EquipmentChanged { .. } => "equipment changed",
         WorldEvent::StatsChanged { .. } => "stats changed",
         WorldEvent::PowerRankChanged { .. } => "power rank changed",
@@ -710,6 +726,7 @@ impl WorldHost {
             stamps: HashMap::new(),
             admins: HashSet::new(),
             transform_period: TRANSFORM_PERIOD,
+            stream_pacing: StreamPacing::OFFICIAL,
         };
         for world in tier_worlds {
             host.warm_adventure(world);
@@ -857,7 +874,10 @@ impl WorldHost {
                 transform_at: None,
                 carried: None,
                 map: join.map,
+                joined: Instant::now(),
+                streamed_at: None,
                 embedded: join.embedded,
+                level_up_ids: None,
                 shown_name: join.shown_name,
                 selected,
             },
@@ -1233,6 +1253,11 @@ impl WorldHost {
             .collect()
     }
 
+    /// Sets how map streaming paces the columns past a player's entry ([`StreamPacing`]).
+    pub(crate) fn set_stream_pacing(&mut self, pacing: StreamPacing) {
+        self.stream_pacing = pacing;
+    }
+
     /// Sets how often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]).
     #[cfg(test)]
     pub(crate) fn set_transform_period(&mut self, period: std::time::Duration) {
@@ -1482,10 +1507,15 @@ impl WorldHost {
     }
 
     /// Makes `class` (wire number `wire`) the class of `session`'s player in trove-world and tells
-    /// the others. When the class changes, the switch rebuilds the player's abilities and weapon,
-    /// so every entity its own entity embeds gets a fresh id from the counter first: the others'
-    /// view of the switch, every later arrival and the switcher's own update then name the same
-    /// new entities, and no client gets an id it holds for another entity.
+    /// the others. When the class changes, it changes the player in place, as a level up does
+    /// ([`HubEntry::changes`]): the items the new class replaces on the bar, its class abilities,
+    /// get fresh ids from the counter ([`HubEntry::renewed_roles`]), and every item that stays
+    /// (the generic abilities, the collectables) keeps its slot and its id, as the official
+    /// switch kept the generic abilities (OBSERVED, every switch of the goldens). A client
+    /// destroys the item a new one replaces, and the real client crashed on a freed listener
+    /// after a switch that renewed every item (docs/research/client-crashes.md section 6). The
+    /// others get the same changes as their view of them, the switcher its own in
+    /// [`ClassSwitch::own`].
     fn switch_to(
         &mut self,
         store: &mut Store,
@@ -1500,20 +1530,56 @@ impl WorldHost {
             .ok_or(ClassRefusal::NotInWorld)?;
         // trove-world tells nobody of a switch when the player is alone, so the class it had
         // tells whether this one is new.
-        let before = self
+        let had = self
             .registry
             .world_of(session)
             .and_then(|world| self.registry.instance(world)?.player(session))
             .map(|view| view.class);
+        let before = self.player_profile(store, session);
+        let before_ids = self.own_ids(entity);
         let events = self.registry.switch_class(store, session, class)?;
-        let changed = before != Some(class);
-        if changed {
-            let registry = &self.registry;
-            let fresh: Vec<u64> = (0..self.entry.embedded_entities())
-                .map(|_| registry.next_entity_id().0)
+        let changed = had != Some(class);
+        let mut own = Vec::new();
+        let after = self.player_profile(store, session);
+        let mut others = Vec::new();
+        match (changed, before, after) {
+            (true, Some(before), Some(after)) => {
+                let renewed = self.entry.renewed_roles(&before, &after);
+                self.renew(session, renewed);
+                let changes = self
+                    .entry
+                    .changes(&before, &before_ids, &after, &self.own_ids(entity))
+                    .unwrap_or_default();
+                (own, others) = (changes.own, changes.others);
+            }
+            // From a class without a wire number, which no profile shows: the class's items
+            // rebuilt whole, every one with a fresh id.
+            (true, None, Some(after)) => {
+                self.renew(session, 0..self.entry.embedded_entities());
+                let ids = self.own_ids(entity);
+                own = self.entry.class_switch(&after, &ids).unwrap_or_default();
+                others = self
+                    .entry
+                    .class_change_components(&after, &ids)
+                    .unwrap_or_default();
+            }
+            (true, _, None) => {
+                warn!("a class switch without the player's profile; nobody gets its update");
+            }
+            (false, ..) => {}
+        }
+        // trove-world names who sees the switch (`ClassChanged`, which the encode table sends
+        // nothing for); they get its changes as their view, before its stats.
+        if !others.is_empty() {
+            let update = class_switch_update(entity.0, others);
+            let seen_by: Vec<SessionId> = events
+                .iter()
+                .filter(|out| matches!(out.event, WorldEvent::ClassChanged { .. }))
+                .map(|out| out.to)
+                .filter(|to| self.shown_to(entity.0, *to))
                 .collect();
-            if let Some(member) = self.members.get_mut(&session) {
-                member.embedded = fresh;
+            for to in seen_by {
+                self.deliver_frame(to, vec![update.clone()], Delivery::Reliable);
             }
         }
         self.route(events, None);
@@ -1530,7 +1596,22 @@ impl WorldHost {
             key,
             changed,
             ids: self.own_ids(entity),
+            own,
         })
+    }
+
+    /// Fresh ids from the counter for the `roles` of what `session`'s player's own entity embeds
+    /// ([`HubEntry::renewed_roles`]); a member that got fewer roles gets the missing ones too.
+    fn renew(&mut self, session: SessionId, roles: impl IntoIterator<Item = usize>) {
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        for role in roles {
+            while member.embedded.len() <= role {
+                member.embedded.push(self.registry.next_entity_id().0);
+            }
+            member.embedded[role] = self.registry.next_entity_id().0;
+        }
     }
 
     // ----- mobs alive, and combat ------------------------------------------------------------
@@ -1603,19 +1684,57 @@ impl WorldHost {
                     WorldEvent::StatsChanged { .. } | WorldEvent::PowerRankChanged { .. }
                 )
             });
+        let levels: u32 = gained.iter().map(|(_, levels)| levels).sum();
+        if let Some((progress, _)) = gained.last()
+            && levels > 0
+        {
+            self.renew_unlocked(store, session, *progress, levels);
+        }
         self.route(events, None);
         for ((progress, levels), amount) in gained.into_iter().zip(amounts) {
             self.progress_made(store, session, amount, progress, levels);
         }
+        if let Some(member) = self.members.get_mut(&session) {
+            member.level_up_ids = None;
+        }
         self.route(restat, None);
         outcome.hits
+    }
+
+    /// Before a level up of `levels` to `progress` is told: the abilities it unlocks get fresh
+    /// ids ([`HubEntry::renewed_roles`]), the ids its own entity had kept for the telling
+    /// ([`Member::level_up_ids`]). An unlocked ability is a new entity to the client: its bar
+    /// draws a slot's lock only when the slot's item changes (FACT, `FUN_14033d4d0`, which keeps
+    /// each slot's item id), and the locked one it replaces cannot be in use (OBSERVED on the
+    /// rig: the key of a locked ability does nothing). Every other item keeps its id.
+    fn renew_unlocked(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        progress: Progress,
+        levels: u32,
+    ) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        let Some(after) = self.player_profile(store, session) else {
+            return;
+        };
+        let before = before_level_up(&after, progress, levels);
+        let before_ids = self.own_ids(entity);
+        let renewed = self.entry.renewed_roles(&before, &after);
+        self.renew(session, renewed);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.level_up_ids = Some(before_ids);
+        }
     }
 
     /// `session`'s player's active class gained `amount` experience and is at `progress` now,
     /// `levels` higher (trove_world::progress): the store keeps it, and its own client gets
     /// `GrantExperience`, its class progression and, after a level up, `ApplyLevelUpEffects` and
     /// what the new level changes in place ([`HubEntry::changes`]): the class progression, the
-    /// abilities it unlocks into their empty slots and the skin of the level, every item it held
+    /// abilities it unlocks as new items at their slots ([`WorldHost::renew_unlocked`]) and the
+    /// skin of the level, every other item it held
     /// kept with its id. The others are told of the level up as the encode table says.
     fn progress_made(
         &mut self,
@@ -1637,8 +1756,9 @@ impl WorldHost {
         if levels > 0 {
             frame.push(protocol::apply_level_up_effects(entity.0, progress.level));
             let ids = self.own_ids(entity);
+            let before_ids = member.level_up_ids.clone().unwrap_or_else(|| ids.clone());
             let before = before_level_up(&profile, progress, levels);
-            if let Some(changes) = self.entry.changes(&before, &ids, &profile, &ids)
+            if let Some(changes) = self.entry.changes(&before, &before_ids, &profile, &ids)
                 && !changes.own.is_empty()
             {
                 frame.push(class_switch_update(entity.0, changes.own));
@@ -1706,18 +1826,11 @@ impl WorldHost {
             .player_profile(store, session)
             .ok_or(EquipRefusal::NotInWorld)?;
         let before_ids = self.own_ids(entity);
-        let role = self.entry.collectable_role(kind);
         if let Some(member) = self.members.get_mut(&session) {
             member.selected.insert(kind, key.to_owned());
-            if let Some(role) = role {
-                // One id per role up to the kind's (a member that got fewer gets them now), and
-                // a fresh one for the collectable.
-                while member.embedded.len() <= role {
-                    member.embedded.push(self.registry.next_entity_id().0);
-                }
-                member.embedded[role] = self.registry.next_entity_id().0;
-            }
         }
+        // A fresh id for the collectable.
+        self.renew(session, self.entry.collectable_role(kind));
         let after = self
             .player_profile(store, session)
             .ok_or(EquipRefusal::NotInWorld)?;

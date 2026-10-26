@@ -61,6 +61,14 @@ pub enum Val {
         /// Component wire ids and bodies, read as deltas over the prefab's components, in order.
         overrides: Vec<(u64, Vec<u8>)>,
     },
+    /// `custom` fields, in a delta: a change of the entity the client already holds there, which
+    /// keeps the entity and its id; the payload `01 00 [component*]`, the components read as an
+    /// update's (FACT, the pointer reader `FUN_140762660` → `FUN_1408c5f30`,
+    /// docs/research/protocol-map/player-build.md section 2.2).
+    Patch {
+        /// Component wire ids and bodies, read as deltas over the entity's, in order.
+        changes: Vec<(u64, Vec<u8>)>,
+    },
 }
 
 impl Val {
@@ -83,6 +91,17 @@ impl Val {
             overrides,
         }
     }
+}
+
+/// The payload of a [`Val::Patch`]: `01 00`, then the changes framed as an update's components.
+fn patch_payload(changes: &[(u64, Vec<u8>)]) -> Vec<u8> {
+    let mut payload = vec![0x01, 0x00];
+    for (wire, body) in changes {
+        write_uleb(*wire, &mut payload);
+        write_uleb(body.len() as u64, &mut payload);
+        payload.extend_from_slice(body);
+    }
+    payload
 }
 
 /// The payload of a [`Val::Prefab`]: `00`, the path's uleb length and bytes, the zigzag id, then
@@ -389,7 +408,9 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
         | (T::Double, Val::F64(_))
         | (T::Int64 | T::Uint64, Val::I64(_))
         | (T::String | T::Formatstring, Val::Str(_))
-        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab { .. }) => Ok(()),
+        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab { .. } | Val::Patch { .. }) => {
+            Ok(())
+        }
         (T::Vector2, Val::Floats(v)) if v.len() == 2 => Ok(()),
         (T::Vector3, Val::Floats(v)) if v.len() == 3 => Ok(()),
         (T::Vector4 | T::Quaternion, Val::Floats(v)) if v.len() == 4 => Ok(()),
@@ -482,7 +503,7 @@ fn scalar_fits(kind: FieldType, value: &Val) -> bool {
         | (T::Double, Val::F64(_))
         | (T::Int64 | T::Uint64, Val::I64(_))
         | (T::String | T::Formatstring, Val::Str(_))
-        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab { .. }) => true,
+        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab { .. } | Val::Patch { .. }) => true,
         (T::Vector2, Val::Floats(v)) => v.len() == 2,
         (T::Vector3, Val::Floats(v)) => v.len() == 3,
         (T::Vector4 | T::Quaternion, Val::Floats(v)) => v.len() == 4,
@@ -541,16 +562,17 @@ fn kind_name(value: &Val) -> &'static str {
         Val::List(_) => "a list",
         Val::Map(_) => "a map",
         Val::StrMap(_) => "a string map",
-        Val::Null | Val::Entity(_) | Val::Prefab { .. } => "a pointer",
+        Val::Null | Val::Entity(_) | Val::Prefab { .. } | Val::Patch { .. } => "a pointer",
     }
 }
 
-/// The payloads of the prefab pointers under some values, each with the value it is made from: a
-/// [`Val::Prefab`] holds its parts, and the binfab tree borrows every byte it writes.
+/// The payloads of the prefab and patch pointers under some values, each with the value it is made
+/// from: a [`Val::Prefab`] or a [`Val::Patch`] holds its parts, and the binfab tree borrows every
+/// byte it writes.
 pub(crate) struct Payloads<'v>(Vec<(&'v Val, Vec<u8>)>);
 
 impl<'v> Payloads<'v> {
-    /// The payload of every [`Val::Prefab`] under `values`.
+    /// The payload of every [`Val::Prefab`] and [`Val::Patch`] under `values`.
     pub(crate) fn of(values: impl IntoIterator<Item = &'v Val>) -> Self {
         let mut out = Vec::new();
         let mut stack: Vec<&'v Val> = values.into_iter().collect();
@@ -561,6 +583,7 @@ impl<'v> Payloads<'v> {
                     id,
                     overrides,
                 } => out.push((value, prefab_payload(path, *id, overrides))),
+                Val::Patch { changes } => out.push((value, patch_payload(changes))),
                 Val::Obj(obj) => stack.extend(obj.sections.iter().flatten().map(|(_, v)| v)),
                 Val::List(items) => stack.extend(items),
                 Val::Map(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
@@ -662,7 +685,9 @@ pub(crate) fn tree<'a>(
             header_extra: [0, 0],
         },
         Val::Null => Value::Pointer(Pointer::Null),
-        Val::Prefab { .. } => Value::Pointer(Pointer::Other(payloads.get(value))),
+        Val::Prefab { .. } | Val::Patch { .. } => {
+            Value::Pointer(Pointer::Other(payloads.get(value)))
+        }
         Val::Entity(entity) => Value::Pointer(Pointer::Entity(binfab::Entity {
             kind: entity.kind,
             id: entity.id,

@@ -41,7 +41,7 @@ use crate::token::Token;
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{
     self, CapturedColumns, ColumnsError, ColumnsSummary, HubModel, MapBeyond, MapStreamSettings,
-    STREAM_RADIUS_RANGE,
+    STREAM_RADIUS_RANGE, StreamPacing,
 };
 use crate::world::content::{
     CLASS_PAGE, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates,
@@ -282,6 +282,7 @@ pub struct ServerBuilder {
     blueprints: Option<Arc<Blueprints>>,
     decorations: Option<Arc<Decorations>>,
     adventure_stream: MapStreamSettings,
+    stream_pacing: StreamPacing,
     player_death: bool,
 }
 
@@ -349,6 +350,7 @@ impl ServerBuilder {
             blueprints: None,
             decorations: None,
             adventure_stream: MapStreamSettings::default(),
+            stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
         }
     }
@@ -540,6 +542,14 @@ impl ServerBuilder {
     #[must_use]
     pub fn adventure_stream(mut self, settings: MapStreamSettings) -> Self {
         self.adventure_stream = settings;
+        self
+    }
+
+    /// How map streaming paces the columns past a player's entry: the official server's by default
+    /// ([`StreamPacing::OFFICIAL`]); troved's tests stream at once ([`StreamPacing::IMMEDIATE`]).
+    #[must_use]
+    pub fn stream_pacing(mut self, pacing: StreamPacing) -> Self {
+        self.stream_pacing = pacing;
         self
     }
 
@@ -897,6 +907,7 @@ impl ServerBuilder {
             None => entry,
         };
         let host_entry = Arc::clone(&entry);
+        let stream_pacing = self.stream_pacing;
         // The adventure worlds' columns take the hub's model's fixed parts (docs/worldgen.md
         // section 6), blank ones without it.
         let adventure = AdventureGrounds {
@@ -923,6 +934,7 @@ impl ServerBuilder {
                     host_ids,
                 )
                 .map(|(mut host, worlds)| {
+                    host.set_stream_pacing(stream_pacing);
                     host.set_player_health(player_health);
                     host.set_player_death(player_death);
                     host.set_admins(admins);

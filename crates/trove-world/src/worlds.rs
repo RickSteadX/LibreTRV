@@ -134,8 +134,9 @@ impl fmt::Display for ZoneLevel {
 
 /// A biome of troved's adventure worlds. Its names and assets are the game's: the zone name key in
 /// the install's language table (`languages/en/objective.binfab`), a lighting and a weather prefab
-/// of the install (FACT, research/w3-world-data-and-content.md section 2). Which goes with which,
-/// its map colour and what grows there are ours.
+/// of the install (FACT, research/w3-world-data-and-content.md section 2), its map sprite and music
+/// (FACT, the exe's tables) and its map colour (OBSERVED, the official zones'). Which lighting and
+/// weather go with which, and what grows there, are ours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Biome {
     /// The sea around the land.
@@ -261,23 +262,70 @@ impl Biome {
         }
     }
 
-    /// The zone's colour on the map, as `0xAARRGGBB` (ours; the byte order the client reads is
-    /// INFERRED from the zone colour's default, research/w2-zone-layout-and-map.md section 5).
+    /// The zone's colour on the map (f11), as `0xRRGGBBAA`: red in the high byte, the form the
+    /// official zones hold, some with alpha 0, which the map's fill drops (OBSERVED, the zones of
+    /// the official adventure worlds of four goldens, each biome's alike; FACT, the fill takes
+    /// three bytes and an opaque alpha, research/w2-zone-layout-and-map.md section 5). The radiant
+    /// ruins' is ours: no golden holds the biome.
     #[must_use]
     pub fn colour(self) -> u32 {
         match self {
-            Self::Sea => 0xff1e_5aa8,
-            Self::Highlands => 0xff4c_af50,
-            Self::Peaceful => 0xff9c_cc65,
-            Self::Undead => 0xff6d_5a7b,
-            Self::Fae => 0xff26_a69a,
-            Self::Frontier => 0xffd4_a35a,
-            Self::Tundra => 0xffb3_e5fc,
-            Self::Candy => 0xfff0_6292,
-            Self::Dragon => 0xffc6_2828,
-            Self::Radiant => 0xffff_d54f,
-            Self::Dino => 0xff2e_7d32,
-            Self::Giantlands => 0xff9e_9d24,
+            Self::Sea => 0x3b89_a200,
+            Self::Highlands => 0x49ad_12ff,
+            Self::Peaceful => 0x4761_00ff,
+            Self::Undead => 0x3f48_74ff,
+            Self::Fae => 0x0c33_25ff,
+            Self::Frontier => 0xff4a_24ff,
+            Self::Tundra => 0xdae8_f0ff,
+            Self::Candy => 0xefa7_c300,
+            Self::Dragon => 0x5325_1000,
+            Self::Radiant => 0xe8c5_5aff,
+            Self::Dino => 0x2174_34ff,
+            Self::Giantlands => 0x289b_85ff,
+        }
+    }
+
+    /// The zone's sprite on the map (f13), a `KWorldMapSpriteType` (FACT, the enum's names in the
+    /// exe at `0x141365a98`: 18 `biome_forest`, 19 `biome_candy`, 20 `biome_fae`, 21
+    /// `biome_frontier`, 24 `biome_tundra`, 25 `biome_peaceful`, 26 `biome_dragon`, 27
+    /// `biome_undead`, 28 `biome_radiant`, 29 `biome_dinosaur`, 35 `biome_giantland`; the map draws
+    /// a biome's sprite at each of its zone's cells, `FUN_14052e530`). The sea keeps the field's
+    /// default, 4 (`tower`), as the official sea zones do, which the map does not mark (OBSERVED).
+    #[must_use]
+    pub fn sprite(self) -> i32 {
+        match self {
+            Self::Sea => 4,
+            Self::Highlands => 18,
+            Self::Candy => 19,
+            Self::Fae => 20,
+            Self::Frontier => 21,
+            Self::Tundra => 24,
+            Self::Peaceful => 25,
+            Self::Dragon => 26,
+            Self::Undead => 27,
+            Self::Radiant => 28,
+            Self::Dino => 29,
+            Self::Giantlands => 35,
+        }
+    }
+
+    /// The zone's music (f5), a state of the exe's music table (FACT, the table at `0x1410cea20`
+    /// names each state's biome: 01 Highlands, 02 Frontier, 03 Tundra, 04 Fae, 05 Undead, 06
+    /// Dragon, 08 Candoria, 09 Radiant, 10 Dinosaur, 12 Giantlands). The official peaceful hills
+    /// hold the highlands' and the sea the undead's (OBSERVED).
+    #[must_use]
+    pub fn music(self) -> &'static str {
+        match self {
+            Self::Highlands | Self::Peaceful => "Set_State_mus_biome_01",
+            Self::Frontier => "Set_State_mus_biome_02",
+            Self::Tundra => "Set_State_mus_biome_03",
+            Self::Fae => "Set_State_mus_biome_04",
+            Self::Sea | Self::Undead => "Set_State_mus_biome_05",
+            Self::Dragon => "Set_State_mus_biome_06",
+            Self::Candy => "Set_State_mus_biome_08",
+            Self::Radiant => "Set_State_mus_biome_09",
+            Self::Dino => "Set_State_mus_biome_10",
+            Self::Giantlands => "Set_State_mus_biome_12",
         }
     }
 
@@ -437,6 +485,18 @@ impl ZoneRecipe {
         self.biome.colour()
     }
 
+    /// The zone's sprite on the map (f13).
+    #[must_use]
+    pub fn sprite(&self) -> i32 {
+        self.biome.sprite()
+    }
+
+    /// The zone's music (f5).
+    #[must_use]
+    pub fn music(&self) -> &'static str {
+        self.biome.music()
+    }
+
     /// Whether the map draws the zone's dungeons with a marker per level (f29): a zone of a
     /// two-level biome ([`Biome::two_levels`]).
     #[must_use]
@@ -444,10 +504,11 @@ impl ZoneRecipe {
         self.biome.two_levels()
     }
 
-    /// Whether the map colours and labels the zone (f14): every zone of a recipe.
+    /// Whether the map labels and marks the zone (f14): every zone of a recipe but the sea at its
+    /// edge, as the official sea zones are not (OBSERVED).
     #[must_use]
     pub fn on_map(&self) -> bool {
-        true
+        self.role != ZoneRole::Edge
     }
 
     /// The zone's biome path (f1), which the client only prints (FACT, its `getbiome` debug

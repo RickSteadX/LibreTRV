@@ -868,6 +868,37 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_changes_the_entity_it_holds_in_place() {
+        // Bar slot 3 of 60: the item keeps its entity and id; its 0x68 field 1 goes false.
+        let changes = vec![(0x68, vec![0x10, 0x00, 0x1e])];
+        let slot = Obj::new().with(
+            0,
+            Val::Patch {
+                changes: changes.clone(),
+            },
+        );
+        let mut bar = Delta::new(0x194).unwrap();
+        bar.set_index(0, 60, 3, Val::Obj(slot.clone())).unwrap();
+        let bytes = bar.encode();
+        // The element's pointer: `01 00`, then the change framed as an update's component.
+        let payload = [0x01, 0x00, 0x68, 0x03, 0x10, 0x00, 0x1e];
+        assert!(
+            bytes.windows(payload.len()).any(|w| w == payload),
+            "{bytes:02x?}"
+        );
+        let view = read(0x194, &bytes);
+        assert_eq!(view.notes(), []);
+        assert_eq!(
+            view.patch(0, 0),
+            Some(Patch {
+                count: 60,
+                entries: vec![(3, Change::Update(Val::Obj(slot)))],
+                removed: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
     fn a_vector_of_a_numbered_section_takes_its_elements() {
         // The Deleted list holds a field 0 in each of its two sections: its slots and their
         // timepoints. `set_index` cannot tell them apart; `set_index_in` names the section.

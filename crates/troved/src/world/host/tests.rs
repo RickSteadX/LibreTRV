@@ -121,6 +121,8 @@ impl Fixture {
         // A transform with every tick, so that each step shows where the player stands
         // (the cadence of TRANSFORM_PERIOD has its own test).
         host.set_transform_period(Duration::ZERO);
+        // Columns with every tick, at once (the official pace has its own test).
+        host.set_stream_pacing(StreamPacing::IMMEDIATE);
         assert_eq!(worlds.len(), 1);
         let hub = worlds[0].world.id;
         let spawn = host.registry().instance(hub).unwrap().spawn();
@@ -483,6 +485,53 @@ fn the_hub_widens_and_its_terrain_is_the_columns() {
 }
 
 #[test]
+fn streaming_waits_after_the_join_then_sends_a_batch_a_period() {
+    // The official pace, shortened: nothing for the hold after the join, then at most a batch a
+    // period, whatever the movement ticks between.
+    let mut f = Fixture::streaming(MapStreamSettings::default());
+    let pacing = StreamPacing {
+        hold: Duration::from_millis(400),
+        period: Duration::from_millis(250),
+        batch: 3,
+    };
+    f.host.set_stream_pacing(pacing);
+    let alice = f.account("Alice");
+    let (_to_alice, _) = f.join(1, alice, 41);
+    let mut map = f.maps.remove(&1).unwrap();
+    for _ in 0..5 {
+        f.step(1, [0.0, 0.0, 0.0]);
+    }
+    assert!(
+        streamed(drain_frames(&mut map)).is_empty(),
+        "held after the join"
+    );
+    std::thread::sleep(pacing.hold);
+    f.step(1, [0.0, 0.0, 0.0]);
+    let first = streamed(drain_frames(&mut map));
+    assert_eq!(first.len(), pacing.batch);
+    f.step(1, [0.0, 0.0, 0.0]);
+    f.step(1, [0.0, 0.0, 0.0]);
+    assert!(
+        streamed(drain_frames(&mut map)).is_empty(),
+        "one batch a period"
+    );
+    std::thread::sleep(pacing.period);
+    f.step(1, [0.0, 0.0, 0.0]);
+    let second = streamed(drain_frames(&mut map));
+    assert_eq!(second.len(), pacing.batch);
+    assert!(second.iter().all(|column| !first.contains(column)));
+    // The official pace: six seconds, about half a second, 25 columns (the capture of 2026-10-26).
+    assert_eq!(
+        StreamPacing::OFFICIAL,
+        StreamPacing {
+            hold: Duration::from_secs(6),
+            period: Duration::from_millis(530),
+            batch: 25,
+        }
+    );
+}
+
+#[test]
 fn a_full_map_outbox_holds_streaming_back() {
     let mut f = Fixture::streaming(MapStreamSettings::default());
     let alice = f.account("Alice");
@@ -728,17 +777,22 @@ fn class_switches_are_stored_and_told_as_entity_updates() {
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
     assert_eq!((switch.wire, switch.key.as_str()), (6, "icemage"));
     assert!(switch.changed);
-    // The new class's abilities are new entities: every id the own entity's bar embeds is
-    // fresh, none of those it got at the join.
+    // The new class's abilities are new entities, fresh ids in the roles of the class's
+    // abilities; every other item (the generic abilities, the collectables) keeps the id it got
+    // at the join, as on the official switch.
     assert_eq!(switch.ids.entity, 7);
-    assert_eq!(switch.ids.embedded.len(), f.host.entry.embedded_entities());
-    assert!(
-        switch
-            .ids
-            .embedded
-            .iter()
-            .all(|id| !(7_001..=7_003).contains(id))
+    let embedded = f.host.entry.embedded_entities();
+    assert_eq!(switch.ids.embedded.len(), embedded);
+    let joined: Vec<u64> = (1..=embedded as u64).map(|n| 7_000 + n).collect();
+    let roles = f.host.entry.renewed_roles(
+        &PlayerProfile::new("", 0, [0.0; 3]),
+        &PlayerProfile::new("", 6, [0.0; 3]),
     );
+    assert_eq!(roles, [0, 1]);
+    for (role, id) in switch.ids.embedded.iter().enumerate() {
+        assert_eq!(roles.contains(&role), !joined.contains(id), "role {role}");
+    }
+    assert_eq!(switch.ids.embedded[2..], joined[2..]);
     let told = drain(&mut to_bob);
     assert_eq!(told.len(), 1);
     assert_eq!(reading::parse_class_update(&told[0]), Some((7, 6)));
@@ -792,7 +846,7 @@ fn update_components(message: &RawMessage) -> Vec<(u64, Vec<u8>)> {
 #[test]
 fn players_see_each_others_built_entity() {
     use crate::world::content::testing::{built, entry};
-    use trove_entity::{ComponentView, EntityView, Val};
+    use trove_entity::{Change, ComponentView, EntityView, Val};
 
     // Players troved builds, knights or ice mages of the fixture's body; new ones start as
     // knights and own that class alone, as troved starts the host for the binary's entry.
@@ -844,14 +898,24 @@ fn players_see_each_others_built_entity() {
     };
     assert_eq!(content.others_entity(&profile, &ids, alice.0), Some(blob));
 
-    // The ids of the entities the slots of a bar build from prefabs.
-    let prefab_ids = |wire: u64, body: &[u8]| -> Vec<u64> {
-        let Some(Val::List(slots)) = ComponentView::parse(wire, body).unwrap().field(0) else {
-            return Vec::new();
-        };
-        slots
+    // The elements of a delta of the bar, by slot, and the ids of the entities they build from
+    // prefabs.
+    let patched = |body: &[u8]| -> Vec<(u64, Val)> {
+        ComponentView::parse_delta(0x194, body)
+            .unwrap()
+            .patch(0, 0)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|(slot, change)| match change {
+                Change::Replace(value) | Change::Update(value) => (slot, value),
+            })
+            .collect()
+    };
+    let prefab_ids = |body: &[u8]| -> Vec<u64> {
+        patched(body)
             .iter()
-            .filter_map(|slot| match slot {
+            .filter_map(|(_, slot)| match slot {
                 Val::Obj(obj) => match obj.get(0, 0) {
                     Some(Val::Prefab { id, .. }) => u64::try_from(*id).ok(),
                     _ => None,
@@ -861,8 +925,8 @@ fn players_see_each_others_built_entity() {
             .collect()
     };
 
-    // Alice buys the ice mage. Every entity her own entity's bar embeds gets a fresh id from
-    // the counter, as many as the hub entry's players embed, and the purchase reports them.
+    // Alice buys the ice mage. Its two abilities replace the knight's, new entities with fresh
+    // ids from the counter in their roles; every other item keeps its slot and id.
     let bought = f
         .host
         .purchase_class(&mut f.store, SessionId(1), "icemage")
@@ -870,7 +934,9 @@ fn players_see_each_others_built_entity() {
         .expect("granted: she owned the knight alone");
     let embedded = content.embedded_entities() as u64;
     let first = 900_000 + 2 * f.starters();
-    let fresh: Vec<u64> = (first..first + embedded).collect();
+    let joined: Vec<u64> = (1..=embedded).map(|n| 41_000 + n).collect();
+    let mut fresh = joined.clone();
+    fresh[..2].copy_from_slice(&[first, first + 1]);
     assert_eq!(
         (bought.wire, bought.key.as_str(), bought.changed),
         (6, "icemage", true)
@@ -882,17 +948,17 @@ fn players_see_each_others_built_entity() {
             embedded: fresh.clone()
         }
     );
-    // Bob gets the class switch's components, the ability bar first and the class
-    // progression after the animation, the rig and the equipment, as the official update has
-    // them; the head's scale last. The bar's five abilities are the new entities; the class
-    // inventory stays as it is, every class's gear held at once.
+    // Bob gets the class switch's changes, the ability bar first and the class progression
+    // after the animation, the rig and the bindings, as the official update has them; the
+    // head's scale last. The bar's delta holds the two new abilities alone; the class inventory
+    // stays as it is, every class's gear held at once.
     let told = drain(&mut to_bob);
     assert_eq!(told.len(), 1);
     assert_eq!(reading::parse_class_update(&told[0]), Some((41, 6)));
     let components = update_components(&told[0]);
     let kinds: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
     assert_eq!(kinds, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
-    assert_eq!(prefab_ids(0x194, &components[0].1), fresh[..5]);
+    assert_eq!(prefab_ids(&components[0].1), fresh[..2]);
     let class = ComponentView::parse(0x14, &components[4].1).unwrap();
     assert_eq!(
         (class.fields(0), class.field(2)),
@@ -906,9 +972,10 @@ fn players_see_each_others_built_entity() {
         None
     );
     assert!(drain(&mut to_bob).is_empty());
-    // A switch back to the knight goes the same way, with fresh ids again.
+    // A switch back to the knight goes the same way, with fresh ids for its abilities again.
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
-    let again: Vec<u64> = (first + embedded..first + 2 * embedded).collect();
+    let mut again = joined.clone();
+    again[..2].copy_from_slice(&[first + 2, first + 3]);
     assert_eq!(switch.ids.embedded, again);
     let told = drain(&mut to_bob);
     assert_eq!(told.len(), 1);
@@ -916,7 +983,7 @@ fn players_see_each_others_built_entity() {
     let components = update_components(&told[0]);
     let switched: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
     assert_eq!(switched, kinds);
-    assert_eq!(prefab_ids(0x194, &components[0].1), again[..5]);
+    assert_eq!(prefab_ids(&components[0].1), again[..2]);
     // A switch to the class she has changes nothing: her ids stay, nobody is told.
     let same = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
     assert!(!same.changed);
@@ -952,12 +1019,83 @@ fn players_see_each_others_built_entity() {
         Some(Val::F64(hurt))
     );
     for (kind, body) in &components {
-        assert_eq!(
-            entity.component(*kind).unwrap().body(),
-            body.as_slice(),
-            "{kind:#x}"
-        );
+        let held = entity.component(*kind).unwrap();
+        match *kind {
+            // Deltas: the newcomer's whole bar and bindings hold what they set.
+            0x194 => {
+                let Some(Val::List(slots)) = held.field(0) else {
+                    panic!("the bar");
+                };
+                for (slot, value) in patched(body) {
+                    assert_eq!(slots[slot as usize], value, "slot {slot}");
+                }
+            }
+            0x84 => {
+                let Some(Val::List(bindings)) = held.field(0) else {
+                    panic!("the bindings");
+                };
+                let delta = ComponentView::parse_delta(0x84, body).unwrap();
+                for (t, change) in delta.patch(0, 0).unwrap().entries {
+                    let (Change::Replace(value) | Change::Update(value)) = change;
+                    assert_eq!(bindings[t as usize], value, "slot type {t}");
+                }
+            }
+            _ => assert_eq!(held.body(), body.as_slice(), "{kind:#x}"),
+        }
     }
+}
+
+#[test]
+fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
+    use trove_world::LootCube;
+
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    // Made-up values: a cube of two of an ore at a block's centre, for Alice's entity 41.
+    let cube = LootCube {
+        cube: EntityId(70_000),
+        item: EntityId(70_001),
+        owner: EntityId(41),
+        prefab: "item/crafting/ore_zq".into(),
+        count: 2,
+        at: Position::new(20.5, 33.5, -4.5),
+        toss: [7.0, 7.0, 0.0],
+        flight: 0.25,
+    };
+    // One frame: the spawn, the toss and the collection.
+    let frames = f
+        .host
+        .encode(&WorldEvent::LootCollected(cube.clone()), SessionId(1));
+    assert_eq!(frames.len(), 1);
+    let (messages, via) = &frames[0];
+    assert_eq!(*via, Via::World(Delivery::Reliable));
+    let at = [20.5, 33.5, -4.5];
+    assert_eq!(
+        messages,
+        &[
+            protocol::loot_cube_spawn(70_000, 70_001, 41, "item/crafting/ore_zq", 2, at, cube.toss),
+            protocol::set_velocity(70_000, cube.toss),
+            protocol::loot_cube_collected(70_000, 41, 0.25),
+        ]
+    );
+    // The cube goes from its cell; the notice goes to the player's own entity.
+    let gone = f.host.encode(
+        &WorldEvent::LootGone {
+            cube: EntityId(70_000),
+            at: cube.at,
+        },
+        SessionId(1),
+    );
+    assert_eq!(gone[0].0, [protocol::object_despawn(70_000, at)]);
+    let items = vec![("$prefabs_item_crafting_ore_zq_item_name".to_owned(), 2)];
+    let noticed = f.host.encode(
+        &WorldEvent::LootNoticed {
+            items: items.clone(),
+        },
+        SessionId(1),
+    );
+    assert_eq!(noticed[0].0, [protocol::queued_text(41, &items)]);
 }
 
 #[test]
@@ -1174,14 +1312,18 @@ fn a_built_player_alone_gets_fresh_ids_for_its_new_class() {
     f.join(1, alice, 41);
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
     assert!(switch.changed);
+    // Fresh ids for the two class abilities from the counter, the others as the join gave them.
     let first = 500 + f.starters();
+    let mut ids: Vec<u64> = (1..=embedded).map(|n| 41_000 + n).collect();
+    ids[..2].copy_from_slice(&[first, first + 1]);
     assert_eq!(
         switch.ids,
         OwnIds {
             entity: 41,
-            embedded: (first..first + embedded).collect()
+            embedded: ids
         }
     );
+    assert!(!switch.own.is_empty(), "its own update");
 }
 
 #[test]
@@ -1668,6 +1810,120 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
                 gear: None,
             }]
         );
+        return;
+    }
+    panic!("no kill within ten abilities");
+}
+
+#[test]
+fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::testing::{built, entry};
+    use crate::world::content::{BaseStats, PlayerBuilder};
+    use trove_entity::{Change, ComponentView, Val};
+    use trove_store::Character;
+
+    // Every class the fixture's knight with a fourth ability (slot type 18) from level 4.
+    let mut knight = built::knight();
+    knight
+        .abilities
+        .push((4, built::item("abilities/zq/fourth", Some(18))));
+    let classes = CLASS_NUMBERS
+        .iter()
+        .map(|(number, _)| (*number, knight.clone()))
+        .collect();
+    let players = PlayerBuilder::from_parts(
+        classes,
+        vec![built::item("ability_dodge", Some(20))],
+        Vec::new(),
+        BaseStats::troved(),
+    );
+    let mut f = Fixture::with_hub_entry(Arc::new(entry::hub(players)), None, 500);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    // Alice's class stands 2 short of level 4 in the store.
+    f.join(1, alice, 41);
+    let wire = f
+        .host
+        .player_profile(&mut f.store, SessionId(1))
+        .unwrap()
+        .active_class;
+    f.host.leave(&mut f.store, SessionId(1));
+    f.store
+        .profile()
+        .upsert_character_local(
+            alice,
+            &Character {
+                class_id: u32::try_from(wire).unwrap(),
+                level: 3,
+                xp: 118,
+                prestige: 0,
+                gear: None,
+            },
+        )
+        .unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let mob = fae_beside(&mut f, alice);
+    f.moved(1, [mob[0] - 1.0, mob[1], mob[2]]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let before = f.host.own_ids(EntityId(41)).embedded;
+    // The patched slot's item: its path and id.
+    let unlocked = |body: &[u8]| -> Vec<(u64, String, i64, bool)> {
+        ComponentView::parse_delta(0x194, body)
+            .unwrap()
+            .patch(0, 0)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|(slot, change)| match change {
+                Change::Update(Val::Obj(held)) => match held.get(0, 0) {
+                    Some(Val::Prefab {
+                        path,
+                        id,
+                        overrides,
+                    }) => (
+                        slot,
+                        path.clone(),
+                        *id,
+                        overrides.iter().any(|(wire, _)| *wire == 0x68),
+                    ),
+                    other => panic!("slot {slot}: {other:?}"),
+                },
+                other => panic!("slot {slot}: {other:?}"),
+            })
+            .collect()
+    };
+    for _ in 0..10 {
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, Instant::now());
+        let own = drain_frames(&mut to_alice);
+        let seen = drain_frames(&mut to_bob);
+        if own.len() < 2 {
+            continue;
+        }
+        // The fourth ability comes unlocked under a fresh id, its slot type bound to its slot
+        // again; Bob's view the same, without the class progression. Every other id stays.
+        let after = f.host.own_ids(EntityId(41)).embedded;
+        assert_eq!(after.len(), before.len());
+        let changed: Vec<usize> = (0..before.len())
+            .filter(|&r| before[r] != after[r])
+            .collect();
+        assert_eq!(changed, [2]);
+        let fresh = i64::try_from(after[2]).unwrap();
+        let mine = update_components(&own[1][2]);
+        let theirs = update_components(&seen[1][1]);
+        let wires = |components: &[(u64, Vec<u8>)]| -> Vec<u64> {
+            components.iter().map(|(wire, _)| *wire).collect()
+        };
+        assert_eq!(wires(&mine), [0x194, 0x84, 0x14]);
+        assert_eq!(wires(&theirs), [0x194, 0x84]);
+        for components in [&mine, &theirs] {
+            assert_eq!(
+                unlocked(&components[0].1),
+                [(2, "abilities/zq/fourth".to_owned(), fresh, false)]
+            );
+        }
         return;
     }
     panic!("no kill within ten abilities");

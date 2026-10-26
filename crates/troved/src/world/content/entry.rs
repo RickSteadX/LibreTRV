@@ -1003,8 +1003,8 @@ impl HubEntry {
 
     /// What a `WORLD_ENTITY_UPDATE` of the player's entity carries when the player of `before`,
     /// whose own entity got `before_ids`, becomes the player of `after` with `after_ids` in place:
-    /// a level up or a newly chosen collectable, each item that stays at its slot with its id
-    /// ([`PlayerBuilder::changes`]). `None`, logged, when the builder fails, a bug.
+    /// a level up, a newly chosen collectable or a class switch, each item that stays at its slot
+    /// with its id ([`PlayerBuilder::changes`]). `None`, logged, when the builder fails, a bug.
     #[must_use]
     pub fn changes(
         &self,
@@ -1017,6 +1017,13 @@ impl HubEntry {
             .changes(before, before_ids, after, after_ids)
             .inspect_err(|error| error!(%error, "the player's changes could not be built"))
             .ok()
+    }
+
+    /// The indices into [`OwnIds::embedded`] whose item differs between the player of `before`
+    /// and of `after`, each to get a fresh id ([`PlayerBuilder::renewed_roles`]).
+    #[must_use]
+    pub fn renewed_roles(&self, before: &PlayerProfile, after: &PlayerProfile) -> Vec<usize> {
+        self.players.renewed_roles(before, after)
     }
 
     /// The index into [`OwnIds::embedded`] of the id the chosen collectable of kind `kind` has

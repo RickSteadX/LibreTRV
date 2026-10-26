@@ -314,6 +314,13 @@ impl Position {
         dx * dx + dy * dy + dz * dz
     }
 
+    /// The centre of block `pos`: where a cube of its loot appears (OBSERVED, gear-inventory.md
+    /// section 5.5; FACT for the client's own cube of a broken block, `FUN_14076aff0`).
+    pub fn centre_of(pos: BlockPos) -> Self {
+        let at = |coord: i32| (f64::from(coord) + 0.5) as f32;
+        Self::new(at(pos.x), at(pos.y), at(pos.z))
+    }
+
     /// The centre of the top face of block `pos`: where a player standing on it is.
     pub fn standing_on(pos: BlockPos) -> Self {
         // f64 keeps the half-block offset exact before the (lossy for huge values) cast to f32.

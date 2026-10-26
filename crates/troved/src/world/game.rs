@@ -71,7 +71,6 @@ use trove_world::{EntityId, SessionId};
 use zeroize::Zeroize;
 
 use super::actions::{self, Actions};
-use super::content::{HubEntry, PlayerProfile};
 use super::host::{self, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate};
 use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
@@ -916,16 +915,11 @@ async fn set_class(
     let switched = player
         .shared
         .store
-        .call_world(move |store, world| {
-            let switch = world.switch_class(store, session, number)?;
-            // The class is rebuilt from the player as the switch left it.
-            let profile = world.player_profile(store, session);
-            Ok::<_, ClassRefusal>((switch, profile))
-        })
+        .call_world(move |store, world| world.switch_class(store, session, number))
         .await;
     match switched {
-        Ok(Ok((switch, profile))) => {
-            let update = built_class_update(&player.shared.hub_entry, &switch, profile.as_ref());
+        Ok(Ok(switch)) => {
+            let update = own_class_update(&switch);
             info!(
                 account = %player.account,
                 class = number,
@@ -951,22 +945,14 @@ async fn set_class(
 }
 
 /// The update of the player's own entity after `switch`, a class switch or a purchase that made
-/// `profile.active_class` its class: the class's progression, body, animation set, head scale,
-/// ability bar, weapon and bindings ([`HubEntry::class_switch`]), the abilities and the weapon
-/// with the ids [`ClassSwitch::ids`] names, which the others' view of the switch names too, in
-/// the order of the official update ([`host::class_switch_update`]). `None` without the player's
-/// profile, when the builder fails (a bug, logged), and when the class did not change: nothing
-/// is rebuilt then, so the client gets no id it holds already.
-fn built_class_update(
-    hub_entry: &HubEntry,
-    switch: &ClassSwitch,
-    profile: Option<&PlayerProfile>,
-) -> Option<RawMessage> {
-    if !switch.changed {
-        return None;
-    }
-    let components = hub_entry.class_switch(profile?, &switch.ids)?;
-    Some(host::class_switch_update(switch.ids.entity, components))
+/// its class active: what the switch changed in place ([`ClassSwitch::own`]: the class
+/// progression, body, animation set, head scale, the bar slots of the class's items and their
+/// bindings, every item that stays kept with its id), in the order of the official update
+/// ([`host::class_switch_update`]). `None` when the class did not change or nothing was built:
+/// the client then gets no id it holds already.
+fn own_class_update(switch: &ClassSwitch) -> Option<RawMessage> {
+    (switch.changed && !switch.own.is_empty())
+        .then(|| host::class_switch_update(switch.ids.entity, switch.own.clone()))
 }
 
 /// A store event ([`shop`]): lists and payment methods are answered at once, a purchase goes
@@ -1030,14 +1016,7 @@ async fn purchase(
     let granted = player
         .shared
         .store
-        .call_world(move |store, world| {
-            let Some(switch) = world.purchase_class(store, session, &key)? else {
-                return Ok(None);
-            };
-            // The class is rebuilt from the player as the purchase left it.
-            let profile = world.player_profile(store, session);
-            Ok::<_, ClassRefusal>(Some((switch, profile)))
-        })
+        .call_world(move |store, world| world.purchase_class(store, session, &key))
         .await;
     let granted = match granted {
         Ok(Ok(granted)) => granted,
@@ -1051,9 +1030,9 @@ async fn purchase(
         }
     };
     let bought = match granted {
-        Some((switch, profile)) => {
+        Some(switch) => {
             let class = switch.wire;
-            let update = built_class_update(&player.shared.hub_entry, &switch, profile.as_ref());
+            let update = own_class_update(&switch);
             let abilities = update.is_some();
             entry.class = Some(class);
             info!(
@@ -1132,11 +1111,12 @@ mod tests {
     use trove_world::ClassId;
 
     use super::*;
-    use crate::world::content::OwnIds;
     use crate::world::content::testing::{built, entry};
+    use crate::world::content::{OwnIds, PlayerProfile};
 
-    /// A switch of entity 41 to the ice mage (wire number 6), its own entity embedding `embedded`.
-    fn to_icemage(embedded: Vec<u64>, changed: bool) -> ClassSwitch {
+    /// A switch of entity 41 to the ice mage (wire number 6), its own entity embedding `embedded`
+    /// and its own update `own`.
+    fn to_icemage(embedded: Vec<u64>, changed: bool, own: Vec<(u64, Vec<u8>)>) -> ClassSwitch {
         ClassSwitch {
             class: ClassId(6),
             wire: 6,
@@ -1146,6 +1126,7 @@ mod tests {
                 entity: 41,
                 embedded,
             },
+            own,
         }
     }
 
@@ -1162,41 +1143,33 @@ mod tests {
         (entity, components)
     }
 
-    /// The ids of the entities the slots of a bar build from prefabs.
-    fn prefab_ids(wire: u64, body: &[u8]) -> Vec<i64> {
-        let Some(Val::List(slots)) = ComponentView::parse(wire, body).unwrap().field(0) else {
-            return Vec::new();
-        };
-        slots
-            .iter()
-            .filter_map(|slot| match slot {
-                Val::Obj(obj) => match obj.get(0, 0) {
-                    Some(Val::Prefab { id, .. }) => Some(*id),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
-    fn a_built_players_own_update_is_ordered_and_named_as_the_others_see_it() {
+    fn the_own_update_is_the_switch_s_changes_in_the_official_order() {
+        // The knight to the ice mage: the builder's changes, framed with the bar first, the class
+        // progression after the animation, the rig and the bindings, the head's scale last.
         let hub_entry = entry::hub(built::builder_of(&[0, 6]));
-        let profile = PlayerProfile::new("Zq", 6, [63.5, 85.0, 64.5]).with_owned(vec![0, 6]);
+        let knight = PlayerProfile::new("Zq", 0, [63.5, 85.0, 64.5]).with_owned(vec![0, 6]);
+        let icemage = PlayerProfile::new("Zq", 6, [63.5, 85.0, 64.5]).with_owned(vec![0, 6]);
         let embedded = hub_entry.embedded_entities() as u64;
-        let switch = to_icemage((900..900 + embedded).collect(), true);
-        let update = built_class_update(&hub_entry, &switch, Some(&profile)).unwrap();
-
-        // The builder's bodies of the class, whole, in the official update's order: the bar first,
-        // the class progression after the animation, the rig and the equipment, the head's scale
-        // last. The class inventory stays as it is: every class's gear is held at once.
+        let before = OwnIds {
+            entity: 41,
+            embedded: (900..900 + embedded).collect(),
+        };
+        let mut after = before.clone();
+        for role in hub_entry.renewed_roles(&knight, &icemage) {
+            after.embedded[role] += 100;
+        }
+        let changes = hub_entry
+            .changes(&knight, &before, &icemage, &after)
+            .unwrap();
+        let switch = to_icemage(after.embedded.clone(), true, changes.own.clone());
+        let update = own_class_update(&switch).unwrap();
         let (entity, own) = components(&update);
         assert_eq!(entity, Some(41));
         let wires: Vec<u64> = own.iter().map(|(wire, _)| *wire).collect();
         assert_eq!(wires, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
-        let rebuilt = hub_entry.class_switch(&profile, &switch.ids).unwrap();
         for (wire, body) in &own {
-            let built = rebuilt.iter().find(|(w, _)| w == wire).unwrap();
+            let built = changes.own.iter().find(|(w, _)| w == wire).unwrap();
             assert_eq!(body, &built.1, "{wire:#x}");
         }
         // The class progression is the builder's: the ice mage active, both classes owned.
@@ -1209,36 +1182,27 @@ mod tests {
             (owned[0].clone(), owned[6].clone()),
             (Val::Int(1), Val::Int(1))
         );
-
-        // The others' update of the same switch comes in the same order and names the same
-        // abilities: the switch's fresh ids.
-        let others = host::class_switch_update(
-            41,
-            hub_entry
-                .class_change_components(&profile, &switch.ids)
-                .unwrap(),
-        );
+        // The others' update of the same switch comes in the same order.
+        let others = host::class_switch_update(41, changes.others);
         let (_, seen) = components(&others);
         let seen_wires: Vec<u64> = seen.iter().map(|(wire, _)| *wire).collect();
         assert_eq!(seen_wires, wires);
-        let fresh = 900..900 + i64::try_from(embedded).unwrap();
-        let ids = prefab_ids(0x194, &own[0].1);
-        assert!(!ids.is_empty());
-        assert!(ids.iter().all(|id| fresh.contains(id)), "{ids:?}");
-        assert_eq!(ids, prefab_ids(0x194, &seen[0].1));
     }
 
     #[test]
-    fn nothing_is_rebuilt_without_a_new_class_or_a_profile() {
-        let hub_entry = entry::hub(built::builder_of(&[0, 6]));
-        let profile = PlayerProfile::new("Zq", 6, [63.5, 85.0, 64.5]);
+    fn nothing_is_sent_without_a_new_class_or_its_changes() {
         let embedded: Vec<u64> = (900..908).collect();
+        let body = vec![(0x52, vec![0x1e])];
         // The class the player had: the client holds these ids already.
-        let same = to_icemage(embedded.clone(), false);
-        assert_eq!(built_class_update(&hub_entry, &same, Some(&profile)), None);
-        let switch = to_icemage(embedded, true);
-        assert_eq!(built_class_update(&hub_entry, &switch, None), None);
-        assert!(built_class_update(&hub_entry, &switch, Some(&profile)).is_some());
+        assert_eq!(
+            own_class_update(&to_icemage(embedded.clone(), false, body.clone())),
+            None
+        );
+        assert_eq!(
+            own_class_update(&to_icemage(embedded.clone(), true, Vec::new())),
+            None
+        );
+        assert!(own_class_update(&to_icemage(embedded, true, body)).is_some());
     }
 
     #[test]

@@ -33,8 +33,11 @@
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
 //! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`] and [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
 //! | a protection switch's re-send ([`crate::Registry::resend_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
+//! | loot given ([`crate::Registry::drop_loot`]) | [`WorldEvent::LootCollected`] per stack that went in | every player present, the owner included |
 //! | loot given ([`crate::Registry::drop_loot`]) | [`WorldEvent::InventoryChanged`] with every slot it filled | the owner |
 //! | loot given | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
+//! | a loot cube's flight is over (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
+//! | a player's collected loot, [`crate::loot::NOTICE_AFTER`] after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
 //! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
 //! | a player's inventory request | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
 //! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
@@ -523,6 +526,22 @@ pub enum WorldEvent {
         player: EntityId,
         /// What changed.
         update: InventoryUpdate,
+    },
+    /// Loot fell as a cube that collects itself ([`crate::loot::LootCube`]): it appears holding its
+    /// item and flies to its owner at once.
+    LootCollected(crate::loot::LootCube),
+    /// A collected cube's flight is over: it goes from `at`.
+    LootGone {
+        /// The cube.
+        cube: EntityId,
+        /// Where it appeared.
+        at: Position,
+    },
+    /// What the player collected lately, for its "+n" notice: each item's name key and how many,
+    /// at most [`crate::loot::NOTICE_ITEMS`].
+    LootNoticed {
+        /// Name key and count, in the order they came.
+        items: Vec<(String, u32)>,
     },
     /// A player's active class's gear changed ([`crate::gear`]): an equip, an unequip, or a change
     /// of its class inventory's slots of the class. To the player, every slot that changed; to

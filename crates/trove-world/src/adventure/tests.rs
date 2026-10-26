@@ -97,7 +97,7 @@ fn adventure_ground_is_deterministic() {
     // Bare ground: the digest of no decoration, FNV-1a's start.
     assert_eq!(
         a.profile(),
-        "adventure/5 tier=3 seed=77 recipe=2 decor=cbf29ce484222325"
+        "adventure/6 tier=3 seed=77 recipe=2 decor=cbf29ce484222325"
     );
     assert_ne!(a.profile(), ground(4, 77).profile());
 }
@@ -207,11 +207,15 @@ fn columns_hold_the_cells_cell_gives() {
                 assert_eq!((cell(0), cell(1)), (BEDROCK, BEDROCK));
                 let key = |cell: Cell| (cell.kind, cell.data, cell.light);
                 *floors.entry((key(cell(2)), key(cell(3)))).or_insert(0u32) += 1;
+                // The surface, but where a cave opens it or ore rests on it.
                 if !g.open(wx, wz) {
-                    assert_eq!(cell(height), g.surface(wx, wz));
+                    assert!(
+                        cell(height) == g.surface(wx, wz) || cell(height).kind == ORE_KIND,
+                        "({wx}, {height}, {wz})"
+                    );
                 }
-                // Air, water or a plant above the surface.
-                assert!([0, WATER_KIND, 8, 9, 34, 106].contains(&cell(height + 1).kind));
+                // Air, water, a plant or ore above the surface.
+                assert!([0, WATER_KIND, 8, 9, 34, 106, ORE_KIND].contains(&cell(height + 1).kind));
             }
         }
         // The floor: the bedrock reaches y 2 in some columns, the layer over it lies above.
@@ -636,16 +640,18 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
 }
 
 #[test]
-fn caves_and_ore_lie_under_the_surface() {
+fn caves_and_ore_lie_where_they_belong() {
     for (tier, seed) in [(3, 77), (0, 5)] {
         let g = ground(tier, seed);
         let mut values: BTreeMap<u32, u32> = BTreeMap::new();
-        let (mut land, mut ground_cells, mut covered, mut ores, mut openings) =
-            (0u32, 0u64, 0u64, 0u64, 0u32);
+        let (mut land, mut ground_cells, mut covered, mut openings) = (0u32, 0u64, 0u64, 0u32);
+        // Ore on the ground, beside a cave, and buried.
+        let mut places = [0u32; 3];
         for cx in -6..6 {
             for cz in -6..6 {
                 let origin = [cx * 208 + 96, cz * 208 - 64];
                 let column = g.column(origin).unwrap();
+                let mouths = g.mouths_near(origin, [origin[0] + 15, origin[1] + 15]);
                 for lx in 0..16usize {
                     for lz in 0..16usize {
                         let (x, z) = (origin[0] + lx as i32, origin[1] + lz as i32);
@@ -660,40 +666,71 @@ fn caves_and_ore_lie_under_the_surface() {
                         }
                         let open = g.open(x, z);
                         openings += u32::from(open);
-                        for y in 4..=height {
+                        for y in 4..=height + underground::SURFACE_ORE_REACH {
                             let cell = at(y);
-                            if cell.kind == 0 {
-                                // A cave: in a biome with caves, above its floor, within its
-                                // depth, away from the shore and the spawn.
-                                assert!(
-                                    biome.caves() > 0.0 || g.zone_at(x, z).is_none(),
-                                    "{biome}"
-                                );
+                            if cell.kind == 0 && y <= height {
+                                // A cave: in a biome with caves, above its floor, away from the
+                                // shore and the spawn; a tunnel on high enough ground, within its
+                                // depth, under its roof; or a mouth's passage, which may open to
+                                // the sky.
+                                let passage = mouths.iter().any(|m| m.holds(x, y, z) == Some(true));
+                                assert!(biome.caves() > 0.0, "{biome}");
                                 assert!(g.caves_allowed(x, z, height), "({x}, {y}, {z})");
-                                assert!(
-                                    y >= CAVE_FLOOR && height - y < CAVE_DEPTH,
-                                    "({x}, {y}, {z})"
-                                );
+                                assert!(y >= CAVE_FLOOR, "({x}, {y}, {z})");
+                                if !passage {
+                                    assert!(height > underground::CAVE_MIN_HEIGHT);
+                                    assert!(
+                                        (underground::CAVE_MOUTH_DEPTH..CAVE_DEPTH)
+                                            .contains(&(height - y)),
+                                        "({x}, {y}, {z})"
+                                    );
+                                }
                                 if cell.light == crate::columns::SKY_LIGHT {
-                                    // The shaft of an opening: carved up to the sky.
+                                    // The shaft of a mouth: carved up to the sky.
+                                    assert!(passage, "({x}, {y}, {z})");
                                     assert!(open && (y..=height).all(|up| at(up).kind == 0));
                                 } else {
                                     assert_eq!(cell, CAVE_AIR, "({x}, {y}, {z})");
                                     covered += 1;
                                 }
                             } else if cell.kind == ORE_KIND {
-                                // Ore: under the surface, a model the client knows, of the tier.
-                                assert!(y < height, "({x}, {y}, {z})");
+                                // Ore: a model the client knows, of the tier; above the
+                                // surface only resting on the ground or on more ore.
                                 assert!(underground::ore_name(cell.data).is_some());
                                 assert_eq!(cell.light, SOLID_LIGHT);
                                 *values.entry(cell.data).or_default() += 1;
-                                ores += 1;
+                                let place = if y > height {
+                                    let below = at(y - 1);
+                                    assert!(
+                                        below.kind != 0 && below.kind != WATER_KIND,
+                                        "({x}, {y}, {z})"
+                                    );
+                                    0
+                                } else if [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)].iter().any(
+                                    |&(dx, dy, dz): &(i32, i32, i32)| {
+                                        let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                                        (lx as i32 + dx).clamp(0, 15) == lx as i32 + dx
+                                            && (lz as i32 + dz).clamp(0, 15) == lz as i32 + dz
+                                            && ny <= height
+                                            && column
+                                                .cell(
+                                                    (nx - origin[0]) as usize,
+                                                    ny as usize,
+                                                    (nz - origin[1]) as usize,
+                                                )
+                                                .is_some_and(|c| c == CAVE_AIR)
+                                    },
+                                ) {
+                                    1
+                                } else {
+                                    2
+                                };
+                                places[place] += 1;
                             }
                         }
                         if open {
                             // Nothing grows on an opening, and its top lies under its surface.
                             assert_eq!(at(height).kind, 0);
-                            assert_eq!(at(height + 1), AIR_CELL);
                             assert!(g.top_solid(x, z) < height);
                         }
                     }
@@ -701,17 +738,31 @@ fn caves_and_ore_lie_under_the_surface() {
             }
         }
         let share = covered as f64 / ground_cells as f64;
-        let per_column = ores as f64 / (12.0 * 12.0 * 256.0);
+        let ores: u32 = places.iter().sum();
+        let per_column = f64::from(ores) / (12.0 * 12.0 * 256.0);
         assert!(land > 10_000, "{land}");
         assert!(
-            (0.01..=0.10).contains(&share),
+            (0.005..=0.10).contains(&share),
             "tier {tier}: covered {share:.4}"
         );
         assert!(
-            (0.004..=0.03).contains(&per_column),
+            (0.006..=0.05).contains(&per_column),
             "tier {tier}: ore {per_column:.4}"
         );
-        assert!(openings > 0, "tier {tier}");
+        // Ore on the ground and in the caves' walls (OBSERVED in the official worlds).
+        assert!(
+            places[0] * 10 > ores,
+            "tier {tier}: on the ground {places:?}"
+        );
+        assert!(
+            places[1] * 20 > ores,
+            "tier {tier}: in the walls {places:?}"
+        );
+        // Openings: a few, a long way under a hundredth of the land (step W7b).
+        assert!(
+            openings > 0 && openings * 50 < land,
+            "tier {tier}: {openings} of {land}"
+        );
         if tier == 0 {
             // A novice world's ore is common, but for the highlands' cinnabar.
             assert!(values.keys().all(|&v| v == 0 || v == 9), "{values:?}");
@@ -720,8 +771,9 @@ fn caves_and_ore_lie_under_the_surface() {
                 "{values:?}"
             );
         } else {
-            // A mix, common the most.
-            assert!(values.len() >= 3, "{values:?}");
+            // A mix, common the most, fire in the veins.
+            assert!(values.len() >= 4, "{values:?}");
+            assert!(values.contains_key(&3), "{values:?}");
             let common = values[&0];
             assert!(values.values().all(|&n| n <= common), "{values:?}");
         }
@@ -730,37 +782,46 @@ fn caves_and_ore_lie_under_the_surface() {
 
 #[test]
 fn ore_values_follow_the_tier_and_the_biome() {
-    let novice = ZoneLevel::NOVICE;
-    let master = ZoneLevel::new(3).unwrap();
+    let tier = |level| ZoneLevel::new(level).unwrap();
     for biome in Biome::ALL {
-        // Common ore, and in the highlands some cinnabar.
-        let values = underground::ore_values(novice, biome);
-        assert_eq!(values[0], (0, 97), "{biome}");
-        let more: Vec<u32> = values[1..].iter().map(|&(v, _)| v).collect();
+        let more = |level: u8, from: usize| -> Vec<u32> {
+            underground::ore_values(tier(level), biome)[from..]
+                .iter()
+                .map(|&(v, _)| v)
+                .collect()
+        };
+        // Common ore, and in the highlands some cinnabar; no fire in the veins.
+        let novice = underground::ore_values(ZoneLevel::NOVICE, biome);
+        assert_eq!(novice[0], (0, 97), "{biome}");
         let cinnabar: &[u32] = if biome == Biome::Highlands { &[9] } else { &[] };
-        assert_eq!(more, cinnabar, "{biome}");
-        // Higher tiers: the five ores, and the tundra's, the two-level biome's and the
-        // highlands' own.
-        let values = underground::ore_values(master, biome);
+        assert_eq!(more(0, 1), cinnabar, "{biome}");
+        // Adept and Expert step towards Master (ours).
         assert_eq!(
-            &values[..5],
-            [(0, 66), (1, 22), (2, 6), (3, 5), (4, 1)],
-            "{biome}"
+            &underground::ore_values(tier(1), biome)[..2],
+            [(0, 85), (1, 15)]
         );
-        let more: Vec<u32> = values[5..].iter().map(|&(v, _)| v).collect();
+        assert_eq!(
+            &underground::ore_values(tier(2), biome)[..3],
+            [(0, 75), (1, 20), (2, 5)]
+        );
+        // Master and up: the observed mix, fire in the veins, and the biomes' own.
+        let values = underground::ore_values(tier(3), biome);
+        assert_eq!(&values[..4], [(0, 70), (1, 22), (2, 7), (4, 1)], "{biome}");
         let expected: &[u32] = match biome {
             Biome::Highlands => &[9],
             Biome::Tundra => &[6],
             Biome::Giantlands => &[29, 30],
             _ => &[],
         };
-        assert_eq!(more, expected, "{biome}");
+        assert_eq!(more(3, 4), expected, "{biome}");
         assert!(
             values
                 .iter()
                 .all(|&(v, _)| underground::ore_name(v).is_some())
         );
+        assert!(biome.fire_vein() > 0.0);
     }
+    assert!(Biome::Dragon.fire_vein() > Biome::Highlands.fire_vein());
     assert_eq!(underground::ore_name(9), Some("cinnabar"));
     // The resource block's models, by value (FACT, `FUN_140454310`).
     assert_eq!(underground::ore_name(0), Some("common"));
@@ -782,11 +843,11 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
     // Block columns with a cave and with ore, each cell from the floor to the surface.
     let g = ground(3, 77);
     let (mut caves, mut ores) = (0, 0);
-    for i in 0..64 {
+    for i in 0..100 {
         if caves >= 3 && ores >= 3 {
             break;
         }
-        let origin = [400 + i * 144, -416 + i * 80];
+        let origin = [(i % 10) * 128 - 640, (i / 10) * 128 - 640];
         let column = g.column(origin).unwrap();
         for x in 0..16usize {
             for z in 0..16usize {
@@ -808,7 +869,8 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
                         held.kind != 0 && held.kind != WATER_KIND
                     );
                 }
-                let top = (0..=height).rev().find(|&y| g.solid(wx, y, wz)).unwrap();
+                let reach = height + underground::SURFACE_ORE_REACH;
+                let top = (0..=reach).rev().find(|&y| g.solid(wx, y, wz)).unwrap();
                 if g.placed_near([wx, wz], [wx, wz]).is_empty() {
                     assert_eq!(g.top_solid(wx, wz), top, "({wx}, {wz})");
                 }
@@ -816,4 +878,72 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
         }
     }
     assert!(caves >= 3 && ores >= 3, "{caves} {ores}");
+}
+
+#[test]
+fn a_mouth_climbs_from_its_cave_to_the_sky_without_a_drop() {
+    for (tier, seed) in [(3, 77), (0, 5)] {
+        let g = ground(tier, seed);
+        let mouths = g.mouths_near([-1200, -1200], [1200, 1200]);
+        assert!(mouths.len() >= 20, "tier {tier}: {} mouths", mouths.len());
+        let (mut out, mut crossed) = (0, 0);
+        for (i, mouth) in mouths.iter().take(20).enumerate() {
+            // Along its middle, a block at a time up from its cave's floor: ground under the feet
+            // and two cells of air over them, until it leaves the ground; or where another mouth
+            // crosses under it, that one's way.
+            let steps = mouth.length.ceil() as i32;
+            let (mut under, mut came_out) = (None, None);
+            for step in 0..=steps {
+                let t = f64::from(step);
+                // Within the test's square: the conversions are exact.
+                let x = (mouth.low[0] + t * mouth.along[0]).floor() as i32;
+                let z = (mouth.low[2] + t * mouth.along[1]).floor() as i32;
+                let feet = (0..256)
+                    .find(|&y| mouth.holds(x, y, z) == Some(true))
+                    .unwrap();
+                if feet > g.height(x, z) {
+                    came_out = under;
+                    break;
+                }
+                under = Some((x, z));
+                if !g.solid(x, feet - 1, z) {
+                    assert!(
+                        g.mouths_near([x, z], [x, z])
+                            .iter()
+                            .any(|other| other.holds(x, feet - 1, z) == Some(true)),
+                        "tier {tier}: ({x}, {feet}, {z})"
+                    );
+                    crossed += 1;
+                }
+                assert!(
+                    !g.solid(x, feet, z) && !g.solid(x, feet + 1, z),
+                    "tier {tier}: ({x}, {feet}, {z})"
+                );
+            }
+            let Some((x, z)) = came_out else {
+                continue;
+            };
+            // Its last block under the ground lies open to the sky.
+            assert!(g.open(x, z), "tier {tier}: ({x}, {z})");
+            out += 1;
+            if i < 3 {
+                // There a cell read alone matches its column.
+                let origin = column_origin(x, z);
+                let column = g.column(origin).unwrap();
+                let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+                for y in g.height(x, z) - 20..=g.height(x, z) + 1 {
+                    assert_eq!(
+                        column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL),
+                        g.cell(x, y, z),
+                        "({x}, {y}, {z})"
+                    );
+                }
+            }
+        }
+        assert!(out >= 18, "tier {tier}: {out} of 20 open");
+        assert!(
+            crossed <= 10,
+            "tier {tier}: {crossed} steps over another mouth"
+        );
+    }
 }

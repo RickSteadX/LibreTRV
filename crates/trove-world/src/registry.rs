@@ -2027,9 +2027,11 @@ impl Registry {
     /// goes, the rest of its health goes to every player of the world as one last hit before the
     /// change ([`crate::WorldEvent::BlockDamaged`], where the client's gates let the tool hit the
     /// block and something was left), and its wear ends without a regrowth. What the block gives
-    /// ([`crate::drops::of_cell`], an ore's item) drops for the player at `now`
-    /// ([`Registry::drop_loot`]), its events after the change's; a drop that fails is logged and
-    /// the block still goes.
+    /// ([`crate::drops::of_cell`], an ore's item) drops for the player at `now` at the block's
+    /// centre, as a cube that flies to it ([`Registry::drop_loot`]), its events after the
+    /// change's; a drop that fails is logged and the block still goes. Any other block gives
+    /// nothing, as officially in an adventure world (OBSERVED: no block reached a player's
+    /// inventory in the four worlds of the capture of 2026-10-26).
     ///
     /// # Errors
     ///
@@ -2048,7 +2050,7 @@ impl Registry {
         if applied.change.is_some() && !items.is_empty() {
             let drop = crate::loot::LootDrop {
                 owner: session,
-                at: Position::standing_on(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+                at: Position::centre_of(pos),
                 items,
             };
             match self.drop_loot(world, drop, now) {

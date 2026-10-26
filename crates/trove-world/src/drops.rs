@@ -5,9 +5,11 @@
 //! So far the ore: breaking the resource block ([`crate::adventure::ORE_KIND`]) gives one of the
 //! install's ore items of its model. The install's items `item/crafting/ore_<name>` and the
 //! models the exe registers by value ([`crate::adventure::underground::ORE_MODELS`]) share their
-//! names (FACT both); that a model gives the item of its name is INFERRED, and how many the
-//! official server gives is UNKNOWN until a capture shows a mined ore, so it is one per block
-//! (ours).
+//! names (FACT both); that a model gives the item of its name is INFERRED. One a block: a mined
+//! common ore of the capture of 2026-10-26 gave one cube of one `item/crafting/ore_common` at the
+//! block's centre (OBSERVED, docs/research/gear-inventory.md section 5.5). Every other block
+//! gives nothing, as officially; plants and decorations gave crafting items there too
+//! (warpseed, bulbs, bottles), which their own drop tables are to give.
 
 use trove_content::kiwi::Cell;
 

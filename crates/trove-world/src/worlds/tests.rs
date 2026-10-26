@@ -149,14 +149,23 @@ fn a_zone_shows_its_biome() {
     assert_eq!(tundra.name, "$Objective_Permafrost");
     assert_eq!(tundra.weather(), Some("prefabs/zonefx/snow"));
     assert_eq!(tundra.colour(), Biome::Tundra.colour());
-    assert!(recipe.zones.iter().all(ZoneRecipe::on_map));
-    // Every biome its own name and colour.
+    assert_eq!(tundra.sprite(), 24);
+    assert_eq!(tundra.music(), "Set_State_mus_biome_03");
+    // The map labels and marks every zone but the sea's.
+    assert!(!edge.on_map());
+    assert!(recipe.zones[1..].iter().all(ZoneRecipe::on_map));
+    // Every biome its own name and colour; every land biome its own biome sprite (the exe's 18 to
+    // 35), the sea the field's default.
     let names: BTreeSet<&str> = Biome::ALL.iter().map(|biome| biome.objective()).collect();
     let colours: BTreeSet<u32> = Biome::ALL.iter().map(|biome| biome.colour()).collect();
+    let land = &Biome::ALL[1..];
+    let sprites: BTreeSet<i32> = land.iter().map(|biome| biome.sprite()).collect();
     assert_eq!(
-        (names.len(), colours.len()),
-        (Biome::ALL.len(), Biome::ALL.len())
+        (names.len(), colours.len(), sprites.len()),
+        (Biome::ALL.len(), Biome::ALL.len(), land.len())
     );
+    assert!(sprites.iter().all(|sprite| (18..=35).contains(sprite)));
+    assert_eq!(Biome::Sea.sprite(), 4);
     assert!(!names.contains(START_OBJECTIVE));
 }
 

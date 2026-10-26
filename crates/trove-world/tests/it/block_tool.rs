@@ -14,8 +14,8 @@ use trove_content::tables::{ItemCatalog, ItemDef};
 use trove_store::{Aabb, Store, WorldKind};
 use trove_world::wear::{BlockTool, OBJECT_MAX_HEALTH, REGROW_AFTER};
 use trove_world::{
-    Block, BlockChange, BlockPos, EntityId, Outgoing, SessionId, ToolHits, WorldError, WorldEvent,
-    WorldFactory, WorldSpec,
+    Block, BlockChange, BlockPos, EntityId, Outgoing, Position, SessionId, ToolHits, WorldError,
+    WorldEvent, WorldFactory, WorldSpec,
 };
 
 use crate::columns::{terrain, terrain_with};
@@ -334,6 +334,20 @@ fn ore_broken_gives_its_item_to_who_broke_it() {
         "{told:?}"
     );
     assert!(to(&gone.events, 2).contains(&WorldEvent::BlocksChanged(vec![air])));
+    // It falls as a cube at the block's centre that flies to Alice, which both see, Bob after the
+    // block's change (Alice learns of the change from the return value).
+    let falls = |event: &WorldEvent| {
+        matches!(event, WorldEvent::LootCollected(cube)
+            if cube.owner == alice && cube.prefab == ORE_ITEM && cube.count == 1
+                && cube.at == Position::new(38.5, 20.5, 38.5))
+    };
+    assert!(to(&gone.events, 1).iter().any(falls));
+    let seen = to(&gone.events, 2);
+    let changed = seen
+        .iter()
+        .position(|event| matches!(event, WorldEvent::BlocksChanged(_)));
+    let cube = seen.iter().position(falls);
+    assert!(changed.is_some() && changed < cube, "{seen:?}");
     // Stone gives nothing.
     let stone = t
         .registry
@@ -347,10 +361,8 @@ fn ore_broken_gives_its_item_to_who_broke_it() {
             .count_of(ORE_ITEM),
         1
     );
-    assert!(
-        stone
-            .events
-            .iter()
-            .all(|out| !matches!(out.event, WorldEvent::InventoryChanged { .. }))
-    );
+    assert!(stone.events.iter().all(|out| !matches!(
+        out.event,
+        WorldEvent::InventoryChanged { .. } | WorldEvent::LootCollected(_)
+    )));
 }

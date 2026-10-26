@@ -51,6 +51,8 @@
 //! re-send, the way those go ([`WorldHost::column_requested`]); one it does not hold is
 //! streaming's.
 
+use std::time::Instant;
+
 use tracing::{debug, info, trace, warn};
 use trove_codec::RawMessage;
 use trove_content::kiwi::Cell;
@@ -263,14 +265,33 @@ impl WorldHost {
     }
 
     /// Sends the player of `session` what map streaming has due for it now
-    /// ([`Registry::columns_due`]), as many columns as its map-data outbox has room for
+    /// ([`Registry::columns_due`]), paced as the official server paced its columns
+    /// ([`columns::StreamPacing`]): nothing for a while after the player joined, then a batch at
+    /// most once a period, and only while its map-data outbox has room
     /// ([`WorldHost::map_budget`]): the columns, each with the edits made in it and followed by
-    /// the placed objects in it; the far ones it forgot need nothing sent.
+    /// the placed objects in it; the far ones it forgot need nothing sent. The pacing is the
+    /// official one since the real client crashed in a render worker 2 s after entering an
+    /// adventure world, where troved streamed up to 80 columns a second from the first movement
+    /// tick (docs/flows.md section 3, step 5).
     pub(super) fn send_streamed(&mut self, session: SessionId) {
-        let budget = self.map_budget(session);
-        let events = self.registry.columns_due(session, budget);
+        let pacing = self.stream_pacing;
+        let now = Instant::now();
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let held = now.saturating_duration_since(member.joined) < pacing.hold;
+        let early = member
+            .streamed_at
+            .is_some_and(|at| now.saturating_duration_since(at) < pacing.period);
+        if held || early || self.map_budget(session) == 0 {
+            return;
+        }
+        let events = self.registry.columns_due(session, pacing.batch);
         if let Some((columns, _)) = columns_in(&events) {
             trace!(session = %session, columns, "map columns streamed");
+            if let Some(member) = self.members.get_mut(&session) {
+                member.streamed_at = Some(now);
+            }
         }
         self.route(events, None);
     }

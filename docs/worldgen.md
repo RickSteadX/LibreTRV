@@ -493,9 +493,10 @@ every decoration the ground placed in its columns, by name, and every plant with
 
 ## 8. Caves and ore
 
-Built on 2026-10-26 (step W6 of [worlds-plan.md](worlds-plan.md)): `trove_world::adventure::underground`, and the
-ore's drop in `trove_world::drops`. Under an adventure world's surface run caves, and the resource block lies in
-clusters.
+Built on 2026-10-26 (step W6 of [worlds-plan.md](worlds-plan.md)), reworked the same day after the owner's
+playtest (step W7b): `trove_world::adventure::underground`, and the ore's drop in `trove_world::drops`. Under an
+adventure world's surface run caves, and the resource block lies in clusters, buried, on the caves' walls and on
+the ground.
 
 ### What the official worlds hold
 
@@ -504,7 +505,12 @@ the client registers the models of its ores by the cell's value (`FUN_140454310`
 common, 1 uncommon, 2 rare, 3 fire, 4 star, 5 recipe, 6 ice, 8 sky, 9 cinnabar, 10 cryptic, 11 to 22 the later
 ores, 23 to 25 the builder's box, chest and vault, 26 nitroglitterine, 27 veridium, 29 and 30 the two-level biome's
 upper and lower ores, 31 to 33 three of the highest tiers'. The install has items of nine of them,
-`item/crafting/ore_{common,uncommon,rare,fire,ice,sky,cinnabar,gl_upper,gl_lower}`.
+`item/crafting/ore_{common,uncommon,rare,fire,ice,sky,cinnabar,gl_upper,gl_lower}`. Its English texts name them
+and say where they lie, and nothing by tier: Shapestone (common, value 0), "purple, ... found on or below the
+surface in most Trovian Adventure Worlds"; Formicite (uncommon) "on or below the surface"; Infinium (rare) "found
+in most biomes"; Primordial Flame (fire) "found within Shapestone, Formicite, and Infinium veins" and "in Neon City
+and the Dragonfire Peaks"; Glacial Shard (ice) "only within Permafrost zones"; Crystallized Cloud (sky) "only in
+the Sky Realms".
 
 OBSERVED with the env-gated `private_underground_of_the_official_worlds` in
 `crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand on 2026-10-26 on S1, c1 and
@@ -524,45 +530,76 @@ biome, a depth counted from the column's highest ground cell:
   of its cells. Caves, 6-connected covered air of 8 cells or more, number 3.2 to 11.6 per 10,000 block columns,
   and 47 to 100 % of them open to the sky: one of their cells lies beside or under a cell above its column's
   ground.
+- **Where the ore lies** (the same measurement since step W7b, which counts the ore above the surface too):
+  0.006 to 0.018 ore cells per block column in all; in the land biomes 9 to 37 % of them stand on the ground
+  (above its highest ground cell), 15 to 40 % line the caves' walls (beside covered air) and 45 to 57 % lie
+  buried. Per 1,000 block columns, 0.35 to 1.65 clusters stand on the ground, of a median 1 to 4 cells, reaching a
+  median 1 or 2 blocks above it (OBSERVED with a scratch probe); 0.4 to 4.6 line cave walls, of a median 2 to 5
+  cells, the largest 15 to 49; 0.7 to 3.6 are buried, of a median 1 cell.
 - **Surfaces** (`private_ground_of_the_official_worlds`, the same goldens): the biome's grass tops 63 to 94 % of
   the land biomes' columns, stone 1 to 29 % and soil up to 14 %.
 
 ### What troved carves and places
 
 - **Caves** (ours): two fields of 3D value noise, two octaves each, the longest wavelengths 36 blocks across and
-  24 up; a cell under the surface is carved where the sum of their squares lies under the square of its
-  biome's radius (`Biome::caves`, 0.13 to 0.20; none in the sea and the two-level biome). The fields are sampled
-  every 4 blocks and read between the samples trilinearly, so that a column and a cell read alone agree. A cave
-  narrows to a mouth of 0.6 times its width at the surface, over the top 8 blocks, and to an end 44 blocks under
-  it, over the last 12; it stays at `y` 6 and above, and runs neither within 52 blocks of the spawn (the plateau, its ramp and 16 more) nor under a
-  column at most 3 blocks above the sea. Its cells are air of light 0. Where a tunnel meets the surface, its
-  shaft, the carved cells from the surface down to the first one left, takes the sky's light 15 (INFERRED, as the
-  air above the ground does), and no plant or decoration grows on it.
-- **Ore** (ours, shaped on the observed): a spot in each square of 12 blocks, which holds a cluster at a chance
-  of 0.32 (none in the sea), its centre 1 to 48 blocks under the surface there, its radius 0.8 to 2 blocks; a cell
-  within the radius is ore by a draw of its own at 60 %, never the surface, the floor, `y` below 4 or a cave's
-  air. The cluster's value is drawn by the world's tier and the biome (`ore_values`): common in a Novice world,
-  66 % common, 22 % uncommon, 6 % rare, 5 % fire and 1 % star above it; the tundra adds ice and the two-level
-  biome values 29 and 30 above Novice, the highlands 3 % cinnabar at every tier. The cell is kind 27, the value
+  24 up; a cell under the surface is carved where the sum of their squares lies under the square of its column's
+  radius. The fields are sampled every 4 blocks and read between the samples trilinearly, so that a column and a
+  cell read alone agree. Since step W7b the caves come a quarter as often and bigger: they run only in cave
+  regions, where a noise of 224 blocks' wavelength passes a level (12 to 17 % of the land, fading at the
+  edges), 1.9 times as wide as their biome's radius (`Biome::caves`, 0.13 to 0.20; none in the sea and the
+  two-level biome), and only under ground at least 12 blocks above the sea. A cave stays at `y` 6 and above, ends
+  44 blocks down, narrowing over the last 12, and runs neither within 52 blocks of the spawn (the plateau, its
+  ramp and 16 more) nor under the shore. It keeps a roof of 6 blocks, so that a tunnel that only nears the
+  surface carves nothing, and opens only through its mouths. A mouth's spot lies in each square of 32 blocks, at a
+  chance of 0.7, where the square's spot lies inside a cave region with a cave under its roof: from the cave's
+  floor under the spot a passage climbs in a direction of its own, a block up for every block along (45
+  degrees), until its floor lies 8 blocks above the spot's surface, so it leaves the ground wherever the ground
+  lies lower. Across it is round, 8 to 12 blocks wide and 7 high; under its lower half 3 blocks of floor stay
+  whatever the caves carve, so that where it crosses a cave's hall it comes down to the floor as a ramp, never a
+  drop. Where two mouths cross, the passage wins over the other's floor. The caves' cells are air of light 0; a
+  mouth's open to the sky take the sky's light 15 (INFERRED, as the air above the ground does), and no plant,
+  decoration or surface ore grows on them.
+- **Ore** (ours, shaped on the observed): three kinds of cluster, each cell of one ore by a draw of its own at 60 %
+  within its radius:
+  - buried: a spot in each square of 12 blocks holds one at a chance of 0.18 (none in the sea), its centre 1 to
+    48 blocks under the surface there, its radius 0.8 to 2 blocks; never the surface, the floor, `y` below 4 or a
+    cave's air;
+  - on the caves' walls: a spot in each square of 12 blocks in a cave region holds one at a chance of 0.6, as deep
+    as the caves run, 2.5 to 4.5 blocks wide, its cells ore only on a tunnel's wall (within 1.2 times its radius);
+  - on the ground: a spot in each square of 28 blocks holds one at a chance of 0.45 (none in the sea, on the
+    shore, on a mouth or within the spawn's plateau and ramp), its centre half a block to a block above the
+    surface, its radius 0.9 to 2.4 blocks: whole above the ground and resting on it, so that no cell floats, and
+    sinking into it, the surface cell included. A decoration's cell keeps its place; the ore takes a plant's.
+- **Values**: drawn per cluster by the world's tier and the biome (`ore_values`). The install has no table by
+  tier (its texts name biomes only), so the mixes are the goldens': Novice 97 Shapestone to 3 cinnabar in the
+  highlands; from Master up 70 % common, 22 % uncommon, 7 % rare and 1 % star, ice in the tundra, values 29 and 30
+  in the two-level biome, 3 % cinnabar in the highlands. Adept (85 common, 15 uncommon) and Expert (75, 20 and 5
+  rare), which no golden holds, step between (ours). Above Novice, fire ore comes inside the clusters, as the
+  install says: 5 % of their cells, 25 % in the dragon biome (`Biome::fire_vein`). The cell is kind 27, the value
   its data, light 0.
 - **What troved's own ground measures** (the same measurements' synthetic twins, troved's columns written as a
-  session, and the unit tests): covered air 4.2 to 5.1 % of the land ground, at a median 19 to 21 blocks down;
-  3.1 to 4.9 caves per 10,000 block columns, 33 to 50 % of them open; 1.3 to 2.8 % of the land's block columns
-  open, grass on 97 to 98 % of the surfaces; ore 0.016 to 0.019 per block column at a median 22 to 25 blocks
-  down, clusters of a median 1 cell, the largest 22.
-- **The mouths** (step W7): kept wide up to the surface, the caves measured nearer the official counts (5.6 to
-  7.2 caves per 10,000 block columns, 59 to 70 % open, grass on 83 to 89 % of the surfaces), but opened 10 to
-  13 % of the land's block columns, and on the owner's rig the real client's player walked into a pit 18 blocks
-  deep 60 blocks from the spawn. The official worlds' openings are mostly hillsides (UNKNOWN by count); troved's
-  ground has few, so a mouth of 0.6 keeps the caves occasional, at the cost of fewer open ones.
+  session, over a Novice world's 1,048,576 block columns, scratch probes over four worlds' 1,048,576, and the unit
+  tests): covered air 2.1 to 6.1 % of the land ground, at a median 20 to 23 blocks down; 0.2 to 0.7 caves per
+  10,000 block columns (3.1 to 4.9 before step W7b), 23 to 100 % of them open; 0.18 to 0.87 % of the land's block
+  columns open (1.3 to 2.8 % before), in 35 to 157 mouths per 1,048,576 block columns, a mouth's opening a median
+  52 to 55 block columns, the largest 75 to 153. Ore 0.027 to 0.041 per block column, more than the official
+  worlds' as the owner asked: 26 to 37 % on the ground, 12 to 27 % in the caves' walls, the rest buried; per
+  1,000 block columns 0.53 to 0.62 clusters on the ground, 1.1 to 3.1 on cave walls, 2.3 to 3.0 buried.
+- **The mouths before step W7b**: kept wide up to the surface (step W6), the caves opened 10 to 13 % of the land's
+  block columns, and on the owner's rig the real client's player walked into a pit 18 blocks deep 60 blocks from
+  the spawn; narrowed to 0.6 of their width at the surface they opened 1.3 to 2.8 %, and the owner's playtest
+  found them still too many, often only a dent in the grass, and dropping straight like a ravine. A first try of
+  step W7b sloped a funnel 6 blocks deep over the tunnel at sparse places; on the rig the player walked down its
+  rim and fell 30 blocks into the hall under it, so the mouth became a passage down to the cave's floor. On the
+  rig (2026-10-26) the real client's player walked into a mouth and down its passage, 6 blocks down over 6 along.
 - **The drop**: breaking an ore gives its breaker one of the item of its model's name (`drops::of_cell`, called
   by `Registry::break_block` once the block goes, through gear's `Registry::drop_loot`). That the model names the
   item is INFERRED, and the count is ours until a capture shows a mined ore (worlds-plan.md section 4, step 7):
-  one a block. The star ore and the models without an item give nothing.
+  one a block. The star ore and the models without an item give nothing; no ore value is new since step W6.
 - A cave's cells are air for the instance as for the client (`AdventureGround::solid`); under an opening a
-  column's top is its shaft's bottom (`AdventureGround::top_solid`).
+  column's top is its shaft's bottom, over surface ore its top cell (`AdventureGround::top_solid`).
 
-The ground's version is 5 (`adventure/5`).
+The ground's version is 6 (`adventure/6`).
 
 ### What stays ours
 
@@ -572,17 +609,23 @@ name (research/w3-world-data-and-content.md section 5), stay out.
 
 ### Cost
 
-In a release build with the install's 86 decorations: a column made in 1.43 ms and encoded in 0.52 ms, about
-1.8 KB. The caves' samples are kept per column, and a cell read alone costs one column's profile and its lattice
-cell's samples.
+In a release build with the install's 86 decorations: a column made in 1.3 to 1.5 ms and encoded in 0.49 ms,
+about 1.4 KB. The caves' samples are kept per column, and a cell read alone costs one column's profile and its
+lattice cell's samples. A mouth is found once, from its spot's profile and at most 38 samples down its column,
+and kept with the ground's mouths found so far (without that, columns among the cave regions took 2.4 ms).
 
 ### Tests
 
 trove-world, synthetic: over 144 map columns of a Master and a Novice world, caves only in the biomes that have
-them, above the floor, within their depth, away from the spawn and the shore, covered air of light 0 and shafts
-open up to the sky; ore under the surface, of a model the client knows, of the tier's values; covered air 1 to
-10 % of the land ground, ore 0.004 to 0.03 per block column, openings, and nothing grown on them; the tier's and
-biome's ore values; a cell read alone as its column holds it, down to the floor, through caves and ore; the
-spawn's ground uncarved; the column model's cave air, ore block and opening. trove-world, the registry: an ore
-broken goes to its breaker's inventory as its item, stone gives nothing. trove-tools: the private measurement and
-its synthetic twin, which finds the ore the columns hold, dark covered air at a few per cent and open caves.
+them, above the floor, away from the spawn and the shore, on ground high enough, within their depth and under their
+roof but in a mouth's passage, covered air of light 0 and mouths open up to the sky; ore of a model the client
+knows, of the tier's values, fire in the higher tier's veins, a tenth or more of it on the ground, resting on it,
+and a twentieth or more on the caves' walls; covered air 0.5 to 10 % of the land ground, ore 0.006 to 0.05 per
+block column, openings under a fiftieth of the land, and nothing grown on them; along 20 mouths of each world from
+its cave's floor up, ground under the feet and two cells of air over them, but where another mouth crosses, until
+it leaves the ground open to the sky, where a cell read alone matches its column; the tier's and biome's ore
+values; a cell read alone as its column holds it, down to the floor, through caves and ore; the spawn's ground
+uncarved; the column model's cave air, ore block and opening. trove-world, the registry: an ore broken goes to its
+breaker's inventory as its item, stone gives nothing. trove-tools: the private measurement and its synthetic twin,
+centred on a cave's mouth, which finds the ore the columns hold, on the ground and in the caves' walls too, dark
+covered air at a few per cent and open caves.

@@ -17,7 +17,7 @@
 //! | `PlayerSpawned` | `WORLD_PLAYER_FULL_DATA` ([`protocol::player_full_data_of`]) with the entity the hub entry builds for the others of the player ([`HubEntry::others_entity`]: its own entity without what only its owner gets), for its name, class, position, facing, current health, the ability ids its own entity got and the local account id it carries; nothing for a class without a wire number | world, reliable | OBSERVED message; the entity inside INFERRED |
 //! | `PlayerDespawned` | `WORLD_PLAYER_REMOVED` 0x0AA401B5 ([`protocol::player_removed`]) | world, reliable | OBSERVED |
 //! | `PlayerMoved` | `WORLD_ENTITY_UPDATE` with the transform component ([`protocol::transform_update`]) of a player another has just come into range of: where it stands and faces. The mover's own update is its tick's (the host's module docs) | world, lossy | OBSERVED |
-//! | `ClassChanged` | `WORLD_ENTITY_UPDATE` ([`protocol::entity_update`]) with the components the hub entry builds for the others of the switch ([`HubEntry::class_change_components`]: the class switch without what only its owner gets), the abilities with the ids its own entity holds, in the order of the official update ([`class_switch_update`], [`CLASS_CHANGE_ORDER`]); never a `SetClass`. A switch and a class bought in the store go alike ([`WorldHost::switch_class`], [`WorldHost::purchase_class`]). For the new class every entity its own entity embeds gets a fresh id from the counter, the class's abilities and weapon among them, and the switch reports the ids for the switcher's own update ([`ClassSwitch::ids`]). The switcher gets [`protocol::class_switch_reply`] and its own update from its connection (`crate::world::game`) | world, reliable | OBSERVED messages and order; the update's content INFERRED |
+//! | `ClassChanged` | nothing here: the host sends a switch's changes itself to the players the event names ([`WorldHost::switch_class`], [`WorldHost::purchase_class`]): a `WORLD_ENTITY_UPDATE` ([`protocol::entity_update`]) of what the switch changed in place ([`HubEntry::changes`]: the bar's delta of the class's items, each new one with a fresh id, every other item kept with its slot and id, the bindings' delta, the animation set, the rig, the head's scale and their view of the class progression), in the order of the official update ([`class_switch_update`], [`CLASS_CHANGE_ORDER`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] and its own update ([`ClassSwitch::own`]) from its connection (`crate::world::game`) | world, reliable | OBSERVED messages, order and which items stay (every switch of the goldens); the rest of the update's content INFERRED |
 //! | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk ([`build::block_changes`]), the cells as the world shows them ([`WorldHost::cells_at`]), several in a frame of up to [`build::MAP_FRAME_BYTES`] | map data, reliable | OBSERVED message; the lists INFERRED (H-A) |
 //! | `BlockDamaged` | `MAPDATA_BLOCK_DAMAGE` with the amount, the tool's power ([`build::BLOCK_TOOL_POWER`]) and the hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED form (s1-gameplay-messages section 6; mining.md section 1.5) |
 //! | `BlockRegrown` | `MAPDATA_BLOCK_DAMAGE` with the negative damage, without power or hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED (s1-gameplay-messages section 6.2) |
@@ -45,7 +45,7 @@
 //! | `PlayerHurt` that kills | the same, led for the victim's own client by `OnDeathSave` | world, reliable | the PS4 server stub's death capture (docs/research/ps4-stub.md section 4), INFERRED for PC |
 //! | `PlayerDied` | `PlayDyingEffects` and `OnPlayerDeath` on the player, then the death update ([`protocol::death_update`]); the victim's own client also gets `ShowDeathUI (true)` before `OnPlayerDeath`, which shows its death screen, in one frame | world, reliable | the stub's order and forms, INFERRED for PC; `ShowDeathUI` and what the death events do FACT (ps4-stub.md section 4) |
 //! | `Knockout` (`world.player_death: off`) | the health bar full, and for the victim's own client `SetHealthLocal` and `TeleportTo` the spawn, in one frame after its `PlayerHurt` | world, reliable | ours (docs/showcase.md, D11) |
-//! | `ExperienceGained` | to the others, after a level up: `ApplyLevelUpEffects (level, 0)` ([`protocol::apply_level_up_effects`]) and, when the level changes their view, an update of what it changes in place, every item kept with its id (`WorldHost::level_up_seen`, `HubEntry::changes`: the abilities it unlocks into their empty slots, the skin of the level); the own client's frames come from the host after the kill (`WorldHost::progress_made`): `GrantExperience (amount)`, then the class progression, or after a level up `ApplyLevelUpEffects` and the same changes with the class progression | world, reliable | the forms OBSERVED (S1's kill frames, s8-combat section 4; level ups on other players); the in-place update ours, after the official answer to `Equip`: a rebuild under fresh ids crashed the real client while an ability ran (FACT, docs/research/client-crashes.md) |
+//! | `ExperienceGained` | to the others, after a level up: `ApplyLevelUpEffects (level, 0)` ([`protocol::apply_level_up_effects`]) and, when the level changes their view, an update of what it changes in place (`WorldHost::level_up_seen`, `HubEntry::changes`: the abilities it unlocks as new items under fresh ids, every other item kept with its id, the skin of the level); the own client's frames come from the host after the kill (`WorldHost::progress_made`): `GrantExperience (amount)`, then the class progression, or after a level up `ApplyLevelUpEffects` and the same changes with the class progression | world, reliable | the forms OBSERVED (S1's kill frames, s8-combat section 4; level ups on other players); the in-place update ours, after the official answer to `Equip`: a rebuild under fresh ids crashed the real client while an ability ran (FACT, docs/research/client-crashes.md) |
 //! | `RespawnAllowed` | the respawn gate open ([`protocol::respawn_gate_open`]), to the dead player's own client, whose death screen's key then asks to respawn | world, reliable | FACT, the client's gate; when, ours |
 //! | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours |
 //! | `HealthRegenerated` | the health bar's update | world, lossy; reliable for the step to full health, which ends the updates | OBSERVED cadence (s8-mob-attacks section 5) |
@@ -53,6 +53,9 @@
 //! | `StatsChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of its stats 0x0E: the modifier keys that went, the entries that came and the map's size, the context when it changed ([`protocol::stats_update`]), to every player present | world, reliable | FACT fields, OBSERVED delta form (the `protocol::stats` module's docs) |
 //! | `InventoryChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container that changed, its size and the slots trove-world named, then the quick slots that followed ([`protocol::inventory_update`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED forms (docs/research/gear-inventory.md sections 2.6 and 3.1) |
 //! | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
+//! | `LootCollected` | in one frame, the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 at where the loot fell ([`protocol::loot_cube_spawn`]), its toss `SetVelocity` ([`protocol::set_velocity`]) and its collection by its owner, a `WORLD_ENTITY_UPDATE` of its own section's collector and flight time ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED forms (every cube of a mined ore in the capture of 2026-10-26; docs/research/gear-inventory.md section 5.5); one toss where the official server streamed a few, ours |
+//! | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
+//! | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys and counts ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
 //!
 //! The events about a player (`PlayerSpawned`, `PlayerDespawned`, `PlayerMoved`, `ClassChanged`,
 //! `PlayerHurt`, `PlayerDied`, `PlayerRespawned`, `Knockout`, `HealthRegenerated`,
@@ -283,15 +286,9 @@ impl WorldHost {
                 ),
                 Via::World(Delivery::Lossy),
             ),
-            WorldEvent::ClassChanged { entity, class } => match self.classes.wire(*class) {
-                Some(wire) => self
-                    .class_change(*entity, wire)
-                    .map_or_else(Vec::new, |update| one(update, world)),
-                None => {
-                    debug!(class = %class, "the class has no wire number; its change is not sent");
-                    Vec::new()
-                }
-            },
+            // The host sends a switch's changes itself, to the players this event names
+            // ([`WorldHost::switch_to`]): only it knows the player before the switch.
+            WorldEvent::ClassChanged { .. } => Vec::new(),
             // Block changes travel on the map-data connection ([`build`]).
             WorldEvent::BlocksChanged(changes) => {
                 let positions: Vec<[i32; 3]> =
@@ -579,6 +576,35 @@ impl WorldHost {
             }
             // The slots that changed, in place: trove-world gave the owner every one and the others
             // those of the containers they are shown.
+            // A cube of loot appears thrown up and flies to its owner, all in one frame; its
+            // removal follows its flight; the owner's notice a second after its first item.
+            WorldEvent::LootCollected(cube) => {
+                let at = [cube.at.x, cube.at.y, cube.at.z];
+                vec![(
+                    vec![
+                        protocol::loot_cube_spawn(
+                            cube.cube.0,
+                            cube.item.0,
+                            cube.owner.0,
+                            &cube.prefab,
+                            cube.count,
+                            at,
+                            cube.toss,
+                        ),
+                        protocol::set_velocity(cube.cube.0, cube.toss),
+                        protocol::loot_cube_collected(cube.cube.0, cube.owner.0, cube.flight),
+                    ],
+                    world,
+                )]
+            }
+            WorldEvent::LootGone { cube, at } => {
+                one(protocol::object_despawn(cube.0, [at.x, at.y, at.z]), world)
+            }
+            WorldEvent::LootNoticed { items } => {
+                self.members.get(&to).map_or_else(Vec::new, |member| {
+                    one(protocol::queued_text(member.entity.0, items), world)
+                })
+            }
             WorldEvent::InventoryChanged { player, update } => {
                 match protocol::inventory_update(player.0, update) {
                     Ok(Some(update)) => one(update, world),
@@ -771,30 +797,11 @@ impl WorldHost {
         let after = self.shown_profile(&self.view_of(entity)?, wire);
         let before = super::before_level_up(&after, progress, levels);
         let ids = self.own_ids(entity);
-        let changes = self.entry.changes(&before, &ids, &after, &ids)?;
+        let before_ids = self
+            .member_of(entity)
+            .and_then(|member| member.level_up_ids.clone())
+            .unwrap_or_else(|| ids.clone());
+        let changes = self.entry.changes(&before, &before_ids, &after, &ids)?;
         (!changes.others.is_empty()).then(|| class_switch_update(entity.0, changes.others))
-    }
-
-    /// What the other players get when `entity`'s player switches to the class `wire`: an update
-    /// of its entity with the components the hub entry builds for the others of the switch
-    /// ([`HubEntry::class_change_components`]) of the player as they see it
-    /// ([`WorldHost::shown_profile`]), the abilities with the ids its own entity holds (fresh for
-    /// the new class, [`ClassSwitch::ids`]), framed in the order of the official update
-    /// ([`class_switch_update`]). `None`, and the others are not told, when the builder fails (a
-    /// bug, logged) or builds no component.
-    fn class_change(&self, entity: EntityId, wire: i64) -> Option<RawMessage> {
-        let profile = self.view_of(entity).map_or_else(
-            || PlayerProfile::new("", wire, [0.0; 3]),
-            |view| self.shown_profile(&view, wire),
-        );
-        let Some(components) = self
-            .entry
-            .class_change_components(&profile, &self.own_ids(entity))
-            .filter(|components| !components.is_empty())
-        else {
-            debug!("the class switch's components for the others were not built; nobody is told");
-            return None;
-        };
-        Some(class_switch_update(entity.0, components))
     }
 }

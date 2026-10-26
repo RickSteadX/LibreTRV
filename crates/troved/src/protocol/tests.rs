@@ -1709,7 +1709,9 @@ fn made_up_world() -> WorldDefinition {
         biome: format!("biome/zq_{name}"),
         level: 2,
         lighting: "prefabs/zonelighting/zq".to_owned(),
+        music: format!("Set_State_mus_zq_{name}"),
         colour,
+        sprite: if name == "Edge" { 4 } else { 19 },
         on_map: name != "Edge",
         effects: String::new(),
         tags: if name == "Start" {
@@ -1788,6 +1790,11 @@ fn world_data_carries_the_world_definition() {
     assert_eq!(start.get(0, 4), Some(&Val::Int(1)));
     assert_eq!(start.get(0, 3), Some(&Val::Ints(vec![0, 0])));
     assert_eq!(start.get(0, 11), Some(&Val::Color(0xff20_a040)));
+    assert_eq!(start.get(0, 13), Some(&Val::Int(19)));
+    assert_eq!(
+        start.get(0, 5),
+        Some(&Val::Str("Set_State_mus_zq_Start".to_owned()))
+    );
     assert_eq!(start.get(0, 29), Some(&Val::Int(0)));
     let Val::Obj(desert) = &zones[3] else {
         panic!("a zone is an object");
@@ -1873,6 +1880,7 @@ fn world_data_reads_what_it_leaves_out_as_the_client_does() {
     assert_eq!(zone.rule.placement, Placement::Ring);
     assert_eq!((zone.rule.a, zone.rule.b, zone.rule.count), (0, 0, 1));
     assert_eq!(zone.colour, 0xff2a_c4b1);
+    assert_eq!((zone.sprite, zone.music.as_str()), (4, ""));
     assert!(zone.on_map);
     assert!(!zone.two_levels);
     // Another message, or a world object that does not parse, reads as nothing.
@@ -1910,6 +1918,12 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
         assert_eq!(made.name, zone.name);
         assert_eq!(made.level, 12);
         assert_eq!(made.two_levels, zone.biome == Biome::Giantlands);
+        // The map's colour, sprite and label, and the music, are the biome's; the sea's zones
+        // stay off the map's labels and sprites (step W7c).
+        assert_eq!(made.colour, zone.biome.colour());
+        assert_eq!(made.sprite, zone.biome.sprite());
+        assert_eq!(made.music, zone.biome.music());
+        assert_eq!(made.on_map, zone.biome != Biome::Sea);
     }
     assert!(definition.scenario.zones.iter().any(|zone| zone.two_levels));
     // The layout the client computes is the recipe's, and the message reads back whole.

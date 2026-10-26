@@ -19,7 +19,7 @@ use trove_client::Event;
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_entity::{ComponentView, EntityView, UpdateView, Val};
+use trove_entity::{Change, ComponentView, EntityView, UpdateView, Val};
 use troved::reading;
 use troved::world::content::{HubEntry, OWN_COMPONENTS};
 
@@ -48,13 +48,33 @@ fn weapon_slot(class: i64) -> usize {
 /// The global slot 0x84 binds a slot type to, in `component`'s field 0 (an equipment body or
 /// delta).
 fn binding(component: &ComponentView<'_>, slot_type: usize) -> Option<i64> {
-    match component.get(0, 0) {
-        Some(Val::List(bindings)) => match bindings.get(slot_type) {
-            Some(Val::Int(global)) => Some(*global),
-            _ => None,
-        },
+    match elements(component)
+        .into_iter()
+        .find(|(t, _)| *t == slot_type)
+    {
+        Some((_, Val::Int(global))) => Some(global),
         _ => None,
     }
+}
+
+/// The elements of field 0 of `component`, by index: every one of a whole list, those a delta
+/// sets of a patch.
+fn elements(component: &ComponentView<'_>) -> Vec<(usize, Val)> {
+    if let Some(Val::List(items)) = component.get(0, 0) {
+        return items.into_iter().enumerate().collect();
+    }
+    component
+        .patch(0, 0)
+        .map(|patch| {
+            patch
+                .entries
+                .into_iter()
+                .map(|(index, change)| match change {
+                    Change::Replace(value) | Change::Update(value) => (index as usize, value),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The synthetic builder with the knight as the starter class, so that classes are owned; the
@@ -118,12 +138,9 @@ fn owned(component: &ComponentView<'_>) -> Vec<i64> {
 
 /// The ids of the entities the slots of an ability bar build from their prefabs, in slot order.
 fn prefab_ids(component: &ComponentView<'_>) -> Vec<i64> {
-    let Some(Val::List(slots)) = component.get(0, 0) else {
-        return Vec::new();
-    };
-    slots
+    elements(component)
         .iter()
-        .filter_map(|slot| match slot {
+        .filter_map(|(_, slot)| match slot {
             Val::Obj(obj) => match obj.get(0, 0) {
                 Some(Val::Prefab { id, .. }) => Some(*id),
                 _ => None,
@@ -285,8 +302,9 @@ async fn a_bought_class_rebuilds_the_built_player() {
     assert_eq!(replies(&tap), 0);
     assert!(class_updates(&tap, entity).is_empty());
 
-    // Bought: the grant's events, then the own update rebuilds the player in the ice mage, the
-    // class's components in the official update's order, with fresh ability ids.
+    // Bought: the grant's events, then the own update changes the player into the ice mage in
+    // place, the class's components in the official update's order: the bar's delta holds the
+    // class's abilities with fresh ids, every other item kept as it was.
     a.send_net_event(&purchase(ICEMAGE_PRODUCT)).await.unwrap();
     wait_for_record(&tap, "the bought class's own update", |_| {
         !class_updates(&tap, entity).is_empty()
@@ -306,6 +324,7 @@ async fn a_bought_class_rebuilds_the_built_player() {
     let bar = prefab_ids(bought.component(0x194).unwrap());
     assert!(!bar.is_empty());
     assert!(bar.iter().all(|id| !entry_bar.contains(id)), "fresh ids");
+    assert!(bar.len() < entry_bar.len(), "the generic abilities stay");
     // The weapon binding moves to the ice mage's weapon slot; the class inventory stays.
     assert_eq!(
         binding(bought.component(0x84).unwrap(), 0),
@@ -315,7 +334,7 @@ async fn a_bought_class_rebuilds_the_built_player() {
     switched(&mut a, ICEMAGE).await;
     assert_eq!(own_switches(&mut a, 200).await, [], "reported once");
 
-    // Owned now: a switch back to the knight and to the ice mage again each rebuild the class.
+    // Owned now: a switch back to the knight and to the ice mage again each change the class.
     for class in [STARTER, ICEMAGE] {
         a.switch_class(class).await.unwrap();
         switched(&mut a, class).await;

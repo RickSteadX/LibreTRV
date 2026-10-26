@@ -1,16 +1,17 @@
 //! A player's inventory in the registry, and the gear plan's seams with the worlds work: loot given
 //! to its owner ([`Registry::drop_loot`]) and the power rank ([`Registry::power_rank`]).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use trove_content::tables::{Equip, ItemCatalog, ItemDef, item_rarity, item_type, slot_type};
 use trove_store::{Store, WorldId, WorldKind};
 use trove_world::inventory::{QuickSlotMode, Trashed};
 use trove_world::{
-    ContainerKind, GrantError, Inventory, InventoryError, InventoryRefusal, InventoryRequest,
-    ItemStack, LootDrop, PlayerSeed, Position, Registry, SessionId, WorldContent, WorldError,
-    WorldEvent, WorldTarget,
+    ContainerKind, EntityId, GrantError, Inventory, InventoryError, InventoryRefusal,
+    InventoryRequest, ItemStack, LootDrop, PlayerSeed, Position, Registry, SessionId, WorldContent,
+    WorldError, WorldEvent, WorldTarget,
 };
 
 use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
@@ -24,6 +25,7 @@ fn items() -> ItemCatalog {
     let item = |path: &str, category: &str| ItemDef {
         category: category.into(),
         stackable: true,
+        name_key: format!("{}_name", path.rsplit('/').next().unwrap_or(path)),
         ..ItemDef::new(path)
     };
     let hat = ItemDef {
@@ -114,15 +116,121 @@ fn loot_goes_into_its_owners_inventory_and_others_see_the_bag() {
         }
         other => panic!("not an inventory change: {other:?}"),
     };
-    let own = to(&outcome.events, 1);
+    let changed = |session| -> Vec<WorldEvent> {
+        to(&outcome.events, session)
+            .into_iter()
+            .filter(|event| !matches!(event, WorldEvent::LootCollected(_)))
+            .collect()
+    };
+    let own = changed(1);
     assert_eq!(own.len(), 1);
     assert_eq!(
         containers(&own[0]),
         [ContainerKind::Adventure, ContainerKind::Build]
     );
-    let seen = to(&outcome.events, 2);
+    let seen = changed(2);
     assert_eq!(seen.len(), 1);
     assert_eq!(containers(&seen[0]), [ContainerKind::Adventure]);
+}
+
+#[test]
+fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    let alice_entity = joined_entity(&t.join(1, alice), 1);
+    t.join(2, bob);
+    let world = hub(&t.registry);
+    let standing = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    // Two blocks from where she stands: a flight of a tenth of a second.
+    let at = Position::new(standing.x + 2.0, standing.y, standing.z);
+    let now = Instant::now();
+    let outcome = t
+        .registry
+        .drop_loot(
+            world,
+            LootDrop {
+                owner: SessionId(1),
+                at,
+                items: vec![ItemStack::new(POTION, 3), ItemStack::new(POTION, 2)],
+            },
+            now,
+        )
+        .unwrap();
+    // A cube per stack, each with an item entity of its own, owned by Alice, flying the distance
+    // to her at 20 blocks a second; both players see each, before the inventory's change.
+    let cubes = outcome.cubes.clone();
+    assert_eq!(cubes.len(), 2);
+    let ids: BTreeSet<EntityId> = cubes.iter().flat_map(|c| [c.cube, c.item]).collect();
+    assert_eq!(ids.len(), 4);
+    let flight = 0.1;
+    for cube in &cubes {
+        assert_eq!((cube.owner, cube.prefab.as_str()), (alice_entity, POTION));
+        assert_eq!(cube.at, at);
+        assert!((cube.flight - flight).abs() < 1e-4, "{cube:?}");
+        let speed = cube.toss.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!(
+            (speed - 11.0).abs() < 1e-3 && cube.toss[1] > 0.0,
+            "{cube:?}"
+        );
+    }
+    assert_eq!((cubes[0].count, cubes[1].count), (3, 2));
+    for session in [1, 2] {
+        let events = to(&outcome.events, session);
+        assert_eq!(
+            events[..2],
+            [
+                WorldEvent::LootCollected(cubes[0].clone()),
+                WorldEvent::LootCollected(cubes[1].clone())
+            ]
+        );
+        assert!(matches!(events[2], WorldEvent::InventoryChanged { .. }));
+    }
+    // The cubes go to both players when their flight is over; Alice's notice a second after the
+    // first item, the two stacks of one item as one entry.
+    assert!(t.registry.tick(now).iter().all(|out| !matches!(
+        out.event,
+        WorldEvent::LootGone { .. } | WorldEvent::LootNoticed { .. }
+    )));
+    let later = now + Duration::from_secs_f32(flight + 0.01);
+    let gone: Vec<(SessionId, EntityId)> = t
+        .registry
+        .tick(later)
+        .into_iter()
+        .filter_map(|out| match out.event {
+            WorldEvent::LootGone { cube, at: gone_at } => {
+                assert_eq!(gone_at, at);
+                Some((out.to, cube))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gone.len(), 4);
+    let noticed: Vec<(SessionId, Vec<(String, u32)>)> = t
+        .registry
+        .tick(now + Duration::from_secs(1))
+        .into_iter()
+        .filter_map(|out| match out.event {
+            WorldEvent::LootNoticed { items } => Some((out.to, items)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        noticed,
+        [(SessionId(1), vec![("zq_potion_name".to_owned(), 5)])]
+    );
+    // Told once.
+    assert!(
+        t.registry
+            .tick(now + Duration::from_secs(3))
+            .iter()
+            .all(|out| !matches!(out.event, WorldEvent::LootNoticed { .. }))
+    );
 }
 
 #[test]

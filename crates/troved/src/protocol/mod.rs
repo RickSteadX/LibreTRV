@@ -85,6 +85,7 @@ mod auth;
 mod entities;
 mod events;
 mod inventory;
+mod loot;
 mod mapdata;
 mod stats;
 mod store;
@@ -128,6 +129,10 @@ pub use events::{
 pub use inventory::{
     container_body, container_delta, container_wire, empty_slot, equipment_change,
     inventory_update, quick_slots_body, slot_value,
+};
+pub use loot::{
+    LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,
+    queued_text,
 };
 pub use mapdata::{
     CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,

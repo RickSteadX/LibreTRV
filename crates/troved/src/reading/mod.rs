@@ -152,10 +152,12 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
                 biome: zone.text(1)?,
                 level: zone.int(2)?,
                 lighting: zone.text(6)?,
+                music: zone.text(5)?,
                 colour: match zone.get(11)? {
                     Val::Color(colour) => colour,
                     _ => return None,
                 },
+                sprite: zone.int(13)?,
                 on_map: zone.flag(14)?,
                 effects: zone.text(15)?,
                 tags: zone

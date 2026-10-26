@@ -257,7 +257,7 @@ pub use inventory::{
     ContainerKind, Inventory, InventoryChange, InventoryRefusal, InventoryUpdate, Item, ItemData,
     Slot,
 };
-pub use loot::{ItemStack, LootDrop, LootOutcome};
+pub use loot::{ItemStack, LootCube, LootDrop, LootOutcome};
 pub use mobs::{MobAttack, MobSeed, MobState, MobView, Ranged};
 pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};

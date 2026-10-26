@@ -805,10 +805,12 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
         ),
         Value::Pointer(Pointer::Null) => Val::Null,
         Value::Pointer(Pointer::Entity(entity)) => Val::Entity(owned(entity)),
-        Value::Pointer(Pointer::Other(payload)) => match prefab(payload) {
-            Some(prefab) => prefab,
-            None => return unreadable(flags),
-        },
+        Value::Pointer(Pointer::Other(payload)) => {
+            match prefab(payload).or_else(|| in_place(payload)) {
+                Some(pointer) => pointer,
+                None => return unreadable(flags),
+            }
+        }
         Value::Tagged { .. }
         | Value::VectorDelta { .. }
         | Value::MapDelta { .. }
@@ -1093,6 +1095,17 @@ fn prefab(payload: &[u8]) -> Option<Val> {
         .map(|(wire, body)| (wire, body.to_vec()))
         .collect();
     Some(Val::prefab_with(path, id, overrides))
+}
+
+/// A [`Val::Patch`] of a payload `01 00 [component*]`.
+fn in_place(payload: &[u8]) -> Option<Val> {
+    let rest = payload.strip_prefix(&[0x01, 0x00])?;
+    let changes = frame_run(rest)
+        .ok()?
+        .into_iter()
+        .map(|(wire, body)| (wire, body.to_vec()))
+        .collect();
+    Some(Val::Patch { changes })
 }
 
 #[cfg(test)]

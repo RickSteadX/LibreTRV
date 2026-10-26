@@ -12,10 +12,9 @@
 //! constructors and visitors. troved writes the fields below and leaves every other at the
 //! client's constructor default, since the reader leaves a field the stream lacks as it is (FACT,
 //! docs/research/protocol-map/encoding.md section 3). The official server writes every field
-//! (OBSERVED). Of those troved leaves out, the layout and the map read only a zone's f5, the name
-//! its markers show, and the scenario's f26 and f27, whose role is UNKNOWN and whose default (0, 0)
-//! S1's worlds hold too (FACT, w2 sections 1 to 5; OBSERVED); what the others do is UNKNOWN until
-//! a world is served (docs/worlds-plan.md W7).
+//! (OBSERVED). Of those troved leaves out, the layout and the map read only the scenario's f26 and
+//! f27, whose role is UNKNOWN and whose default (0, 0) S1's worlds hold too (FACT, w2 sections 1
+//! to 5; OBSERVED); what the others do is UNKNOWN.
 //!
 //! | Class | Field | troved writes | Basis |
 //! |---|---|---|---|
@@ -30,6 +29,7 @@
 //! | scenario | f10, f19 | the world mode, the display key | OBSERVED |
 //! | zone | f3, f4, f19 | the placement | FACT |
 //! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
+//! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
 //! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
 //!
 //! An adventure world of a tier gets its definition from its recipe
@@ -133,9 +133,14 @@ pub struct Zone {
     pub level: i32,
     /// f6: a `prefabs/zonelighting/...` path (OBSERVED form).
     pub lighting: String,
-    /// f11: the zone's colour on the map, the four bytes as the client keeps them.
+    /// f5: the zone's music, a state of the exe's music table (OBSERVED form,
+    /// `Set_State_mus_biome_<nn>`).
+    pub music: String,
+    /// f11: the zone's colour on the map, `0xRRGGBBAA` (OBSERVED form).
     pub colour: u32,
-    /// f14: whether the map colours and labels the zone.
+    /// f13: the zone's sprite on the map, a `KWorldMapSpriteType` (FACT, the exe's enum).
+    pub sprite: i32,
+    /// f14: whether the map labels the zone and marks it with its sprite (FACT, w2 section 5).
     pub on_map: bool,
     /// f15: a `prefabs/zonefx/...` path, or empty (OBSERVED forms).
     pub effects: String,
@@ -164,7 +169,9 @@ impl WorldDefinition {
                 biome: zone.biome_path(),
                 level: i32::from(zone.level.get()),
                 lighting: zone.lighting().to_owned(),
+                music: zone.music().to_owned(),
                 colour: zone.colour(),
+                sprite: zone.sprite(),
                 on_map: zone.on_map(),
                 effects: zone.weather().unwrap_or_default().to_owned(),
                 tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
@@ -284,9 +291,13 @@ impl Zone {
             .expect(IN_SCHEMA)
             .set(4, Val::Int(i64::from(rule.placement.mode())))
             .expect(IN_SCHEMA)
+            .set(5, Val::Str(self.music.clone()))
+            .expect(IN_SCHEMA)
             .set(6, Val::Str(self.lighting.clone()))
             .expect(IN_SCHEMA)
             .set(11, Val::Color(self.colour))
+            .expect(IN_SCHEMA)
+            .set(13, Val::Int(i64::from(self.sprite)))
             .expect(IN_SCHEMA)
             .set(14, Val::Bool(self.on_map))
             .expect(IN_SCHEMA)

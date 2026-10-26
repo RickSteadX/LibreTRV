@@ -1,0 +1,304 @@
+//! Loot cubes, entity kind 46, and the "+n" notice of what a player collected
+//! (docs/research/gear-inventory.md section 5): the spawn of a cube that collects itself, its
+//! collection, and `OnQueuedText`. Its removal is [`super::object_despawn`] and its toss
+//! [`super::set_velocity`].
+//!
+//! The cube's own section has no class in the component schema, so it is written here with
+//! trove-content's binfab writer, field by field, in the types the client reads (FACT, the loot
+//! class's visitor `0x14076bdd0`, section 5.1).
+
+use trove_codec::generated::exe_103_457 as wire;
+use trove_codec::{Message, RawField, RawMessage, RawValue};
+use trove_content::binfab::{Element, Field, Object, Pointer, Value, encode_sections};
+use trove_content::varint::{write_uleb, zigzag};
+use trove_entity::{EntityBuilder, UpdateBuilder};
+
+use super::entities::{cell_fields, entity_update, transform};
+use super::events::net_event_message;
+use crate::world::net_event::Param;
+
+/// The kind byte of a loot cube, entity kind 46 (OBSERVED: `5c` on every cube spawn of S1 and of
+/// the capture of 2026-10-26; FACT, the kind's factory `FUN_14076b1b0`).
+pub const LOOT_KIND_BYTE: u8 = 0x5c;
+
+/// The client's "+n" notice of items gained (OBSERVED, 48 in S1, 14 in the first adventure world
+/// of 2026-10-26).
+pub const QUEUED_TEXT: &str = "OnQueuedText";
+
+/// Field 4 of [`QUEUED_TEXT`], the component index the notice belongs to (OBSERVED: 84 on every
+/// one; FACT: the collection `FUN_14076b410` hands the item to the collector's component of index
+/// 0x54).
+pub const QUEUED_TEXT_COMPONENT_ID: u32 = 84;
+
+/// Section 1 field 1 of a cube: 1.1, as the client sets on a cube it makes (FACT, `FUN_14076aff0`;
+/// OBSERVED on every official cube); its meaning is UNKNOWN.
+const CUBE_F1: f32 = 1.1;
+
+/// Section 0 field 2 of an entity: 2, as on every stranger and every official cube (OBSERVED;
+/// meaning UNKNOWN, docs/research/protocol-map/player-build.md section 1).
+const ENTITY_S0_F2: i64 = 2;
+
+fn int(value: i64) -> Value<'static> {
+    Value::Varint(zigzag(value))
+}
+
+fn field(number: u64, value: Value<'_>) -> Field<'_> {
+    Field { number, value }
+}
+
+/// The payload of a custom pointer the client fills by building the prefab at `path` and giving
+/// it `id`: `00`, the path's uleb length and bytes, the zigzag id (FACT, the pointer reader
+/// `FUN_140762660`; docs/research/protocol-map/player-build.md section 2.2).
+fn prefab_pointer(path: &str, id: i64) -> Vec<u8> {
+    let mut payload = vec![0x00];
+    write_uleb(path.len() as u64, &mut payload);
+    payload.extend_from_slice(path.as_bytes());
+    write_uleb(zigzag(id), &mut payload);
+    payload
+}
+
+/// `WORLD_SPAWN_ENTITY {0: cube, 1: entity, 3/4/5: cell}`: a loot cube that collects itself, the
+/// form-B spawn of every official cube (OBSERVED, the cubes of a mined ore in the capture of
+/// 2026-10-26; gear-inventory.md section 5.5). The entity is of kind 46 with its own section (0x00)
+/// and its transform (0x2E) at `position` with the toss `velocity`; the client's constructor adds
+/// the cube's other components itself (FACT, `0x14076a570`: 0x7E, 0x60, 0x12, 0x2A, 0x0A, which
+/// the official spawn also carried). The own section: section 0 field 0 "" and field 2 2;
+/// section 1 field 0 the collector, 0 for none yet, field 1 1.1, field 2 the owner,
+/// field 4 the count, field 5 the item's prefab path, field 6 the item, built by the client from
+/// that prefab under the id `item`, field 7 true (it collects itself), field 8 its flight time,
+/// 0 until collected, and fields 9 to 13 at the client's defaults, every field the official cube
+/// carried (OBSERVED; the official item rode whole, an embedded entity of the item's prefab).
+#[must_use]
+#[allow(clippy::cast_possible_wrap)]
+pub fn loot_cube_spawn(
+    cube: u64,
+    item: u64,
+    owner: u64,
+    prefab: &str,
+    count: u32,
+    position: [f32; 3],
+    velocity: [f32; 3],
+) -> RawMessage {
+    let item_pointer = prefab_pointer(prefab, item as i64);
+    let own = encode_sections(&[
+        Object {
+            fields: vec![field(0, Value::Bytes(b"")), field(2, int(ENTITY_S0_F2))],
+        },
+        Object {
+            fields: vec![
+                field(0, Value::Fixed64(0)),
+                field(1, Value::Fixed32(CUBE_F1.to_bits())),
+                field(2, Value::Fixed64(owner)),
+                field(4, int(i64::from(count))),
+                field(5, Value::Bytes(prefab.as_bytes())),
+                field(6, Value::Pointer(Pointer::Other(&item_pointer))),
+                field(7, int(1)),
+                field(8, Value::Fixed64(0.0f64.to_bits())),
+                field(9, Value::Bytes(b"")),
+                field(10, Value::Bytes(b"")),
+                field(11, int(0)),
+                field(12, Value::Fixed32(1.0f32.to_bits())),
+                field(13, Value::Bytes(b"")),
+            ],
+        },
+    ]);
+    let mut entity = EntityBuilder::new(LOOT_KIND_BYTE, cube as i64);
+    entity.push_raw(0x00, own);
+    entity.push(&transform(position, Some(velocity), None));
+    let mut fields = vec![
+        RawField::new(0, RawValue::Varint(cube)),
+        RawField::bytes(1, entity.assemble()),
+    ];
+    fields.extend(cell_fields(3, position));
+    RawMessage {
+        type_id: wire::WorldSpawnEntity::TYPE_ID,
+        fields,
+    }
+}
+
+/// `WORLD_ENTITY_UPDATE {0: cube, 1: 0x00 delta}`: the cube flies to `collector` over `flight`
+/// seconds, section 1 field 0 the collector and field 8 the flight time (OBSERVED: the update of
+/// every official cube that collected itself, in the spawn's frame or 40 ms after it;
+/// gear-inventory.md section 5.3). The client moves it to the collector and hides it (FACT,
+/// `FUN_140280b00`).
+#[must_use]
+pub fn loot_cube_collected(cube: u64, collector: u64, flight: f32) -> RawMessage {
+    let delta = encode_sections(&[
+        Object::default(),
+        Object {
+            fields: vec![
+                field(0, Value::Fixed64(collector)),
+                field(8, Value::Fixed64(f64::from(flight).to_bits())),
+            ],
+        },
+    ]);
+    let mut run = UpdateBuilder::new();
+    run.push_raw(0x00, delta);
+    entity_update(cube, &[run.bytes()])
+}
+
+/// `OnQueuedText {0: own, 1: (string text), 4: 84}`: the client's "+n" notice of `items`, each
+/// an item's name key and how many. The text is an object whose field 0 is a vector of entries
+/// `{0: 0, 1: name key, 2: count, 3: 0.0, 4: 0, 5: "", 6: 0}` (OBSERVED, every notice of the
+/// first adventure world of 2026-10-26: field 1 the item's name key, which the item prefab's
+/// 0x62 field 1 holds, FACT; field 2 the count, summed over the item's cubes of the notice).
+#[must_use]
+pub fn queued_text(own: u64, items: &[(String, u32)]) -> RawMessage {
+    let entries = items
+        .iter()
+        .map(|(name_key, count)| {
+            Value::Object(Object {
+                fields: vec![
+                    field(0, int(0)),
+                    field(1, Value::Bytes(name_key.as_bytes())),
+                    field(2, int(i64::from(*count))),
+                    field(3, Value::Fixed32(0.0f32.to_bits())),
+                    field(4, int(0)),
+                    field(5, Value::Bytes(b"")),
+                    field(6, int(0)),
+                ],
+            })
+        })
+        .collect();
+    let text = encode_sections(&[Object {
+        fields: vec![field(
+            0,
+            Value::Vector {
+                items: entries,
+                element: Element::Composite(2),
+                header_extra: 0,
+            },
+        )],
+    }]);
+    net_event_message(
+        own,
+        QUEUED_TEXT,
+        &[Param::Text(trove_codec::Secret::new(text))],
+        QUEUED_TEXT_COMPONENT_ID,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use trove_content::binfab::{self, Value};
+    use trove_entity::{EntityView, UpdateView, Val};
+
+    use super::*;
+    use crate::world::net_event::parse_params;
+
+    #[test]
+    fn a_cube_spawns_whole_with_its_item_and_flies_to_its_collector() {
+        // Made-up values: cube 70000, its item 70001, owner 41, three of an ore.
+        let spawn = loot_cube_spawn(
+            70_000,
+            70_001,
+            41,
+            "item/crafting/ore_zq",
+            3,
+            [20.5, 33.5, -4.5],
+            [7.0, 7.0, 0.0],
+        );
+        assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
+        let fields: Vec<u32> = spawn.fields.iter().map(|f| f.num).collect();
+        assert_eq!(fields, [0, 1, 3, 4, 5]);
+        let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
+        let entity = binfab::parse_entity(blob).unwrap();
+        assert_eq!((entity.kind, entity.id), (LOOT_KIND_BYTE, 70_000));
+        let wires: Vec<u64> = entity.components.iter().map(|(w, _)| *w).collect();
+        assert_eq!(wires, [0x00, 0x2e]);
+        let own = binfab::parse_sections(entity.component(0x00).unwrap());
+        assert_eq!(own.failure, None);
+        let s0: Vec<u64> = own.sections[0].fields.iter().map(|f| f.number).collect();
+        assert_eq!(s0, [0, 2]);
+        let s1 = &own.sections[1];
+        let numbers: Vec<u64> = s1.fields.iter().map(|f| f.number).collect();
+        assert_eq!(numbers, [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+        assert_eq!(s1.get(0), Some(&Value::Fixed64(0)));
+        assert_eq!(s1.get(1), Some(&Value::Fixed32(1.1f32.to_bits())));
+        assert_eq!(s1.get(2), Some(&Value::Fixed64(41)));
+        assert_eq!(s1.get(4), Some(&Value::Varint(6)));
+        assert_eq!(
+            s1.get(5).and_then(Value::as_str),
+            Some("item/crafting/ore_zq")
+        );
+        assert_eq!(s1.get(7), Some(&Value::Varint(2)));
+        // The item, built by the client from its prefab under its own id.
+        let view = EntityView::parse_lenient(blob).unwrap();
+        assert!(matches!(
+            view.component(0x00).and_then(|c| c.get(1, 6)),
+            Some(Val::Prefab { path, id: 70_001, .. }) if path == "item/crafting/ore_zq"
+        ));
+        let transform = view.component(0x2e).unwrap();
+        assert_eq!(
+            transform.field(0),
+            Some(Val::Floats(vec![20.5, 33.5, -4.5]))
+        );
+        assert_eq!(transform.field(1), Some(Val::Floats(vec![7.0, 7.0, 0.0])));
+
+        // The collection: the own section's collector and flight time, alone.
+        let collected = loot_cube_collected(70_000, 41, 0.25);
+        assert_eq!(
+            collected.field(0).and_then(|f| f.value.as_int()),
+            Some(70_000)
+        );
+        let run = collected.field(1).unwrap().value.as_bytes().unwrap();
+        let update = UpdateView::parse_lenient(run).unwrap();
+        let wires: Vec<u64> = update.wires().collect();
+        assert_eq!(wires, [0x00]);
+        let delta = binfab::parse_sections_delta(update.component(0x00).unwrap().body());
+        let s1 = &delta.sections[1];
+        assert_eq!(s1.get(0), Some(&Value::Fixed64(41)));
+        assert_eq!(s1.get(8), Some(&Value::Fixed64(0.25f64.to_bits())));
+        assert_eq!(s1.fields.len(), 2);
+    }
+
+    #[test]
+    fn the_notice_names_each_item_and_its_count() {
+        let notice = queued_text(
+            41,
+            &[
+                ("$prefabs_item_zq_one_item_name".to_owned(), 1),
+                ("$prefabs_item_zq_two_item_name".to_owned(), 4),
+            ],
+        );
+        let event =
+            <wire::WorldNetEvent as trove_codec::typed::Message>::from_raw(&notice).unwrap();
+        assert_eq!(
+            (event.entity_id, event.event_name.as_str()),
+            (41, QUEUED_TEXT)
+        );
+        assert_eq!(event.event_constant, Some(QUEUED_TEXT_COMPONENT_ID));
+        let params = parse_params(&event.params.bytes).unwrap();
+        let [Param::Text(text)] = &params[..] else {
+            panic!("one string: {params:?}");
+        };
+        let doc = binfab::parse_sections(text.expose());
+        let Some(Value::Vector { items, .. }) = doc.sections[0].get(0) else {
+            panic!("a vector");
+        };
+        let entries: Vec<(String, u64)> = items
+            .iter()
+            .map(|item| {
+                let Value::Object(entry) = item else {
+                    panic!("an object");
+                };
+                let numbers: Vec<u64> = entry.fields.iter().map(|f| f.number).collect();
+                assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6]);
+                let Some(Value::Varint(count)) = entry.get(2) else {
+                    panic!("a count");
+                };
+                (
+                    entry.get(1).and_then(Value::as_str).unwrap().to_owned(),
+                    count / 2,
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("$prefabs_item_zq_one_item_name".to_owned(), 1),
+                ("$prefabs_item_zq_two_item_name".to_owned(), 4)
+            ]
+        );
+    }
+}

@@ -178,6 +178,44 @@ pub const STREAM_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 16..=512;
 /// ([`trove_world::Registry::columns_due`]).
 pub const COLUMNS_PER_FRAME: usize = 16;
 
+/// How map streaming paces the columns past a player's entry (the world host's `send_streamed`):
+/// none for `hold` after the player joins, then at most `batch` columns once every `period`, each
+/// still in a frame of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamPacing {
+    /// How long after the join no column streams.
+    pub hold: std::time::Duration,
+    /// How long after one streamed batch the next may go.
+    pub period: std::time::Duration,
+    /// Most columns in one batch.
+    pub batch: usize,
+}
+
+impl StreamPacing {
+    /// The official server's (OBSERVED, the capture of 2026-10-26, its five world entries, the
+    /// hub's and the adventure worlds' alike): its first streamed column 6.1 to 6.7 s after the
+    /// client's `WORLD_READY`, then a frame of columns about every 0.53 s, most of them 12 to 25
+    /// columns, at most 53.
+    pub const OFFICIAL: Self = Self {
+        hold: std::time::Duration::from_secs(6),
+        period: std::time::Duration::from_millis(530),
+        batch: 25,
+    };
+
+    /// At once and with every movement tick, [`COLUMNS_PER_FRAME`] a tick: troved's own tests.
+    pub const IMMEDIATE: Self = Self {
+        hold: std::time::Duration::ZERO,
+        period: std::time::Duration::ZERO,
+        batch: COLUMNS_PER_FRAME,
+    };
+}
+
+impl Default for StreamPacing {
+    fn default() -> Self {
+        Self::OFFICIAL
+    }
+}
+
 /// The hub's bounds while streaming is on, inclusive: wide enough to walk out; ours.
 pub const HUB_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 255, 4095]);
 
