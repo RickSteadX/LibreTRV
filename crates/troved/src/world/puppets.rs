@@ -207,6 +207,8 @@ pub(crate) enum PuppetAction {
     Wander { radius: f32 },
     /// Equip the first piece of the prefab `prefab` it holds, as the client's `EquipItem` asks.
     Equip { prefab: String },
+    /// Put the style `style` on (`on`) or take it off, as the collections window asks.
+    Style { style: String, on: bool },
 }
 
 /// Whom a following puppet walks after.
@@ -296,6 +298,8 @@ impl fmt::Display for PuppetAction {
             Self::Class { .. } => "class",
             Self::Wander { .. } => "wander",
             Self::Equip { .. } => "equip",
+            Self::Style { on: true, .. } => "style",
+            Self::Style { on: false, .. } => "unstyle",
         })
     }
 }
@@ -311,6 +315,8 @@ pub(crate) struct Puppets {
 struct Handle {
     commands: mpsc::Sender<Command>,
     view: Arc<Mutex<View>>,
+    /// What it was added as, for a move to another world ([`Puppets::relocate`]).
+    spec: PuppetSpec,
 }
 
 enum Command {
@@ -334,6 +340,36 @@ impl Puppets {
             )));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        self.add_as(shared, id, spec).await
+    }
+
+    /// Moves puppet `id` to `world`, as a world change moves a player: out of its world, then
+    /// into `world` at its spawn under the same id, account, name and visibility; reports it.
+    pub(crate) async fn relocate(
+        &self,
+        shared: &Arc<Shared>,
+        id: u32,
+        world: WorldId,
+    ) -> Result<PuppetReport, PuppetError> {
+        let mut spec = lock(&self.board)
+            .get(&id)
+            .map(|handle| handle.spec.clone())
+            .ok_or(PuppetError::NotFound(id))?;
+        spec.world = Some(world);
+        self.remove(id).await?;
+        let report = self.add_as(shared, id, spec).await?;
+        info!(puppet = id, world = %world, "puppet moved to another world");
+        Ok(report)
+    }
+
+    /// [`Puppets::add`] under the id `id`.
+    async fn add_as(
+        &self,
+        shared: &Arc<Shared>,
+        id: u32,
+        spec: PuppetSpec,
+    ) -> Result<PuppetReport, PuppetError> {
+        let kept = spec.clone();
         let session = SessionId(SESSION_BASE + u64::from(id));
         let entity = shared.next_entity_id();
         // Ids for what a built player's entity embeds, as a client's own entity gets them: the
@@ -427,6 +463,7 @@ impl Puppets {
             Handle {
                 commands,
                 view: Arc::clone(&view),
+                spec: kept,
             },
         );
         info!(puppet = id, account = %account, world = %world, entity, visible, "puppet added");
@@ -1203,6 +1240,17 @@ impl Puppet {
                     .map_err(|_| "troved is shutting down".to_owned())?
                     .map(Some);
             }
+            PuppetAction::Style { style, on } => {
+                let session = self.session;
+                return self
+                    .shared
+                    .store
+                    .call_world(move |store, world| world.style(store, session, &style, on))
+                    .await
+                    .map_err(|_| "troved is shutting down".to_owned())?
+                    .map(|()| Some(if on { "style on" } else { "style off" }.to_owned()))
+                    .map_err(|refusal| refusal.to_string());
+            }
         }
         Ok(None)
     }
@@ -1236,7 +1284,7 @@ impl Puppet {
             };
             let name = protocol::world_channel_name(
                 class,
-                protocol::wire_world_id(listener.assignment.world.0),
+                protocol::wire_world_id(listener.assignment().world.0),
             );
             let line = protocol::player_line(listener.id, &listeners.name, text, &name);
             if listener.post_line(line) {

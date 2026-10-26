@@ -837,6 +837,46 @@ impl fmt::Display for Emote {
     }
 }
 
+/// Longest style name `puppet.act` `style` takes, in characters; ours.
+pub const MAX_STYLE_CHARS: usize = 160;
+
+/// A style's name, as the game's loot pools name it (`puppet.act` `style`): the blueprint of its
+/// look (`zq_hat[Zq].blueprint`), or a banner's prefab path; 1 to [`MAX_STYLE_CHARS`] printable
+/// ASCII characters other than a space (the pools' names use `_ - . / [ ] & , \` besides letters
+/// and digits). troved knows which styles exist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct StyleName(String);
+
+impl StyleName {
+    /// Validates a style name.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidValue> {
+        let name = name.into();
+        if name.is_empty()
+            || name.len() > MAX_STYLE_CHARS
+            || !name.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(InvalidValue::new(format!(
+                "a style name has 1 to {MAX_STYLE_CHARS} printable ASCII characters and no space"
+            )));
+        }
+        Ok(Self(name))
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(StyleName);
+
+impl fmt::Display for StyleName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Longest class name `puppet.act` `class` takes, in characters.
 pub const MAX_CLASS_NAME_CHARS: usize = 32;
 
@@ -1472,6 +1512,17 @@ mod tests {
         }
         assert!(PrefabPath::new("a".repeat(MAX_PREFAB_CHARS)).is_ok());
         assert!(PrefabPath::new("a".repeat(MAX_PREFAB_CHARS + 1)).is_err());
+        for good in [
+            "ZQ_HAT_Style.blueprint",
+            "equipment/banner/zq-flag",
+            "zq_axe[Zq,Qz&Co].blueprint",
+        ] {
+            assert!(StyleName::new(good).is_ok(), "{good}");
+        }
+        for bad in ["", "zq hat.blueprint", "zq\u{e9}.blueprint"] {
+            assert!(StyleName::new(bad).is_err(), "{bad:?}");
+        }
+        assert!(StyleName::new("a".repeat(MAX_STYLE_CHARS + 1)).is_err());
         assert_eq!(
             serde_json::to_value(ContainerName::Chest3).unwrap(),
             json!("chest3")

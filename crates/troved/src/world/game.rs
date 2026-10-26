@@ -75,7 +75,7 @@ use super::host::{self, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate}
 use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
-use crate::sessions::{WorldGrant, WorldRefusal};
+use crate::sessions::{Session, WorldGrant, WorldRefusal};
 use crate::{printable, protocol, sleep_until_opt, type_name};
 
 /// Event names logged at info level per connection, the first time each is seen; later ones,
@@ -253,7 +253,9 @@ struct Entry {
 
 /// What the game connection needs while in game.
 struct Player<'a> {
-    shared: &'a Shared,
+    shared: &'a Arc<Shared>,
+    /// The login's session, for a world change (`crate::travel`).
+    login: Arc<Session>,
     instance: &'a Instance,
     context: crate::world::content::EntryContext,
     /// trove-world's handle for this world connection: its connection id, so that a later world
@@ -279,6 +281,7 @@ async fn in_game(
     let session = Arc::clone(&grant.session);
     let player = Player {
         shared,
+        login: Arc::clone(&session),
         instance,
         context: instance.entry(&session, entity),
         session: SessionId(conn_id),
@@ -299,6 +302,17 @@ async fn in_game(
         let step: Result<(), ConnError> = tokio::select! {
             () = grant.game.cancelled() => {
                 debug!("session ended or replaced; closing the world connection");
+                break;
+            }
+            transfer = grant.departure.wait() => {
+                // A world change: the transfer goes out, then the map data and this connection
+                // close (crate::travel).
+                if let Some(transfer) = transfer
+                    && let Err(error) = conn.send(&transfer).await
+                {
+                    log_end(&error);
+                }
+                info!("world change: the transfer went out; closing the world connection");
                 break;
             }
             () = shared.shutdown.cancelled() => break,
@@ -452,6 +466,11 @@ async fn enter(
     conn.send_all(&player.instance.entry.player_loaded_messages(&context))
         .await?;
     conn.send_all(&present).await?;
+    // An admin's world.tp to a place in this world.
+    if let Some(at) = player.login.take_arrival() {
+        conn.send(&protocol::teleport_to(player.entity.0, at))
+            .await?;
+    }
     info!(
         account = %player.account,
         entity = player.entity.0,
@@ -488,6 +507,10 @@ async fn net_event(
     };
     match event.event_name.as_str() {
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
+        net_event::ASSIGN_TO_HUB_WORLD => {
+            to_hub(player, "the game menu's hub entry").await;
+            Ok(())
+        }
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
         net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
         net_event::UNEQUIP_ITEM => {
@@ -499,6 +522,16 @@ async fn net_event(
             Ok(())
         }
         net_event::EQUIP => equip(player, entry, &event, &name).await,
+        net_event::UNEQUIP => unequip(player, entry, &event, &name).await,
+        net_event::EQUIP_APPEARANCE_SERVER | net_event::UNEQUIP_APPEARANCE_SERVER => {
+            let on = event.event_name == net_event::EQUIP_APPEARANCE_SERVER;
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            match params.first().and_then(text_param) {
+                Some(style) => put_style(player, entry, style, on).await,
+                None => note_event(entry, &name, "a style event without a name; ignored"),
+            }
+            Ok(())
+        }
         held if inventory::INVENTORY_EVENTS.contains(&held) => {
             inventory_event(player, entry, &event, &name).await;
             Ok(())
@@ -559,6 +592,11 @@ async fn game_action(
     if answer.respawn {
         entry.actions.post_respawn(player.shared, player.session);
     }
+    if let Some(mask) = answer.weapon_hidden {
+        entry
+            .actions
+            .post_weapon_hidden(player.shared, player.session, mask);
+    }
     for frame in &answer.own {
         conn.send_frame(frame).await?;
     }
@@ -608,7 +646,29 @@ async fn actions_due(
     for frame in entry.actions.due(&context) {
         conn.send_frame(&frame).await?;
     }
+    if entry.actions.take_recall() {
+        to_hub(player, "the recall").await;
+    }
     Ok(())
+}
+
+/// A world change of the player to the hub, asked for by `what` (the menu's hub entry, the
+/// recall); nothing in the hub itself, where the recall teleports instead.
+async fn to_hub(player: &Player<'_>, what: &'static str) {
+    if player.instance.world.kind == trove_store::WorldKind::Hub {
+        debug!(
+            what,
+            "a world change to the hub asked for in the hub; ignored"
+        );
+        return;
+    }
+    info!(account = %player.account, what, "world change to the hub");
+    let _ = crate::travel::change_world(
+        player.shared,
+        &player.login,
+        crate::travel::Destination::Hub,
+    )
+    .await;
 }
 
 /// `WORLD_COLUMN_REQUEST {0: x, 1: z}`: the client lacks the map column at that origin while it
@@ -866,6 +926,10 @@ async fn equip(
         note_event(entry, name, "Equip with a key that is no text; ignored");
         return Ok(());
     };
+    if kind == STYLE_KIND {
+        put_style(player, entry, key, true).await;
+        return Ok(());
+    }
     let session = player.session;
     match player
         .shared
@@ -878,6 +942,56 @@ async fn equip(
         Err(gone) => debug!(%gone, "Equip not done"),
     }
     Ok(())
+}
+
+/// The collection kind of the styles (`KCollectionType` 0, `EquipmentAppearance`).
+const STYLE_KIND: i64 = 0;
+
+/// A text parameter, as UTF-8.
+fn text_param(param: &net_event::Param) -> Option<String> {
+    match param {
+        net_event::Param::Text(text) => std::str::from_utf8(text.expose()).ok().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// `Unequip (int kind, string key)` on the collections: a style taken off for kind 0; troved's
+/// other kinds always hold one, so nothing else is taken off.
+async fn unequip(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    match (
+        params.first().and_then(net_event::Param::as_i64),
+        params.get(1).and_then(text_param),
+    ) {
+        (Some(STYLE_KIND), Some(style)) => put_style(player, entry, style, false).await,
+        _ => note_event(entry, name, "Unequip of a kind troved keeps; ignored"),
+    }
+    Ok(())
+}
+
+/// A style put on (`on`) or taken off through the world host ([`super::host::WorldHost::style`]),
+/// which answers the player and the others; a refusal changes nothing and is logged.
+async fn put_style(player: &Player<'_>, entry: &Entry, style: String, on: bool) {
+    if !entry.joined {
+        debug!("a style before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    match player
+        .shared
+        .store
+        .call_world(move |store, world| world.style(store, session, &style, on))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => debug!(%refusal, on, "a style refused"),
+        Err(gone) => debug!(%gone, "a style not put on"),
+    }
 }
 
 /// A `SetClass`: the class is switched through the world host, and the switcher gets the

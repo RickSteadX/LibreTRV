@@ -394,6 +394,46 @@ pub fn global_channel_join(channel: &str) -> RawMessage {
     .to_raw()
 }
 
+/// The game menu's hub entry, a net event on the own player (FACT, its sender `FUN_1408cc8e0`).
+pub const ASSIGN_TO_HUB_WORLD: &str = "AssignToHubWorld";
+
+/// `SD_ATLAS_JOIN` field 9, the data centre's location string: four bytes in S1 (OBSERVED,
+/// docs/research/w1-world-change-and-atlas.md section 3.1); a placeholder of our own.
+pub const ATLAS_LOCATION: &[u8] = b"test";
+
+/// `AUTH_SESSION_DATA` carrying `SD_ATLAS_JOIN`, the atlas's join of an item: field 0 its id, 1
+/// the account, 3 its level (left out at 0), 8 -1, 9 the location, 10 true, and 17 1 for an item
+/// of type 14, one of the atlas's other worlds (FACT, the atlas's builder; S1's form OBSERVED,
+/// w1 section 3.1).
+#[must_use]
+pub fn atlas_join(item_id: i32, account_id: u64, level: i32, other_world: bool) -> RawMessage {
+    msgs::AuthSessionData::wrap(msgs::SdAtlasJoin {
+        unknown_0: Some(item_id),
+        account_id: Some(account_id),
+        unknown_3: (level != 0).then_some(level),
+        unknown_4: (level != 0).then_some(level),
+        unknown_8: Some(-1),
+        unknown_9: Bytes::from_static(ATLAS_LOCATION),
+        unknown_10: Some(true),
+        unknown_17: other_world.then_some(1),
+        ..Default::default()
+    })
+    .to_raw()
+}
+
+/// `AUTH_SESSION_DATA` carrying `SD_JOIN_WORLD {0: 2}`, the atlas's join of its hub item (FACT,
+/// w1 section 3.2). Built from its fields: the typed form asks for a field 2 the atlas leaves out.
+#[must_use]
+pub fn hub_join() -> RawMessage {
+    let fields = [RawField::uint(0, 2)];
+    msgs::AuthSessionData {
+        body: trove_codec::EnvelopePayload::from_fields(&fields),
+        inner_type: Some(msgs::SdJoinWorld::TYPE_ID),
+        ..Default::default()
+    }
+    .to_raw()
+}
+
 // ---------------------------------------------------------------------------------------------
 // World assignment (NET_NM)
 // ---------------------------------------------------------------------------------------------
@@ -440,8 +480,9 @@ const MAX_QUOTED_ADDRESS: usize = 96;
 /// connection, and a host name is resolved once.
 ///
 /// A later `NM_WORLD_INFO` naming another address is a world change on the official server
-/// (login §6). This client reports it as [`crate::Event::WorldReassigned`] and stays where it is:
-/// world changes are not part of the test client yet (INFERRED choice).
+/// (login §6). After a `WORLD_TRANSFER` this client follows it with a new world login on the
+/// session's token ([`crate::Event::WorldChanged`]); without one it reports it as
+/// [`crate::Event::WorldReassigned`] and stays where it is (INFERRED choice).
 ///
 /// # Errors
 ///

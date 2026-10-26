@@ -228,6 +228,21 @@ pub struct WorldAssignment {
     pub world: Option<WorldSummary>,
 }
 
+/// Result of `world.tp`: where the player went.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldTravel {
+    /// The account.
+    pub account: AccountId,
+    /// The world it went to.
+    pub world: WorldSummary,
+    /// The point in it, when one was named; the spawn otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 3]>,
+    /// Whether it changed worlds (its client logs in to the new one); false for a teleport within
+    /// its world.
+    pub changed: bool,
+}
+
 /// [`WorldSummary::protection`] when absent: on, the official state.
 fn protection_default() -> bool {
     true

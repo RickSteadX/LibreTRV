@@ -526,9 +526,11 @@ fn puppet_error(error: PuppetError) -> AdminError {
     }
 }
 
-fn puppet_action(action: trove_admin::PuppetAction) -> PuppetAction {
+/// The puppet's own form of an admin's action; for a move to another world, the world, which the
+/// board moves it to ([`crate::world::puppets::Puppets::relocate`]).
+fn puppet_action(action: trove_admin::PuppetAction) -> Result<PuppetAction, WorldRef> {
     use trove_admin::PuppetAction as Admin;
-    match action {
+    Ok(match action {
         Admin::Goto { x, y, z } => PuppetAction::Goto { to: [x, y, z] },
         Admin::Teleport { x, y, z } => PuppetAction::Teleport { to: [x, y, z] },
         Admin::Face { yaw_degrees } => PuppetAction::Face { yaw_degrees },
@@ -566,7 +568,16 @@ fn puppet_action(action: trove_admin::PuppetAction) -> PuppetAction {
         Admin::Equip { prefab } => PuppetAction::Equip {
             prefab: prefab.as_str().to_owned(),
         },
-    }
+        Admin::Style { style } => PuppetAction::Style {
+            style: style.as_str().to_owned(),
+            on: true,
+        },
+        Admin::Unstyle { style } => PuppetAction::Style {
+            style: style.as_str().to_owned(),
+            on: false,
+        },
+        Admin::World { world } => return Err(world),
+    })
 }
 
 fn puppet_status(report: &PuppetReport) -> PuppetStatus {
@@ -823,6 +834,7 @@ impl Backend {
             }
             Request::WorldCreate(params) => self.create_world(actor, params).await,
             Request::WorldAssign(params) => self.assign_world(actor, params).await,
+            Request::WorldTp(params) => self.world_tp(actor, params).await,
             Request::WorldReset(params) => {
                 let (summary, removed) = self
                     .world(move |store, host| {
@@ -935,12 +947,19 @@ impl Backend {
             }
             Request::PuppetAct(params) => {
                 let name = params.action.name();
-                let report = self
-                    .shared
-                    .puppets
-                    .act(params.puppet, puppet_action(params.action))
-                    .await
-                    .map_err(puppet_error)?;
+                let report = match puppet_action(params.action) {
+                    Ok(action) => self.shared.puppets.act(params.puppet, action).await,
+                    Err(world) => {
+                        let world = self
+                            .store(move |store| resolve_world(store, &world))
+                            .await?;
+                        self.shared
+                            .puppets
+                            .relocate(&self.shared, params.puppet, world.id)
+                            .await
+                    }
+                }
+                .map_err(puppet_error)?;
                 info!(
                     puppet = report.id,
                     action = name,
@@ -1381,6 +1400,105 @@ impl Backend {
     }
 }
 
+impl Backend {
+    /// `world.tp`: `account`'s player, in a world, goes to the world named: within its own world
+    /// a `TeleportTo` the point (its spawn without one), to another a world change
+    /// ([`crate::travel`]) after which it stands at the point. Audited as `world.tp` naming the
+    /// account and the world by their local ids.
+    async fn world_tp(
+        &self,
+        actor: Actor,
+        params: trove_admin::WorldTpParams,
+    ) -> Result<Value, AdminError> {
+        let (account, world) = self
+            .store(move |store| {
+                let account = resolve_account(store, &params.account)?;
+                Ok((account, resolve_world(store, &params.world)?))
+            })
+            .await?;
+        let instance = self
+            .shared
+            .worlds
+            .all()
+            .into_iter()
+            .find(|instance| instance.world.id == world.id)
+            .ok_or_else(|| {
+                AdminError::invalid_state(format!(
+                    "world #{} {:?} is not served",
+                    world.id, world.name
+                ))
+            })?;
+        let session = self.shared.registry.in_world(account).ok_or_else(|| {
+            AdminError::invalid_state(format!("account #{} is not in a world", account.0))
+        })?;
+        let position = params.position;
+        let changed = session.assignment().world != world.id;
+        if changed {
+            session.set_arrival(position);
+            if let Err(code) = crate::travel::change_world(
+                &self.shared,
+                &session,
+                crate::travel::Destination::World(world.id),
+            )
+            .await
+            {
+                session.set_arrival(None);
+                return Err(AdminError::invalid_state(format!(
+                    "the world change was refused (NM_WORLD_INFO code {code})"
+                )));
+            }
+        } else {
+            let at = position.unwrap_or_else(|| {
+                let [x, y, z] = instance.spawn.map(|v| v as f32);
+                [x + 0.5, y, z + 0.5]
+            });
+            let told = self
+                .world(move |_, host| Ok(host.teleport(account, at)))
+                .await?;
+            if !told {
+                return Err(AdminError::invalid_state(format!(
+                    "account #{} is not in a world",
+                    account.0
+                )));
+            }
+        }
+        let note = format!("world:{}", world.id.0);
+        let written = self
+            .store(move |store| {
+                let target = format!("account:{}", account.0);
+                store.audit().record(
+                    actor,
+                    &AuditRecord {
+                        action: "world.tp",
+                        target: Some(&target),
+                        note: Some(&note),
+                        ..AuditRecord::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .await;
+        if let Err(error) = written {
+            error!(
+                code = error.code,
+                "the audit row of a world.tp could not be written"
+            );
+        }
+        let id = world.id;
+        let areas = self
+            .store(move |store| Ok(store.worlds().protected_areas(id)?.len()))
+            .await?;
+        let summary = world_summary(&world, areas, 0)
+            .ok_or_else(|| AdminError::internal("unexpected world kind"))?;
+        to_result(&trove_admin::results::WorldTravel {
+            account: admin_account(account),
+            world: summary,
+            position,
+            changed,
+        })
+    }
+}
+
 impl AdminBackend for Backend {
     async fn handle(
         &self,
@@ -1508,13 +1626,21 @@ mod tests {
         ] {
             let name = admin.name();
             assert_eq!(ours.to_string(), name);
-            assert_eq!(puppet_action(admin), ours, "{name}");
+            assert_eq!(puppet_action(admin), Ok(ours), "{name}");
         }
+        // A move to another world is the board's: the world comes back.
+        let world = WorldRef::Name("novice".parse().unwrap());
+        assert_eq!(
+            puppet_action(Admin::World {
+                world: world.clone()
+            }),
+            Err(world)
+        );
         // Every emote the API names has the client's number.
         for emote in trove_admin::Emote::ALL {
             assert_ne!(
                 puppet_action(Admin::Emote { emote }),
-                PuppetAction::Emote { emote: 0 },
+                Ok(PuppetAction::Emote { emote: 0 }),
                 "{emote}"
             );
         }

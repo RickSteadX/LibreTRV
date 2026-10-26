@@ -26,7 +26,7 @@ use trove_admin::{
     ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams,
     PuppetActParams, PuppetAddParams, PuppetParams, Request, WorldAssignParams, WorldCreateParams,
     WorldKind, WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
-    WorldResetParams, WorldUnprotectParams,
+    WorldResetParams, WorldTpParams, WorldUnprotectParams,
 };
 
 pub use cli::Cli;
@@ -312,6 +312,20 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::World(WorldCommand::Assign { account, world }) => {
             Request::WorldAssign(WorldAssignParams { account, world })
         }
+        Command::World(WorldCommand::Tp {
+            account,
+            world,
+            x,
+            y,
+            z,
+        }) => Request::WorldTp(WorldTpParams {
+            account,
+            world,
+            position: match (x, y, z) {
+                (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+                _ => None,
+            },
+        }),
         Command::World(WorldCommand::Reset { world, yes }) => {
             if !yes {
                 return Err(Failure::Usage(format!(
@@ -557,6 +571,7 @@ fn print_result(
         Request::WorldPvp(_) => show(out, err, value, render::world_pvp),
         Request::WorldProtection(_) => show(out, err, value, render::world_protection),
         Request::WorldAssign(_) => show(out, err, value, render::world_assigned),
+        Request::WorldTp(_) => show(out, err, value, render::world_travel),
         Request::WorldProtect(_) => show(out, err, value, render::area_added),
         Request::WorldUnprotect(_) => show(out, err, value, render::area_removed),
         Request::WorldAreas(_) => show(out, err, value, |out, list: &Vec<ProtectedArea>| {

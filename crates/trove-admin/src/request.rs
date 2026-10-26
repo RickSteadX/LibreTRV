@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::types::{
     Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName, DisplayName, Emote,
     EntityRef, GlyphAccountId, InvalidValue, MergeMode, MobName, PendingToken, PrefabPath,
-    WorldKind, WorldName, WorldRef, check_free_text,
+    StyleName, WorldKind, WorldName, WorldRef, check_free_text,
 };
 use crate::wire::AdminError;
 
@@ -51,7 +51,7 @@ pub const GEM_TIER_MAX: u32 = 999;
 pub const GEM_LEVEL_MAX: u32 = 100;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 32] = [
+pub const METHODS: [&str; 33] = [
     "status",
     "account.list",
     "account.allow",
@@ -73,6 +73,7 @@ pub const METHODS: [&str; 32] = [
     "world.pvp",
     "world.protection",
     "world.assign",
+    "world.tp",
     "puppet.add",
     "puppet.list",
     "puppet.status",
@@ -194,6 +195,10 @@ pub enum Request {
     /// [`WorldAssignment`](crate::results::WorldAssignment).
     #[serde(rename = "world.assign")]
     WorldAssign(WorldAssignParams),
+    /// `world.tp`: move a player in a world to another world, as a world change, or within its
+    /// world to a point; returns [`WorldTravel`](crate::results::WorldTravel).
+    #[serde(rename = "world.tp")]
+    WorldTp(WorldTpParams),
     /// `puppet.add`: put a puppet, a player troved runs itself for tests, into a world (the hub
     /// by default), playing an allowed local account that is not in a world; returns
     /// [`PuppetStatus`](crate::results::PuppetStatus). Puppets live in troved's memory only.
@@ -340,6 +345,19 @@ pub struct WorldAssignParams {
     /// The world its next logins go to; absent for the hub, as without an assignment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world: Option<WorldRef>,
+}
+
+/// Parameters of `world.tp`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldTpParams {
+    /// The account whose player moves; it must be in a world.
+    pub account: AccountRef,
+    /// The world it goes to.
+    pub world: WorldRef,
+    /// Where in that world, x, y and z; its spawn when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 3]>,
 }
 
 /// Parameters of `world.reset`.
@@ -585,6 +603,23 @@ pub enum PuppetAction {
         /// The piece's prefab.
         prefab: PrefabPath,
     },
+    /// Go to another world, as a world change takes a player there: out of its world, into the
+    /// other's at its spawn, keeping its id.
+    World {
+        /// The world, by id or name.
+        world: WorldRef,
+    },
+    /// Put a style over its gear, at its class and the style's item type, as the collections
+    /// window's `Equip (0, name)` does.
+    Style {
+        /// The style.
+        style: StyleName,
+    },
+    /// Take a style off its gear, as `UnequipAppearanceServer` does.
+    Unstyle {
+        /// The style.
+        style: StyleName,
+    },
 }
 
 /// The wire form [`PuppetAction`] decodes from. Its actions without arguments are empty structs
@@ -639,6 +674,15 @@ enum ActionWire {
     Equip {
         prefab: PrefabPath,
     },
+    World {
+        world: WorldRef,
+    },
+    Style {
+        style: StyleName,
+    },
+    Unstyle {
+        style: StyleName,
+    },
 }
 
 impl From<ActionWire> for PuppetAction {
@@ -661,6 +705,9 @@ impl From<ActionWire> for PuppetAction {
             ActionWire::Class { class } => Self::Class { class },
             ActionWire::Wander { radius } => Self::Wander { radius },
             ActionWire::Equip { prefab } => Self::Equip { prefab },
+            ActionWire::World { world } => Self::World { world },
+            ActionWire::Style { style } => Self::Style { style },
+            ActionWire::Unstyle { style } => Self::Unstyle { style },
         }
     }
 }
@@ -686,6 +733,9 @@ impl PuppetAction {
             Self::Class { .. } => "class",
             Self::Wander { .. } => "wander",
             Self::Equip { .. } => "equip",
+            Self::World { .. } => "world",
+            Self::Style { .. } => "style",
+            Self::Unstyle { .. } => "unstyle",
         }
     }
 
@@ -776,6 +826,7 @@ impl Request {
             Self::WorldPvp(_) => "world.pvp",
             Self::WorldProtection(_) => "world.protection",
             Self::WorldAssign(_) => "world.assign",
+            Self::WorldTp(_) => "world.tp",
             Self::PuppetAdd(_) => "puppet.add",
             Self::PuppetList => "puppet.list",
             Self::PuppetStatus(_) => "puppet.status",
@@ -820,6 +871,7 @@ impl Request {
             | Self::WorldPvp(_)
             | Self::WorldProtection(_)
             | Self::WorldAssign(_)
+            | Self::WorldTp(_)
             | Self::PuppetAdd(_)
             | Self::PuppetAct(_)
             | Self::PuppetRemove(_)
@@ -876,6 +928,10 @@ impl Request {
                 label: Some(label), ..
             }) => check_free_text("label", label),
             Self::PuppetAct(params) => params.action.check(),
+            Self::WorldTp(WorldTpParams {
+                position: Some(position),
+                ..
+            }) => check_position(position),
             Self::InventoryGrant(params) if !(1..=GRANT_MAX).contains(&params.count) => Err(
                 InvalidValue::new(format!("count must be between 1 and {GRANT_MAX}")),
             ),
@@ -1034,6 +1090,20 @@ pub(crate) fn quote_for_message(text: &str) -> String {
     quoted
 }
 
+/// Checks a `world.tp` position: three finite coordinates within [`PUPPET_COORDINATE_MAX`], as a
+/// puppet's teleport.
+fn check_position(position: &[f32; 3]) -> Result<(), InvalidValue> {
+    for (axis, value) in ["x", "y", "z"].into_iter().zip(position) {
+        if !(value.is_finite() && value.abs() <= PUPPET_COORDINATE_MAX) {
+            return Err(InvalidValue::new(format!(
+                "{axis} must be a finite coordinate between -{PUPPET_COORDINATE_MAX} and \
+                 {PUPPET_COORDINATE_MAX}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1137,6 +1207,15 @@ mod tests {
                     world: Some(WorldRef::Id(WorldId(2))),
                 }),
                 json!({"method": "world.assign", "params": {"account": 4, "world": 2}}),
+            ),
+            (
+                Request::WorldTp(WorldTpParams {
+                    account: AccountRef::Id(AccountId(4)),
+                    world: WorldRef::Id(WorldId(2)),
+                    position: Some([1.5, 90.0, -3.5]),
+                }),
+                json!({"method": "world.tp",
+                       "params": {"account": 4, "world": 2, "position": [1.5, 90.0, -3.5]}}),
             ),
             (
                 Request::WorldReset(WorldResetParams {
@@ -1381,6 +1460,7 @@ mod tests {
             "world.pvp",
             "world.protection",
             "world.assign",
+            "world.tp",
             "puppet.add",
             "puppet.act",
             "puppet.remove",
@@ -1670,6 +1750,24 @@ mod tests {
                 },
                 json!({"kind": "equip", "prefab": "equipment/zq_hat"}),
             ),
+            (
+                PuppetAction::World {
+                    world: WorldRef::Id(WorldId(2)),
+                },
+                json!({"kind": "world", "world": 2}),
+            ),
+            (
+                PuppetAction::Style {
+                    style: StyleName::new("zq_hat_style.blueprint").unwrap(),
+                },
+                json!({"kind": "style", "style": "zq_hat_style.blueprint"}),
+            ),
+            (
+                PuppetAction::Unstyle {
+                    style: StyleName::new("zq_hat_style.blueprint").unwrap(),
+                },
+                json!({"kind": "unstyle", "style": "zq_hat_style.blueprint"}),
+            ),
         ]
     }
 
@@ -1693,7 +1791,7 @@ mod tests {
             assert_eq!(decode_request(&line).unwrap(), (7, request));
             assert!(names.insert(kind), "{kind} sampled twice");
         }
-        assert_eq!(names.len(), 17, "every action is sampled");
+        assert_eq!(names.len(), 20, "every action is sampled");
 
         // A player to follow by name.
         assert_eq!(

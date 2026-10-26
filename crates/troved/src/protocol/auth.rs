@@ -165,7 +165,7 @@ pub fn net_nm(connection: u64, inner: impl Into<wire::NetNmInner>) -> RawMessage
 
 /// A chat channel the server joins the client to: `CHANNEL_JOIN {0: "<class>#<world id>",
 /// 1: "<class>"}` (OBSERVED, s2b-s7a section 3.2).
-fn channel_joined(connection: u64, class: &str, world_id: i64) -> RawMessage {
+pub(super) fn channel_joined(connection: u64, class: &str, world_id: i64) -> RawMessage {
     net_nm(
         connection,
         wire::ChannelJoin {

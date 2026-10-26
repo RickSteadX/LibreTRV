@@ -66,6 +66,11 @@ const fn same_name(a: &str, b: &str) -> bool {
 /// The event that switches the player's class (P1's hotkeys, msg §3.2).
 pub const SET_CLASS: &str = "SetClass";
 
+/// The game menu's hub entry, an event on the own player without parameters (FACT, its sender
+/// `FUN_1408cc8e0`, docs/research/w1-world-change-and-atlas.md section 3.3): outside the hub, a
+/// world change to the hub (`crate::travel`).
+pub const ASSIGN_TO_HUB_WORLD: &str = "AssignToHubWorld";
+
 /// Field 4 of `SetClass` and of the server's answers to it: 10, the class progression 0x14, the
 /// set's component of `SetClass` (P1 has it "from real captures", msg §3.2; OBSERVED,
 /// s1-gameplay-messages section 4.3).
@@ -203,8 +208,17 @@ pub const CANCEL_FISHING: &str = "CancelFishing";
 
 /// The client chose a collectable, `(int KCollectionType, string key)`, on the collections
 /// component 0x1BC (OBSERVED: kinds 2 mount, 5 magrider, 7 wings with their `collections/` keys,
-/// docs/research/s7-net-events.md section 8).
+/// docs/research/s7-net-events.md section 8); kind 0 puts a style on, its key the style's name
+/// (FACT, `FUN_14064e1e0`).
 pub const EQUIP: &str = "Equip";
+/// The client took a collectable off, `(int KCollectionType, string key)`, on 0x1BC (FACT, the
+/// component's net events); for kind 0, a style.
+pub const UNEQUIP: &str = "Unequip";
+/// A style put on, `(string name)`, on the styles component 0x1B6 (FACT, `FUN_1406cdbb0`).
+pub const EQUIP_APPEARANCE_SERVER: &str = "EquipAppearanceServer";
+/// A style taken off, `(string name)`, on 0x1B6 (FACT, `FUN_1406ce460`: the client sends it for
+/// the collections window's removal of a style).
+pub const UNEQUIP_APPEARANCE_SERVER: &str = "UnequipAppearanceServer";
 
 // ----- class levels and experience (trove_world::progress) -------------------------------------
 

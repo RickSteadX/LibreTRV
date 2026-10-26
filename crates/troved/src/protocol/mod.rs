@@ -64,9 +64,8 @@
 //! What this server never does: send `WORLD_XC_CHALLENGE` (docs/03 §2.5), invent a type id the
 //! schema does not have. Known gaps, documented instead of filled:
 //!
-//! - **Block edits, cornerstones and world changes have no wire binding.** trove-world handles
-//!   them, reachable through [`crate::world::ops::WorldOps`]; S7b and S7c find the messages
-//!   (docs/flows.md section 7). A world change request (`SD_ATLAS_JOIN`) is logged and ignored.
+//! - **Cornerstones have no wire binding.** trove-world handles them, reachable through
+//!   [`crate::world::ops::WorldOps`] (docs/flows.md section 8).
 //! - **Entities come from troved's builder.** The own player's `WORLD_LOCAL_PLAYER_LOADED` field
 //!   2 and the other players' entities are built by troved (`crate::world::content::PlayerBuilder`)
 //!   into the hub entry (`crate::world::content::HubEntry`), not taken from a capture.
@@ -89,6 +88,7 @@ mod loot;
 mod mapdata;
 mod stats;
 mod store;
+mod travel;
 mod world_data;
 mod world_login;
 
@@ -127,8 +127,9 @@ pub use events::{
     set_velocity, show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
 pub use inventory::{
-    container_body, container_delta, container_wire, empty_slot, equipment_change,
-    inventory_update, quick_slots_body, slot_value,
+    LookDelta, SlotOverrides, container_body, container_body_with, container_delta,
+    container_delta_with, container_wire, empty_slot, equipment_change, inventory_update,
+    quick_slots_body, slot_value,
 };
 pub use loot::{
     LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,
@@ -144,6 +145,10 @@ pub use store::{
     ABILITY_BAR_COMPONENT, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID, STORE_COMPONENT_ID,
     class_grant_reply, grant_complete, payment_methods, product_book_response, purchase_update,
     store_event,
+};
+pub use travel::{
+    TRANSFER_KIND, WORLD_ACCESS_DENIED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,
+    channel_left, world_change_notices, world_change_refused, world_transfer,
 };
 pub use world_data::{
     ADVENTURE_DISPLAY, ADVENTURE_MODE, HUB_MODE, NO_ZONE_LEVEL, SCENARIO_CLASS, Scenario,

@@ -105,6 +105,11 @@ pub(crate) struct Instance {
     /// map columns, an adventure world of a tier. Its map-data connections ask the host for the
     /// entry's map data (`crate::world::host::WorldHost::entry_map_data`).
     pub(crate) columns: bool,
+    /// The world's portal key, its `WORLD_DATA` f10, which a world change's `WORLD_TRANSFER`
+    /// names (OBSERVED, docs/research/w1-world-change-and-atlas.md section 2): an adventure
+    /// world's `adventureportal_zonelevel_<level>`, the hub's from its captured entry; empty
+    /// without one.
+    pub(crate) portal_key: String,
 }
 
 impl Instance {
@@ -235,6 +240,11 @@ impl WorldManager {
     ) -> Arc<Instance> {
         let entry = adventure_entry(&shared.hub_entry, &world, spawn);
         let columns = shared.column_world == Some(world.id) || world.tier.is_some();
+        let portal_key = entry
+            .descriptor()
+            .and_then(|descriptor| crate::reading::parse_world_data(&descriptor.to_raw()))
+            .map(|definition| definition.scenario_name)
+            .unwrap_or_default();
         let instance = Arc::new(Instance {
             world,
             slot,
@@ -244,6 +254,7 @@ impl WorldManager {
             clock: Arc::new(actions::WorldClock::new(shared.started)),
             entry,
             columns,
+            portal_key,
         });
         for listener in bound.listeners {
             let instance = Arc::clone(&instance);

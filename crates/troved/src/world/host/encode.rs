@@ -63,10 +63,9 @@
 //! ([`WorldHost::shown_to`]): a hidden puppet, its hits and its health stay among the puppets. A
 //! puppet has no map-data connection: what the table sends there does not reach it.
 //!
-//! Cornerstones and world changes are reachable as domain operations
-//! ([`WorldHost::place_cornerstone`] and the methods next to it, exposed through
-//! [`crate::world::ops::WorldOps`]) without a wire binding: their messages are unknown until S7c
-//! (docs/flows.md section 7).
+//! Cornerstones are reachable as domain operations ([`WorldHost::place_cornerstone`] and the
+//! methods next to it, exposed through [`crate::world::ops::WorldOps`]) without a wire binding:
+//! their messages are unknown until S7c (docs/flows.md section 8).
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
@@ -75,6 +74,12 @@ use trove_world::{EntityId, MobView, ObjectView, PlayerView, Progress, SessionId
 
 use super::mapdata::column_message;
 use super::{Delivery, Member, WorldHost};
+
+/// What each player's equip changed of its look, by its entity id: the overrides of its styled
+/// class inventory pieces and its look's deltas (`WorldHost::look_change`), worked out once before
+/// the equip's events are encoded for their recipients.
+pub(super) type Looks =
+    std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
 use crate::protocol;
 use crate::world::build;
 use crate::world::content::{HUB_TAG, MobCatalog, OwnIds, PlayerProfile};
@@ -245,7 +250,12 @@ impl WorldHost {
     /// order, each with the connection it takes and how it is delivered; none for an event without
     /// a wire form. The numbers of a hit go to the attacker's own client, a mob's damage dealt and
     /// what only a dying or respawning player is told to the victim's.
-    pub(super) fn encode(&self, event: &WorldEvent, to: SessionId) -> Vec<(Vec<RawMessage>, Via)> {
+    pub(super) fn encode(
+        &self,
+        event: &WorldEvent,
+        to: SessionId,
+        looks: &Looks,
+    ) -> Vec<(Vec<RawMessage>, Via)> {
         let own = |entity: EntityId| {
             self.members
                 .get(&to)
@@ -623,15 +633,18 @@ impl WorldHost {
                 update,
                 bindings,
                 stats,
-            } => match protocol::equipment_change(player.0, update, bindings, stats) {
-                Ok(Some(update)) => one(update, world),
-                Ok(None) => Vec::new(),
-                Err(error) => {
-                    // The deltas are checked by the protocol's tests; this is a bug.
-                    error!(%error, "an equipment change could not be built");
-                    Vec::new()
+            } => {
+                let (extra, look) = looks.get(&player.0).cloned().unwrap_or_default();
+                match protocol::equipment_change(player.0, update, bindings, stats, &extra, &look) {
+                    Ok(Some(update)) => one(update, world),
+                    Ok(None) => Vec::new(),
+                    Err(error) => {
+                        // The deltas are checked by the protocol's tests; this is a bug.
+                        error!(%error, "an equipment change could not be built");
+                        Vec::new()
+                    }
                 }
-            },
+            }
             // The modifiers that changed, by their keys, and the context when it changed.
             WorldEvent::StatsChanged { player, change } => {
                 match protocol::stats_update(player.0, change) {
@@ -705,7 +718,7 @@ impl WorldHost {
     }
 
     /// The session of `entity`'s player, when it is in a world.
-    fn session_of_entity(&self, entity: EntityId) -> Option<SessionId> {
+    pub(super) fn session_of_entity(&self, entity: EntityId) -> Option<SessionId> {
         self.members
             .iter()
             .find(|(_, member)| member.entity == entity)
@@ -726,7 +739,7 @@ impl WorldHost {
     /// the others' view keeps the slots of the containers they are shown). Of the classes it owns
     /// the profile names the active one: the host does not read them here, and only their owner
     /// gets them.
-    fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
+    pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let session = self.session_of_entity(view.entity);
         let health = session
@@ -754,6 +767,18 @@ impl WorldHost {
                     .unwrap_or_default(),
             )
             .with_inventory(inventory)
+            .with_unbound(
+                session
+                    .and_then(|session| self.registry.unbound_gear(session))
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+            .with_styles(
+                member
+                    .map(|member| member.styles.clone())
+                    .unwrap_or_default(),
+            )
+            .with_weapon_hidden(member.map_or(0, |member| member.weapon_hidden))
     }
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the

@@ -12,7 +12,7 @@ use trove_admin::{
     AUDIT_TAIL_MAX, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName,
     DEFAULT_SOCKET_PATH, DisplayName, Emote, EntityRef, GEAR_LEVEL_MAX, GEM_LEVEL_MAX,
     GEM_TIER_MAX, GRANT_MAX, GlyphAccountId, InvalidValue, MergeMode, MobName, PUPPET_SPAWN_MAX,
-    PendingToken, PrefabPath, PuppetAction, RARITY_MAX, WorldKind, WorldName, WorldRef,
+    PendingToken, PrefabPath, PuppetAction, RARITY_MAX, StyleName, WorldKind, WorldName, WorldRef,
 };
 
 const AFTER_HELP: &str = "\
@@ -335,6 +335,24 @@ pub enum WorldCommand {
         /// World id or name; the hub when omitted.
         world: Option<WorldRef>,
     },
+    /// Move a player in a world to another world (a world change: its client loads the new
+    /// world), or within its world to a point; at the world's spawn without one.
+    Tp {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// World id or name.
+        world: WorldRef,
+        /// East-west coordinate (with Y and Z).
+        #[arg(allow_negative_numbers = true, requires_all = ["y", "z"])]
+        x: Option<f32>,
+        /// Height.
+        #[arg(allow_negative_numbers = true, requires_all = ["x", "z"])]
+        y: Option<f32>,
+        /// North-south coordinate.
+        #[arg(allow_negative_numbers = true, requires_all = ["x", "y"])]
+        z: Option<f32>,
+    },
     /// Discard every block edit of a world. Requires --yes.
     Reset {
         /// World id or name.
@@ -561,6 +579,23 @@ pub enum ActionArg {
         #[arg(value_name = "PREFAB", value_parser = quiet::<PrefabPath>())]
         prefab: PrefabPath,
     },
+    /// Go to another world, as a world change takes a player there, keeping its id.
+    World {
+        /// World id or name.
+        world: WorldRef,
+    },
+    /// Put a style over its gear, at its class and the style's item type.
+    Style {
+        /// The style's name (its blueprint).
+        #[arg(value_name = "STYLE", value_parser = quiet::<StyleName>())]
+        style: StyleName,
+    },
+    /// Take a style off its gear.
+    Unstyle {
+        /// The style's name (its blueprint).
+        #[arg(value_name = "STYLE", value_parser = quiet::<StyleName>())]
+        style: StyleName,
+    },
 }
 
 impl From<ActionArg> for PuppetAction {
@@ -592,6 +627,9 @@ impl From<ActionArg> for PuppetAction {
             ActionArg::Class { class } => Self::Class { class },
             ActionArg::Wander { radius } => Self::Wander { radius },
             ActionArg::Equip { prefab } => Self::Equip { prefab },
+            ActionArg::World { world } => Self::World { world },
+            ActionArg::Style { style } => Self::Style { style },
+            ActionArg::Unstyle { style } => Self::Unstyle { style },
         }
     }
 }
@@ -909,6 +947,24 @@ mod tests {
             action(&["equip", "equipment/zq_hat"]).unwrap(),
             ActionArg::Equip {
                 prefab: PrefabPath::new("equipment/zq_hat").unwrap()
+            }
+        );
+        assert_eq!(
+            action(&["world", "novice"]).unwrap(),
+            ActionArg::World {
+                world: "novice".parse().unwrap()
+            }
+        );
+        assert_eq!(
+            action(&["style", "zq_hat_style.blueprint"]).unwrap(),
+            ActionArg::Style {
+                style: StyleName::new("zq_hat_style.blueprint").unwrap()
+            }
+        );
+        assert_eq!(
+            action(&["unstyle", "zq_hat_style.blueprint"]).unwrap(),
+            ActionArg::Unstyle {
+                style: StyleName::new("zq_hat_style.blueprint").unwrap()
             }
         );
         // A refused line or emote is not echoed back.

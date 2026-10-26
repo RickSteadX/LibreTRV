@@ -85,6 +85,9 @@ pub(crate) struct Machine {
     /// The `AUTH_RESP1` token as it stood when the world assignment arrived (P1 copies it then).
     world_token: Option<Secret<i64>>,
     assignment: Option<WorldAssignment>,
+    /// A `WORLD_TRANSFER` came: the world change it begins is under way until the new world's
+    /// login is in game, and the old world's connections closing does not end the session.
+    changing: bool,
     /// The chat channels the server joined, in order, without the ones it left.
     chat_channels: Vec<String>,
 
@@ -160,6 +163,7 @@ impl Machine {
             channel_request_sent: false,
             world_token: None,
             assignment: None,
+            changing: false,
             chat_channels: Vec::new(),
             world_requested: false,
             world_up: false,
@@ -216,6 +220,10 @@ impl Machine {
 
     pub(crate) fn ended(&self) -> bool {
         self.ended
+    }
+
+    pub(crate) fn account_id(&self) -> u64 {
+        self.identity.account_id()
     }
 
     pub(crate) fn own_entity(&self) -> Option<u64> {
@@ -427,6 +435,20 @@ impl Machine {
     ) -> Result<(), ClientError> {
         let in_game = self.in_game();
         let result = match conn {
+            // A world change closes the old world's connections (docs/flows.md section 7).
+            Conn::World | Conn::MapData if self.changing => {
+                if conn == Conn::World {
+                    self.world_up = false;
+                } else {
+                    self.mapdata_up = false;
+                }
+                self.push_event(Event::Disconnected {
+                    conn,
+                    reason: reason.to_owned(),
+                    session_ended: false,
+                });
+                Ok(())
+            }
             Conn::MapData => {
                 self.mapdata_up = false;
                 if !self.ack_ack {
@@ -526,6 +548,18 @@ impl Machine {
     ) -> Result<(), ClientError> {
         self.in_game_entity("column requests are sent in game only")?;
         self.send(Outgoing::ColumnRequest, choices::column_request(x, z), now);
+        Ok(())
+    }
+
+    /// Queues `message`, an `AUTH_SESSION_DATA` (an atlas join), on the AS connection (in game
+    /// only).
+    pub(crate) fn queue_session_data(
+        &mut self,
+        message: RawMessage,
+        now: Instant,
+    ) -> Result<(), ClientError> {
+        self.in_game_entity("session data is sent in game only")?;
+        self.send(Outgoing::SessionData, message, now);
         Ok(())
     }
 
@@ -672,6 +706,14 @@ impl Machine {
     }
 
     fn on_world_info(&mut self, info: &msgs::NmWorldInfo) -> Result<(), ClientError> {
+        // A result other than 0 refuses a world change; the client stays (FACT, the real client's
+        // handler, docs/research/w1-world-change-and-atlas.md section 6).
+        if let Some(code) = info.unknown_0.filter(|&code| code != 0)
+            && self.assignment.is_some()
+        {
+            self.push_event(Event::WorldChangeRefused { code });
+            return Ok(());
+        }
         let assignment = match choices::world_assignment(info) {
             Ok(assignment) => assignment,
             Err(text) if self.assignment.is_none() => {
@@ -700,6 +742,16 @@ impl Machine {
                     );
                 }
                 self.assignment = Some(assignment);
+            }
+            // After a WORLD_TRANSFER: the new world, logged in to with the session's token.
+            Some(_) if self.changing => {
+                self.push_event(Event::WorldChanged {
+                    address: assignment.address.to_string(),
+                    world_id: assignment.world_id,
+                    world_kind: assignment.world_kind,
+                });
+                self.assignment = Some(assignment);
+                self.reset_world();
             }
             Some(current) if current.address == assignment.address => {}
             Some(_) if self.in_game() => self.push_event(Event::WorldReassigned {
@@ -786,12 +838,67 @@ impl Machine {
                 ),
             }
             self.other(Conn::World, raw, bytes.len());
+        } else if id == msgs::WorldTransfer::TYPE_ID {
+            self.on_transfer(raw);
         } else if id == msgs::NetKeepalive::TYPE_ID {
             self.on_keepalive(Conn::World, now);
         } else {
             self.content(Conn::World, raw, bytes.len());
         }
         Ok(())
+    }
+
+    /// `WORLD_TRANSFER`: field 0 of 3 or 6 begins a world change, as the real client keeps the
+    /// transfer for its loading screen then (FACT `FUN_140440ed0`); other values are reported only.
+    fn on_transfer(&mut self, raw: &RawMessage) {
+        let Ok(transfer) = msgs::WorldTransfer::from_raw_with(raw, self.limits.parse_limits())
+        else {
+            self.note("a WORLD_TRANSFER that does not decode was ignored");
+            return;
+        };
+        if matches!(transfer.unknown_0, Some(3 | 6)) {
+            self.changing = true;
+            self.push_event(Event::WorldTransfer {
+                from_kind: transfer.from_world_kind,
+                to_kind: transfer.to_world_kind,
+                portal_key: transfer.portal_key,
+            });
+        } else {
+            self.other(Conn::World, raw, 0);
+        }
+    }
+
+    /// The world change's new world: every fact of the old world's login and map data goes, so
+    /// that the login stages run again from the world connection, with the session's token.
+    fn reset_world(&mut self) {
+        self.world_requested = false;
+        self.world_up = false;
+        self.whs_sent = false;
+        self.whs_accepted = false;
+        self.done_sent = false;
+        self.pre_seen = false;
+        self.wlogin_sent = false;
+        self.nonce = Secret::new(choices::session_nonce());
+        self.login_token = None;
+        self.world_data_seen = false;
+        self.world_data = None;
+        self.manifest = None;
+        self.ready_at = None;
+        self.ready_due = false;
+        self.joins_sent = false;
+        self.ready_sent = false;
+        self.entity = None;
+        self.position = None;
+        self.containers.clear();
+        self.last_movement = None;
+        self.pending_class = None;
+        self.mapdata_requested = false;
+        self.mapdata_up = false;
+        self.pla_sent = false;
+        self.ack_ack = false;
+        self.map_data_seen = false;
+        self.login_messages = 0;
+        self.current = Stage::WorldConnect;
     }
 
     fn on_mapdata(
@@ -1124,6 +1231,9 @@ impl Machine {
             }
             tracing::debug!(stage = %self.current, at_ms = at, "stage reached");
             self.current = self.current.next();
+            if self.current == Stage::InGame {
+                self.changing = false;
+            }
             self.stage_started = now;
             if self.current <= self.allowed {
                 self.start_current(now);

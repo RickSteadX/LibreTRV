@@ -331,6 +331,10 @@ impl Session {
             let (conn, target) = match action {
                 Connect::As => (Conn::As, self.as_target.clone()),
                 Connect::World(address) => {
+                    // A world change's new world: the old world's connections, if the server has
+                    // not closed them yet, go first.
+                    self.drop_connection(Conn::World);
+                    self.drop_connection(Conn::MapData);
                     // A world address comes from the server: it passes the guard before any
                     // connection attempt, and a host name is resolved exactly once.
                     let target =
@@ -550,6 +554,67 @@ impl Session {
     /// As [`Session::send_net_event`].
     pub async fn switch_class(&mut self, class: i64) -> Result<(), ClientError> {
         self.send_net_event(&NetEvent::set_class(class)).await
+    }
+
+    /// Joins an atlas item, as the atlas's enter button does: `SD_ATLAS_JOIN` on the AS
+    /// ([`choices::atlas_join`]), `item_id` and `level` the item's, `other_world` for an item of
+    /// type 14. The server answers with a world change ([`Event::WorldTransfer`], then
+    /// [`Event::WorldChanged`], after which [`Session::login`] enters the new world) or a refusal
+    /// ([`Event::WorldChangeRefused`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn join_atlas(
+        &mut self,
+        item_id: i32,
+        level: i32,
+        other_world: bool,
+    ) -> Result<(), ClientError> {
+        let account = self.machine.account_id();
+        self.send_session_data(choices::atlas_join(item_id, account, level, other_world))
+            .await
+    }
+
+    /// Joins the atlas's hub item: `SD_JOIN_WORLD {0: 2}` on the AS ([`choices::hub_join`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn join_hub(&mut self) -> Result<(), ClientError> {
+        self.send_session_data(choices::hub_join()).await
+    }
+
+    /// Asks for the hub as the game menu's hub entry does: the net event `AssignToHubWorld` on the
+    /// own player, without parameters or field 4 (FACT, docs/research/w1-world-change-and-atlas.md
+    /// section 3.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn request_hub(&mut self) -> Result<(), ClientError> {
+        let event = NetEvent {
+            name: choices::ASSIGN_TO_HUB_WORLD.to_owned(),
+            params: Vec::new(),
+            constant: None,
+        };
+        self.send_net_event(&event).await
+    }
+
+    async fn send_session_data(&mut self, message: RawMessage) -> Result<(), ClientError> {
+        if self.failed {
+            return Err(ClientError::Ended);
+        }
+        self.machine.queue_session_data(message, Instant::now())?;
+        let result = async {
+            self.seal_outgoing()?;
+            self.flush_all().await
+        }
+        .await;
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
     }
 
     /// Ends the session as the real client does when the game exits: the logout notice

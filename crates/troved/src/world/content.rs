@@ -40,6 +40,7 @@
 mod built;
 mod captured;
 mod entry;
+mod look;
 mod mobs;
 mod player;
 pub(crate) mod products;
@@ -60,6 +61,10 @@ pub use self::built::{
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
 pub use self::entry::{HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity};
+pub use self::look::{
+    GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, Part, Restyle, STYLE_SLOTS, Style, Worn,
+    default_appearance_type,
+};
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BASIC_ATTACK, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_HEALTH,
     MOB_SLOTS, MOB_STATS, MobCatalog, MobPrefab, MobRefusal,

@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use trove_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, HeldItem, ImportStatus, InventoryReport, MessageCount,
     PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldAssignment,
-    WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
+    WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary, WorldTravel,
 };
 
 /// Message names `puppet status` lists, most received first.
@@ -377,6 +377,31 @@ pub(crate) fn world_created(out: &mut dyn Write, world: &WorldSummary) -> io::Re
             world.kind,
             world.seed
         ),
+    }
+}
+
+/// `world tp`.
+pub(crate) fn world_travel(out: &mut dyn Write, travel: &WorldTravel) -> io::Result<()> {
+    let at = travel.position.map_or_else(
+        || "its spawn".to_owned(),
+        |[x, y, z]| format!("{x}, {y}, {z}"),
+    );
+    if travel.changed {
+        writeln!(
+            out,
+            "account {} goes to world {} {} at {at}; its client loads the world",
+            travel.account,
+            travel.world.id,
+            clean(&travel.world.name)
+        )
+    } else {
+        writeln!(
+            out,
+            "account {} teleported in world {} {} to {at}",
+            travel.account,
+            travel.world.id,
+            clean(&travel.world.name)
+        )
     }
 }
 

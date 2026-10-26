@@ -1,6 +1,7 @@
 //! World operations troved can carry out without a wire message for them: block edits,
-//! cornerstones and world changes stay domain-only until spikes S7b and S7c find their messages
-//! (docs/flows.md section 7), plus a few reads of the live world state.
+//! cornerstones and trove-world's own world change stay domain-only here until spikes S7b and S7c
+//! find their messages (docs/flows.md section 8), plus a few reads of the live world state. The
+//! world change the client takes is `crate::travel`'s (docs/flows.md section 7).
 //!
 //! Each operation runs trove-world's own path through the world host on the store thread, with
 //! the same checks, persistence and replication events a client message will trigger (events

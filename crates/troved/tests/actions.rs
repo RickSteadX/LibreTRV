@@ -54,6 +54,38 @@ async fn expect_action_update(conn: &mut Client) -> ActionUpdate {
     reading::parse_action_update(&message).expect("a conveyance or hide-mask update")
 }
 
+/// The next `actions` conveyance or hide-mask updates and `rigs` rig updates of `conn`, in whatever
+/// order they come: the world host's rig update goes after the action's own frames on the
+/// rider's connection, and between its relays on the others'.
+async fn updates_and_rigs(
+    conn: &mut Client,
+    actions: usize,
+    rigs: usize,
+) -> (Vec<ActionUpdate>, Vec<(Vec<u64>, Vec<u64>)>) {
+    let (mut updates, mut changes) = (Vec::new(), Vec::new());
+    while updates.len() < actions || changes.len() < rigs {
+        let message = conn.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+        match reading::parse_action_update(&message) {
+            Some(update) => updates.push(update),
+            None => changes.push(rig_change(&message)),
+        }
+    }
+    (updates, changes)
+}
+
+/// What an update of the rig alone does: the keys of the parts it removes and of those it puts in.
+fn rig_change(message: &RawMessage) -> (Vec<u64>, Vec<u64>) {
+    let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let update = trove_entity::UpdateView::parse(&run).unwrap();
+    let wires: Vec<u64> = update.components().iter().map(|c| c.wire()).collect();
+    assert_eq!(wires, [0x50]);
+    let parts = update.component(0x50).unwrap().patch(0, 1).unwrap();
+    (
+        parts.removed,
+        parts.entries.iter().map(|(key, _)| *key).collect(),
+    )
+}
+
 /// Two players in the hub, each told of the other.
 async fn two_players(harness: &Harness, glyphs: (u64, u64)) -> (Player, Player) {
     harness.allow_and_skip(glyphs.0, "Rider").await;
@@ -176,16 +208,19 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
         a.world.send(&message).await;
     }
     // The rider: 0xA2 kind 0 without the slot and the mask 1, then the mask, then the
-    // mount's CooldownComplete 0.6 s after the use.
+    // mount's CooldownComplete 0.6 s after the use; the world host's update taking the sword
+    // off its rig, from its key, comes between them in either order.
+    let (updates, rigs) = updates_and_rigs(&mut a.world, 2, 1).await;
     assert_eq!(
-        expect_action_update(&mut a.world).await,
+        updates[0],
         ActionUpdate {
             entity: a.entity,
             conveyance: Some((0, None)),
             hide_mask: Some(1),
         }
     );
-    assert_eq!(expect_action_update(&mut a.world).await.hide_mask, Some(1));
+    assert_eq!(updates[1].hide_mask, Some(1));
+    assert_eq!(rigs, [(vec![0], vec![])]);
     let (actor, name, component, params) = expect_event(&mut a.world).await;
     assert_eq!(
         (actor, name.as_str(), component),
@@ -208,17 +243,19 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
             vec![Param::Int64(4242)]
         )
     );
+    let (updates, rigs) = updates_and_rigs(&mut b.world, 2, 1).await;
     assert_eq!(
-        expect_action_update(&mut b.world).await,
+        updates[0],
         ActionUpdate {
             entity: a.entity,
             conveyance: Some((0, Some(12))),
             hide_mask: Some(1),
         }
     );
-    assert_eq!(expect_action_update(&mut b.world).await.hide_mask, Some(1));
+    assert_eq!(updates[1].hide_mask, Some(1));
+    assert_eq!(rigs, [(vec![0], vec![])]);
 
-    // Dismounting: on foot (-1), the mask cleared, to both.
+    // Dismounting: on foot (-1), the mask cleared, to both, and the sword back at its key.
     a.world
         .send(&client_event(
             a.entity,
@@ -232,8 +269,11 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
         conveyance: Some((-1, None)),
         hide_mask: Some(0),
     };
-    assert_eq!(expect_action_update(&mut a.world).await, off);
-    assert_eq!(expect_action_update(&mut b.world).await, off);
+    for conn in [&mut a.world, &mut b.world] {
+        let (updates, rigs) = updates_and_rigs(conn, 1, 1).await;
+        assert_eq!(updates, [off]);
+        assert_eq!(rigs, [(vec![], vec![0])]);
+    }
     a.world.stays_open(Duration::from_millis(200)).await;
     b.world.stays_open(Duration::from_millis(10)).await;
 }

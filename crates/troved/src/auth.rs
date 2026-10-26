@@ -50,7 +50,7 @@ use crate::server::Shared;
 use crate::sessions::{AccountInfo, AsGuard, Assignment, CompleteError, Phase, Session};
 use crate::token::Token;
 use crate::world::log_end;
-use crate::{printable, protocol, sleep_until_opt, type_name};
+use crate::{printable, protocol, sleep_until_opt, travel, type_name};
 
 /// Serves one AS connection.
 pub(crate) async fn serve(
@@ -65,7 +65,7 @@ pub(crate) async fn serve(
     drop(permit);
 }
 
-async fn run(shared: &Shared, stream: TcpStream, conn_id: u64) {
+async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
     let mut conn = Conn::new(stream, &shared.conn);
     debug!("connected");
     let deadline = Instant::now() + shared.timeouts.login;
@@ -358,13 +358,15 @@ enum Next {
 
 /// After the world assignment: keepalives, the world-login deadline, and whatever the client
 /// sends on the AS connection.
-async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
+async fn steady(shared: &Arc<Shared>, conn: &mut Conn, session: &Arc<Session>) {
     let period = shared.timeouts.keepalive;
     let mut keepalive = tokio::time::interval_at(Instant::now() + period, period);
     keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let world_deadline = Instant::now() + shared.timeouts.world_login;
-    // Lines from elsewhere in troved (a puppet's chat line), sent as they come.
+    // Lines from elsewhere in troved (a puppet's chat line), sent as they come, and a world
+    // change's frames.
     let mut lines = session.take_lines();
+    let mut travel = session.take_travel();
     loop {
         let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
         let awaiting = session.phase() == Phase::AwaitingWorld;
@@ -376,6 +378,7 @@ async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
             () = shared.shutdown.cancelled() => break,
             _ = keepalive.tick() => conn.send(&protocol::keepalive()).await.map(|()| Next::Stay),
             Some(line) = next_line(&mut lines) => conn.send(&line).await.map(|()| Next::Stay),
+            Some(frame) = next_line(&mut travel) => conn.send_frame(&frame).await.map(|()| Next::Stay),
             () = sleep_until_opt(idle) => {
                 info!("no data from the client within timeouts.idle; closing");
                 break;
@@ -403,8 +406,9 @@ async fn steady(shared: &Shared, conn: &mut Conn, session: &Arc<Session>) {
     }
 }
 
-/// The next line of [`Session::post_line`]; pending for ever without a queue or once it closed.
-async fn next_line(lines: &mut Option<mpsc::Receiver<RawMessage>>) -> Option<RawMessage> {
+/// The next line of [`Session::post_line`] or frame of [`Session::post_travel`]; pending for ever
+/// without a queue or once it closed.
+async fn next_line<T>(lines: &mut Option<mpsc::Receiver<T>>) -> Option<T> {
     match lines {
         Some(rx) => match rx.recv().await {
             Some(line) => Some(line),
@@ -415,7 +419,7 @@ async fn next_line(lines: &mut Option<mpsc::Receiver<RawMessage>>) -> Option<Raw
 }
 
 async fn on_message(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     conn: &mut Conn,
     session: &Arc<Session>,
     message: RawMessage,
@@ -461,9 +465,9 @@ async fn on_message(
 /// command is answered and any other is relayed ([`crate::chat`]), everything else is logged by
 /// inner type.
 async fn session_data(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     conn: &mut Conn,
-    session: &Session,
+    session: &Arc<Session>,
     envelope: &wire::AuthSessionData,
 ) -> Result<(), ConnError> {
     match envelope.inner_type {
@@ -492,8 +496,22 @@ async fn session_data(
             }
         }
         Some(wire::SdLoginFollowup::TYPE_ID) => debug!("another login follow-up; ignored"),
-        Some(wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID) => {
-            info!("world change request ignored: world changes are not implemented yet (S7c)")
+        Some(inner @ (wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID)) => {
+            // The atlas's join: a world change (crate::travel). Its fields are read raw, and only
+            // the item's kind and level; the account and location fields are not looked at.
+            let fields = travel::request_fields(envelope).unwrap_or_default();
+            let to = if inner == wire::SdAtlasJoin::TYPE_ID {
+                travel::atlas_destination(&fields)
+            } else {
+                travel::join_destination(&fields)
+            };
+            info!(session = session.id, to = ?to, "world change requested from the atlas");
+            match to {
+                Some(to) => {
+                    let _ = travel::change_world(shared, session, to).await;
+                }
+                None => travel::refuse(session, protocol::WORLD_NOT_FOUND),
+            }
         }
         Some(wire::SdSendChat::TYPE_ID) => {
             // The text is read for a command and relayed otherwise; it is never logged.

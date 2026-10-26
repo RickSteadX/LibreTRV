@@ -13,6 +13,8 @@
 //! Not yet: a gem slot's change, which patches its class's entry of the gem map and comes with the
 //! gem window (gear step 11).
 
+use std::collections::BTreeMap;
+
 use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val};
 use trove_world::inventory::{
     CLASS_COUNT, Container, ContainerKind, GEM_SLOTS, GearData, GemData, InventoryChange,
@@ -54,24 +56,35 @@ pub fn empty_slot() -> Val {
 ///
 /// [`BuildError`] when an override of the item's data does not fit its component, a bug here.
 pub fn slot_value(slot: &Slot) -> Result<Val, BuildError> {
+    slot_value_with(slot, &[])
+}
+
+/// [`slot_value`] with `extra` read over the item after its own values: the components of a
+/// style its class put over it (`crate::world::content` gives them).
+fn slot_value_with(slot: &Slot, extra: &[(u64, Vec<u8>)]) -> Result<Val, BuildError> {
     Ok(Val::Obj(
         Obj::new()
-            .with(0, item_pointer(&slot.item)?)
+            .with(0, item_pointer(&slot.item, extra)?)
             .with(1, Val::Int(i64::from(slot.count))),
     ))
 }
 
 /// The item, as the client builds it from its prefab with the item's own values over it (module
-/// docs).
-fn item_pointer(item: &Item) -> Result<Val, BuildError> {
+/// docs), then `extra`.
+fn item_pointer(item: &Item, extra: &[(u64, Vec<u8>)]) -> Result<Val, BuildError> {
     let id = i64::try_from(item.id.0).unwrap_or(i64::MAX);
-    let overrides = match &item.data {
+    let mut overrides = match &item.data {
         ItemData::Plain => Vec::new(),
         ItemData::Gear(gear) => gear_overrides(gear)?,
         ItemData::Gem(gem) => gem_overrides(gem)?,
     };
+    overrides.extend(extra.iter().cloned());
     Ok(Val::prefab_with(&item.prefab, id, overrides))
 }
+
+/// Components read over some slots' items after their own values, by local slot: a style's look
+/// over a class inventory piece (`crate::world::content`'s look of gear).
+pub type SlotOverrides = BTreeMap<usize, Vec<(u64, Vec<u8>)>>;
 
 /// A `ModData` object of `modifier` (its fields as the install's records hold them).
 fn modifier(modifier: &trove_content::tables::Modifier) -> Val {
@@ -146,12 +159,18 @@ fn gem_overrides(gem: &GemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     ])
 }
 
-/// The slots of `container`, each filled or empty.
-fn slots(container: &Container) -> Result<Vec<Val>, BuildError> {
+/// The slots of `container`, each filled or empty, `extra` over the items it names.
+fn slots(container: &Container, extra: &SlotOverrides) -> Result<Vec<Val>, BuildError> {
     container
         .slots()
         .iter()
-        .map(|slot| slot.as_ref().map_or_else(|| Ok(empty_slot()), slot_value))
+        .enumerate()
+        .map(|(at, slot)| match slot {
+            None => Ok(empty_slot()),
+            Some(slot) => {
+                slot_value_with(slot, extra.get(&at).map(Vec::as_slice).unwrap_or_default())
+            }
+        })
         .collect()
 }
 
@@ -161,11 +180,23 @@ fn slots(container: &Container) -> Result<Vec<Val>, BuildError> {
 ///
 /// [`BuildError`] when a body does not fit the client's class, a bug here.
 pub fn container_body(container: &Container) -> Result<Body, BuildError> {
+    container_body_with(container, &SlotOverrides::new())
+}
+
+/// [`container_body`] with `extra` read over the items of the slots it names.
+///
+/// # Errors
+///
+/// [`BuildError`] when a body does not fit the client's class, a bug here.
+pub fn container_body_with(
+    container: &Container,
+    extra: &SlotOverrides,
+) -> Result<Body, BuildError> {
     let kind = container.kind();
     let mut body = Body::new(container_wire(kind))?;
     match kind {
         ContainerKind::Gems => {
-            let all = slots(container)?;
+            let all = slots(container, extra)?;
             let entries = (0..CLASS_COUNT)
                 .map(|class| {
                     let first = gem_slot(class, 0).unwrap_or(0);
@@ -179,7 +210,7 @@ pub fn container_body(container: &Container) -> Result<Body, BuildError> {
             body.set(0, Val::Map(entries))?;
         }
         ContainerKind::Deleted => {
-            body.set_in(0, 0, Val::List(slots(container)?))?;
+            body.set_in(0, 0, Val::List(slots(container, extra)?))?;
             let notes: Vec<(u64, i64)> = (0..container.len())
                 .map(|at| {
                     container
@@ -204,7 +235,7 @@ pub fn container_body(container: &Container) -> Result<Body, BuildError> {
             )?;
         }
         _ => {
-            body.set(0, Val::List(slots(container)?))?;
+            body.set(0, Val::List(slots(container, extra)?))?;
         }
     }
     if !container.is_open() {
@@ -230,6 +261,18 @@ fn deleted_note(at: u64, reason: i64) -> Val {
 ///
 /// [`BuildError`] when a delta does not fit the client's class, a bug here.
 pub fn container_delta(change: &InventoryChange) -> Result<Option<Delta>, BuildError> {
+    container_delta_with(change, &SlotOverrides::new())
+}
+
+/// [`container_delta`] with `extra` read over the items it places in the slots it names.
+///
+/// # Errors
+///
+/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+pub fn container_delta_with(
+    change: &InventoryChange,
+    extra: &SlotOverrides,
+) -> Result<Option<Delta>, BuildError> {
     if change.container == ContainerKind::Gems {
         return Ok(None);
     }
@@ -241,7 +284,9 @@ pub fn container_delta(change: &InventoryChange) -> Result<Option<Delta>, BuildE
             Some(slot) if change.kept.contains(at) => {
                 Val::Obj(Obj::new().with(1, Val::Int(i64::from(slot.count))))
             }
-            Some(slot) => slot_value(slot)?,
+            Some(slot) => {
+                slot_value_with(slot, extra.get(at).map(Vec::as_slice).unwrap_or_default())?
+            }
         };
         delta.set_index_in(0, 0, count, *at as u64, value)?;
         if change.container == ContainerKind::Deleted {
@@ -319,13 +364,31 @@ pub fn inventory_update(
 /// table of 53, `trove_content::tables::SLOT_TYPE_COUNT`).
 const BINDINGS: u64 = trove_content::tables::SLOT_TYPE_COUNT as u64;
 
+/// What an equip changes of its player's look besides its containers (`crate::world::content`'s
+/// look of gear, docs/research/gear-items.md section 3.4): the rig's delta (0x50), the face's
+/// element of the hide flags (0x84 field 2: 8 under a helmet, else 0) and the head's delta (0xDC).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LookDelta {
+    /// The rig's delta, or `None` for no change.
+    pub rig: Option<Vec<u8>>,
+    /// The face's hide flags, or `None` for no change.
+    pub face_hide: Option<i64>,
+    /// The head's delta, or `None` for no change.
+    pub head: Option<Vec<u8>>,
+}
+
+/// The equipment slot type of the face, whose element of 0x84 field 2 a helmet sets (FACT,
+/// `FUN_1407c3fb0`).
+const FACE_SLOT: u64 = 5;
+
 /// The `WORLD_ENTITY_UPDATE` of the player `entity` that an equip or another change of its active
-/// class's gear makes (trove-world's `EquipmentChanged`): the changed containers' slots and the
-/// quick slots that followed, as [`inventory_update`] sends them, then the equipment's bindings
-/// it set, each 0x84 field 0's element of its slot type, then the stats' delta
+/// class's gear makes (trove-world's `EquipmentChanged`): the changed containers' slots, with
+/// `extra` over the class inventory's items it names (a style's look), then the rig's delta of
+/// `look`, the equipment's bindings it set (each 0x84 field 0's element of its slot type) with the
+/// face's hide element, the quick slots that followed, the head's delta and the stats' delta
 /// ([`super::stats_delta`]), in that order, as the others' equips came (OBSERVED,
-/// docs/research/gear-items.md section 3.4: 0x196, 0x1C0, 0x84, 0x0E, with the look's components
-/// between them that gear step 9 adds). `None` when nothing changed.
+/// docs/research/gear-items.md section 3.4: 0x196, 0x1C0, 0x50, 0x84, 0x5E, 0xDC, 0x0E). `None`
+/// when nothing changed.
 ///
 /// # Errors
 ///
@@ -335,17 +398,25 @@ pub fn equipment_change(
     update: &InventoryUpdate,
     bindings: &[(i64, i64)],
     stats: &trove_world::stats::StatChange,
+    extra: &SlotOverrides,
+    look: &LookDelta,
 ) -> Result<Option<RawMessage>, BuildError> {
     let mut run = UpdateBuilder::new();
     let mut any = false;
+    let none = SlotOverrides::new();
     for change in &update.changes {
-        if let Some(delta) = container_delta(change)? {
+        let extra = if change.container == ContainerKind::Class {
+            extra
+        } else {
+            &none
+        };
+        if let Some(delta) = container_delta_with(change, extra)? {
             run.push_delta(&delta);
             any = true;
         }
     }
-    if !update.quick_slots.is_empty() {
-        run.push_delta(&quick_slots_delta(&update.quick_slots)?);
+    if let Some(rig) = &look.rig {
+        run.push_raw(0x50, rig.clone());
         any = true;
     }
     let bound: Vec<(u64, i64)> = bindings
@@ -353,12 +424,23 @@ pub fn equipment_change(
         .filter_map(|(slot_type, global)| Some((u64::try_from(*slot_type).ok()?, *global)))
         .filter(|(slot_type, _)| *slot_type < BINDINGS)
         .collect();
-    if !bound.is_empty() {
+    if !bound.is_empty() || look.face_hide.is_some() {
         let mut equipment = Delta::new(0x84)?;
         for (slot_type, global) in bound {
             equipment.set_index(0, BINDINGS, slot_type, Val::Int(global))?;
         }
+        if let Some(hide) = look.face_hide {
+            equipment.set_index(2, BINDINGS, FACE_SLOT, Val::Int(hide))?;
+        }
         run.push_delta(&equipment);
+        any = true;
+    }
+    if !update.quick_slots.is_empty() {
+        run.push_delta(&quick_slots_delta(&update.quick_slots)?);
+        any = true;
+    }
+    if let Some(head) = &look.head {
+        run.push_raw(0xdc, head.clone());
         any = true;
     }
     if let Some(delta) = super::stats_delta(stats)? {
@@ -438,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn an_equip_sends_its_slots_bindings_and_stats_in_one_update() {
+    fn an_equip_sends_its_slots_look_bindings_and_stats_in_one_update() {
         use trove_content::tables::slot_type;
         use trove_world::gear::GEAR_TYPES;
         use trove_world::stats::{CLASS_LABEL, STAT_COUNT, Source, StatSheet, power_rank_modifier};
@@ -465,13 +547,48 @@ mod tests {
             vec![power_rank_modifier(1, "Hat")],
         );
         let global = global_slot(ContainerKind::Class, hat).unwrap();
-        let message = equipment_change(9, &update, &[(slot_type::HAT, global)], &stats)
-            .unwrap()
-            .unwrap();
+        // The hat's part at its key, a helmet's hide of the face, the head's hat, and a style's
+        // model over the worn hat.
+        let mut rig = Delta::new(0x50).unwrap();
+        rig.insert_entry(
+            1,
+            1,
+            Val::Obj(
+                Obj::new()
+                    .with(0, Val::Str("zq_helm.blueprint".into()))
+                    .with(1, Val::Str("AP_hat".into())),
+            ),
+        )
+        .unwrap();
+        rig.map_count(1, 12).unwrap();
+        let mut head = Delta::new(0xdc).unwrap();
+        head.set(8, Val::Str("zq_helm.blueprint".into())).unwrap();
+        let look = LookDelta {
+            rig: Some(rig.encode()),
+            face_hide: Some(8),
+            head: Some(head.encode()),
+        };
+        let mut model = Body::new(0x4a).unwrap();
+        model.set(0, Val::Str("zq_style.blueprint".into())).unwrap();
+        let extra: SlotOverrides = [(hat, vec![(0x4a, model.encode())])].into();
+        let message = equipment_change(
+            9,
+            &update,
+            &[(slot_type::HAT, global)],
+            &stats,
+            &extra,
+            &look,
+        )
+        .unwrap()
+        .unwrap();
         let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
         let view = UpdateView::parse(&run).unwrap();
         let wires: Vec<u64> = view.components().iter().map(ComponentView::wire).collect();
-        assert_eq!(wires, [0x196, 0x1c0, 0x84, 0x0e]);
+        assert_eq!(wires, [0x196, 0x1c0, 0x50, 0x84, 0xdc, 0x0e]);
+        let hidden = view.component(0x84).unwrap().patch(0, 2).unwrap();
+        assert_eq!(hidden.entries, [(5, Change::Update(Val::Int(8)))]);
+        let parts = view.component(0x50).unwrap().patch(0, 1).unwrap();
+        assert_eq!((parts.count, parts.entries.len()), (12, 1));
         for component in view.components() {
             assert!(component.notes().is_empty(), "{:#x}", component.wire());
         }
@@ -492,14 +609,22 @@ mod tests {
             &worn.entries[..],
             [(at, Change::Update(Val::Obj(slot)))]
                 if *at == hat as u64
-                    && matches!(slot.get(0, 0), Some(Val::Prefab { id: 50, .. }))
+                    && matches!(slot.get(0, 0), Some(Val::Prefab { id: 50, overrides, .. })
+                        if overrides.iter().any(|(wire, _)| *wire == 0x4a))
         ));
         assert_eq!(GEAR_TYPES.len(), 6);
         // Nothing to send for nothing.
         assert!(
-            equipment_change(9, &InventoryUpdate::default(), &[], &Default::default())
-                .unwrap()
-                .is_none()
+            equipment_change(
+                9,
+                &InventoryUpdate::default(),
+                &[],
+                &Default::default(),
+                &SlotOverrides::new(),
+                &LookDelta::default(),
+            )
+            .unwrap()
+            .is_none()
         );
     }
 

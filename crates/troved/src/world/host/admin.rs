@@ -432,6 +432,44 @@ impl WorldHost {
         Ok(HostedWorld { world, spawn })
     }
 
+    /// `world.tp` within a world: `account`'s player gets `TeleportTo (at)`, as the recall's in the
+    /// hub, and its client moves it there. `false` when it is in no world.
+    pub(crate) fn teleport(&mut self, account: AccountId, at: [f32; 3]) -> bool {
+        let Some(session) = self.session_of_account(account) else {
+            return false;
+        };
+        let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
+            return false;
+        };
+        self.deliver_frame(
+            session,
+            vec![crate::protocol::teleport_to(entity, at)],
+            Delivery::Reliable,
+        );
+        true
+    }
+
+    /// A world change's first visit to `tier`: the adventure world the store holds for the tier,
+    /// else one made now from its recipe ([`trove_world::Registry::tier_world`], audited with the
+    /// server), loaded with its entry's columns encoded.
+    pub(crate) fn serve_tier_world(
+        &mut self,
+        store: &mut Store,
+        tier: ZoneLevel,
+    ) -> Result<HostedWorld, WorldError> {
+        let id = self.registry.tier_world(store, tier)?;
+        let world = store
+            .worlds()
+            .get(id)?
+            .ok_or(WorldError::UnknownWorld(id))?;
+        self.warm_adventure(id);
+        let spawn = self
+            .registry
+            .instance(id)
+            .map(|instance| block_of(instance.spawn()));
+        Ok(HostedWorld { world, spawn })
+    }
+
     /// `world.create --tier`: creates the adventure world of `tier` from its recipe and `seed`
     /// (audited with the admin), then loads it ([`trove_world::Registry::admin_create_tier_world`]).
     pub(crate) fn create_tier_world(

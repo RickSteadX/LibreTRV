@@ -363,10 +363,10 @@ pub enum WorldTarget {
     Name(String),
 }
 
-/// The answer to a world-change request: where the player goes. troved turns it into the wire
-/// flow (unknown until S7c: an in-session portal message or a reconnect to another world address,
-/// docs/03-investigation-answers.md §2.6) and then either calls [`Registry::transfer`] or, when
-/// the client reconnects, [`Registry::leave`] and [`Registry::join`] with `to`.
+/// The answer to a world-change request: where the player goes. The client's world change is a
+/// reconnect to the new world's address (OBSERVED, docs/flows.md section 7), so troved carries it
+/// out as a [`Registry::leave`] at the old world connection's close and a [`Registry::join`] at
+/// the new one's entry; [`Registry::transfer`] does both at once, for tools and tests.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransferDecision {
     /// The player's session.
@@ -2262,9 +2262,8 @@ impl Registry {
             .instances
             .get_mut(&decision.to)
             .ok_or(WorldError::UnknownWorld(decision.to))?;
-        // A transfer takes the registry's next entity id: troved does not transfer yet (world
-        // changes wait for S7c), and a host that does passes its own id through a leave and a
-        // join instead.
+        // A transfer takes the registry's next entity id: troved's world change is a leave and a
+        // join instead (docs/flows.md section 7), each connection with its own id.
         let mut events = target.join(
             session,
             Arrival {

@@ -147,7 +147,7 @@ use crate::world::actions::WorldClock;
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
-use crate::world::content::{HubEntry, MobCatalog, OwnIds, PlayerProfile};
+use crate::world::content::{HubEntry, Look, MobCatalog, OwnIds, PlayerProfile};
 use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
 
@@ -322,6 +322,14 @@ pub(crate) struct HostedWorld {
 /// an object from the `KCollectionType` (as text) to the key (`WorldHost::equip`).
 pub(crate) const COLLECTIONS_KEY: &str = "collections";
 
+/// The key of `profile_meta`'s `extra` under which troved keeps a player's styles: an object from
+/// the class wire number (as text) to an object from the item type (as text) to the style's name
+/// (`WorldHost::style`).
+pub(crate) const STYLES_KEY: &str = "styles";
+
+/// Each class's styles by item type ([`PlayerProfile::styles`]).
+type Styles = BTreeMap<i64, BTreeMap<i64, String>>;
+
 /// `profile`, whose active class is at `progress` after a level up of `levels`, as it was before:
 /// that class at the level it came from ([`HubEntry::changes`] lays both out).
 pub(crate) fn before_level_up(
@@ -347,6 +355,19 @@ pub(crate) enum EquipRefusal {
     NotInWorld,
     #[error("no collectable of that kind and key is owned")]
     Unknown,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Why a style was not put on or taken off ([`WorldHost::style`]). Messages hold no name.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StyleRefusal {
+    #[error("the player is in no world")]
+    NotInWorld,
+    #[error("no style of that name")]
+    Unknown,
+    #[error("the style's item type hangs on no part of the player's class")]
+    NotForClass,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -434,6 +455,13 @@ struct Member {
     /// at the join and kept with each choice, so that its own entity and the others' view of it
     /// hold the same ones.
     selected: BTreeMap<i64, String>,
+    /// The styles it put over its gear, as the store keeps them ([`STYLES_KEY`]).
+    styles: Styles,
+    /// Its weapon slot's hide mask, as its client last set it ([`WorldHost::hide_weapon`]).
+    weapon_hidden: i64,
+    /// Its look as its own client and the others were last told it (`crate::world::content`'s look
+    /// of gear): what an equip's look is told against ([`WorldHost::keep_look`]).
+    look: Option<Look>,
 }
 
 /// trove-world's registry and troved's delivery around it (module docs).
@@ -855,6 +883,7 @@ impl WorldHost {
             .with_columns(join.map.is_some())
             .with_progress(self.stored_progress(store, join.account));
         let selected = self.stored_selections(store, join.account);
+        let styles = self.stored_styles(store, join.account);
         let events = self.registry.join(store, join.world, join.session, seed)?;
         self.log_stats(join.session);
         if let Some(clock) = join.clock {
@@ -880,8 +909,12 @@ impl WorldHost {
                 level_up_ids: None,
                 shown_name: join.shown_name,
                 selected,
+                styles,
+                weapon_hidden: 0,
+                look: None,
             },
         );
+        self.keep_look(join.session);
         // The entry's map data went out in the variant then in force: when a protection switch
         // came since (while the player was entering), trove-world queued its columns to go again.
         self.send_resent(join.session);
@@ -961,6 +994,17 @@ impl WorldHost {
                         .unbound_gear(session)
                         .cloned()
                         .unwrap_or_default(),
+                )
+                .with_styles(
+                    self.members
+                        .get(&session)
+                        .map(|member| member.styles.clone())
+                        .unwrap_or_default(),
+                )
+                .with_weapon_hidden(
+                    self.members
+                        .get(&session)
+                        .map_or(0, |member| member.weapon_hidden),
                 ),
         )
     }
@@ -1582,6 +1626,7 @@ impl WorldHost {
                 self.deliver_frame(to, vec![update.clone()], Delivery::Reliable);
             }
         }
+        self.keep_look(session);
         self.route(events, None);
         let key = self
             .registry
@@ -1775,6 +1820,9 @@ impl WorldHost {
             ));
         }
         self.deliver_frame(session, frame, Delivery::Reliable);
+        if levels > 0 {
+            self.keep_look(session);
+        }
     }
 
     /// `session`'s player chose the collectable `key` of kind `kind` (a `KCollectionType`) in its
@@ -1875,6 +1923,267 @@ impl WorldHost {
             .map(|(other, _)| other)
             .filter(|other| *other != session && self.shown_to(entity, *other))
             .collect()
+    }
+
+    // ----- the look of gear (crate::world::content's look) ----------------------------------
+
+    /// The look of `session`'s player as the others see it now (the builder's look of its gear).
+    fn look_of(&self, session: SessionId) -> Option<Look> {
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let class = self.classes.wire(view.class)?;
+        self.entry.players().look(&self.shown_profile(&view, class))
+    }
+
+    /// Keeps `session`'s player's look as it is now as the one its clients were told
+    /// ([`Member::look`]), after a change that told it whole or in [`HubEntry::changes`].
+    fn keep_look(&mut self, session: SessionId) {
+        let look = self.look_of(session);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.look = look;
+        }
+    }
+
+    /// What an equip changed of the look of `entity`'s player, against the look its clients
+    /// were told ([`Member::look`]), which it then becomes: the overrides its styled class
+    /// inventory pieces take and the deltas of its rig, face hide and head (empty for a player
+    /// the host does not hold).
+    fn look_change(&mut self, entity: EntityId) -> (protocol::SlotOverrides, protocol::LookDelta) {
+        let Some(session) = self.session_of_entity(entity) else {
+            return Default::default();
+        };
+        let Some(world) = self.registry.world_of(session) else {
+            return Default::default();
+        };
+        let Some(view) = self
+            .registry
+            .instance(world)
+            .and_then(|i| i.player(session))
+        else {
+            return Default::default();
+        };
+        let Some(class) = self.classes.wire(view.class) else {
+            return Default::default();
+        };
+        let profile = self.shown_profile(&view, class);
+        let players = self.entry.players();
+        let extra = players.restyled(&profile).unwrap_or_else(|error| {
+            // The bodies are checked by the builder's tests; this is a bug.
+            error!(%error, "a styled piece's look could not be built");
+            protocol::SlotOverrides::new()
+        });
+        let Some(after) = players.look(&profile) else {
+            return (extra, protocol::LookDelta::default());
+        };
+        let before = self
+            .members
+            .get_mut(&session)
+            .and_then(|member| member.look.replace(after.clone()));
+        let delta = match before {
+            Some(before) => after.delta(&before),
+            None => after.delta(&Look::default()),
+        };
+        let delta = delta.unwrap_or_else(|error| {
+            // The deltas are checked by the look's tests; this is a bug.
+            error!(%error, "an equip's look could not be built");
+            protocol::LookDelta::default()
+        });
+        (extra, delta)
+    }
+
+    /// `session`'s player's client set its weapon slot's hide mask to `mask` (it mounted,
+    /// dismounted, glided, built; `crate::world::actions`): while any bit is set the weapon's
+    /// parts are off the rig, and when none is they come back at their keys, an update of the rig
+    /// to the player and the others of its world, as the official server took the weapon off for
+    /// a ride and put it back after (OBSERVED, docs/research/gear-items.md section 3.4). The mask
+    /// itself went with the action's own answer.
+    pub(crate) fn hide_weapon(&mut self, session: SessionId, mask: i64) {
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        if member.weapon_hidden == mask {
+            return;
+        }
+        member.weapon_hidden = mask;
+        let entity = member.entity;
+        let before = member.look.clone();
+        self.keep_look(session);
+        let after = self
+            .members
+            .get(&session)
+            .and_then(|member| member.look.clone());
+        let (Some(before), Some(after)) = (before, after) else {
+            return;
+        };
+        let rig = match after.delta(&before) {
+            Ok(delta) => delta.rig,
+            Err(error) => {
+                // The deltas are checked by the look's tests; this is a bug.
+                error!(%error, "a hidden weapon's look could not be built");
+                None
+            }
+        };
+        let Some(rig) = rig else {
+            return;
+        };
+        let update = class_switch_update(entity.0, vec![(0x50, rig)]);
+        self.deliver_frame(session, vec![update.clone()], Delivery::Reliable);
+        for other in self.world_mates(session) {
+            self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
+        }
+    }
+
+    /// `session`'s player put the style `name` over its gear (`Equip (0, name)` from its
+    /// collections window, `EquipAppearanceServer (name)`), or took it off (`on` false:
+    /// `UnequipAppearanceServer (name)`), as the authority does (FACT `FUN_1406cda20`,
+    /// `FUN_1406ce460`; docs/research/gear-items.md section 4.1): the name goes at its active
+    /// class and the style's item type in 0x1B6, or goes from there when it is the one there; the
+    /// store keeps it ([`STYLES_KEY`]); the class inventory's piece of that type shows it, and its
+    /// part with it, the stats unchanged. One update goes to the own client and one to the others
+    /// of its world ([`HubEntry::changes`]): the piece changed in place (its new look to the owner
+    /// alone), the rig's part at its key, 0x1B6's class, the head. A style already on, or not on,
+    /// changes nothing. Refused: a name no loot pool holds, and an item type the class hangs no
+    /// part of.
+    pub(crate) fn style(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        name: &str,
+        on: bool,
+    ) -> Result<(), StyleRefusal> {
+        let member = self.members.get(&session).ok_or(StyleRefusal::NotInWorld)?;
+        let (account, entity) = (member.account, member.entity);
+        let before = self
+            .player_profile(store, session)
+            .ok_or(StyleRefusal::NotInWorld)?;
+        let class = before.active_class;
+        let style = self
+            .entry
+            .players()
+            .looks()
+            .style(name)
+            .ok_or(StyleRefusal::Unknown)?;
+        let (item_type, style_name) = (style.item_type, style.name().to_owned());
+        if !self.entry.players().looks().fits(class, item_type) {
+            return Err(StyleRefusal::NotForClass);
+        }
+        let mut styles = member.styles.clone();
+        let current = styles
+            .get(&class)
+            .and_then(|by_type| by_type.get(&item_type));
+        if on {
+            if current == Some(&style_name) {
+                return Ok(());
+            }
+            styles
+                .entry(class)
+                .or_default()
+                .insert(item_type, style_name);
+        } else {
+            if !current.is_some_and(|held| held.eq_ignore_ascii_case(&style_name)) {
+                return Ok(());
+            }
+            if let Some(by_type) = styles.get_mut(&class) {
+                by_type.remove(&item_type);
+                if by_type.is_empty() {
+                    styles.remove(&class);
+                }
+            }
+        }
+        self.store_styles(store, account, &styles)?;
+        if let Some(member) = self.members.get_mut(&session) {
+            member.styles = styles;
+        }
+        let after = self
+            .player_profile(store, session)
+            .ok_or(StyleRefusal::NotInWorld)?;
+        let ids = self.own_ids(entity);
+        let changes = self.entry.changes(&before, &ids, &after, &ids);
+        self.keep_look(session);
+        let Some(changes) = changes else {
+            return Ok(());
+        };
+        if !changes.own.is_empty() {
+            self.deliver_frame(
+                session,
+                vec![class_switch_update(entity.0, changes.own)],
+                Delivery::Reliable,
+            );
+        }
+        if !changes.others.is_empty() {
+            let update = class_switch_update(entity.0, changes.others);
+            for other in self.world_mates(session) {
+                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
+            }
+        }
+        debug!(account = %account, on, item_type, "a style changed");
+        Ok(())
+    }
+
+    /// The styles `account` put over its gear, as the store keeps them (`profile_meta`'s `extra`,
+    /// [`STYLES_KEY`]); none when they cannot be read.
+    fn stored_styles(&self, store: &mut Store, account: AccountId) -> Styles {
+        let Ok(profile) = store.profile().load(account) else {
+            return Styles::new();
+        };
+        let Some(classes) = profile
+            .meta
+            .and_then(|row| row.value.extra)
+            .and_then(|extra| extra.get(STYLES_KEY).cloned())
+        else {
+            return Styles::new();
+        };
+        let Some(classes) = classes.as_object() else {
+            return Styles::new();
+        };
+        classes
+            .iter()
+            .filter_map(|(class, by_type)| {
+                let by_type: BTreeMap<i64, String> = by_type
+                    .as_object()?
+                    .iter()
+                    .filter_map(|(item, name)| {
+                        Some((item.parse().ok()?, name.as_str()?.to_owned()))
+                    })
+                    .collect();
+                Some((class.parse().ok()?, by_type))
+            })
+            .collect()
+    }
+
+    /// Writes `styles` as `account`'s ([`STYLES_KEY`]), keeping the rest of `profile_meta`.
+    fn store_styles(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        styles: &Styles,
+    ) -> Result<(), StoreError> {
+        let mut meta = store
+            .profile()
+            .load(account)?
+            .meta
+            .map(|row| row.value)
+            .unwrap_or_default();
+        let mut extra = meta.extra.take().unwrap_or_else(|| serde_json::json!({}));
+        if !extra.is_object() {
+            extra = serde_json::json!({});
+        }
+        let value: serde_json::Map<String, serde_json::Value> = styles
+            .iter()
+            .map(|(class, by_type)| {
+                let by_type: serde_json::Map<String, serde_json::Value> = by_type
+                    .iter()
+                    .map(|(item, name)| (item.to_string(), serde_json::Value::String(name.clone())))
+                    .collect();
+                (class.to_string(), serde_json::Value::Object(by_type))
+            })
+            .collect();
+        if let Some(object) = extra.as_object_mut() {
+            object.insert(STYLES_KEY.to_owned(), serde_json::Value::Object(value));
+        }
+        meta.extra = Some(extra);
+        store.profile().upsert_profile_meta_local(account, &meta)?;
+        Ok(())
     }
 
     /// The collectables `account` chose, by kind, as the store keeps them (`profile_meta`'s
@@ -2287,6 +2596,16 @@ impl WorldHost {
     /// rule, a delivery policy).
     fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<RawMessage> {
         let mut direct = Vec::new();
+        // An equip's look, once for each player whose gear changed (`EquipmentChanged`).
+        let mut looks = encode::Looks::new();
+        for out in &events {
+            if let WorldEvent::EquipmentChanged { player, .. } = &out.event
+                && !looks.contains_key(&player.0)
+            {
+                let change = self.look_change(*player);
+                looks.insert(player.0, change);
+            }
+        }
         for Outgoing { to, event } in events {
             if let Some(about) = event_subject(&event)
                 && !self.shown_to(about, to)
@@ -2296,7 +2615,7 @@ impl WorldHost {
             if let WorldEvent::PowerRankChanged { .. } = event {
                 self.log_stats(to);
             }
-            let frames = self.encode(&event, to);
+            let frames = self.encode(&event, to, &looks);
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
             }

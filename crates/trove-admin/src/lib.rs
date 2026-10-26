@@ -38,7 +38,7 @@ pub use request::{
     PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX, PUPPET_WANDER_MAX, PuppetActParams, PuppetAction,
     PuppetAddParams, PuppetParams, RARITY_MAX, Request, WORLD_TIER_MAX, WorldAssignParams,
     WorldCreateParams, WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
-    WorldResetParams, WorldUnprotectParams,
+    WorldResetParams, WorldTpParams, WorldUnprotectParams,
 };
 pub use server::{
     Actor, AdminBackend, DEFAULT_SOCKET_PATH, SOCKET_MODE, bind_admin_socket, serve, to_result,
@@ -46,7 +46,8 @@ pub use server::{
 pub use types::{
     Aabb, AccountId, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName,
     DisplayName, Emote, EntityRef, GlyphAccountId, ImportState, InvalidValue, MAX_CHAT_CHARS,
-    MAX_CLASS_NAME_CHARS, MAX_MOB_NAME_CHARS, MAX_PREFAB_CHARS, MergeMode, MobName, PendingToken,
-    PrefabPath, Timestamp, WorldId, WorldKind, WorldName, WorldRef,
+    MAX_CLASS_NAME_CHARS, MAX_MOB_NAME_CHARS, MAX_PREFAB_CHARS, MAX_STYLE_CHARS, MergeMode,
+    MobName, PendingToken, PrefabPath, StyleName, Timestamp, WorldId, WorldKind, WorldName,
+    WorldRef,
 };
 pub use wire::{AdminError, MAX_LINE_BYTES, Response};

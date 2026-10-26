@@ -41,6 +41,13 @@ pub struct PlayerProfile {
     /// The slot types whose class inventory piece it unbound (`trove_world::Registry::unequip`),
     /// which its equipment leaves unbound.
     pub unbound: BTreeSet<i64>,
+    /// The styles it put over its gear, by class wire number and then item type: the style's
+    /// name (0x1B6, `super::look`).
+    pub styles: BTreeMap<i64, BTreeMap<i64, String>>,
+    /// The hide bits of its weapon slot, element 0 of 0x84 field 2, as its client last set them
+    /// (riding, gliding, building; `crate::world::actions`): while any is set its weapon is off
+    /// its model.
+    pub weapon_hidden: i64,
 }
 
 impl PlayerProfile {
@@ -61,7 +68,23 @@ impl PlayerProfile {
             inventory: Inventory::new(),
             stats: None,
             unbound: BTreeSet::new(),
+            styles: BTreeMap::new(),
+            weapon_hidden: 0,
         }
+    }
+
+    /// This profile with `styles` (see [`PlayerProfile::styles`]).
+    #[must_use]
+    pub fn with_styles(mut self, styles: BTreeMap<i64, BTreeMap<i64, String>>) -> Self {
+        self.styles = styles;
+        self
+    }
+
+    /// This profile with its weapon's hide bits (see [`PlayerProfile::weapon_hidden`]).
+    #[must_use]
+    pub fn with_weapon_hidden(mut self, hidden: i64) -> Self {
+        self.weapon_hidden = hidden;
+        self
     }
 
     /// This profile with `unbound` (see [`PlayerProfile::unbound`]).
@@ -148,6 +171,11 @@ impl fmt::Debug for PlayerProfile {
             .field("health", &self.health.map(|_| "given"))
             .field("progress", &self.progress.len())
             .field("selected", &self.selected.len())
+            .field(
+                "styles",
+                &self.styles.values().map(BTreeMap::len).sum::<usize>(),
+            )
+            .field("weapon_hidden", &self.weapon_hidden)
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",

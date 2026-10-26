@@ -19,7 +19,7 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`]; a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
 //! | `EndOrQueueInteraction (counter, path)` | stops the teleport, or the swings, the counter names | `EndInteraction ()` |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
@@ -283,6 +283,9 @@ enum Due {
     /// The `TeleportTo` at the end of the homeworld channel, unless the interaction `counter`
     /// ends first.
     Teleport { counter: i64, to: [f32; 3] },
+    /// Outside a hub, the world change to the hub at the end of the homeworld channel, unless the
+    /// interaction `counter` ends first ([`Actions::take_recall`]).
+    Recall { counter: i64 },
 }
 
 #[derive(Debug)]
@@ -309,6 +312,9 @@ pub(super) struct Answer {
     pub(super) facing: Option<f32>,
     /// The player asks to respawn, for the world host.
     pub(super) respawn: bool,
+    /// The weapon slot's hide mask after a change, for the world host to take the weapon off the
+    /// model or put it back.
+    pub(super) weapon_hidden: Option<i64>,
 }
 
 impl Answer {
@@ -333,6 +339,7 @@ impl Answer {
         self.builds.extend(other.builds);
         self.facing = other.facing.or(self.facing);
         self.respawn |= other.respawn;
+        self.weapon_hidden = other.weapon_hidden.or(self.weapon_hidden);
     }
 }
 
@@ -343,7 +350,7 @@ pub(super) struct Context<'a> {
     /// Its world's clock.
     pub(super) clock: &'a WorldClock,
     /// Where `ability_homeworld` sends the player: the hub's spawn, `None` outside a hub (a recall
-    /// from another world is a world change, which troved does not carry out).
+    /// from another world is a world change to the hub, [`Actions::take_recall`]).
     pub(super) home: Option<[f32; 3]>,
     /// When the event is handled.
     pub(super) now: Instant,
@@ -389,6 +396,8 @@ struct Swings {
 /// The game actions of one world connection (module docs).
 #[derive(Debug, Default)]
 pub(super) struct Actions {
+    /// A recall's channel ended outside a hub ([`Actions::take_recall`]).
+    recall: bool,
     /// The player's facing from its last `SetInput`.
     yaw: Option<f32>,
     /// The swings of the basic attack held down.
@@ -452,7 +461,8 @@ impl Actions {
         params: &[Param],
     ) -> Option<Answer> {
         let entity = context.entity;
-        match name {
+        let hidden = self.hide_mask;
+        let answer = match name {
             net_event::PING => {
                 let [Param::F64(time), ..] = params else {
                     return None;
@@ -499,7 +509,15 @@ impl Actions {
             }),
             // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
             _ => Some(Answer::default()),
-        }
+        };
+        // A changed hide mask takes the weapon off the model or puts it back: the world host's
+        // (`super::host::WorldHost::hide_weapon`).
+        answer.map(|mut answer| {
+            if self.hide_mask != hidden {
+                answer.weapon_hidden = Some(self.hide_mask);
+            }
+            answer
+        })
     }
 
     /// `SetInput`: its yaw, when it changed and [`FACING_INTERVAL`] has passed since the last one
@@ -720,13 +738,12 @@ impl Actions {
                 Due::Cooldown(Bytes::copy_from_slice(path)),
             );
             true
-        } else if path[..] == *HOMEWORLD_PATH
-            && let Some(to) = context.home
-        {
-            self.schedule(
-                context.now + HOMEWORLD_CHANNEL,
-                Due::Teleport { counter, to },
-            )
+        } else if path[..] == *HOMEWORLD_PATH {
+            let due = match context.home {
+                Some(to) => Due::Teleport { counter, to },
+                None => Due::Recall { counter },
+            };
+            self.schedule(context.now + HOMEWORLD_CHANNEL, due)
         } else if path.len() <= MAX_PATH
             && std::str::from_utf8(path).is_ok_and(|item| context.objects.item(item).is_some())
         {
@@ -757,8 +774,7 @@ impl Actions {
             }
             true
         } else {
-            // The recall outside a hub, or with no room for its teleport, is refused.
-            path.starts_with(ABILITY_ITEM_PREFIX) && path[..] != *HOMEWORLD_PATH
+            path.starts_with(ABILITY_ITEM_PREFIX)
         };
         if !served {
             let cancel = protocol::cancel_interaction(entity, counter);
@@ -773,9 +789,13 @@ impl Actions {
     /// [`SWING_GRACE`], and the others see the interaction end.
     fn end_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let counter = params.first()?.as_i64()?;
-        self.timers.retain(
-            |timer| !matches!(timer.due, Due::Teleport { counter: waiting, .. } if waiting == counter),
-        );
+        self.timers.retain(|timer| {
+            !matches!(
+                timer.due,
+                Due::Teleport { counter: waiting, .. } | Due::Recall { counter: waiting }
+                    if waiting == counter
+            )
+        });
         if let Some(swings) = self.swings.as_mut()
             && swings.counter == counter
         {
@@ -946,6 +966,12 @@ impl Actions {
         true
     }
 
+    /// Whether a recall's channel ended outside a hub since the last call: the game connection
+    /// then changes the player's world to the hub (`crate::travel`).
+    pub(super) fn take_recall(&mut self) -> bool {
+        std::mem::take(&mut self.recall)
+    }
+
     /// When the next answer or strike is due, if any.
     pub(super) fn next_due(&self) -> Option<Instant> {
         let sync = self.sync.map(|(at, _)| at);
@@ -971,9 +997,15 @@ impl Actions {
         let mut frames: Vec<Vec<RawMessage>> = self
             .timers
             .drain(..ready)
-            .map(|timer| match timer.due {
-                Due::Cooldown(path) => vec![protocol::cooldown_complete(context.entity, path)],
-                Due::Teleport { to, .. } => vec![protocol::teleport_to(context.entity, to)],
+            .filter_map(|timer| match timer.due {
+                Due::Cooldown(path) => {
+                    Some(vec![protocol::cooldown_complete(context.entity, path)])
+                }
+                Due::Teleport { to, .. } => Some(vec![protocol::teleport_to(context.entity, to)]),
+                Due::Recall { .. } => {
+                    self.recall = true;
+                    None
+                }
             })
             .collect();
         if let Some((at, period)) = self.sync
@@ -1038,6 +1070,22 @@ impl Actions {
         });
         if !posted {
             trace!("the world host is gone; strike dropped");
+        }
+    }
+
+    /// Tells the world host the hide mask of `session`'s player's weapon slot
+    /// ([`super::host::WorldHost::hide_weapon`]), under the same bound as the relays.
+    pub(super) fn post_weapon_hidden(&mut self, shared: &Shared, session: SessionId, mask: i64) {
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.dropped_relays += 1;
+            return;
+        };
+        let posted = shared.store.post_world(move |_, world| {
+            let _slot = slot;
+            world.hide_weapon(session, mask);
+        });
+        if !posted {
+            trace!("the world host is gone; the weapon's hide mask dropped");
         }
     }
 
@@ -1781,11 +1829,24 @@ mod tests {
         let release = [Param::Int64(7), text("ability_homeworld")];
         f.on(net_event::END_OR_QUEUE_INTERACTION, &release).unwrap();
         assert_eq!(f.actions.next_due(), None);
-        // Outside a hub it is cancelled.
+        // Outside a hub it is a world change to the hub at the end of the channel, once.
         let answer = f
             .on_in(None, begin, &interaction(88, 8, "ability_homeworld"))
             .unwrap();
-        assert_eq!(answer.own, own(protocol::cancel_interaction(ENTITY, 8)));
+        assert!(answer.own.is_empty());
+        f.later(2_099);
+        assert!(f.due().is_empty() && !f.actions.take_recall());
+        f.later(1);
+        assert!(f.due().is_empty());
+        assert!(f.actions.take_recall());
+        assert!(!f.actions.take_recall());
+        // Released before the end: no change.
+        f.on_in(None, begin, &interaction(88, 9, "ability_homeworld"))
+            .unwrap();
+        let release = [Param::Int64(9), text("ability_homeworld")];
+        f.on(net_event::END_OR_QUEUE_INTERACTION, &release).unwrap();
+        f.later(3_000);
+        assert!(f.due().is_empty() && !f.actions.take_recall());
 
         // Too many uses waiting: the recall is cancelled instead.
         let mut f = Fixture::new();

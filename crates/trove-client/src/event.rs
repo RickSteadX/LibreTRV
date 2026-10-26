@@ -140,10 +140,38 @@ pub enum Event {
         /// The changed cells, in the order of the override lists.
         cells: Vec<CellChange>,
     },
-    /// A later `NM_WORLD_INFO` named a different world address. The client does not follow it.
+    /// A later `NM_WORLD_INFO` named a different world address without a `WORLD_TRANSFER`
+    /// before it. The client does not follow it.
     WorldReassigned {
         /// The new address.
         address: String,
+    },
+    /// `WORLD_TRANSFER` on the world connection: a world change begins, and the server closes
+    /// this world's connections (docs/flows.md section 7).
+    WorldTransfer {
+        /// Field 3, the old world's kind (10 the hub, 12 an adventure world).
+        from_kind: Option<u32>,
+        /// Field 4, the new world's kind.
+        to_kind: Option<u32>,
+        /// Field 6, the new world's portal key.
+        portal_key: String,
+    },
+    /// The new world's `NM_WORLD_INFO` after a `WORLD_TRANSFER`: the client is out of the game
+    /// until the caller logs it in to the new world ([`crate::Session::login`]), with the
+    /// session's token.
+    WorldChanged {
+        /// The new address.
+        address: String,
+        /// The new world's id.
+        world_id: Option<i64>,
+        /// The new world's kind.
+        world_kind: Option<u32>,
+    },
+    /// `NM_WORLD_INFO {0: code}`: the server refused a world change; the client stays where it
+    /// is.
+    WorldChangeRefused {
+        /// The refusal's code (5 `$WorldNotFound`, 9 `$WorldAccessDenied_RequirementsNotMet`).
+        code: i32,
     },
     /// A known message type the client does not interpret further.
     Message {

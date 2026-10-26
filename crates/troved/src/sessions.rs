@@ -18,6 +18,10 @@
 //! - The `AUTH_RESP1` token stays good for the whole session: S1's client presented the same token
 //!   again after a world change (s2b-s7a section 7). A later world login of the session replaces
 //!   its world connection, whose map data follows it.
+//! - A world change ([`Registry::change_world`]) moves the session's assignment to the new world,
+//!   hands its open world connection the `WORLD_TRANSFER` to send and closes it, and the session's
+//!   AS connection then sends the new assignment ([`Session::post_travel`]); the session stays in
+//!   world while its AS connection is open, and its next world login is for the new world.
 //! - Ending a session (logout, replacement, timeout, `account deny`, shutdown) cancels its token,
 //!   which every connection of the session watches, so they all close.
 //! - The map-data token is tied to the world connection it was issued on: it works once, and once
@@ -77,7 +81,7 @@ pub(crate) struct AccountInfo {
 }
 
 /// The world a session was assigned to.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Assignment {
     pub(crate) world: WorldId,
     pub(crate) world_name: String,
@@ -88,13 +92,19 @@ pub(crate) struct Session {
     pub(crate) id: u64,
     glyph: u64,
     pub(crate) account: AccountInfo,
-    pub(crate) assignment: Assignment,
+    /// The world its next world login goes to; a world change moves it
+    /// ([`Registry::change_world`]).
+    assignment: Mutex<Assignment>,
     pub(crate) started: SystemTime,
     /// Cancelled when the session ends; every connection of the session watches it.
     pub(crate) cancel: CancellationToken,
     /// Lines from elsewhere in troved for this session's client, which its AS connection sends
     /// ([`Session::post_line`]).
     lines: Lines,
+    /// What a world change sends on its AS connection, frame by frame ([`Session::post_travel`]).
+    travel: Travel,
+    /// Where an admin's `world.tp` puts the player once it enters its next world.
+    arrival: Mutex<Option<[f32; 3]>>,
     /// The global chat channels its client joined, at most [`MAX_CHANNELS`] (their names hold
     /// the player's name: never logged).
     channels: Mutex<Vec<String>>,
@@ -103,6 +113,27 @@ pub(crate) struct Session {
 
 /// Most lines waiting for a session's AS connection ([`Session::post_line`]); ours.
 pub(crate) const LINES_WAITING: usize = 16;
+
+/// Most frames of world changes waiting for a session's AS connection ([`Session::post_travel`]);
+/// ours: a change sends two, a refusal one.
+pub(crate) const TRAVEL_WAITING: usize = 8;
+
+/// A session's queue of world-change frames for its AS connection, like [`Lines`] but kept apart,
+/// so that chat lines never crowd out a world assignment.
+struct Travel {
+    tx: mpsc::Sender<Vec<RawMessage>>,
+    rx: Mutex<Option<mpsc::Receiver<Vec<RawMessage>>>>,
+}
+
+impl Travel {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel(TRAVEL_WAITING);
+        Self {
+            tx,
+            rx: Mutex::new(Some(rx)),
+        }
+    }
+}
 
 /// Most global chat channels a session keeps ([`Session::join_channel`]); ours (S1's client
 /// joined one per login).
@@ -131,7 +162,7 @@ impl fmt::Debug for Session {
             .field("id", &self.id)
             .field("glyph", &mask_glyph_id(&self.glyph.to_string()))
             .field("account", &self.account.id)
-            .field("world", &self.assignment.world)
+            .field("world", &self.assignment().world)
             .field("phase", &self.phase())
             .finish_non_exhaustive()
     }
@@ -149,14 +180,68 @@ struct WorldState {
     entity: u64,
     mapdata: Option<(Token, Nonce)>,
     game: CancellationToken,
+    /// What the world connection sends before it closes for a world change ([`Departure`]).
+    departure: Arc<Departure>,
     world_data_sent: CancellationToken,
     /// The reading side of the map-data outbox, until the map-data login takes it.
     map_inbox: Option<OutboxReader>,
 }
 
+/// A world change's word to the world connection it ends, shared between the session and that
+/// connection ([`WorldGrant::departure`]): the `WORLD_TRANSFER` to send, and the signal to send
+/// it. The connection then closes its map data and itself, in the official order (OBSERVED,
+/// docs/research/w1-world-change-and-atlas.md section 1).
+#[derive(Default)]
+pub(crate) struct Departure {
+    transfer: Mutex<Option<RawMessage>>,
+    go: CancellationToken,
+}
+
+impl Departure {
+    /// Waits for a world change, then gives its `WORLD_TRANSFER`, once.
+    pub(crate) async fn wait(&self) -> Option<RawMessage> {
+        self.go.cancelled().await;
+        lock(&self.transfer).take()
+    }
+
+    fn leave(&self, transfer: RawMessage) {
+        *lock(&self.transfer) = Some(transfer);
+        self.go.cancel();
+    }
+}
+
 impl Session {
     pub(crate) fn phase(&self) -> Phase {
         lock(&self.state).phase
+    }
+
+    /// The world its next world login goes to.
+    pub(crate) fn assignment(&self) -> Assignment {
+        lock(&self.assignment).clone()
+    }
+
+    /// Hands `frames`, built for this session, to its AS connection, which sends them in order:
+    /// a world change's channels and assignment, or its refusal. `false`, and they are dropped,
+    /// when the queue is full or the AS connection is gone.
+    pub(crate) fn post_travel(&self, frames: Vec<Vec<RawMessage>>) -> bool {
+        frames
+            .into_iter()
+            .all(|frame| self.travel.tx.try_send(frame).is_ok())
+    }
+
+    /// The receiving side of [`Session::post_travel`], for the AS connection, once.
+    pub(crate) fn take_travel(&self) -> Option<mpsc::Receiver<Vec<RawMessage>>> {
+        lock(&self.travel.rx).take()
+    }
+
+    /// Where the player goes once it enters its next world (an admin's `world.tp`).
+    pub(crate) fn set_arrival(&self, at: Option<[f32; 3]>) {
+        *lock(&self.arrival) = at;
+    }
+
+    /// Takes the position [`Session::set_arrival`] left, once.
+    pub(crate) fn take_arrival(&self) -> Option<[f32; 3]> {
+        lock(&self.arrival).take()
     }
 
     /// The masked Glyph account id, for logs.
@@ -253,6 +338,15 @@ pub(crate) enum WorldRefusal {
     Random(#[from] RandomError),
 }
 
+/// Why a world change could not start ([`Registry::change_world`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ChangeRefusal {
+    #[error("the session is not in a world")]
+    NotInWorld,
+    #[error("the session has no world connection open")]
+    NoWorldConnection,
+}
+
 /// The right to finish a login for one account; dropping it without
 /// [`Registry::complete_login`] gives the account back.
 pub(crate) struct LoginClaim {
@@ -328,6 +422,9 @@ pub(crate) struct WorldGrant {
     /// The sending side of the map-data outbox, for the world host: what it queues goes out on the
     /// map-data connection of this world login.
     pub(crate) map_outbox: Outbox,
+    /// The `WORLD_TRANSFER` to send when a world change closes this connection
+    /// ([`Registry::change_world`]).
+    pub(crate) departure: Arc<Departure>,
 }
 
 impl Drop for WorldGrant {
@@ -443,10 +540,12 @@ impl Registry {
             id: self.inner.next_id.fetch_add(1, Ordering::Relaxed),
             glyph: claim.glyph,
             account,
-            assignment,
+            assignment: Mutex::new(assignment),
             started: SystemTime::now(),
             cancel: CancellationToken::new(),
             lines: Lines::new(),
+            travel: Travel::new(),
+            arrival: Mutex::new(None),
             channels: Mutex::new(Vec::new()),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
@@ -476,7 +575,7 @@ impl Registry {
             session = session.id,
             account = %session.account.id,
             glyph = %session.masked_glyph(),
-            world = %session.assignment.world,
+            world = %session.assignment().world,
             "session started; waiting for the world login"
         );
         self.publish_status();
@@ -498,7 +597,7 @@ impl Registry {
     #[cfg(test)]
     pub(crate) fn awaiting_world(&self, glyph: u64, world: WorldId) -> bool {
         self.current(glyph).is_some_and(|session| {
-            session.assignment.world == world && session.phase() == Phase::AwaitingWorld
+            session.assignment().world == world && session.phase() == Phase::AwaitingWorld
         })
     }
 
@@ -515,10 +614,11 @@ impl Registry {
         entity: u64,
     ) -> Result<WorldGrant, WorldRefusal> {
         let session = self.current(glyph).ok_or(WorldRefusal::NoSession)?;
-        if session.assignment.world != world {
+        if session.assignment().world != world {
             return Err(WorldRefusal::WrongWorld);
         }
         let login_finished = Token::positive_i31()?;
+        let departure = Arc::new(Departure::default());
         let value = Zeroizing::new(login_finished.as_i64());
         let world_data_sent = CancellationToken::new();
         let (map_outbox, map_inbox) = map_outbox();
@@ -541,6 +641,7 @@ impl Registry {
                     entity,
                     mapdata: Some((login_finished, Nonce::new(nonce))),
                     game: game.clone(),
+                    departure: Arc::clone(&departure),
                     world_data_sent: world_data_sent.clone(),
                     map_inbox: Some(map_inbox),
                 })
@@ -575,6 +676,7 @@ impl Registry {
             game,
             world_data_sent,
             map_outbox,
+            departure,
         })
     }
 
@@ -588,7 +690,7 @@ impl Registry {
         token: i64,
     ) -> Result<MapDataGrant, WorldRefusal> {
         let session = self.current(glyph).ok_or(WorldRefusal::NoSession)?;
-        if session.assignment.world != world {
+        if session.assignment().world != world {
             return Err(WorldRefusal::WrongWorld);
         }
         let (entity, game, world_data_sent, map_inbox) = {
@@ -634,6 +736,44 @@ impl Registry {
             world_data_sent,
             map_inbox,
         })
+    }
+
+    /// Starts `session`'s change to the world `to`: its next world login is for `to`, and its open
+    /// world connection is handed `transfer` to send, after which it closes its map data and
+    /// itself ([`Departure`]).
+    /// Returns the assignment it leaves. Refused, and nothing changes, when the session is not in
+    /// a world with a world connection open.
+    pub(crate) fn change_world(
+        &self,
+        session: &Arc<Session>,
+        to: Assignment,
+        transfer: RawMessage,
+    ) -> Result<Assignment, ChangeRefusal> {
+        let departure = {
+            let state = lock(&session.state);
+            if state.phase != Phase::InWorld {
+                return Err(ChangeRefusal::NotInWorld);
+            }
+            let Some(world) = state
+                .world
+                .as_ref()
+                .filter(|world| !world.game.is_cancelled())
+            else {
+                return Err(ChangeRefusal::NoWorldConnection);
+            };
+            Arc::clone(&world.departure)
+        };
+        let from = std::mem::replace(&mut *lock(&session.assignment), to);
+        departure.leave(transfer);
+        info!(
+            session = session.id,
+            account = %session.account.id,
+            from = %from.world,
+            to = %session.assignment().world,
+            "world change: the transfer goes out on the old world"
+        );
+        self.publish_status();
+        Ok(from)
     }
 
     /// Ends `session` if it is still current: removes it, wipes its tokens and closes its
@@ -751,7 +891,7 @@ impl Registry {
             .map(|session| SessionSummary {
                 account: session.account.clone(),
                 world_name: (session.phase() == Phase::InWorld)
-                    .then(|| session.assignment.world_name.clone()),
+                    .then(|| session.assignment().world_name),
                 started: session.started,
             })
             .collect()

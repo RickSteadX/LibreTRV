@@ -620,11 +620,20 @@ impl HubEntry {
     /// [`HubEntryError::UnknownStarter`] for a starter class outside
     /// [`crate::world::classes::CLASS_NUMBERS`].
     pub fn synthetic(starter_class: Option<i64>) -> Result<Self, HubEntryError> {
-        Self::new(
-            &synthetic_file(),
-            Arc::new(PlayerBuilder::synthetic()),
-            starter_class,
-        )
+        Self::synthetic_with(PlayerBuilder::synthetic(), starter_class)
+    }
+
+    /// [`HubEntry::synthetic`] with `players` as its builder, for tests that give the players
+    /// made-up content of their own (the look of gear among it).
+    ///
+    /// # Errors
+    ///
+    /// As [`HubEntry::synthetic`].
+    pub fn synthetic_with(
+        players: PlayerBuilder,
+        starter_class: Option<i64>,
+    ) -> Result<Self, HubEntryError> {
+        Self::new(&synthetic_file(), Arc::new(players), starter_class)
     }
 
     /// What the entry holds, by counts.

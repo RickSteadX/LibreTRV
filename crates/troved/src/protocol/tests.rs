@@ -1939,3 +1939,83 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
         assert_eq!(ours.zone_at(x, z), theirs.zone_at(x, z));
     }
 }
+
+// ===== The world change =========================================================================
+
+#[test]
+fn a_world_change_takes_the_official_forms() {
+    // WORLD_TRANSFER {0: 3, 3: 10, 4: 12, 6: key}, fields 1, 2 and 5 left out (OBSERVED form).
+    let transfer = round_trip(&world_transfer(
+        WorldKind::Hub,
+        WorldKind::Adventure,
+        "adventureportal_zonelevel_0",
+    ));
+    let read = wire::WorldTransfer::from_raw(&transfer).unwrap();
+    assert_eq!(read.unknown_0, Some(TRANSFER_KIND));
+    assert_eq!(
+        (read.from_world_kind, read.to_world_kind),
+        (Some(10), Some(12))
+    );
+    assert_eq!(read.portal_key, "adventureportal_zonelevel_0");
+    let numbers: Vec<u32> = transfer.fields.iter().map(|field| field.num).collect();
+    assert_eq!(numbers, [0, 3, 4, 6]);
+    // Back to the hub.
+    let back =
+        wire::WorldTransfer::from_raw(&world_transfer(WorldKind::Adventure, WorldKind::Hub, ""))
+            .unwrap();
+    assert_eq!(
+        (back.from_world_kind, back.to_world_kind),
+        (Some(12), Some(10))
+    );
+
+    // The AS: the old world channel left, then the old say channel left, the new channels
+    // joined and the new assignment, each NET_NM with the connection number.
+    let new = WorldInfo {
+        host: "10.0.0.7".to_owned(),
+        port: 21_001,
+        world_id: wire_world_id(3),
+        kind: WorldKind::Adventure,
+    };
+    let frames = world_change_notices(7, wire_world_id(1), &new);
+    let inner = |message: &RawMessage| wire::NetNm::from_raw(message).unwrap().inner().unwrap();
+    let names: Vec<Vec<String>> = frames
+        .iter()
+        .map(|frame| {
+            frame
+                .iter()
+                .map(|message| match inner(message) {
+                    wire::NetNmInner::NmChannelLeft(left) => format!("left {}", left.channel_name),
+                    wire::NetNmInner::ChannelJoin(join) => format!("joined {}", join.channel_name),
+                    wire::NetNmInner::NmWorldInfo(info) => format!("world {}", info.address),
+                    _ => "other".to_owned(),
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            vec!["left $Channel_World#-80001".to_owned()],
+            vec![
+                "left $Channel_Say#-80001".to_owned(),
+                "joined $Channel_World#-80003".to_owned(),
+                "joined $Channel_Say#-80003".to_owned(),
+                "world 10.0.0.7:21001".to_owned(),
+            ],
+        ]
+    );
+    for message in frames.iter().flatten() {
+        assert_eq!(wire::NetNm::from_raw(message).unwrap().unknown_0, Some(7));
+    }
+    let assignment = parse_world_assignment(&frames[1][3]).unwrap();
+    assert_eq!(assignment.world_id, wire_world_id(3));
+
+    // A refusal: NM_WORLD_INFO {0: code}, no address.
+    let refused = world_change_refused(7, WORLD_NOT_FOUND);
+    let wire::NetNmInner::NmWorldInfo(info) = inner(&round_trip(&refused)) else {
+        panic!("not a world assignment");
+    };
+    assert_eq!(info.unknown_0, Some(5));
+    assert!(info.address.is_empty());
+    assert_eq!(info.world_id, None);
+}

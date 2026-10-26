@@ -934,7 +934,7 @@ impl Audience {
 /// Who hears a line `session` sent on `channel`: `None` for a channel that is neither the say nor
 /// the world channel of its world, nor a global channel its client joined.
 fn audience(session: &Session, channel: &str) -> Option<Audience> {
-    let world = protocol::wire_world_id(session.assignment.world.0);
+    let world = protocol::wire_world_id(session.assignment().world.0);
     if channel == protocol::world_channel_name(protocol::SAY_CHANNEL, world) {
         Some(Audience::Say)
     } else if channel == protocol::world_channel_name(protocol::WORLD_CHANNEL, world) {
@@ -989,7 +989,7 @@ pub(crate) async fn relay(
                 };
                 let name = protocol::world_channel_name(
                     class,
-                    protocol::wire_world_id(listener.assignment.world.0),
+                    protocol::wire_world_id(listener.assignment().world.0),
                 );
                 if listener.post_line(protocol::player_line(
                     listener.id,

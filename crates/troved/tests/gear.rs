@@ -1,8 +1,10 @@
 //! Equipping end to end (docs/gear-plan.md step 8): an admin grants trove-client a rolled hat, the
 //! client equips it with `EquipItem`, and one update of its own entity carries the bag slot left,
 //! the hat slot filled under a new id, the binding and the stats; `UnequipAndRemove` takes it back
-//! to the bag the same way; a Shadow hat at level 1 is refused, nothing sent. The items and the
-//! power ranks are made up; the players are the synthetic builder's.
+//! to the bag the same way; a Shadow hat at level 1 is refused, nothing sent. Gear on the model
+//! (step 9): two trove-clients see the hat one of them puts on, the style it puts over the hat
+//! and the hat taken off, each as the rig's part at its key, the head's hat and 0x1B6 in place.
+//! The items, the looks and the power ranks are made up; the players are the synthetic builder's.
 
 mod support;
 
@@ -21,7 +23,9 @@ use trove_content::tables::{
 use trove_entity::{Change, EntityView, UpdateView, Val};
 use trove_world::WorldContent;
 use trove_world::inventory::{ContainerKind, class_slot, global_slot};
-use troved::world::content::PlayerBuilder;
+use troved::HubEntry;
+use troved::world::classes::CLASS_NUMBERS;
+use troved::world::content::{GearLooks, ItemLook, PlayerBuilder, Style};
 
 use support::e2e::*;
 use support::*;
@@ -252,6 +256,206 @@ async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
     );
     assert_eq!(equipment_updates(&tap, own).len(), 2);
     drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// A style over the hat.
+const CROWN: &str = "zq_crown.blueprint";
+
+/// The hub's players with a look for the hat: every class hangs a hat at `AP_hat`, the test's
+/// hats have a model, and [`CROWN`] is a hat style.
+fn dressed_hub() -> Arc<HubEntry> {
+    use trove_content::tables::{Appearance, AttachPoint, appearance_type};
+    let entries = CLASS_NUMBERS
+        .iter()
+        .map(|(number, _)| {
+            (
+                *number,
+                vec![AttachPoint {
+                    part: "AP_hat".into(),
+                    effects: "AP_hat".into(),
+                    item_type: item_type::HAT,
+                    part_mode: 0,
+                }],
+            )
+        })
+        .collect();
+    let hat = |blueprint: &str| ItemLook {
+        blueprint: blueprint.into(),
+        name_key: format!("${blueprint}"),
+        description_key: String::new(),
+        item_type: item_type::HAT,
+        effects: String::new(),
+    };
+    let items = [
+        (HAT.to_owned(), hat("zq_hat.blueprint")),
+        (SHADOW_HAT.to_owned(), hat("zq_shadow_hat.blueprint")),
+    ]
+    .into();
+    let crown = Style {
+        appearance: Appearance {
+            blueprint: CROWN.into(),
+            name_key: "$zq_crown".into(),
+            description_key: String::new(),
+            appearance_type: appearance_type::HAT,
+            tags: Vec::new(),
+            prefab: String::new(),
+        },
+        item_type: item_type::HAT,
+    };
+    let players =
+        PlayerBuilder::synthetic().with_looks(GearLooks::from_parts(entries, items, vec![crown]));
+    Arc::new(HubEntry::synthetic_with(players, None).unwrap())
+}
+
+/// The updates of `entity` the tap saw going to its client, each as its component runs, that
+/// carry the rig.
+fn rig_updates(tap: &Tap, entity: u64) -> Vec<Vec<u8>> {
+    tap.messages(Leg::World, Dir::ToClient)
+        .iter()
+        .filter(|message| message.type_id == wire::WorldEntityUpdate::TYPE_ID)
+        .filter(|message| {
+            message
+                .field(0)
+                .and_then(|field| field.value.as_int())
+                .is_some_and(|id| u64::try_from(id) == Ok(entity))
+        })
+        .filter_map(|message| {
+            let run = message.field(1)?.value.as_bytes()?.to_vec();
+            UpdateView::parse(&run).ok()?.component(0x50)?;
+            Some(run)
+        })
+        .collect()
+}
+
+/// What an update does to the rig: the keys it puts parts in, with their blueprints, and those it
+/// removes.
+fn rig_change(run: &[u8]) -> (Vec<(u64, String)>, Vec<u64>) {
+    let update = UpdateView::parse(run).unwrap();
+    let parts = update.component(0x50).unwrap().patch(0, 1).unwrap();
+    let put = parts
+        .entries
+        .iter()
+        .map(|(key, change)| match change {
+            Change::Replace(Val::Obj(part)) => match part.get(0, 0) {
+                Some(Val::Str(blueprint)) => (*key, blueprint.clone()),
+                _ => (*key, String::new()),
+            },
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    (put, parts.removed)
+}
+
+fn wires(run: &[u8]) -> Vec<u64> {
+    UpdateView::parse(run)
+        .unwrap()
+        .components()
+        .iter()
+        .map(|c| c.wire())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_players_see_each_others_hat_its_style_and_its_removal() {
+    let mut harness = Harness::start_with(Options {
+        world_content: Some(content()),
+        content: Some(dressed_hub()),
+        ..Options::default()
+    })
+    .await;
+    let id = harness.allow_and_skip(GLYPH, NAME).await;
+    harness.allow_and_skip(GLYPH + 1, "Zq Watcher").await;
+    let (tap_a, tap_b) = (
+        Tap::start(&harness, untouched()).await,
+        Tap::start(&harness, untouched()).await,
+    );
+    let mut a = login_with(tap_a.as_addr(), client_config(GLYPH)).await;
+    let mut b = login_with(tap_b.as_addr(), client_config(GLYPH + 1)).await;
+    let own = a.own_entity_id().unwrap();
+    b.wait_for_event(TIMEOUT, |event| {
+        matches!(event, trove_client::Event::PlayerArrived { entity_id, .. } if *entity_id == own)
+    })
+    .await
+    .unwrap();
+    let mut admin = harness.admin().await;
+    let granted = grant(&mut admin, id, HAT, 0).await;
+    let bag_slot = i64::from(granted.slots[0].slot);
+
+    // On: the hat's part at its key (0, the class's one point), the head's hat, to both.
+    a.send_net_event(&equip_event("EquipItem", bag_slot))
+        .await
+        .unwrap();
+    for tap in [&tap_a, &tap_b] {
+        wait_for_record(tap, "the hat on the rig", |_| {
+            !rig_updates(tap, own).is_empty()
+        })
+        .await;
+        let run = rig_updates(tap, own).pop().unwrap();
+        assert_eq!(
+            rig_change(&run),
+            (vec![(0, "zq_hat.blueprint".to_owned())], vec![])
+        );
+        let update = UpdateView::parse(&run).unwrap();
+        assert_eq!(
+            update.component(0xdc).unwrap().get(0, 8),
+            Some(Val::Str("zq_hat.blueprint".into()))
+        );
+    }
+
+    // The style over it, from the collections window: the part replaced at its key, the class's
+    // styles, the head; the hat changed in place, its new look to its owner alone.
+    a.send_net_event(&NetEvent {
+        name: "Equip".to_owned(),
+        params: vec![
+            NetParam::Int(0),
+            NetParam::Text(CROWN.as_bytes().to_vec().into()),
+        ],
+        constant: Some(222),
+    })
+    .await
+    .unwrap();
+    for (tap, owner) in [(&tap_a, true), (&tap_b, false)] {
+        wait_for_record(tap, "the style on the rig", |_| {
+            rig_updates(tap, own).len() >= 2
+        })
+        .await;
+        let run = rig_updates(tap, own).pop().unwrap();
+        assert_eq!(wires(&run), [0x1c0, 0x50, 0x1b6, 0xdc]);
+        assert_eq!(rig_change(&run), (vec![(0, CROWN.to_owned())], vec![]));
+        let update = UpdateView::parse(&run).unwrap();
+        let slot = update.component(0x1c0).unwrap().patch(0, 0).unwrap();
+        let [(_, Change::Update(Val::Obj(slot)))] = &slot.entries[..] else {
+            panic!("one slot: {:?}", slot.entries);
+        };
+        let Some(Val::Patch { changes }) = slot.get(0, 0) else {
+            panic!("not changed in place: {slot:?}");
+        };
+        assert_eq!(changes.is_empty(), !owner);
+    }
+
+    // Off into the bag: the part removed, to both.
+    let entity = own_entity(&tap_a);
+    let view = EntityView::parse(&entity).unwrap();
+    let Some(Val::Int(class)) = view.component(0x14).unwrap().get(0, 2) else {
+        panic!("no active class");
+    };
+    let hat_at = class_slot(usize::try_from(class).unwrap(), slot_type::HAT).unwrap();
+    let hat_global = global_slot(ContainerKind::Class, hat_at).unwrap();
+    a.send_net_event(&equip_event("UnequipAndRemove", hat_global))
+        .await
+        .unwrap();
+    for tap in [&tap_a, &tap_b] {
+        wait_for_record(tap, "the hat off the rig", |_| {
+            rig_updates(tap, own).len() >= 3
+        })
+        .await;
+        let run = rig_updates(tap, own).pop().unwrap();
+        assert_eq!(rig_change(&run), (vec![], vec![0]));
+    }
+    drop(a);
+    drop(b);
     harness.wait_for_sessions(0).await;
     harness.stop().await;
 }

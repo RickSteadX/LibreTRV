@@ -70,6 +70,7 @@ use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, gl
 use trove_world::stats::StatSheet;
 use trove_world::{EntityIds, ItemStack};
 
+use super::look::{self, GearLooks, Look, Part};
 use super::{OwnIds, PlayerProfile};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
@@ -524,6 +525,8 @@ pub struct PlayerBuilder {
     stats: BaseStats,
     /// Per kind of [`COLLECTION_KINDS`], in its order: every collectable of the kind, by key.
     collections: Vec<Vec<Equippable>>,
+    /// The look of gear on the model, and the styles (`super::look`).
+    looks: GearLooks,
 }
 
 /// A collection kind every built player owns all of (0x1BC): its `KCollectionType`, its field in
@@ -652,12 +655,18 @@ impl PlayerBuilder {
             .iter()
             .map(|kind| collectables(install, kind))
             .collect();
+        let looks =
+            GearLooks::load(install, &CLASS_NUMBERS).map_err(|e| PlayerBuilderError::Content {
+                path: "prefabs".into(),
+                why: e.to_string(),
+            })?;
         Ok(Self {
             classes,
             generic,
             blocks,
             stats,
             collections,
+            looks,
         })
     }
 
@@ -675,7 +684,21 @@ impl PlayerBuilder {
             blocks,
             stats,
             collections: vec![Vec::new(); COLLECTION_KINDS.len()],
+            looks: GearLooks::default(),
         }
+    }
+
+    /// This builder with `looks` as the look of gear and the styles, for tests.
+    #[must_use]
+    pub fn with_looks(mut self, looks: GearLooks) -> Self {
+        self.looks = looks;
+        self
+    }
+
+    /// The look of gear and the styles it builds with.
+    #[must_use]
+    pub fn looks(&self) -> &GearLooks {
+        &self.looks
     }
 
     /// This builder with `collections`, per kind of [`COLLECTION_KINDS`] in its order, for tests.
@@ -728,6 +751,7 @@ impl PlayerBuilder {
             .collect();
         Self::from_parts(classes, generic, blocks, BaseStats::troved())
             .with_collections(collections)
+            .with_looks(synthetic_looks())
     }
 
     /// Every collectable each built player owns ([`COLLECTION_KINDS`]), by its prefab path, kind
@@ -780,6 +804,24 @@ impl PlayerBuilder {
 
     fn collections(&self, profile: &PlayerProfile) -> Result<Body, BuildError> {
         let mut body = Body::new(0x1bc)?;
+        // The styles, kind 0 at field 0: every one owned (decision 3), none chosen there, since a
+        // style is put on at its class and item type in 0x1B6 (OBSERVED: the official own
+        // entities' field 1 held 18 empty names).
+        let styles: Vec<Val> = self
+            .looks
+            .styles()
+            .map(|style| Val::Str(style.name().to_owned()))
+            .collect();
+        if !styles.is_empty() {
+            body.set(
+                0,
+                Val::Obj(
+                    Obj::new()
+                        .with(0, Val::List(styles))
+                        .with(1, Val::List(vec![Val::Str(String::new()); SELECTION_SLOTS])),
+                ),
+            )?;
+        }
         for (index, kind) in COLLECTION_KINDS.iter().enumerate() {
             let items = &self.collections[index];
             if items.is_empty() {
@@ -872,7 +914,8 @@ impl PlayerBuilder {
             self.chosen(Some(profile)),
             &ids,
         );
-        Ok(equipment(&layout, profile, placeable)?.encode())
+        let face_hide = self.look(profile).as_ref().map_or(0, Look::face_hide);
+        Ok(equipment(&layout, profile, placeable, face_hide)?.encode())
     }
 
     /// Where a player of class `class` at `level` holds its bar's items, each with the id of its
@@ -1131,7 +1174,11 @@ impl PlayerBuilder {
                 continue;
             }
             if let Some(container) = container_of(&profile.inventory, wire) {
-                entity.push(&protocol::container_body(container)?);
+                if container.kind() == ContainerKind::Class {
+                    entity.push(&self.class_inventory(profile, container)?);
+                } else {
+                    entity.push(&protocol::container_body(container)?);
+                }
                 continue;
             }
             match wire {
@@ -1140,6 +1187,19 @@ impl PlayerBuilder {
                 }
                 0x1bc => {
                     entity.push(&self.collections(profile)?);
+                }
+                OBJECTIVES_COMPONENT => {
+                    entity.push(&objectives_body()?);
+                }
+                look::STYLES => {
+                    entity.push(&look::styles_body(profile)?);
+                }
+                look::HEAD => {
+                    if let Some(look) = self.look(profile) {
+                        entity.push(&look.head()?);
+                    } else {
+                        entity.push_raw(wire, ends(sections));
+                    }
                 }
                 protocol::QUICK_SLOT_COMPONENT => {
                     entity.push(&protocol::quick_slots_body(
@@ -1314,15 +1374,31 @@ impl PlayerBuilder {
         if !bar.is_empty() {
             changes.both(0x194, bar.encode());
         }
+        self.restyle_changes(before, after, &mut changes)?;
+        let look = match (self.look(before), self.look(after)) {
+            (Some(was), Some(now)) => now.delta(&was)?,
+            (None, Some(now)) => protocol::LookDelta {
+                rig: Some(now.rig()?.encode()),
+                face_hide: Some(now.face_hide()),
+                head: Some(now.head()?.encode()),
+            },
+            _ => protocol::LookDelta::default(),
+        };
+        // A class switch sends its rig whole, as before the gear had parts: the official switch
+        // replaced every part (OBSERVED, docs/research/gear-items.md section 3.4).
+        let rig = match self.look(after) {
+            Some(now) if switched => Some(now.rig()?.encode()),
+            _ => look.rig,
+        };
+        if let Some(rig) = rig {
+            changes.both(look::RIG, rig);
+        }
         let skin = |profile: &PlayerProfile| {
             self.classes
                 .get(&profile.active_class)
                 .and_then(|body| body.look.skin_at(profile.level()))
         };
         if switched || skin(before) != skin(after) {
-            if let Some(rig) = self.rig(class, after.level())? {
-                changes.both(0x50, rig.encode());
-            }
             let scale = self
                 .classes
                 .get(&class)
@@ -1341,14 +1417,82 @@ impl PlayerBuilder {
                 equipment.set_index(0, SLOT_TYPES as u64, t as u64, Val::Int(now[t]))?;
             }
         }
+        if let Some(hide) = look.face_hide {
+            equipment.set_index(
+                2,
+                SLOT_TYPES as u64,
+                slot_type::FACE.unsigned_abs(),
+                Val::Int(hide),
+            )?;
+        }
         if !equipment.is_empty() {
             changes.both(0x84, equipment.encode());
+        }
+        if let Some(styles) = look::styles_change(before, after)? {
+            changes.both(look::STYLES, styles);
+        }
+        if let Some(head) = look.head {
+            changes.both(look::HEAD, head);
         }
         let collections = self.collections(after)?.encode();
         if self.collections(before)?.encode() != collections {
             changes.own.push((0x1bc, collections));
         }
         Ok(changes)
+    }
+
+    /// The class inventory's pieces of `after` whose style differs from `before`'s while they
+    /// stay where they were, changed in place (`01 00`): the owner gets the components of the look
+    /// they show now (0x4A and 0x62, the style's or their own), the others the change with no
+    /// component, as the official server sent a style's (OBSERVED, docs/research/gear-items.md
+    /// section 3.4). A piece that moved goes with its container's delta.
+    fn restyle_changes(
+        &self,
+        before: &PlayerProfile,
+        after: &PlayerProfile,
+        changes: &mut Changes,
+    ) -> Result<(), BuildError> {
+        let (was, now) = (self.looks.restyled(before), self.looks.restyled(after));
+        if was == now {
+            return Ok(());
+        }
+        let (Some(held_before), Some(held)) = (
+            before.inventory.container(ContainerKind::Class),
+            after.inventory.container(ContainerKind::Class),
+        ) else {
+            return Ok(());
+        };
+        let size = held.len() as u64;
+        let mut own = Delta::new(0x1c0)?;
+        let mut others = Delta::new(0x1c0)?;
+        let slots: BTreeSet<usize> = was.keys().chain(now.keys()).copied().collect();
+        for at in slots {
+            if was.get(&at) == now.get(&at) {
+                continue;
+            }
+            let stayed = match (held_before.get(at), held.get(at)) {
+                (Some(old), Some(new)) => old.item.id == new.item.id,
+                _ => false,
+            };
+            if !stayed {
+                continue;
+            }
+            let Some(shown) = now
+                .get(&at)
+                .cloned()
+                .or_else(|| self.looks.own_restyle(after, at))
+            else {
+                continue;
+            };
+            let patch = |changes| Val::Obj(Obj::new().with(0, Val::Patch { changes }));
+            own.set_index(0, size, at as u64, patch(shown.components()?))?;
+            others.set_index(0, size, at as u64, patch(Vec::new()))?;
+        }
+        if !own.is_empty() {
+            changes.own.push((0x1c0, own.encode()));
+            changes.others.push((0x1c0, others.encode()));
+        }
+        Ok(())
     }
 
     /// The components the player's class decides (module docs).
@@ -1358,8 +1502,9 @@ impl PlayerBuilder {
         layout: &Layout<'_>,
     ) -> Result<Vec<Body>, BuildError> {
         let mut bodies = vec![class_progress(profile)?];
-        if let Some(rig) = self.rig(profile.active_class, profile.level())? {
-            bodies.push(rig);
+        let look = self.look(profile);
+        if let Some(look) = &look {
+            bodies.push(look.rig()?);
         }
         if let Some(class) = self.classes.get(&profile.active_class) {
             let mut animation = Body::new(0x52)?;
@@ -1375,7 +1520,12 @@ impl PlayerBuilder {
             }
         }
         bodies.push(ability_bar(layout)?);
-        bodies.push(equipment(layout, profile, None)?);
+        bodies.push(equipment(
+            layout,
+            profile,
+            None,
+            look.as_ref().map_or(0, Look::face_hide),
+        )?);
         Ok(bodies)
     }
 
@@ -1387,47 +1537,98 @@ impl PlayerBuilder {
             .and_then(|name| class.skins.get(name))
     }
 
-    /// The model rig of `class` at `level`: the class's skeleton and the parts of its skin;
+    /// The look of `profile`'s player (`super::look`): on its class's skeleton, the parts of its
+    /// gear and of the skin of its level, the head's hat and face and the face a helmet hides;
     /// `None` for a class the builder lacks.
-    fn rig(&self, class: i64, level: u64) -> Result<Option<Body>, BuildError> {
-        let Some(body) = self.classes.get(&class) else {
-            return Ok(None);
-        };
-        let parts = body
-            .look
-            .skin_at(level)
-            .and_then(|name| body.skins.get(name))
-            .map(|skin| skin.parts.as_slice())
+    #[must_use]
+    pub fn look(&self, profile: &PlayerProfile) -> Option<Look> {
+        let body = self.classes.get(&profile.active_class)?;
+        let skin = self.skin(body, profile.level());
+        let parts: Vec<Part> = skin
+            .map(|skin| skin.parts.iter().map(skin_part).collect())
             .unwrap_or_default();
-        let mut rig = Body::new(0x50)?;
-        rig.set(0, Val::Str(body.look.skeleton.clone()))?;
-        rig.set(
-            1,
-            Val::Map(
-                parts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, part)| {
-                        let mut obj = Obj::new()
-                            .with(0, Val::Str(part.model.clone()))
-                            .with(1, Val::Str(part.attach_point.clone()))
-                            .with(2, Val::Str(part.extra.clone()))
-                            .with(3, Val::F32(part.scale))
-                            .with(5, Val::Bool(part.flag));
-                        if !part.priorities.is_empty() {
-                            let mut priorities = Obj::new();
-                            for (num, value) in &part.priorities {
-                                priorities.put(0, *num, Val::Int(*value));
-                            }
-                            obj.put(0, 6, Val::Obj(priorities));
-                        }
-                        (i as u64, Val::Obj(obj))
-                    })
-                    .collect(),
-            ),
-        )?;
-        Ok(Some(rig))
+        let head_scale = skin.and_then(|skin| skin.head_scale).unwrap_or(1.0);
+        Some(
+            self.looks
+                .look(profile, &body.look.skeleton, &parts, head_scale),
+        )
     }
+
+    /// The class inventory of `profile`'s player with every class's styled pieces showing their
+    /// style (`super::look`).
+    fn class_inventory(
+        &self,
+        profile: &PlayerProfile,
+        container: &Container,
+    ) -> Result<Body, BuildError> {
+        let extra = self
+            .looks
+            .restyled(profile)
+            .into_iter()
+            .map(|(at, restyle)| Ok((at, restyle.components()?)))
+            .collect::<Result<protocol::SlotOverrides, BuildError>>()?;
+        protocol::container_body_with(container, &extra)
+    }
+
+    /// The overrides a style puts over the class inventory's pieces of `profile`'s player, by
+    /// local slot, for the deltas that place them.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`] when a body does not fit its component, a bug here.
+    pub fn restyled(&self, profile: &PlayerProfile) -> Result<protocol::SlotOverrides, BuildError> {
+        self.looks
+            .restyled(profile)
+            .into_iter()
+            .map(|(at, restyle)| Ok((at, restyle.components()?)))
+            .collect()
+    }
+}
+
+/// A skin's part as the rig holds it.
+fn skin_part(part: &SkinPart) -> Part {
+    Part {
+        blueprint: part.model.clone(),
+        point: part.attach_point.clone(),
+        effects: part.extra.clone(),
+        scale: part.scale,
+        mode: 0,
+        flag: part.flag,
+        priorities: part.priorities.clone(),
+    }
+}
+
+/// The own player's objectives (0x23A, "objectives and adventures"; f8 the completed ones by
+/// name, each an `ObjectiveCompletion {0: when, a Unix time in milliseconds}`, OBSERVED: 171 and
+/// 172 of them in the goldens' own players, each with its time).
+pub const OBJECTIVES_COMPONENT: u64 = 0x23a;
+
+/// The objective that, done, lets a player use the recall (`ability_homeworld`): the item's
+/// interaction requirements (0x1DE) are any of this personal objective done and a Trove mastery
+/// (`MetaLevel`) of 5 (FACT, the install's prefab; the client checks them before it sends the
+/// interaction, `FUN_1407354b0`). The official players of the goldens pass by their mastery and
+/// have not done the objective (OBSERVED). troved's players have no mastery yet
+/// (docs/gear-plan.md, decision 6) and troved runs no golden thread, its new-player guide, so
+/// its players hold this one objective done instead (ours): without it, the recall would stay
+/// locked, as for a new official player before that step.
+pub const RECALL_OBJECTIVE: &str = "golden_thread_adventureworld_apply_style";
+
+/// When troved's players count [`RECALL_OBJECTIVE`] done, a Unix time in milliseconds (ours: the
+/// day step W8 gave it them, 2026-10-26, so that a player's entity is the same at every build).
+pub const RECALL_OBJECTIVE_DONE_MS: i64 = 1_792_972_800_000;
+
+/// The objectives component of a player: [`RECALL_OBJECTIVE`] done, every other field at the
+/// client's defaults.
+fn objectives_body() -> Result<Body, BuildError> {
+    let mut body = Body::new(OBJECTIVES_COMPONENT)?;
+    body.set(
+        8,
+        Val::StrMap(vec![(
+            RECALL_OBJECTIVE.to_owned(),
+            Val::Obj(Obj::new().with(0, Val::I64(RECALL_OBJECTIVE_DONE_MS))),
+        )]),
+    )?;
+    Ok(body)
 }
 
 /// The health component: `health` as the current health and `energy` as the current energy.
@@ -1641,6 +1842,7 @@ fn equipment(
     layout: &Layout<'_>,
     profile: &PlayerProfile,
     placeable: Option<i64>,
+    face_hide: i64,
 ) -> Result<Body, BuildError> {
     let mut bindings = bindings(layout, profile);
     if let Some(slot) = placeable {
@@ -1651,7 +1853,10 @@ fn equipment(
         0,
         Val::List(bindings.iter().map(|b| Val::Int(*b)).collect()),
     )?;
-    body.set(2, Val::List(vec![Val::Int(0); SLOT_TYPES]))?;
+    let mut hidden = vec![Val::Int(0); SLOT_TYPES];
+    hidden[0] = Val::Int(profile.weapon_hidden);
+    hidden[slot_type::FACE.unsigned_abs() as usize] = Val::Int(face_hide);
+    body.set(2, Val::List(hidden))?;
     Ok(body)
 }
 
@@ -1733,6 +1938,60 @@ fn synthetic_class(stem: &str) -> ClassBody {
         abilities: vec![(1, item(&basic, 17)), (1, item(&passive, 15))],
         weapon: Some(item(&weapon, 0)),
     }
+}
+
+/// The look of gear of [`PlayerBuilder::synthetic`]: every class names a melee weapon's part at
+/// `AP_r_prop` with its effects there, a hat's and a face's, as the knight's file does; each
+/// class's starter weapon has a made-up blueprint of its own; one melee style,
+/// `<SYNTHETIC_MARK>_blade.blueprint`.
+fn synthetic_looks() -> GearLooks {
+    let entries = CLASS_NUMBERS
+        .iter()
+        .map(|(number, _)| {
+            let entry = |point: &str, item_type| tables::AttachPoint {
+                part: point.to_owned(),
+                effects: point.to_owned(),
+                item_type,
+                part_mode: 0,
+            };
+            (
+                *number,
+                vec![
+                    entry("AP_r_prop", tables::item_type::WEAPON_MELEE),
+                    entry("AP_hat", tables::item_type::HAT),
+                    entry("AP_face", tables::item_type::FACE),
+                ],
+            )
+        })
+        .collect();
+    let items = CLASS_NUMBERS
+        .iter()
+        .map(|(_, stem)| {
+            (
+                format!("equipment/{SYNTHETIC_MARK}/starterweapon_{stem}"),
+                look::ItemLook {
+                    blueprint: format!("{SYNTHETIC_MARK}_{stem}_weapon.blueprint"),
+                    name_key: format!("${SYNTHETIC_MARK}_{stem}_weapon"),
+                    description_key: String::new(),
+                    item_type: tables::item_type::WEAPON_MELEE,
+                    effects: String::new(),
+                },
+            )
+        })
+        .collect();
+    let blade = format!("{SYNTHETIC_MARK}_blade.blueprint");
+    let style = look::Style {
+        appearance: tables::Appearance {
+            name_key: format!("${blade}"),
+            description_key: String::new(),
+            appearance_type: tables::appearance_type::WEAPON_MELEE,
+            tags: Vec::new(),
+            prefab: String::new(),
+            blueprint: blade,
+        },
+        item_type: tables::item_type::WEAPON_MELEE,
+    };
+    GearLooks::from_parts(entries, items, vec![style])
 }
 
 /// Synthetic class bodies and builders for the tests of other modules: made-up values only, no
@@ -1846,10 +2105,10 @@ mod tests {
 
     /// The components the others' view of a built player holds less of than its own entity: the
     /// private containers troved fills (the twelve but the auction's), the quick slots, the class
-    /// progression, the collections and the health, in the entity's order.
-    const OWNER_ONLY: [u64; 15] = [
-        0x192, 0x120, 0x5e, 0x14, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa, 0x1bc, 0x150, 0x2d8,
-        0x02,
+    /// progression, the objectives, the collections and the health, in the entity's order.
+    const OWNER_ONLY: [u64; 16] = [
+        0x192, 0x120, 0x5e, 0x14, 0x23a, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa, 0x1bc, 0x150,
+        0x2d8, 0x02,
     ];
 
     /// [`OWNER_ONLY`] for a builder without collectables, whose 0x1BC stays at the defaults.
@@ -1953,8 +2212,11 @@ mod tests {
                 .iter()
                 .all(|block| block.slot_type == Some(PLACEABLE_SLOT_TYPE))
         );
+        // Every style of the loot pools is owned.
+        assert!(players.looks().styles().count() > 1_000);
         for (number, stem) in CLASS_NUMBERS {
-            let profile = PlayerProfile::new("Zq", number, [63.5, 91.0, 64.5]);
+            let profile = PlayerProfile::new("Zq", number, [63.5, 91.0, 64.5])
+                .with_inventory(starters(&players));
             let ids = OwnIds {
                 entity: 9,
                 embedded: Vec::new(),
@@ -1962,6 +2224,15 @@ mod tests {
             let blob = players
                 .own(&profile, &ids, 7)
                 .unwrap_or_else(|e| panic!("{stem}: {e}"));
+            // Its starter weapon hangs at its class's points with a model, before the skin.
+            let look = players.look(&profile).expect(stem);
+            let points = players.looks().points(number);
+            let weapon: Vec<&super::super::look::Part> = look
+                .parts
+                .values()
+                .filter(|part| !part.blueprint.is_empty() && points.contains(&part.point))
+                .collect();
+            assert!(!weapon.is_empty(), "{stem}: no weapon part");
             // The client's rules: alive, level, body, animation (trove_entity::rules).
             assert_eq!(trove_entity::rules::check_own_player(&blob), [], "{stem}");
             assert_eq!(misfits(&blob), [], "{stem}");
@@ -2409,6 +2680,251 @@ mod tests {
         ));
     }
 
+    /// The [`builder`] with the look of gear of a knight-like class 0: its melee weapon's part at
+    /// `AP_r_prop` with the effects there, a hat and a face; a made-up weapon, hat, helmet and
+    /// face; a hat style and a helmet style.
+    fn dressed() -> PlayerBuilder {
+        use super::super::look::{GearLooks, ItemLook, Style};
+        use trove_content::tables::{Appearance, AttachPoint, appearance_type, item_type};
+        let entry = |point: &str, item_type| AttachPoint {
+            part: point.into(),
+            effects: point.into(),
+            item_type,
+            part_mode: 0,
+        };
+        let entries = [(
+            0,
+            vec![
+                entry("AP_r_prop", item_type::WEAPON_MELEE),
+                entry("AP_hat", item_type::HAT),
+                entry("AP_face", item_type::FACE),
+            ],
+        )]
+        .into();
+        let item = |blueprint: &str, item_type| ItemLook {
+            blueprint: blueprint.into(),
+            name_key: format!("${blueprint}"),
+            description_key: String::new(),
+            item_type,
+            effects: String::new(),
+        };
+        let items = [
+            (
+                "equipment/starterweapon_zq".to_owned(),
+                item("zq_sword.blueprint", item_type::WEAPON_MELEE),
+            ),
+            (
+                "equipment/zq_hat".to_owned(),
+                item("zq_hat.blueprint", item_type::HAT),
+            ),
+            (
+                "equipment/zq_helm".to_owned(),
+                item("zq_helm.blueprint", item_type::HAT),
+            ),
+            (
+                "equipment/zq_face".to_owned(),
+                item("zq_face.blueprint", item_type::FACE),
+            ),
+        ]
+        .into();
+        let style = |blueprint: &str, kind| Style {
+            appearance: Appearance {
+                blueprint: blueprint.into(),
+                name_key: format!("${blueprint}_name"),
+                description_key: format!("${blueprint}_desc"),
+                appearance_type: kind,
+                tags: Vec::new(),
+                prefab: String::new(),
+            },
+            item_type: item_type::HAT,
+        };
+        let styles = vec![
+            style("zq_hat.blueprint", appearance_type::HAT),
+            style("zq_helm.blueprint", appearance_type::HELMET),
+            style("zq_crown.blueprint", appearance_type::HAT),
+        ];
+        builder().with_looks(GearLooks::from_parts(entries, items, styles))
+    }
+
+    /// The knight of [`dressed`] wearing `pieces` (slot type, prefab, id) in class 0's slots.
+    fn wearing(players: &PlayerBuilder, pieces: &[(i64, &str, u64)]) -> PlayerProfile {
+        let mut inventory = starters(players);
+        let class = inventory.container_mut(ContainerKind::Class).unwrap();
+        for (slot, prefab, id) in pieces {
+            class.put(
+                class_slot(0, *slot).unwrap(),
+                Some(trove_world::inventory::Slot {
+                    item: trove_world::inventory::Item {
+                        id: trove_world::EntityId(*id),
+                        prefab: (*prefab).into(),
+                        data: trove_world::inventory::ItemData::Plain,
+                    },
+                    count: 1,
+                }),
+            );
+        }
+        PlayerProfile::new("Zq", 0, [0.0; 3]).with_inventory(inventory)
+    }
+
+    #[test]
+    fn a_built_player_wears_its_gear_and_styles_and_the_others_see_them() {
+        let players = dressed();
+        let crown = [(
+            0,
+            [(tables::item_type::HAT, "zq_crown.blueprint".to_owned())].into(),
+        )]
+        .into();
+        let profile = wearing(
+            &players,
+            &[
+                (slot_type::HAT, "equipment/zq_hat", 9_100),
+                (slot_type::FACE, "equipment/zq_face", 9_101),
+            ],
+        )
+        .with_styles(crown);
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let own_blob = players.own(&profile, &ids, 7).unwrap();
+        let others_blob = players.others_entity(&profile, &ids, 7).unwrap();
+        assert_eq!(misfits(&own_blob), []);
+        for blob in [&own_blob, &others_blob] {
+            let entity = EntityView::parse(blob).unwrap();
+            // The starter sword at key 0, the styled hat at 1, the face at 2, the skin after.
+            let Some(Val::Map(parts)) = entity.component(0x50).unwrap().get(0, 1) else {
+                panic!("no parts");
+            };
+            let shown: Vec<(u64, String, String)> = parts
+                .iter()
+                .map(|(key, part)| match part {
+                    Val::Obj(part) => (
+                        *key,
+                        match part.get(0, 1) {
+                            Some(Val::Str(point)) => point.clone(),
+                            _ => String::new(),
+                        },
+                        match part.get(0, 0) {
+                            Some(Val::Str(blueprint)) => blueprint.clone(),
+                            _ => String::new(),
+                        },
+                    ),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            let row = |key: u64, point: &str, blueprint: &str| {
+                (key, point.to_owned(), blueprint.to_owned())
+            };
+            assert_eq!(
+                shown,
+                [
+                    row(0, "AP_r_prop", "zq_sword.blueprint"),
+                    row(1, "AP_hat", "zq_crown.blueprint"),
+                    row(2, "AP_face", "zq_face.blueprint"),
+                    row(3, "AP_chest", "C_P_zq_torso"),
+                    row(4, "AP_l_hand", "C_P_zq_L_hand"),
+                ]
+            );
+            let head = entity.component(0xdc).unwrap();
+            assert_eq!(head.get(0, 0), Some(Val::Int(1 | 4)));
+            assert_eq!(head.get(0, 8), Some(Val::Str("zq_crown.blueprint".into())));
+            assert_eq!(head.get(0, 9), Some(Val::Str("zq_face.blueprint".into())));
+            let Some(Val::List(classes)) = entity.component(0x1b6).unwrap().get(0, 0) else {
+                panic!("no styles");
+            };
+            assert_eq!(classes.len(), CLASS_COUNT);
+            // The styled hat shows the style's model in its slot.
+            let hat = &slots_of(&entity, 0x1c0)[class_slot(0, slot_type::HAT).unwrap()];
+            let Val::Obj(hat) = hat else { panic!("a slot") };
+            assert!(matches!(hat.get(0, 0), Some(Val::Prefab { overrides, .. })
+                if overrides.iter().any(|(wire, _)| *wire == 0x4a)));
+        }
+        // Every style is owned (0x1BC field 0), none chosen there.
+        let own = EntityView::parse(&own_blob).unwrap();
+        let Some(Val::Obj(styles)) = own.component(0x1bc).unwrap().get(0, 0) else {
+            panic!("no styles owned");
+        };
+        assert!(matches!(styles.get(0, 0), Some(Val::List(names)) if names.len() == 3));
+        let Some(Val::List(hidden)) = own.component(0x84).unwrap().get(0, 2) else {
+            panic!("no hide flags");
+        };
+        assert_eq!(hidden[5], Val::Int(0));
+    }
+
+    #[test]
+    fn a_style_and_a_helmet_change_the_player_in_place() {
+        let players = dressed();
+        let ids = OwnIds {
+            entity: 5,
+            embedded: (300..300 + players.max_embedded() as u64).collect(),
+        };
+        let hat = wearing(
+            &players,
+            &[
+                (slot_type::HAT, "equipment/zq_hat", 9_100),
+                (slot_type::FACE, "equipment/zq_face", 9_101),
+            ],
+        );
+        let crown = hat.clone().with_styles(
+            [(
+                0,
+                [(tables::item_type::HAT, "zq_crown.blueprint".to_owned())].into(),
+            )]
+            .into(),
+        );
+        // The style: the hat changed in place (its new look to the owner, an empty change to the
+        // others), its part replaced at its key, 0x1B6's class, the head's hat; no bar item, no
+        // binding, no stat.
+        let changes = players.changes(&hat, &ids, &crown, &ids).unwrap();
+        assert_eq!(wires(&changes.own), [0x1c0, 0x50, 0x1b6, 0xdc]);
+        assert_eq!(wires(&changes.others), [0x1c0, 0x50, 0x1b6, 0xdc]);
+        let at = class_slot(0, slot_type::HAT).unwrap() as u64;
+        let slot = |changes: &[(u64, Vec<u8>)]| match &patched(changes, 0x1c0)[..] {
+            [(key, trove_entity::Change::Update(Val::Obj(slot)))] if *key == at => {
+                slot.get(0, 0).cloned()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(slot(&changes.own), Some(Val::Patch { changes })
+            if changes.iter().map(|(w, _)| *w).collect::<Vec<_>>() == [0x4a, 0x62]));
+        assert_eq!(slot(&changes.others), Some(Val::Patch { changes: vec![] }));
+        let (_, rig) = changes.own.iter().find(|(w, _)| *w == 0x50).unwrap();
+        let parts = ComponentView::parse_delta(0x50, rig)
+            .unwrap()
+            .patch(0, 1)
+            .unwrap();
+        assert_eq!(parts.entries.len(), 1);
+        assert_eq!(parts.entries[0].0, 1);
+        // Taken off: the hat's own look back, in place again.
+        let back = players.changes(&crown, &ids, &hat, &ids).unwrap();
+        assert_eq!(wires(&back.own), [0x1c0, 0x50, 0x1b6, 0xdc]);
+        // A helmet over the face: the face's part goes and 0x84 field 2 hides it.
+        let helm = wearing(
+            &players,
+            &[
+                (slot_type::HAT, "equipment/zq_helm", 9_102),
+                (slot_type::FACE, "equipment/zq_face", 9_101),
+            ],
+        );
+        let changes = players.changes(&hat, &ids, &helm, &ids).unwrap();
+        assert_eq!(wires(&changes.own), [0x50, 0x84, 0xdc]);
+        let (_, equipment) = changes.own.iter().find(|(w, _)| *w == 0x84).unwrap();
+        let hidden = ComponentView::parse_delta(0x84, equipment)
+            .unwrap()
+            .patch(0, 2)
+            .unwrap();
+        assert_eq!(
+            hidden.entries,
+            [(5, trove_entity::Change::Update(Val::Int(8)))]
+        );
+        let (_, rig) = changes.own.iter().find(|(w, _)| *w == 0x50).unwrap();
+        let parts = ComponentView::parse_delta(0x50, rig)
+            .unwrap()
+            .patch(0, 1)
+            .unwrap();
+        assert_eq!(parts.removed, [2]);
+    }
+
     #[test]
     fn the_player_is_alive_with_full_health_and_energy() {
         // Actions need current health above zero (FACT, FUN_1408cfd90); full means the stats'
@@ -2429,6 +2945,34 @@ mod tests {
         assert_eq!(base.len(), STAT_COUNT);
         assert_eq!(base[MAX_HEALTH], Value::Fixed32(1000.0f32.to_bits()));
         assert_eq!(base[11], Value::Fixed32(1.0f32.to_bits()));
+    }
+
+    #[test]
+    fn the_player_has_done_the_objective_that_unlocks_the_recall() {
+        // The recall's requirements are that objective done or a mastery of 5, which troved's
+        // players do not have (RECALL_OBJECTIVE).
+        let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]);
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let blob = builder().own(&profile, &ids, 7).unwrap();
+        let view = EntityView::parse_lenient(&blob).unwrap();
+        let objectives = view.component(OBJECTIVES_COMPONENT).unwrap();
+        let Some(Val::StrMap(done)) = objectives.get(0, 8) else {
+            panic!("f8 holds the completed objectives");
+        };
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].0, RECALL_OBJECTIVE);
+        let Val::Obj(completion) = &done[0].1 else {
+            panic!("an ObjectiveCompletion");
+        };
+        // When: a Unix time in milliseconds, as the official completions (13 digits), the same at
+        // every build.
+        assert_eq!(
+            completion.get(0, 0),
+            Some(&Val::I64(RECALL_OBJECTIVE_DONE_MS))
+        );
     }
 
     #[test]
@@ -2707,6 +3251,7 @@ mod tests {
         knight.look.skins.insert(5, "zq_lvl5".to_owned());
         let mut skin = knight.skins["zq_lvl1"].clone();
         skin.head_scale = Some(0.75);
+        skin.parts[0].model = "C_P_zq_torso_lvl5".to_owned();
         knight.skins.insert("zq_lvl5".to_owned(), skin);
         let builder = PlayerBuilder::from_parts(
             [(0, knight)].into(),
@@ -2740,6 +3285,17 @@ mod tests {
         let changes = builder.changes(&at(4), &ids, &at(5), &ids).unwrap();
         assert_eq!(wires(&changes.own), [0x14, 0x194, 0x50, 0x178]);
         assert_eq!(wires(&changes.others), [0x194, 0x50, 0x178]);
+        // The new skin's one new part goes in place, at its key; the other parts stay.
+        let (_, rig) = changes.own.iter().find(|(w, _)| *w == 0x50).unwrap();
+        let parts = ComponentView::parse_delta(0x50, rig)
+            .unwrap()
+            .patch(0, 1)
+            .unwrap();
+        assert_eq!((parts.count, parts.entries.len()), (2, 1));
+        assert!(
+            matches!(&parts.entries[0], (0, Change::Replace(Val::Obj(part)))
+            if part.get(0, 0) == Some(&Val::Str("C_P_zq_torso_lvl5".into())))
+        );
         let [(2, Change::Update(Val::Obj(held)))] = &patched(&changes.own, 0x194)[..] else {
             panic!("one slot: {:?}", patched(&changes.own, 0x194));
         };

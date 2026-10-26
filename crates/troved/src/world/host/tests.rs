@@ -1064,9 +1064,11 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         flight: 0.25,
     };
     // One frame: the spawn, the toss and the collection.
-    let frames = f
-        .host
-        .encode(&WorldEvent::LootCollected(cube.clone()), SessionId(1));
+    let frames = f.host.encode(
+        &WorldEvent::LootCollected(cube.clone()),
+        SessionId(1),
+        &Default::default(),
+    );
     assert_eq!(frames.len(), 1);
     let (messages, via) = &frames[0];
     assert_eq!(*via, Via::World(Delivery::Reliable));
@@ -1086,6 +1088,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
             at: cube.at,
         },
         SessionId(1),
+        &Default::default(),
     );
     assert_eq!(gone[0].0, [protocol::object_despawn(70_000, at)]);
     let items = vec![("$prefabs_item_crafting_ore_zq_item_name".to_owned(), 2)];
@@ -1094,6 +1097,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
             items: items.clone(),
         },
         SessionId(1),
+        &Default::default(),
     );
     assert_eq!(noticed[0].0, [protocol::queued_text(41, &items)]);
 }
@@ -1281,8 +1285,9 @@ fn an_inventory_request_answers_its_player_and_shows_the_others_their_part() {
             Instant::now(),
         )
         .unwrap();
-    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x1c0, 0x84]);
-    assert_eq!(wires(&drain(&mut to_bob)[0]), [0x1c0, 0x84]);
+    // The weapon left its slot: its part leaves the rig.
+    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x1c0, 0x50, 0x84]);
+    assert_eq!(wires(&drain(&mut to_bob)[0]), [0x1c0, 0x50, 0x84]);
     // A refused request changes nothing and tells nobody.
     assert_eq!(
         f.host.inventory_request(
@@ -1710,6 +1715,95 @@ fn a_chosen_collectable_takes_its_slot_alone_and_is_stored() {
     // The store keeps it, and the profile carries it from then on.
     let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
     assert_eq!(profile.selected.get(&2), Some(&mount));
+}
+
+#[test]
+fn a_style_and_a_ride_change_the_rig_in_place_for_everyone() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_entity::{Change, ComponentView, Val};
+
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let wires = |message: &RawMessage| -> Vec<u64> {
+        update_components(message)
+            .iter()
+            .map(|(wire, _)| *wire)
+            .collect()
+    };
+    // A name no pool holds is refused and changes nothing.
+    assert!(matches!(
+        f.host
+            .style(&mut f.store, SessionId(1), "zq_nope.blueprint", true),
+        Err(StyleRefusal::Unknown)
+    ));
+    assert!(drain(&mut to_alice).is_empty());
+    // The blade over Alice's starter sword: the sword changed in place (its new look to her, an
+    // empty change to Bob), its part replaced at its key, her class's styles; every id kept.
+    let blade = format!("{SYNTHETIC_MARK}_blade.blueprint");
+    let ids = f.host.own_ids(EntityId(41)).embedded;
+    f.host
+        .style(&mut f.store, SessionId(1), &blade, true)
+        .unwrap();
+    assert_eq!(f.host.own_ids(EntityId(41)).embedded, ids);
+    let mine = drain(&mut to_alice);
+    let seen = drain(&mut to_bob);
+    assert_eq!((mine.len(), seen.len()), (1, 1));
+    assert_eq!(wires(&mine[0]), [0x1c0, 0x50, 0x1b6]);
+    assert_eq!(wires(&seen[0]), [0x1c0, 0x50, 0x1b6]);
+    let sword = |message: &RawMessage| {
+        let components = update_components(message);
+        let delta = ComponentView::parse_delta(0x1c0, &components[0].1).unwrap();
+        match &delta.patch(0, 0).unwrap().entries[..] {
+            [(_, Change::Update(Val::Obj(slot)))] => slot.get(0, 0).cloned(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(matches!(sword(&mine[0]), Some(Val::Patch { changes }) if changes.len() == 2));
+    assert_eq!(sword(&seen[0]), Some(Val::Patch { changes: vec![] }));
+    let components = update_components(&mine[0]);
+    let rig = ComponentView::parse_delta(0x50, &components[1].1).unwrap();
+    let parts = rig.patch(0, 1).unwrap();
+    assert!(
+        matches!(&parts.entries[..], [(0, Change::Replace(Val::Obj(part)))]
+        if part.get(0, 0) == Some(&Val::Str(blade.clone())))
+    );
+    // The store keeps it; the same style again changes nothing.
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert_eq!(
+        profile
+            .styles
+            .get(&profile.active_class)
+            .and_then(|styles| styles.get(&trove_content::tables::item_type::WEAPON_MELEE)),
+        Some(&blade)
+    );
+    f.host
+        .style(&mut f.store, SessionId(1), &blade, true)
+        .unwrap();
+    assert!(drain(&mut to_alice).is_empty());
+    // A ride takes the sword off Alice's rig for both, the dismount puts it back at its key.
+    f.host.hide_weapon(SessionId(1), 1);
+    let mine = drain(&mut to_alice);
+    assert_eq!(wires(&mine[0]), [0x50]);
+    assert_eq!(drain(&mut to_bob).len(), 1);
+    let components = update_components(&mine[0]);
+    let rig = ComponentView::parse_delta(0x50, &components[0].1).unwrap();
+    assert_eq!(rig.patch(0, 1).unwrap().removed, [0]);
+    f.host.hide_weapon(SessionId(1), 0);
+    let mine = drain(&mut to_alice);
+    let components = update_components(&mine[0]);
+    let rig = ComponentView::parse_delta(0x50, &components[0].1).unwrap();
+    assert_eq!(rig.patch(0, 1).unwrap().entries[0].0, 0);
+    // Taken off: the sword's own look back, in place.
+    f.host
+        .style(&mut f.store, SessionId(1), &blade, false)
+        .unwrap();
+    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x1c0, 0x50, 0x1b6]);
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert!(profile.styles.is_empty());
 }
 
 #[test]
