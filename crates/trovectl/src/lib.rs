@@ -22,16 +22,17 @@ use trove_admin::results::{
 };
 use trove_admin::{
     Aabb, AccountAllowParams, AccountParams, AccountRef, AccountResetProfileParams, AdminClient,
-    AllowPendingParams, AuditTailParams, ClientError, ImportApplyParams, ImportSkipParams,
-    PuppetActParams, PuppetAddParams, PuppetParams, Request, WorldCreateParams, WorldParams,
-    WorldProtectParams, WorldProtectionParams, WorldPvpParams, WorldResetParams,
-    WorldUnprotectParams,
+    AllowPendingParams, AuditTailParams, ClientError, GearGrantParams, GemGrantParams,
+    ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams,
+    PuppetActParams, PuppetAddParams, PuppetParams, Request, WorldAssignParams, WorldCreateParams,
+    WorldKind, WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
+    WorldResetParams, WorldUnprotectParams,
 };
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, Command, ImportCommand, IncludeArg, OnOff, PuppetCommand,
-    WorldCommand,
+    AccountCommand, AuditCommand, Command, GearCommand, GemCommand, ImportCommand, IncludeArg,
+    ItemCommand, OnOff, PuppetCommand, WorldCommand,
 };
 
 /// Success.
@@ -288,12 +289,28 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             Request::ImportApply(params)
         }
         Command::World(WorldCommand::List) => Request::WorldList,
-        Command::World(WorldCommand::Create { name, kind, seed }) => {
+        Command::World(WorldCommand::Create {
+            name,
+            kind,
+            seed,
+            tier,
+        }) => {
+            let kind = kind.map_or(WorldKind::Adventure, WorldKind::from);
+            if tier.is_some() && kind != WorldKind::Adventure {
+                return Err(Failure::Usage(
+                    "a world of a tier is an adventure world: leave --kind out or give adventure"
+                        .to_owned(),
+                ));
+            }
             Request::WorldCreate(WorldCreateParams {
                 name,
-                kind: kind.into(),
+                kind,
                 seed,
+                tier,
             })
+        }
+        Command::World(WorldCommand::Assign { account, world }) => {
+            Request::WorldAssign(WorldAssignParams { account, world })
         }
         Command::World(WorldCommand::Reset { world, yes }) => {
             if !yes {
@@ -357,6 +374,51 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Audit(AuditCommand::Tail { n, action }) => Request::AuditTail(AuditTailParams {
             n,
             action_prefix: action,
+        }),
+        Command::Item(ItemCommand::Grant {
+            account,
+            prefab,
+            count,
+        }) => Request::InventoryGrant(InventoryGrantParams {
+            account,
+            prefab,
+            count,
+        }),
+        Command::Item(ItemCommand::Remove {
+            account,
+            container,
+            slot,
+            count,
+        }) => Request::InventoryRemove(InventoryRemoveParams {
+            account,
+            container,
+            slot,
+            count,
+        }),
+        Command::Item(ItemCommand::List { account }) => {
+            Request::InventoryList(AccountParams { account })
+        }
+        Command::Gear(GearCommand::Grant {
+            account,
+            prefab,
+            rarity,
+            level,
+        }) => Request::GearGrant(GearGrantParams {
+            account,
+            prefab,
+            rarity,
+            level,
+        }),
+        Command::Gem(GemCommand::Grant {
+            account,
+            prefab,
+            tier,
+            level,
+        }) => Request::GemGrant(GemGrantParams {
+            account,
+            prefab,
+            tier,
+            level,
         }),
     };
     request
@@ -494,6 +556,7 @@ fn print_result(
         Request::WorldReset(_) => show(out, err, value, render::world_reset),
         Request::WorldPvp(_) => show(out, err, value, render::world_pvp),
         Request::WorldProtection(_) => show(out, err, value, render::world_protection),
+        Request::WorldAssign(_) => show(out, err, value, render::world_assigned),
         Request::WorldProtect(_) => show(out, err, value, render::area_added),
         Request::WorldUnprotect(_) => show(out, err, value, render::area_removed),
         Request::WorldAreas(_) => show(out, err, value, |out, list: &Vec<ProtectedArea>| {
@@ -509,6 +572,11 @@ fn print_result(
         Request::AuditTail(_) => show(out, err, value, |out, list: &Vec<AuditEntry>| {
             render::audit(out, list)
         }),
+        Request::InventoryGrant(_)
+        | Request::InventoryRemove(_)
+        | Request::GearGrant(_)
+        | Request::GemGrant(_) => show(out, err, value, render::items_changed),
+        Request::InventoryList(_) => show(out, err, value, render::items_held),
     }
 }
 
@@ -596,6 +664,7 @@ mod tests {
                 players: 0,
                 pvp: false,
                 protection: true,
+                tier: None,
             },
             chunk_edits_removed: 12,
             objects_removed: 3,
@@ -635,15 +704,69 @@ mod tests {
              protection off in world #2 hub: every block can be mined (unchanged)\n"
         );
         let mut out = Vec::new();
-        let list = serde_json::to_value(vec![report.world.clone(), switched.world]).unwrap();
+        let tiered = WorldSummary {
+            id: trove_admin::WorldId(3),
+            name: "master".to_owned(),
+            kind: trove_admin::WorldKind::Adventure,
+            tier: Some(3),
+            ..report.world.clone()
+        };
+        let list = serde_json::to_value(vec![report.world.clone(), switched.world, tiered.clone()])
+            .unwrap();
         print_result(&mut out, &mut err, false, &Request::WorldList, &list).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(
             text.lines().next().unwrap().ends_with("PVP  PROTECTION"),
             "{text}"
         );
+        assert!(
+            text.lines()
+                .next()
+                .unwrap()
+                .contains("KIND       TIER  SEED"),
+            "{text}"
+        );
         assert!(text.lines().nth(1).unwrap().ends_with("off  on"), "{text}");
         assert!(text.lines().nth(2).unwrap().ends_with("off  off"), "{text}");
+        assert!(
+            text.lines()
+                .nth(3)
+                .unwrap()
+                .contains("adventure     3     7"),
+            "{text}"
+        );
+        // A world of a tier is created and an account assigned to it.
+        let mut out = Vec::new();
+        let value = serde_json::to_value(&tiered).unwrap();
+        let create = Request::WorldCreate(WorldCreateParams {
+            name: None,
+            kind: trove_admin::WorldKind::Adventure,
+            seed: None,
+            tier: Some(3),
+        });
+        print_result(&mut out, &mut err, false, &create, &value).unwrap();
+        let assignment = trove_admin::results::WorldAssignment {
+            account: trove_admin::AccountId(4),
+            world: Some(tiered),
+        };
+        let value = serde_json::to_value(&assignment).unwrap();
+        let assign = Request::WorldAssign(WorldAssignParams {
+            account: "4".parse().unwrap(),
+            world: Some("master".parse().unwrap()),
+        });
+        print_result(&mut out, &mut err, false, &assign, &value).unwrap();
+        let back = trove_admin::results::WorldAssignment {
+            world: None,
+            ..assignment
+        };
+        let value = serde_json::to_value(&back).unwrap();
+        print_result(&mut out, &mut err, false, &assign, &value).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "created world #3 master (adventure of tier 3, seed 7)\n\
+             account #4's next logins go to world #3 master\n\
+             account #4's next logins go to the hub\n"
+        );
         // A server that predates the switch leaves it out: on.
         let mut old = serde_json::to_value(&report.world).unwrap();
         old.as_object_mut().unwrap().remove("protection");
@@ -657,6 +780,56 @@ mod tests {
     fn plan_of(args: &[&str]) -> Result<Plan, Failure> {
         let argv = std::iter::once("trovectl").chain(args.iter().copied());
         plan(Cli::try_parse_from(argv).unwrap().command)
+    }
+
+    #[test]
+    fn world_create_takes_a_name_or_a_tier() {
+        let Ok(Plan::Call(request)) = plan_of(&["world", "create", "--tier", "3", "--seed", "9"])
+        else {
+            panic!("world create --tier did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::WorldCreate(WorldCreateParams {
+                name: None,
+                kind: WorldKind::Adventure,
+                seed: Some(9),
+                tier: Some(3),
+            })
+        );
+        let Ok(Plan::Call(request)) = plan_of(&["world", "create", "forest", "--kind", "hub"])
+        else {
+            panic!("world create did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::WorldCreate(WorldCreateParams {
+                name: Some("forest".parse().unwrap()),
+                kind: WorldKind::Hub,
+                seed: None,
+                tier: None,
+            })
+        );
+        assert!(matches!(
+            plan_of(&["world", "create", "--tier", "0", "--kind", "hub"]),
+            Err(Failure::Usage(_))
+        ));
+        let argv = |args: &[&'static str]| {
+            Cli::try_parse_from(std::iter::once("trovectl").chain(args.iter().copied()))
+        };
+        assert!(argv(&["world", "create", "--tier", "16"]).is_err());
+        assert!(argv(&["world", "create", "forest", "--tier", "1"]).is_err());
+        assert!(argv(&["world", "create"]).is_err());
+        let Ok(Plan::Call(request)) = plan_of(&["world", "assign", "4", "master"]) else {
+            panic!("world assign did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::WorldAssign(WorldAssignParams {
+                account: "4".parse().unwrap(),
+                world: Some("master".parse().unwrap()),
+            })
+        );
     }
 
     #[test]
@@ -698,6 +871,124 @@ mod tests {
                 panic!("{args:?} did not plan one call");
             };
             assert_eq!(request.method(), method);
+        }
+    }
+
+    #[test]
+    fn item_commands_plan_one_request_each() {
+        let Ok(Plan::Call(request)) =
+            plan_of(&["item", "grant", "3", "placeable/block/primal/yellow", "40"])
+        else {
+            panic!("item grant did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::InventoryGrant(InventoryGrantParams {
+                account: "3".parse().unwrap(),
+                prefab: "placeable/block/primal/yellow".parse().unwrap(),
+                count: 40,
+            })
+        );
+        let Ok(Plan::Call(request)) = plan_of(&["item", "grant", "Rick", "item/zq_potion"]) else {
+            panic!("item grant without a count did not plan one call");
+        };
+        assert!(matches!(
+            request,
+            Request::InventoryGrant(InventoryGrantParams { count: 1, .. })
+        ));
+        let Ok(Plan::Call(request)) =
+            plan_of(&["item", "remove", "3", "chest2", "7", "--count", "2"])
+        else {
+            panic!("item remove did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::InventoryRemove(InventoryRemoveParams {
+                account: "3".parse().unwrap(),
+                container: trove_admin::ContainerName::Chest2,
+                slot: 7,
+                count: Some(2),
+            })
+        );
+        let Ok(Plan::Call(request)) = plan_of(&[
+            "gear",
+            "grant",
+            "3",
+            "equipment/zq_sword",
+            "--rarity",
+            "7",
+            "--level",
+            "2",
+        ]) else {
+            panic!("gear grant did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::GearGrant(GearGrantParams {
+                account: "3".parse().unwrap(),
+                prefab: "equipment/zq_sword".parse().unwrap(),
+                rarity: 7,
+                level: 2,
+            })
+        );
+        // A gem at the prefab's tier and level 1 unless told otherwise.
+        let Ok(Plan::Call(request)) = plan_of(&["gem", "grant", "3", "item/gem/zq"]) else {
+            panic!("gem grant did not plan one call");
+        };
+        assert_eq!(
+            request,
+            Request::GemGrant(GemGrantParams {
+                account: "3".parse().unwrap(),
+                prefab: "item/gem/zq".parse().unwrap(),
+                tier: None,
+                level: 1,
+            })
+        );
+        for (args, method) in [
+            (&["item", "list", "3"][..], "inventory.list"),
+            (&["item", "remove", "3", "bag", "0"], "inventory.remove"),
+            (
+                &[
+                    "gem",
+                    "grant",
+                    "3",
+                    "item/gem/zq",
+                    "--tier",
+                    "110",
+                    "--level",
+                    "25",
+                ],
+                "gem.grant",
+            ),
+        ] {
+            let Ok(Plan::Call(request)) = plan_of(args) else {
+                panic!("{args:?} did not plan one call");
+            };
+            assert_eq!(request.method(), method);
+        }
+        // Out of range or unreadable: refused by the parser.
+        for args in [
+            &["item", "grant", "3", "item/zq", "0"][..],
+            &["item", "grant", "3", "item/zq", "1000001"],
+            &["item", "grant", "3", "../zq"],
+            &["item", "remove", "3", "chest7", "0"],
+            &["item", "remove", "3", "bag", "0", "--count", "0"],
+            &["gear", "grant", "3", "equipment/zq", "--rarity", "32"],
+            &[
+                "gear",
+                "grant",
+                "3",
+                "equipment/zq",
+                "--rarity",
+                "1",
+                "--level",
+                "6",
+            ],
+            &["gem", "grant", "3", "item/gem/zq", "--tier", "1000"],
+            &["gem", "grant", "3", "item/gem/zq", "--level", "0"],
+        ] {
+            let argv = std::iter::once("trovectl").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_err(), "{args:?}");
         }
     }
 

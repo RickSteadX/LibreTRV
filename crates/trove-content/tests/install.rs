@@ -1183,6 +1183,24 @@ fn the_item_catalog_reads_every_item_prefab() {
     let gems: Vec<_> = catalog.items.iter().filter(|i| i.gem.is_some()).collect();
     assert_eq!(gems.len(), 508);
     assert!(gems.iter().all(|g| g.item_type == tables::item_type::GEM));
+    // Every gem prefab leaves its level unset (0x2D2 field 4, −1), and the gem tiers of the upgrade
+    // table are the 27 the prefabs carry (gear-items.md section 5.2).
+    assert!(
+        gems.iter()
+            .all(|g| g.gem.as_ref().is_some_and(|gem| gem.level == -1))
+    );
+    let tiers = tables::GemTiers::load(install).expect("gem tiers");
+    let carried: BTreeMap<i64, ()> = gems
+        .iter()
+        .filter_map(|g| g.gem.as_ref())
+        .map(|gem| (gem.tier, ()))
+        .collect();
+    assert!(carried.keys().eq(tiers.highest_level.keys()));
+    assert_eq!(tiers.len(), 27);
+    assert_eq!(
+        [3, 12, 110, 150].map(|tier| tiers.highest_level(tier)),
+        [Some(8), Some(35), Some(25), Some(25)]
+    );
     let banners = catalog
         .items
         .iter()
@@ -1364,6 +1382,56 @@ fn appearance_pools_hold_the_gear_looks() {
             ("weapon_staff", 51, 733),
         ]
     );
+}
+
+/// Every class lists the stat records of its levels, up to 30, but `dinotamer_ultimate`, which lists none,
+/// and the knight's armor follows its health, regeneration and stat 6 (docs/research/gear-items.md
+/// section 7.2).
+#[test]
+fn class_gear_lists_thirty_levels_of_stat_records_and_the_armor_sources() {
+    let install = require_install!();
+    let classes = tables::load_class_gear(install).expect("class gear");
+    if !gear_pinned(install) {
+        return;
+    }
+    assert_eq!(classes.len(), 20);
+    for (class, gear) in &classes {
+        if class == "dinotamer_ultimate" {
+            assert!(gear.level_stats.is_empty());
+            continue;
+        }
+        // Levels without records are left out: the fae trickster's first.
+        let levels: Vec<u64> = gear.level_stats.keys().copied().collect();
+        assert!(
+            levels.iter().all(|level| (1..=30).contains(level)),
+            "{class}"
+        );
+        assert!(levels.len() >= 29 && levels.last() == Some(&30), "{class}");
+        assert!(gear.stats_at(30).all(|m| m.label.is_empty()), "{class}");
+    }
+    // The knight's first level: maximum health and critical damage, each MultiplySum.
+    let knight = &classes["knight"];
+    let first: Vec<(i64, i64, f32)> = knight
+        .stats_at(1)
+        .map(|m| (m.stat, m.op, m.amount))
+        .collect();
+    assert_eq!(first, [(2, 0, 0.3), (6, 0, 0.1)]);
+    let armor: Vec<(&str, i64, i64, f32)> = knight
+        .armor
+        .iter()
+        .map(|a| (a.kind.as_str(), a.stat, a.mode, a.factor))
+        .collect();
+    assert_eq!(
+        armor,
+        [
+            ("Profession", -1, 0, 0.1),
+            ("Profession", -1, 0, 0.1),
+            ("EquippedStats", 2, 1, 0.125),
+            ("EquippedStats", 4, 0, 0.003125),
+            ("EquippedStats", 6, 0, 0.0625),
+        ]
+    );
+    assert!(knight.armor.iter().all(|a| a.weapon_types.is_empty()));
 }
 
 /// Twelve gem slots in four groups of three, the third of each the empowered one

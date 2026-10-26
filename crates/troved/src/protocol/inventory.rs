@@ -4,7 +4,7 @@
 //! | What | Form | Basis |
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
-//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: a rolled piece's rarity (0x62 field 9), level and rolls (0x100 fields 7 and 8), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier and level (0x2D2 fields 0 and 10) and stats | FACT the pointer reader `FUN_140762660`; the official server sent whole entities (OBSERVED), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
+//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: a rolled piece's rarity (0x62 field 9), level and rolls (0x100 fields 7 and 8), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier and level (0x2D2 fields 0 and 4) and stats | FACT the pointer reader `FUN_140762660`; the official server sent whole entities (OBSERVED), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
 //! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
 //! | the quick slots in the own entity | 0x5E fields 2, 3 and 7, each mode's global slots (−1 for none); the PvP mode, which has none, left out | OBSERVED: fields 2 and 3 in the s1b own entity; FACT the sizes 2, 8, 0 and 3 (inventory section 2.6) |
@@ -75,17 +75,7 @@ fn item_pointer(item: &Item) -> Result<Val, BuildError> {
 
 /// A `ModData` object of `modifier` (its fields as the install's records hold them).
 fn modifier(modifier: &trove_content::tables::Modifier) -> Val {
-    Val::Obj(
-        Obj::new()
-            .with(0, Val::Int(modifier.stat))
-            .with(1, Val::Int(modifier.op))
-            .with(2, Val::F32(modifier.amount))
-            .with(3, Val::Str(modifier.label.clone()))
-            .with(5, Val::Int(modifier.flags))
-            .with(6, Val::F32(modifier.depth_factor))
-            .with(7, Val::Int(modifier.depth_mode))
-            .with(8, Val::F32(modifier.added)),
-    )
+    Val::Obj(super::stats::modifier_obj(modifier))
 }
 
 /// The 0x82 override of an item's own stats.
@@ -149,7 +139,7 @@ fn gear_overrides(gear: &GearData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
 fn gem_overrides(gem: &GemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     let mut data = Delta::new(0x2d2)?;
     data.set(0, Val::Int(gem.tier))?;
-    data.set(10, Val::F32(gem.level))?;
+    data.set(4, Val::Int(gem.level))?;
     Ok(vec![
         (0x2d2, data.encode()),
         (0x82, stats_override(&gem.stats)?.encode()),
@@ -325,11 +315,64 @@ pub fn inventory_update(
     Ok(any.then(|| entity_update(entity, &[run.bytes()])))
 }
 
+/// The equipment component's bindings (0x84 field 0): one per slot type (FACT, the slot type
+/// table of 53, `trove_content::tables::SLOT_TYPE_COUNT`).
+const BINDINGS: u64 = trove_content::tables::SLOT_TYPE_COUNT as u64;
+
+/// The `WORLD_ENTITY_UPDATE` of the player `entity` that an equip or another change of its active
+/// class's gear makes (trove-world's `EquipmentChanged`): the changed containers' slots and the
+/// quick slots that followed, as [`inventory_update`] sends them, then the equipment's bindings
+/// it set, each 0x84 field 0's element of its slot type, then the stats' delta
+/// ([`super::stats_delta`]), in that order, as the others' equips came (OBSERVED,
+/// docs/research/gear-items.md section 3.4: 0x196, 0x1C0, 0x84, 0x0E, with the look's components
+/// between them that gear step 9 adds). `None` when nothing changed.
+///
+/// # Errors
+///
+/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+pub fn equipment_change(
+    entity: u64,
+    update: &InventoryUpdate,
+    bindings: &[(i64, i64)],
+    stats: &trove_world::stats::StatChange,
+) -> Result<Option<RawMessage>, BuildError> {
+    let mut run = UpdateBuilder::new();
+    let mut any = false;
+    for change in &update.changes {
+        if let Some(delta) = container_delta(change)? {
+            run.push_delta(&delta);
+            any = true;
+        }
+    }
+    if !update.quick_slots.is_empty() {
+        run.push_delta(&quick_slots_delta(&update.quick_slots)?);
+        any = true;
+    }
+    let bound: Vec<(u64, i64)> = bindings
+        .iter()
+        .filter_map(|(slot_type, global)| Some((u64::try_from(*slot_type).ok()?, *global)))
+        .filter(|(slot_type, _)| *slot_type < BINDINGS)
+        .collect();
+    if !bound.is_empty() {
+        let mut equipment = Delta::new(0x84)?;
+        for (slot_type, global) in bound {
+            equipment.set_index(0, BINDINGS, slot_type, Val::Int(global))?;
+        }
+        run.push_delta(&equipment);
+        any = true;
+    }
+    if let Some(delta) = super::stats_delta(stats)? {
+        run.push_delta(&delta);
+        any = true;
+    }
+    Ok(any.then(|| entity_update(entity, &[run.bytes()])))
+}
+
 #[cfg(test)]
 mod tests {
     use trove_content::tables::{Appearance, Modifier, StatRoll};
     use trove_entity::{Change, ComponentView, UpdateView};
-    use trove_world::inventory::{Inventory, QuickSlotMode, class_slot};
+    use trove_world::inventory::{Inventory, QuickSlotMode, class_slot, global_slot};
     use trove_world::{EntityId, EntityIds, ItemStack};
 
     use super::*;
@@ -392,6 +435,72 @@ mod tests {
         );
         assert_eq!(slots.len(), 108);
         assert_ne!(slots[weapon], empty_slot());
+    }
+
+    #[test]
+    fn an_equip_sends_its_slots_bindings_and_stats_in_one_update() {
+        use trove_content::tables::slot_type;
+        use trove_world::gear::GEAR_TYPES;
+        use trove_world::stats::{CLASS_LABEL, STAT_COUNT, Source, StatSheet, power_rank_modifier};
+
+        // A hat from bag slot 2 into class 0's hat slot under a new id; its power rank added.
+        let mut inventory = Inventory::new();
+        inventory
+            .container_mut(ContainerKind::Adventure)
+            .unwrap()
+            .put(2, Some(plain("equipment/zq_hat", 41, 1)));
+        let hat = class_slot(0, slot_type::HAT).unwrap();
+        let update = inventory
+            .move_across(
+                (ContainerKind::Adventure, 2),
+                (ContainerKind::Class, hat),
+                1,
+                &EntityIds::new(50),
+            )
+            .unwrap();
+        let mut sheet = StatSheet::new([0.0; STAT_COUNT]);
+        sheet.set(Source::Class, vec![power_rank_modifier(15, CLASS_LABEL)]);
+        let stats = sheet.set(
+            Source::Equipment(slot_type::HAT),
+            vec![power_rank_modifier(1, "Hat")],
+        );
+        let global = global_slot(ContainerKind::Class, hat).unwrap();
+        let message = equipment_change(9, &update, &[(slot_type::HAT, global)], &stats)
+            .unwrap()
+            .unwrap();
+        let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        let view = UpdateView::parse(&run).unwrap();
+        let wires: Vec<u64> = view.components().iter().map(ComponentView::wire).collect();
+        assert_eq!(wires, [0x196, 0x1c0, 0x84, 0x0e]);
+        for component in view.components() {
+            assert!(component.notes().is_empty(), "{:#x}", component.wire());
+        }
+        let bindings = view.component(0x84).unwrap().patch(0, 0).unwrap();
+        assert_eq!(bindings.count, 53);
+        assert_eq!(
+            bindings.entries,
+            [(
+                u64::try_from(slot_type::HAT).unwrap(),
+                Change::Update(Val::Int(global))
+            )]
+        );
+        let modifiers = view.component(0x0e).unwrap().patch(0, 1).unwrap();
+        assert_eq!((modifiers.count, modifiers.entries.len()), (2, 1));
+        // The worn hat is the new entity, the bag slot empty.
+        let worn = view.component(0x1c0).unwrap().patch(0, 0).unwrap();
+        assert!(matches!(
+            &worn.entries[..],
+            [(at, Change::Update(Val::Obj(slot)))]
+                if *at == hat as u64
+                    && matches!(slot.get(0, 0), Some(Val::Prefab { id: 50, .. }))
+        ));
+        assert_eq!(GEAR_TYPES.len(), 6);
+        // Nothing to send for nothing.
+        assert!(
+            equipment_change(9, &InventoryUpdate::default(), &[], &Default::default())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -478,7 +587,7 @@ mod tests {
         });
         let gem = ItemData::Gem(GemData {
             tier: 110,
-            level: 2.0,
+            level: 2,
             stats: Vec::new(),
         });
         for data in [gear, gem] {

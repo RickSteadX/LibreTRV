@@ -200,7 +200,7 @@ impl WorldHost {
         if open {
             debug!("the hub's protection is off: its entry columns go out opened");
         }
-        columns::entry_map_data(terrain, &self.block_entities, open, messages)
+        columns::entry_map_data(terrain, self.block_entities_of(world), open, messages)
     }
 
     /// The map-data connection of `entity`'s player in `world` sent the entry's map data in the

@@ -8,7 +8,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{
-    Aabb, AccountId, AreaId, ImportState, MergeMode, Timestamp, WorldId, WorldKind,
+    Aabb, AccountId, AreaId, ContainerName, ImportState, MergeMode, Timestamp, WorldId, WorldKind,
 };
 
 /// Result of `status`.
@@ -116,6 +116,32 @@ pub struct ProfileResetReport {
     pub removed: BTreeMap<String, u64>,
 }
 
+/// A slot of a player's container, as the item methods report it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldItem {
+    /// The container.
+    pub container: ContainerName,
+    /// The slot, from 0.
+    pub slot: u32,
+    /// The item's prefab; `None` for a slot that holds nothing.
+    pub prefab: Option<String>,
+    /// How many; 0 for a slot that holds nothing.
+    pub count: u32,
+}
+
+/// Result of `inventory.grant`, `inventory.remove`, `gear.grant` and `gem.grant` (the slots that
+/// changed, as they hold now) and of `inventory.list` (every slot that holds an item).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that a change reached it at once; else it finds the
+    /// change at its next login.
+    pub online: bool,
+    /// The slots, in container and slot order.
+    pub slots: Vec<HeldItem>,
+}
+
 /// Result of `import.status`, `import.arm`, `import.cancel` and `import.skip`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportStatus {
@@ -187,6 +213,19 @@ pub struct WorldSummary {
     /// that predates the switch leaves it out.
     #[serde(default = "protection_default")]
     pub protection: bool,
+    /// The tier of an adventure world made from its tier's recipe; absent for any other world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
+}
+
+/// Result of `world.assign`: where the account's next logins go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldAssignment {
+    /// The account.
+    pub account: AccountId,
+    /// The world its next logins go to; absent for the hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<WorldSummary>,
 }
 
 /// [`WorldSummary::protection`] when absent: on, the official state.

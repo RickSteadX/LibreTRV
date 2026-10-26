@@ -189,3 +189,75 @@ fn the_ground_takes_the_installs_natural_blocks() {
     }
     assert!(has(trove_world::adventure::SAND));
 }
+
+#[test]
+fn every_biome_grows_the_installs_blueprints() {
+    use trove_world::adventure::Decorations;
+    use trove_world::adventure::decorations::KEPT_TYPES;
+    let Some(root) = install_root() else { return };
+    let install = Install::open(root).expect("the install opens");
+    let decorations = Decorations::load(&install).expect("the blueprints read");
+    for biome in Biome::ALL {
+        for &(name, weight) in biome.growth().kinds {
+            assert!(weight > 0, "{biome}: {name}");
+            let decoration = decorations
+                .get(name)
+                .unwrap_or_else(|| panic!("{biome}: no blueprint {name} keeps a cell"));
+            // A tree's reach fits the decorations' grid, its cells are of the kept kinds.
+            assert!(decoration.reach() <= 25, "{name}: {}", decoration.reach());
+            for (x, z) in decoration.footprint() {
+                for &(_, cell) in decoration.column(x, z) {
+                    assert!(
+                        KEPT_TYPES.contains(&cell.kind),
+                        "{name}: kind {}",
+                        cell.kind
+                    );
+                }
+            }
+        }
+    }
+    // A Novice world's highlands and peaceful hills grow them.
+    let ground =
+        trove_world::AdventureGround::new(TierWorld::new(ZoneLevel::NOVICE, 3), template())
+            .unwrap()
+            .with_decorations(std::sync::Arc::new(decorations));
+    let placed = ground.decorations_in([-1_200, -1_200], [1_200, 1_200]);
+    assert!(placed.len() >= 20, "{}", placed.len());
+    assert!(
+        placed
+            .iter()
+            .any(|decoration| decoration.name.starts_with("e_f_"))
+    );
+}
+
+/// Fixed parts from a synthetic column: chunks with cells below y 48, without above.
+fn template() -> trove_world::ShellTemplate {
+    use trove_content::kiwi::{self, Cell, ChunkCells, KiwiChunk, KiwiColumn};
+    let chunks = (0..kiwi::COLUMN_CHUNKS)
+        .map(|k| {
+            if k > 2 {
+                return KiwiChunk::empty(kiwi::BLANK_FIXED);
+            }
+            KiwiChunk {
+                version: kiwi::KIWI_VERSION,
+                fixed: kiwi::BLANK_FIXED,
+                cells: Some(ChunkCells::filled(Cell {
+                    kind: 3,
+                    data: 0,
+                    light: 0,
+                })),
+                tail: kiwi::NO_RECORDS.to_vec(),
+            }
+        })
+        .collect();
+    let column = KiwiColumn {
+        version: kiwi::KIWI_VERSION,
+        stamp: 0,
+        reserved: 0,
+        anchors: Vec::new(),
+        anchor_pad: [0; 4],
+        chunks,
+    };
+    let data = trove_world::ColumnData::from_kiwi([0, 0], &column, &[], None, false).unwrap();
+    trove_world::ShellTemplate::from_shells(&[data.shell()])
+}

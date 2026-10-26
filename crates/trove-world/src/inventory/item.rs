@@ -69,10 +69,24 @@ pub struct GearData {
 pub struct GemData {
     /// Its tier, 0x2D2 field 0.
     pub tier: i64,
-    /// Its level, 0x2D2 field 10.
-    pub level: f32,
+    /// Its level, from 1 to its tier's highest, 0x2D2 field 4
+    /// (`trove_content::tables::GemTiers`).
+    pub level: i64,
     /// The modifiers it gives while socketed, 0x82 field 1.
     pub stats: Vec<Modifier>,
+}
+
+impl GemData {
+    /// A gem of `tier` and `level`: an admin's grant, with no stat given until gear step 11 reads
+    /// the gem records.
+    #[must_use]
+    pub fn granted(tier: i64, level: i64) -> Self {
+        Self {
+            tier,
+            level,
+            stats: Vec::new(),
+        }
+    }
 }
 
 /// A filled slot: an item and how many of it, at least 1 (FACT, `{f0: the item, f1: count}`,

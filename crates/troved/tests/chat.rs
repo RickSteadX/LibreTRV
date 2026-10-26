@@ -136,8 +136,8 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         help,
         "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
-         !unstamp, !blueprints <prefix>, !pickup. !spawn takes fae, spider, tortoise, \
-         tortoise_small, hoppet, howlug, trex, firefly."
+         !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count]. !spawn takes fae, \
+         spider, tortoise, tortoise_small, hoppet, howlug, trex, firefly."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -230,6 +230,13 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              hoppet, howlug, trex, firefly.",
         ),
         ("!where now", "Usage: !where"),
+        ("!give", "Usage: !give <prefab> [count]"),
+        ("!give item/zq_potion 0", "Usage: !give <prefab> [count]"),
+        // The placeholder content has no item catalog: no item is known.
+        (
+            "!give item/zq_potion 2",
+            "The game has no item item/zq_potion.",
+        ),
         ("!pvp maybe", "Usage: !pvp, !pvp on or !pvp off"),
         (
             "!protection half",

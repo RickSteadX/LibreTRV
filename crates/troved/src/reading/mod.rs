@@ -167,6 +167,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
                     })
                     .collect::<Option<_>>()?,
                 key: zone.text(24)?,
+                two_levels: zone.int::<i64>(29)? == crate::protocol::TWO_LEVELS,
             })
         })
         .collect::<Option<_>>()?;
@@ -189,6 +190,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
         },
         level: world.int(14)?,
         spawn: world.ints(15)?,
+        requirement_level: world.int(25)?,
         scenario: Scenario {
             display: scenario.text(19)?,
             mode: scenario.int(10)?,

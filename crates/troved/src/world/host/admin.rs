@@ -38,11 +38,16 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 use trove_content::blueprint::Blueprint;
 use trove_content::kiwi::Cell;
-use trove_store::{Aabb, AccountId, Actor, AreaId, ProtectedArea, Store, WorldId, WorldKind};
+use trove_store::{
+    Aabb, AccountId, Actor, AreaId, AuditRecord, ProtectedArea, Store, WorldId, WorldKind,
+};
+use trove_world::inventory::{ContainerKind, Inventory};
+use trove_world::worlds::ZoneLevel;
 use trove_world::{
     Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
-    MobAttack, MobSeed, ObjectId, ObjectView, PlayerView, Position, Protection, Ranged, SessionId,
-    StampedCell, TransferDecision, WorldError, WorldTarget,
+    GrantError, HeldChange, ItemStack, MobAttack, MobSeed, ObjectId, ObjectView, PlayerView,
+    Position, Protection, Ranged, SessionId, StampedCell, TransferDecision, WorldError,
+    WorldTarget,
 };
 
 use super::{Delivery, HostedWorld, WorldHost, block_of};
@@ -427,6 +432,33 @@ impl WorldHost {
         Ok(HostedWorld { world, spawn })
     }
 
+    /// `world.create --tier`: creates the adventure world of `tier` from its recipe and `seed`
+    /// (audited with the admin), then loads it ([`trove_world::Registry::admin_create_tier_world`]).
+    pub(crate) fn create_tier_world(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        tier: ZoneLevel,
+        seed: Option<u32>,
+    ) -> Result<HostedWorld, WorldError> {
+        let world = self
+            .registry
+            .admin_create_tier_world(store, actor, tier, seed)?;
+        let spawn = match self.registry.load(store, world.id) {
+            Ok(()) => {
+                self.warm_adventure(world.id);
+                self.registry
+                    .instance(world.id)
+                    .map(|instance| block_of(instance.spawn()))
+            }
+            Err(error) => {
+                error!(world = %world.id, %error, "the new world cannot be loaded");
+                None
+            }
+        };
+        Ok(HostedWorld { world, spawn })
+    }
+
     /// `world.protect`: defines the area and enforces it at once on a loaded world.
     pub(crate) fn protect(
         &mut self,
@@ -536,6 +568,73 @@ impl WorldHost {
     }
 
     // ----- block edits (crate::world::build) -------------------------------------------------
+
+    /// Gives `stacks` to `account`'s player, all of them or nothing (`inventory.grant`,
+    /// `gear.grant`, `gem.grant`, `!give`; [`Registry::grant_items`]): a player in a world gets
+    /// the slots that changed at once and the others of its world those of the containers they
+    /// are shown; an account in no world has them stored, beside its starter items when it is
+    /// new (`HubEntry::starter_items`). Audited after the change as `action` by `actor`,
+    /// naming the account and, in `note`, what was given.
+    pub(crate) fn grant_items(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        action: &str,
+        account: AccountId,
+        stacks: &[ItemStack],
+        note: &str,
+    ) -> Result<HeldChange, GrantError> {
+        let starter = self.entry.starter_items();
+        let change = self
+            .registry
+            .grant_items(store, account, stacks, &starter)?;
+        self.route(change.events.clone(), None);
+        audit_items(store, actor, action, account, note);
+        Ok(change)
+    }
+
+    /// Takes `count` of the item in slot `at` of `kind` from `account`'s player, its whole stack
+    /// without `count` (`inventory.remove`; [`Registry::take_items`]), told and stored as
+    /// [`WorldHost::grant_items`] does, and audited the same way.
+    pub(crate) fn take_items(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        account: AccountId,
+        kind: ContainerKind,
+        at: usize,
+        count: Option<u32>,
+    ) -> Result<HeldChange, GrantError> {
+        let starter = self.entry.starter_items();
+        let count = match count {
+            Some(count) => count,
+            None => self
+                .registry
+                .held_items(store, account, &starter)?
+                .container(kind)
+                .and_then(|container| container.get(at))
+                .map_or(0, |slot| slot.count),
+        };
+        let change = self
+            .registry
+            .take_items(store, account, kind, at, count, &starter)?;
+        self.route(change.events.clone(), None);
+        let note = format!("{count} from slot {at} of container {}", kind.index());
+        audit_items(store, actor, "inventory.remove", account, &note);
+        Ok(change)
+    }
+
+    /// What `account`'s player holds (`inventory.list`; [`Registry::held_items`]) and whether it
+    /// is in a world.
+    pub(crate) fn held_items(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<(Inventory, bool), WorldError> {
+        let starter = self.entry.starter_items();
+        let online = self.session_of_account(account).is_some();
+        Ok((self.registry.held_items(store, account, &starter)?, online))
+    }
 
     /// `!pickup`: the placed object nearest `account`'s player within [`build::BUILD_REACH`] of
     /// its feet is taken away, whoever placed it, audited as the server naming the account
@@ -786,5 +885,24 @@ impl WorldHost {
                 Err(StampRefusal::World(error))
             }
         }
+    }
+}
+
+/// Writes the audit row of a change of `account`'s items, after the change: `action` by `actor`,
+/// the account as target, `note` saying what changed (prefabs and counts, never a player's name).
+fn audit_items(store: &mut Store, actor: Actor, action: &str, account: AccountId, note: &str) {
+    let target = format!("account:{}", account.0);
+    let recorded = store.audit().record(
+        actor,
+        &AuditRecord {
+            action,
+            target: Some(&target),
+            before_hash: None,
+            after_hash: None,
+            note: Some(note),
+        },
+    );
+    if let Err(error) = recorded {
+        error!(%error, action, "the audit row of an item change could not be written");
     }
 }

@@ -202,13 +202,13 @@ impl ContainerKind {
     }
 
     /// The container an item of the display category `category` (0x62 field 2) goes to when it
-    /// is added by path: Adventure, Equipment, Items and Style to the bag; Building, Decoration and
-    /// Blocks to the build bag; Currency and Crafting to the currency bag; Geode and Discovery to
-    /// theirs; anything else to the bar (FACT, `FUN_1408d4bd0`).
+    /// is added by path: Adventure, Equipment, Items, Style and Gems to the bag; Building,
+    /// Decoration and Blocks to the build bag; Currency and Crafting to the currency bag; Geode
+    /// and Discovery to theirs; anything else to the bar (FACT, `FUN_1408d4bd0`).
     #[must_use]
     pub fn for_category(category: &str) -> Self {
         match category {
-            "Adventure" | "Equipment" | "Items" | "Style" => Self::Adventure,
+            "Adventure" | "Equipment" | "Items" | "Style" | "Gems" => Self::Adventure,
             "Building" | "Decoration" | "Blocks" => Self::Build,
             "Currency" | "Crafting" => Self::Currency,
             "Geode" => Self::Geode,

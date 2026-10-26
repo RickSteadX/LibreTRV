@@ -8,9 +8,9 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use trove_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount, PendingLogin,
-    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldProtectionReport,
-    WorldPvpReport, WorldResetReport, WorldSummary,
+    AccountSummary, ApplyReport, AuditEntry, HeldItem, ImportStatus, InventoryReport, MessageCount,
+    PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldAssignment,
+    WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 
 /// Message names `puppet status` lists, most received first.
@@ -332,18 +332,22 @@ pub(crate) fn worlds(out: &mut dyn Write, worlds: &[WorldSummary]) -> io::Result
         "ID",
         "NAME",
         "KIND",
+        "TIER",
         "SEED",
         "AREAS",
         "PLAYERS",
         "PVP",
         "PROTECTION",
     ])
-    .right_aligned(&[3, 4, 5]);
+    .right_aligned(&[3, 4, 5, 6]);
     for world in worlds {
         table.row([
             world.id.to_string(),
             world.name.clone(),
             world.kind.to_string(),
+            world
+                .tier
+                .map_or_else(|| "-".to_owned(), |tier| tier.to_string()),
             world.seed.to_string(),
             world.areas.to_string(),
             world.players.to_string(),
@@ -356,14 +360,42 @@ pub(crate) fn worlds(out: &mut dyn Write, worlds: &[WorldSummary]) -> io::Result
 
 /// `world create`.
 pub(crate) fn world_created(out: &mut dyn Write, world: &WorldSummary) -> io::Result<()> {
-    writeln!(
-        out,
-        "created world {} {} ({}, seed {})",
-        world.id,
-        clean(&world.name),
-        world.kind,
-        world.seed
-    )
+    match world.tier {
+        Some(tier) => writeln!(
+            out,
+            "created world {} {} ({} of tier {tier}, seed {})",
+            world.id,
+            clean(&world.name),
+            world.kind,
+            world.seed
+        ),
+        None => writeln!(
+            out,
+            "created world {} {} ({}, seed {})",
+            world.id,
+            clean(&world.name),
+            world.kind,
+            world.seed
+        ),
+    }
+}
+
+/// `world assign`.
+pub(crate) fn world_assigned(out: &mut dyn Write, assignment: &WorldAssignment) -> io::Result<()> {
+    match &assignment.world {
+        Some(world) => writeln!(
+            out,
+            "account {}'s next logins go to world {} {}",
+            assignment.account,
+            world.id,
+            clean(&world.name)
+        ),
+        None => writeln!(
+            out,
+            "account {}'s next logins go to the hub",
+            assignment.account
+        ),
+    }
 }
 
 /// `world reset`.
@@ -583,9 +615,108 @@ pub(crate) fn audit(out: &mut dyn Write, entries: &[AuditEntry]) -> io::Result<(
     table.write(out)
 }
 
+/// The slots of an item report, as a table.
+fn slots(out: &mut dyn Write, slots: &[HeldItem]) -> io::Result<()> {
+    let mut table = Table::new(["CONTAINER", "SLOT", "COUNT", "ITEM"]).right_aligned(&[1, 2]);
+    for slot in slots {
+        table.row([
+            slot.container.to_string(),
+            slot.slot.to_string(),
+            slot.count.to_string(),
+            slot.prefab
+                .as_deref()
+                .map_or_else(|| "(empty)".to_owned(), clean),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `item grant`, `item remove`, `gear grant`, `gem grant`.
+pub(crate) fn items_changed(out: &mut dyn Write, report: &InventoryReport) -> io::Result<()> {
+    writeln!(
+        out,
+        "changed {} slot(s) of account {}; {}",
+        report.slots.len(),
+        clean(&report.account.to_string()),
+        if report.online {
+            "its player sees it now"
+        } else {
+            "stored for its next login"
+        }
+    )?;
+    slots(out, &report.slots)
+}
+
+/// `item list`.
+pub(crate) fn items_held(out: &mut dyn Write, report: &InventoryReport) -> io::Result<()> {
+    if report.slots.is_empty() {
+        return writeln!(
+            out,
+            "account {} holds nothing",
+            clean(&report.account.to_string())
+        );
+    }
+    writeln!(
+        out,
+        "account {} holds {} stack(s){}",
+        clean(&report.account.to_string()),
+        report.slots.len(),
+        if report.online { "; in a world" } else { "" }
+    )?;
+    slots(out, &report.slots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_reports_list_their_slots() {
+        use trove_admin::results::AccountLabel;
+        use trove_admin::{AccountId, ContainerName};
+
+        let report = InventoryReport {
+            account: AccountLabel {
+                id: AccountId(3),
+                label: Some("Rick".to_owned()),
+            },
+            online: true,
+            slots: vec![
+                HeldItem {
+                    container: ContainerName::Bag,
+                    slot: 0,
+                    prefab: Some("item/zq_potion".to_owned()),
+                    count: 40,
+                },
+                HeldItem {
+                    container: ContainerName::Chest1,
+                    slot: 12,
+                    prefab: None,
+                    count: 0,
+                },
+            ],
+        };
+        let mut out = Vec::new();
+        items_changed(&mut out, &report).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "changed 2 slot(s) of account #3 (Rick); its player sees it now\n\
+             CONTAINER  SLOT  COUNT  ITEM\n\
+             bag           0     40  item/zq_potion\n\
+             chest1       12      0  (empty)\n"
+        );
+        let mut out = Vec::new();
+        let empty = InventoryReport {
+            slots: Vec::new(),
+            online: false,
+            ..report
+        };
+        items_held(&mut out, &empty).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "account #3 (Rick) holds nothing\n"
+        );
+    }
 
     #[test]
     fn tables_align_and_trim() {

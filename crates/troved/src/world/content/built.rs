@@ -17,11 +17,11 @@
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
 //! | 0x14 class progression | 0 level per class, 1 its experience, 2 active class, 3 starter class chosen, 4 owned per class | troved's records (`trove_world::progress`) |
 //! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes | the install's collectables (their 0x82 slot type) and troved's records of the choices |
-//! | 0x02 health | 22 current health, 5 current energy | full: the stats' maximum health and energy |
-//! | 0x0E stats | 0 base stats | troved's base array ([`BaseStats`]) |
+//! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
+//! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
 //! | 0x194 ability bar | 0 slots: the class's abilities, each at its own slot, which stays empty until the level that unlocks it, then dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen mount, magrider and wings, each built by the client from its prefab | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
-//! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each of the [`STARTER_BLOCKS`] ([`PlayerBuilder::starter_items`]) |
+//! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
 //! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots |
 //!
@@ -66,6 +66,7 @@ use trove_content::Install;
 use trove_content::tables::{self, ClassLook, Skin, SkinPart, slot_type};
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val};
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
+use trove_world::stats::StatSheet;
 use trove_world::{EntityIds, ItemStack};
 
 use super::{OwnIds, PlayerProfile};
@@ -252,16 +253,14 @@ pub const BAR_SLOTS: usize = 60;
 pub const SLOT_TYPES: usize = 53;
 /// The global inventory slot of ability bar slot 0 (FACT, `FUN_1408d5060`).
 pub const BAR_BASE: i64 = 400;
-/// The blocks a new player holds (the owner's decision of 2026-10-26: two kinds of primal colour
-/// block, the two commonest in troved's generated ground): of the install's seven primal colour
-/// blocks, the grey of stone and the green of grass. The hub's generated ground is stone below
-/// its top layers and grass on top (its recipe: grass, then six of dirt, then stone; about 74
-/// stone, 6 dirt and 1 grass cells a column), and no primal block is dirt's brown.
-pub const STARTER_BLOCKS: [&str; 2] = [
-    "placeable/block/primal/grey",
-    "placeable/block/primal/green",
-];
-/// How many of each of the [`STARTER_BLOCKS`] a new player holds.
+/// Where the blocks a new player holds are, below `prefabs/`: the Primal set, every block of the
+/// directory (seven colours in 103-457: blue, green, grey, orange, purple, red and yellow), the
+/// owner's choice of 2026-10-26.
+pub const STARTER_BLOCKS_DIR: &str = "placeable/block/primal";
+/// The colours of the Primal set in 103-457 (FACT, the install), which the made-up blocks of
+/// [`PlayerBuilder::synthetic`] take.
+const SYNTHETIC_PRIMAL: [&str; 7] = ["blue", "green", "grey", "orange", "purple", "red", "yellow"];
+/// How many of each block of [`STARTER_BLOCKS_DIR`] a new player holds.
 pub const STARTER_BLOCK_COUNT: u32 = 100;
 /// The slot types the class inventory holds, each at its own slot of every class
 /// ([`class_slot`]): hat, face, ring, weapon, banner and food (FACT, `FUN_1406492a0`).
@@ -303,8 +302,12 @@ pub struct Equippable {
     pub slot_type: Option<usize>,
 }
 
-/// troved's base stats: the 47 values of 0x0E field 0. The official array is one constant for
-/// every player (OBSERVED on 90) that no install file holds, so troved chooses its own.
+/// A player's base stats: the 47 values of 0x0E field 0. The official array is one constant for
+/// every player (OBSERVED: every own entity and stranger of the goldens, 259 players, counts only)
+/// that no install file holds (FACT: no prefab's 0x0E has it), so troved reads it from a private
+/// file cut from a capture ([`BaseStats::load`], `world.base_stats`), else uses its own
+/// ([`BaseStats::troved`]), which differs from the official one in 18 stats (docs/gear-plan.md
+/// step 8a).
 #[derive(Clone, PartialEq)]
 pub struct BaseStats(pub [f32; STAT_COUNT]);
 
@@ -326,9 +329,11 @@ impl BaseStats {
     /// reads for itself at a working value, the rest 0. Damage 100 each, MaxHealth 1,000,
     /// MaxEnergy 100, HealthRegen 10, EnergyRegen 50, MovementSpeed 80 (mobs use 68), one air
     /// jump, Lasermancy (stat 14, the exe's "Mining") 1,000, AttackSpeed and CooldownSpeed 100,
-    /// PowerRank 100, Glide 100, and the multipliers (11, 12, 24, 27, 37, 45, 46) at 1. At
-    /// Lasermancy 0 the block tool only damaged blocks and never broke one (the owner's check of
-    /// 2026-10-22); 1,000 is ours, until docs/research/protocol-map/mining.md gives the formula.
+    /// Glide 100, and the multipliers (11, 12, 24, 27, 37, 45, 46) at 1. At Lasermancy 0 the
+    /// block tool only damaged blocks and never broke one (the owner's check of 2026-10-22);
+    /// 1,000 is ours, until docs/research/protocol-map/mining.md gives the formula. PowerRank
+    /// (stat 25) is 0, as officially: the power rank is the sum of the power rank modifiers of
+    /// what the player has (`trove_world::stats`, docs/gear-plan.md step 7; it was 100 before).
     #[must_use]
     pub fn troved() -> Self {
         let mut stats = Self::new(1000.0, 100.0);
@@ -342,7 +347,6 @@ impl BaseStats {
             (14, 1000.0),
             (15, 100.0),
             (18, 100.0),
-            (25, 100.0),
             (26, 100.0),
             (27, 1.0),
             (37, 1.0),
@@ -363,14 +367,86 @@ impl BaseStats {
     pub fn max_energy(&self) -> f32 {
         self.0[MAX_ENERGY]
     }
+}
 
-    /// The power rank, stat 25 ([`trove_world::stats::POWER_RANK`]): with no power rank
-    /// modifier sent yet (gear step 7), the power rank the client shows.
-    #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
-    pub fn power_rank(&self) -> i64 {
-        self.0[trove_world::stats::POWER_RANK].round() as i64
+/// The format of the base stats file `trovecap base-stats` writes.
+pub const BASE_STATS_FORMAT: &str = "troveps-base-stats/1";
+
+/// Why a base stats file cannot be used ([`BaseStats::load`]). Messages hold no value.
+#[derive(Debug, thiserror::Error)]
+pub enum BaseStatsError {
+    /// The file cannot be read.
+    #[error("{0}")]
+    Read(#[from] std::io::Error),
+    /// A line is not JSON.
+    #[error("line {0} is not JSON")]
+    Json(usize),
+    /// The first line names another format.
+    #[error("not a {BASE_STATS_FORMAT} file")]
+    Format,
+    /// No `base` record holds 47 finite numbers with a maximum health above 0.
+    #[error("no base array of {STAT_COUNT} finite stats with a maximum health above 0")]
+    Base,
+    /// The file has no `end` record.
+    #[error("no end record: the file is incomplete")]
+    Incomplete,
+}
+
+impl BaseStats {
+    /// The base stats of a `troveps-base-stats/1` file (`trovecap base-stats`): a `meta` record
+    /// naming the format, a `base` record of 47 numbers, an `end` record.
+    ///
+    /// # Errors
+    ///
+    /// [`BaseStatsError`] for a file that cannot be read or is not one.
+    pub fn load(path: &std::path::Path) -> Result<Self, BaseStatsError> {
+        let text = std::fs::read_to_string(path)?;
+        let mut base = None;
+        let mut ended = false;
+        for (index, line) in text.lines().enumerate() {
+            let record: serde_json::Value =
+                serde_json::from_str(line).map_err(|_| BaseStatsError::Json(index + 1))?;
+            match record.get("type").and_then(serde_json::Value::as_str) {
+                Some("meta") => {
+                    if record.get("format").and_then(serde_json::Value::as_str)
+                        != Some(BASE_STATS_FORMAT)
+                    {
+                        return Err(BaseStatsError::Format);
+                    }
+                }
+                Some("base") => base = record.get("stats").and_then(base_array),
+                Some("end") => ended = true,
+                _ => {}
+            }
+            if index == 0 && record.get("type").and_then(serde_json::Value::as_str) != Some("meta")
+            {
+                return Err(BaseStatsError::Format);
+            }
+        }
+        let base = base.ok_or(BaseStatsError::Base)?;
+        if !ended {
+            return Err(BaseStatsError::Incomplete);
+        }
+        Ok(base)
     }
+}
+
+/// 47 finite numbers with a maximum health above 0, as base stats.
+#[allow(clippy::cast_possible_truncation)]
+fn base_array(stats: &serde_json::Value) -> Option<BaseStats> {
+    let values = stats.as_array()?;
+    if values.len() != STAT_COUNT {
+        return None;
+    }
+    let mut base = [0.0f32; STAT_COUNT];
+    for (slot, value) in base.iter_mut().zip(values) {
+        let value = value.as_f64()? as f32;
+        if !value.is_finite() {
+            return None;
+        }
+        *slot = value;
+    }
+    (base[MAX_HEALTH] > 0.0).then_some(BaseStats(base))
 }
 
 impl fmt::Debug for BaseStats {
@@ -562,7 +638,7 @@ impl PlayerBuilder {
             .iter()
             .map(|path| equippable(path))
             .collect::<Result<Vec<_>, _>>()?;
-        let blocks = STARTER_BLOCKS
+        let blocks = starter_blocks(install)
             .iter()
             .map(|path| equippable(path))
             .collect::<Result<Vec<_>, _>>()?;
@@ -607,8 +683,8 @@ impl PlayerBuilder {
     /// A builder without an install, for tests: every class of [`CLASS_NUMBERS`] with a made-up
     /// body named after its stem (a skeleton and an animation set, a level-1 skin of two parts,
     /// the basic ability at slot type 17, a passive and a starter weapon), the generic abilities
-    /// at the slot types the official bar gives them, two made-up blocks in place of the
-    /// [`STARTER_BLOCKS`] and troved's base stats. Every made-up name carries [`SYNTHETIC_MARK`].
+    /// at the slot types the official bar gives them, a made-up block of each colour of the Primal
+    /// set ([`STARTER_BLOCKS_DIR`]) and troved's base stats. Every made-up name carries [`SYNTHETIC_MARK`].
     /// Its players keep the client's rules in every class
     /// ([`trove_entity::rules::check_own_player`]): the basic ability is bound at slot type 17
     /// and the jump at 40, both on filled bar slots.
@@ -626,7 +702,7 @@ impl PlayerBuilder {
                 slot_type: Some(slot_type),
             })
             .collect();
-        let blocks = ["grey", "green"]
+        let blocks = SYNTHETIC_PRIMAL
             .iter()
             .map(|colour| Equippable {
                 path: format!("placeable/block/{SYNTHETIC_MARK}/primal_{colour}"),
@@ -646,6 +722,15 @@ impl PlayerBuilder {
             .collect();
         Self::from_parts(classes, generic, blocks, BaseStats::troved())
             .with_collections(collections)
+    }
+
+    /// Every collectable each built player owns ([`COLLECTION_KINDS`]), by its prefab path, kind
+    /// after kind.
+    pub fn owned(&self) -> impl Iterator<Item = &str> {
+        self.collections
+            .iter()
+            .flatten()
+            .map(|item| item.path.as_str())
     }
 
     /// The collectable of kind `kind` (a `KCollectionType`) keyed `key`, when every built player
@@ -723,7 +808,7 @@ impl PlayerBuilder {
     /// What a new player holds (trove-world's `PlayerSeed::starter_items`): every class's starter
     /// weapon at its class inventory slot, `class × 6 + 3` (FACT, `FUN_1406492a0`; OBSERVED in the
     /// strangers of S1, docs/research/gear-inventory.md section 2.4), and the blocks in the build
-    /// bag, [`STARTER_BLOCK_COUNT`] of each ([`STARTER_BLOCKS`]).
+    /// bag, [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`], in path order.
     #[must_use]
     pub fn starter_items(&self) -> Vec<(ContainerKind, usize, ItemStack)> {
         let weapons = self.classes.iter().filter_map(|(class, body)| {
@@ -902,7 +987,25 @@ impl PlayerBuilder {
         ids: &OwnIds,
         social_id: i64,
     ) -> Result<Vec<u8>, BuildError> {
-        self.entity(profile, ids, social_id, f64::from(self.stats.max_health()))
+        self.entity(profile, ids, social_id, self.full_health(profile))
+    }
+
+    /// The most health `profile`'s player has: stat 2 of its stats, else of the base stats.
+    fn full_health(&self, profile: &PlayerProfile) -> f64 {
+        profile
+            .stats
+            .as_ref()
+            .map_or_else(|| f64::from(self.stats.max_health()), StatSheet::max_health)
+    }
+
+    /// The most energy `profile`'s player has: stat 3 of its stats, else of the base stats. The
+    /// official own entity carried it as its current energy, its class's records and gear in it
+    /// (OBSERVED, the goldens' own entities, counts only).
+    fn full_energy(&self, profile: &PlayerProfile) -> f32 {
+        profile
+            .stats
+            .as_ref()
+            .map_or_else(|| self.stats.max_energy(), StatSheet::max_energy)
     }
 
     /// The entity other players get of the player (module docs), as `WORLD_PLAYER_FULL_DATA`
@@ -924,7 +1027,7 @@ impl PlayerBuilder {
         let health = profile
             .health
             .filter(|health| health.is_finite())
-            .unwrap_or_else(|| f64::from(self.stats.max_health()));
+            .unwrap_or_else(|| self.full_health(profile));
         let own = self.entity(profile, ids, social_id, health)?;
         Ok(trove_entity::others_view(&own)?)
     }
@@ -1005,16 +1108,21 @@ impl PlayerBuilder {
                     entity.push(&body);
                 }
                 0x02 => {
-                    entity.push(&self.health(health)?);
+                    entity.push(&health_body(health, self.full_energy(profile))?);
                 }
-                0x0e => {
-                    let mut body = Body::new(0x0e)?;
-                    body.set(
-                        0,
-                        Val::List(self.stats.0.iter().map(|v| Val::F32(*v)).collect()),
-                    )?;
-                    entity.push(&body);
-                }
+                0x0e => match &profile.stats {
+                    Some(stats) => {
+                        entity.push(&protocol::stats_body(stats)?);
+                    }
+                    None => {
+                        let mut body = Body::new(0x0e)?;
+                        body.set(
+                            0,
+                            Val::List(self.stats.0.iter().map(|v| Val::F32(*v)).collect()),
+                        )?;
+                        entity.push(&body);
+                    }
+                },
                 _ => {
                     entity.push_raw(wire, ends(sections));
                 }
@@ -1239,14 +1347,14 @@ impl PlayerBuilder {
         )?;
         Ok(Some(rig))
     }
+}
 
-    /// `current` health and full energy.
-    fn health(&self, current: f64) -> Result<Body, BuildError> {
-        let mut body = Body::new(0x02)?;
-        body.set(22, Val::F64(current))?;
-        body.set(5, Val::F32(self.stats.max_energy()))?;
-        Ok(body)
-    }
+/// The health component: `health` as the current health and `energy` as the current energy.
+fn health_body(health: f64, energy: f32) -> Result<Body, BuildError> {
+    let mut body = Body::new(0x02)?;
+    body.set(22, Val::F64(health))?;
+    body.set(5, Val::F32(energy))?;
+    Ok(body)
 }
 
 /// The id of role `n` ([`PlayerBuilder::layout`]): `ids.embedded`'s, or past its end one made from
@@ -1315,6 +1423,25 @@ fn entity_section(name: &str, social_id: i64) -> Vec<u8> {
     out.extend_from_slice(&social_id.to_le_bytes());
     out.push(0x1e);
     out
+}
+
+/// The blocks a new player holds: every prefab of [`STARTER_BLOCKS_DIR`] in the install, by its
+/// path below `prefabs/`, in path order.
+fn starter_blocks(install: &Install) -> Vec<String> {
+    let mut paths: Vec<String> = install
+        .entries_in_dir(&format!("prefabs/{STARTER_BLOCKS_DIR}"))
+        .filter_map(|entry| {
+            Some(
+                entry
+                    .path()
+                    .strip_prefix("prefabs/")?
+                    .strip_suffix(".binfab")?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    paths.sort();
+    paths
 }
 
 /// Every collectable of `kind` in the install: the prefabs of its directory whose 0x82 names its
@@ -1415,9 +1542,10 @@ fn equipment(
 
 /// The bindings of [`equipment`] without a chosen block: every slot type bound to the global slot
 /// of the first item of the bar that names it, in slot order, then each of the class inventory's
-/// slot types ([`CLASS_GEAR`]) to the active class's slot of it when that holds an item, as the
-/// official players' 0x84 bound them to `700 + class × 6 + offset` (OBSERVED,
-/// docs/research/gear-inventory.md section 2.4); the rest -1.
+/// slot types ([`CLASS_GEAR`]) to the active class's slot of it when that holds an item the
+/// player did not unbind ([`PlayerProfile::unbound`]), as the official players' 0x84 bound them
+/// to `700 + class × 6 + offset` (OBSERVED, docs/research/gear-inventory.md section 2.4); the
+/// rest -1.
 fn bindings(layout: &Layout<'_>, profile: &PlayerProfile) -> [i64; SLOT_TYPES] {
     let mut bindings = [-1i64; SLOT_TYPES];
     let bar = layout
@@ -1427,6 +1555,9 @@ fn bindings(layout: &Layout<'_>, profile: &PlayerProfile) -> [i64; SLOT_TYPES] {
     let class = usize::try_from(profile.active_class).ok();
     let held = profile.inventory.container(ContainerKind::Class);
     let gear = CLASS_GEAR.iter().filter_map(|t| {
+        if profile.unbound.contains(t) {
+            return None;
+        }
         let at = class_slot(class?, *t)?;
         held?.get(at)?;
         Some((
@@ -1663,17 +1794,23 @@ mod tests {
     fn every_class_builds_from_the_install() {
         let Some(install) = install() else { return };
         let players = PlayerBuilder::load(&install, BaseStats::troved()).expect("loads");
-        // The starter blocks are the install's primal grey and green, placeable blocks.
+        // The starter blocks are the install's whole Primal set, placeable blocks, in path order.
         let blocks: Vec<(String, u32)> = players
             .starter_items()
             .into_iter()
             .filter(|(kind, _, _)| *kind == ContainerKind::Build)
             .map(|(_, _, stack)| (stack.prefab, stack.count))
             .collect();
-        assert_eq!(
-            blocks,
-            STARTER_BLOCKS.map(|path| (path.to_owned(), STARTER_BLOCK_COUNT))
-        );
+        let primal: Vec<(String, u32)> = SYNTHETIC_PRIMAL
+            .iter()
+            .map(|colour| {
+                (
+                    format!("{STARTER_BLOCKS_DIR}/{colour}"),
+                    STARTER_BLOCK_COUNT,
+                )
+            })
+            .collect();
+        assert_eq!(blocks, primal);
         assert!(
             players
                 .blocks
@@ -1824,7 +1961,7 @@ mod tests {
             assert_eq!(blocks.len(), 55, "{stem}");
             assert_eq!(
                 blocks.iter().filter(|slot| held(slot).is_some()).count(),
-                STARTER_BLOCKS.len(),
+                SYNTHETIC_PRIMAL.len(),
                 "{stem}"
             );
             // The others' entity reads whole, and a switch to the class builds.
@@ -1986,12 +2123,12 @@ mod tests {
                 ),
             ]
         );
-        // The synthetic builder: all 18 classes' weapons and the two blocks, each placed.
+        // The synthetic builder: all 18 classes' weapons and the Primal set, each placed.
         let players = PlayerBuilder::synthetic();
         let held = starters(&players);
         assert_eq!(
             held.items().count(),
-            CLASS_NUMBERS.len() + STARTER_BLOCKS.len()
+            CLASS_NUMBERS.len() + SYNTHETIC_PRIMAL.len()
         );
         for (number, stem) in CLASS_NUMBERS {
             let at = usize::try_from(number * 6 + 3).unwrap();
@@ -2151,6 +2288,100 @@ mod tests {
         assert_eq!(base.len(), STAT_COUNT);
         assert_eq!(base[MAX_HEALTH], Value::Fixed32(1000.0f32.to_bits()));
         assert_eq!(base[11], Value::Fixed32(1.0f32.to_bits()));
+    }
+
+    #[test]
+    fn a_base_stats_file_gives_its_array_and_a_bad_one_is_refused() {
+        // Made-up values: stat i at i + 0.5.
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, lines: &[serde_json::Value]| {
+            let path = dir.path().join(name);
+            let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+            std::fs::write(&path, text.join("\n") + "\n").unwrap();
+            path
+        };
+        let meta = serde_json::json!({"type": "meta", "format": BASE_STATS_FORMAT});
+        let stats: Vec<f32> = (0..STAT_COUNT).map(|i| i as f32 + 0.5).collect();
+        let base = serde_json::json!({"type": "base", "stats": stats});
+        let end = serde_json::json!({"type": "end"});
+        let good = write("good.jsonl", &[meta.clone(), base.clone(), end.clone()]);
+        let loaded = BaseStats::load(&good).unwrap();
+        assert_eq!((loaded.0[0], loaded.0[46]), (0.5, 46.5));
+        assert_eq!(loaded.max_health(), 2.5);
+        let other = serde_json::json!({"type": "meta", "format": "troveps-world-entry/2"});
+        let short = serde_json::json!({"type": "base", "stats": [1.0, 2.0]});
+        let mut no_health = stats.clone();
+        no_health[MAX_HEALTH] = 0.0;
+        let sick = serde_json::json!({"type": "base", "stats": no_health});
+        for (name, lines) in [
+            ("format", vec![other, base.clone(), end.clone()]),
+            ("short", vec![meta.clone(), short, end.clone()]),
+            ("sick", vec![meta.clone(), sick, end.clone()]),
+            ("open", vec![meta.clone(), base.clone()]),
+            ("headless", vec![base, meta, end]),
+        ] {
+            assert!(BaseStats::load(&write(name, &lines)).is_err(), "{name}");
+        }
+        assert!(BaseStats::load(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_player_with_modifiers_is_alive_with_its_stats_maximum() {
+        // Level-1 records of 50 % more health and 20 more energy, and a power rank: the entity
+        // carries the sheet trove-world holds, full health and energy are the sheet's stats 2
+        // and 3, and the client's rules hold.
+        use trove_world::stats::{Source, class_modifiers, context};
+        let record = |stat, op, amount| trove_content::tables::Modifier {
+            stat,
+            op,
+            amount,
+            label: String::new(),
+            flags: 3,
+            depth_factor: 0.0,
+            depth_mode: 0,
+            added: 0.0,
+        };
+        let levels = trove_content::tables::ClassGear {
+            level_stats: BTreeMap::from([(
+                1,
+                vec![
+                    record(2, trove_world::stats::op::MULTIPLY_SUM, 0.5),
+                    record(3, trove_world::stats::op::ADD, 20.0),
+                ],
+            )]),
+            ..trove_content::tables::ClassGear::default()
+        };
+        let mut sheet = StatSheet::new(BaseStats::troved().0);
+        sheet.set(Source::Class, class_modifiers(Some(&levels), 1));
+        sheet.set_context(context(true));
+        let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]).with_stats(Some(sheet.clone()));
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let blob = builder().own(&profile, &ids, 7).unwrap();
+        assert_eq!(trove_entity::rules::check_own_player(&blob), []);
+        let entity = binfab::parse_entity(&blob).unwrap();
+        let health = component(&entity, 0x02);
+        assert_eq!(
+            health.root().unwrap().get(22),
+            Some(&Value::Fixed64(1500.0f64.to_bits()))
+        );
+        assert_eq!(
+            health.root().unwrap().get(5),
+            Some(&Value::Fixed32(120.0f32.to_bits()))
+        );
+        let view = trove_entity::EntityView::parse(&blob).unwrap();
+        let stats = view.component(0x0e).unwrap();
+        assert!(stats.notes().is_empty(), "{:?}", stats.notes());
+        let Some(Val::Map(entries)) = stats.get(0, 1) else {
+            panic!("no modifier map");
+        };
+        assert_eq!(
+            entries.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            sheet.modifiers().keys().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(stats.get(0, 5), Some(Val::Int(9)));
     }
 
     #[test]

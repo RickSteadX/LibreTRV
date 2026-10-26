@@ -87,8 +87,9 @@
 //!
 //! # Players' health and the switches
 //!
-//! A player's health lives with the player ([`Registry::player_health`]), full of the maximum its
-//! seed names when it joins ([`PlayerSeed::max_health`]). A world's PvP and protection switches are
+//! A player's health lives with the player ([`Registry::player_health`]), full when it joins of
+//! the maximum its stats give, stat 2 of its seed's base stats with the modifiers of what it has
+//! ([`PlayerSeed::base_stats`], [`stats`]). A world's PvP and protection switches are
 //! written to the store and put in force at once ([`Registry::set_pvp`],
 //! [`Registry::set_protection`]).
 //!
@@ -130,8 +131,9 @@
 //! ours) gives the world's zones: the sea at the edge, the starting region around the spawn and
 //! the tier's biomes, with the game's names and assets. Its ground ([`AdventureGround`],
 //! [`adventure`]) is generated from the zone the client's own layout gives each block column, so
-//! the map, which draws those zones, shows where each biome's ground lies; [`ColumnSet::adventure`]
-//! makes it the columns of a [`ColumnTerrain`].
+//! the map, which draws those zones, shows where each biome's ground lies, and the install's
+//! environment blueprints grow on it ([`adventure::decorations`]); [`ColumnSet::adventure`] makes it
+//! the columns of a [`ColumnTerrain`].
 //!
 //! # Inventories, loot and power rank
 //!
@@ -197,10 +199,13 @@ mod columns;
 pub mod combat;
 mod content;
 mod cornerstone;
+pub mod drops;
 mod edits;
 mod error;
 mod events;
+pub mod gear;
 mod geom;
+mod grants;
 mod guard;
 mod instance;
 pub mod inventory;
@@ -239,9 +244,11 @@ pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE
 pub use edits::FlushPolicy;
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 pub use events::{BlockChange, EntityId, EntityIds, Outgoing, PlayerView, SessionId, WorldEvent};
+pub use gear::EquipRefusal;
 pub use geom::{
     BlockPos, ChunkGeometry, ChunkPos, InvalidChunkGeometry, MAX_CHUNK_EDGE, Position, Rotation,
 };
+pub use grants::{GrantError, HeldChange};
 pub use guard::{EditTarget, Protection};
 pub use instance::{
     EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,

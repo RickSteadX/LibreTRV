@@ -99,6 +99,10 @@ pub(crate) struct Machine {
     nonce: Secret<i32>,
     login_token: Option<Secret<i64>>,
     world_data_seen: bool,
+    /// The first `WORLD_DATA`, as it came.
+    world_data: Option<RawMessage>,
+    /// The origins the first `MAPDATA_COLUMN_MANIFEST` listed, in order.
+    manifest: Option<Vec<(i32, i32)>>,
     ready_at: Option<Instant>,
     ready_due: bool,
     joins_sent: bool,
@@ -167,6 +171,8 @@ impl Machine {
             nonce: Secret::new(choices::session_nonce()),
             login_token: None,
             world_data_seen: false,
+            world_data: None,
+            manifest: None,
             ready_at: None,
             ready_due: false,
             joins_sent: false,
@@ -234,6 +240,14 @@ impl Machine {
 
     pub(crate) fn world_kind(&self) -> Option<u32> {
         self.assignment.as_ref().and_then(|a| a.world_kind)
+    }
+
+    pub(crate) fn world_data(&self) -> Option<&RawMessage> {
+        self.world_data.as_ref()
+    }
+
+    pub(crate) fn column_manifest(&self) -> Option<&[(i32, i32)]> {
+        self.manifest.as_deref()
     }
 
     pub(crate) fn chat_channels(&self) -> &[String] {
@@ -754,6 +768,7 @@ impl Machine {
         } else if id == msgs::WorldData::TYPE_ID {
             if !self.world_data_seen {
                 self.world_data_seen = true;
+                self.world_data = Some(raw.clone());
                 self.ready_at = Some(crate::session::deadline_after(now, self.ready_delay));
             }
             self.other(Conn::World, raw, bytes.len());
@@ -803,6 +818,22 @@ impl Machine {
             || id == msgs::MapdataBlockChange::TYPE_ID
         {
             self.map_message(raw, bytes.len());
+        } else if id == msgs::MapdataColumnManifest::TYPE_ID {
+            if self.manifest.is_none() {
+                match msgs::MapdataColumnManifest::from_raw(raw) {
+                    Ok(manifest) => {
+                        self.manifest = Some(
+                            manifest
+                                .columns
+                                .iter()
+                                .map(|column| (column.x.unwrap_or(0), column.z.unwrap_or(0)))
+                                .collect(),
+                        );
+                    }
+                    Err(_) => self.note("a MAPDATA_COLUMN_MANIFEST did not read as its struct"),
+                }
+            }
+            self.other(Conn::MapData, raw, bytes.len());
         } else if id == msgs::MapdataPing::TYPE_ID {
             let answered = self.keepalive == KeepalivePolicy::Ping;
             if answered {
@@ -1869,6 +1900,43 @@ mod tests {
             sent(&mut m),
             vec![(Conn::World, SendFraming::Plain, msgs::WorldReady::TYPE_ID)]
         );
+    }
+
+    #[test]
+    fn the_world_data_and_the_column_manifest_are_kept() {
+        let mut m = machine();
+        through_world_login(&mut m);
+        m.connected(Conn::MapData, Instant::now());
+        feed(
+            &mut m,
+            Conn::MapData,
+            msgs::WorldPostLoginAckAck::TYPE_ID,
+            vec![],
+        )
+        .expect("ack ack");
+        assert_eq!(m.column_manifest(), None);
+        let column = |x: i32, z: i32| msgs::MapdataColumnRef {
+            x: (x != 0).then_some(x),
+            unknown_1: None,
+            z: (z != 0).then_some(z),
+            unknown_fields: Vec::new(),
+        };
+        let manifest = msgs::MapdataColumnManifest {
+            columns: vec![column(0, 0), column(-16, 32)],
+            unknown_fields: Vec::new(),
+        }
+        .to_raw();
+        feed_raw(&mut m, Conn::MapData, manifest).expect("manifest");
+        assert_eq!(m.column_manifest(), Some(&[(0, 0), (-16, 32)][..]));
+        let data = RawMessage {
+            type_id: msgs::WorldData::TYPE_ID,
+            fields: vec![RawField::int(0, -80_003)],
+        };
+        feed_raw(&mut m, Conn::World, data.clone()).expect("world data");
+        assert_eq!(m.world_data(), Some(&data));
+        // A second one changes neither.
+        feed(&mut m, Conn::World, msgs::WorldData::TYPE_ID, vec![]).expect("world data");
+        assert_eq!(m.world_data(), Some(&data));
     }
 
     #[test]

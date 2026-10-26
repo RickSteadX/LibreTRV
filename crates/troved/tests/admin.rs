@@ -286,9 +286,10 @@ async fn every_method_end_to_end_with_audit_rows() {
     assert_eq!(worlds[0].kind, WorldKind::Hub);
     let created: WorldSummary = admin
         .call_as(&Request::WorldCreate(WorldCreateParams {
-            name: WorldName::new("adventure-1").unwrap(),
+            name: Some(WorldName::new("adventure-1").unwrap()),
             kind: WorldKind::Adventure,
             seed: Some(u64::MAX - 1),
+            tier: None,
         }))
         .await
         .unwrap();
@@ -304,9 +305,10 @@ async fn every_method_end_to_end_with_audit_rows() {
     );
     let duplicate = admin
         .call(&Request::WorldCreate(WorldCreateParams {
-            name: WorldName::new("adventure-1").unwrap(),
+            name: Some(WorldName::new("adventure-1").unwrap()),
             kind: WorldKind::Adventure,
             seed: None,
+            tier: None,
         }))
         .await
         .unwrap_err();
@@ -569,9 +571,10 @@ async fn the_world_port_range_caps_world_creation() {
         .unwrap();
     let full = admin
         .call(&Request::WorldCreate(WorldCreateParams {
-            name: WorldName::new("second").unwrap(),
+            name: Some(WorldName::new("second").unwrap()),
             kind: WorldKind::Adventure,
             seed: None,
+            tier: None,
         }))
         .await
         .unwrap_err();

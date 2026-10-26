@@ -114,11 +114,10 @@ impl Registry {
         unix_secs: u64,
     ) -> Result<Vec<Outgoing>, InventoryError> {
         let world = self.world_of(session).ok_or(InventoryError::NotInWorld)?;
-        let (entity, account, update, quick_slots, others) = {
+        let (account, update, quick_slots) = {
             let instance = self.instance_mut(world).ok_or(InventoryError::NotInWorld)?;
             let content = std::sync::Arc::clone(instance.content());
             let ids = instance.ids().clone();
-            let others: Vec<SessionId> = instance.sessions().filter(|&to| to != session).collect();
             let player = instance
                 .player_mut(session)
                 .ok_or(InventoryError::NotInWorld)?;
@@ -157,10 +156,10 @@ impl Registry {
             };
             let quick_slots =
                 (!update.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
-            (player.entity, player.account, update, quick_slots, others)
+            (player.account, update, quick_slots)
         };
         self.note_inventory(account, &update, quick_slots);
-        Ok(inventory_events(session, entity, update, others))
+        Ok(self.gear_outcome(session, update, &[]))
     }
 }
 

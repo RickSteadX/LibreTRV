@@ -98,6 +98,13 @@ pub(crate) struct Instance {
     /// The world clock its players' `MovementUpdate`, `Ping` and time synchronizations use, which
     /// the world host reads for the spawns that carry the world's time (a mob's bullet).
     pub(crate) clock: Arc<actions::WorldClock>,
+    /// What a player entering the world gets: the hub entry, or for an adventure world of a tier
+    /// the entry made from it ([`content::HubEntry::adventure`], [`adventure_entry`]).
+    pub(crate) entry: Arc<content::HubEntry>,
+    /// Whether the world's terrain is map columns the world host encodes: the hub with the entry's
+    /// map columns, an adventure world of a tier. Its map-data connections ask the host for the
+    /// entry's map data (`crate::world::host::WorldHost::entry_map_data`).
+    pub(crate) columns: bool,
 }
 
 impl Instance {
@@ -226,6 +233,8 @@ impl WorldManager {
         slot: u16,
         bound: BoundPorts,
     ) -> Arc<Instance> {
+        let entry = adventure_entry(&shared.hub_entry, &world, spawn);
+        let columns = shared.column_world == Some(world.id) || world.tier.is_some();
         let instance = Arc::new(Instance {
             world,
             slot,
@@ -233,6 +242,8 @@ impl WorldManager {
             addrs: bound.addrs,
             spawn,
             clock: Arc::new(actions::WorldClock::new(shared.started)),
+            entry,
+            columns,
         });
         for listener in bound.listeners {
             let instance = Arc::clone(&instance);
@@ -255,6 +266,38 @@ impl WorldManager {
         lock(&self.instances).push(Arc::clone(&instance));
         instance
     }
+}
+
+/// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier, the
+/// entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with the world's
+/// definition built from its recipe ([`crate::protocol::WorldDefinition::adventure`], its spawn's
+/// column in f15) and the columns around the spawn ([`columns::adventure_entry`], those the world's
+/// model counts as the entry's); for any other world, `hub` itself.
+pub(crate) fn adventure_entry(
+    hub: &Arc<content::HubEntry>,
+    world: &World,
+    spawn: [i32; 3],
+) -> Arc<content::HubEntry> {
+    let Some(tier_world) = trove_world::worlds::TierWorld::of_row(world) else {
+        return Arc::clone(hub);
+    };
+    let recipe = match tier_world.recipe() {
+        Ok(recipe) => recipe,
+        Err(error) => {
+            // The registry validates a world's recipe before it loads it: a bug.
+            tracing::error!(world = %world.id, %error, "the world's recipe is unknown; it gets the hub entry");
+            return Arc::clone(hub);
+        }
+    };
+    let id = crate::protocol::wire_world_id(world.id.0);
+    let column = [spawn[0], spawn[2]];
+    let definition = crate::protocol::WorldDefinition::adventure(id, &tier_world, &recipe, column);
+    let descriptor = wire::WorldData {
+        world_id: Some(id),
+        world: definition.encode().into(),
+        ..Default::default()
+    };
+    Arc::new(hub.adventure(descriptor, &columns::adventure_entry(column)))
 }
 
 /// Reads the first message of a world-port connection and hands the connection to the game or

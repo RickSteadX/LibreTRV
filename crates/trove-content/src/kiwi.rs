@@ -257,10 +257,39 @@ pub struct ChunkRecords {
     pub entities: Vec<EntityRecord>,
 }
 
+impl ChunkRecords {
+    /// The records as a chunk's tail holds them (FACT, the client's chunk reader,
+    /// docs/research/protocol-map/world.md section 2.1): the block entities' count, each as its
+    /// position's three zigzag varints, its body's length and its body, then the entities' count,
+    /// each as its kind, its zigzag id, its body's length and its body. No records encode as
+    /// [`NO_RECORDS`]; [`KiwiChunk::records`] reads them back.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        varint::write_uleb(self.block_entities.len() as u64, &mut out);
+        for record in &self.block_entities {
+            for value in record.pos {
+                varint::write_uleb(u64::from(varint::zigzag32(value)), &mut out);
+            }
+            varint::write_uleb(record.body.len() as u64, &mut out);
+            out.extend_from_slice(&record.body);
+        }
+        varint::write_uleb(self.entities.len() as u64, &mut out);
+        for record in &self.entities {
+            varint::write_uleb(record.kind, &mut out);
+            varint::write_uleb(varint::zigzag(record.id), &mut out);
+            varint::write_uleb(record.body.len() as u64, &mut out);
+            out.extend_from_slice(&record.body);
+        }
+        out
+    }
+}
+
 /// One block entity of a chunk.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BlockEntityRecord {
-    /// x, y, z (zigzag varints on the wire; chunk-local or absolute, UNKNOWN).
+    /// x, y, z (zigzag varints on the wire), the cell's within the chunk, 0 to 15 each (OBSERVED:
+    /// every block entity of the capture of 2026-10-26, each on a cell of the chunk).
     pub pos: [i32; 3],
     /// The body, a binfab object (the client reads it with the reflection reader).
     pub body: Vec<u8>,
@@ -1158,6 +1187,33 @@ mod tests {
         let recs = column.chunks[5].records().expect("records");
         assert_eq!((recs.entities[0].kind, recs.entities[0].id), (27, -5));
         assert!(column.chunks[2].has_no_records());
+    }
+
+    #[test]
+    fn records_encode_as_the_chunk_reads_them() {
+        assert_eq!(ChunkRecords::default().encode(), NO_RECORDS);
+        let records = ChunkRecords {
+            block_entities: vec![
+                BlockEntityRecord {
+                    pos: [3, 15, 0],
+                    body: vec![0x1E],
+                },
+                BlockEntityRecord {
+                    pos: [-1, 200, 7],
+                    body: vec![0x0C, 0x1E],
+                },
+            ],
+            entities: vec![EntityRecord {
+                kind: 27,
+                id: -5,
+                body: vec![1, 2, 3],
+            }],
+        };
+        let chunk = KiwiChunk {
+            tail: records.encode(),
+            ..KiwiChunk::empty(BLANK_FIXED)
+        };
+        assert_eq!(chunk.records().expect("records"), records);
     }
 
     #[test]

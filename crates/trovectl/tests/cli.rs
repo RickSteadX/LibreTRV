@@ -176,6 +176,7 @@ impl AdminBackend for Fake {
                     players: 0,
                     pvp: false,
                     protection: true,
+                    tier: None,
                 },
                 chunk_edits_removed: 42,
                 objects_removed: 0,

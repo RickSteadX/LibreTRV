@@ -37,7 +37,9 @@
 //! | loot given | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
 //! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
 //! | a player's inventory request | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
-//! | a player's power rank changes (from gear step 7) | [`WorldEvent::PowerRankChanged`] | that player |
+//! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
+//! | an equip, an unequip ([`crate::gear`]) or an inventory change of the active class's gear slots | [`WorldEvent::EquipmentChanged`], in place of [`WorldEvent::InventoryChanged`] | every player present: the player every changed slot, the others the containers they are shown |
+//! | a player's power rank changes | [`WorldEvent::PowerRankChanged`], after the [`WorldEvent::StatsChanged`] that changed it | that player |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.
@@ -63,6 +65,7 @@ use crate::mobs::{MobState, MobView};
 use crate::objects::ObjectView;
 use crate::progress::Progress;
 use crate::provisional;
+use crate::stats::StatChange;
 
 /// troved's handle for one connected client. Opaque to this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -521,10 +524,34 @@ pub enum WorldEvent {
         /// What changed.
         update: InventoryUpdate,
     },
+    /// A player's active class's gear changed ([`crate::gear`]): an equip, an unequip, or a change
+    /// of its class inventory's slots of the class. To the player, every slot that changed; to
+    /// the others, the slots of the containers they are shown; to both, the slot types bound anew
+    /// (each the global slot it binds, −1 for none) and the stats the change made
+    /// ([`WorldEvent::StatsChanged`]'s form), sent together in place (OBSERVED,
+    /// docs/research/gear-items.md section 3.4).
+    EquipmentChanged {
+        /// The player entity.
+        player: EntityId,
+        /// The slots that changed.
+        update: InventoryUpdate,
+        /// Each slot type whose binding the change set, and its global slot or −1.
+        bindings: Vec<(i64, i64)>,
+        /// What the change made of its stats.
+        stats: StatChange,
+    },
+    /// A player's stats changed ([`crate::stats`]): the keys of its modifier map that went, the
+    /// entries that came and the context when it changed, for its stats component's delta.
+    StatsChanged {
+        /// The player entity.
+        player: EntityId,
+        /// What changed.
+        change: StatChange,
+    },
     /// The player's power rank changed ([`crate::Registry::power_rank`]); to that player. Its
-    /// client computes the same number from the stats it gets with the change that caused it, so
-    /// the host sends nothing for it; it tells the world's own rules (worlds' admission). Nothing
-    /// raises it before gear step 7.
+    /// client computes the same number from the stats it gets with the change that caused it
+    /// ([`WorldEvent::StatsChanged`]), so the host sends nothing for it; it tells the world's own
+    /// rules (worlds' admission).
     PowerRankChanged {
         /// The player entity.
         player: EntityId,

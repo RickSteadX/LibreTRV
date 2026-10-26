@@ -104,7 +104,7 @@ impl Registry {
     ) -> Result<LootOutcome, WorldError> {
         // The cubes of gear step 13 appear at `now`; until then the drop is given at once.
         let _ = now;
-        let (entity, account, update, given, left, others) = {
+        let (account, update, given, left) = {
             let instance = self
                 .instance_mut(world)
                 .ok_or(WorldError::UnknownWorld(world))?;
@@ -113,7 +113,7 @@ impl Registry {
             let player = instance
                 .player_mut(drop.owner)
                 .ok_or(WorldError::UnknownSession(drop.owner))?;
-            let (entity, account) = (player.entity, player.account);
+            let account = player.account;
             let mut update = InventoryUpdate::default();
             let mut given = Vec::new();
             let mut left = Vec::new();
@@ -136,12 +136,10 @@ impl Registry {
                     }
                 }
             }
-            let others: Vec<SessionId> =
-                instance.sessions().filter(|&to| to != drop.owner).collect();
-            (entity, account, update, given, left, others)
+            (account, update, given, left)
         };
         self.note_inventory(account, &update, None);
-        let events = crate::moves::inventory_events(drop.owner, entity, update, others);
+        let events = self.gear_outcome(drop.owner, update, &[]);
         Ok(LootOutcome {
             events,
             given,

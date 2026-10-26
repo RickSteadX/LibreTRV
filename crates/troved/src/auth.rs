@@ -224,7 +224,8 @@ async fn login(
         AccountDecision::NeedsRelay(id, state) => return Err(Refusal::ImportNeeded(id, state)),
         AccountDecision::Local(account) => account,
     };
-    let hub = shared.worlds.hub().ok_or(Refusal::NoHub)?;
+    // The hub, or the world an admin sent the account to (`world.assign`).
+    let hub = shared.assigned(account.id).ok_or(Refusal::NoHub)?;
     let assignment = Assignment {
         world: hub.world.id,
         world_name: hub.world.name.clone(),

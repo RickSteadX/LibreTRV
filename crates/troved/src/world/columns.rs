@@ -181,6 +181,38 @@ pub const COLUMNS_PER_FRAME: usize = 16;
 /// The hub's bounds while streaming is on, inclusive: wide enough to walk out; ours.
 pub const HUB_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 255, 4095]);
 
+/// An adventure world's bounds, inclusive: its land within some 1,200 blocks of the spawn
+/// (trove-world's recipes, an edge ring of 9 hexes of 128 blocks) and the sea well past it; ours.
+pub const ADVENTURE_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = HUB_STREAM_BOUNDS;
+
+/// How many map columns along each axis an adventure world's entry sends around its spawn: 8 by
+/// 8, the 64 columns of the official adventure worlds' first map data (OBSERVED, the capture of
+/// 2026-10-26).
+pub const ADVENTURE_ENTRY_EDGE: i32 = 8;
+
+/// The origins of the columns an adventure world's entry sends, for its spawn at the block
+/// column `spawn`: [`ADVENTURE_ENTRY_EDGE`] by [`ADVENTURE_ENTRY_EDGE`] around the spawn's
+/// column, nearest first by their centres' distance from the spawn's centre (ties in x, then z
+/// order), the order the manifest lists them in.
+#[must_use]
+pub fn adventure_entry(spawn: [i32; 2]) -> Vec<[i32; 2]> {
+    let [cx, cz] = trove_world::column_origin(spawn[0], spawn[1]);
+    let half = ADVENTURE_ENTRY_EDGE / 2;
+    let mut origins: Vec<[i32; 2]> = (-half..half)
+        .flat_map(|dx| (-half..half).map(move |dz| [cx + 16 * dx, cz + 16 * dz]))
+        .collect();
+    // In half blocks, so that the centres' distance stays whole.
+    let distance = |origin: &[i32; 2]| {
+        let (dx, dz) = (
+            2 * i64::from(origin[0] + 8) - (2 * i64::from(spawn[0]) + 1),
+            2 * i64::from(origin[1] + 8) - (2 * i64::from(spawn[1]) + 1),
+        );
+        dx * dx + dz * dz
+    };
+    origins.sort_by_key(|origin| (distance(origin), *origin));
+    origins
+}
+
 /// Why the entry's columns cannot be streamed from. Messages hold counts and kiwi errors only.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ColumnsError {
@@ -1730,8 +1762,9 @@ pub(crate) fn block_entities_at(
 /// column as `terrain`, the hub's model, encodes it, with its block-entity updates of
 /// `block_entities` and without the world's edits, which follow at the join
 /// (`crate::world::host::WorldHost::join`); each `MAPDATA_BLOCK_CHANGE` opened in the open variant
-/// (the hub capture's entry has 5); every other message as it is. With generated ground every
-/// entry origin goes out from the model, a stub ([`map_stub`]) included, and a block change in
+/// (the hub capture's entry has 5); every other message as it is. With generated ground (the
+/// hub's behind its plaza, an adventure world's) every entry origin goes out from the model, a
+/// stub ([`map_stub`]) included, and a block change in
 /// generated ground is left out (module docs, "The ground behind the plaza"); otherwise an origin
 /// the model lacks goes out as captured. A column that does not encode (none does at startup,
 /// `warm`) goes out as captured. The world host makes it for the map-data connections
@@ -1742,7 +1775,10 @@ pub(crate) fn entry_map_data(
     open: bool,
     messages: Vec<RawMessage>,
 ) -> Vec<RawMessage> {
-    let generated = terrain.set().is_some_and(|set| set.generator().is_some());
+    // The hub's ground behind its plaza, or an adventure world's.
+    let generated = terrain
+        .set()
+        .is_some_and(|set| set.generator().is_some() || set.adventure_ground().is_some());
     let mut sent = Vec::with_capacity(messages.len());
     let mut left_out = 0usize;
     for mut message in messages {
@@ -2128,6 +2164,38 @@ pub(crate) mod tests {
             entry_column(48, 64, &synthetic_column(40, 0)),
             entry_column(64, 64, &synthetic_column(40, 6)),
         ]
+    }
+
+    #[test]
+    fn an_adventure_entry_sends_the_eight_by_eight_columns_around_its_spawn() {
+        for spawn in [[0, 0], [37, -5], [-200, 1_000]] {
+            let origins = adventure_entry(spawn);
+            assert_eq!(origins.len(), 64, "{spawn:?}");
+            let unique: std::collections::BTreeSet<[i32; 2]> = origins.iter().copied().collect();
+            assert_eq!(unique.len(), 64);
+            // The spawn's own column first, every origin on the grid, within 64 blocks of it.
+            let home = trove_world::column_origin(spawn[0], spawn[1]);
+            assert_eq!(origins[0], home);
+            assert!(origins.iter().all(|&[x, z]| x % 16 == 0 && z % 16 == 0));
+            assert!(
+                origins
+                    .iter()
+                    .all(|&[x, z]| (x - home[0]).abs() <= 64 && (z - home[1]).abs() <= 64)
+            );
+            // Nearest first.
+            let distance = |[x, z]: [i32; 2]| {
+                let (dx, dz) = (
+                    f64::from(x) + 8.0 - f64::from(spawn[0]) - 0.5,
+                    f64::from(z) + 8.0 - f64::from(spawn[1]) - 0.5,
+                );
+                dx * dx + dz * dz
+            };
+            assert!(
+                origins
+                    .windows(2)
+                    .all(|pair| distance(pair[0]) <= distance(pair[1]))
+            );
+        }
     }
 
     #[test]

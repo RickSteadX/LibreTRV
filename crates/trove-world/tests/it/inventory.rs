@@ -8,9 +8,9 @@ use trove_content::tables::{Equip, ItemCatalog, ItemDef, item_rarity, item_type,
 use trove_store::{Store, WorldId, WorldKind};
 use trove_world::inventory::{QuickSlotMode, Trashed};
 use trove_world::{
-    ContainerKind, Inventory, InventoryError, InventoryRefusal, InventoryRequest, ItemStack,
-    LootDrop, PlayerSeed, Position, Registry, SessionId, WorldContent, WorldError, WorldEvent,
-    WorldTarget,
+    ContainerKind, GrantError, Inventory, InventoryError, InventoryRefusal, InventoryRequest,
+    ItemStack, LootDrop, PlayerSeed, Position, Registry, SessionId, WorldContent, WorldError,
+    WorldEvent, WorldTarget,
 };
 
 use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
@@ -180,8 +180,10 @@ fn loot_needs_its_owner_in_its_world() {
     assert_eq!(t.registry.inventory(SessionId(1)), Some(&Inventory::new()));
 }
 
+/// The power rank is the base's and the class level's, 15 at level 1, with no class records,
+/// item or bonus in this content (the sources are `stats.rs`'s).
 #[test]
-fn the_power_rank_is_the_seeds_base_until_gear_step_7() {
+fn the_power_rank_is_the_base_and_the_class_level_s() {
     let mut t = harness();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.registry
@@ -192,11 +194,11 @@ fn the_power_rank_is_the_seeds_base_until_gear_step_7() {
         )
         .unwrap();
     t.join(2, bob);
-    assert_eq!(t.registry.power_rank(SessionId(1)), Some(100));
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(115));
     assert_eq!(
         t.registry.power_rank(SessionId(2)),
-        Some(0),
-        "the client's own base"
+        Some(15),
+        "the client's own base of 0"
     );
     assert_eq!(t.registry.power_rank(SessionId(3)), None, "in no world");
 }
@@ -234,7 +236,7 @@ fn the_inventory_and_power_rank_go_with_the_player_to_another_world() {
         .unwrap();
     t.registry.transfer(&mut t.store, &decision).unwrap();
     assert_eq!(t.registry.inventory(SessionId(1)), Some(&held));
-    assert_eq!(t.registry.power_rank(SessionId(1)), Some(100));
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(115));
 }
 
 /// With the install's item catalog, an item of each category goes to its container, and the
@@ -250,6 +252,7 @@ fn the_installs_items_go_where_their_category_says() {
     for (category, kind) in [
         ("Equipment", ContainerKind::Adventure),
         ("Items", ContainerKind::Adventure),
+        ("Gems", ContainerKind::Adventure),
         ("Building", ContainerKind::Build),
         ("Blocks", ContainerKind::Build),
         ("Decoration", ContainerKind::Build),
@@ -736,4 +739,118 @@ fn a_sort_follows_the_clients_order_and_merges_the_stacks() {
         ),
         Err(InventoryError::Refused(InventoryRefusal::TooSoon))
     );
+}
+
+#[test]
+fn a_grant_reaches_a_player_in_a_world_at_once_and_all_or_nothing() {
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let change = t
+        .registry
+        .grant_items(
+            &mut t.store,
+            alice,
+            &[ItemStack::new(POTION, 12), ItemStack::new(BLOCK, 3)],
+            &[],
+        )
+        .unwrap();
+    assert!(change.online);
+    assert_eq!(changed(&to(&change.events, 1)[0]).len(), 2);
+    assert_eq!(
+        changed(&to(&change.events, 2)[0]),
+        [(ContainerKind::Adventure, vec![0])]
+    );
+    let held = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!((held.count_of(POTION), held.count_of(BLOCK)), (12, 3));
+    // A grant with a prefab the catalog lacks gives nothing, the good stack before it included.
+    let before = t.registry.inventory(SessionId(1)).cloned();
+    assert!(matches!(
+        t.registry.grant_items(
+            &mut t.store,
+            alice,
+            &[
+                ItemStack::new(POTION, 1),
+                ItemStack::new("item/zq_unknown", 1)
+            ],
+            &[],
+        ),
+        Err(GrantError::Refused(InventoryRefusal::UnknownItem))
+    ));
+    assert_eq!(t.registry.inventory(SessionId(1)).cloned(), before);
+    // A removal: five of the potions.
+    let change = t
+        .registry
+        .take_items(&mut t.store, alice, ContainerKind::Adventure, 0, 5, &[])
+        .unwrap();
+    assert_eq!(
+        changed(&to(&change.events, 1)[0]),
+        [(ContainerKind::Adventure, vec![0])]
+    );
+    assert_eq!(
+        t.registry.inventory(SessionId(1)).unwrap().count_of(POTION),
+        7
+    );
+    assert!(matches!(
+        t.registry
+            .take_items(&mut t.store, alice, ContainerKind::Adventure, 0, 8, &[]),
+        Err(GrantError::Refused(InventoryRefusal::BadCount))
+    ));
+    // Written at the next flush, as the player's own changes are.
+    t.registry.flush_due(&mut t.store, Instant::now()).unwrap();
+    let rows = t.store.items().load(alice).unwrap();
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn a_grant_to_an_account_in_no_world_is_stored_beside_its_starter_items() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    let starter = vec![(ContainerKind::Build, 0, ItemStack::new(BLOCK, 100))];
+    // A new account: its starter items first, then the grant, written at once.
+    let change = t
+        .registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(POTION, 4)], &starter)
+        .unwrap();
+    assert!(!change.online && change.events.is_empty());
+    let rows = t.store.items().load(alice).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.container, row.slot, row.prefab.as_str(), row.count))
+            .collect::<Vec<_>>(),
+        [(201, 0, BLOCK, 100), (203, 0, POTION, 4)]
+    );
+    let held = t
+        .registry
+        .held_items(&mut t.store, alice, &starter)
+        .unwrap();
+    assert_eq!((held.count_of(POTION), held.count_of(BLOCK)), (4, 100));
+    // A full bag refuses; the store keeps what it held.
+    let full = vec![ItemStack::new(POTION, 9_999); 150];
+    assert!(matches!(
+        t.registry.grant_items(&mut t.store, alice, &full, &starter),
+        Err(GrantError::Refused(InventoryRefusal::NoRoom))
+    ));
+    assert_eq!(t.store.items().load(alice).unwrap().len(), 2);
+    // A removal offline, and the join finds the rest without new starter items.
+    t.registry
+        .take_items(
+            &mut t.store,
+            alice,
+            ContainerKind::Adventure,
+            0,
+            1,
+            &starter,
+        )
+        .unwrap();
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_starter_items(starter.clone()),
+        )
+        .unwrap();
+    let held = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!((held.count_of(POTION), held.count_of(BLOCK)), (3, 100));
 }

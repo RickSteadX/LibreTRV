@@ -26,7 +26,8 @@ use trove_frame::FramingKeys;
 use trove_store::{
     AccountId, Actor, ImportKind, ImportState, Store, StoreError, WorldId, WorldKind,
 };
-use trove_world::{EntityIds, WorldContent, WorldError};
+use trove_world::adventure::Decorations;
+use trove_world::{EntityIds, ShellTemplate, WorldContent, WorldError};
 
 use crate::admin::Backend;
 use crate::chat::ChatAccounts;
@@ -45,7 +46,7 @@ use crate::world::columns::{
 use crate::world::content::{
     CLASS_PAGE, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates,
 };
-use crate::world::host::{MapStream, WorldHost};
+use crate::world::host::{AdventureGrounds, MapStream, WorldHost};
 use crate::world::ops::WorldOps;
 use crate::world::stamp::Blueprints;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
@@ -279,6 +280,8 @@ pub struct ServerBuilder {
     map_beyond: MapBeyond,
     product_books: Option<Arc<ProductBooks>>,
     blueprints: Option<Arc<Blueprints>>,
+    decorations: Option<Arc<Decorations>>,
+    adventure_stream: MapStreamSettings,
     player_death: bool,
 }
 
@@ -344,6 +347,8 @@ impl ServerBuilder {
             map_beyond: MapBeyond::default(),
             product_books: None,
             blueprints: None,
+            decorations: None,
+            adventure_stream: MapStreamSettings::default(),
             player_death: true,
         }
     }
@@ -395,6 +400,9 @@ impl ServerBuilder {
                 radius: config.world.map_stream_radius,
             });
         }
+        builder = builder.adventure_stream(MapStreamSettings {
+            radius: config.world.map_stream_radius,
+        });
         builder = builder.map_beyond(config.world.beyond());
         builder = builder.player_death(config.world.player_death == PlayerDeath::Experimental);
         builder.build_profile = build_profile;
@@ -523,6 +531,23 @@ impl ServerBuilder {
     #[must_use]
     pub fn blueprints(mut self, blueprints: Arc<Blueprints>) -> Self {
         self.blueprints = Some(blueprints);
+        self
+    }
+
+    /// How far an adventure world's columns stream around a player (`world.map_stream_radius`;
+    /// trove-world's default radius otherwise). An adventure world's columns always stream: its
+    /// ground is generated.
+    #[must_use]
+    pub fn adventure_stream(mut self, settings: MapStreamSettings) -> Self {
+        self.adventure_stream = settings;
+        self
+    }
+
+    /// The decorations the adventure worlds' ground grows (for the binary, the install's
+    /// environment blueprints). Without them their ground is bare.
+    #[must_use]
+    pub fn decorations(mut self, decorations: Arc<Decorations>) -> Self {
+        self.decorations = Some(decorations);
         self
     }
 
@@ -872,6 +897,16 @@ impl ServerBuilder {
             None => entry,
         };
         let host_entry = Arc::clone(&entry);
+        // The adventure worlds' columns take the hub's model's fixed parts (docs/worldgen.md
+        // section 6), blank ones without it.
+        let adventure = AdventureGrounds {
+            template: map
+                .as_ref()
+                .and_then(|map| map.terrain.set())
+                .map_or_else(ShellTemplate::blank, |set| set.template().clone()),
+            decorations: self.decorations.clone().unwrap_or_default(),
+            stream: self.adventure_stream,
+        };
         info!("other players see each player's built entity, less what only its owner gets");
         let (worlds, column_world) = store
             .start_worlds(move |store| {
@@ -883,6 +918,7 @@ impl ServerBuilder {
                     classes,
                     None,
                     map,
+                    adventure,
                     starter_class,
                     host_ids,
                 )
@@ -1007,6 +1043,7 @@ impl ServerBuilder {
             daemon_uid,
             world_content,
             column_world: column_world.map(|(world, _)| world),
+            assignments: Mutex::new(std::collections::HashMap::new()),
             next_conn: AtomicU64::new(1),
             entity_ids,
         });
@@ -1208,6 +1245,9 @@ pub(crate) struct Shared {
     /// world host for the entry's map data (`crate::world::host::WorldHost::entry_map_data`),
     /// whose columns go out in the variant the hub's protection switch puts in force.
     pub(crate) column_world: Option<WorldId>,
+    /// The worlds `world.assign` sends accounts' logins to, in memory only
+    /// ([`Shared::assigned`]).
+    assignments: Mutex<std::collections::HashMap<AccountId, WorldId>>,
     next_conn: AtomicU64,
     entity_ids: EntityIds,
 }
@@ -1222,6 +1262,30 @@ impl Shared {
     /// trove-world's one counter, which the world host's registry draws from too.
     pub(crate) fn next_entity_id(&self) -> u64 {
         self.entity_ids.next().0
+    }
+
+    /// Sends `account`'s next logins to `world`, or back to the hub with `None` (`world.assign`,
+    /// for tests before the world change, docs/worlds-plan.md step W7).
+    pub(crate) fn assign(&self, account: AccountId, world: Option<WorldId>) {
+        let mut assignments = lock(&self.assignments);
+        match world {
+            Some(world) => assignments.insert(account, world),
+            None => assignments.remove(&account),
+        };
+    }
+
+    /// The instance `account`'s login goes to: the world `world.assign` gave it while that world
+    /// is served, else the hub.
+    pub(crate) fn assigned(&self, account: AccountId) -> Option<Arc<crate::world::Instance>> {
+        let world = lock(&self.assignments).get(&account).copied();
+        world
+            .and_then(|world| {
+                self.worlds
+                    .all()
+                    .into_iter()
+                    .find(|instance| instance.world.id == world)
+            })
+            .or_else(|| self.worlds.hub())
     }
 }
 

@@ -52,13 +52,14 @@ use trove_codec::generated::exe_103_457 as wire;
 use trove_store::{WorldKind, mask_glyph_id};
 
 pub use self::built::{
-    BaseStats, COLLECTION_KINDS, Changes, ClassBody, CollectionKind, Equippable, MOTION_MODE,
-    OWN_COMPONENTS, PLAYER_BOUNDS, PLAYER_GRAVITY, PLAYER_SCALE, PlayerBuilder, PlayerBuilderError,
-    START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS, STAT_COUNT, SYNTHETIC_MARK,
+    BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
+    CollectionKind, Equippable, MOTION_MODE, OWN_COMPONENTS, PLAYER_BOUNDS, PLAYER_GRAVITY,
+    PLAYER_SCALE, PlayerBuilder, PlayerBuilderError, START_LEVEL, STARTER_BLOCK_COUNT,
+    STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
-pub use self::entry::{HubEntry, HubEntryError, HubEntrySummary, ServiceEntity};
+pub use self::entry::{HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity};
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BASIC_ATTACK, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_HEALTH,
     MOB_SLOTS, MOB_STATS, MobCatalog, MobPrefab, MobRefusal,

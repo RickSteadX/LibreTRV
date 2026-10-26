@@ -129,6 +129,12 @@ pub struct WorldConfig {
     /// ...). `knight` by default.
     #[serde(default = "default_starter_class")]
     pub starter_class: String,
+    /// The base stats every player gets (0x0E field 0): a `troveps-base-stats/1` file that
+    /// `trovecap base-stats` cut from a redacted capture, the one base array the official server
+    /// gave every player ([`crate::world::content::BaseStats::load`], docs/gear-plan.md step 8a).
+    /// Without it, troved's own ([`crate::world::content::BaseStats::troved`]).
+    #[serde(default)]
+    pub base_stats: Option<PathBuf>,
     /// A spawn template file written by `trovecap spawn-templates` ([`crate::SpawnTemplates`]):
     /// read and checked, but no longer used. `!spawn` builds its mobs from the install's prefabs,
     /// with or without the file (docs/refactor.md step 4.2); the key goes once those births have
@@ -830,6 +836,16 @@ impl Config {
             );
         }
         if world
+            .base_stats
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.base_stats",
+                "must name a file written by trovecap base-stats, or be left out",
+            );
+        }
+        if world
             .spawn_templates
             .as_ref()
             .is_some_and(|path| path.as_os_str().is_empty())
@@ -1157,6 +1173,7 @@ world:
         assert_eq!(config.world.starter_class, "knight");
         assert!(config.admin.chat_accounts.is_empty(), "chat commands off");
         assert_eq!(config.world.spawn_templates, None);
+        assert_eq!(config.world.base_stats, None);
         assert!(!config.world.map_stream, "map streaming off");
         assert_eq!(config.world.map_stream_radius, 192);
         assert_eq!(config.world.map_columns, None);
@@ -1189,6 +1206,7 @@ world:
         assert_eq!(config.world.content, ContentSource::Install);
         assert_eq!(config.world.starter_class, "knight", "the default starter");
         assert_eq!(config.world.spawn_templates, None, "no spawn templates");
+        assert_eq!(config.world.base_stats, None, "troved's own base stats");
         assert!(!config.world.map_stream, "no map streaming");
         assert_eq!(config.world.map_stream_radius, 192);
         assert_eq!(config.world.map_columns, None, "no captured columns");
@@ -1380,6 +1398,20 @@ admin:
         // A label is not a local id.
         let text = format!("{MINIMAL}admin:\n  chat_accounts: [Admin]\n");
         assert!(matches!(parse(&text), Err(ConfigError::Parse { .. })));
+    }
+
+    #[test]
+    fn base_stats_name_a_file() {
+        let text = MINIMAL.replace(
+            "world:\n",
+            "world:\n  base_stats: /srv/troveps/content/s1.base-stats.jsonl\n",
+        );
+        assert_eq!(
+            parse(&text).unwrap().world.base_stats,
+            Some(PathBuf::from("/srv/troveps/content/s1.base-stats.jsonl"))
+        );
+        let text = MINIMAL.replace("world:\n", "world:\n  base_stats: ''\n");
+        assert_eq!(issue_keys(&text), ["world.base_stats"]);
     }
 
     #[test]

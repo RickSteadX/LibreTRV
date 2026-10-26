@@ -32,9 +32,11 @@ pub use access::{Access, AccessPolicy};
 pub use client::{AdminClient, ClientError};
 pub use request::{
     AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AccountResetProfileParams,
-    AllowPendingParams, AuditTailParams, ImportApplyParams, ImportSkipParams, METHODS,
-    PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX,
-    PUPPET_WANDER_MAX, PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request,
+    AllowPendingParams, AuditTailParams, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX,
+    GearGrantParams, GemGrantParams, ImportApplyParams, ImportSkipParams, InventoryGrantParams,
+    InventoryRemoveParams, METHODS, PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS,
+    PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX, PUPPET_WANDER_MAX, PuppetActParams, PuppetAction,
+    PuppetAddParams, PuppetParams, RARITY_MAX, Request, WORLD_TIER_MAX, WorldAssignParams,
     WorldCreateParams, WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
     WorldResetParams, WorldUnprotectParams,
 };
@@ -42,9 +44,9 @@ pub use server::{
     Actor, AdminBackend, DEFAULT_SOCKET_PATH, SOCKET_MODE, bind_admin_socket, serve, to_result,
 };
 pub use types::{
-    Aabb, AccountId, AccountRef, AreaId, ChatChannel, ChatText, ClassName, DisplayName, Emote,
-    EntityRef, GlyphAccountId, ImportState, InvalidValue, MAX_CHAT_CHARS, MAX_CLASS_NAME_CHARS,
-    MAX_MOB_NAME_CHARS, MergeMode, MobName, PendingToken, Timestamp, WorldId, WorldKind, WorldName,
-    WorldRef,
+    Aabb, AccountId, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName,
+    DisplayName, Emote, EntityRef, GlyphAccountId, ImportState, InvalidValue, MAX_CHAT_CHARS,
+    MAX_CLASS_NAME_CHARS, MAX_MOB_NAME_CHARS, MAX_PREFAB_CHARS, MergeMode, MobName, PendingToken,
+    PrefabPath, Timestamp, WorldId, WorldKind, WorldName, WorldRef,
 };
 pub use wire::{AdminError, MAX_LINE_BYTES, Response};

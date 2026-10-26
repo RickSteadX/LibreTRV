@@ -1718,6 +1718,7 @@ fn made_up_world() -> WorldDefinition {
             Vec::new()
         },
         key: format!("adventure/zq_{name}"),
+        two_levels: name == "Desert",
     };
     WorldDefinition {
         id: wire_world_id(7),
@@ -1727,6 +1728,7 @@ fn made_up_world() -> WorldDefinition {
         cell_seeds: CellSeeds::Integer,
         level: 2,
         spawn: [12, -1, -30],
+        requirement_level: 2,
         scenario: Scenario {
             display: "$Zq_world".to_owned(),
             mode: ADVENTURE_MODE,
@@ -1766,7 +1768,8 @@ fn world_data_carries_the_world_definition() {
     // The object reads back against the schema's classes without a note, field by field.
     let view = ObjectView::parse(WORLD_DEFINITION_CLASS, &data.world).unwrap();
     assert_eq!(view.notes(), []);
-    assert_eq!(view.fields(0), [0, 4, 7, 8, 10, 13, 14, 15]);
+    assert_eq!(view.fields(0), [0, 4, 7, 8, 10, 13, 14, 15, 25]);
+    assert_eq!(view.get(0, 25), Some(Val::Int(2)));
     assert_eq!(view.get(0, 0), Some(Val::I64(world.id)));
     assert_eq!(view.get(0, 13), Some(Val::Bool(true)));
     assert_eq!(view.get(0, 14), Some(Val::Int(2)));
@@ -1785,6 +1788,11 @@ fn world_data_carries_the_world_definition() {
     assert_eq!(start.get(0, 4), Some(&Val::Int(1)));
     assert_eq!(start.get(0, 3), Some(&Val::Ints(vec![0, 0])));
     assert_eq!(start.get(0, 11), Some(&Val::Color(0xff20_a040)));
+    assert_eq!(start.get(0, 29), Some(&Val::Int(0)));
+    let Val::Obj(desert) = &zones[3] else {
+        panic!("a zone is an object");
+    };
+    assert_eq!(desert.get(0, 29), Some(&Val::Int(TWO_LEVELS)));
 
     // The seed is the zigzag of its bits as an i32, which fits the client's 32-bit reader whole:
     // f4's token, then five bytes.
@@ -1853,6 +1861,7 @@ fn world_data_reads_what_it_leaves_out_as_the_client_does() {
     assert_eq!(read.seed, 0x9000_0001);
     assert_eq!(read.cell_seeds, CellSeeds::Float);
     assert_eq!(read.level, NO_ZONE_LEVEL);
+    assert_eq!(read.requirement_level, NO_ZONE_LEVEL);
     assert_eq!(read.spawn, [0, 0, 0]);
     let scenario = &read.scenario;
     assert_eq!(scenario.mode, 11);
@@ -1865,6 +1874,7 @@ fn world_data_reads_what_it_leaves_out_as_the_client_does() {
     assert_eq!((zone.rule.a, zone.rule.b, zone.rule.count), (0, 0, 1));
     assert_eq!(zone.colour, 0xff2a_c4b1);
     assert!(zone.on_map);
+    assert!(!zone.two_levels);
     // Another message, or a world object that does not parse, reads as nothing.
     assert_eq!(crate::reading::parse_world_data(&keepalive()), None);
     let broken = wire::WorldData {
@@ -1874,4 +1884,44 @@ fn world_data_reads_what_it_leaves_out_as_the_client_does() {
     }
     .to_raw();
     assert_eq!(crate::reading::parse_world_data(&broken), None);
+}
+
+#[test]
+fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
+    use trove_world::worlds::{Biome, TierWorld, ZoneLevel};
+    use trove_world::zones::ZoneLayout;
+
+    // An Uber 9 world, whose recipe holds the two-level biome.
+    let world = TierWorld::new(ZoneLevel::new(12).unwrap(), 0x8000_0007);
+    let recipe = world.recipe().unwrap();
+    let definition = WorldDefinition::adventure(wire_world_id(9), &world, &recipe, [3, -4]);
+    // The official worlds' forms (OBSERVED, the capture of 2026-10-26).
+    assert_eq!(definition.name, "$ZoneLevel_Uber_9 $AdventureWorld");
+    assert_eq!(definition.scenario_name, "adventureportal_zonelevel_12");
+    assert_eq!(definition.scenario.display, ADVENTURE_DISPLAY);
+    assert_eq!(definition.scenario.mode, ADVENTURE_MODE);
+    assert_eq!((definition.level, definition.requirement_level), (12, 12));
+    assert_eq!(definition.spawn, [3, -1, -4]);
+    assert_eq!(definition.seed, world.seed);
+    // The zones are the recipe's, in its order; f29 marks the two-level biome's alone.
+    assert_eq!(definition.scenario.zones.len(), recipe.zones.len());
+    for (zone, made) in recipe.zones.iter().zip(&definition.scenario.zones) {
+        assert_eq!(made.rule, zone.rule);
+        assert_eq!(made.name, zone.name);
+        assert_eq!(made.level, 12);
+        assert_eq!(made.two_levels, zone.biome == Biome::Giantlands);
+    }
+    assert!(definition.scenario.zones.iter().any(|zone| zone.two_levels));
+    // The layout the client computes is the recipe's, and the message reads back whole.
+    assert_eq!(definition.layout(), recipe.layout());
+    let message = round_trip(&world_data(&definition));
+    assert_eq!(
+        crate::reading::parse_world_data(&message),
+        Some(definition.clone())
+    );
+    let ours = ZoneLayout::new(&recipe.layout(), world.seed);
+    let theirs = ZoneLayout::new(&definition.layout(), definition.seed);
+    for (x, z) in [(0.0, 0.0), (700.5, -300.5), (-1_000.5, 1_200.5)] {
+        assert_eq!(ours.zone_at(x, z), theirs.zone_at(x, z));
+    }
 }

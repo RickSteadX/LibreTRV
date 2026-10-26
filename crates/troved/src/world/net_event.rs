@@ -295,6 +295,12 @@ pub const HIDE_EQUIPMENT_SLOT: &str = "HideEquipmentSlot";
 /// `EquipItem (int global slot)`: the player chose the item in that inventory slot; the authority
 /// binds it in the equipment component 0x84 (FACT, `FUN_1407c13f0`).
 pub const EQUIP_ITEM: &str = "EquipItem";
+/// `UnequipItem (int global slot)`: the player takes the piece in that slot off where it is; the
+/// authority unbinds it (FACT, `FUN_1407c37f0`).
+pub const UNEQUIP_ITEM: &str = "UnequipItem";
+/// `UnequipAndRemove (int global slot)`: the player takes the piece in that slot off into its
+/// bag (FACT, `FUN_1407c33e0`).
+pub const UNEQUIP_AND_REMOVE: &str = "UnequipAndRemove";
 /// Field 4 of `HideEquipmentSlot`: the equipment component 0x84, the set's component of it (and
 /// of `EquipItem`).
 pub const EQUIPMENT_COMPONENT_ID: u32 = component(HIDE_EQUIPMENT_SLOT);

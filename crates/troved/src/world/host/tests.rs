@@ -17,7 +17,7 @@ use super::outbox::{OUTBOX_BYTES, OUTBOX_MESSAGES, frame_len};
 use super::*;
 use crate::reading;
 use crate::world::columns::MapStreamSettings;
-use crate::world::content::{HUB_TAG, MOB_HEALTH, MobRefusal, OWN_COMPONENTS};
+use crate::world::content::{BaseStats, HUB_TAG, MOB_HEALTH, MobRefusal, OWN_COMPONENTS};
 use crate::world::net_event::{self, Param};
 use crate::world::stamp::QuarterTurn;
 use crate::world::tables;
@@ -111,6 +111,7 @@ impl Fixture {
             classes,
             radius,
             map,
+            AdventureGrounds::blank(),
             starter,
             EntityIds::new(first),
         )
@@ -1122,7 +1123,8 @@ fn an_inventory_request_answers_its_player_and_shows_the_others_their_part() {
         [0, 1]
     );
     assert!(drain(&mut to_bob).is_empty());
-    // A change of the class inventory, which the others are shown: both get it.
+    // A change of the active class's slots, which the others are shown: both get it, with the
+    // bindings of the two slot types it touched.
     let class = f
         .host
         .player_profile(&mut f.store, SessionId(1))
@@ -1141,8 +1143,8 @@ fn an_inventory_request_answers_its_player_and_shows_the_others_their_part() {
             Instant::now(),
         )
         .unwrap();
-    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x1c0]);
-    assert_eq!(wires(&drain(&mut to_bob)[0]), [0x1c0]);
+    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x1c0, 0x84]);
+    assert_eq!(wires(&drain(&mut to_bob)[0]), [0x1c0, 0x84]);
     // A refused request changes nothing and tells nobody.
     assert_eq!(
         f.host.inventory_request(
@@ -1634,6 +1636,16 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
         assert_eq!(changed, [0x14]);
         // Bob sees the level up; nothing of his view of her changes.
         assert_eq!(names(&seen[1]), ["ApplyLevelUpEffects"]);
+        // Then both get her new stats: the class progression's modifiers of level 4.
+        for frames in [&own, &seen] {
+            assert_eq!(names(&frames[2]), [update.as_str()]);
+            let changed: Vec<u64> = update_components(&frames[2][0])
+                .iter()
+                .map(|(wire, _)| *wire)
+                .collect();
+            assert_eq!(changed, [0x0e]);
+        }
+        assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(60));
         // Every item keeps its id: an ability that runs stays the entity the client holds.
         assert_eq!(f.host.own_ids(EntityId(41)).embedded, embedded_before);
         assert_eq!(f.host.level(SessionId(1)), 4);
@@ -1950,6 +1962,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         classes,
         None,
         None,
+        AdventureGrounds::blank(),
         None,
         EntityIds::new(FIRST_ID),
     )
@@ -1996,14 +2009,14 @@ fn every_player_has_health_from_its_entry_on() {
 }
 
 #[test]
-fn every_player_has_the_base_stats_power_rank() {
-    // Until gear step 7 troved sends no power rank modifier, so the power rank the client shows,
-    // and trove-world's, is the base stats' stat 25.
+fn every_player_has_the_power_rank_of_its_class_level() {
+    // troved's base power rank is 0, as officially; the class level gives 15 a level, and this
+    // content's items and collectables give none (gear step 7).
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     f.join(1, alice, 41);
-    assert_eq!(BaseStats::troved().power_rank(), 100);
-    assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(100));
+    assert_eq!(BaseStats::troved().0[trove_world::stats::POWER_RANK], 0.0);
+    assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(15));
 }
 
 #[test]
@@ -2567,6 +2580,7 @@ fn stored_edits_reach_players_who_enter_after_a_restart() {
         classes,
         None,
         None,
+        AdventureGrounds::blank(),
         None,
         EntityIds::new(FIRST_ID),
     )
@@ -2863,6 +2877,7 @@ fn objects_outlive_a_restart_reach_newcomers_and_admins_take_anyones() {
         classes,
         None,
         None,
+        AdventureGrounds::blank(),
         None,
         EntityIds::new(500_000),
     )

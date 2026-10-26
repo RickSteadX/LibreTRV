@@ -1,5 +1,5 @@
-//! What a class may equip, where its gear hangs and what each level adds to its stats: the class
-//! prefab's fields 3, 9 and 7.
+//! What a class may equip, where its gear hangs, what each level adds to its stats and what its
+//! armor stat follows: the class prefab's fields 3, 9, 7 and 29.
 //!
 //! FACT, the 103-457 install and the exe (docs/research/gear-items.md sections 2.1, 3.2 and 7.2):
 //!
@@ -13,15 +13,26 @@
 //!   for its pistols; every class `AP_hat` and `AP_face`.
 //! - Field 7, the level map ([`super::ClassLook`]), gives in each entry's field 2 the stat records
 //!   of the level, `ModData` objects. The class progression writes those of every level up to the
-//!   class's level under the label `classmods` (`FUN_140645890`).
+//!   class's level under the label `classmods` (`FUN_140645890`, `FUN_140644b20`; 19 of the 20
+//!   class prefabs list levels 1 to 30, `dinotamer_ultimate` none).
+//! - Field 29's field 0 lists `{0: kind, 1: profession, 2: stat, 3: mode, 4: factor, 5: weapon
+//!   types}`. `FUN_140647fc0` replaces the `ArmorMods` modifiers with one Add on stat 44 per entry
+//!   that gives more than 0: an `EquippedStats` entry the player's stat (with mode 1 its square
+//!   root) times the factor, a `Profession` entry the profession's level times it, each only while
+//!   a weapon of one of the listed types is equipped when it lists any. The knight's: two
+//!   professions at 0.1, the square root of its maximum health at 0.125, health regeneration at
+//!   0.003125 and stat 6 at 0.0625. That the field is the one the exe reads (the class definition's
+//!   +0x1470) is INFERRED from the kinds' names, which the exe compares.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
 use super::Modifier;
-use super::catalog::{int, objects, text};
+use super::catalog::{float, int, objects, text};
+use super::class::CLASS_DIR;
 use crate::binfab::{self, Value};
+use crate::{Error, Install};
 
 /// One entry of field 9 (module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -37,7 +48,31 @@ pub struct AttachPoint {
     pub part_mode: i64,
 }
 
-/// A class prefab's gear and level stats (module docs).
+/// One entry of field 29's field 0, a source of the armor stat (module docs).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ArmorStat {
+    /// Field 0: `EquippedStats` (a stat of the player's) or `Profession` (a profession's level).
+    pub kind: String,
+    /// Field 1: the profession, for `Profession`.
+    pub profession: String,
+    /// Field 2: the stat, for `EquippedStats`.
+    pub stat: i64,
+    /// Field 3: 0 the value, 1 its square root; any other gives nothing.
+    pub mode: i64,
+    /// Field 4: the factor.
+    pub factor: f32,
+    /// Field 5: the weapon item types one of which must be equipped; none for any.
+    pub weapon_types: Vec<i64>,
+}
+
+impl ArmorStat {
+    /// The kind of an entry on the player's own stats.
+    pub const EQUIPPED_STATS: &'static str = "EquippedStats";
+    /// The kind of an entry on a profession's level.
+    pub const PROFESSION: &'static str = "Profession";
+}
+
+/// A class prefab's gear, level stats and armor sources (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ClassGear {
     /// Field 3: the item types the class may equip besides those of any class.
@@ -46,6 +81,8 @@ pub struct ClassGear {
     pub attach_points: Vec<AttachPoint>,
     /// Field 7: per level, its stat records (levels without any are left out).
     pub level_stats: BTreeMap<u64, Vec<Modifier>>,
+    /// Field 29's field 0: what the armor stat follows, in file order.
+    pub armor: Vec<ArmorStat>,
 }
 
 impl ClassGear {
@@ -88,11 +125,51 @@ pub fn class_gear(data: &[u8]) -> Option<ClassGear> {
             }
         }
     }
+    let armor = root
+        .get(29)
+        .and_then(Value::as_object)
+        .map(|armor| {
+            objects(armor, 0)
+                .map(|entry| ArmorStat {
+                    kind: text(entry, 0),
+                    profession: text(entry, 1),
+                    stat: int(entry, 2).unwrap_or(-1),
+                    mode: int(entry, 3).unwrap_or_default(),
+                    factor: float(entry, 4).unwrap_or_default(),
+                    weapon_types: entry
+                        .items(5)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(Value::as_zigzag)
+                        .collect(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(ClassGear {
         item_types,
         attach_points,
         level_stats,
+        armor,
     })
+}
+
+/// Reads the gear of every binfab directly in [`CLASS_DIR`], by file stem; a prefab without a
+/// root has none.
+///
+/// # Errors
+///
+/// [`Error`] when an archive entry cannot be read.
+pub fn load_class_gear(install: &Install) -> Result<BTreeMap<String, ClassGear>, Error> {
+    let selected = install
+        .entries_in_dir(CLASS_DIR)
+        .filter(|entry| entry.extension() == Some("binfab"));
+    let mut classes = BTreeMap::new();
+    for (entry, data) in install.scan(selected) {
+        let id = entry.name().strip_suffix(".binfab").unwrap_or(entry.name());
+        classes.insert(id.to_owned(), class_gear(&data?).unwrap_or_default());
+    }
+    Ok(classes)
 }
 
 #[cfg(test)]
@@ -140,6 +217,36 @@ mod tests {
         })
     }
 
+    fn armor(
+        kind: &'static str,
+        profession: &'static str,
+        stat: i64,
+        mode: i64,
+        factor: f32,
+        weapons: Vec<i64>,
+    ) -> Value<'static> {
+        Value::Object(Object {
+            fields: vec![
+                field(0, Value::Bytes(kind.as_bytes())),
+                field(1, Value::Bytes(profession.as_bytes())),
+                int(2, stat),
+                int(3, mode),
+                field(4, Value::Fixed32(factor.to_bits())),
+                field(
+                    5,
+                    Value::Vector {
+                        items: weapons
+                            .into_iter()
+                            .map(|w| Value::Varint(zigzag(w)))
+                            .collect(),
+                        element: Element::Scalar(0),
+                        header_extra: 0,
+                    },
+                ),
+            ],
+        })
+    }
+
     fn level(records: Vec<Value<'static>>) -> Value<'static> {
         Value::Object(Object {
             fields: vec![field(2, objects_of(records)), field(4, Value::Bytes(b""))],
@@ -177,10 +284,36 @@ mod tests {
                         point("AP_hat", "AP_hat", 12, 0),
                     ]),
                 ),
+                field(
+                    29,
+                    Value::Object(Object {
+                        fields: vec![field(
+                            0,
+                            objects_of(vec![
+                                armor("Profession", "Zqcraft", 0, 0, 0.1, Vec::new()),
+                                armor("EquippedStats", "", 2, 1, 0.125, vec![4]),
+                            ]),
+                        )],
+                    }),
+                ),
             ],
         }]);
         let gear = class_gear(&class).expect("gear");
         assert_eq!(gear.item_types, [4]);
+        assert_eq!(gear.armor.len(), 2);
+        assert_eq!(gear.armor[0].kind, ArmorStat::PROFESSION);
+        assert_eq!(gear.armor[0].profession, "Zqcraft");
+        let health = &gear.armor[1];
+        assert_eq!(
+            (
+                health.kind.as_str(),
+                health.stat,
+                health.mode,
+                health.factor
+            ),
+            (ArmorStat::EQUIPPED_STATS, 2, 1, 0.125)
+        );
+        assert_eq!(health.weapon_types, [4]);
         let pistols: Vec<_> = gear.attach_points_of(4).collect();
         assert_eq!(pistols.len(), 2);
         assert_eq!(

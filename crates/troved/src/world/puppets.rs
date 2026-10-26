@@ -205,6 +205,8 @@ pub(crate) enum PuppetAction {
     Class { class: String },
     /// Walk about at random within `radius` blocks of where it stands.
     Wander { radius: f32 },
+    /// Equip the first piece of the prefab `prefab` it holds, as the client's `EquipItem` asks.
+    Equip { prefab: String },
 }
 
 /// Whom a following puppet walks after.
@@ -293,6 +295,7 @@ impl fmt::Display for PuppetAction {
             Self::Emote { .. } => "emote",
             Self::Class { .. } => "class",
             Self::Wander { .. } => "wander",
+            Self::Equip { .. } => "equip",
         })
     }
 }
@@ -1190,6 +1193,16 @@ impl Puppet {
                 to: None,
                 rest: now,
             }),
+            PuppetAction::Equip { prefab } => {
+                let session = self.session;
+                return self
+                    .shared
+                    .store
+                    .call_world(move |_, world| world.equip_prefab(session, &prefab))
+                    .await
+                    .map_err(|_| "troved is shutting down".to_owned())?
+                    .map(Some);
+            }
         }
         Ok(None)
     }

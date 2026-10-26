@@ -86,6 +86,9 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(mobs) = prepared.mobs {
             builder = builder.mobs(mobs);
         }
+        if let Some(decorations) = prepared.decorations {
+            builder = builder.decorations(decorations);
+        }
         if let Some(templates) = prepared.spawn_templates {
             builder = builder.spawn_templates(templates);
         }

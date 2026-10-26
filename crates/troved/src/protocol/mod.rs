@@ -57,7 +57,9 @@
 //!
 //! A player's containers go out with its own entity as the model holds them, and each change as a
 //! delta of the slots it changed ([`container_body`], [`inventory_update`]; the `inventory`
-//! module's docs say what each form is and where it comes from).
+//! module's docs say what each form is and where it comes from). Its stats go out the same way:
+//! the sheet trove-world keeps in its own entity's 0x0E, each change as a delta of the modifiers
+//! it changed ([`stats_body`], [`stats_delta`]; the `stats` module's docs).
 //!
 //! What this server never does: send `WORLD_XC_CHALLENGE` (docs/03 §2.5), invent a type id the
 //! schema does not have. Known gaps, documented instead of filled:
@@ -84,6 +86,7 @@ mod entities;
 mod events;
 mod inventory;
 mod mapdata;
+mod stats;
 mod store;
 mod world_data;
 mod world_login;
@@ -123,22 +126,23 @@ pub use events::{
     set_velocity, show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
 pub use inventory::{
-    container_body, container_delta, container_wire, empty_slot, inventory_update,
-    quick_slots_body, slot_value,
+    container_body, container_delta, container_wire, empty_slot, equipment_change,
+    inventory_update, quick_slots_body, slot_value,
 };
 pub use mapdata::{
     CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,
     MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_damage, column_manifest,
     column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping, override_lists,
 };
+pub use stats::{STATS_WIRE, map_entry, modifier_obj, stats_body, stats_delta, stats_update};
 pub use store::{
     ABILITY_BAR_COMPONENT, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID, STORE_COMPONENT_ID,
     class_grant_reply, grant_complete, payment_methods, product_book_response, purchase_update,
     store_event,
 };
 pub use world_data::{
-    ADVENTURE_MODE, HUB_MODE, NO_ZONE_LEVEL, SCENARIO_CLASS, Scenario, WORLD_DEFINITION_CLASS,
-    WorldDefinition, ZONE_CLASS, Zone, world_data,
+    ADVENTURE_DISPLAY, ADVENTURE_MODE, HUB_MODE, NO_ZONE_LEVEL, SCENARIO_CLASS, Scenario,
+    TWO_LEVELS, WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone, world_data,
 };
 pub use world_login::{
     PRE_CHALLENGE_FIELD_0, WORLD_LOGIN_REFUSED_CODE, post_login_ack_ack, world_handshake_accepted,

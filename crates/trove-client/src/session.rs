@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::time::Instant;
-use trove_codec::{Anomaly, FieldsError, split_messages_hinted_with};
+use trove_codec::{Anomaly, FieldsError, RawMessage, split_messages_hinted_with};
 use trove_frame::{FrameConfig, FrameError, FramingKeys, Segment, Strictness};
 
 use crate::choices::{self, Logout, Movement, NetEvent, Vec3, WorldAddress};
@@ -207,6 +207,21 @@ impl Session {
     #[must_use]
     pub fn world_kind(&self) -> Option<u32> {
         self.machine.world_kind()
+    }
+
+    /// The first `WORLD_DATA` the world sent, as it came: the world's definition in field 1
+    /// (troved's `reading::parse_world_data` reads it).
+    #[must_use]
+    pub fn world_data(&self) -> Option<&RawMessage> {
+        self.machine.world_data()
+    }
+
+    /// The origins of the columns the first `MAPDATA_COLUMN_MANIFEST` listed, `(x, z)` in blocks
+    /// in the order listed, the columns the entry's map data sends (OBSERVED, once per map-data
+    /// connection before the first `WORLD_MAP_DATA`).
+    #[must_use]
+    pub fn column_manifest(&self) -> Option<&[(i32, i32)]> {
+        self.machine.column_manifest()
     }
 
     /// The chat channels the auth server joined the client to, in order, without those it left.

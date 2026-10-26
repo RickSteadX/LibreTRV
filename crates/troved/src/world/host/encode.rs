@@ -49,12 +49,14 @@
 //! | `RespawnAllowed` | the respawn gate open ([`protocol::respawn_gate_open`]), to the dead player's own client, whose death screen's key then asks to respawn | world, reliable | FACT, the client's gate; when, ours |
 //! | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours |
 //! | `HealthRegenerated` | the health bar's update | world, lossy; reliable for the step to full health, which ends the updates | OBSERVED cadence (s8-mob-attacks section 5) |
+//! | `EquipmentChanged` | `WORLD_ENTITY_UPDATE` of the player with the changed containers' slots, the quick slots that followed, 0x84 field 0's elements of the slot types bound anew and the stats' delta ([`protocol::equipment_change`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED order of the others' equips (docs/research/gear-items.md section 3.4); the own form INFERRED the same until capture shot 1 |
+//! | `StatsChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of its stats 0x0E: the modifier keys that went, the entries that came and the map's size, the context when it changed ([`protocol::stats_update`]), to every player present | world, reliable | FACT fields, OBSERVED delta form (the `protocol::stats` module's docs) |
 //! | `InventoryChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container that changed, its size and the slots trove-world named, then the quick slots that followed ([`protocol::inventory_update`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED forms (docs/research/gear-inventory.md sections 2.6 and 3.1) |
 //! | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
 //!
 //! The events about a player (`PlayerSpawned`, `PlayerDespawned`, `PlayerMoved`, `ClassChanged`,
 //! `PlayerHurt`, `PlayerDied`, `PlayerRespawned`, `Knockout`, `HealthRegenerated`,
-//! `InventoryChanged`) reach only the players it is shown to
+//! `InventoryChanged`, `EquipmentChanged`, `StatsChanged`) reach only the players it is shown to
 //! ([`WorldHost::shown_to`]): a hidden puppet, its hits and its health stay among the puppets. A
 //! puppet has no map-data connection: what the table sends there does not reach it.
 //!
@@ -320,10 +322,11 @@ impl WorldHost {
                 .world_of(to)
                 .and_then(|world| self.registry.instance(world))
                 .map(|instance| {
+                    let block_entities = self.block_entities_of(instance.world().id);
                     origins
                         .iter()
                         .filter_map(|&origin| {
-                            column_message(instance, &self.block_entities, origin, *open)
+                            column_message(instance, block_entities, origin, *open)
                         })
                         .map(|column| (vec![column], map))
                         .collect()
@@ -583,6 +586,34 @@ impl WorldHost {
                     Err(error) => {
                         // The deltas are checked by the protocol's tests; this is a bug.
                         error!(%error, "an inventory change could not be built");
+                        Vec::new()
+                    }
+                }
+            }
+            // An equip, an unequip or another change of the active class's gear: its slots, its
+            // bindings and its stats, in one update.
+            WorldEvent::EquipmentChanged {
+                player,
+                update,
+                bindings,
+                stats,
+            } => match protocol::equipment_change(player.0, update, bindings, stats) {
+                Ok(Some(update)) => one(update, world),
+                Ok(None) => Vec::new(),
+                Err(error) => {
+                    // The deltas are checked by the protocol's tests; this is a bug.
+                    error!(%error, "an equipment change could not be built");
+                    Vec::new()
+                }
+            },
+            // The modifiers that changed, by their keys, and the context when it changed.
+            WorldEvent::StatsChanged { player, change } => {
+                match protocol::stats_update(player.0, change) {
+                    Ok(Some(update)) => one(update, world),
+                    Ok(None) => Vec::new(),
+                    Err(error) => {
+                        // The deltas are checked by the protocol's tests; this is a bug.
+                        error!(%error, "a stats change could not be built");
                         Vec::new()
                     }
                 }

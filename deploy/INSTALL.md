@@ -29,7 +29,7 @@ sudo install -m 0640 -o root -g troved deploy/troved.example.yaml /etc/troved/tr
 sudoedit /etc/troved/troved.yaml
 ```
 
-Set at least `install.path`, the `listen` addresses, `world.public_world_address` and `world.entry_content`, the hub entry: the `troveps-world-entry/2` file that `trovecap world-entry --without-own-entity` cuts from a redacted capture. Every key is commented in `deploy/troved.example.yaml`. troved also reads the worlds' block palette and class table from the install at startup (`world.content: install`, read-only) and refuses to start when it cannot; `world.content: placeholder` exists for test installs without archives and is never for play.
+Set at least `install.path`, the `listen` addresses, `world.public_world_address` and `world.entry_content`, the hub entry: the `troveps-world-entry/2` file that `trovecap world-entry --without-own-entity` cuts from a redacted capture. Set `world.base_stats` too: the players' base stats, the `troveps-base-stats/1` file that `trovecap base-stats` cuts from the same capture. Without it, troved's own base stats differ from the official ones at 18 stats. Every key is commented in `deploy/troved.example.yaml`. troved also reads the worlds' block palette and class table from the install at startup (`world.content: install`, read-only) and refuses to start when it cannot; `world.content: placeholder` exists for test installs without archives and is never for play.
 
 The service can't see anything under `/home` except the game install, so the protocol files and the key material are installed outside it:
 

@@ -112,6 +112,8 @@ pub struct Options {
     pub spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     /// Map streaming (`world.map_stream`); off by default. Needs `content` with map columns.
     pub map_stream: Option<troved::MapStreamSettings>,
+    /// How far an adventure world's columns stream; troved's default radius when `None`.
+    pub adventure_stream: Option<troved::MapStreamSettings>,
     /// The captured map columns past the entry's (`world.map_columns`); none by default. Needs
     /// `map_stream`.
     pub map_columns: Option<Arc<troved::CapturedColumns>>,
@@ -140,6 +142,7 @@ impl Default for Options {
             mobs: None,
             spawn_templates: None,
             map_stream: None,
+            adventure_stream: None,
             map_columns: None,
             map_beyond: None,
             product_books: None,
@@ -160,6 +163,7 @@ struct Settings {
     mobs: Option<Arc<troved::world::content::MobCatalog>>,
     spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     map_stream: Option<troved::MapStreamSettings>,
+    adventure_stream: Option<troved::MapStreamSettings>,
     map_columns: Option<Arc<troved::CapturedColumns>>,
     map_beyond: Option<troved::MapBeyond>,
     product_books: Option<Arc<troved::world::content::ProductBooks>>,
@@ -212,6 +216,7 @@ impl Harness {
                 mobs: options.mobs,
                 spawn_templates: options.spawn_templates,
                 map_stream: options.map_stream,
+                adventure_stream: options.adventure_stream,
                 map_columns: options.map_columns,
                 map_beyond: options.map_beyond,
                 product_books: options.product_books,
@@ -255,6 +260,9 @@ impl Harness {
         }
         if let Some(stream) = settings.map_stream {
             builder = builder.map_stream(stream);
+        }
+        if let Some(stream) = settings.adventure_stream {
+            builder = builder.adventure_stream(stream);
         }
         if let Some(columns) = &settings.map_columns {
             builder = builder.map_columns(Arc::clone(columns));

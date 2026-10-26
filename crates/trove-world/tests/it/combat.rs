@@ -628,6 +628,21 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
                     levels: 1,
                 }
             );
+            // The level up adds its class records and power rank: 15 a level, 60 at level 4.
+            let told = to(&outcome.events, 1);
+            assert!(told.iter().any(|event| matches!(
+                event,
+                WorldEvent::StatsChanged { player, change }
+                    if *player == EntityId(1) && change.removed.len() == 1
+            )));
+            assert_eq!(
+                told.last(),
+                Some(&WorldEvent::PowerRankChanged {
+                    player: EntityId(1),
+                    power_rank: 60
+                })
+            );
+            assert_eq!(t.registry.power_rank(SessionId(1)), Some(60));
             return;
         }
     }

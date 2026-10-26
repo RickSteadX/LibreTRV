@@ -623,6 +623,149 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
+    /// Takes `count` of the item in slot `at` of `kind` away for good, the Deleted list keeping
+    /// nothing: an admin's removal (the client has no such request).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
+    /// [`InventoryRefusal::BadCount`].
+    pub fn take(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        count: u32,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let container = self
+            .containers
+            .get(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        let held = container.get(at).ok_or(InventoryRefusal::NoItem)?;
+        if count < 1 || count > held.count {
+            return Err(InventoryRefusal::BadCount);
+        }
+        let mut touched = Touched::of(self);
+        if let Some(container) = self.containers.get_mut(&kind) {
+            container.remove(at, count);
+        }
+        touched.slot(kind, at);
+        Ok(touched.finish(self))
+    }
+
+    /// Moves the item in slot `from` into slot `to` of another container, and what `to` held, if
+    /// anything, back into `from`: an equip's move (FACT, the PlayerInventory's vtable +0x138 from
+    /// `FUN_1407c2400`, docs/research/gear-items.md section 2.4). Each item moved becomes a new
+    /// entity under an id from `ids`, as every move between containers does (OBSERVED, section
+    /// 3.4), and the quick slots that name either slot follow its item. Of a stack, `count` goes
+    /// alone into an empty `to`, the rest staying.
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::InvalidSlot`],
+    /// [`InventoryRefusal::NoItem`], [`InventoryRefusal::BadCount`] for a count of 0 or above the
+    /// stack, and [`InventoryRefusal::NoRoom`] for part of a stack onto a filled slot.
+    pub fn move_across(
+        &mut self,
+        from: (ContainerKind, usize),
+        to: (ContainerKind, usize),
+        count: u32,
+        ids: &EntityIds,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let source = self
+            .containers
+            .get(&from.0)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        let target = self
+            .containers
+            .get(&to.0)
+            .ok_or(InventoryRefusal::NoContainer)?;
+        if from.0 == to.0 || !source.valid(from.1) || !target.valid(to.1) {
+            return Err(InventoryRefusal::InvalidSlot);
+        }
+        let held = source.get(from.1).ok_or(InventoryRefusal::NoItem)?.clone();
+        if count < 1 || count > held.count {
+            return Err(InventoryRefusal::BadCount);
+        }
+        let back = target.get(to.1).cloned();
+        if count < held.count && back.is_some() {
+            return Err(InventoryRefusal::NoRoom);
+        }
+        let mut touched = Touched::of(self);
+        let moved = held.item.clone_as(ids.next());
+        let swapped = back.is_some();
+        if let Some(source) = self.containers.get_mut(&from.0) {
+            source.remove(from.1, count);
+        }
+        if let Some(back) = back {
+            let returned = back.item.clone_as(ids.next());
+            if let Some(source) = self.containers.get_mut(&from.0) {
+                source.add_at(from.1, returned, back.count);
+            }
+        }
+        if let Some(target) = self.containers.get_mut(&to.0) {
+            target.put(to.1, None);
+            target.add_at(to.1, moved, count);
+        }
+        touched.slot(from.0, from.1);
+        touched.slot(to.0, to.1);
+        if let (Some(a), Some(b)) = (global_slot(from.0, from.1), global_slot(to.0, to.1)) {
+            for mode in QuickSlotMode::ALL {
+                for (index, global) in self.quick_slots.of_mut(mode).iter_mut().enumerate() {
+                    if *global == a && count == held.count {
+                        *global = b;
+                        touched.quick.insert((mode, index));
+                    } else if *global == b && swapped {
+                        *global = a;
+                        touched.quick.insert((mode, index));
+                    }
+                }
+            }
+        }
+        Ok(touched.finish(self))
+    }
+
+    /// Moves the whole stack in slot `at` of `kind` into the bag wherever it goes there, as a new
+    /// entity under an id from `ids` or onto a stack of the same item: an unequip's return of a
+    /// piece (FACT, `FUN_1407c33e0`'s give to the bag with target −1, which no request's rules
+    /// limit).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
+    /// [`InventoryRefusal::NoRoom`] when the bag cannot take it.
+    pub fn return_to_bag(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let held = self
+            .containers
+            .get(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?
+            .get(at)
+            .ok_or(InventoryRefusal::NoItem)?
+            .clone();
+        let stackable = stacks(items, &held.item.prefab);
+        self.containers
+            .get(&ContainerKind::Adventure)
+            .ok_or(InventoryRefusal::NoContainer)?
+            .fits(&held.item.prefab, &held.item.data, stackable, held.count)?;
+        let mut touched = Touched::of(self);
+        if let Some(source) = self.containers.get_mut(&kind) {
+            source.remove(at, held.count);
+        }
+        touched.slot(kind, at);
+        if let Some(bag) = self.containers.get_mut(&ContainerKind::Adventure) {
+            let clone = held.item.clone_as(ids.next());
+            for slot in bag.add_anywhere(clone, stackable, held.count, ids) {
+                touched.slot(ContainerKind::Adventure, slot);
+            }
+        }
+        Ok(touched.finish(self))
+    }
+
     /// Puts `stack` into the empty slot `at` of `kind` as a new entity under an id from `ids`: the
     /// server's own placements, a new player's starter items among them
     /// ([`crate::PlayerSeed::starter_items`]).

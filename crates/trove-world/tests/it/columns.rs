@@ -39,6 +39,11 @@ fn fixed(cells: usize) -> [u8; kiwi::CHUNK_FIXED_LEN] {
 
 /// Stone up to [`GROUND`] with one plaza cell, sky above.
 fn ground_column() -> KiwiColumn {
+    ground_column_with(&[])
+}
+
+/// [`ground_column`] with the cells `extra` at their column-local positions.
+fn ground_column_with(extra: &[([usize; 3], Cell)]) -> KiwiColumn {
     let chunks = (0..kiwi::COLUMN_CHUNKS)
         .map(|k| {
             let low = k * kiwi::CHUNK_EDGE;
@@ -49,9 +54,11 @@ fn ground_column() -> KiwiColumn {
             for y in 0..kiwi::CHUNK_EDGE {
                 for z in 0..kiwi::CHUNK_EDGE {
                     for x in 0..kiwi::CHUNK_EDGE {
-                        let cell = match low + y {
-                            GROUND if (x, z) == (1, 1) => PLAZA_CELL,
-                            h if h <= GROUND => STONE_CELL,
+                        let held = extra.iter().find(|(at, _)| *at == [x, low + y, z]);
+                        let cell = match (held, low + y) {
+                            (Some(&(_, cell)), _) => cell,
+                            (None, GROUND) if (x, z) == (1, 1) => PLAZA_CELL,
+                            (None, h) if h <= GROUND => STONE_CELL,
                             _ => continue,
                         };
                         cells.set(ChunkCells::index(x, y, z).unwrap(), cell);
@@ -83,7 +90,12 @@ pub const ENTRY: [[i32; 2]; 4] = [[32, 32], [48, 32], [32, 48], [48, 48]];
 
 /// The terrain of the made-up entry's columns, flat beyond them.
 pub fn terrain() -> ColumnTerrain {
-    let column = ground_column();
+    terrain_with(&[])
+}
+
+/// [`terrain`] with the cells `extra` at their column-local positions in each column.
+pub fn terrain_with(extra: &[([usize; 3], Cell)]) -> ColumnTerrain {
+    let column = ground_column_with(extra);
     let entry = ENTRY.map(|origin| ColumnData::from_kiwi(origin, &column, &[], Some(1), true));
     let set = ColumnSet::from_entry(entry.into_iter().map(Result::unwrap)).unwrap();
     ColumnTerrain::from_set(set, &content().blocks, [40, 40]).unwrap()

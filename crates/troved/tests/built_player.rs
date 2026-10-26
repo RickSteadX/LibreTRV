@@ -251,7 +251,11 @@ async fn a_built_player_enters_with_its_own_entity_and_the_rules_hold() {
     let blocks = session.own_container(0x192).expect("the build bag");
     assert_eq!(
         blocks.iter().filter(|slot| slot.item.is_some()).count(),
-        troved::world::content::STARTER_BLOCKS.len()
+        troved::world::content::PlayerBuilder::synthetic()
+            .starter_items()
+            .iter()
+            .filter(|(kind, _, _)| *kind == trove_world::inventory::ContainerKind::Build)
+            .count()
     );
     let equipment = entity.component(0x84).expect("the equipment");
     assert_eq!(

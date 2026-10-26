@@ -16,7 +16,8 @@
 //! 5. Read the hub entry `world.entry_content` names, a `troveps-world-entry/2` file
 //!    ([`CapturedEntryContent`]), into troved's model of it with the players troved builds from
 //!    the install's class and skin files ([`load_hub_entry`], [`HubEntry`]), a new player owning
-//!    `world.starter_class` only. A `troveps-world-entry/1` file, which carries its owner's whole
+//!    `world.starter_class` only, every player's base stats those `world.base_stats` names, if
+//!    any, else troved's own. A `troveps-world-entry/1` file, which carries its owner's whole
 //!    profile, is refused. The placeholder content has no class or skin files, so it builds no
 //!    player: the rest loads, for a dry run on an install without archives, and the binary does
 //!    not start ([`Prepared::world_entry`]).
@@ -26,6 +27,9 @@
 //!    templates `world.spawn_templates` names, if any ([`SpawnTemplates`]), and refuse a file that
 //!    cannot be used. `!spawn` no longer copies them, and the key goes once the births troved
 //!    builds have shown themselves on the real client (docs/refactor.md step 4.2).
+//!    Read the install's environment blueprints the adventure worlds' ground grows
+//!    ([`load_decorations`], `trove_world::adventure::Decorations`): none on the placeholder
+//!    content, whose worlds grow bare ground.
 //! 7. Read the product books `world.product_books` names, if any ([`ProductBooks`]), and refuse a
 //!    file that cannot be used. The store does not answer from them: it sells the class page troved
 //!    builds from its class table (`crate::world::content::ClassPage`, docs/refactor.md step 4.1),
@@ -54,6 +58,7 @@ use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use trove_world::WorldContent;
+use trove_world::adventure::Decorations;
 
 use crate::config::{Config, ContentSource};
 use crate::protocol;
@@ -62,8 +67,9 @@ use crate::world::columns::{
     CapturedColumns, CapturedColumnsError, ColumnsSummary, HubModel, MapBeyond,
 };
 use crate::world::content::{
-    BaseStats, CapturedEntryContent, CapturedError, HubEntry, HubEntryError, MobCatalog,
-    PlayerBuilder, ProductBooks, ProductBooksError, SpawnTemplates, SpawnTemplatesError,
+    BaseStats, BaseStatsError, CapturedEntryContent, CapturedError, HubEntry, HubEntryError,
+    MobCatalog, PlayerBuilder, ProductBooks, ProductBooksError, SpawnTemplates,
+    SpawnTemplatesError,
 };
 use crate::world::tables;
 
@@ -102,6 +108,9 @@ pub struct Prepared {
     /// The mobs `!spawn` brings into being, born from the install's prefabs ([`load_mobs`]);
     /// `None` on the placeholder content.
     pub mobs: Option<Arc<MobCatalog>>,
+    /// The decorations the adventure worlds' ground grows, the install's blueprints
+    /// ([`load_decorations`]); `None` on the placeholder content.
+    pub decorations: Option<Arc<Decorations>>,
     /// The spawn templates, when `world.spawn_templates` names a file.
     pub spawn_templates: Option<Arc<SpawnTemplates>>,
     /// The store's product books, when `world.product_books` names a file.
@@ -221,9 +230,15 @@ pub enum StartupError {
     /// The player builder could not load its game data from the install.
     #[error("the player builder: {0}")]
     PlayerBuilder(String),
+    /// The base stats file could not be used.
+    #[error("world.base_stats: {0}; write it again with trovecap base-stats, or remove the key")]
+    BaseStats(#[source] BaseStatsError),
     /// The install could not be opened for the mobs' prefabs.
     #[error("the mobs' prefabs: {0}")]
     Mobs(String),
+    /// The install's environment blueprints could not be read for the adventure worlds.
+    #[error("the adventure worlds' decorations: {0}")]
+    Decorations(String),
     /// The spawn template file could not be used.
     #[error(
         "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
@@ -490,6 +505,15 @@ pub fn load_entry_content(config: &Config) -> Result<Arc<CapturedEntryContent>, 
         .map_err(StartupError::EntryContent)
 }
 
+/// Where the players' base stats come from, for the log and the check: the file of
+/// `world.base_stats` or troved's own. Never the values, which a file holds from a private capture.
+fn base_stats_source(config: &Config) -> String {
+    config.world.base_stats.as_ref().map_or_else(
+        || "troved's own".to_owned(),
+        |path| format!("from {}", path.display()),
+    )
+}
+
 /// Step 5: the hub entry of the file `shared` as troved serves it ([`HubEntry`]), with the
 /// players troved builds from the install's class and skin files, a new player owning
 /// `world.starter_class` only. Nothing of a captured profile reaches a player, so no listen
@@ -499,6 +523,7 @@ pub fn load_entry_content(config: &Config) -> Result<Arc<CapturedEntryContent>, 
 ///
 /// [`StartupError::HubEntry`] for a `troveps-world-entry/1` file; then
 /// [`StartupError::Placeholder`] on the placeholder content, before the install is read;
+/// [`StartupError::BaseStats`] when the file of `world.base_stats` cannot be used;
 /// [`StartupError::PlayerBuilder`] when the install lacks a class or skin file;
 /// [`StartupError::HubEntry`] when the file's own line is one troved cannot build into.
 pub fn load_hub_entry(
@@ -528,8 +553,11 @@ pub fn load_hub_entry(
         ))
     };
     let install = Install::open(&config.install.path).map_err(|error| unreadable(&error))?;
-    let players =
-        PlayerBuilder::load(&install, BaseStats::troved()).map_err(|error| unreadable(&error))?;
+    let base = match &config.world.base_stats {
+        Some(path) => BaseStats::load(path).map_err(StartupError::BaseStats)?,
+        None => BaseStats::troved(),
+    };
+    let players = PlayerBuilder::load(&install, base).map_err(|error| unreadable(&error))?;
     HubEntry::new(shared, Arc::new(players), Some(starter))
         .map(Arc::new)
         .map_err(StartupError::HubEntry)
@@ -553,6 +581,28 @@ pub fn load_mobs(config: &Config) -> Result<Option<Arc<MobCatalog>>, StartupErro
         ))
     })?;
     Ok(Some(Arc::new(MobCatalog::load(&install, protocol::mobs()))))
+}
+
+/// Step 6: the decorations the adventure worlds' ground grows, read from the install's
+/// environment blueprints (`trove_world::adventure::Decorations::load`); `None` on the
+/// placeholder content, which has none.
+///
+/// # Errors
+///
+/// [`StartupError::Decorations`] when the install cannot be opened or a blueprint does not read.
+pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, StartupError> {
+    if config.world.content == ContentSource::Placeholder {
+        return Ok(None);
+    }
+    let unreadable = |error: &dyn std::fmt::Display| {
+        StartupError::Decorations(format!(
+            "install.path {}: {error}",
+            config.install.path.display()
+        ))
+    };
+    let install = Install::open(&config.install.path).map_err(|error| unreadable(&error))?;
+    let decorations = Decorations::load(&install).map_err(|error| unreadable(&error))?;
+    Ok(Some(Arc::new(decorations)))
 }
 
 /// The names of the mobs `mobs` can bring into being, for a log line: `none` when it has none.
@@ -737,7 +787,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         Ok(hub_entry) => {
             info!(
                 classes = CLASS_NUMBERS.len(),
-                stats = ?hub_entry.players().stats(),
+                base_stats = %base_stats_source(config),
                 starter = %config.world.starter_class,
                 "players are built by troved from the game's data; a new player owns the starter \
                  class only"
@@ -758,6 +808,13 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         for (mob, refusal) in mobs.refused() {
             warn!(mob = mob.name, %refusal, "a mob !spawn cannot bring into being");
         }
+    }
+    let decorations = load_decorations(config)?;
+    if let Some(decorations) = &decorations {
+        info!(
+            decorations = decorations.len(),
+            "the adventure worlds grow the install's environment blueprints"
+        );
     }
     let spawn_templates = load_spawn_templates(config)?;
     if let (Some(templates), Some(path)) = (&spawn_templates, &config.world.spawn_templates) {
@@ -801,6 +858,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         entry_content,
         hub_entry,
         mobs,
+        decorations,
         spawn_templates,
         product_books,
         map_columns,
@@ -1096,10 +1154,10 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
             Ok(hub_entry) => {
                 let _ = writeln!(
                     report,
-                    "players: built by troved from the game's data ({} classes, base stats {:?}); \
+                    "players: built by troved from the game's data ({} classes, base stats {}); \
                      a new player owns {} only",
                     CLASS_NUMBERS.len(),
-                    hub_entry.players().stats(),
+                    base_stats_source(&config),
                     config.world.starter_class
                 );
                 let _ = writeln!(report, "hub entry: {}", hub_entry.summary());

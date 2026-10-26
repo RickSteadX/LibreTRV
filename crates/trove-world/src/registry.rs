@@ -18,13 +18,14 @@
 //! and runs the registry off the async runtime (trove-store's crate docs), so blocking SQLite
 //! calls are fine here. Time is an input: the methods that need it take `now`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{Map, Value};
 use tracing::{error, info, warn};
+use trove_content::tables::Modifier;
 use trove_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ItemRow, NewObject, NewWorld, ObjectId,
     ProfileMeta, ProtectedArea, Store, World, WorldId, WorldKind,
@@ -50,6 +51,7 @@ use crate::mobs::{MobSeed, MobView};
 use crate::objects::{ObjectSpec, ObjectView};
 use crate::progress::Progress;
 use crate::provisional;
+use crate::stats::{POWER_RANK, Restat, STAT_COUNT};
 use crate::terrain::FlatTerrain;
 use crate::voxels::{self, VoxelSet};
 use crate::wear::BlockTool;
@@ -194,10 +196,19 @@ pub struct PlayerSeed {
     /// ([`WorldError::EntityInUse`]); the registry's own ids continue above the highest chosen
     /// one. Keeping chosen ids unique over the registry's lifetime is the host's job.
     pub entity: Option<EntityId>,
-    /// The player's maximum health, and its health on arrival ([`Registry::player_health`]):
-    /// finite and above 0 ([`WorldError::InvalidMaxHealth`]). [`PlayerSeed::new`] gives
-    /// [`provisional::DEFAULT_MAX_HEALTH`]; troved gives the maximum its hub entry's players have.
-    pub max_health: f64,
+    /// The player's base stats, 0x0E field 0 ([`crate::stats`]): with the modifiers of what it has
+    /// they make its stats, its maximum health and its health on arrival
+    /// ([`Registry::player_health`]), which must come out finite and above 0
+    /// ([`WorldError::InvalidMaxHealth`]), and its power rank ([`Registry::power_rank`]).
+    /// [`PlayerSeed::new`] gives the client's constructor array (stats 11, 12, 24, 45 and 46 at 1,
+    /// FACT `FUN_1408f5610`) with [`provisional::DEFAULT_MAX_HEALTH`]; troved gives its base stats
+    /// with the maximum its hub entry's players have.
+    pub base_stats: [f32; STAT_COUNT],
+    /// Modifiers the host grants for what the account has beyond the world's knowledge, each
+    /// under its own label ([`crate::stats::Source::Bonuses`]; troved: the collection bonuses of
+    /// the collectables its players own, [`crate::stats::collection_modifiers`]). None by
+    /// [`PlayerSeed::new`].
+    pub bonuses: Vec<Modifier>,
     /// Whether the player receives map columns (troved: a player with a map-data connection; a
     /// puppet has none). In a world that keeps column views ([`InstanceConfig::column_views`])
     /// the registry keeps which columns such a player holds ([`crate::stream`]); a player that
@@ -211,15 +222,23 @@ pub struct PlayerSeed {
     /// it from then on ([`Registry::inventory`]). [`Inventory::new`], empty, by
     /// [`PlayerSeed::new`].
     pub inventory: Inventory,
-    /// The base value of the player's power rank, stat 25 of the base stats the host sends it
-    /// ([`Registry::power_rank`]; troved: its base stats' 100). 0, the client's own base (FACT,
-    /// `FUN_1408f5610`), by [`PlayerSeed::new`].
-    pub base_power_rank: i64,
     /// What a new player holds: at a join of an account with no stored item at all, each stack
     /// goes into its container's slot, when that is empty, under a new id (troved: every class's
     /// starter weapon in its class inventory slot and the generic blocks in the build bag, the
     /// owner's decision 2). None by [`PlayerSeed::new`].
     pub starter_items: Vec<(ContainerKind, usize, ItemStack)>,
+}
+
+/// The client's constructor array of base stats (stats 11, 12, 24, 45 and 46 at 1, FACT
+/// `FUN_1408f5610`) with [`provisional::DEFAULT_MAX_HEALTH`].
+#[allow(clippy::cast_possible_truncation)]
+fn client_base_stats() -> [f32; STAT_COUNT] {
+    let mut base = [0.0; STAT_COUNT];
+    for multiplier in [11, 12, 24, 45, 46] {
+        base[multiplier] = 1.0;
+    }
+    base[crate::stats::MAX_HEALTH] = provisional::DEFAULT_MAX_HEALTH as f32;
+    base
 }
 
 /// Checks an in-game name; the error does not repeat it, since a name that fails may be an email.
@@ -243,11 +262,11 @@ impl PlayerSeed {
             account,
             name: None,
             entity: None,
-            max_health: provisional::DEFAULT_MAX_HEALTH,
+            base_stats: client_base_stats(),
+            bonuses: Vec::new(),
             columns: true,
             progress: BTreeMap::new(),
             inventory: Inventory::new(),
-            base_power_rank: 0,
             starter_items: Vec::new(),
         }
     }
@@ -273,10 +292,25 @@ impl PlayerSeed {
         self
     }
 
-    /// This seed with the maximum health `max` (see [`PlayerSeed::max_health`]).
+    /// This seed with a base maximum health of `max`, stat 2 of [`PlayerSeed::base_stats`].
     #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
     pub fn with_max_health(mut self, max: f64) -> Self {
-        self.max_health = max;
+        self.base_stats[crate::stats::MAX_HEALTH] = max as f32;
+        self
+    }
+
+    /// This seed with `base` as its base stats (see [`PlayerSeed::base_stats`]).
+    #[must_use]
+    pub fn with_base_stats(mut self, base: [f32; STAT_COUNT]) -> Self {
+        self.base_stats = base;
+        self
+    }
+
+    /// This seed with `bonuses` (see [`PlayerSeed::bonuses`]).
+    #[must_use]
+    pub fn with_bonuses(mut self, bonuses: Vec<Modifier>) -> Self {
+        self.bonuses = bonuses;
         self
     }
 
@@ -287,10 +321,13 @@ impl PlayerSeed {
         self
     }
 
-    /// This seed with the base power rank `base` (see [`PlayerSeed::base_power_rank`]).
+    /// This seed with a base power rank of `base`, stat 25 of [`PlayerSeed::base_stats`]: its
+    /// power rank is that and the power rank modifiers of what it has ([`Registry::power_rank`]).
+    /// Officially, and in troved, the base is 0.
     #[must_use]
+    #[allow(clippy::cast_precision_loss)]
     pub fn with_base_power_rank(mut self, base: i64) -> Self {
-        self.base_power_rank = base;
+        self.base_stats[POWER_RANK] = base as f32;
         self
     }
 
@@ -600,6 +637,8 @@ pub struct Registry {
     deaths: bool,
     /// Inventory changes not yet written, by account.
     unsaved_items: BTreeMap<AccountId, UnsavedItems>,
+    /// Each class's block of the class and gem inventories ([`Registry::set_class_blocks`]).
+    class_blocks: BTreeMap<ClassId, usize>,
 }
 
 impl fmt::Debug for Registry {
@@ -711,6 +750,7 @@ impl Registry {
             dice: Dice::default(),
             deaths: true,
             unsaved_items: BTreeMap::new(),
+            class_blocks: BTreeMap::new(),
         }
     }
 
@@ -721,14 +761,19 @@ impl Registry {
         &self.content
     }
 
+    /// The counter every entity id comes from ([`EntityIds`]).
+    pub(crate) fn entity_ids(&self) -> &EntityIds {
+        &self.ids
+    }
+
     /// A fresh entity id from the registry's counter, for an entity the host keeps itself
     /// (troved: the entities a class switch rebuilds).
     pub fn next_entity_id(&self) -> EntityId {
         self.ids.next()
     }
 
-    /// The health of the player of `session`; `None` when it is in no world. Its maximum is the
-    /// one it joined with ([`PlayerSeed::max_health`]), and its current health is what the
+    /// The health of the player of `session`; `None` when it is in no world. Its maximum is stat
+    /// 2 of its stats ([`crate::stats::StatSheet::max_health`]), and its current health is what the
     /// others are shown of it (troved: field 22 of the health component in its arrival). The
     /// registry changes it ([`Registry::strike`], [`Registry::tick`]).
     pub fn player_health(&self, session: SessionId) -> Option<Health> {
@@ -786,6 +831,29 @@ impl Registry {
     }
 
     /// `session`'s player, when it is in a world.
+    /// Each class's number as the client numbers classes, which places its block of the class
+    /// inventory (`class × 6`, [`crate::inventory::class_slot`]) and of the gem inventory (troved:
+    /// its wire numbers, set before any player joins). A class missing here takes its
+    /// [`ClassId`], as it does before a call.
+    pub fn set_class_blocks(&mut self, blocks: BTreeMap<ClassId, usize>) {
+        self.class_blocks = blocks;
+    }
+
+    /// The class number of `class`, its block of the class and gem inventories
+    /// ([`Registry::set_class_blocks`]).
+    pub(crate) fn class_block(&self, class: ClassId) -> usize {
+        self.class_blocks
+            .get(&class)
+            .copied()
+            .unwrap_or(class.0 as usize)
+    }
+
+    /// `session`'s player, to change.
+    pub(crate) fn player_mut(&mut self, session: SessionId) -> Option<&mut Player> {
+        let world = self.world_of(session)?;
+        self.instances.get_mut(&world)?.player_mut(session)
+    }
+
     pub(crate) fn player(&self, session: SessionId) -> Option<&Player> {
         let (_, instance) = self.located(session).ok()?;
         instance.player_state(session)
@@ -796,7 +864,7 @@ impl Registry {
         self.instances.get_mut(&world)
     }
 
-    fn located(&self, session: SessionId) -> Result<(WorldId, &Instance), WorldError> {
+    pub(crate) fn located(&self, session: SessionId) -> Result<(WorldId, &Instance), WorldError> {
         let world = self
             .world_of(session)
             .ok_or(WorldError::UnknownSession(session))?;
@@ -1020,6 +1088,35 @@ impl Registry {
         Ok(world)
     }
 
+    /// `trovectl world create --tier`: makes the adventure world of `tier` from the tier's newest
+    /// recipe and `seed` (else the one [`TierWorld::seed_for`] gives the tier), named after the
+    /// tier ([`ZoneLevel::world_name`]) and audited with the admin `actor`, as
+    /// [`Registry::tier_world`] makes it on first need. It is not loaded.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::AdminRequired`] for an actor that is not an admin; the store's
+    /// `TierTaken` when the tier has its world already.
+    pub fn admin_create_tier_world(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        tier: ZoneLevel,
+        seed: Option<u32>,
+    ) -> Result<World, WorldError> {
+        require_admin(actor, "world.create")?;
+        let seed = seed.unwrap_or_else(|| TierWorld::seed_for(self.options.world_seed, tier));
+        let made = TierWorld::new(tier, seed);
+        let name = tier.world_name();
+        let spec = WorldSpec {
+            name: &name,
+            kind: WorldKind::Adventure,
+            seed: Some(i64::from(made.seed)),
+            tier: Some(made),
+        };
+        self.create(store, actor, &spec)
+    }
+
     /// `trovectl world regenerate`: makes an unloaded or empty adventure world anew from `seed`,
     /// and a world of a tier from the newest recipe too. Its block edits and placed objects go,
     /// as they stood on the old ground (trove-store's `Worlds::regenerate`, audited as
@@ -1205,7 +1302,7 @@ impl Registry {
     /// The changes a write failed to store when it last left are written first. A stored item
     /// that does not fit the layout stays in the store and out of the inventory
     /// ([`Inventory::fill`]).
-    fn stored_inventory(
+    pub(crate) fn stored_inventory(
         &mut self,
         store: &mut Store,
         account: AccountId,
@@ -1267,9 +1364,6 @@ impl Registry {
         if let Some(name) = &seed.name {
             check_name(name)?;
         }
-        if !(seed.max_health.is_finite() && seed.max_health > 0.0) {
-            return Err(WorldError::InvalidMaxHealth);
-        }
         if let Some(current) = self.world_of(session) {
             return Err(WorldError::SessionInUse {
                 session,
@@ -1293,6 +1387,18 @@ impl Registry {
         let class = self.owned_class(store, seed.account, class)?;
         let inventory =
             self.stored_inventory(store, seed.account, seed.inventory, &seed.starter_items)?;
+        let base_health = seed.base_stats[crate::stats::MAX_HEALTH];
+        let stats = self.joining_stats(
+            &seed.base_stats,
+            seed.bonuses,
+            class,
+            &seed.progress,
+            &inventory,
+        );
+        let max_health = stats.max_health();
+        if !(base_health.is_finite() && base_health > 0.0 && max_health > 0.0) {
+            return Err(WorldError::InvalidMaxHealth);
+        }
         self.load(store, world)?;
         let instance = self
             .instances
@@ -1305,11 +1411,12 @@ impl Registry {
                 name: seed.name.or(account.display_name),
                 class,
                 entity: seed.entity,
-                health: Health::full(seed.max_health),
+                health: Health::full(max_health),
                 columns: seed.columns,
                 progress: seed.progress,
                 inventory,
-                base_power_rank: seed.base_power_rank,
+                stats,
+                unbound: BTreeSet::new(),
             },
         )?;
         self.sessions.insert(session, world);
@@ -1481,7 +1588,13 @@ impl Registry {
             return Err(WorldError::ClassNotOwned(class));
         }
         persist_class(store, account, class)?;
-        self.located_mut(session)?.set_class(session, class)
+        let mut events = self.located_mut(session)?.set_class(session, class)?;
+        // The new class's gear is bound whole, as the switch's 0x84 shows it.
+        if let Some(player) = self.player_mut(session) {
+            player.unbound.clear();
+        }
+        events.extend(self.restat(session, Restat::ALL));
+        Ok(events)
     }
 
     /// Grants `class` to the player of `session` (a gameplay write to trove-store's class
@@ -1777,7 +1890,11 @@ impl Registry {
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownSession(session))?;
-        instance.strike(session, strike, now, &mut self.dice, sees, self.deaths)
+        let mut outcome =
+            instance.strike(session, strike, now, &mut self.dice, sees, self.deaths)?;
+        let restat = self.restat_levels(session, &outcome.events);
+        outcome.events.extend(restat);
+        Ok(outcome)
     }
 
     /// Whether a hit that takes a player to 0 kills it, as it does by default, or knocks it out
@@ -1909,7 +2026,10 @@ impl Registry {
     /// out): an edit to air, refused as any edit is ([`Registry::edit_block`]). When the block
     /// goes, the rest of its health goes to every player of the world as one last hit before the
     /// change ([`crate::WorldEvent::BlockDamaged`], where the client's gates let the tool hit the
-    /// block and something was left), and its wear ends without a regrowth.
+    /// block and something was left), and its wear ends without a regrowth. What the block gives
+    /// ([`crate::drops::of_cell`], an ore's item) drops for the player at `now`
+    /// ([`Registry::drop_loot`]), its events after the change's; a drop that fails is logged and
+    /// the block still goes.
     ///
     /// # Errors
     ///
@@ -1919,8 +2039,24 @@ impl Registry {
         session: SessionId,
         pos: BlockPos,
         tool: BlockTool,
+        now: Instant,
     ) -> Result<EditApplied, WorldError> {
-        self.located_mut(session)?.break_block(session, pos, tool)
+        let (world, instance) = self.located(session)?;
+        let cell = instance.cell_at(pos, false);
+        let mut applied = self.located_mut(session)?.break_block(session, pos, tool)?;
+        let items = cell.map(crate::drops::of_cell).unwrap_or_default();
+        if applied.change.is_some() && !items.is_empty() {
+            let drop = crate::loot::LootDrop {
+                owner: session,
+                at: Position::standing_on(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+                items,
+            };
+            match self.drop_loot(world, drop, now) {
+                Ok(outcome) => applied.events.extend(outcome.events),
+                Err(error) => warn!(%session, %error, "a broken block's drop failed"),
+            }
+        }
+        Ok(applied)
     }
 
     // ----- cornerstones -----
@@ -2138,7 +2274,8 @@ impl Registry {
                 columns: player.columns,
                 progress: player.progress,
                 inventory: player.inventory,
-                base_power_rank: player.base_power_rank,
+                stats: player.stats,
+                unbound: player.unbound,
             },
         )?;
         events.extend(target.show_objects(session));
@@ -2274,7 +2411,11 @@ impl Registry {
 
     /// Writes `account`'s unsaved inventory changes and returns the slots written; what fails
     /// stays unsaved for the next attempt.
-    fn write_items(&mut self, store: &mut Store, account: AccountId) -> Result<usize, WorldError> {
+    pub(crate) fn write_items(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<usize, WorldError> {
         let Some(unsaved) = self.unsaved_items.get_mut(&account) else {
             return Ok(0);
         };

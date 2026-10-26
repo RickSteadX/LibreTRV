@@ -12,6 +12,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::Duration;
 
 use serde_json::Value;
 use support::{
@@ -117,6 +118,11 @@ fn test_dirs(key: [u8; 16], iv: [u8; 16], file_key: [u8; 16]) -> TestDirs {
 fn arg(path: &Path) -> String {
     path.display().to_string()
 }
+
+/// The AS keepalives the trace test's server sends while the client stays, and the gap after
+/// each: two seconds of them inside its three-second stay.
+const KEEPALIVES: usize = 8;
+const KEEPALIVE_GAP: Duration = Duration::from_millis(250);
 
 #[tokio::test]
 async fn the_guard_refuses_before_anything_else() {
@@ -251,11 +257,17 @@ async fn login_prints_the_trace_as_json_lines() {
     let as_addr = server.as_addr().to_string();
     let script = tokio::spawn(async move {
         let mut seen = serve_login(&server).await;
-        // While the client stays: another player arrives, and an AS keepalive must get the
-        // clock ping. The run ends with the logout notice of a game exit.
+        // While the client stays: another player arrives, and AS keepalives must get the
+        // clock ping. The run ends with the logout notice of a game exit. A keepalive the
+        // client reads before its entry is done is answered but not traced (its events start
+        // in game), and the AS connection can overtake the world's entry frame under load:
+        // keepalives through the stay make some of them arrive in game.
         seen.world.send(&player_full_data(77, SPAWN)).await;
-        seen.as_conn.send(&keepalive()).await;
-        seen.as_conn.expect(msgs::AuthPing::TYPE_ID).await;
+        for _ in 0..KEEPALIVES {
+            seen.as_conn.send(&keepalive()).await;
+            seen.as_conn.expect(msgs::AuthPing::TYPE_ID).await;
+            tokio::time::sleep(KEEPALIVE_GAP).await;
+        }
         let notice = seen.as_conn.expect(msgs::AuthLogout::TYPE_ID).await;
         assert_eq!(notice.raw, choices::logout(trove_client::Logout::Exit));
         (server, seen)
@@ -270,8 +282,9 @@ async fn login_prints_the_trace_as_json_lines() {
         &arg(&dirs.protocol),
         "--secrets",
         &arg(&dirs.secrets),
+        // Longer than the script's keepalives (KEEPALIVES x KEEPALIVE_GAP).
         "--stay",
-        "1",
+        "3",
         "--json",
     ])
     .await;

@@ -33,8 +33,15 @@ fn switch_through_every_class(t: &mut Harness) {
             .registry
             .switch_class(&mut t.store, SessionId(1), class)
             .unwrap();
+        // Every player gets the switcher's new stats when the classes' records differ (the
+        // install's do; `stats.rs`), the others the switch itself first.
+        let restated = |event: &WorldEvent| matches!(event, WorldEvent::StatsChanged { player, .. } if *player == alice_entity);
+        let seen: Vec<WorldEvent> = to(&events, 2)
+            .into_iter()
+            .filter(|event| !restated(event))
+            .collect();
         assert_eq!(
-            to(&events, 2),
+            seen,
             [WorldEvent::ClassChanged {
                 entity: alice_entity,
                 class
@@ -42,8 +49,10 @@ fn switch_through_every_class(t: &mut Harness) {
             "class {class}"
         );
         assert!(
-            to(&events, 1).is_empty(),
-            "the switcher learns from the return value"
+            to(&events, 1).iter().all(
+                |event| restated(event) || matches!(event, WorldEvent::PowerRankChanged { .. })
+            ),
+            "the switcher learns of the switch from the return value"
         );
         assert_eq!(t.hub().player(SessionId(1)).unwrap().class, class);
         let stored = t.store.profile().load(alice).unwrap().meta.unwrap();

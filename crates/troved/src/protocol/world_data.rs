@@ -24,14 +24,23 @@
 //! | world | f7, f10 | the world's name key, the scenario's name | OBSERVED forms; FACT for f10 |
 //! | world | f13 | the cell-seed mode | FACT |
 //! | world | f14, f15 | the zone level, the spawn column | FACT; INFERRED for f15 |
+//! | world | f25 | the zone level a requirement of the world takes, the tier | FACT; OBSERVED the tier |
 //! | world | f8 | the scenario | FACT |
 //! | scenario | f2, f3, f5, f7, f12 | the zones, the ring split, the hex size, the noise scale, the jitter | FACT |
 //! | scenario | f10, f19 | the world mode, the display key | OBSERVED |
 //! | zone | f3, f4, f19 | the placement | FACT |
 //! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
+//! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
+//!
+//! An adventure world of a tier gets its definition from its recipe
+//! ([`WorldDefinition::adventure`]), in the forms the official worlds of a tier hold (OBSERVED,
+//! the capture of 2026-10-26, three worlds of levels 0, 3 and 12): its name key
+//! `<the level's key> $AdventureWorld`, the scenario's name `adventureportal_zonelevel_<level>`,
+//! the display key `$AdventureWorld`, mode 12, the level in f14 and f25 and the spawn's `y` -1.
 
 use trove_codec::{Message, RawMessage};
 use trove_entity::{ObjectBuilder, Val};
+use trove_world::worlds::{Recipe, TierWorld};
 use trove_world::zones::{CellSeeds, ScenarioSpec, ZoneRule};
 
 use super::wire;
@@ -54,8 +63,15 @@ pub const HUB_MODE: i32 = 10;
 pub const ADVENTURE_MODE: i32 = 12;
 
 /// The zone level of a world that has none: world definition f14's default (FACT, the
-/// constructor), which makes a position's level its zone's (`FUN_14092d250`).
+/// constructor), which makes a position's level its zone's (`FUN_14092d250`), and f25's.
 pub const NO_ZONE_LEVEL: i32 = -1;
+
+/// Scenario f19 of an adventure world, and the end of its world definition's f7 (OBSERVED).
+pub const ADVENTURE_DISPLAY: &str = "$AdventureWorld";
+
+/// Zone f29 of a zone whose dungeons stand on two levels (FACT, the map's marker pick
+/// `FUN_1407cd070`, research/w2-zone-layout-and-map.md section 6).
+pub const TWO_LEVELS: i64 = 1;
 
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the world definition's fields are in the component schema, of their types";
@@ -78,6 +94,9 @@ pub struct WorldDefinition {
     pub level: i32,
     /// f15: INFERRED the spawn column, `y` -1 for on the ground (w2 section 2).
     pub spawn: [i32; 3],
+    /// f25: the zone level a requirement takes when its by-world flag is set (FACT
+    /// `FUN_140858ac0`); OBSERVED the tier in a world of a tier, [`NO_ZONE_LEVEL`] in the hub.
+    pub requirement_level: i32,
     /// f8: the scenario.
     pub scenario: Scenario,
 }
@@ -124,9 +143,56 @@ pub struct Zone {
     pub tags: Vec<String>,
     /// f24: the zone's key, a path (OBSERVED form).
     pub key: String,
+    /// f29: whether the map draws the zone's dungeons with a sprite pair per level
+    /// ([`TWO_LEVELS`]); OBSERVED only in the zones of the two-level biome.
+    pub two_levels: bool,
 }
 
 impl WorldDefinition {
+    /// The definition of the adventure world `world` of a tier, whose id on the wire is `id`,
+    /// from its recipe `recipe` (module docs): the recipe's grid and zones, the world's seed, the
+    /// tier's level and key, and the spawn's column at `spawn` (x and z).
+    #[must_use]
+    pub fn adventure(id: i64, world: &TierWorld, recipe: &Recipe, spawn: [i32; 2]) -> Self {
+        let level = i32::from(world.tier.get());
+        let zones = recipe
+            .zones
+            .iter()
+            .map(|zone| Zone {
+                rule: zone.rule,
+                name: zone.name.to_owned(),
+                biome: zone.biome_path(),
+                level: i32::from(zone.level.get()),
+                lighting: zone.lighting().to_owned(),
+                colour: zone.colour(),
+                on_map: zone.on_map(),
+                effects: zone.weather().unwrap_or_default().to_owned(),
+                tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
+                key: zone.key(),
+                two_levels: zone.two_levels(),
+            })
+            .collect();
+        Self {
+            id,
+            name: format!("{} {ADVENTURE_DISPLAY}", world.tier.name_key()),
+            scenario_name: format!("adventureportal_zonelevel_{level}"),
+            seed: world.seed,
+            cell_seeds: recipe.layout().cell_seeds,
+            level,
+            spawn: [spawn[0], -1, spawn[1]],
+            requirement_level: level,
+            scenario: Scenario {
+                display: ADVENTURE_DISPLAY.to_owned(),
+                mode: ADVENTURE_MODE,
+                hex_size: recipe.hex_size,
+                jitter_factor: recipe.jitter_factor,
+                noise_scale: recipe.noise_scale,
+                ring_random: recipe.ring_random,
+                zones,
+            },
+        }
+    }
+
     /// The layout the client computes from this definition, for [`trove_world::zones::ZoneLayout`]
     /// with [`WorldDefinition::seed`].
     #[must_use]
@@ -171,6 +237,8 @@ impl WorldDefinition {
                 15,
                 Val::Ints(self.spawn.iter().copied().map(i64::from).collect()),
             )
+            .expect(IN_SCHEMA)
+            .set(25, Val::Int(i64::from(self.requirement_level)))
             .expect(IN_SCHEMA);
         world.encode()
     }
@@ -229,6 +297,8 @@ impl Zone {
             .set(19, Val::Int(i64::from(rule.count)))
             .expect(IN_SCHEMA)
             .set(24, Val::Str(self.key.clone()))
+            .expect(IN_SCHEMA)
+            .set(29, Val::Int(if self.two_levels { TWO_LEVELS } else { 0 }))
             .expect(IN_SCHEMA);
         zone.into_val()
     }

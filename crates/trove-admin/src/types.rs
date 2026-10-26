@@ -527,6 +527,160 @@ impl fmt::Display for MobName {
     }
 }
 
+/// Longest item prefab path the item methods take, in characters; ours.
+pub const MAX_PREFAB_CHARS: usize = 160;
+
+/// An item's prefab path below `prefabs/`, without the extension, as the game's item catalog names
+/// it (`placeable/block/primal/yellow`): 1 to [`MAX_PREFAB_CHARS`] ASCII letters, digits, `_`, `-`,
+/// `.` and `/`, with no empty part and no `.` or `..` part. troved knows which items exist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PrefabPath(String);
+
+impl PrefabPath {
+    /// Validates a prefab path.
+    pub fn new(path: impl Into<String>) -> Result<Self, InvalidValue> {
+        let path = path.into();
+        if path.is_empty() || path.len() > MAX_PREFAB_CHARS {
+            return Err(InvalidValue::new(format!(
+                "a prefab path has 1 to {MAX_PREFAB_CHARS} characters"
+            )));
+        }
+        if !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+        {
+            return Err(InvalidValue::new(
+                "a prefab path contains only ASCII letters, digits, '_', '-', '.' and '/'",
+            ));
+        }
+        if path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(InvalidValue::new(
+                "a prefab path has no empty, '.' or '..' part",
+            ));
+        }
+        Ok(Self(path))
+    }
+
+    /// The path as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(PrefabPath);
+
+impl fmt::Display for PrefabPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One of a player's containers, as the item methods name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerName {
+    /// The adventure bag.
+    Bag,
+    /// The build bag.
+    Build,
+    /// The class inventory: six slots for each class.
+    Class,
+    /// The currency bag.
+    Currency,
+    /// The geode bag.
+    Geode,
+    /// The discovery bag.
+    Discovery,
+    /// The equipped modules.
+    Modules,
+    /// The socketed gems: twelve slots for each class.
+    Gems,
+    /// Personal chest 1.
+    Chest1,
+    /// Personal chest 2.
+    Chest2,
+    /// Personal chest 3.
+    Chest3,
+    /// Personal chest 4.
+    Chest4,
+    /// Personal chest 5.
+    Chest5,
+    /// Personal chest 6.
+    Chest6,
+    /// The items trashed last.
+    Deleted,
+    /// The overflow.
+    Overflow,
+}
+
+impl ContainerName {
+    /// Every container, in this order.
+    pub const ALL: [Self; 16] = [
+        Self::Bag,
+        Self::Build,
+        Self::Class,
+        Self::Currency,
+        Self::Geode,
+        Self::Discovery,
+        Self::Modules,
+        Self::Gems,
+        Self::Chest1,
+        Self::Chest2,
+        Self::Chest3,
+        Self::Chest4,
+        Self::Chest5,
+        Self::Chest6,
+        Self::Deleted,
+        Self::Overflow,
+    ];
+
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bag => "bag",
+            Self::Build => "build",
+            Self::Class => "class",
+            Self::Currency => "currency",
+            Self::Geode => "geode",
+            Self::Discovery => "discovery",
+            Self::Modules => "modules",
+            Self::Gems => "gems",
+            Self::Chest1 => "chest1",
+            Self::Chest2 => "chest2",
+            Self::Chest3 => "chest3",
+            Self::Chest4 => "chest4",
+            Self::Chest5 => "chest5",
+            Self::Chest6 => "chest6",
+            Self::Deleted => "deleted",
+            Self::Overflow => "overflow",
+        }
+    }
+}
+
+impl fmt::Display for ContainerName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ContainerName {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|name| name.as_str().eq_ignore_ascii_case(text))
+            .ok_or_else(|| {
+                let names: Vec<&str> = Self::ALL.iter().map(|name| name.as_str()).collect();
+                InvalidValue::new(format!("a container is one of {}", names.join(", ")))
+            })
+    }
+}
+
 /// Longest chat line `puppet.act` `say` takes, in characters; ours.
 pub const MAX_CHAT_CHARS: usize = 200;
 
@@ -1296,6 +1450,41 @@ mod tests {
                 .is_err()
         );
         assert!(serde_json::from_value::<Aabb>(json!({"min": [0, 0], "max": [0, 0, 0]})).is_err());
+    }
+
+    #[test]
+    fn prefab_paths_and_container_names() {
+        for good in ["placeable/block/primal/yellow", "item/zq-potion.v2", "A"] {
+            assert!(PrefabPath::new(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "/item/zq",
+            "item//zq",
+            "item/zq/",
+            "item/../zq",
+            "./zq",
+            "item zq",
+            "item/zq\\x",
+            "item/\u{e9}",
+        ] {
+            assert!(PrefabPath::new(bad).is_err(), "{bad:?}");
+        }
+        assert!(PrefabPath::new("a".repeat(MAX_PREFAB_CHARS)).is_ok());
+        assert!(PrefabPath::new("a".repeat(MAX_PREFAB_CHARS + 1)).is_err());
+        assert_eq!(
+            serde_json::to_value(ContainerName::Chest3).unwrap(),
+            json!("chest3")
+        );
+        for name in ContainerName::ALL {
+            assert_eq!(name.as_str().parse::<ContainerName>().unwrap(), name);
+            assert_eq!(
+                serde_json::from_value::<ContainerName>(json!(name.as_str())).unwrap(),
+                name
+            );
+        }
+        assert_eq!("BAG".parse::<ContainerName>().unwrap(), ContainerName::Bag);
+        assert!("chest7".parse::<ContainerName>().is_err());
     }
 
     #[test]

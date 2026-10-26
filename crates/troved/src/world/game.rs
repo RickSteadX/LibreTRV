@@ -72,7 +72,7 @@ use zeroize::Zeroize;
 
 use super::actions::{self, Actions};
 use super::content::{HubEntry, PlayerProfile};
-use super::host::{self, ClassRefusal, ClassSwitch, Join, TickGate};
+use super::host::{self, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate};
 use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
@@ -450,7 +450,7 @@ async fn enter(
     entry.class = profile.as_ref().map(|p| p.active_class);
     context.profile = profile;
     context.embedded_ids = embedded;
-    conn.send_all(&shared.hub_entry.player_loaded_messages(&context))
+    conn.send_all(&player.instance.entry.player_loaded_messages(&context))
         .await?;
     conn.send_all(&present).await?;
     info!(
@@ -491,6 +491,14 @@ async fn net_event(
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
         net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
+        net_event::UNEQUIP_ITEM => {
+            equip_request(player, entry, &event, &name, EquipRequest::Unequip).await;
+            Ok(())
+        }
+        net_event::UNEQUIP_AND_REMOVE => {
+            equip_request(player, entry, &event, &name, EquipRequest::Remove).await;
+            Ok(())
+        }
         net_event::EQUIP => equip(player, entry, &event, &name).await,
         held if inventory::INVENTORY_EVENTS.contains(&held) => {
             inventory_event(player, entry, &event, &name).await;
@@ -667,7 +675,8 @@ async fn movement(
 /// build bag becomes its Placeable binding and the player gets its equipment component with it
 /// (FACT: the client only asks, the authority writes 0x84; `FUN_1407c13f0`,
 /// docs/research/protocol-map/player-build.md section 2.5), as the world host holds the player's
-/// items ([`host::WorldHost::holds_block`]). Anything else is noted and ignored.
+/// items ([`host::WorldHost::holds_block`]). Any other item is an equip of gear
+/// ([`equip_request`]).
 async fn equip_item(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -703,11 +712,7 @@ async fn equip_item(
     let body = match answer {
         Ok(Some(Some(body))) => body,
         Ok(None) => {
-            note_event(
-                entry,
-                name,
-                "EquipItem of an item troved does not equip; ignored",
-            );
+            equip_request(player, entry, event, name, EquipRequest::Equip).await;
             return Ok(());
         }
         Ok(Some(None)) | Err(_) => return Ok(()),
@@ -717,6 +722,53 @@ async fn equip_item(
     conn.send_all(&[equipment_update(player.entity.0, body)])
         .await?;
     Ok(())
+}
+
+/// An equip request of gear (`EquipItem`, `UnequipItem`, `UnequipAndRemove`, of field 4 = 66, the
+/// equipment component 0x84): the world host applies it, and its answer goes to the player and
+/// the others as the encode table sends `EquipmentChanged` ([`host::WorldHost::equip_request`]).
+/// One troved does not read, or the rules refuse, changes nothing and is noted by name and
+/// reason; slots and ids are never logged.
+async fn equip_request(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+    request: EquipRequest,
+) {
+    if !entry.joined {
+        trace!(event = %name, "equip request before the player entered its world; ignored");
+        return;
+    }
+    let slot = match net_event::parse_params(&event.params.bytes) {
+        Ok(params) => params.first().and_then(net_event::Param::as_i64),
+        Err(error) => {
+            debug!(event = %name, %error, "equip request parameters do not read");
+            None
+        }
+    };
+    let Some(slot) = slot else {
+        note_event(entry, name, "equip request without a slot; ignored");
+        return;
+    };
+    let session = player.session;
+    let answer = player
+        .shared
+        .store
+        .call_world(move |_, world| world.equip_request(session, slot, request))
+        .await;
+    match answer {
+        Ok(Ok(())) => trace!(event = %name, "equip request applied"),
+        Ok(Err(refusal)) => {
+            debug!(event = %name, %refusal, "equip request refused; nothing changes");
+            note_event(
+                entry,
+                name,
+                "equip request the rules refuse; nothing changes",
+            );
+        }
+        Err(_) => {}
+    }
 }
 
 /// An inventory request ([`inventory`]): the world host applies it, and its answer goes to the
@@ -1065,7 +1117,7 @@ async fn send_world_data(
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
     if !entry.world_data_sent {
-        conn.send_all(&player.shared.hub_entry.world_data_messages(&player.context))
+        conn.send_all(&player.instance.entry.world_data_messages(&player.context))
             .await?;
         entry.world_data_sent = true;
         player.world_data_sent.cancel();

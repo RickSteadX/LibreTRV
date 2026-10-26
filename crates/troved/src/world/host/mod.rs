@@ -59,7 +59,7 @@
 //! ([`Registry::hit_objects`]), and a block worn out or confirmed broken goes with one last hit of
 //! the rest of its health ([`Registry::break_block`]); trove-world keeps the wear and regrows it on
 //! its tick (`BlockRegrown`, from [`WorldHost::think`]). The host gives it the block tool
-//! ([`BlockTool`]: [`build::BLOCK_TOOL_POWER`] and the hit of troved's base stats,
+//! ([`BlockTool`]: [`build::BLOCK_TOOL_POWER`] and the hit of the players' base stats,
 //! [`build::hit_damage`]), keeps the reach (`crate::world::build`), takes a worn-out object away
 //! as the block tool's break does, and sends the events.
 //! The cell sent is the one trove-world's instance shows ([`trove_world::Instance::cell_at`]):
@@ -101,7 +101,7 @@
 //! health, never below 1, and the health comes back by [`trove_world::combat::REGEN_SHARE`] every
 //! [`trove_world::combat::REGEN_PERIOD`]. Every player has health from its entry on, kept by
 //! trove-world with the player ([`Registry::player_health`]): full at the entry, of the maximum
-//! the hub entry's players have, from troved's base stats, which the host gives each player's seed
+//! the hub entry's players have, from their base stats, which the host gives each player's seed
 //! ([`WorldHost::set_player_health`]).
 //!
 //! A player's attacks reach the host as [`Strike`]s from its game connection (the swings of a held
@@ -126,16 +126,20 @@ use std::time::Instant;
 
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
+use trove_content::tables::Modifier;
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
 };
+use trove_world::adventure::Decorations;
 use trove_world::inventory::{ContainerKind, resolve_global};
 use trove_world::wear::BlockTool;
+use trove_world::worlds::TierWorld;
 use trove_world::{
-    Block, BlockId, BlockPos, ClassId, EditApplied, EntityId, EntityIds, FlatWorlds,
-    InventoryError, InventoryRequest, ObjectView, Outgoing, PlayerSeed, Position, Progress,
-    Registry, RegistryOptions, Rotation, SessionId, WorldContent, WorldError, WorldEvent,
-    WorldFactory, WorldSpec, provisional,
+    AdventureGround, Block, BlockCatalog, BlockId, BlockPos, ClassId, ColumnSet, ColumnTerrain,
+    EditApplied, EntityId, EntityIds, FlatWorlds, InventoryError, InventoryRequest, ObjectView,
+    Outgoing, PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId,
+    ShellTemplate, StreamSettings, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec,
+    provisional,
 };
 
 use crate::protocol;
@@ -143,7 +147,7 @@ use crate::world::actions::WorldClock;
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities};
-use crate::world::content::{BaseStats, HubEntry, MobCatalog, OwnIds, PlayerProfile};
+use crate::world::content::{HubEntry, MobCatalog, OwnIds, PlayerProfile};
 use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
 
@@ -264,6 +268,46 @@ pub(crate) struct Join {
     /// Its world's clock (a client's instance's); `None` for a puppet. The host keeps the first it
     /// gets of each world for the spawns that carry the world's time ([`WorldHost::world_time`]).
     pub(crate) clock: Option<Arc<WorldClock>>,
+}
+
+/// What the adventure world of a tier is made of besides its tier, seed and recipe
+/// (docs/worldgen.md sections 6 to 8, docs/worlds-plan.md step W7): the fixed parts of its
+/// columns' chunks, the decorations its ground grows, and how far its columns stream.
+#[derive(Clone)]
+pub(crate) struct AdventureGrounds {
+    /// The fixed parts: the hub's model's when the hub has map columns, else blank ones.
+    pub(crate) template: ShellTemplate,
+    /// The install's decorations; none on content without them.
+    pub(crate) decorations: Arc<Decorations>,
+    /// Its columns past the entry's go to a player as it walks, within this radius.
+    pub(crate) stream: StreamSettings,
+}
+
+impl AdventureGrounds {
+    /// Blank fixed parts, no decorations and the default radius: troved's tests.
+    #[cfg(test)]
+    pub(crate) fn blank() -> Self {
+        Self {
+            template: ShellTemplate::blank(),
+            decorations: Arc::new(Decorations::default()),
+            stream: StreamSettings::default(),
+        }
+    }
+
+    /// The terrain of the adventure world `world`: its ground ([`AdventureGround`]) behind a
+    /// model of map columns, whose entry sends the columns around the spawn
+    /// ([`columns::adventure_entry`]).
+    pub(crate) fn terrain(
+        &self,
+        world: TierWorld,
+        blocks: &BlockCatalog,
+    ) -> Result<ColumnTerrain, WorldError> {
+        let ground = AdventureGround::new(world, self.template.clone())?
+            .with_decorations(Arc::clone(&self.decorations));
+        let spawn = ground.spawn_column();
+        let set = ColumnSet::adventure(ground, columns::adventure_entry(spawn))?;
+        ColumnTerrain::from_set(set, blocks, spawn)
+    }
 }
 
 /// A world as the host reports it: its store row and the block players appear on, `None` when
@@ -390,15 +434,20 @@ pub(crate) struct WorldHost {
     members: HashMap<SessionId, Member>,
     /// Each world's clock, from the first client that joined it ([`Join::clock`]).
     clocks: HashMap<WorldId, Arc<WorldClock>>,
-    /// The maximum health the players get at their entry, in their seeds (module docs).
+    /// The maximum health the players get at their entry, in their seeds' base stats (module
+    /// docs); their stats' modifiers add to it ([`trove_world::stats`]).
     player_health: f64,
+    /// The collection bonuses every player's seed carries ([`collection_bonuses`]).
+    bonuses: Vec<Modifier>,
     /// The hub when its terrain is the entry's map columns (module docs): the world whose columns
     /// trove-world streams and sends again after a protection switch, and whose entry's map data
     /// the host encodes for the map-data connections ([`WorldHost::entry_map_data`]).
     column_world: Option<WorldId>,
-    /// The columns' block-entity updates, which the model does not hold and every message of
-    /// their column carries ([`columns::block_entity_overrides`]).
+    /// The hub's columns' block-entity updates, which the model does not hold and every message
+    /// of their column carries ([`columns::block_entity_overrides`]).
     block_entities: BlockEntities,
+    /// No block-entity updates, those of every other world's columns.
+    no_block_entities: BlockEntities,
     /// The block tool of every player, as trove-world decides its hits with it
     /// ([`Registry::hit_blocks`]): its power ([`build::BLOCK_TOOL_POWER`]) and what one hit does
     /// ([`build::hit_damage`]), the same for all, since every player troved builds has troved's
@@ -417,6 +466,30 @@ pub(crate) struct WorldHost {
     /// How often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]; the
     /// host's tests set it to 0, a transform with every tick).
     transform_period: std::time::Duration,
+}
+
+/// Which equip request a player sent ([`WorldHost::equip_request`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EquipRequest {
+    /// `EquipItem`.
+    Equip,
+    /// `UnequipItem`.
+    Unequip,
+    /// `UnequipAndRemove`.
+    Remove,
+}
+
+/// The modifiers of the collection bonuses every built player has: those of each collectable the
+/// builder gives every player that carries one ([`crate::world::content::PlayerBuilder::owned`],
+/// [`trove_world::stats::collection_modifiers`]), in the builder's order.
+fn collection_bonuses(entry: &HubEntry, content: &WorldContent) -> Vec<Modifier> {
+    entry
+        .players()
+        .owned()
+        .filter_map(|path| content.items.get(path)?.collection_bonus.as_ref())
+        .filter(|bonus| !bonus.is_empty())
+        .flat_map(|bonus| trove_world::stats::collection_modifiers(bonus, &content.power_ranks))
+        .collect()
 }
 
 /// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
@@ -439,7 +512,9 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         WorldEvent::RespawnAllowed { entity } | WorldEvent::PlayerRespawned { entity, .. } => {
             Some(entity.0)
         }
-        WorldEvent::InventoryChanged { player, .. } => Some(player.0),
+        WorldEvent::InventoryChanged { player, .. }
+        | WorldEvent::EquipmentChanged { player, .. }
+        | WorldEvent::StatsChanged { player, .. } => Some(player.0),
         _ => None,
     }
 }
@@ -462,6 +537,8 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::RespawnAllowed { .. } => "respawn allowed",
         WorldEvent::PlayerRespawned { .. } => "player respawned",
         WorldEvent::InventoryChanged { .. } => "inventory changed",
+        WorldEvent::EquipmentChanged { .. } => "equipment changed",
+        WorldEvent::StatsChanged { .. } => "stats changed",
         WorldEvent::PowerRankChanged { .. } => "power rank changed",
         _ => "other",
     }
@@ -507,6 +584,12 @@ impl WorldHost {
     /// ([`Registry::new`]): the placed objects' and those the host draws for its mobs and for a
     /// class switch's new entities ([`Registry::next_entity_id`]). troved keeps a clone of it to
     /// hand each player its ids at the world login.
+    ///
+    /// An adventure world of a tier is made of `adventure` and its tier, seed and recipe: its
+    /// ground behind a model of map columns, in bounds of [`columns::ADVENTURE_STREAM_BOUNDS`],
+    /// its columns streamed as players walk and each player's held columns kept
+    /// ([`AdventureGrounds::terrain`]); its entry's columns are encoded once when it loads
+    /// ([`WorldHost::warm_adventure`]). An adventure world without a tier stays flat.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         store: &mut Store,
@@ -515,6 +598,7 @@ impl WorldHost {
         classes: ClassNumbering,
         interest_radius: Option<f32>,
         map: Option<MapStream>,
+        adventure: AdventureGrounds,
         starter_class: Option<ClassId>,
         ids: EntityIds,
     ) -> Result<(Self, Vec<HostedWorld>), WorldError> {
@@ -525,6 +609,7 @@ impl WorldHost {
         flat.hub.config.interest_radius = interest_radius;
         flat.adventure.config.interest_radius = interest_radius;
         let hub_name = hub_name(store)?;
+        let tiered = flat.clone();
         let factory: Box<dyn WorldFactory> = match &map {
             None => Box::new(flat),
             Some(map) => {
@@ -552,6 +637,20 @@ impl WorldHost {
                 })
             }
         };
+        // An adventure world of a tier is generated (docs/worlds-plan.md step W7).
+        let content = Arc::clone(&world_content);
+        let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+            let Some(world) = spec.tier.filter(|_| spec.kind == WorldKind::Adventure) else {
+                return factory.setup(spec);
+            };
+            let mut setup = tiered.setup(spec)?;
+            setup.generator = Box::new(adventure.terrain(world, &content.blocks)?);
+            let (min, max) = columns::ADVENTURE_STREAM_BOUNDS;
+            setup.config.bounds = Aabb::from_corners(min, max);
+            setup.config.column_views = true;
+            setup.config.stream = Some(adventure.stream);
+            Ok(setup)
+        });
         let options = RegistryOptions {
             server: Actor::server(),
             hub_name,
@@ -559,9 +658,21 @@ impl WorldHost {
             ..RegistryOptions::default()
         };
         let mut registry = Registry::new(world_content, factory, options, ids);
+        // The class inventory's blocks go by the client's class numbers, troved's wire numbers.
+        registry.set_class_blocks(
+            classes
+                .iter()
+                .filter_map(|(wire, class)| Some((class, usize::try_from(wire).ok()?)))
+                .collect(),
+        );
+        let bonuses = collection_bonuses(&entry, registry.content());
         let hub = registry.ensure_hub(store)?;
         let mut worlds = Vec::new();
+        let mut tier_worlds = Vec::new();
         for world in store.worlds().list()? {
+            if world.tier.is_some() {
+                tier_worlds.push(world.id);
+            }
             let spawn = match registry.load(store, world.id) {
                 Ok(()) => registry
                     .instance(world.id)
@@ -585,12 +696,14 @@ impl WorldHost {
             classes,
             members: HashMap::new(),
             clocks: HashMap::new(),
-            player_health: f64::from(BaseStats::troved().max_health()),
+            player_health: f64::from(entry.players().stats().max_health()),
+            bonuses,
             column_world: map.as_ref().map(|_| hub),
             block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
+            no_block_entities: BlockEntities::default(),
             tool: BlockTool {
                 power: build::BLOCK_TOOL_POWER,
-                damage: build::hit_damage(BaseStats::troved().0[build::MINING_STAT]),
+                damage: build::hit_damage(entry.players().stats().0[build::MINING_STAT]),
             },
             entry,
             mobs: None,
@@ -598,7 +711,44 @@ impl WorldHost {
             admins: HashSet::new(),
             transform_period: TRANSFORM_PERIOD,
         };
+        for world in tier_worlds {
+            host.warm_adventure(world);
+        }
         Ok((host, worlds))
+    }
+
+    /// Encodes the entry's columns of the adventure world `world` once, when it is loaded, so that
+    /// its entry's map data is made at once ([`WorldHost::entry_map_data`], within the map-data
+    /// connection's wait): a column of generated ground takes a millisecond or two in a release
+    /// build (docs/worldgen.md section 8), the terrain's memo keeps what it encodes. Nothing for a
+    /// world without map columns.
+    pub(crate) fn warm_adventure(&self, world: WorldId) {
+        let Some(terrain) = self
+            .registry
+            .instance(world)
+            .and_then(trove_world::Instance::column_terrain)
+        else {
+            return;
+        };
+        let origins = terrain.set().map(|set| set.entry_origins().to_vec());
+        let mut encoded = 0usize;
+        for origin in origins.unwrap_or_default() {
+            match terrain.encode_column(origin, false, &[]) {
+                Ok(_) => encoded += 1,
+                Err(error) => warn!(world = %world, %error, "an entry column does not encode"),
+            }
+        }
+        debug!(world = %world, encoded, "the adventure world's entry columns encoded");
+    }
+
+    /// The block-entity updates the columns of `world` carry: the hub's captured ones in the hub
+    /// with map columns, none elsewhere.
+    pub(crate) fn block_entities_of(&self, world: WorldId) -> &BlockEntities {
+        if self.column_world == Some(world) {
+            &self.block_entities
+        } else {
+            &self.no_block_entities
+        }
     }
 
     /// Gives players `max` health from their entry on, the maximum the hub entry's players have
@@ -681,13 +831,15 @@ impl WorldHost {
         // column.
         let seed = PlayerSeed::new(join.account)
             .with_entity(join.entity)
+            .with_base_stats(self.entry.players().stats().0)
             .with_max_health(self.player_health)
-            .with_base_power_rank(BaseStats::troved().power_rank())
+            .with_bonuses(self.bonuses.clone())
             .with_starter_items(self.entry.starter_items())
             .with_columns(join.map.is_some())
             .with_progress(self.stored_progress(store, join.account));
         let selected = self.stored_selections(store, join.account);
         let events = self.registry.join(store, join.world, join.session, seed)?;
+        self.log_stats(join.session);
         if let Some(clock) = join.clock {
             self.clocks.entry(join.world).or_insert(clock);
         }
@@ -782,6 +934,13 @@ impl WorldHost {
                         .inventory(session)
                         .cloned()
                         .unwrap_or_default(),
+                )
+                .with_stats(self.registry.stats(session).cloned())
+                .with_unbound(
+                    self.registry
+                        .unbound_gear(session)
+                        .cloned()
+                        .unwrap_or_default(),
                 ),
         )
     }
@@ -809,6 +968,54 @@ impl WorldHost {
             .inventory_request(session, request, now, unix_secs)?;
         self.route(events, None);
         Ok(())
+    }
+
+    /// `session`'s player's equip request (`EquipItem`, `UnequipItem` or `UnequipAndRemove`;
+    /// `crate::world::game`) for the item in global inventory slot `slot`, as trove-world applies
+    /// it ([`Registry::equip`], [`Registry::unequip`], [`Registry::unequip_and_remove`]): the
+    /// change goes to the player and the others as the encode table sends `EquipmentChanged`. A
+    /// refused request changes nothing and tells nobody (the client changed nothing itself).
+    ///
+    /// # Errors
+    ///
+    /// [`trove_world::EquipRefusal`], why nothing changed.
+    pub(crate) fn equip_request(
+        &mut self,
+        session: SessionId,
+        slot: i64,
+        request: EquipRequest,
+    ) -> Result<(), trove_world::EquipRefusal> {
+        let events = match request {
+            EquipRequest::Equip => self.registry.equip(session, slot)?,
+            EquipRequest::Unequip => self.registry.unequip(session, slot)?,
+            EquipRequest::Remove => self.registry.unequip_and_remove(session, slot)?,
+        };
+        self.route(events, None);
+        Ok(())
+    }
+
+    /// A puppet's equip of the first piece of `prefab` it holds outside its class inventory
+    /// ([`WorldHost::equip_request`]): a note of what it did, or why it did nothing.
+    pub(crate) fn equip_prefab(
+        &mut self,
+        session: SessionId,
+        prefab: &str,
+    ) -> Result<String, String> {
+        let global = self
+            .registry
+            .inventory(session)
+            .ok_or_else(|| "the puppet is not in a world".to_owned())?
+            .items()
+            .filter(|(kind, _, held)| {
+                *kind != ContainerKind::Class && held.item.prefab.eq_ignore_ascii_case(prefab)
+            })
+            .find_map(|(kind, at, _)| trove_world::inventory::global_slot(kind, at))
+            .ok_or_else(|| {
+                "the puppet holds no such piece outside its class inventory".to_owned()
+            })?;
+        self.equip_request(session, global, EquipRequest::Equip)
+            .map(|()| "equipped".to_owned())
+            .map_err(|refusal| format!("the equip was refused: {refusal}"))
     }
 
     /// Whether global inventory slot `slot` of `session`'s player holds an item of its build bag:
@@ -1388,10 +1595,19 @@ impl WorldHost {
                 _ => None,
             })
             .collect();
-        self.route(outcome.events, None);
+        // A level up's new stats go after the frames that show the level ([`progress_made`]).
+        let (restat, events): (Vec<Outgoing>, Vec<Outgoing>) =
+            outcome.events.into_iter().partition(|outgoing| {
+                matches!(
+                    outgoing.event,
+                    WorldEvent::StatsChanged { .. } | WorldEvent::PowerRankChanged { .. }
+                )
+            });
+        self.route(events, None);
         for ((progress, levels), amount) in gained.into_iter().zip(amounts) {
             self.progress_made(store, session, amount, progress, levels);
         }
+        self.route(restat, None);
         outcome.hits
     }
 
@@ -1646,7 +1862,7 @@ impl WorldHost {
                 } else if self.object_at(world, pos).is_some() {
                     self.break_object(store, world, session, pos);
                 } else {
-                    self.take_block(world, session, pos);
+                    self.take_block(world, session, pos, now);
                 }
             }
             BuildRequest::Damage { positions } => {
@@ -1683,7 +1899,7 @@ impl WorldHost {
             Ok(hits) => {
                 self.route(hits.events, None);
                 for pos in hits.worn_out {
-                    self.take_block(world, session, pos.to_array());
+                    self.take_block(world, session, pos.to_array(), now);
                 }
             }
             Err(error) => debug!(session = %session, %error, "the block tool's hits not taken"),
@@ -1838,13 +2054,13 @@ impl WorldHost {
 
     /// The block tool takes the block at `pos` away, confirmed broken by the client or worn out
     /// (module docs): trove-world's edit to air, with the last hit of the rest of the block's
-    /// health before the change ([`Registry::break_block`]); every player learns of the hit and
-    /// the others of the change through its events, and the editor gets the cell as the world now
-    /// holds it ([`WorldHost::edited`]).
-    fn take_block(&mut self, world: WorldId, session: SessionId, pos: [i32; 3]) {
+    /// health before the change ([`Registry::break_block`]), and what the block gives for the
+    /// player at `now`; every player learns of the hit and the others of the change through its
+    /// events, and the editor gets the cell as the world now holds it ([`WorldHost::edited`]).
+    fn take_block(&mut self, world: WorldId, session: SessionId, pos: [i32; 3], now: Instant) {
         let taken = self
             .registry
-            .break_block(session, build::block_pos(pos), self.tool);
+            .break_block(session, build::block_pos(pos), self.tool, now);
         self.edited(world, session, pos, taken);
     }
 
@@ -1964,6 +2180,9 @@ impl WorldHost {
             {
                 continue;
             }
+            if let WorldEvent::PowerRankChanged { .. } = event {
+                self.log_stats(to);
+            }
             let frames = self.encode(&event, to);
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
@@ -1977,6 +2196,29 @@ impl WorldHost {
             }
         }
         direct
+    }
+
+    /// Logs `session`'s player's power rank and its stats as its client computes them, each as a
+    /// whole number (`trove_world::stats::StatSheet::integer`), the stats the base and the
+    /// modifiers leave at 0 and its maximum health (stat 2) left out: for the check against the
+    /// client's HUD and character sheet (docs/gear-plan.md step 7).
+    fn log_stats(&self, session: SessionId) {
+        let Some(stats) = self.registry.stats(session) else {
+            return;
+        };
+        let shown: Vec<String> = (0..trove_world::stats::STAT_COUNT)
+            .filter(|&stat| stat != trove_world::stats::MAX_HEALTH)
+            .map(|stat| (stat, stats.integer(stat)))
+            .filter(|&(_, value)| value != 0)
+            .map(|(stat, value)| format!("{stat}:{value}"))
+            .collect();
+        info!(
+            session = %session,
+            power_rank = stats.power_rank(),
+            modifiers = stats.modifiers().len(),
+            stats = %shown.join(" "),
+            "the player's stats"
+        );
     }
 
     /// Whether the player of `to` is told of the player entity `about`: always, unless `about` is

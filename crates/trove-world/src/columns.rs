@@ -563,6 +563,41 @@ impl ColumnData {
         self.origin
     }
 
+    /// Gives chunk `k` (0 at the bottom) the records `records` (its block entities and entities,
+    /// [`kiwi::ChunkRecords::encode`]) in place of its own. A generated column's chunks have none
+    /// until then.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] past the column's 16 chunks.
+    pub fn set_records(
+        &mut self,
+        k: usize,
+        records: &kiwi::ChunkRecords,
+    ) -> Result<(), WorldError> {
+        let chunk =
+            self.shell.chunks.get_mut(k).ok_or_else(|| {
+                WorldError::InvalidContent(format!("a map column has no chunk {k}"))
+            })?;
+        chunk.tail = records.encode();
+        Ok(())
+    }
+
+    /// The records of chunk `k`, its block entities and entities, as the column holds them;
+    /// `None` past the column or when they do not read.
+    #[must_use]
+    pub fn records(&self, k: usize) -> Option<kiwi::ChunkRecords> {
+        let chunk = self.shell.chunks.get(k)?;
+        KiwiChunk {
+            version: chunk.version,
+            fixed: chunk.fixed,
+            cells: None,
+            tail: chunk.tail.clone(),
+        }
+        .records()
+        .ok()
+    }
+
     /// The sixteen floats of the fixed part of chunk `k` (0 at the bottom), in the order they
     /// come: the tint fields at the chunk's corners ([`TintField`]). `None` past the column.
     pub fn chunk_floats(&self, k: usize) -> Option<[f32; 16]> {
@@ -828,6 +863,15 @@ impl ShellTemplate {
             chunks: (0..CHUNKS)
                 .map(|k| [pick(k, false), pick(k, true)])
                 .collect(),
+        }
+    }
+
+    /// Fixed parts without a capture: the blank one ([`kiwi::BLANK_FIXED`], its tint all zeros)
+    /// for every chunk of either sort, for ground generated where no captured column gives its
+    /// fixed parts (troved's tests, a world served without the hub's map columns).
+    pub fn blank() -> Self {
+        Self {
+            chunks: vec![[Some(kiwi::BLANK_FIXED); 2]; CHUNKS],
         }
     }
 
@@ -1651,7 +1695,7 @@ impl ColumnTerrain {
     /// cells (`columns/1`); with generated ground it digests the set's columns and names the
     /// generator ([`Generator::profile`]): `columns/2 ... beyond=gen/1 seed=... h0=...`, or an
     /// adventure world's ground ([`AdventureGround::profile`]): `columns/2 ...
-    /// beyond=adventure/1 tier=... seed=... recipe=...`.
+    /// beyond=adventure/5 tier=... seed=... recipe=... decor=...`.
     ///
     /// # Errors
     ///
@@ -1915,14 +1959,12 @@ impl Inner {
         }
     }
 
-    /// The height of the generated ground at the block column `(x, z)`, when it is generated
-    /// there: every cell at or below it holds a block, none above (water is no block).
-    fn generated_height(&self, x: i32, z: i32) -> Option<i32> {
+    /// The generated ground at the block column `(x, z)`, when it is generated there.
+    fn generated_at(&self, x: i32, z: i32) -> Option<Spot<'_>> {
         match &self.source {
             Source::Cells(set) => match set.spot(column_origin(x, z)) {
-                Spot::Generated(generator) => Some(generator.height(x, z)),
-                Spot::Adventure(ground) => Some(ground.height(x, z)),
                 Spot::Column(_) => None,
+                spot => Some(spot),
             },
             Source::Solid { .. } => None,
         }
@@ -1932,8 +1974,12 @@ impl Inner {
         if !(0..COLUMN_HEIGHT).contains(&y) {
             return false;
         }
-        if let Some(height) = self.generated_height(x, z) {
-            return y <= height;
+        match self.generated_at(x, z) {
+            // Every cell at or below the ground holds a block, none above.
+            Some(Spot::Generated(generator)) => return y <= generator.height(x, z),
+            // The ground's and its decorations' cells; water is no block.
+            Some(Spot::Adventure(ground)) => return ground.solid(x, y, z),
+            Some(Spot::Column(_)) | None => {}
         }
         match &self.source {
             Source::Solid { columns, beyond } => {
@@ -1950,8 +1996,10 @@ impl Inner {
     }
 
     fn top_solid_y(&self, x: i32, z: i32) -> Option<i32> {
-        if let Some(height) = self.generated_height(x, z) {
-            return Some(height);
+        match self.generated_at(x, z) {
+            Some(Spot::Generated(generator)) => return Some(generator.height(x, z)),
+            Some(Spot::Adventure(ground)) => return Some(ground.top_solid(x, z)),
+            Some(Spot::Column(_)) | None => {}
         }
         (0..COLUMN_HEIGHT).rev().find(|&y| self.is_solid(x, y, z))
     }
@@ -3036,7 +3084,7 @@ mod tests {
         assert!(
             terrain
                 .profile_id()
-                .contains(" beyond=adventure/1 tier=3 seed=77 recipe=2 "),
+                .contains(" beyond=adventure/5 tier=3 seed=77 recipe=2 decor="),
             "{}",
             terrain.profile_id()
         );
@@ -3057,15 +3105,67 @@ mod tests {
                     let pos = BlockPos::new(wx, y as i32, wz);
                     assert_eq!(terrain.cell_at(pos), Some(held), "{pos:?}");
                 }
-                // The ground is solid, the water and the air above it are not.
-                assert_eq!(terrain.top_solid_y(wx, wz), Some(height));
+                // The ground is solid, the water and the air above it are not; a plant on it is.
+                let above = BlockPos::new(wx, height + 1, wz);
+                let plant = terrain
+                    .cell_at(above)
+                    .is_some_and(|cell| cell.kind != 0 && cell.kind != 19);
+                assert_eq!(terrain.top_solid_y(wx, wz), Some(height + i32::from(plant)));
                 assert_eq!(terrain.block_at(BlockPos::new(wx, height, wz)), block);
-                assert_eq!(
-                    terrain.block_at(BlockPos::new(wx, height + 1, wz)),
-                    Block::Air
-                );
+                let expected = if plant { block } else { Block::Air };
+                assert_eq!(terrain.block_at(above), expected);
             }
         }
+    }
+
+    #[test]
+    fn an_adventure_worlds_caves_are_air_and_its_ore_a_block() {
+        let (terrain, ground) = adventure_terrain();
+        let block = Block::Palette(BlockId(1));
+        let (mut cave, mut ore, mut opening) = (None, None, None);
+        for i in 0..64 {
+            if cave.is_some() && ore.is_some() && opening.is_some() {
+                break;
+            }
+            let origin = [400 + i * 144, -416 + i * 80];
+            let column = ground.column(origin).unwrap();
+            for x in 0..16usize {
+                for z in 0..16usize {
+                    let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+                    let height = ground.height(wx, wz);
+                    if opening.is_none() && ground.open(wx, wz) {
+                        opening = Some((wx, wz, height));
+                    }
+                    for y in 4..height {
+                        let pos = BlockPos::new(wx, y, wz);
+                        match column.cell(x, y as usize, z) {
+                            Some(cell) if cell == crate::adventure::CAVE_AIR => {
+                                cave.get_or_insert(pos);
+                            }
+                            Some(cell) if cell.kind == crate::adventure::ORE_KIND => {
+                                ore.get_or_insert((pos, cell));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        // A cave's cell is air to the world, as the column the client holds has it.
+        let cave = cave.expect("a cave");
+        assert_eq!(terrain.cell_at(cave), Some(crate::adventure::CAVE_AIR));
+        assert_eq!(terrain.block_at(cave), Block::Air);
+        // Ore is a block.
+        let (at, cell) = ore.expect("ore");
+        assert_eq!(terrain.cell_at(at), Some(cell));
+        assert_eq!(terrain.block_at(at), block);
+        // An opening's top lies under its surface, which is air.
+        let (x, z, height) = opening.expect("an opening");
+        let top = terrain.top_solid_y(x, z).unwrap();
+        assert!(top < height, "({x}, {z}): {top} under {height}");
+        assert_eq!(terrain.block_at(BlockPos::new(x, height, z)), Block::Air);
+        assert_eq!(terrain.block_at(BlockPos::new(x, top, z)), block);
+        assert_eq!(terrain.cell_at(BlockPos::new(x, height, z)), Some(AIR_CELL));
     }
 
     #[test]
@@ -3091,5 +3191,39 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner);
         assert!(memo.bytes <= budget, "{} of {budget}", memo.bytes);
         assert!(memo.entries.len() < 20);
+    }
+
+    #[test]
+    fn an_adventure_worlds_decorations_are_blocks() {
+        use crate::adventure::{Decoration, Decorations};
+        let (_, bare) = adventure_terrain();
+        let trunk = Cell {
+            kind: 21,
+            data: 0x12_3456,
+            light: 0,
+        };
+        let tree = Decoration::new("e_fl_tree_orange_04", (0..6).map(|y| ([0, y, 0], trunk)));
+        let ground = bare.with_decorations(Arc::new(Decorations::new([tree])));
+        let placed = ground.decorations_in([-1_200, -1_200], [1_200, 1_200]);
+        let [x, y, z] = placed
+            .first()
+            .expect("a tree in the starting region")
+            .origin;
+        let set = ColumnSet::adventure(ground, []).unwrap();
+        let terrain = ColumnTerrain::from_set(set, &catalog(), [0, 0]).unwrap();
+        let block = Block::Palette(BlockId(1));
+        assert_eq!(terrain.cell_at(BlockPos::new(x, y + 5, z)), Some(trunk));
+        assert_eq!(terrain.block_at(BlockPos::new(x, y + 5, z)), block);
+        assert_eq!(terrain.block_at(BlockPos::new(x, y + 6, z)), Block::Air);
+        assert_eq!(terrain.top_solid_y(x, z), Some(y + 5));
+        let column = decode_blob(
+            &terrain
+                .encode_column(column_origin(x, z), false, &[])
+                .unwrap()
+                .column,
+        );
+        let origin = column_origin(x, z);
+        let at = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+        assert_eq!(column.cell(at.0, (y + 5) as usize, at.1), Some(trunk));
     }
 }

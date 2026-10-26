@@ -30,6 +30,7 @@
 //! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since, and its objects still there; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
 //! | `!pickup` | takes the placed object nearest the admin within reach away, whoever placed it; audited as the server, naming the account; the inventory is not credited ([`crate::world::host::WorldHost::pickup`]) |
 //! | `!blueprints <prefix>` | lists at most [`MAX_LISTED`] blueprint names that start with `prefix` |
+//! | `!give <prefab> [count]` | gives the admin's player 1 to [`trove_admin::GRANT_MAX`] (1 without a count) of the item `prefab`, into the container its category names, all of it or nothing; audited as the server, naming the account ([`crate::world::host::WorldHost::grant_items`]) |
 //!
 //! Blueprint names are ASCII letters, digits, `_`, `-` and `.`, at most [`MAX_BLUEPRINT_NAME`]
 //! long (the few stems with spaces or brackets cannot be named). The install's blueprints are
@@ -51,8 +52,11 @@
 use std::collections::{BTreeSet, HashSet};
 
 use tracing::{debug, info, warn};
+use trove_admin::PrefabPath;
 use trove_content::kiwi::Cell;
-use trove_store::AccountId;
+use trove_store::{AccountId, Actor};
+use trove_world::inventory::InventoryRefusal;
+use trove_world::{GrantError, ItemStack};
 
 use crate::net::{Conn, ConnError};
 use crate::protocol::{self, Mob};
@@ -158,6 +162,11 @@ pub(crate) enum Command {
     Blueprints {
         prefix: String,
     },
+    /// `!give`: `count` of the item `prefab` for the admin's player.
+    Give {
+        prefab: PrefabPath,
+        count: u32,
+    },
 }
 
 impl Command {
@@ -175,6 +184,7 @@ impl Command {
             Self::Unstamp => "unstamp",
             Self::Pickup => "pickup",
             Self::Blueprints { .. } => "blueprints",
+            Self::Give { .. } => "give",
         }
     }
 }
@@ -254,9 +264,30 @@ fn parse(text: &str) -> Option<Result<Command, CommandError>> {
         bare(Command::Pickup, "Usage: !pickup")
     } else if is("blueprints") {
         parse_blueprints(&args)
+    } else if is("give") {
+        parse_give(&args)
     } else {
         Err(CommandError::Unknown)
     })
+}
+
+const GIVE_USAGE: &str = "Usage: !give <prefab> [count]";
+
+fn parse_give(args: &[&str]) -> Result<Command, CommandError> {
+    let usage = || CommandError::Usage {
+        command: "give",
+        usage: GIVE_USAGE,
+    };
+    let (prefab, count) = match args {
+        [prefab] => (*prefab, 1),
+        [prefab, count] => (*prefab, count.parse::<u32>().map_err(|_| usage())?),
+        _ => return Err(usage()),
+    };
+    if !(1..=trove_admin::GRANT_MAX).contains(&count) {
+        return Err(usage());
+    }
+    let prefab = PrefabPath::new(prefab).map_err(|_| usage())?;
+    Ok(Command::Give { prefab, count })
 }
 
 /// Whether `name` may name a blueprint, or start one's name (module docs).
@@ -398,7 +429,8 @@ fn help_text() -> String {
     format!(
         "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn, \
          !pvp [on|off], !protection [on|off], !probe <kind> <hi> <light>, \
-         !stamp <blueprint> [0|90|180|270], !unstamp, !blueprints <prefix>, !pickup. {}",
+         !stamp <blueprint> [0|90|180|270], !unstamp, !blueprints <prefix>, !pickup, \
+         !give <prefab> [count]. {}",
         names_line()
     )
 }
@@ -435,6 +467,7 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
         Command::Unstamp => unstamp(shared, account).await,
         Command::Pickup => pickup(shared, account).await,
         Command::Blueprints { prefix } => list_blueprints(shared, prefix).await,
+        Command::Give { prefab, count } => give(shared, account, prefab, count).await,
         Command::Despawn => {
             let removed = shared
                 .store
@@ -738,6 +771,46 @@ async fn pickup(shared: &Shared, account: AccountId) -> Reply {
     }
 }
 
+/// `!give`: `count` of `prefab` for the admin's player (module docs).
+async fn give(shared: &Shared, account: AccountId, prefab: PrefabPath, count: u32) -> Reply {
+    let stack = ItemStack::new(prefab.as_str(), count);
+    // The store's form for an account in the audit log.
+    let note = format!(
+        "given in chat by account:{}: {count} of {prefab}",
+        account.0
+    );
+    let given = shared
+        .store
+        .call_world(move |store, world| {
+            world.grant_items(
+                store,
+                Actor::server(),
+                "inventory.grant",
+                account,
+                &[stack],
+                &note,
+            )
+        })
+        .await;
+    match given {
+        Ok(Ok(_)) => Reply::new("given", format!("Gave you {count} of {prefab}.")),
+        Ok(Err(GrantError::Refused(InventoryRefusal::UnknownItem))) => {
+            Reply::new("unknown item", format!("The game has no item {prefab}."))
+        }
+        Ok(Err(GrantError::Refused(InventoryRefusal::NoRoom))) => {
+            Reply::new("no room", "Your inventory has no room for it.")
+        }
+        Ok(Err(GrantError::Refused(refusal))) => {
+            Reply::new("refused", format!("Nothing given: {refusal}."))
+        }
+        Ok(Err(error)) => {
+            warn!(%error, "a gift could not be stored");
+            Reply::new("not stored", "Nothing given; see troved's log.")
+        }
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
 /// `!blueprints`: at most [`MAX_LISTED`] names starting with `prefix`.
 async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
     let Some(blueprints) = shared.blueprints.clone() else {
@@ -1005,11 +1078,42 @@ mod tests {
             "blueprints" => BLUEPRINTS_USAGE,
             "unstamp" => "Usage: !unstamp",
             "pickup" => "Usage: !pickup",
+            "give" => GIVE_USAGE,
             "help" => "Usage: !help",
             "where" => "Usage: !where",
             _ => "Usage: !despawn",
         };
         Some(Err(CommandError::Usage { command, usage }))
+    }
+
+    #[test]
+    fn give_takes_a_prefab_and_a_count() {
+        let give = |prefab: &str, count| {
+            Some(Ok(Command::Give {
+                prefab: PrefabPath::new(prefab).unwrap(),
+                count,
+            }))
+        };
+        assert_eq!(
+            parse("!give placeable/block/primal/yellow"),
+            give("placeable/block/primal/yellow", 1)
+        );
+        assert_eq!(parse("!GIVE item/zq_potion 40"), give("item/zq_potion", 40));
+        assert_eq!(
+            parse(&format!("!give item/zq {}", trove_admin::GRANT_MAX)),
+            give("item/zq", trove_admin::GRANT_MAX)
+        );
+        for line in [
+            "!give",
+            "!give item/zq 0",
+            "!give item/zq -1",
+            "!give item/zq many",
+            "!give item/zq 1000001",
+            "!give ../item 1",
+            "!give item/zq 1 2",
+        ] {
+            assert_eq!(parse(line), usage("give"), "{line}");
+        }
     }
 
     #[test]

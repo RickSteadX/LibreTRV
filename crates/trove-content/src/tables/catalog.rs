@@ -20,7 +20,7 @@
 //! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
 //! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
-//! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 10 level | [`Gem`] |
+//! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 4 level | [`Gem`] |
 
 use serde::{Deserialize, Serialize};
 
@@ -195,8 +195,10 @@ pub struct Gem {
     pub colours: Vec<i64>,
     /// Field 2: the class the gem is bound to, −1 for any (FACT, `FUN_140691180`).
     pub class: i64,
-    /// Field 10: the level (INFERRED: the power rank multiplies by it + 1, `FUN_140682bd0`).
-    pub level: f32,
+    /// Field 4: the level, −1 when unset (the field's default), as in every 103-457 gem prefab.
+    /// FACT: 0x2D2's vtable +0xC8 (`0x140682c00`) returns it, and the inventory's details show it
+    /// as "Level n / highest" (`FUN_140327a50`, the highest from [`super::GemTiers`]).
+    pub level: i64,
 }
 
 /// One item prefab (module docs).
@@ -347,7 +349,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 .filter_map(Value::as_zigzag)
                 .collect(),
             class: int(o, 2).unwrap_or(-1),
-            level: float(o, 10).unwrap_or_default(),
+            level: int(o, 4).unwrap_or(-1),
         }),
         ..identity
     })
@@ -721,7 +723,7 @@ mod tests {
                         int(0, 2),
                         field(1, list(vec![Value::Varint(zigzag(1))], Element::Scalar(0))),
                         int(2, -1),
-                        float(10, 3.0),
+                        int(4, 3),
                     ]),
                 ),
             ]),
@@ -732,7 +734,7 @@ mod tests {
             (gem.tier, gem.colours.as_slice(), gem.class),
             (2, &[1][..], -1)
         );
-        assert_eq!(gem.level, 3.0);
+        assert_eq!(gem.level, 3);
     }
 
     #[test]

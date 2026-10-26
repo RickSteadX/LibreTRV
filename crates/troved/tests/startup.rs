@@ -883,10 +883,10 @@ fn free_port() -> u16 {
 
 /// The binary end to end on the install `TROVE_INSTALL` names, which must be a 103-457 one (the
 /// workspace's own copy is the 103-455 build, which troved refuses): starts from a configuration
-/// with the repository's protocol profiles and the fixture's synthetic hub entry, builds its
-/// players from the install's class and skin files, serves the AS and the admin socket, and stops
-/// cleanly on SIGTERM. Only the install's game files are read. Without `TROVE_INSTALL` it says
-/// so and does nothing.
+/// with the repository's protocol profiles, the fixture's synthetic hub entry and a made-up base
+/// stats file, builds its players from the install's class and skin files, serves the AS and the
+/// admin socket, and stops cleanly on SIGTERM. Only the install's game files are read. Without
+/// `TROVE_INSTALL` it says so and does nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_binary_serves_and_stops_on_sigterm() {
     let Some(install) = std::env::var_os("TROVE_INSTALL").map(PathBuf::from) else {
@@ -904,6 +904,16 @@ async fn the_binary_serves_and_stops_on_sigterm() {
     let socket = sock_dir.path().join("admin.sock");
     let (as_port, world_port) = (free_port(), free_port());
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol");
+    // Made-up base stats: stat i at i + 0.5.
+    let base_stats = fixture.dir.path().join("hub.base-stats.jsonl");
+    let stats: Vec<f32> = (0..47u8).map(|i| f32::from(i) + 0.5).collect();
+    let lines = [
+        serde_json::json!({"type": "meta", "format": "troveps-base-stats/1"}),
+        serde_json::json!({"type": "base", "stats": stats}),
+        serde_json::json!({"type": "end"}),
+    ];
+    let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    std::fs::write(&base_stats, text.join("\n") + "\n").unwrap();
     let config = format!(
         "install:
   path: {install}
@@ -915,6 +925,7 @@ world:
   port_count: 1
   public_world_address: 127.0.0.1
   entry_content: {entry}
+  base_stats: {base_stats}
 store:
   db_path: {db}
 admin:
@@ -927,6 +938,7 @@ protocol:
 ",
         install = install.display(),
         entry = fixture.entry.display(),
+        base_stats = base_stats.display(),
         db = fixture.dir.path().join("troved.db").display(),
         socket = socket.display(),
         profiles = protocol.join("profiles").display(),
@@ -945,6 +957,26 @@ protocol:
     let report = String::from_utf8_lossy(&checked.stdout);
     assert_eq!(checked.status.code(), Some(0), "{report}");
     assert!(report.contains("result: ok"), "{report}");
+    // It names where the base stats come from, never their values.
+    let source = format!("base stats from {}", base_stats.display());
+    assert!(report.contains(&source), "{report}");
+    assert!(!report.contains("46.5"), "{report}");
+    // A file that is not one is a problem, named by its key.
+    let bad = fixture.dir.path().join("bad.base-stats.jsonl");
+    std::fs::write(&bad, "{\"type\": \"meta\", \"format\": \"other\"}\n").unwrap();
+    let bad_config = fixture.dir.path().join("bad.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &bad_config,
+        text.replace(
+            &base_stats.display().to_string(),
+            &bad.display().to_string(),
+        ),
+    )
+    .unwrap();
+    let (code, bad_report) = check_config(&bad_config);
+    assert_eq!(code, Some(1), "{bad_report}");
+    assert!(bad_report.contains("world.base_stats: "), "{bad_report}");
 
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_troved"))
         .arg("--config")
@@ -994,6 +1026,8 @@ protocol:
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("SIGTERM received"), "{stderr}");
     assert!(stderr.contains("troved stopped"), "{stderr}");
+    let logged = format!("base_stats=from {}", base_stats.display());
+    assert!(stderr.contains(&logged), "{stderr}");
     assert!(!socket.exists(), "the admin socket is removed");
     assert!(fixture.dir.path().join("troved.db").exists());
 }

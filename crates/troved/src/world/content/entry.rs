@@ -40,6 +40,24 @@
 //! classes are owned, a new player owning only that one, as the binary serves its players
 //! (`world.starter_class`).
 //!
+//! # An adventure world's entry
+//!
+//! An adventure world of a tier gets an entry made from the hub's ([`HubEntry::adventure`],
+//! docs/worlds-plan.md step W7): what every world's entry holds stays, the hub's own world goes.
+//! OBSERVED in the capture of 2026-10-26, whose three adventure entries hold the hub entry's kinds
+//! of message less its entities:
+//!
+//! | Part | The adventure world's entry |
+//! |---|---|
+//! | `WORLD_DATA` | troved's own, the world's definition ([`crate::protocol::WorldDefinition::adventure`]) |
+//! | `WORLD_ZONE_STATE` | the hub's, empty (the official adventure worlds' hold column states, UNKNOWN until W14) |
+//! | the map data | the column manifest of the entry's columns and a stub of each, which the world's model fills |
+//! | the notices, the permission state | the hub's |
+//! | the own `SetEffectivePrivilegeLevel` | the hub's (OBSERVED: 100 in the hub and in all three adventure worlds) |
+//! | the services | the hub's less [`HUB_ONLY_SERVICES`] (OBSERVED: 26 of the hub's 28) |
+//! | the own line | the hub's, with the player built into it |
+//! | the hub's spawn burst, its entity updates and events, its map columns and block changes | left out |
+//!
 //! Nothing of the file is logged by value: [`HubEntrySummary`] and `Debug` describe the entry by
 //! counts.
 
@@ -59,6 +77,16 @@ use super::captured::{
     WORLD_DATA, encode_base64,
 };
 use super::{Changes, EntryContext, OwnIds, PlayerBuilder, PlayerProfile, wire};
+
+/// The hub's services an adventure world's entry leaves out (OBSERVED: S1's adventure world and
+/// the three of the capture of 2026-10-26 held every service of the hub but these,
+/// docs/research/s2b-s7a-login-anatomy.md section 4.2).
+pub const HUB_ONLY_SERVICES: [&str; 2] = ["invasion", "progression"];
+
+/// The net events about the player's own entity that an adventure world's entry keeps from the
+/// hub's: its privilege level (OBSERVED: 100 in the hub and in the three adventure worlds of the
+/// capture of 2026-10-26).
+const OWN_EVENTS: [&str; 1] = ["SetEffectivePrivilegeLevel"];
 
 /// [`super::START_LEVEL`] as the builder's levels count.
 const START_LEVEL_U64: u64 = super::START_LEVEL.unsigned_abs();
@@ -636,6 +664,120 @@ impl HubEntry {
         (entry, left_out)
     }
 
+    /// The entry of an adventure world made from this hub entry (module docs, "An adventure
+    /// world's entry"): `descriptor`, the world's `WORLD_DATA`, with the hub's empty
+    /// `WORLD_ZONE_STATE` after it; map data of the column manifest of `columns` and a stub
+    /// `WORLD_MAP_DATA {0: x, 1: z}` of each, which the world host fills from the world's model
+    /// (`crate::world::host::WorldHost::entry_map_data`); and after `WORLD_READY` the hub's
+    /// notices, permission state, the player's own privilege level, the services less
+    /// [`HUB_ONLY_SERVICES`] and the own line, in the hub's order. The players are this entry's.
+    #[must_use]
+    pub fn adventure(&self, descriptor: wire::WorldData, columns: &[[i32; 2]]) -> Self {
+        let mut captured = Vec::new();
+        let mut script: [Vec<Slot>; 3] = Default::default();
+        let mut keep = |message: RawMessage, subst: Vec<Subst>, phase: &mut Vec<Slot>| {
+            captured.push(Captured { message, subst });
+            phase.push(Slot::Captured(captured.len() - 1));
+        };
+        let pairs: Vec<(i32, i32)> = columns.iter().map(|&[x, z]| (x, z)).collect();
+        keep(
+            crate::protocol::column_manifest(&pairs),
+            Vec::new(),
+            &mut script[MAP_DATA],
+        );
+        for &[x, z] in columns {
+            keep(
+                crate::world::columns::map_stub(x, z),
+                Vec::new(),
+                &mut script[MAP_DATA],
+            );
+        }
+        script[WORLD_DATA].push(Slot::Descriptor);
+        for slot in &self.script[WORLD_DATA] {
+            if let Slot::Captured(at) = *slot
+                && let Some(zone_state) = self.captured.get(at)
+                && zone_state.message.type_id == wire::WorldZoneState::TYPE_ID
+            {
+                keep(
+                    zone_state.message.clone(),
+                    zone_state.subst.clone(),
+                    &mut script[WORLD_DATA],
+                );
+            }
+        }
+        let mut services = Vec::new();
+        for slot in &self.script[PLAYER_LOADED] {
+            match *slot {
+                Slot::Notice(_) | Slot::Permission | Slot::Own => {
+                    script[PLAYER_LOADED].push(*slot);
+                }
+                Slot::Service(at) => {
+                    let Some(service) = self.services.get(at) else {
+                        continue;
+                    };
+                    let hub_only = service
+                        .part
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| HUB_ONLY_SERVICES.contains(&name));
+                    if !hub_only {
+                        services.push(service.clone());
+                        script[PLAYER_LOADED].push(Slot::Service(services.len() - 1));
+                    }
+                }
+                Slot::Captured(at) => {
+                    if let Some(event) = self.captured.get(at)
+                        && self.is_own_event(&event.message)
+                    {
+                        keep(
+                            event.message.clone(),
+                            event.subst.clone(),
+                            &mut script[PLAYER_LOADED],
+                        );
+                    }
+                }
+                Slot::Spawn(_) | Slot::Descriptor => {}
+            }
+        }
+        let summary = HubEntrySummary {
+            descriptor: true,
+            services: services.len(),
+            notices: self.notices.len(),
+            permission: self.permission.is_some(),
+            spawns: 0,
+            captured: captured.len(),
+            untyped: 0,
+        };
+        Self {
+            descriptor: Some(Part {
+                part: descriptor,
+                subst: Vec::new(),
+            }),
+            services,
+            notices: self.notices.clone(),
+            permission: self.permission.clone(),
+            spawn_burst: Vec::new(),
+            captured,
+            own: self.own.clone(),
+            script,
+            captured_own: self.captured_own,
+            entities: self.entities.clone(),
+            highest_entity_id: self.highest_entity_id,
+            players: Arc::clone(&self.players),
+            starter: self.starter,
+            summary,
+        }
+    }
+
+    /// Whether `message` is a net event of [`OWN_EVENTS`] about the captured player's own entity.
+    fn is_own_event(&self, message: &RawMessage) -> bool {
+        message.type_id == wire::WorldNetEvent::TYPE_ID
+            && wire::WorldNetEvent::from_raw(message).is_ok_and(|event| {
+                event.entity_id == self.captured_own
+                    && OWN_EVENTS.contains(&event.event_name.as_str())
+            })
+    }
+
     /// The world's descriptor, the entry's `WORLD_DATA` as the capture holds it, when it reads
     /// as its struct.
     #[must_use]
@@ -721,7 +863,7 @@ impl HubEntry {
         self.starter
     }
 
-    /// The health every player has in full: the maximum of troved's base stats (OBSERVED: the
+    /// The health every player has in full: the maximum of the players' base stats (OBSERVED: the
     /// official regeneration stops at the entry's value, docs/research/s8-mob-attacks.md
     /// section 5).
     #[must_use]
@@ -1459,6 +1601,128 @@ mod tests {
         let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[7]).unwrap();
         assert_eq!(own.entity_id, 1);
         assert_eq!(loaded[7].field(0).unwrap().value, RawValue::Varint(1));
+    }
+
+    #[test]
+    fn an_adventure_entry_keeps_what_every_world_sends_and_leaves_the_hubs_world_out() {
+        // The rich hub entry with a zone state among its world data and the two hub-only
+        // services among its services.
+        let service = |id: u64, name: &str| {
+            message(
+                wire::WorldServiceState::TYPE_ID,
+                vec![
+                    RawField::uint(0, id),
+                    RawField::bytes(1, blob(0x36, id, b"\x00\x1e")),
+                    RawField::text(2, name),
+                ],
+            )
+        };
+        let entity = r#"{"field":0,"kind":"entity"},{"field":1,"kind":"entity_header"}"#;
+        let mut lines = rich_lines(&[
+            line("player_loaded", &service(20, "invasion"), entity),
+            line("player_loaded", &service(21, "progression"), entity),
+        ]);
+        let zone_state = RawMessage::empty(wire::WorldZoneState::TYPE_ID);
+        let first_loaded = lines
+            .iter()
+            .position(|line| line.contains(r#""phase":"player_loaded""#))
+            .unwrap();
+        lines.insert(first_loaded, line("world_data", &zone_state, ""));
+        let messages = lines.len() - 2;
+        *lines.last_mut().unwrap() = format!(r#"{{"type":"end","messages":{messages},"bytes":0}}"#);
+        let hub = hub(&lines);
+        assert_eq!(hub.summary().services, 5);
+
+        let world = protocol::wire_world_id(3);
+        let descriptor = wire::WorldData {
+            world_id: Some(world),
+            world: b"\x04zq".to_vec().into(),
+            ..Default::default()
+        };
+        let columns = [[0, 0], [-16, 0], [0, -16]];
+        let adventure = hub.adventure(descriptor.clone(), &columns);
+        assert_eq!(
+            adventure.summary(),
+            HubEntrySummary {
+                descriptor: true,
+                services: 3,
+                notices: 2,
+                permission: true,
+                spawns: 0,
+                captured: 6,
+                untyped: 0,
+            }
+        );
+        let player = OWN + 1;
+        let at = entry(player);
+        // The manifest of the entry's columns, then a stub of each, which the world fills.
+        let map = adventure.map_data_messages(&at);
+        assert_eq!(types(&map)[0], wire::MapdataColumnManifest::TYPE_ID);
+        let listed: Vec<(i32, i32)> = wire::MapdataColumnManifest::from_raw(&map[0])
+            .unwrap()
+            .columns
+            .iter()
+            .map(|column| (column.x.unwrap_or(0), column.z.unwrap_or(0)))
+            .collect();
+        assert_eq!(listed, [(0, 0), (-16, 0), (0, -16)]);
+        let stubs: Vec<[i32; 2]> = map[1..]
+            .iter()
+            .map(|stub| crate::world::columns::stub_origin(stub).unwrap())
+            .collect();
+        assert_eq!(stubs, columns);
+        // Its own world data, the hub's zone state after it; none of the hub's entities.
+        let data = adventure.world_data_messages(&at);
+        assert_eq!(
+            types(&data),
+            [wire::WorldData::TYPE_ID, wire::WorldZoneState::TYPE_ID]
+        );
+        assert_eq!(wire::WorldData::from_raw(&data[0]).unwrap(), descriptor);
+        // After WORLD_READY: the notices, the permission state, the player's privilege level,
+        // the services but the hub's own two, and the own line with the player built in.
+        let loaded = adventure.player_loaded_messages(&at);
+        assert_eq!(
+            types(&loaded),
+            [
+                wire::WorldLocalizedNotice::TYPE_ID,
+                wire::WorldLocalizedNotice::TYPE_ID,
+                wire::WorldPermissionState::TYPE_ID,
+                wire::WorldNetEvent::TYPE_ID,
+                wire::WorldServiceState::TYPE_ID,
+                wire::WorldServiceState::TYPE_ID,
+                wire::WorldServiceState::TYPE_ID,
+                wire::WorldLocalPlayerLoaded::TYPE_ID,
+            ]
+        );
+        let names: Vec<Option<String>> = loaded[4..7]
+            .iter()
+            .map(|service| {
+                wire::WorldServiceState::from_raw(service)
+                    .unwrap()
+                    .service_name
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                Some("exampleservice".to_owned()),
+                Some("respawnzq".to_owned()),
+                None
+            ]
+        );
+        assert_eq!(
+            wire::WorldPermissionState::from_raw(&loaded[2])
+                .unwrap()
+                .account_id,
+            Some(GLYPH)
+        );
+        assert_eq!(loaded[3].field(0).unwrap().value, RawValue::Varint(player));
+        let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[7]).unwrap();
+        assert_eq!(own.entity_id, player);
+        let blob = own.own_entity.unwrap().bytes;
+        let entity = EntityView::parse(&blob).unwrap();
+        assert_eq!(u64::try_from(entity.id()), Ok(player));
+        // The hub entry is as it was.
+        assert_eq!(hub.world_data_messages(&at).len(), 6);
     }
 
     #[test]

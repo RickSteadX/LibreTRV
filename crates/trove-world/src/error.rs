@@ -157,8 +157,9 @@ pub enum WorldError {
     /// not repeated, since it may be an email.
     #[error("in-game name refused: 1 to 64 characters, no '@', no control characters")]
     InvalidName,
-    /// A player's or a mob's maximum health ([`crate::PlayerSeed::max_health`],
-    /// [`crate::MobSeed::max_health`]) is not finite or not above 0. The value is not repeated.
+    /// A player's or a mob's maximum health (stat 2 of [`crate::PlayerSeed::base_stats`] and of
+    /// the player's stats, [`crate::MobSeed::max_health`]) is not finite or not above 0. The value
+    /// is not repeated.
     #[error("a maximum health must be finite and above 0")]
     InvalidMaxHealth,
     /// A spawn would leave the world with more than [`crate::mobs::MAX_WORLD_MOBS`] mobs; none

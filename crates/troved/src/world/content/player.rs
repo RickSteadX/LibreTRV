@@ -1,15 +1,16 @@
 //! A player as the hub entry gets it from troved's records ([`PlayerProfile`]), and the ids of its
 //! own entity ([`OwnIds`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use trove_world::Progress;
 use trove_world::inventory::Inventory;
+use trove_world::stats::StatSheet;
 
 /// A player as its own entity shows it ([`super::HubEntry::player_loaded_messages`]), and as the
-/// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name, the health
-/// and the items out.
+/// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name, the health,
+/// the items and the stats out.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PlayerProfile {
@@ -34,6 +35,12 @@ pub struct PlayerProfile {
     /// What it holds, as trove-world keeps it (`trove_world::Registry::inventory`): its containers
     /// with their items and its quick slots.
     pub inventory: Inventory,
+    /// Its stats, as trove-world keeps them (`trove_world::Registry::stats`); `None` gives the
+    /// builder's base stats with no modifier.
+    pub stats: Option<StatSheet>,
+    /// The slot types whose class inventory piece it unbound (`trove_world::Registry::unequip`),
+    /// which its equipment leaves unbound.
+    pub unbound: BTreeSet<i64>,
 }
 
 impl PlayerProfile {
@@ -52,7 +59,23 @@ impl PlayerProfile {
             progress: BTreeMap::new(),
             selected: BTreeMap::new(),
             inventory: Inventory::new(),
+            stats: None,
+            unbound: BTreeSet::new(),
         }
+    }
+
+    /// This profile with `unbound` (see [`PlayerProfile::unbound`]).
+    #[must_use]
+    pub fn with_unbound(mut self, unbound: BTreeSet<i64>) -> Self {
+        self.unbound = unbound;
+        self
+    }
+
+    /// This profile with `stats` (see [`PlayerProfile::stats`]).
+    #[must_use]
+    pub fn with_stats(mut self, stats: Option<StatSheet>) -> Self {
+        self.stats = stats;
+        self
     }
 
     /// This profile holding `inventory`.
@@ -126,6 +149,10 @@ impl fmt::Debug for PlayerProfile {
             .field("progress", &self.progress.len())
             .field("selected", &self.selected.len())
             .field("items", &self.inventory.items().count())
+            .field(
+                "modifiers",
+                &self.stats.as_ref().map(|stats| stats.modifiers().len()),
+            )
             .finish()
     }
 }

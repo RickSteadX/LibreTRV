@@ -370,8 +370,8 @@ path together; the surface is a column's highest cell of a ground kind or water:
 
 ### What stays ours or the server's
 
-No overhangs and no caves (step W6), no trees or decorations (W5), no ores (W6). The official two-level biome's
-upper level overhangs its lower one; troved's is a heightmap with cliffs. The client's alternate biomes (zone f20)
+No overhangs. Trees and decorations came with W5 (section 7), caves and ore with W6 (section 8). The official
+two-level biome's upper level overhangs its lower one; troved's is a heightmap with cliffs. The client's alternate biomes (zone f20)
 stay unused, as in the official worlds.
 
 ### Cost
@@ -390,3 +390,199 @@ plateau; the two-level biome's lower level in 15 to 35 % of its columns, below i
 zones; an adventure set's columns, spawn, profile id and memo. trove-tools: the private measurements, whose
 synthetic twin measures troved's own ground and gets back its plateau, soil depth, sea level, water light and
 floor.
+
+## 7. Trees, plants and decorations
+
+Built on 2026-10-26 (step W5 of [worlds-plan.md](worlds-plan.md)): `trove_world::adventure::decorations`. What grows
+on an adventure world's ground is the install's environment blueprints (`blueprints/e_*.blueprint`), written into
+the map columns as their voxels' cells, as the official worlds write their trees.
+
+### What the official worlds hold
+
+OBSERVED with the env-gated `private_growth_of_the_official_worlds` in `crates/trove-tools/tests/private_ground.rs`
+(`TROVEPS_PRIVATE_GOLDEN` and `TROVE_INSTALL`), run by hand on 2026-10-26 on S1, c1 and the capture of
+2026-10-26, counts only:
+
+- Above the ground lie mostly kind-21 cells: 574,400 of S1's highlands' cells above their surfaces, then kinds 6
+  and 23, which build structures. The small models (kinds 8, 34, 159 and others) are 0.006 to 0.046 cells per block
+  column.
+- 99.8 % of the kind-21 cells above S1's highlands hold a colour some `e_` blueprint's voxel has, its colour read
+  as `0xRRGGBB` with the blueprint decoder's red as the high byte; read the other way, 0.1 %. So a tree's cells are
+  its blueprint's voxels, kind its type and data its colour.
+- Objects (6-connected cells above the surfaces, 20 cells or more) matched to the blueprint whose colours cover
+  90 % of their kind-21 cells and whose size and colour set lie nearest: in the highlands of three worlds, 1,033 of
+  1,222 are of the `e_f_` family (trees, pine trees, small trees and rocks; 75 of them match a test piece of one
+  rock's shape and colours, counted as the rock), 17 per 10,000 block columns; the
+  peaceful hills grow `e_fl_` trees and rocks (6 per 10,000); the candy biomes `e_candy_prop_` trees, mint sticks
+  and ice cream (6); the frontier `e_d_` rocks, ribs, skulls and cacti (5); the hub of Shadows Eve `e_u_` and
+  `e_a2_u_` trees (9.5). The tundra's objects are mostly of kinds 23, 6 and 18 (5 of 106 matched, an ice plume),
+  and no blueprint matched the two-level biome's.
+- A blueprint's origin is its attachment point: the `e_f_` trees reach 6 to 9 blocks below it, their roots.
+
+### What troved grows
+
+- **The cells**: a blueprint voxel of type 18, 21, 54, 55 or 56 writes a cell of that kind, data `0xRRGGBB`, light 0
+  (`voxel_cell`). Anchors, markers, water and lava stay out.
+- **What grows where** (`Biome::growth`): the highlands, peaceful hills, candy biomes and frontier grow the
+  blueprints the official worlds do, weighted by their counts, at their densities; the cursed vale the install's
+  undead trees, weighted as around the hub of Shadows Eve; the fae forest, permafrost, dragonfire peaks, radiant
+  ruins and saurian swamp grow blueprints of their families, ours. The sea and the two-level biome grow nothing.
+- **Where**: a grid of 24-block squares, each holding at most one decoration at a spot of its own at least 4 blocks
+  from its sides, so two spots lie 9 blocks apart or more. A square's spot grows when a draw falls under the
+  biome's density times the square's area, its blueprint drawn by weight and turned by a quarter turn drawn too.
+  It does not grow on the shore or the sea, within the spawn's plateau and ramp and the decoration's reach, or
+  where any corner of its footprint lies in another cell of the layout. A cell is convex, so the footprint lies
+  in the spot's cell, inside its zone, and the map's borders stay the ground's.
+- **How**: the origin stands in the cell above the surface; the decoration's cells fill only the air, never the
+  ground or the water, so roots stay under the ground; where two meet, the earlier square in grid order holds the
+  cell. A decoration's cells are blocks for the instance (`AdventureGround::solid`, `top_solid`), as the client
+  shows them.
+
+The ground's version names what it holds (version 2 the decorations, 3 the plants, 4 the caves and ore of section
+8, 5 their narrower mouths), and its profile id names a digest of the decorations it was given.
+
+### Plants
+
+A plant is a model cell: grass (kind 8), bushes (9), flowers, stones and pebbles (34) and reeds (106), each
+model a value of its kind, as the install's `placeable/block/smalldeco/` items name them (FACT: highlands grass
+kind 8 value 0, peaceful grass 8/10, undead grass 8/1, highlands flowers 34/0, the candy stones 34/24 and 34/25,
+and so on).
+
+- **The record** (FACT, the chunk reader `FUN_14094f170`, research/protocol-map/world.md section 2.1): a chunk's
+  tail holds its block entities, each a cell's place in the chunk (three zigzag varints, 0 to 15) and a body of a
+  length; for each, the client looks up the cell's block type, makes the type's object (its vtable +0x158) and
+  reads the body into it with the reflection reader, or skips the body when the type makes none. A model is drawn
+  from that object.
+- **The official worlds** (OBSERVED, all five goldens): all 59,787 model cells of their map columns carry a block
+  entity on their cell, and all but the 72 fishing pools' (kind 179) the empty body, the single byte `1E`. The
+  plants stand on the cell above the surface, on their biome's grass, their data bits 27 and 28 holding the four
+  turns about equally, most in the sky's light. Per block column: highlands grass 1.24 to 1.33 % and flowers 0.59
+  to 0.62 % (three worlds); peaceful grass 1.49 to 1.54 % and bushes 0.25 to 0.27 %; frontier pebbles 1.19 to
+  1.39 % and a grass of value 19 0.44 to 0.55 %; candy stones 0.26 to 0.32 % each and gumdrops 0.02 to 0.04 %;
+  the two-level biome's radiant grass and flowers 0.40 % each and its own grasses 0.21 to 0.27 %; the hub of
+  Shadows Eve's undead grass 1.3 to 2.1 %. The tundra grows none.
+- **troved** (`Biome::plants`): those plants at those shares where a capture holds the biome, the `smalldeco`
+  items of the biome elsewhere (ours). A column's own draw picks at most one; it stands above the surface but on
+  the shore, under the sea or within the spawn's plateau, a turn drawn too, light 15, and its chunk gets a block
+  entity on it with the body `1E` (`ChunkRecords::encode`, `ColumnData::set_records`). A decoration's cell takes a
+  plant's place, and its block entity goes with it. A plant is a block for the instance, as a captured column's
+  model cells are.
+
+s9 section 5 had left the tail's form UNKNOWN because it read the columns two bytes off
+(research/protocol-map/world.md section 2.2, fixed since). The old goldens' columns that the earlier redaction
+kept are whole: their model cells carry their block entities as the new capture's do.
+
+### Cost
+
+In a release build with the install's 86 decorations: a column made in 1.31 ms (0.84 bare) and encoded in 0.46 ms,
+about 1.25 KB; the decorations read from the install in about 0.1 s. The plants add a draw per block column.
+
+### Tests
+
+trove-world, synthetic: a voxel's cell and the kinds kept; placement the same every time, every footprint inside
+its zone, on the ground above the shore and away from the spawn, spots 9 blocks apart, each biome within 0.5 to 1.2
+times its density; the decorations' cells only in the air, the ground and water as without them, a column's cells
+and the cells read one by one alike, a trunk solid and the top over it; only the decorations given grow; the column
+model's block, top and encoded cell of a tree. Install-backed: every name of every biome's growth is a blueprint of
+the install that keeps cells, all of the kept kinds, within 25 blocks of its origin, and a Novice world grows them.
+Plants: each one of its biome's, above a surface not of sand, turned, in the sky's light, with its block entity
+and the empty body, and no other block entity in the column; each biome within 0.6 to 1.2 times its share; none
+on the plateau. trove-content: the records encode as the chunk reader reads them. trove-tools: the private
+measurement, which also counts the plants and the model cells' block entities, and its synthetic twin, which finds
+every decoration the ground placed in its columns, by name, and every plant with its empty block entity.
+
+## 8. Caves and ore
+
+Built on 2026-10-26 (step W6 of [worlds-plan.md](worlds-plan.md)): `trove_world::adventure::underground`, and the
+ore's drop in `trove_world::drops`. Under an adventure world's surface run caves, and the resource block lies in
+clusters.
+
+### What the official worlds hold
+
+FACT: kind 27 is the resource block (`$Block_Resource_name`, research/w3-world-data-and-content.md section 4), and
+the client registers the models of its ores by the cell's value (`FUN_140454310`, through `FUN_140453990`): 0
+common, 1 uncommon, 2 rare, 3 fire, 4 star, 5 recipe, 6 ice, 8 sky, 9 cinnabar, 10 cryptic, 11 to 22 the later
+ores, 23 to 25 the builder's box, chest and vault, 26 nitroglitterine, 27 veridium, 29 and 30 the two-level biome's
+upper and lower ores, 31 to 33 three of the highest tiers'. The install has items of nine of them,
+`item/crafting/ore_{common,uncommon,rare,fire,ice,sky,cinnabar,gl_upper,gl_lower}`.
+
+OBSERVED with the env-gated `private_underground_of_the_official_worlds` in
+`crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand on 2026-10-26 on S1, c1 and
+the capture of 2026-10-26, counts and depths only; the adventure worlds of zone levels 0, 0, 3, 5 and 12, per
+biome, a depth counted from the column's highest ground cell:
+
+- **Ore**: 0.007 to 0.028 cells per block column in the land biomes, fewer in a frontier (0.004), the spires
+  (0.002) and the neon city (0.001); at a median 14 to 30 blocks down (the two-level biome 64, its lower level),
+  at the ninetieth percentile 21 to 60; in clusters (6-connected) of a median 1 or 2 cells, at the ninetieth
+  percentile 3 to 17, the largest 9 to 67. In the worlds of level 0 all of it is common, but for cinnabar
+  (value 9) in one world's second highlands (5 %) and its spires (35 %). In the worlds of levels 3, 5 and 12,
+  63 to 75 % common, 4 to 30 % uncommon, up to 15 % rare, 1 to 28 % fire, up to 2 % star; the tundra adds 7 %
+  ice, the two-level biome 4 % of value 29 and 8 % of value 30. No ore cell carries a block entity.
+- **Caves**: covered air, an air cell under its column's highest ground cell, holds 0.6 to 10.1 % of the land
+  biomes' ground (the spires 0.1 %, the neon city 0.3 %, the two-level biome 25 %, its upper level over its
+  lower one), at a median 11 to 24 blocks down, at the ninetieth percentile 15 to 48, at light 0 in 65 to 100 %
+  of its cells. Caves, 6-connected covered air of 8 cells or more, number 3.2 to 11.6 per 10,000 block columns,
+  and 47 to 100 % of them open to the sky: one of their cells lies beside or under a cell above its column's
+  ground.
+- **Surfaces** (`private_ground_of_the_official_worlds`, the same goldens): the biome's grass tops 63 to 94 % of
+  the land biomes' columns, stone 1 to 29 % and soil up to 14 %.
+
+### What troved carves and places
+
+- **Caves** (ours): two fields of 3D value noise, two octaves each, the longest wavelengths 36 blocks across and
+  24 up; a cell under the surface is carved where the sum of their squares lies under the square of its
+  biome's radius (`Biome::caves`, 0.13 to 0.20; none in the sea and the two-level biome). The fields are sampled
+  every 4 blocks and read between the samples trilinearly, so that a column and a cell read alone agree. A cave
+  narrows to a mouth of 0.6 times its width at the surface, over the top 8 blocks, and to an end 44 blocks under
+  it, over the last 12; it stays at `y` 6 and above, and runs neither within 52 blocks of the spawn (the plateau, its ramp and 16 more) nor under a
+  column at most 3 blocks above the sea. Its cells are air of light 0. Where a tunnel meets the surface, its
+  shaft, the carved cells from the surface down to the first one left, takes the sky's light 15 (INFERRED, as the
+  air above the ground does), and no plant or decoration grows on it.
+- **Ore** (ours, shaped on the observed): a spot in each square of 12 blocks, which holds a cluster at a chance
+  of 0.32 (none in the sea), its centre 1 to 48 blocks under the surface there, its radius 0.8 to 2 blocks; a cell
+  within the radius is ore by a draw of its own at 60 %, never the surface, the floor, `y` below 4 or a cave's
+  air. The cluster's value is drawn by the world's tier and the biome (`ore_values`): common in a Novice world,
+  66 % common, 22 % uncommon, 6 % rare, 5 % fire and 1 % star above it; the tundra adds ice and the two-level
+  biome values 29 and 30 above Novice, the highlands 3 % cinnabar at every tier. The cell is kind 27, the value
+  its data, light 0.
+- **What troved's own ground measures** (the same measurements' synthetic twins, troved's columns written as a
+  session, and the unit tests): covered air 4.2 to 5.1 % of the land ground, at a median 19 to 21 blocks down;
+  3.1 to 4.9 caves per 10,000 block columns, 33 to 50 % of them open; 1.3 to 2.8 % of the land's block columns
+  open, grass on 97 to 98 % of the surfaces; ore 0.016 to 0.019 per block column at a median 22 to 25 blocks
+  down, clusters of a median 1 cell, the largest 22.
+- **The mouths** (step W7): kept wide up to the surface, the caves measured nearer the official counts (5.6 to
+  7.2 caves per 10,000 block columns, 59 to 70 % open, grass on 83 to 89 % of the surfaces), but opened 10 to
+  13 % of the land's block columns, and on the owner's rig the real client's player walked into a pit 18 blocks
+  deep 60 blocks from the spawn. The official worlds' openings are mostly hillsides (UNKNOWN by count); troved's
+  ground has few, so a mouth of 0.6 keeps the caves occasional, at the cost of fewer open ones.
+- **The drop**: breaking an ore gives its breaker one of the item of its model's name (`drops::of_cell`, called
+  by `Registry::break_block` once the block goes, through gear's `Registry::drop_loot`). That the model names the
+  item is INFERRED, and the count is ours until a capture shows a mined ore (worlds-plan.md section 4, step 7):
+  one a block. The star ore and the models without an item give nothing.
+- A cave's cells are air for the instance as for the client (`AdventureGround::solid`); under an opening a
+  column's top is its shaft's bottom (`AdventureGround::top_solid`).
+
+The ground's version is 5 (`adventure/5`).
+
+### What stays ours
+
+The carving and every rate and shape. The official caves' generator is the server's; troved matches what the
+goldens count, not their shapes. The two-level biome's overhang, and the cave harvesting layer the official zones
+name (research/w3-world-data-and-content.md section 5), stay out.
+
+### Cost
+
+In a release build with the install's 86 decorations: a column made in 1.43 ms and encoded in 0.52 ms, about
+1.8 KB. The caves' samples are kept per column, and a cell read alone costs one column's profile and its lattice
+cell's samples.
+
+### Tests
+
+trove-world, synthetic: over 144 map columns of a Master and a Novice world, caves only in the biomes that have
+them, above the floor, within their depth, away from the spawn and the shore, covered air of light 0 and shafts
+open up to the sky; ore under the surface, of a model the client knows, of the tier's values; covered air 1 to
+10 % of the land ground, ore 0.004 to 0.03 per block column, openings, and nothing grown on them; the tier's and
+biome's ore values; a cell read alone as its column holds it, down to the floor, through caves and ore; the
+spawn's ground uncarved; the column model's cave air, ore block and opening. trove-world, the registry: an ore
+broken goes to its breaker's inventory as its item, stone gives nothing. trove-tools: the private measurement and
+its synthetic twin, which finds the ore the columns hold, dark covered air at a few per cent and open caves.

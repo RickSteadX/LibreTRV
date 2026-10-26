@@ -56,6 +56,7 @@ use crate::objects::{self, MAX_WORLD_OBJECTS, ObjectSpec, ObjectView};
 use crate::progress::{KILL_XP, Progress};
 use crate::provisional;
 use crate::registry::{MobsSpawned, ToolHits};
+use crate::stats::StatSheet;
 use crate::stream::{ColumnViews, MAX_STREAM_RADIUS, StreamSettings};
 use crate::terrain::TerrainGenerator;
 use crate::wear::{BlockTool, BlockWear, OBJECT_MAX_HEALTH};
@@ -176,7 +177,7 @@ impl fmt::Debug for InstanceSetup {
 pub struct Health {
     /// Current health, at most `max`.
     pub now: f64,
-    /// Its maximum, the one the player joined with ([`crate::PlayerSeed::max_health`]).
+    /// Its maximum: stat 2 of its stats ([`crate::stats::StatSheet::max_health`]).
     pub max: f64,
     /// When it next comes back; `None` until a hit first schedules it, which counts as due.
     pub regen_at: Option<Instant>,
@@ -212,8 +213,10 @@ pub(crate) struct Player {
     pub(crate) progress: BTreeMap<ClassId, Progress>,
     /// What it holds ([`crate::inventory`]).
     pub(crate) inventory: Inventory,
-    /// The base value of its power rank ([`crate::PlayerSeed::base_power_rank`]).
-    pub(crate) base_power_rank: i64,
+    /// Its stats ([`crate::stats`]).
+    pub(crate) stats: StatSheet,
+    /// The slot types whose class inventory piece it unbound ([`crate::gear`]).
+    pub(crate) unbound: BTreeSet<i64>,
 }
 
 /// A dead player's death ([`crate::combat`]): when it died, and whether its respawn is allowed.
@@ -337,8 +340,11 @@ pub(crate) struct Arrival {
     pub(crate) progress: BTreeMap<ClassId, Progress>,
     /// What it holds ([`crate::PlayerSeed::inventory`]).
     pub(crate) inventory: Inventory,
-    /// The base value of its power rank ([`crate::PlayerSeed::base_power_rank`]).
-    pub(crate) base_power_rank: i64,
+    /// Its stats ([`crate::stats`]): built at a join, kept through a transfer.
+    pub(crate) stats: StatSheet,
+    /// The slot types whose class inventory piece it unbound ([`crate::gear`]): none at a join,
+    /// kept through a transfer.
+    pub(crate) unbound: BTreeSet<i64>,
 }
 
 /// The result of an accepted block edit.
@@ -996,7 +1002,8 @@ impl Instance {
             death: None,
             progress: arrival.progress,
             inventory: arrival.inventory,
-            base_power_rank: arrival.base_power_rank,
+            stats: arrival.stats,
+            unbound: arrival.unbound,
         };
         let mut events = vec![Outgoing::new(
             session,

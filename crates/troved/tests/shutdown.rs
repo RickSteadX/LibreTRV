@@ -41,9 +41,10 @@ async fn ready_only_after_binding_and_a_graceful_stop() {
     // A store write right before the shutdown must survive it.
     let created: WorldSummary = admin
         .call_as(&Request::WorldCreate(WorldCreateParams {
-            name: WorldName::new("last-word").unwrap(),
+            name: Some(WorldName::new("last-word").unwrap()),
             kind: WorldKind::Adventure,
             seed: Some(7),
+            tier: None,
         }))
         .await
         .unwrap();

@@ -1,0 +1,379 @@
+//! Equipping in the registry (docs/gear-plan.md step 8): the equip requests by the authority's
+//! rules, what they move, bind and add to the stats, and what they refuse. Every value is made up.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use trove_content::tables::{
+    ClassGear, Equip, Gear, ItemCatalog, ItemDef, PowerRankTable, StatRoll, item_rarity, item_type,
+    slot_type,
+};
+use trove_store::Store;
+use trove_world::gear::roll;
+use trove_world::inventory::{class_slot, global_slot};
+use trove_world::{
+    ClassId, ContainerKind, EquipRefusal, InventoryRefusal, ItemData, ItemStack, PlayerSeed,
+    SessionId, WorldEvent,
+};
+
+use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
+
+const HAT: &str = "equipment/zq_hat";
+const SHADOW_HAT: &str = "equipment/zq_shadow_hat";
+const SWORD: &str = "equipment/zq_sword";
+const BOW: &str = "equipment/zq_bow";
+const POTION: &str = "item/zq_potion";
+
+fn gear_def(path: &str, rarity: i64, kind: i64, slot: i64) -> ItemDef {
+    ItemDef {
+        category: "Equipment".into(),
+        rarity,
+        item_type: kind,
+        equip: Some(Equip {
+            slot_type: slot,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: vec![StatRoll {
+                stat: 2,
+                boosts: 0,
+                value: 0.0,
+                top: 0.0,
+            }],
+            effects: String::new(),
+        }),
+        ..ItemDef::new(path)
+    }
+}
+
+/// The default class, a new player's.
+fn first_class() -> ClassId {
+    content().classes.default_class().unwrap()
+}
+
+/// A harness whose content has a common hat, a Shadow hat, a sword the first class wields, a bow
+/// it does not, a potion, and the common and Shadow1 power ranks; the first class's armor follows
+/// the square root of its health.
+fn harness() -> Harness {
+    let base = content();
+    let key = base.classes.get(first_class()).unwrap().key.clone();
+    let items = ItemCatalog::from_items(vec![
+        gear_def(HAT, item_rarity::COMMON, item_type::HAT, slot_type::HAT),
+        gear_def(
+            SHADOW_HAT,
+            item_rarity::SHADOW1,
+            item_type::HAT,
+            slot_type::HAT,
+        ),
+        gear_def(
+            SWORD,
+            item_rarity::COMMON,
+            item_type::WEAPON_MELEE,
+            slot_type::WEAPON,
+        ),
+        gear_def(
+            BOW,
+            item_rarity::COMMON,
+            item_type::WEAPON_BOW,
+            slot_type::WEAPON,
+        ),
+        ItemDef {
+            category: "Items".into(),
+            stackable: true,
+            ..ItemDef::new(POTION)
+        },
+    ]);
+    let class = ClassGear {
+        item_types: vec![item_type::WEAPON_MELEE],
+        armor: vec![trove_content::tables::ArmorStat {
+            kind: "EquippedStats".into(),
+            profession: String::new(),
+            stat: 2,
+            mode: 1,
+            factor: 0.125,
+            weapon_types: Vec::new(),
+        }],
+        ..ClassGear::default()
+    };
+    let content = Arc::new(
+        Arc::unwrap_or_clone(base)
+            .with_items(items)
+            .with_class_gear(BTreeMap::from([(key, class)]))
+            .with_power_ranks(PowerRankTable {
+                rows: BTreeMap::from([(1, 1), (8, 55)]),
+            }),
+    );
+    let factory = flat_worlds(&content.blocks);
+    Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory))
+}
+
+/// The global slot of the first class's slot of `slot_type`.
+fn worn(slot_type: i64) -> i64 {
+    let at = class_slot(first_class().0 as usize, slot_type).unwrap();
+    global_slot(ContainerKind::Class, at).unwrap()
+}
+
+/// The global slot of bag slot `at`.
+fn bag(at: usize) -> i64 {
+    global_slot(ContainerKind::Adventure, at).unwrap()
+}
+
+/// Alice in the hub at 1,600 base health with a rolled common hat in her bag's first slot, and
+/// Bob beside her: her entity and account.
+fn alice_and_bob(t: &mut Harness) -> (trove_world::EntityId, trove_store::AccountId) {
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    let entity = joined_entity(
+        &t.registry
+            .join_hub(
+                &mut t.store,
+                SessionId(1),
+                PlayerSeed::new(alice).with_max_health(1600.0),
+            )
+            .unwrap(),
+        1,
+    );
+    t.join(2, bob);
+    let def = t.registry.content().items.get(HAT).unwrap().clone();
+    let hat = roll(&def, item_rarity::COMMON, 0, 5).unwrap();
+    t.registry
+        .grant_items(
+            &mut t.store,
+            alice,
+            &[ItemStack::new(HAT, 1).with_data(ItemData::Gear(hat))],
+            &[],
+        )
+        .unwrap();
+    (entity, alice)
+}
+
+#[test]
+fn an_equip_moves_binds_and_adds_its_stats_for_every_player() {
+    let mut t = harness();
+    let (alice, _) = alice_and_bob(&mut t);
+    // The armor follows the square root of 1,600 health: 5.
+    let stats = t.registry.stats(SessionId(1)).unwrap();
+    assert_eq!(stats.value(44), 5.0);
+    let before = t.registry.inventory(SessionId(1)).unwrap().clone();
+    let id_in_bag = before.at_global(bag(0)).unwrap().item.id;
+
+    let events = t.registry.equip(SessionId(1), bag(0)).unwrap();
+    assert_eq!(recipients(&events), [1, 2].into());
+    let own = to(&events, 1);
+    let WorldEvent::EquipmentChanged {
+        player,
+        update,
+        bindings,
+        stats,
+    } = &own[0]
+    else {
+        panic!("no equipment change: {own:?}");
+    };
+    assert_eq!(*player, alice);
+    assert_eq!(bindings, &[(slot_type::HAT, worn(slot_type::HAT))]);
+    // The bag slot emptied and the hat slot filled, under a new id.
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert!(inventory.at_global(bag(0)).is_none());
+    let hat = inventory.at_global(worn(slot_type::HAT)).unwrap();
+    assert_eq!(hat.item.prefab, HAT);
+    assert_ne!(hat.item.id, id_in_bag);
+    let containers: Vec<ContainerKind> = update.changes.iter().map(|c| c.container).collect();
+    assert_eq!(containers, [ContainerKind::Adventure, ContainerKind::Class]);
+    // Its health roll and its power rank under `Hat`, and the armor again; Bob sees the same.
+    let labels: Vec<&str> = stats.added.iter().map(|(_, m)| m.label.as_str()).collect();
+    assert!(labels.contains(&"Hat") && labels.contains(&"ArmorMods"));
+    assert_eq!(
+        own.last(),
+        Some(&WorldEvent::PowerRankChanged {
+            player: alice,
+            power_rank: 16
+        })
+    );
+    let seen = to(&events, 2);
+    assert!(
+        matches!(&seen[..], [WorldEvent::EquipmentChanged { bindings: b, .. }] if b == bindings)
+    );
+    let sheet = t.registry.stats(SessionId(1)).unwrap();
+    assert!(sheet.value(2) > 1600.0);
+    assert!(sheet.value(44) > 5.0);
+}
+
+#[test]
+fn a_second_piece_swaps_with_the_first_and_both_get_new_ids() {
+    let mut t = harness();
+    let (_, alice) = alice_and_bob(&mut t);
+    t.registry.equip(SessionId(1), bag(0)).unwrap();
+    let first = t
+        .registry
+        .inventory(SessionId(1))
+        .unwrap()
+        .at_global(worn(slot_type::HAT))
+        .unwrap()
+        .item
+        .id;
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(HAT, 1)], &[])
+        .unwrap();
+    t.registry.equip(SessionId(1), bag(0)).unwrap();
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let back = inventory.at_global(bag(0)).unwrap();
+    let worn_now = inventory.at_global(worn(slot_type::HAT)).unwrap();
+    assert_eq!(back.item.prefab, HAT);
+    assert!(
+        matches!(back.item.data, ItemData::Gear(_)),
+        "the first, rolled hat came back"
+    );
+    assert_eq!(worn_now.item.data, ItemData::Plain);
+    assert_ne!(back.item.id, first);
+    // The rolled hat's health goes; the plain one's power rank, the same 1, stays: 15 and 1.
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(16));
+    assert_eq!(t.registry.stats(SessionId(1)).unwrap().value(2), 1600.0);
+}
+
+#[test]
+fn the_rules_refuse_and_nothing_changes() {
+    let mut t = harness();
+    let (_, alice) = alice_and_bob(&mut t);
+    t.registry
+        .grant_items(
+            &mut t.store,
+            alice,
+            &[
+                ItemStack::new(SHADOW_HAT, 1),
+                ItemStack::new(BOW, 1),
+                ItemStack::new(POTION, 3),
+                ItemStack::new(SWORD, 1),
+            ],
+            &[],
+        )
+        .unwrap();
+    let before = t.registry.inventory(SessionId(1)).unwrap().clone();
+    // A Shadow hat at level 1, a bow the class does not wield, a potion, an empty slot.
+    assert_eq!(
+        t.registry.equip(SessionId(1), bag(1)),
+        Err(EquipRefusal::Level { needs: 10 })
+    );
+    assert_eq!(
+        t.registry.equip(SessionId(1), bag(2)),
+        Err(EquipRefusal::WrongType)
+    );
+    assert_eq!(
+        t.registry.equip(SessionId(1), bag(3)),
+        Err(EquipRefusal::NoPlace)
+    );
+    assert_eq!(
+        t.registry.equip(SessionId(1), bag(40)),
+        Err(EquipRefusal::NoItem)
+    );
+    assert_eq!(t.registry.inventory(SessionId(1)), Some(&before));
+    // The sword is the class's: it equips.
+    assert!(t.registry.equip(SessionId(1), bag(4)).is_ok());
+    // An unequip of a piece not bound, and of one in no class slot.
+    assert_eq!(
+        t.registry.unequip(SessionId(1), bag(0)),
+        Err(EquipRefusal::NotBound)
+    );
+    assert_eq!(
+        t.registry.unequip_and_remove(SessionId(1), bag(0)),
+        Err(EquipRefusal::NoPlace)
+    );
+}
+
+#[test]
+fn an_unequip_unbinds_in_place_and_a_remove_returns_the_piece_to_the_bag() {
+    let mut t = harness();
+    let (alice, _) = alice_and_bob(&mut t);
+    t.registry.equip(SessionId(1), bag(0)).unwrap();
+    let hat_slot = worn(slot_type::HAT);
+    let id = t
+        .registry
+        .inventory(SessionId(1))
+        .unwrap()
+        .at_global(hat_slot)
+        .unwrap()
+        .item
+        .id;
+    // Unbound: it stays, with its id; its binding and stats go.
+    let events = t.registry.unequip(SessionId(1), hat_slot).unwrap();
+    let own = to(&events, 1);
+    assert!(matches!(
+        &own[0],
+        WorldEvent::EquipmentChanged { update, bindings, stats, .. }
+            if update.is_empty() && bindings == &[(slot_type::HAT, -1)] && !stats.removed.is_empty()
+    ));
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(15));
+    assert_eq!(
+        t.registry
+            .inventory(SessionId(1))
+            .unwrap()
+            .at_global(hat_slot)
+            .unwrap()
+            .item
+            .id,
+        id
+    );
+    assert!(
+        t.registry
+            .unbound_gear(SessionId(1))
+            .unwrap()
+            .contains(&slot_type::HAT)
+    );
+    // Equipped again where it is: bound, no move.
+    let events = t.registry.equip(SessionId(1), hat_slot).unwrap();
+    assert!(matches!(
+        &to(&events, 1)[0],
+        WorldEvent::EquipmentChanged { update, bindings, .. }
+            if update.is_empty() && bindings == &[(slot_type::HAT, hat_slot)]
+    ));
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(16));
+    // Removed: back in the bag under a new id, the slot empty and unbound.
+    let events = t
+        .registry
+        .unequip_and_remove(SessionId(1), hat_slot)
+        .unwrap();
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert!(inventory.at_global(hat_slot).is_none());
+    let back = inventory.at_global(bag(0)).unwrap();
+    assert_eq!(back.item.prefab, HAT);
+    assert_ne!(back.item.id, id);
+    assert!(matches!(
+        &to(&events, 1)[0],
+        WorldEvent::EquipmentChanged { player, bindings, .. }
+            if *player == alice && bindings == &[(slot_type::HAT, -1)]
+    ));
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(15));
+}
+
+#[test]
+fn a_full_bag_keeps_the_piece_worn() {
+    let mut t = harness();
+    let (_, alice) = alice_and_bob(&mut t);
+    t.registry.equip(SessionId(1), bag(0)).unwrap();
+    let size = t
+        .registry
+        .inventory(SessionId(1))
+        .unwrap()
+        .container(ContainerKind::Adventure)
+        .unwrap()
+        .len();
+    let fill: Vec<ItemStack> = (0..size).map(|_| ItemStack::new(HAT, 1)).collect();
+    t.registry
+        .grant_items(&mut t.store, alice, &fill, &[])
+        .unwrap();
+    assert_eq!(
+        t.registry
+            .unequip_and_remove(SessionId(1), worn(slot_type::HAT)),
+        Err(EquipRefusal::Inventory(InventoryRefusal::NoRoom))
+    );
+    assert!(
+        t.registry
+            .inventory(SessionId(1))
+            .unwrap()
+            .at_global(worn(slot_type::HAT))
+            .is_some()
+    );
+}

@@ -52,6 +52,13 @@ world:
   # ...); knight by default. Classes are owned: a player gets the others by buying them on the
   # store's class page, which troved builds from its class table with every class at 0 credits.
   starter_class: knight
+  # The base stats every player gets (its stats component's base array), the troveps-base-stats/1
+  # file `trovecap base-stats` cut from a redacted capture: the one array the official server gave
+  # every player. Without it troved uses its own, which differs from the official one in 18 stats
+  # (maximum health, the regenerations, critical chance and damage, movement speed, jump, magic
+  # find, lasermancy and others; docs/gear-plan.md step 8a). The file comes from a private
+  # capture: keep it 0600 as trovecap writes it.
+  # base_stats: /var/lib/troved/hub-world.base-stats.jsonl
   # The spawn templates that `trovecap spawn-templates` cut from a redacted capture. troved no
   # longer copies them: an admin's `!spawn` (admin.chat_accounts) builds each mob's birth from its
   # prefab in the install, with or without this key. A file named here is still loaded and

@@ -9,15 +9,18 @@ use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use trove_admin::{
-    AUDIT_TAIL_MAX, AccountRef, AreaId, ChatChannel, ChatText, ClassName, DEFAULT_SOCKET_PATH,
-    DisplayName, Emote, EntityRef, GlyphAccountId, InvalidValue, MergeMode, MobName,
-    PUPPET_SPAWN_MAX, PendingToken, PuppetAction, WorldKind, WorldName, WorldRef,
+    AUDIT_TAIL_MAX, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName,
+    DEFAULT_SOCKET_PATH, DisplayName, Emote, EntityRef, GEAR_LEVEL_MAX, GEM_LEVEL_MAX,
+    GEM_TIER_MAX, GRANT_MAX, GlyphAccountId, InvalidValue, MergeMode, MobName, PUPPET_SPAWN_MAX,
+    PendingToken, PrefabPath, PuppetAction, RARITY_MAX, WorldKind, WorldName, WorldRef,
 };
 
 const AFTER_HELP: &str = "\
 ACCOUNT is a local account id (3, or '#3' quoted for the shell) or, failing that, the account's
 display name (matched without regard to case; quote it if it has spaces), WORLD a world id or name,
-PUPPET a puppet id from `puppet add` or `puppet list`.
+PUPPET a puppet id from `puppet add` or `puppet list`, PREFAB an item's prefab path below prefabs/
+without the extension (placeable/block/primal/yellow), CONTAINER one of bag, build, class, currency,
+geode, discovery, modules, gems, chest1 to chest6, deleted, overflow.
 
 Exit codes: 0 success, 1 RPC error or import apply not confirmed, 2 usage error,
 3 cannot connect to troved.";
@@ -63,9 +66,118 @@ pub enum Command {
     /// Run puppets: players troved runs itself, for tests (in memory only).
     #[command(subcommand)]
     Puppet(PuppetCommand),
+    /// Give, take and list a player's items (a player in a world sees a change at once).
+    #[command(subcommand)]
+    Item(ItemCommand),
+    /// Give a player gear.
+    #[command(subcommand)]
+    Gear(GearCommand),
+    /// Give a player gems.
+    #[command(subcommand)]
+    Gem(GemCommand),
     /// Read the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
+}
+
+/// `item` verbs.
+#[derive(Debug, Subcommand)]
+pub enum ItemCommand {
+    /// Give a player items, into the container their category names, all or nothing.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The item's prefab.
+        #[arg(value_parser = quiet::<PrefabPath>())]
+        prefab: PrefabPath,
+        /// How many.
+        #[arg(
+            default_value_t = 1,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(GRANT_MAX))
+        )]
+        count: u32,
+    },
+    /// Take items from a slot of a player's for good.
+    Remove {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The container.
+        #[arg(value_parser = quiet::<ContainerName>())]
+        container: ContainerName,
+        /// The slot, from 0.
+        slot: u32,
+        /// How many; the whole stack without it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        count: Option<u32>,
+    },
+    /// List what a player holds.
+    List {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+}
+
+/// `gear` verbs.
+#[derive(Debug, Subcommand)]
+pub enum GearCommand {
+    /// Give a player a piece of gear rolled at a rarity and a level (troved's ranges).
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The equipment prefab.
+        #[arg(value_parser = quiet::<PrefabPath>())]
+        prefab: PrefabPath,
+        /// The rarity: 0 Common, 1 Uncommon, 2 Rare, 3 Epic, 4 Legendary, 5 Relic, 6
+        /// Resplendent, 7 to 11 Shadow1 to 5, 12 to 21 Radiant and Stellar, 22 to 26 Crystal,
+        /// 27 to 31 Mystic.
+        #[arg(
+            long,
+            value_name = "R",
+            value_parser = clap::value_parser!(u32).range(0..=i64::from(RARITY_MAX))
+        )]
+        rarity: u32,
+        /// The level.
+        #[arg(
+            long,
+            value_name = "L",
+            default_value_t = 0,
+            value_parser = clap::value_parser!(u32).range(0..=i64::from(GEAR_LEVEL_MAX))
+        )]
+        level: u32,
+    },
+}
+
+/// `gem` verbs.
+#[derive(Debug, Subcommand)]
+pub enum GemCommand {
+    /// Give a player a gem of a tier and a level (its stats come with gear step 11).
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The gem prefab.
+        #[arg(value_parser = quiet::<PrefabPath>())]
+        prefab: PrefabPath,
+        /// The tier; the prefab's when left out.
+        #[arg(
+            long,
+            value_name = "T",
+            value_parser = clap::value_parser!(u32).range(0..=i64::from(GEM_TIER_MAX))
+        )]
+        tier: Option<u32>,
+        /// The level, from 1 to the tier's highest.
+        #[arg(
+            long,
+            value_name = "L",
+            default_value_t = 1,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(GEM_LEVEL_MAX))
+        )]
+        level: u32,
+    },
 }
 
 /// `account` verbs.
@@ -197,16 +309,31 @@ pub enum IncludeArg {
 pub enum WorldCommand {
     /// List worlds.
     List,
-    /// Create a world.
+    /// Create a world: a named one of a kind, or the adventure world of a tier, made from the
+    /// tier's recipe and named after it.
     Create {
-        /// Unique world name (letters, digits, '-', '_'; starts with a letter).
-        name: WorldName,
-        /// Hub or adventure world.
-        #[arg(long, value_enum)]
-        kind: KindArg,
+        /// Unique world name (letters, digits, '-', '_'; starts with a letter); left out with
+        /// --tier.
+        #[arg(required_unless_present = "tier", conflicts_with = "tier")]
+        name: Option<WorldName>,
+        /// Hub or adventure world (adventure with --tier).
+        #[arg(long, value_enum, required_unless_present = "tier")]
+        kind: Option<KindArg>,
         /// Generation seed (troved picks one when omitted).
         #[arg(long)]
         seed: Option<u64>,
+        /// The tier, 0 (Novice) to 15 (Uber 12): one world per tier.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=15))]
+        tier: Option<u8>,
+    },
+    /// Send an account's next logins straight to a world, until troved restarts (for tests;
+    /// without a world, back to the hub).
+    Assign {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// World id or name; the hub when omitted.
+        world: Option<WorldRef>,
     },
     /// Discard every block edit of a world. Requires --yes.
     Reset {
@@ -428,6 +555,12 @@ pub enum ActionArg {
         #[arg(value_name = "BLOCKS", default_value_t = 6.0)]
         radius: f32,
     },
+    /// Equip the first piece of a prefab it holds, as a player's equip.
+    Equip {
+        /// The piece's prefab.
+        #[arg(value_name = "PREFAB", value_parser = quiet::<PrefabPath>())]
+        prefab: PrefabPath,
+    },
 }
 
 impl From<ActionArg> for PuppetAction {
@@ -458,6 +591,7 @@ impl From<ActionArg> for PuppetAction {
             ActionArg::Emote { emote } => Self::Emote { emote },
             ActionArg::Class { class } => Self::Class { class },
             ActionArg::Wander { radius } => Self::Wander { radius },
+            ActionArg::Equip { prefab } => Self::Equip { prefab },
         }
     }
 }
@@ -770,6 +904,12 @@ mod tests {
         assert_eq!(
             action(&["wander"]).unwrap(),
             ActionArg::Wander { radius: 6.0 }
+        );
+        assert_eq!(
+            action(&["equip", "equipment/zq_hat"]).unwrap(),
+            ActionArg::Equip {
+                prefab: PrefabPath::new("equipment/zq_hat").unwrap()
+            }
         );
         // A refused line or emote is not echoed back.
         for bad in [

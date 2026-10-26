@@ -1,17 +1,44 @@
-//! A player's stats and power rank (the gear plan's seam with the worlds work, docs/gear-plan.md;
+//! A player's stats and power rank (docs/gear-plan.md step 7, the seam with the worlds work;
 //! docs/research/gear-items.md sections 7 and 8).
 //!
 //! The client computes a player's stats from its stats component 0x0E: a base array of
-//! [`STAT_COUNT`] values and the modifiers the authority writes, applied by operation (FACT,
-//! docs/research/protocol-map/alive-and-stats.md section 3.2). The power rank it shows, and the one
-//! the atlas locks worlds by, is stat [`POWER_RANK`]: the sum of the power rank modifiers, one per
-//! source (the class level, the equipped items, the gems, the collections, mastery), each from the
-//! install's power rank table (FACT, `FUN_1408146d0`, `FUN_1408142c0`). Until gear step 7 troved
-//! writes none of them, so the power rank its players' clients show is the base value of stat 25
-//! that troved sends, which the host gives each player's seed
-//! ([`crate::PlayerSeed::base_power_rank`]).
+//! [`STAT_COUNT`] values (field 0), the modifiers the authority writes (field 1, a map), applied by
+//! operation and filtered by the context mask (field 5) (FACT, `FUN_1408f35b0`,
+//! docs/research/protocol-map/alive-and-stats.md section 3.2). A [`StatSheet`] is the same: the
+//! base, the modifiers under the keys the player's client knows them by, and the context, and
+//! [`StatSheet::value`] is the client's recompute. The power rank the HUD, the character sheet and
+//! the world locks show is stat [`POWER_RANK`] as an integer (FACT, `FUN_1408146d0`,
+//! `FUN_1408f2590`); its base is 0 officially, so it is the sum of the power rank modifiers, one
+//! per source ([`power_rank_modifier`]).
+//!
+//! The sources troved writes, each under its own [`Source`] (the modifiers keep the labels the
+//! official server gave them):
+//!
+//! | Source | Label | Modifiers | FACT |
+//! |---|---|---|---|
+//! | [`Source::Class`] | `classmods` | the class file's stat records of every level up to the active class's ([`trove_content::tables::ClassGear`]) and 15 × the level in power rank | `FUN_140645890`, `FUN_140644b20`, `FUN_140814bd0` |
+//! | [`Source::Equipment`] | the slot type's name (`Hat`, `Face`, `Ring`, `Weapon`, `PVPBanner`, `Edible`) | each gear piece in the active class's six class inventory slots: its 0x82 field 1 and its power rank ([`item_modifiers`]) | `FUN_1407c13f0`, `FUN_140760d30`, `FUN_14078aa90` |
+//! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: troved's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
+//!
+//! The context is the world's bits, 1 in every troved world (no combat mode, not a Discovery nor
+//! a Delve world; FACT, `FUN_1408f5f70`, which the client applies when its player joins a world),
+//! and bit 3 while the active class is owned (FACT, `FUN_140645890`), which collection bonuses
+//! need ([`context`]). Not written yet: the gems' `GEM_USER_STATS` (gear step 11: no gem is
+//! socketed before it), subclasses' `subclassmods`, mastery (none, the owner's decision 6),
+//! `ArmorMods` (stat 44), and the bar items' (the abilities, the mount, magrider and wings carry no
+//! 0x82 modifier nor power rank key in 103-457, FACT, the install).
 
-use crate::events::SessionId;
+use std::collections::{BTreeMap, BTreeSet};
+
+use trove_content::tables::{
+    ArmorStat, ClassGear, CollectionBonus, ItemDef, Modifier, PowerRankTable, StatRoll, slot_type,
+};
+
+use crate::class::ClassId;
+use crate::events::{Outgoing, SessionId, WorldEvent};
+use crate::gear::GEAR_TYPES;
+use crate::inventory::{ContainerKind, Inventory, ItemData, class_slot};
+use crate::progress::Progress;
 use crate::registry::Registry;
 
 /// The stats of the base array, 0x0E field 0 (FACT, `FUN_1408f5c90` resizes it to 47).
@@ -20,18 +47,800 @@ pub const STAT_COUNT: usize = 47;
 /// The power rank's stat (FACT, `FUN_1408146d0`).
 pub const POWER_RANK: usize = 25;
 
-impl Registry {
-    /// The power rank of `session`'s player as its client computes it from what it is sent, stat
-    /// [`POWER_RANK`]; `None` when it is in no world.
-    ///
-    /// The contract for worlds' admission, which holds from gear step 7 on as well: read it when a
-    /// player joins or transfers to a world whose tier asks for a power rank, and again on
-    /// [`crate::WorldEvent::PowerRankChanged`]. Until step 7 it is the player's base
-    /// ([`crate::PlayerSeed::base_power_rank`], troved's base stats' stat 25) and never changes;
-    /// from step 7 it is the sum of the power rank modifiers troved writes for what the player
-    /// has, and the event follows each change.
+/// The maximum health's stat (FACT, `FUN_1408c0ff0`).
+pub const MAX_HEALTH: usize = 2;
+
+/// The maximum energy's stat, `MaxEnergy` (FACT, the stat names of `FUN_140873600`).
+pub const MAX_ENERGY: usize = 3;
+
+/// The class progression's label (FACT, `FUN_140645890`).
+pub const CLASS_LABEL: &str = "classmods";
+
+/// A power rank modifier's flags (FACT, `FUN_1408142c0`).
+pub const POWER_RANK_FLAGS: i64 = 0x33;
+
+/// The context bit of an owned active class, and the flag that makes a modifier need it: the
+/// collection bonuses carry it (FACT, `FUN_140645890`, `FUN_14064dfe0`).
+pub const OWNED_CLASS: i64 = 8;
+
+/// The context bits of a troved world: 1 (FACT, `FUN_1408f5f70`: no combat mode, neither a
+/// Discovery nor a Delve world).
+pub const WORLD_CONTEXT: i64 = 1;
+
+/// The stats every context counts (FACT, `FUN_140873970`).
+const ACCOUNT_WIDE: [usize; 14] = [17, 21, 23, 25, 28, 29, 30, 32, 33, 34, 35, 36, 38, 41];
+
+/// The bound of every running value (FACT, `FUN_1408f35b0`).
+const BOUND: f32 = 1e9;
+
+/// The context bit of a PvP world.
+const PVP: i64 = 2;
+
+/// A modifier flag: applies only outside PvP (bit 7, while the context lacks bit 1).
+const NOT_IN_PVP: i64 = 0x80;
+
+/// A modifier flag: applies in the second stage (bit 6).
+const STAGE_B: i64 = 0x40;
+
+/// The operations of a modifier's field 1 (FACT, `FUN_1408f35b0`).
+pub mod op {
+    /// Adds to `1 +` the sum's factor.
+    pub const MULTIPLY_SUM: i64 = 0;
+    /// Adds.
+    pub const ADD: i64 = 1;
+    /// Sets, the smallest of several.
+    pub const SET: i64 = 2;
+    /// Drops the modifiers of the same stat and label.
+    pub const NULLIFY: i64 = 3;
+    /// Multiplies.
+    pub const MULTIPLY: i64 = 4;
+    /// A floor, the largest of several.
+    pub const MINIMUM: i64 = 5;
+    /// A ceiling, the smallest of several.
+    pub const MAXIMUM: i64 = 6;
+}
+
+/// Where a group of modifiers comes from: the sheet replaces a source's modifiers as a whole
+/// (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Source {
+    /// The class progression.
+    Class,
+    /// The gear piece in the active class's slot of this slot type.
+    Equipment(i64),
+    /// What the host grants (troved: the collection bonuses).
+    Bonuses,
+    /// The armor stat, which follows the others ([`armor_modifiers`]).
+    Armor,
+}
+
+/// What a change of a sheet changed, for the player's 0x0E delta: the keys of field 1 it removed
+/// and the entries it added, and the context when it changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatChange {
+    /// The removed keys, in key order.
+    pub removed: Vec<u64>,
+    /// The added entries, in key order.
+    pub added: Vec<(u64, Modifier)>,
+    /// The context mask, field 5, when it changed.
+    pub context: Option<i64>,
+    /// How many modifiers the sheet holds after the change, the map's count.
+    pub size: usize,
+}
+
+impl StatChange {
+    /// Whether nothing changed.
     #[must_use]
-    pub fn power_rank(&self, session: SessionId) -> Option<i64> {
-        self.player(session).map(|player| player.base_power_rank)
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty() && self.context.is_none()
+    }
+
+    /// This change followed by `later`.
+    fn merge(&mut self, later: Self) {
+        for key in later.removed {
+            if let Some(at) = self.added.iter().position(|(added, _)| *added == key) {
+                self.added.remove(at);
+            } else {
+                self.removed.push(key);
+            }
+        }
+        self.added.extend(later.added);
+        self.removed.sort_unstable();
+        self.added.sort_by_key(|(key, _)| *key);
+        self.context = later.context.or(self.context);
+        self.size = later.size;
     }
 }
+
+/// A player's stats (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatSheet {
+    base: [f32; STAT_COUNT],
+    modifiers: BTreeMap<u64, Modifier>,
+    sources: BTreeMap<Source, Vec<u64>>,
+    next_key: u64,
+    context: i64,
+}
+
+impl StatSheet {
+    /// The context mask's class default (FACT, the schema's default of 0x0E field 5).
+    pub const DEFAULT_CONTEXT: i64 = 0x33;
+
+    /// A sheet of `base` with no modifier and the default context.
+    #[must_use]
+    pub fn new(base: [f32; STAT_COUNT]) -> Self {
+        Self {
+            base,
+            modifiers: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            next_key: 0,
+            context: Self::DEFAULT_CONTEXT,
+        }
+    }
+
+    /// The base array.
+    #[must_use]
+    pub fn base(&self) -> &[f32; STAT_COUNT] {
+        &self.base
+    }
+
+    /// The modifiers, by the key the player's client holds each under.
+    #[must_use]
+    pub fn modifiers(&self) -> &BTreeMap<u64, Modifier> {
+        &self.modifiers
+    }
+
+    /// The context mask.
+    #[must_use]
+    pub fn context(&self) -> i64 {
+        self.context
+    }
+
+    /// Replaces `source`'s modifiers with `modifiers`, merged as the authority's adder merges them
+    /// ([`merged`]), under fresh keys; nothing changes when they are the ones it holds. The keys
+    /// of the other sources stay.
+    pub fn set(&mut self, source: Source, modifiers: Vec<Modifier>) -> StatChange {
+        let modifiers = merged(modifiers);
+        let held: Vec<&Modifier> = self
+            .sources
+            .get(&source)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.modifiers.get(key))
+            .collect();
+        if held.len() == modifiers.len() && held.iter().zip(&modifiers).all(|(a, b)| *a == b) {
+            return self.unchanged();
+        }
+        let removed = self.sources.remove(&source).unwrap_or_default();
+        for key in &removed {
+            self.modifiers.remove(key);
+        }
+        let mut added = Vec::with_capacity(modifiers.len());
+        for modifier in modifiers {
+            let key = self.next_key;
+            self.next_key += 1;
+            self.modifiers.insert(key, modifier.clone());
+            added.push((key, modifier));
+        }
+        if !added.is_empty() {
+            self.sources
+                .insert(source, added.iter().map(|(key, _)| *key).collect());
+        }
+        StatChange {
+            removed,
+            added,
+            context: None,
+            size: self.modifiers.len(),
+        }
+    }
+
+    /// Sets the context mask.
+    pub fn set_context(&mut self, context: i64) -> StatChange {
+        if context == self.context {
+            return self.unchanged();
+        }
+        self.context = context;
+        StatChange {
+            context: Some(context),
+            ..self.unchanged()
+        }
+    }
+
+    fn unchanged(&self) -> StatChange {
+        StatChange {
+            size: self.modifiers.len(),
+            ..StatChange::default()
+        }
+    }
+
+    /// Whether `modifier` counts for `stat` in this sheet's context (FACT, `FUN_1408f35b0` step
+    /// 3).
+    fn applies(&self, stat: usize, modifier: &Modifier) -> bool {
+        let flags = modifier.flags;
+        let ctx = self.context;
+        if flags & OWNED_CLASS != 0 && ctx & OWNED_CLASS == 0 {
+            return false;
+        }
+        if flags & NOT_IN_PVP != 0 && ctx & PVP != 0 {
+            return false;
+        }
+        ctx & flags & !OWNED_CLASS != 0 || ACCOUNT_WIDE.contains(&stat)
+    }
+
+    /// Stat `stat` as the client computes it (FACT, `FUN_1408f35b0`; docs/research/protocol-map/
+    /// alive-and-stats.md section 3.2): the base, then the modifiers that count, the first stage's
+    /// adds, factors and sums, the floor and ceiling, a set, then the second stage's. Delve's
+    /// depth scaling and field 3's providers are left out: troved has no Delve world and sends no
+    /// provider. 0 for a stat past the array.
+    #[must_use]
+    pub fn value(&self, stat: usize) -> f32 {
+        let Some(&base) = self.base.get(stat) else {
+            return 0.0;
+        };
+        let stat_number = i64::try_from(stat).unwrap_or(i64::MAX);
+        let counted: Vec<&Modifier> = self
+            .modifiers
+            .values()
+            .filter(|m| m.stat == stat_number && self.applies(stat, m))
+            .collect();
+        let nullified: Vec<&str> = counted
+            .iter()
+            .filter(|m| m.op == op::NULLIFY)
+            .map(|m| m.label.as_str())
+            .collect();
+        let bound = |v: f32| v.clamp(-BOUND, BOUND);
+        let mut a = Stage::new(bound(base));
+        let mut b = Stage::new(0.0);
+        let mut floor: Option<f32> = None;
+        let mut ceiling: Option<f32> = None;
+        let mut set: Option<f32> = None;
+        for m in counted {
+            if m.op != op::NULLIFY && nullified.contains(&m.label.as_str()) {
+                continue;
+            }
+            let amount = m.amount + m.added;
+            let stage = if m.flags & STAGE_B == 0 {
+                &mut a
+            } else {
+                &mut b
+            };
+            match m.op {
+                op::ADD => stage.add = bound(stage.add + amount),
+                op::MULTIPLY => stage.mul = bound(stage.mul * amount),
+                op::MULTIPLY_SUM => stage.sum = bound(stage.sum + amount),
+                op::SET => set = Some(set.map_or(amount, |s| s.min(amount))),
+                op::MINIMUM => floor = Some(floor.map_or(amount, |f| f.max(amount))),
+                op::MAXIMUM => ceiling = Some(ceiling.map_or(amount, |c| c.min(amount))),
+                _ => {}
+            }
+        }
+        let limit = |v: f32| {
+            let v = floor.map_or(v, |f| v.max(f));
+            ceiling.map_or(v, |c| v.min(c))
+        };
+        let mut v = limit(bound(a.add * a.mul * a.sum));
+        if let Some(set) = set {
+            v = set;
+        }
+        limit(bound((v + b.add) * b.mul * b.sum))
+    }
+
+    /// Every stat ([`StatSheet::value`]).
+    #[must_use]
+    pub fn values(&self) -> [f32; STAT_COUNT] {
+        std::array::from_fn(|stat| self.value(stat))
+    }
+
+    /// Stat `stat` as the client's integer getter gives it: `floor(v + 0.5)` (FACT,
+    /// `FUN_1408f2590`).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn integer(&self, stat: usize) -> i64 {
+        (self.value(stat) + 0.5).floor() as i64
+    }
+
+    /// The power rank: stat [`POWER_RANK`] as an integer.
+    #[must_use]
+    pub fn power_rank(&self) -> i64 {
+        self.integer(POWER_RANK)
+    }
+
+    /// The maximum health, stat [`MAX_HEALTH`].
+    #[must_use]
+    pub fn max_health(&self) -> f64 {
+        f64::from(self.value(MAX_HEALTH))
+    }
+
+    /// The maximum energy, stat [`MAX_ENERGY`].
+    #[must_use]
+    pub fn max_energy(&self) -> f32 {
+        self.value(MAX_ENERGY)
+    }
+}
+
+/// `modifiers` as the authority's adder leaves them in the map (FACT, `FUN_1408f17e0`, for a
+/// modifier without a source entity, as every one troved writes): one of the same stat,
+/// operation, label, flags and depth mode as an earlier one is not added but combined into it, in
+/// order: an Add's or a MultiplySum's amount added to it, a Set's or a Nullify's replacing it, a
+/// Multiply's multiplying it, a Minimum's or a Maximum's dropped. The class progression's records
+/// of every level so come to one modifier a stat and operation (OBSERVED, the own entities of the
+/// goldens, counts only).
+#[must_use]
+pub fn merged(modifiers: Vec<Modifier>) -> Vec<Modifier> {
+    let mut out: Vec<Modifier> = Vec::with_capacity(modifiers.len());
+    for modifier in modifiers {
+        let held = out.iter_mut().find(|held| {
+            held.stat == modifier.stat
+                && held.op == modifier.op
+                && held.label == modifier.label
+                && held.flags == modifier.flags
+                && held.depth_mode == modifier.depth_mode
+        });
+        let Some(held) = held else {
+            out.push(modifier);
+            continue;
+        };
+        match modifier.op {
+            op::MULTIPLY_SUM | op::ADD => held.amount += modifier.amount,
+            op::SET | op::NULLIFY => held.amount = modifier.amount,
+            op::MULTIPLY => held.amount *= modifier.amount,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One stage's running values: the first stage's add starts at the base.
+struct Stage {
+    add: f32,
+    mul: f32,
+    sum: f32,
+}
+
+impl Stage {
+    fn new(add: f32) -> Self {
+        Self {
+            add,
+            mul: 1.0,
+            sum: 1.0,
+        }
+    }
+}
+
+/// The context mask of a player in a troved world: [`WORLD_CONTEXT`], with [`OWNED_CLASS`] while
+/// its active class is owned.
+#[must_use]
+pub fn context(owned: bool) -> i64 {
+    WORLD_CONTEXT | if owned { OWNED_CLASS } else { 0 }
+}
+
+/// A power rank modifier of `amount` under `label`: `{f0 25, f1 Add, f2 amount, f3 label, f5
+/// 0x33}` (FACT, `FUN_1408142c0`).
+#[must_use]
+pub fn power_rank_modifier(amount: i64, label: &str) -> Modifier {
+    #[allow(clippy::cast_precision_loss)]
+    let amount = amount as f32;
+    Modifier {
+        stat: POWER_RANK as i64,
+        op: op::ADD,
+        amount,
+        label: label.to_owned(),
+        flags: POWER_RANK_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    }
+}
+
+/// The class progression's modifiers at `level`: the power rank of the level, 15 × it, then the
+/// stat records of every level from 1 to it, all labelled [`CLASS_LABEL`] (FACT,
+/// `FUN_140645890`).
+#[must_use]
+pub fn class_modifiers(gear: Option<&ClassGear>, level: u32) -> Vec<Modifier> {
+    let mut modifiers = vec![power_rank_modifier(15 * i64::from(level), CLASS_LABEL)];
+    modifiers.extend(
+        gear.into_iter()
+            .flat_map(|gear| gear.stats_at(u64::from(level)))
+            .map(|record| Modifier {
+                label: CLASS_LABEL.to_owned(),
+                ..record.clone()
+            }),
+    );
+    modifiers
+}
+
+/// A gear piece's power rank (FACT, `FUN_14078aa90`, in the client's single precision): its
+/// rarity's power rank `base`; `n` the sum of its rolls' boosts, twice the number of rolls for a
+/// ring; `p = base × (1 + 0.0375 n)`; `k` its level; `round(max(p × (1 + 0.06 k), p + k))`.
+#[must_use]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+pub fn gear_power_rank(base: i64, rolls: &[StatRoll], ring: bool, level: i64) -> i64 {
+    let n = if ring {
+        2 * rolls.len() as i64
+    } else {
+        rolls.iter().map(|roll| roll.boosts).sum()
+    };
+    let p = base as f32 * (n as f32 * 0.0375 + 1.0);
+    let k = level as f32;
+    let scaled = (k * 0.06 + 1.0) * p;
+    (scaled.max(k + p) + 0.5) as i64
+}
+
+/// What an equipped item adds under `label`, its slot type's name (FACT, `FUN_1407c13f0` with
+/// `FUN_140760d30`): its 0x82 field 1 (a rolled item's own, else its prefab's), then a power rank
+/// modifier of its 0x82 field 3's key when it names one, then one of its gear power rank when it
+/// is gear ([`gear_power_rank`]).
+#[must_use]
+pub fn item_modifiers(
+    def: &ItemDef,
+    data: &ItemData,
+    ranks: &PowerRankTable,
+    label: &str,
+) -> Vec<Modifier> {
+    let prefab_stats = def.equip.as_ref().map(|equip| equip.modifiers.as_slice());
+    let stats = match data {
+        ItemData::Gear(gear) => gear.stats.as_slice(),
+        ItemData::Gem(gem) => gem.stats.as_slice(),
+        ItemData::Plain => prefab_stats.unwrap_or_default(),
+    };
+    let mut modifiers: Vec<Modifier> = stats
+        .iter()
+        .map(|m| Modifier {
+            label: label.to_owned(),
+            ..m.clone()
+        })
+        .collect();
+    let key = def.equip.as_ref().map_or(0, |equip| equip.power_rank_key);
+    if key != 0 {
+        modifiers.push(power_rank_modifier(ranks.get(key), label));
+    }
+    if let Some(gear) = &def.gear {
+        let ring = def
+            .equip
+            .as_ref()
+            .is_some_and(|equip| equip.slot_type == slot_type::RING);
+        let (rarity, rolls, level) = match data {
+            ItemData::Gear(own) => (own.rarity, own.rolls.as_slice(), own.level),
+            _ => (def.rarity, gear.rolls.as_slice(), gear.level),
+        };
+        let rank = gear_power_rank(ranks.of_rarity(rarity), rolls, ring, level);
+        modifiers.push(power_rank_modifier(rank, label));
+    }
+    modifiers
+}
+
+/// What owning a collectable with a bonus adds (FACT, `FUN_14064c000`, `FUN_14064dfe0`): its
+/// modifiers under their own labels with [`OWNED_CLASS`] added to their flags, then a power rank
+/// modifier of its key under its power rank label, flags `0x33 | 8`, when it names a key.
+#[must_use]
+pub fn collection_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> Vec<Modifier> {
+    let mut modifiers: Vec<Modifier> = bonus
+        .modifiers
+        .iter()
+        .map(|m| Modifier {
+            flags: m.flags | OWNED_CLASS,
+            ..m.clone()
+        })
+        .collect();
+    if bonus.power_rank_key != 0 {
+        let mut rank =
+            power_rank_modifier(ranks.get(bonus.power_rank_key), &bonus.power_rank_label);
+        rank.flags |= OWNED_CLASS;
+        modifiers.push(rank);
+    }
+    modifiers
+}
+
+/// Merges `later` into `change` ([`StatChange`]'s order: removals, then additions).
+pub(crate) fn merge(change: &mut StatChange, later: StatChange) {
+    change.merge(later);
+}
+
+/// Which sources a restat recomputes ([`Registry::restat`]); the armor follows every restat.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Restat {
+    /// The class progression: a class switch, a level up.
+    pub(crate) class: bool,
+    /// The active class's gear: a class switch, an equip, a change of the class inventory.
+    pub(crate) equipment: bool,
+}
+
+impl Restat {
+    /// Every source of the world's knowledge.
+    pub(crate) const ALL: Self = Self {
+        class: true,
+        equipment: true,
+    };
+}
+
+/// The armor stat's label (FACT, `FUN_140647fc0`).
+pub const ARMOR_LABEL: &str = "ArmorMods";
+
+/// The armor stat (FACT, `FUN_140647fc0`).
+pub const ARMOR: i64 = 44;
+
+/// The armor modifiers of a class with the gear table `gear`, from `sheet`'s stats and the item
+/// type of the bound weapon (FACT, `FUN_140647fc0`; [`trove_content::tables::ArmorStat`]): per
+/// entry whose weapon types are none or hold the weapon's, an `EquippedStats` entry's stat (its
+/// square root with mode 1) times its factor, a `Profession` entry's profession level times it, 0
+/// in troved, which has no profession; each above 0 an Add on [`ARMOR`] labelled [`ARMOR_LABEL`]
+/// with the class default flags.
+#[must_use]
+pub fn armor_modifiers(
+    gear: Option<&ClassGear>,
+    sheet: &StatSheet,
+    weapon: Option<i64>,
+) -> Vec<Modifier> {
+    let Some(gear) = gear else {
+        return Vec::new();
+    };
+    gear.armor
+        .iter()
+        .filter(|entry| {
+            entry.weapon_types.is_empty()
+                || weapon.is_some_and(|weapon| entry.weapon_types.contains(&weapon))
+        })
+        .filter(|entry| entry.kind == ArmorStat::EQUIPPED_STATS)
+        .filter_map(|entry| {
+            let value = usize::try_from(entry.stat)
+                .ok()
+                .map(|stat| sheet.value(stat))?;
+            let value = match entry.mode {
+                0 => value,
+                1 => value.max(0.0).sqrt(),
+                _ => 0.0,
+            } * entry.factor;
+            (value > 0.0).then(|| Modifier {
+                stat: ARMOR,
+                op: op::ADD,
+                amount: value,
+                label: ARMOR_LABEL.to_owned(),
+                flags: Modifier::DEFAULT_FLAGS,
+                depth_factor: 0.0,
+                depth_mode: 0,
+                added: 0.0,
+            })
+        })
+        .collect()
+}
+
+impl Registry {
+    /// The class progression's modifiers of `class` at the level `progress` gives it.
+    fn class_source(
+        &self,
+        class: ClassId,
+        progress: &BTreeMap<ClassId, Progress>,
+    ) -> Vec<Modifier> {
+        let level = progress.get(&class).copied().unwrap_or_default().level;
+        class_modifiers(self.class_gear(class), level)
+    }
+
+    /// The gear table of `class`.
+    fn class_gear(&self, class: ClassId) -> Option<&ClassGear> {
+        let content = self.content();
+        content
+            .classes
+            .get(class)
+            .and_then(|entry| content.class_gear.get(&entry.key))
+    }
+
+    /// The modifiers of each slot of `class`'s gear in `inventory`, empty for an empty slot, an
+    /// unbound one or an item the catalog lacks.
+    fn equipment_sources(
+        &self,
+        class: ClassId,
+        inventory: &Inventory,
+        unbound: &BTreeSet<i64>,
+    ) -> Vec<(Source, Vec<Modifier>)> {
+        let content = self.content();
+        let block = self.class_block(class);
+        let container = inventory.container(ContainerKind::Class);
+        GEAR_TYPES
+            .into_iter()
+            .map(|slot_type| {
+                let modifiers = class_slot(block, slot_type)
+                    .filter(|_| !unbound.contains(&slot_type))
+                    .and_then(|at| container?.get(at))
+                    .and_then(|slot| {
+                        let def = content.items.get(&slot.item.prefab)?;
+                        let label = slot_type::name(slot_type)?;
+                        Some(item_modifiers(
+                            def,
+                            &slot.item.data,
+                            &content.power_ranks,
+                            label,
+                        ))
+                    })
+                    .unwrap_or_default();
+                (Source::Equipment(slot_type), modifiers)
+            })
+            .collect()
+    }
+
+    /// The item type of `class`'s bound weapon in `inventory`.
+    fn weapon_type(
+        &self,
+        class: ClassId,
+        inventory: &Inventory,
+        unbound: &BTreeSet<i64>,
+    ) -> Option<i64> {
+        if unbound.contains(&slot_type::WEAPON) {
+            return None;
+        }
+        let at = class_slot(self.class_block(class), slot_type::WEAPON)?;
+        let held = inventory.container(ContainerKind::Class)?.get(at)?;
+        self.content()
+            .items
+            .get(&held.item.prefab)
+            .map(|def| def.item_type)
+    }
+
+    /// The stats of a player joining with `base` and `bonuses` as its class `class`, at the levels
+    /// of `progress`, holding `inventory`, its class's gear all bound. Its active class is owned:
+    /// a join takes an owned class or the starter, and without a starter class every class is
+    /// available ([`crate::RegistryOptions::starter_class`]).
+    pub(crate) fn joining_stats(
+        &self,
+        base: &[f32; STAT_COUNT],
+        bonuses: Vec<Modifier>,
+        class: ClassId,
+        progress: &BTreeMap<ClassId, Progress>,
+        inventory: &Inventory,
+    ) -> StatSheet {
+        let unbound = BTreeSet::new();
+        let mut sheet = StatSheet::new(*base);
+        sheet.set(Source::Bonuses, bonuses);
+        sheet.set(Source::Class, self.class_source(class, progress));
+        for (source, modifiers) in self.equipment_sources(class, inventory, &unbound) {
+            sheet.set(source, modifiers);
+        }
+        sheet.set_context(context(true));
+        let armor = armor_modifiers(
+            self.class_gear(class),
+            &sheet,
+            self.weapon_type(class, inventory, &unbound),
+        );
+        sheet.set(Source::Armor, armor);
+        sheet
+    }
+
+    /// Recomputes `what` of `session`'s player's stats, then its armor: what changed, and its
+    /// power rank when that changed. Its maximum health follows stat 2; its health stays, within
+    /// the new maximum. Nothing for a player in no world.
+    pub(crate) fn restat_change(
+        &mut self,
+        session: SessionId,
+        what: Restat,
+    ) -> (StatChange, Option<i64>) {
+        let Some(player) = self.player(session) else {
+            return (StatChange::default(), None);
+        };
+        let mut sources = Vec::new();
+        if what.class {
+            sources.push((
+                Source::Class,
+                self.class_source(player.class, &player.progress),
+            ));
+        }
+        if what.equipment {
+            sources.extend(self.equipment_sources(
+                player.class,
+                &player.inventory,
+                &player.unbound,
+            ));
+        }
+        let gear = self.class_gear(player.class).cloned();
+        let weapon = self.weapon_type(player.class, &player.inventory, &player.unbound);
+        let Some(player) = self.player_mut(session) else {
+            return (StatChange::default(), None);
+        };
+        let before = player.stats.power_rank();
+        let mut change = StatChange {
+            size: player.stats.modifiers().len(),
+            ..StatChange::default()
+        };
+        for (source, modifiers) in sources {
+            merge(&mut change, player.stats.set(source, modifiers));
+        }
+        let armor = armor_modifiers(gear.as_ref(), &player.stats, weapon);
+        merge(&mut change, player.stats.set(Source::Armor, armor));
+        let max = player.stats.max_health();
+        if max.is_finite() && max > 0.0 {
+            player.health.max = max;
+            player.health.now = player.health.now.min(max);
+        }
+        let after = player.stats.power_rank();
+        (change, (after != before).then_some(after))
+    }
+
+    /// Recomputes `what` of `session`'s player's stats ([`Registry::restat_change`]): every player
+    /// of its world is told the change ([`WorldEvent::StatsChanged`]), and the player its new
+    /// power rank when it changed ([`WorldEvent::PowerRankChanged`]). Nothing for a player in no
+    /// world or a change of nothing.
+    pub(crate) fn restat(&mut self, session: SessionId, what: Restat) -> Vec<Outgoing> {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let sessions: Vec<SessionId> = instance.sessions().collect();
+        let Some(entity) = instance.player_state(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let (change, power_rank) = self.restat_change(session, what);
+        if change.is_empty() {
+            return Vec::new();
+        }
+        let mut events: Vec<Outgoing> = sessions
+            .into_iter()
+            .map(|to| {
+                Outgoing::new(
+                    to,
+                    WorldEvent::StatsChanged {
+                        player: entity,
+                        change: change.clone(),
+                    },
+                )
+            })
+            .collect();
+        if let Some(power_rank) = power_rank {
+            events.push(Outgoing::new(
+                session,
+                WorldEvent::PowerRankChanged {
+                    player: entity,
+                    power_rank,
+                },
+            ));
+        }
+        events
+    }
+
+    /// [`Registry::restat`] of the class progression after each level up among `events`, the
+    /// outcome of `session`'s player's strike ([`WorldEvent::ExperienceGained`]).
+    pub(crate) fn restat_levels(
+        &mut self,
+        session: SessionId,
+        events: &[Outgoing],
+    ) -> Vec<Outgoing> {
+        let Some(entity) = self.player(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let levelled = events.iter().any(|out| {
+            out.to == session
+                && matches!(out.event, WorldEvent::ExperienceGained { player, levels, .. }
+                    if player == entity && levels > 0)
+        });
+        if levelled {
+            self.restat(
+                session,
+                Restat {
+                    class: true,
+                    equipment: false,
+                },
+            )
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The power rank of `session`'s player as its client computes it from what it is sent, stat
+    /// [`POWER_RANK`] of its sheet ([`StatSheet::power_rank`]); `None` when it is in no world.
+    ///
+    /// The contract for worlds' admission: read it when a player joins or transfers to a world
+    /// whose tier asks for a power rank, and again on [`crate::WorldEvent::PowerRankChanged`],
+    /// which follows every change: a class switch or a level up, a change of the active class's
+    /// gear, a class granted. It is the base's stat 25 ([`crate::PlayerSeed::with_base_power_rank`],
+    /// 0 in troved) and the sum of the power rank modifiers the sheet holds for what the player
+    /// has (module docs).
+    #[must_use]
+    pub fn power_rank(&self, session: SessionId) -> Option<i64> {
+        self.stats(session).map(StatSheet::power_rank)
+    }
+
+    /// The stats of `session`'s player; `None` when it is in no world.
+    #[must_use]
+    pub fn stats(&self, session: SessionId) -> Option<&StatSheet> {
+        self.player(session).map(|player| &player.stats)
+    }
+}
+
+#[cfg(test)]
+mod tests;

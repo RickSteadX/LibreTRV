@@ -5,7 +5,11 @@
 //! to height 20, of variant 2 (600 to wear, mining.md section 2.1), with a plaza cell of kind 23
 //! and wire bit 30 at local (1, 20, 1) of each, every column owned by entity 1.
 
+use std::sync::Arc;
 use std::time::Instant;
+
+use trove_content::kiwi::Cell;
+use trove_content::tables::{ItemCatalog, ItemDef};
 
 use trove_store::{Aabb, Store, WorldKind};
 use trove_world::wear::{BlockTool, OBJECT_MAX_HEALTH, REGROW_AFTER};
@@ -14,7 +18,7 @@ use trove_world::{
     WorldFactory, WorldSpec,
 };
 
-use crate::columns::terrain;
+use crate::columns::{terrain, terrain_with};
 use crate::common::*;
 
 /// The block tool as troved has it at its base stats: power 300, 100 a hit.
@@ -34,8 +38,14 @@ const AIR: BlockPos = BlockPos::new(36, 25, 36);
 
 /// A hub made of the made-up columns.
 fn harness() -> Harness {
-    let terrain = terrain();
-    let content = content();
+    harness_of(terrain(), content())
+}
+
+/// A hub made of `terrain`, with `content`.
+fn harness_of(
+    terrain: trove_world::ColumnTerrain,
+    content: Arc<trove_world::WorldContent>,
+) -> Harness {
     let flat = flat_worlds(&content.blocks);
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
         let mut setup = flat.setup(spec)?;
@@ -127,7 +137,10 @@ fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_max
         pos,
         block: Block::Air,
     };
-    let gone = t.registry.break_block(SessionId(2), PLAZA, TOOL).unwrap();
+    let gone = t
+        .registry
+        .break_block(SessionId(2), PLAZA, TOOL, Instant::now())
+        .unwrap();
     assert_eq!(gone.change, Some(air(PLAZA)));
     assert_eq!(
         gone.events,
@@ -138,7 +151,10 @@ fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_max
     );
     // The stone the client confirms broken goes with the rest of its health, 400 of 600, as one
     // last hit to every player before the change.
-    let gone = t.registry.break_block(SessionId(2), STONE, TOOL).unwrap();
+    let gone = t
+        .registry
+        .break_block(SessionId(2), STONE, TOOL, Instant::now())
+        .unwrap();
     let mut expected = damaged(&[(STONE, 400)], bob);
     expected.push(Outgoing::new(
         SessionId(1),
@@ -147,7 +163,10 @@ fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_max
     assert_eq!(gone.events, expected);
     assert_eq!(t.hub().block_wear(STONE), 0);
     // Taking air away changes nothing and hits nothing.
-    let none = t.registry.break_block(SessionId(2), STONE, TOOL).unwrap();
+    let none = t
+        .registry
+        .break_block(SessionId(2), STONE, TOOL, Instant::now())
+        .unwrap();
     assert_eq!((none.change, none.events), (None, Vec::new()));
 
     // The deeper stone, hit and still standing, regrows; the blocks that went do not.
@@ -178,7 +197,9 @@ fn a_block_the_world_keeps_stays_worn_and_a_player_in_no_world_hits_nothing() {
     t.registry
         .admin_protect(&mut t.store, admin(), hub, bounds, Some("kept"))
         .unwrap();
-    let refused = t.registry.break_block(SessionId(1), STONE, TOOL);
+    let refused = t
+        .registry
+        .break_block(SessionId(1), STONE, TOOL, Instant::now());
     assert!(
         matches!(refused, Err(WorldError::EditRejected(_))),
         "{refused:?}"
@@ -206,7 +227,7 @@ fn a_block_the_world_keeps_stays_worn_and_a_player_in_no_world_hits_nothing() {
             .hit_objects(SessionId(9), &[STONE], TOOL, true, now)
             .map(|_| ()),
         t.registry
-            .break_block(SessionId(9), STONE, TOOL)
+            .break_block(SessionId(9), STONE, TOOL, Instant::now())
             .map(|_| ()),
     ] {
         assert!(matches!(
@@ -267,4 +288,69 @@ fn placed_objects_wear_for_their_owner_or_an_admin_and_wear_out() {
         .unwrap();
     assert!(hits.events.is_empty());
     assert_eq!(hits.worn_out, [cell]);
+}
+
+/// Common ore at the ground's top of the column (32, 32), local (6, 20, 6) of each made-up column.
+const ORE: BlockPos = BlockPos::new(38, 20, 38);
+
+/// The common ore's item, as the install names it.
+const ORE_ITEM: &str = "item/crafting/ore_common";
+
+#[test]
+fn ore_broken_gives_its_item_to_who_broke_it() {
+    // The resource block, kind 27, with the common ore's model, value 0.
+    let ore = Cell {
+        kind: 27,
+        data: 0,
+        light: 0,
+    };
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(ORE_ITEM)
+    }]);
+    let content = Arc::new(Arc::unwrap_or_clone(content()).with_items(items));
+    let mut t = harness_of(terrain_with(&[([6, 20, 6], ore)]), content);
+    let (alice, _) = alice_and_bob(&mut t);
+    assert_eq!(t.hub().cell_at(ORE, false), Some(ore));
+    let gone = t
+        .registry
+        .break_block(SessionId(1), ORE, TOOL, Instant::now())
+        .unwrap();
+    let air = BlockChange {
+        pos: ORE,
+        block: Block::Air,
+    };
+    assert_eq!(gone.change, Some(air));
+    // Alice holds the ore and is told of it; Bob is told of the block's change.
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(ORE_ITEM), 1);
+    let told = to(&gone.events, 1);
+    assert!(
+        told.iter().any(|event| matches!(
+            event,
+            WorldEvent::InventoryChanged { player, .. } if *player == alice
+        )),
+        "{told:?}"
+    );
+    assert!(to(&gone.events, 2).contains(&WorldEvent::BlocksChanged(vec![air])));
+    // Stone gives nothing.
+    let stone = t
+        .registry
+        .break_block(SessionId(1), STONE, TOOL, Instant::now())
+        .unwrap();
+    assert!(stone.change.is_some());
+    assert_eq!(
+        t.registry
+            .inventory(SessionId(1))
+            .unwrap()
+            .count_of(ORE_ITEM),
+        1
+    );
+    assert!(
+        stone
+            .events
+            .iter()
+            .all(|out| !matches!(out.event, WorldEvent::InventoryChanged { .. }))
+    );
 }

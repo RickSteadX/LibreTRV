@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::types::{
-    Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, DisplayName, Emote, EntityRef,
-    GlyphAccountId, InvalidValue, MergeMode, MobName, PendingToken, WorldKind, WorldName, WorldRef,
-    check_free_text,
+    Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName, DisplayName, Emote,
+    EntityRef, GlyphAccountId, InvalidValue, MergeMode, MobName, PendingToken, PrefabPath,
+    WorldKind, WorldName, WorldRef, check_free_text,
 };
 use crate::wire::AdminError;
 
@@ -30,8 +30,28 @@ pub const PUPPET_SPAWN_MAX: u32 = 5;
 /// Largest radius of `puppet.act` `wander`, in blocks; ours.
 pub const PUPPET_WANDER_MAX: f32 = 32.0;
 
+/// Most items one `inventory.grant` gives; ours.
+pub const GRANT_MAX: u32 = 1_000_000;
+
+/// The highest rarity `gear.grant` takes: 31, Mystic5, the last of the exe's `KItemRarity`
+/// (FACT, docs/research/gear-items.md section 2.2).
+pub const RARITY_MAX: u32 = 31;
+
+/// The highest level `gear.grant` takes: 5, the last a piece's upgrades reach (FACT,
+/// docs/research/gear-items.md section 2.1).
+pub const GEAR_LEVEL_MAX: u32 = 5;
+
+/// The highest tier `gem.grant` takes: 999, the empowered slots' top (FACT, the install's
+/// `gem_gemuserinfo`, docs/research/gear-items.md section 5.1). troved takes only the tiers the
+/// game has, 27 in 103-457.
+pub const GEM_TIER_MAX: u32 = 999;
+
+/// The highest level `gem.grant` takes; ours. troved takes only up to the tier's highest, 3 to 35
+/// in 103-457 (FACT, the install's `gem_upgradedata`).
+pub const GEM_LEVEL_MAX: u32 = 100;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 26] = [
+pub const METHODS: [&str; 32] = [
     "status",
     "account.list",
     "account.allow",
@@ -52,11 +72,17 @@ pub const METHODS: [&str; 26] = [
     "world.areas",
     "world.pvp",
     "world.protection",
+    "world.assign",
     "puppet.add",
     "puppet.list",
     "puppet.status",
     "puppet.act",
     "puppet.remove",
+    "inventory.grant",
+    "inventory.remove",
+    "inventory.list",
+    "gear.grant",
+    "gem.grant",
     "audit.tail",
 ];
 
@@ -163,6 +189,11 @@ pub enum Request {
     /// [`ProtectedArea`](crate::results::ProtectedArea).
     #[serde(rename = "world.areas")]
     WorldAreas(WorldParams),
+    /// `world.assign`: send an account's next logins straight to a world, or back to the hub
+    /// with no world, until troved restarts; for tests before the world change exists. Returns
+    /// [`WorldAssignment`](crate::results::WorldAssignment).
+    #[serde(rename = "world.assign")]
+    WorldAssign(WorldAssignParams),
     /// `puppet.add`: put a puppet, a player troved runs itself for tests, into a world (the hub
     /// by default), playing an allowed local account that is not in a world; returns
     /// [`PuppetStatus`](crate::results::PuppetStatus). Puppets live in troved's memory only.
@@ -184,6 +215,30 @@ pub enum Request {
     /// [`PuppetStatus`](crate::results::PuppetStatus) as it was last.
     #[serde(rename = "puppet.remove")]
     PuppetRemove(PuppetParams),
+    /// `inventory.grant`: give an account's player `count` of the item `prefab`, into the
+    /// container its category names, onto a stack of it first, all of it or nothing; a player in
+    /// a world sees it at once, an account in no world finds it at its next login. Returns the
+    /// slots that changed as an [`InventoryReport`](crate::results::InventoryReport).
+    #[serde(rename = "inventory.grant")]
+    InventoryGrant(InventoryGrantParams),
+    /// `inventory.remove`: take `count` of the item in a slot of an account's player away for
+    /// good, its whole stack without `count`; returns the slot as an
+    /// [`InventoryReport`](crate::results::InventoryReport).
+    #[serde(rename = "inventory.remove")]
+    InventoryRemove(InventoryRemoveParams),
+    /// `inventory.list`: every item an account's player holds; returns an
+    /// [`InventoryReport`](crate::results::InventoryReport).
+    #[serde(rename = "inventory.list")]
+    InventoryList(AccountParams),
+    /// `gear.grant`: give an account's player one piece of the equipment `prefab` of `rarity`
+    /// and `level`, as `inventory.grant` gives; returns an
+    /// [`InventoryReport`](crate::results::InventoryReport).
+    #[serde(rename = "gear.grant")]
+    GearGrant(GearGrantParams),
+    /// `gem.grant`: give an account's player one gem `prefab` of `tier` and `level`, as
+    /// `inventory.grant` gives; returns an [`InventoryReport`](crate::results::InventoryReport).
+    #[serde(rename = "gem.grant")]
+    GemGrant(GemGrantParams),
     /// `audit.tail`: the last `n` audit rows, oldest first; returns a list of
     /// [`AuditEntry`](crate::results::AuditEntry).
     #[serde(rename = "audit.tail")]
@@ -254,17 +309,37 @@ pub struct ImportSkipParams {
     pub confirm: bool,
 }
 
+/// The highest tier `world.create` takes: 15, the zone level of Uber 12 (FACT, the client's zone
+/// levels, docs/research/w1-world-change-and-atlas.md section 4).
+pub const WORLD_TIER_MAX: u8 = 15;
+
 /// Parameters of `world.create`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldCreateParams {
-    /// Unique world name.
-    pub name: WorldName,
+    /// Unique world name; absent for the adventure world of a tier, which takes its tier's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<WorldName>,
     /// Hub or adventure world.
     pub kind: WorldKind,
-    /// Generation seed; troved picks one when absent.
+    /// Generation seed; troved picks one when absent. A world of a tier takes 32 bits of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// The tier of an adventure world made from its tier's recipe, 0 to [`WORLD_TIER_MAX`]: one
+    /// world per tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
+}
+
+/// Parameters of `world.assign`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldAssignParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The world its next logins go to; absent for the hub, as without an assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<WorldRef>,
 }
 
 /// Parameters of `world.reset`.
@@ -352,6 +427,62 @@ pub struct PuppetAddParams {
 pub struct PuppetParams {
     /// Puppet id, from `puppet.add` or `puppet.list`.
     pub puppet: u32,
+}
+
+/// Parameters of `inventory.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryGrantParams {
+    /// The account whose player gets the items.
+    pub account: AccountRef,
+    /// The item's prefab.
+    pub prefab: PrefabPath,
+    /// How many, 1 to [`GRANT_MAX`].
+    pub count: u32,
+}
+
+/// Parameters of `inventory.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryRemoveParams {
+    /// The account whose player loses the items.
+    pub account: AccountRef,
+    /// The container.
+    pub container: ContainerName,
+    /// The slot, from 0.
+    pub slot: u32,
+    /// How many; the whole stack when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+}
+
+/// Parameters of `gear.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GearGrantParams {
+    /// The account whose player gets the piece.
+    pub account: AccountRef,
+    /// The equipment prefab.
+    pub prefab: PrefabPath,
+    /// The rarity, 0 (Common) to [`RARITY_MAX`] (Mystic5).
+    pub rarity: u32,
+    /// The level, 0 to [`GEAR_LEVEL_MAX`].
+    pub level: u32,
+}
+
+/// Parameters of `gem.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GemGrantParams {
+    /// The account whose player gets the gem.
+    pub account: AccountRef,
+    /// The gem prefab.
+    pub prefab: PrefabPath,
+    /// The tier, at most [`GEM_TIER_MAX`]; the prefab's when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u32>,
+    /// The level, 1 to [`GEM_LEVEL_MAX`].
+    pub level: u32,
 }
 
 /// Parameters of `puppet.act`.
@@ -449,6 +580,11 @@ pub enum PuppetAction {
         /// The radius, in blocks, above 0 and at most [`PUPPET_WANDER_MAX`].
         radius: f32,
     },
+    /// Equip the first piece of a prefab it holds, as the client's `EquipItem` does.
+    Equip {
+        /// The piece's prefab.
+        prefab: PrefabPath,
+    },
 }
 
 /// The wire form [`PuppetAction`] decodes from. Its actions without arguments are empty structs
@@ -500,6 +636,9 @@ enum ActionWire {
     Wander {
         radius: f32,
     },
+    Equip {
+        prefab: PrefabPath,
+    },
 }
 
 impl From<ActionWire> for PuppetAction {
@@ -521,6 +660,7 @@ impl From<ActionWire> for PuppetAction {
             ActionWire::Emote { emote } => Self::Emote { emote },
             ActionWire::Class { class } => Self::Class { class },
             ActionWire::Wander { radius } => Self::Wander { radius },
+            ActionWire::Equip { prefab } => Self::Equip { prefab },
         }
     }
 }
@@ -545,6 +685,7 @@ impl PuppetAction {
             Self::Emote { .. } => "emote",
             Self::Class { .. } => "class",
             Self::Wander { .. } => "wander",
+            Self::Equip { .. } => "equip",
         }
     }
 
@@ -634,11 +775,17 @@ impl Request {
             Self::WorldAreas(_) => "world.areas",
             Self::WorldPvp(_) => "world.pvp",
             Self::WorldProtection(_) => "world.protection",
+            Self::WorldAssign(_) => "world.assign",
             Self::PuppetAdd(_) => "puppet.add",
             Self::PuppetList => "puppet.list",
             Self::PuppetStatus(_) => "puppet.status",
             Self::PuppetAct(_) => "puppet.act",
             Self::PuppetRemove(_) => "puppet.remove",
+            Self::InventoryGrant(_) => "inventory.grant",
+            Self::InventoryRemove(_) => "inventory.remove",
+            Self::InventoryList(_) => "inventory.list",
+            Self::GearGrant(_) => "gear.grant",
+            Self::GemGrant(_) => "gem.grant",
             Self::AuditTail(_) => "audit.tail",
         }
     }
@@ -656,6 +803,7 @@ impl Request {
             | Self::WorldAreas(_)
             | Self::PuppetList
             | Self::PuppetStatus(_)
+            | Self::InventoryList(_)
             | Self::AuditTail(_) => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
@@ -671,16 +819,24 @@ impl Request {
             | Self::WorldUnprotect(_)
             | Self::WorldPvp(_)
             | Self::WorldProtection(_)
+            | Self::WorldAssign(_)
             | Self::PuppetAdd(_)
             | Self::PuppetAct(_)
-            | Self::PuppetRemove(_) => true,
+            | Self::PuppetRemove(_)
+            | Self::InventoryGrant(_)
+            | Self::InventoryRemove(_)
+            | Self::GearGrant(_)
+            | Self::GemGrant(_) => true,
         }
     }
 
     /// Checks the rules that the parameter types cannot express: `world.reset`, `import.skip`
-    /// and `account.reset_profile` need `confirm: true`, labels and prefixes are short
-    /// printable text, `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows, and a `puppet.act`
-    /// action keeps to its ranges ([`PuppetAction::check`]).
+    /// and `account.reset_profile` need `confirm: true`, `world.create` takes a name or else a
+    /// tier of an adventure world, at most [`WORLD_TIER_MAX`], labels and prefixes are short
+    /// printable text, `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows, a `puppet.act` action
+    /// keeps to its ranges ([`PuppetAction::check`]), and the item methods' counts, rarities,
+    /// levels and tiers keep to theirs ([`GRANT_MAX`], [`RARITY_MAX`], [`GEAR_LEVEL_MAX`],
+    /// [`GEM_TIER_MAX`], [`GEM_LEVEL_MAX`]).
     ///
     /// # Errors
     ///
@@ -702,10 +858,44 @@ impl Request {
                     "account.reset_profile requires \"confirm\": true",
                 ));
             }
+            Self::WorldCreate(params) => match (&params.name, params.tier) {
+                (Some(_), None) => Ok(()),
+                (None, Some(tier)) if tier > WORLD_TIER_MAX => Err(InvalidValue::new(format!(
+                    "tier must be between 0 and {WORLD_TIER_MAX}"
+                ))),
+                (None, Some(_)) if params.kind != WorldKind::Adventure => {
+                    Err(InvalidValue::new("a world of a tier is an adventure world"))
+                }
+                (None, Some(_)) => Ok(()),
+                (Some(_), Some(_)) => Err(InvalidValue::new(
+                    "a world of a tier takes its tier's name: give a name or a tier, not both",
+                )),
+                (None, None) => Err(InvalidValue::new("a world needs a name or a tier")),
+            },
             Self::WorldProtect(WorldProtectParams {
                 label: Some(label), ..
             }) => check_free_text("label", label),
             Self::PuppetAct(params) => params.action.check(),
+            Self::InventoryGrant(params) if !(1..=GRANT_MAX).contains(&params.count) => Err(
+                InvalidValue::new(format!("count must be between 1 and {GRANT_MAX}")),
+            ),
+            Self::InventoryRemove(InventoryRemoveParams { count: Some(0), .. }) => {
+                Err(InvalidValue::new("count must be at least 1"))
+            }
+            Self::GearGrant(params) if params.rarity > RARITY_MAX => Err(InvalidValue::new(
+                format!("rarity must be between 0 and {RARITY_MAX}"),
+            )),
+            Self::GearGrant(params) if params.level > GEAR_LEVEL_MAX => Err(InvalidValue::new(
+                format!("level must be between 0 and {GEAR_LEVEL_MAX}"),
+            )),
+            Self::GemGrant(params)
+                if params.tier.is_some_and(|tier| tier > GEM_TIER_MAX)
+                    || !(1..=GEM_LEVEL_MAX).contains(&params.level) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "tier must be at most {GEM_TIER_MAX} and level between 1 and {GEM_LEVEL_MAX}"
+                )))
+            }
             Self::AuditTail(params) => {
                 if !(1..=AUDIT_TAIL_MAX).contains(&params.n) {
                     return Err(AdminError::invalid_params(format!(
@@ -933,12 +1123,20 @@ mod tests {
             (Request::WorldList, json!({"method": "world.list"})),
             (
                 Request::WorldCreate(WorldCreateParams {
-                    name: world_name("hub"),
+                    name: Some(world_name("hub")),
                     kind: WorldKind::Hub,
                     seed: Some(42),
+                    tier: None,
                 }),
                 json!({"method": "world.create",
                        "params": {"name": "hub", "kind": "hub", "seed": 42}}),
+            ),
+            (
+                Request::WorldAssign(WorldAssignParams {
+                    account: AccountRef::Id(AccountId(4)),
+                    world: Some(WorldRef::Id(WorldId(2))),
+                }),
+                json!({"method": "world.assign", "params": {"account": 4, "world": 2}}),
             ),
             (
                 Request::WorldReset(WorldResetParams {
@@ -1019,6 +1217,51 @@ mod tests {
                 json!({"method": "puppet.remove", "params": {"puppet": 2}}),
             ),
             (
+                Request::InventoryGrant(InventoryGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    prefab: PrefabPath::new("placeable/block/primal/yellow").unwrap(),
+                    count: 40,
+                }),
+                json!({"method": "inventory.grant", "params": {"account": 3,
+                       "prefab": "placeable/block/primal/yellow", "count": 40}}),
+            ),
+            (
+                Request::InventoryRemove(InventoryRemoveParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    container: ContainerName::Chest2,
+                    slot: 7,
+                    count: Some(2),
+                }),
+                json!({"method": "inventory.remove", "params": {"account": 3,
+                       "container": "chest2", "slot": 7, "count": 2}}),
+            ),
+            (
+                Request::InventoryList(AccountParams {
+                    account: AccountRef::Id(AccountId(3)),
+                }),
+                json!({"method": "inventory.list", "params": {"account": 3}}),
+            ),
+            (
+                Request::GearGrant(GearGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    prefab: PrefabPath::new("equipment/zq_sword").unwrap(),
+                    rarity: 7,
+                    level: 2,
+                }),
+                json!({"method": "gear.grant", "params": {"account": 3,
+                       "prefab": "equipment/zq_sword", "rarity": 7, "level": 2}}),
+            ),
+            (
+                Request::GemGrant(GemGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    prefab: PrefabPath::new("item/gem/zq_gem").unwrap(),
+                    tier: Some(3),
+                    level: 1,
+                }),
+                json!({"method": "gem.grant", "params": {"account": 3,
+                       "prefab": "item/gem/zq_gem", "tier": 3, "level": 1}}),
+            ),
+            (
                 Request::AuditTail(AuditTailParams {
                     n: 20,
                     action_prefix: Some("import.".to_owned()),
@@ -1070,6 +1313,52 @@ mod tests {
     }
 
     #[test]
+    fn a_world_of_a_tier_and_an_assignment_to_the_hub_leave_out_what_they_lack() {
+        let cases = [
+            (
+                Request::WorldCreate(WorldCreateParams {
+                    name: None,
+                    kind: WorldKind::Adventure,
+                    seed: None,
+                    tier: Some(3),
+                }),
+                json!({"method": "world.create", "params": {"kind": "adventure", "tier": 3}}),
+            ),
+            (
+                Request::WorldAssign(WorldAssignParams {
+                    account: AccountRef::Id(AccountId(4)),
+                    world: None,
+                }),
+                json!({"method": "world.assign", "params": {"account": 4}}),
+            ),
+        ];
+        for (request, expected) in cases {
+            assert_eq!(serde_json::to_value(&request).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<Request>(expected).unwrap(),
+                request
+            );
+        }
+    }
+
+    #[test]
+    fn a_gem_grant_without_a_tier_leaves_it_out() {
+        let request = Request::GemGrant(GemGrantParams {
+            account: AccountRef::Id(AccountId(3)),
+            prefab: PrefabPath::new("item/gem/zq_gem").unwrap(),
+            tier: None,
+            level: 2,
+        });
+        let expected = json!({"method": "gem.grant", "params": {"account": 3,
+                              "prefab": "item/gem/zq_gem", "level": 2}});
+        assert_eq!(serde_json::to_value(&request).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_value::<Request>(expected).unwrap(),
+            request
+        );
+    }
+
+    #[test]
     fn mutating_methods_are_flagged() {
         let mutating: BTreeSet<&str> = samples()
             .iter()
@@ -1091,9 +1380,14 @@ mod tests {
             "world.unprotect",
             "world.pvp",
             "world.protection",
+            "world.assign",
             "puppet.add",
             "puppet.act",
             "puppet.remove",
+            "inventory.grant",
+            "inventory.remove",
+            "gear.grant",
+            "gem.grant",
         ]
         .into_iter()
         .collect();
@@ -1154,6 +1448,26 @@ mod tests {
 
     #[test]
     fn validation_rules() {
+        // A world takes a name, or else the tier of an adventure world, at most 15.
+        let create = |name: Option<&str>, kind, tier| {
+            Request::WorldCreate(WorldCreateParams {
+                name: name.map(world_name),
+                kind,
+                seed: None,
+                tier,
+            })
+            .validate()
+        };
+        assert!(create(Some("forest"), WorldKind::Adventure, None).is_ok());
+        assert!(create(None, WorldKind::Adventure, Some(WORLD_TIER_MAX)).is_ok());
+        for refused in [
+            create(None, WorldKind::Adventure, Some(WORLD_TIER_MAX + 1)),
+            create(None, WorldKind::Hub, Some(0)),
+            create(Some("forest"), WorldKind::Adventure, Some(0)),
+            create(None, WorldKind::Adventure, None),
+        ] {
+            assert_eq!(refused.unwrap_err().code, AdminError::INVALID_PARAMS);
+        }
         let reset = Request::WorldReset(WorldResetParams {
             world: WorldRef::Id(WorldId(1)),
             confirm: false,
@@ -1196,6 +1510,56 @@ mod tests {
             AdminError::INVALID_PARAMS,
             "confirm is required on the wire"
         );
+
+        let account = || AccountRef::Id(AccountId(3));
+        let prefab = || PrefabPath::new("item/zq_potion").unwrap();
+        for (count, ok) in [
+            (0, false),
+            (1, true),
+            (GRANT_MAX, true),
+            (GRANT_MAX + 1, false),
+        ] {
+            let grant = Request::InventoryGrant(InventoryGrantParams {
+                account: account(),
+                prefab: prefab(),
+                count,
+            });
+            assert_eq!(grant.validate().is_ok(), ok, "count {count}");
+        }
+        let remove = |count| {
+            Request::InventoryRemove(InventoryRemoveParams {
+                account: account(),
+                container: ContainerName::Bag,
+                slot: 0,
+                count,
+            })
+        };
+        assert!(remove(None).validate().is_ok() && remove(Some(1)).validate().is_ok());
+        assert!(remove(Some(0)).validate().is_err());
+        let gear = |rarity, level| {
+            Request::GearGrant(GearGrantParams {
+                account: account(),
+                prefab: prefab(),
+                rarity,
+                level,
+            })
+        };
+        assert!(gear(RARITY_MAX, GEAR_LEVEL_MAX).validate().is_ok());
+        assert!(gear(RARITY_MAX + 1, 0).validate().is_err());
+        assert!(gear(0, GEAR_LEVEL_MAX + 1).validate().is_err());
+        let gem = |tier, level| {
+            Request::GemGrant(GemGrantParams {
+                account: account(),
+                prefab: prefab(),
+                tier,
+                level,
+            })
+        };
+        assert!(gem(Some(GEM_TIER_MAX), GEM_LEVEL_MAX).validate().is_ok());
+        assert!(gem(None, 1).validate().is_ok());
+        assert!(gem(Some(GEM_TIER_MAX + 1), 1).validate().is_err());
+        assert!(gem(None, 0).validate().is_err());
+        assert!(gem(None, GEM_LEVEL_MAX + 1).validate().is_err());
 
         for n in [0, AUDIT_TAIL_MAX + 1] {
             let tail = Request::AuditTail(AuditTailParams {
@@ -1300,6 +1664,12 @@ mod tests {
                 PuppetAction::Wander { radius: 6.0 },
                 json!({"kind": "wander", "radius": 6.0}),
             ),
+            (
+                PuppetAction::Equip {
+                    prefab: PrefabPath::new("equipment/zq_hat").unwrap(),
+                },
+                json!({"kind": "equip", "prefab": "equipment/zq_hat"}),
+            ),
         ]
     }
 
@@ -1323,7 +1693,7 @@ mod tests {
             assert_eq!(decode_request(&line).unwrap(), (7, request));
             assert!(names.insert(kind), "{kind} sampled twice");
         }
-        assert_eq!(names.len(), 16, "every action is sampled");
+        assert_eq!(names.len(), 17, "every action is sampled");
 
         // A player to follow by name.
         assert_eq!(
