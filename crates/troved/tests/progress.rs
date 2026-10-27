@@ -1,0 +1,282 @@
+//! An admin's change of a class's progress and of a player's Trove mastery end to end
+//! (docs/gear-plan.md step 9c): `xp.grant` over the admin socket reaches a player in the hub as a
+//! kill's experience does, its level up with it, and `level.set` of an account in no world is
+//! stored for its next entry; `mastery.set` in no world is in the next entry's 0x1C4, and
+//! `mastery.grant` reaches the player at once on the mastery's component. Every value is made up.
+
+mod support;
+
+use trove_admin::results::ClassProgressReport;
+use trove_admin::{AccountId, AccountRef, LevelSetParams, Request, XpGrantParams};
+use trove_codec::Message;
+use trove_codec::generated::exe_103_457 as wire;
+use trove_entity::{EntityView, UpdateView, Val, wires};
+use troved::world::net_event::Param;
+
+use support::*;
+
+const GLYPH: u64 = 900_000_000_000_961;
+const EMAIL: &str = "zq.levels@example.invalid";
+
+/// The active class's level and experience in a class progression 0x14.
+fn active_progress(class: &trove_entity::ComponentView<'_>) -> (i64, i64) {
+    let Some(Val::Int(active)) = class.get(0, 2) else {
+        panic!("0x14 names no active class");
+    };
+    let at = |field: u64| match class.get(0, field) {
+        Some(Val::List(values)) => match values.get(usize::try_from(active).unwrap()) {
+            Some(Val::Int(value)) => *value,
+            other => panic!("0x14 field {field}: {other:?}"),
+        },
+        other => panic!("0x14 field {field}: {other:?}"),
+    };
+    (at(0), at(1))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admins_experience_is_seen_at_once_and_a_level_set_at_the_next_entry() {
+    let harness = Harness::start().await;
+    let id = harness.allow_and_skip(GLYPH, "Zq Levels").await;
+    let account = || AccountRef::Id(AccountId(id));
+    let mut player = enter(&harness, GLYPH, EMAIL, 1).await;
+    let mut admin = harness.admin().await;
+
+    // 65 takes level 1 to 3 with 5 into it (20 and 40).
+    let report: ClassProgressReport = admin
+        .call_as(&Request::XpGrant(XpGrantParams {
+            account: account(),
+            amount: 65,
+            class: None,
+        }))
+        .await
+        .unwrap();
+    assert!(report.online && report.active);
+    assert_eq!(
+        (report.after.level, report.after.xp, report.gained),
+        (3, 5, 65)
+    );
+    // The own client: GrantExperience (65), ApplyLevelUpEffects (3, 0), then its class
+    // progression at level 3.
+    let mut events = Vec::new();
+    let progression = loop {
+        let message = player.world.next().await;
+        if message.type_id == wire::WorldNetEvent::TYPE_ID {
+            let (actor, name, params) = server_event(&message);
+            assert_eq!(actor, player.entity);
+            events.push((name, params));
+            continue;
+        }
+        if message.type_id != wire::WorldEntityUpdate::TYPE_ID || events.len() < 2 {
+            continue;
+        }
+        let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        let view = UpdateView::parse(&run).unwrap();
+        if let Some(class) = view.component(wires::CLASS) {
+            break active_progress(class);
+        }
+    };
+    assert_eq!(
+        events,
+        [
+            ("GrantExperience".to_owned(), vec![Param::Int(65)]),
+            (
+                "ApplyLevelUpEffects".to_owned(),
+                vec![Param::Int(3), Param::Uint(0)]
+            ),
+        ]
+    );
+    assert_eq!(progression, (3, 5));
+    drop(player);
+    harness.wait_for_sessions(0).await;
+
+    // In no world: level 7 is stored, and the next entry's own entity holds it.
+    let report: ClassProgressReport = admin
+        .call_as(&Request::LevelSet(LevelSetParams {
+            account: account(),
+            level: 7,
+            class: None,
+        }))
+        .await
+        .unwrap();
+    assert!(!report.online);
+    assert_eq!((report.before.level, report.after.level), (3, 7));
+    let again = enter(&harness, GLYPH, EMAIL, 2).await;
+    let blob = again
+        .loaded
+        .field(2)
+        .unwrap()
+        .value
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+    let entity = EntityView::parse(&blob).unwrap();
+    let class = entity.component(wires::CLASS).unwrap();
+    assert_eq!(active_progress(class), (7, 0));
+    // Both were audited, naming the account.
+    let rows: Vec<trove_admin::results::AuditEntry> = admin
+        .call_as(&Request::AuditTail(trove_admin::AuditTailParams {
+            n: 10,
+            action_prefix: None,
+        }))
+        .await
+        .unwrap();
+    let actions: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.target.as_deref() == Some(&format!("account:{id}")))
+        .map(|row| row.action.as_str())
+        .filter(|action| ["xp.grant", "level.set"].contains(action))
+        .collect();
+    assert_eq!(actions, ["xp.grant", "level.set"]);
+}
+
+const MASTERY_GLYPH: u64 = 900_000_000_000_962;
+const MASTERY_EMAIL: &str = "zq.mastery@example.invalid";
+
+/// The placeholder content with a made-up mastery track: levels 0 to 4 taking 0, 0, 25, 25 and
+/// 50, level 2 naming reward 7 (key 200's power rank); every level up to 2 gives key 200's power
+/// rank, 4, each above key 202's, 1.
+fn mastery_content() -> std::sync::Arc<trove_world::WorldContent> {
+    use std::collections::BTreeMap;
+    use trove_content::tables::{MasteryReward, MasteryTable, PowerRankTable, reward_kind};
+
+    let rank = |key| MasteryReward {
+        kind: reward_kind::POWER_RANK,
+        power_rank_key: key,
+    };
+    let mut level_rewards = vec![Vec::new(); 5];
+    level_rewards[2] = vec![7];
+    let mastery = MasteryTable {
+        deltas: vec![0, 0, 25, 25, 50],
+        level_rewards,
+        rewards: BTreeMap::from([(7, rank(200))]),
+        recurring: vec![rank(200)],
+        after_cap: vec![rank(202)],
+        cap: 2,
+    };
+    std::sync::Arc::new(
+        std::sync::Arc::unwrap_or_clone(troved::world::tables::placeholder())
+            .with_power_ranks(PowerRankTable {
+                rows: BTreeMap::from([(200, 4), (202, 1)]),
+            })
+            .with_mastery(mastery),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
+    use trove_admin::results::MasteryReport;
+    use trove_admin::{MasteryGrantParams, MasterySetParams};
+
+    let harness = Harness::start_with(Options {
+        world_content: Some(mastery_content()),
+        ..Options::default()
+    })
+    .await;
+    let id = harness.allow_and_skip(MASTERY_GLYPH, "Zq Mastery").await;
+    let account = || AccountRef::Id(AccountId(id));
+    let mut admin = harness.admin().await;
+    // In no world: mastery 2, stored; its power rank 4 + 4 + 4 (reward 7).
+    let report: MasteryReport = admin
+        .call_as(&Request::MasterySet(MasterySetParams {
+            account: account(),
+            level: 2,
+        }))
+        .await
+        .unwrap();
+    assert!(!report.online);
+    assert_eq!(
+        (report.after.level, report.after.needed, report.power_rank),
+        (2, Some(25), 12)
+    );
+    // The entry's own entity holds it: the rewards of levels 1 and 2, the level twice, no
+    // experience into it, 25 in all.
+    let mut player = enter(&harness, MASTERY_GLYPH, MASTERY_EMAIL, 1).await;
+    let blob = player
+        .loaded
+        .field(2)
+        .unwrap()
+        .value
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+    let entity = EntityView::parse(&blob).unwrap();
+    let mastery = entity.component(0x1c4).unwrap();
+    assert_eq!(mastery.get(0, 0), Some(Val::List(vec![Val::I64(7)])));
+    assert_eq!(
+        [1, 2, 3, 5].map(|field| mastery.get(0, field)),
+        [
+            Some(Val::Int(2)),
+            Some(Val::Int(2)),
+            Some(Val::Int(0)),
+            Some(Val::Int(25))
+        ]
+    );
+    // 100 more: 75 of it takes levels 3 and 4 (25 and 50); none is kept past the top.
+    let report: MasteryReport = admin
+        .call_as(&Request::MasteryGrant(MasteryGrantParams {
+            account: account(),
+            amount: 100,
+        }))
+        .await
+        .unwrap();
+    assert!(report.online);
+    assert_eq!(
+        (report.after.level, report.gained, report.power_rank),
+        (4, 75, 14)
+    );
+    // The own client: GrantExperience and ApplyLevelUpEffects on the mastery's 226, then 0x1C4.
+    let mut events = Vec::new();
+    let shown = loop {
+        let message = player.world.next().await;
+        if message.type_id == wire::WorldNetEvent::TYPE_ID {
+            let constant = message.field(4).and_then(|field| field.value.as_int());
+            let (_, name, params) = server_event(&message);
+            events.push((name, params, constant));
+            continue;
+        }
+        if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+            continue;
+        }
+        let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        let view = UpdateView::parse(&run).unwrap();
+        if let Some(mastery) = view.component(0x1c4) {
+            break mastery.get(0, 1);
+        }
+    };
+    assert_eq!(shown, Some(Val::Int(4)));
+    let [(grant, granted, at), (level_up, level, at_too)] = &events[..] else {
+        panic!("{} events before the mastery", events.len());
+    };
+    assert_eq!(
+        (grant.as_str(), level_up.as_str(), *at, *at_too),
+        (
+            "GrantExperience",
+            "ApplyLevelUpEffects",
+            Some(226),
+            Some(226)
+        )
+    );
+    assert_eq!(
+        granted[..3],
+        [Param::Int(75), Param::Int(-1), Param::Int(0)]
+    );
+    assert_eq!(granted.len(), 4);
+    assert_eq!(level, &[Param::Int(4), Param::Uint(0)]);
+    // A player who comes later sees its mastery level alone (the others' view of 0x1C4).
+    harness
+        .allow_and_skip(MASTERY_GLYPH + 1, "Zq Watcher")
+        .await;
+    let mut watcher = enter(&harness, MASTERY_GLYPH + 1, "zq.watcher@example.invalid", 2).await;
+    let full = watcher
+        .world
+        .expect(wire::WorldPlayerFullData::TYPE_ID)
+        .await;
+    let blob =
+        troved::reading::read_zlib_unfinished(full.field(1).unwrap().value.as_bytes().unwrap())
+            .unwrap();
+    let seen = EntityView::parse_lenient(&blob).unwrap();
+    let mastery = seen.component(0x1c4).unwrap();
+    assert_eq!(mastery.get(0, 1), Some(Val::Int(4)));
+    assert_eq!(mastery.get(0, 3), None, "owner only");
+    drop(player);
+}

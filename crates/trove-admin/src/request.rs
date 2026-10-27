@@ -5,15 +5,19 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::grants::{GearType, GemAbility, GemElement, GemSize, StatGiven};
 use crate::types::{
-    Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName, DisplayName, Emote,
-    EntityRef, GlyphAccountId, InvalidValue, MergeMode, MobName, PendingToken, PrefabPath,
-    StyleName, WorldKind, WorldName, WorldRef, check_free_text,
+    Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, CollectionKindName, ContainerName,
+    DisplayName, Emote, EntityRef, GlyphAccountId, InvalidValue, ItemQuery, MergeMode, MobName,
+    PendingToken, PrefabPath, StyleName, WorldKind, WorldName, WorldRef, check_free_text,
 };
 use crate::wire::AdminError;
 
 /// Largest `n` accepted by `audit.tail`.
 pub const AUDIT_TAIL_MAX: u32 = 10_000;
+
+/// Most matches `item.search` returns; ours.
+pub const ITEM_SEARCH_MAX: u32 = 500;
 
 /// Largest distance from 0, in blocks, of a point in `puppet.act` (`goto`, `teleport`).
 pub const PUPPET_COORDINATE_MAX: f32 = 1.0e6;
@@ -26,6 +30,9 @@ pub const PUPPET_ATTACK_MAX_SECONDS: f32 = 60.0;
 
 /// Most mobs one `puppet.act` `spawn` places, as an admin's `!spawn`.
 pub const PUPPET_SPAWN_MAX: u32 = 5;
+
+/// Most mobs one `mob.spawn` brings, as `!spawn` (one per spawn offset beside the player).
+pub const MOB_SPAWN_MAX: u32 = 5;
 
 /// Largest radius of `puppet.act` `wander`, in blocks; ours.
 pub const PUPPET_WANDER_MAX: f32 = 32.0;
@@ -50,8 +57,27 @@ pub const GEM_TIER_MAX: u32 = 999;
 /// in 103-457 (FACT, the install's `gem_upgradedata`).
 pub const GEM_LEVEL_MAX: u32 = 100;
 
+/// Most stats one `gear.grant` or `gem.grant` gives: a piece's primary, light and three
+/// secondaries (docs/gear-plan.md step 9a).
+pub const GIVEN_STATS_MAX: usize = 5;
+
+/// Most experience one `xp.grant` gives: more than takes a class from level 1 to the top
+/// (12,119,650 in 103-457, trove-world's progress table); ours.
+pub const XP_GRANT_MAX: u32 = 100_000_000;
+
+/// The highest class level `level.set` takes: 30, the game's (FACT, the client's experience
+/// table, trove-world's `progress::MAX_LEVEL`).
+pub const CLASS_LEVEL_MAX: u32 = 30;
+
+/// Most mastery experience one `mastery.grant` gives; ours.
+pub const MASTERY_GRANT_MAX: u32 = 100_000_000;
+
+/// The highest mastery level `mastery.set` takes: 1,000, the last of the 103-457 install's Trove
+/// mastery track (FACT, `prefabs/meta/meta.binfab`); troved takes only up to its track's.
+pub const MASTERY_LEVEL_MAX: u32 = 1_000;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 33] = [
+pub const METHODS: [&str; 51] = [
     "status",
     "account.list",
     "account.allow",
@@ -74,6 +100,11 @@ pub const METHODS: [&str; 33] = [
     "world.protection",
     "world.assign",
     "world.tp",
+    "world.zone",
+    "world.dungeons",
+    "world.dungeon_place",
+    "world.place_object",
+    "world.regen",
     "puppet.add",
     "puppet.list",
     "puppet.status",
@@ -84,12 +115,26 @@ pub const METHODS: [&str; 33] = [
     "inventory.list",
     "gear.grant",
     "gem.grant",
+    "xp.grant",
+    "level.set",
+    "mastery.grant",
+    "mastery.set",
+    "account.privilege",
+    "collection.grant",
+    "collection.remove",
+    "collection.list",
+    "item.search",
     "audit.tail",
+    "mob.list",
+    "mob.spawn",
+    "mob.despawn",
+    "player.where",
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 5] = [
+const PARAMLESS: [&str; 6] = [
     "status",
+    "mob.list",
     "account.list",
     "account.pending",
     "world.list",
@@ -199,6 +244,31 @@ pub enum Request {
     /// world to a point; returns [`WorldTravel`](crate::results::WorldTravel).
     #[serde(rename = "world.tp")]
     WorldTp(WorldTpParams),
+    /// `world.zone`: the zone, biome and level of an adventure world's column, its ground's
+    /// height and the dungeon standing there; returns [`ZoneReport`](crate::results::ZoneReport).
+    #[serde(rename = "world.zone")]
+    WorldZone(WorldZoneParams),
+    /// `world.dungeons`: the dungeons placed in an adventure world; returns
+    /// [`DungeonList`](crate::results::DungeonList).
+    #[serde(rename = "world.dungeons")]
+    WorldDungeons(WorldParams),
+    /// `world.dungeon_place`: place a dungeon kit in an adventure world at a column, or near its
+    /// spawn; the ground is cut around it and the players there get its columns again. Returns
+    /// [`DungeonPlaced`](crate::results::DungeonPlaced).
+    #[serde(rename = "world.dungeon_place")]
+    WorldDungeonPlace(WorldDungeonPlaceParams),
+    /// `world.place_object`: place an object in a loaded world at a block cell, as the server's:
+    /// a placeable item's object or the object itself, through the guard a stamp passes, audited
+    /// (`world.place_objects`). For what the game's own placement rules refuse a player (a
+    /// community chest is not placed on public worlds, FACT the item's 0x64 field 4). Returns
+    /// [`ObjectPlaced`](crate::results::ObjectPlaced).
+    #[serde(rename = "world.place_object")]
+    WorldPlaceObject(WorldPlaceObjectParams),
+    /// `world.regen`: make an adventure world's ground anew from its recipe, with another seed
+    /// (requires `confirm: true`): its block edits and placed dungeons go, and the players there
+    /// load it again. Returns [`WorldRegenReport`](crate::results::WorldRegenReport).
+    #[serde(rename = "world.regen")]
+    WorldRegen(WorldRegenParams),
     /// `puppet.add`: put a puppet, a player troved runs itself for tests, into a world (the hub
     /// by default), playing an allowed local account that is not in a world; returns
     /// [`PuppetStatus`](crate::results::PuppetStatus). Puppets live in troved's memory only.
@@ -235,19 +305,99 @@ pub enum Request {
     /// [`InventoryReport`](crate::results::InventoryReport).
     #[serde(rename = "inventory.list")]
     InventoryList(AccountParams),
-    /// `gear.grant`: give an account's player one piece of the equipment `prefab` of `rarity`
-    /// and `level`, as `inventory.grant` gives; returns an
-    /// [`InventoryReport`](crate::results::InventoryReport).
+    /// `gear.grant`: give an account's player one piece of the equipment `prefab`, or of a
+    /// random loot piece (of `item_type` when given), as `inventory.grant` gives; its rarity,
+    /// level, stats and style as given, the rest rolled by the game's rules, which troved checks
+    /// what is given against. Returns an [`InventoryReport`](crate::results::InventoryReport)
+    /// with the piece made.
     #[serde(rename = "gear.grant")]
     GearGrant(GearGrantParams),
-    /// `gem.grant`: give an account's player one gem `prefab` of `tier` and `level`, as
-    /// `inventory.grant` gives; returns an [`InventoryReport`](crate::results::InventoryReport).
+    /// `gem.grant`: give an account's player one gem, the `prefab` or the one of `element`,
+    /// `size`, `ability` and `tier`, as `inventory.grant` gives; its level and stats as given,
+    /// the rest rolled by the game's rules, which troved checks what is given against. Returns an
+    /// [`InventoryReport`](crate::results::InventoryReport) with the gem made.
     #[serde(rename = "gem.grant")]
     GemGrant(GemGrantParams),
+    /// `xp.grant`: give a class of an account's player `amount` experience, its active class
+    /// without `class`, levels gained as a kill's are: a player in a world sees it at once as it
+    /// sees a kill's experience and level up, an account in no world has it stored. Returns a
+    /// [`ClassProgressReport`](crate::results::ClassProgressReport).
+    #[serde(rename = "xp.grant")]
+    XpGrant(XpGrantParams),
+    /// `level.set`: set a class of an account's player to `level` with no experience into it, its
+    /// active class without `class`, up or down; told and stored as `xp.grant`. Returns a
+    /// [`ClassProgressReport`](crate::results::ClassProgressReport).
+    #[serde(rename = "level.set")]
+    LevelSet(LevelSetParams),
+    /// `mastery.grant`: give an account's player `amount` Trove mastery experience, levels gained
+    /// in turn by the game's mastery track, its power rank with them; told and stored as
+    /// `xp.grant`. Returns a [`MasteryReport`](crate::results::MasteryReport).
+    #[serde(rename = "mastery.grant")]
+    MasteryGrant(MasteryGrantParams),
+    /// `mastery.set`: set an account's player's Trove mastery to `level` with no experience into
+    /// it, up or down (0: no mastery); told and stored as `xp.grant`. Returns a
+    /// [`MasteryReport`](crate::results::MasteryReport).
+    #[serde(rename = "mastery.set")]
+    MasterySet(MasterySetParams),
+    /// `account.privilege`: an account's player as staff (privilege 400, which the client needs
+    /// to open a community chest) or a player again (100); stored, audited, and told at once to a
+    /// player in a world. Returns a [`PrivilegeReport`](crate::results::PrivilegeReport).
+    #[serde(rename = "account.privilege")]
+    AccountPrivilege(AccountPrivilegeParams),
+    /// `collection.grant`: give an account back collectables an admin took away: one by its
+    /// prefab, or every one of a kind; a player in a world sees its collections, bar and power
+    /// rank change at once, an account in no world finds it at its next login. Returns a
+    /// [`CollectionReport`](crate::results::CollectionReport).
+    #[serde(rename = "collection.grant")]
+    CollectionGrant(CollectionParams),
+    /// `collection.remove`: take collectables away from an account, as `collection.grant`
+    /// names them; one that stands on its bar leaves its bar slot empty. Returns a
+    /// [`CollectionReport`](crate::results::CollectionReport).
+    #[serde(rename = "collection.remove")]
+    CollectionRemove(CollectionParams),
+    /// `collection.list`: what an account owns of each kind, or of one. Returns a
+    /// [`CollectionListReport`](crate::results::CollectionListReport).
+    #[serde(rename = "collection.list")]
+    CollectionList(CollectionListParams),
+    /// `item.search`: the items whose display name or prefab holds every word of `query`, case
+    /// aside, exact matches first, at most `limit`; returns
+    /// [`ItemMatches`](crate::results::ItemMatches). For the grants that take a partial name
+    /// (`trovectl item grant`, `gear grant`, `gem grant`, `puppet act equip`).
+    #[serde(rename = "item.search")]
+    ItemSearch(ItemSearchParams),
     /// `audit.tail`: the last `n` audit rows, oldest first; returns a list of
     /// [`AuditEntry`](crate::results::AuditEntry).
     #[serde(rename = "audit.tail")]
     AuditTail(AuditTailParams),
+    /// `mob.list`: the mobs `mob.spawn` and `!spawn` know, by name; returns
+    /// [`MobList`](crate::results::MobList).
+    #[serde(rename = "mob.list")]
+    MobList,
+    /// `mob.spawn`: bring `count` mobs of `mob` into being beside an account's player in its
+    /// world, as its `!spawn <mob> <count>` would; returns
+    /// [`MobSpawnReport`](crate::results::MobSpawnReport).
+    #[serde(rename = "mob.spawn")]
+    MobSpawn(MobSpawnParams),
+    /// `mob.despawn`: take every spawned mob of an account's player's world away, as its
+    /// `!despawn` would; returns [`MobDespawnReport`](crate::results::MobDespawnReport).
+    #[serde(rename = "mob.despawn")]
+    MobDespawn(AccountParams),
+    /// `player.where`: the world and the point an account's player stands at, as its `!where`
+    /// tells it; returns [`PlayerWhereabouts`](crate::results::PlayerWhereabouts).
+    #[serde(rename = "player.where")]
+    PlayerWhere(AccountParams),
+}
+
+/// Parameters of `mob.spawn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobSpawnParams {
+    /// The account whose player the mobs stand beside.
+    pub account: AccountRef,
+    /// The mob, by its `!spawn` name (`mob.list`).
+    pub mob: MobName,
+    /// How many, 1 to [`MOB_SPAWN_MAX`].
+    pub count: u32,
 }
 
 /// Parameters of `account.allow`.
@@ -370,6 +520,63 @@ pub struct WorldResetParams {
     pub confirm: bool,
 }
 
+/// Longest dungeon kit name `world.dungeon_place` takes.
+pub const KIT_NAME_MAX: usize = 64;
+
+/// Parameters of `world.zone`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldZoneParams {
+    /// The world.
+    pub world: WorldRef,
+    /// The column's x.
+    pub x: i32,
+    /// The column's z.
+    pub z: i32,
+}
+
+/// Parameters of `world.dungeon_place`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldDungeonPlaceParams {
+    /// The world.
+    pub world: WorldRef,
+    /// The kit: a kit's name, or `lair` or `dungeon` for one of that kind fit for the biome.
+    pub kit: String,
+    /// The column's x and z; near the world's spawn when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[i32; 2]>,
+}
+
+/// Parameters of `world.place_object`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldPlaceObjectParams {
+    /// The world.
+    pub world: WorldRef,
+    /// The placeable item (`placeable/chest_community`) or the object it places
+    /// (`placeable/chest_community_interactive`).
+    pub prefab: PrefabPath,
+    /// The block cell, x, y and z.
+    pub at: [i32; 3],
+    /// Quarter turns, 0 to 3; 0 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<u8>,
+}
+
+/// Parameters of `world.regen`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldRegenParams {
+    /// The world.
+    pub world: WorldRef,
+    /// The new seed; drawn by troved when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Must be `true`; a guard against an accidental regeneration.
+    pub confirm: bool,
+}
+
 /// Parameters of `world.pvp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -474,33 +681,256 @@ pub struct InventoryRemoveParams {
     pub count: Option<u32>,
 }
 
-/// Parameters of `gear.grant`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Parameters of `gear.grant`. Each value left out is rolled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GearGrantParams {
     /// The account whose player gets the piece.
     pub account: AccountRef,
-    /// The equipment prefab.
-    pub prefab: PrefabPath,
+    /// The equipment prefab; a random loot piece when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab: Option<PrefabPath>,
+    /// The kind of the random piece, without a prefab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<GearType>,
     /// The rarity, 0 (Common) to [`RARITY_MAX`] (Mystic5).
-    pub rarity: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rarity: Option<u32>,
     /// The level, 0 to [`GEAR_LEVEL_MAX`].
-    pub level: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
+    /// Stats, at most [`GIVEN_STATS_MAX`], each at most once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stats: Vec<StatGiven>,
+    /// The style, one of the loot pools' of the piece's item type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<StyleName>,
+    /// Skip the game's rules (an admin's override, `--force`): stats a piece or gem does not
+    /// roll, amounts outside the ranges, a fixed piece's rarity, more stats than it holds and a
+    /// style of another type are taken as given. Encoding bounds still hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
 }
 
-/// Parameters of `gem.grant`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Parameters of `gem.grant`. Each value left out is rolled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemGrantParams {
     /// The account whose player gets the gem.
     pub account: AccountRef,
-    /// The gem prefab.
-    pub prefab: PrefabPath,
-    /// The tier, at most [`GEM_TIER_MAX`]; the prefab's when absent.
+    /// The gem prefab; else the gem is chosen by `element`, `size`, `ability` and `tier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab: Option<PrefabPath>,
+    /// The element, without a prefab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element: Option<GemElement>,
+    /// Plain or empowered, without a prefab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<GemSize>,
+    /// An empowered gem's ability, without a prefab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ability: Option<GemAbility>,
+    /// The tier, at most [`GEM_TIER_MAX`]: with a prefab, the tier the gem gets instead of the
+    /// prefab's; without, the tier of the gem chosen (its 0x2D2 tier or the one its name gives).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<u32>,
     /// The level, 1 to [`GEM_LEVEL_MAX`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
+    /// Stats, at most [`GIVEN_STATS_MAX`], each at most once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stats: Vec<StatGiven>,
+    /// Skip the game's rules (an admin's override, `--force`): stats a piece or gem does not
+    /// roll, amounts outside the ranges, a fixed piece's rarity, more stats than it holds and a
+    /// style of another type are taken as given. Encoding bounds still hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
+}
+
+/// Parameters of `xp.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XpGrantParams {
+    /// The account whose player gets the experience.
+    pub account: AccountRef,
+    /// How much, 1 to [`XP_GRANT_MAX`].
+    pub amount: u32,
+    /// The class, by its file stem; the active class when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<ClassName>,
+}
+
+/// Parameters of `level.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LevelSetParams {
+    /// The account whose player's class changes.
+    pub account: AccountRef,
+    /// The level, 1 to [`CLASS_LEVEL_MAX`].
     pub level: u32,
+    /// The class, by its file stem; the active class when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<ClassName>,
+}
+
+/// Parameters of `mastery.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MasteryGrantParams {
+    /// The account whose player gets the experience.
+    pub account: AccountRef,
+    /// How much, 1 to [`MASTERY_GRANT_MAX`].
+    pub amount: u32,
+}
+
+/// Parameters of `mastery.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MasterySetParams {
+    /// The account whose player's mastery changes.
+    pub account: AccountRef,
+    /// The level, 0 to [`MASTERY_LEVEL_MAX`].
+    pub level: u32,
+}
+
+/// Parameters of `account.privilege`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPrivilegeParams {
+    /// The account.
+    pub account: AccountRef,
+    /// Staff or a player.
+    pub level: PrivilegeName,
+}
+
+/// A privilege an admin gives an account (`account.privilege`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivilegeName {
+    /// A player's, 100 (OBSERVED, the official entry).
+    Player,
+    /// Staff, 400 (FACT, the client's gates).
+    Staff,
+}
+
+/// Parameters of `collection.grant` and `collection.remove`: a collectable by its prefab, or with
+/// `kind` alone every one of that kind; both, the prefab, which must be of that kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionParams {
+    /// The account whose collections change.
+    pub account: AccountRef,
+    /// The collectable, by its prefab path (`collections/mount/...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab: Option<PrefabPath>,
+    /// The kind: every collectable of it without `prefab`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CollectionKindName>,
+}
+
+/// Parameters of `collection.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionListParams {
+    /// The account.
+    pub account: AccountRef,
+    /// One kind; every kind without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CollectionKindName>,
+}
+
+impl GearGrantParams {
+    fn check(&self) -> Result<(), InvalidValue> {
+        if self.prefab.is_some() && self.item_type.is_some() {
+            return Err(InvalidValue::new(
+                "give a prefab or an item type for a random piece, not both",
+            ));
+        }
+        if self.rarity.is_some_and(|rarity| rarity > RARITY_MAX) {
+            return Err(InvalidValue::new(format!(
+                "rarity must be between 0 and {RARITY_MAX}"
+            )));
+        }
+        if self.level.is_some_and(|level| level > GEAR_LEVEL_MAX) {
+            return Err(InvalidValue::new(format!(
+                "level must be between 0 and {GEAR_LEVEL_MAX}"
+            )));
+        }
+        check_stats(&self.stats)
+    }
+}
+
+impl GemGrantParams {
+    fn check(&self) -> Result<(), InvalidValue> {
+        if self.prefab.is_some()
+            && (self.element.is_some() || self.size.is_some() || self.ability.is_some())
+        {
+            return Err(InvalidValue::new(
+                "give a prefab or an element, size and ability, not both",
+            ));
+        }
+        if self.ability.is_some() && self.size == Some(GemSize::Small) {
+            return Err(InvalidValue::new("only an empowered gem has an ability"));
+        }
+        if self.tier.is_some_and(|tier| tier > GEM_TIER_MAX)
+            || self
+                .level
+                .is_some_and(|level| !(1..=GEM_LEVEL_MAX).contains(&level))
+        {
+            return Err(InvalidValue::new(format!(
+                "tier must be at most {GEM_TIER_MAX} and level between 1 and {GEM_LEVEL_MAX}"
+            )));
+        }
+        check_stats(&self.stats)
+    }
+}
+
+/// At most [`GIVEN_STATS_MAX`] stats, none twice, each amount above 0.
+fn check_stats(stats: &[StatGiven]) -> Result<(), InvalidValue> {
+    if stats.len() > GIVEN_STATS_MAX {
+        return Err(InvalidValue::new(format!(
+            "at most {GIVEN_STATS_MAX} stats are given"
+        )));
+    }
+    for (index, given) in stats.iter().enumerate() {
+        given.check()?;
+        if stats[..index].iter().any(|other| other.stat == given.stat) {
+            return Err(InvalidValue::new(format!("{} is given twice", given.stat)));
+        }
+    }
+    Ok(())
+}
+
+/// Which items `item.search` looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemSearchKind {
+    /// Every item.
+    #[default]
+    Any,
+    /// What `gear.grant` rolls (the items with gear stats).
+    Gear,
+    /// The gems.
+    Gem,
+    /// What a player equips.
+    Equipment,
+    /// What a player's containers hold, that `inventory.grant` gives (not the bar's
+    /// collectables and abilities).
+    Holdable,
+}
+
+/// Parameters of `item.search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemSearchParams {
+    /// The words to find.
+    pub query: ItemQuery,
+    /// Which items.
+    #[serde(default)]
+    pub kind: ItemSearchKind,
+    /// At most this many matches, 1 to [`ITEM_SEARCH_MAX`]; 50 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 /// Parameters of `puppet.act`.
@@ -620,6 +1050,32 @@ pub enum PuppetAction {
         /// The style.
         style: StyleName,
     },
+    /// Put a costume of its class or a secondary skin on, by the skin's stem, as `EquipSkin`
+    /// does.
+    Costume {
+        /// The skin.
+        costume: StyleName,
+    },
+    /// Take a costume or a secondary skin off, as `UnequipSkin` does.
+    Uncostume {
+        /// The skin.
+        costume: StyleName,
+    },
+    /// Choose a collectable of a kind for its bar (an ally, a mount, ...), as the collections
+    /// window's `Equip` does.
+    Choose {
+        /// The kind.
+        collection: CollectionKindName,
+        /// The collectable, by its prefab path.
+        prefab: PrefabPath,
+    },
+    /// Take the kind's collectable off its bar, as the collections window's `Unequip` does.
+    Unchoose {
+        /// The kind.
+        collection: CollectionKindName,
+        /// The collectable, by its prefab path.
+        prefab: PrefabPath,
+    },
 }
 
 /// The wire form [`PuppetAction`] decodes from. Its actions without arguments are empty structs
@@ -683,6 +1139,20 @@ enum ActionWire {
     Unstyle {
         style: StyleName,
     },
+    Costume {
+        costume: StyleName,
+    },
+    Uncostume {
+        costume: StyleName,
+    },
+    Choose {
+        collection: CollectionKindName,
+        prefab: PrefabPath,
+    },
+    Unchoose {
+        collection: CollectionKindName,
+        prefab: PrefabPath,
+    },
 }
 
 impl From<ActionWire> for PuppetAction {
@@ -708,6 +1178,10 @@ impl From<ActionWire> for PuppetAction {
             ActionWire::World { world } => Self::World { world },
             ActionWire::Style { style } => Self::Style { style },
             ActionWire::Unstyle { style } => Self::Unstyle { style },
+            ActionWire::Costume { costume } => Self::Costume { costume },
+            ActionWire::Uncostume { costume } => Self::Uncostume { costume },
+            ActionWire::Choose { collection, prefab } => Self::Choose { collection, prefab },
+            ActionWire::Unchoose { collection, prefab } => Self::Unchoose { collection, prefab },
         }
     }
 }
@@ -736,6 +1210,10 @@ impl PuppetAction {
             Self::World { .. } => "world",
             Self::Style { .. } => "style",
             Self::Unstyle { .. } => "unstyle",
+            Self::Costume { .. } => "costume",
+            Self::Uncostume { .. } => "uncostume",
+            Self::Choose { .. } => "choose",
+            Self::Unchoose { .. } => "unchoose",
         }
     }
 
@@ -827,6 +1305,11 @@ impl Request {
             Self::WorldProtection(_) => "world.protection",
             Self::WorldAssign(_) => "world.assign",
             Self::WorldTp(_) => "world.tp",
+            Self::WorldZone(_) => "world.zone",
+            Self::WorldDungeons(_) => "world.dungeons",
+            Self::WorldDungeonPlace(_) => "world.dungeon_place",
+            Self::WorldPlaceObject(_) => "world.place_object",
+            Self::WorldRegen(_) => "world.regen",
             Self::PuppetAdd(_) => "puppet.add",
             Self::PuppetList => "puppet.list",
             Self::PuppetStatus(_) => "puppet.status",
@@ -837,7 +1320,20 @@ impl Request {
             Self::InventoryList(_) => "inventory.list",
             Self::GearGrant(_) => "gear.grant",
             Self::GemGrant(_) => "gem.grant",
+            Self::XpGrant(_) => "xp.grant",
+            Self::LevelSet(_) => "level.set",
+            Self::MasteryGrant(_) => "mastery.grant",
+            Self::MasterySet(_) => "mastery.set",
+            Self::AccountPrivilege(_) => "account.privilege",
+            Self::CollectionGrant(_) => "collection.grant",
+            Self::CollectionRemove(_) => "collection.remove",
+            Self::CollectionList(_) => "collection.list",
+            Self::ItemSearch(_) => "item.search",
             Self::AuditTail(_) => "audit.tail",
+            Self::MobList => "mob.list",
+            Self::MobSpawn(_) => "mob.spawn",
+            Self::MobDespawn(_) => "mob.despawn",
+            Self::PlayerWhere(_) => "player.where",
         }
     }
 
@@ -852,10 +1348,16 @@ impl Request {
             | Self::ImportStatus(_)
             | Self::WorldList
             | Self::WorldAreas(_)
+            | Self::WorldZone(_)
+            | Self::WorldDungeons(_)
             | Self::PuppetList
             | Self::PuppetStatus(_)
             | Self::InventoryList(_)
-            | Self::AuditTail(_) => false,
+            | Self::CollectionList(_)
+            | Self::ItemSearch(_)
+            | Self::AuditTail(_)
+            | Self::MobList
+            | Self::PlayerWhere(_) => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
@@ -872,13 +1374,25 @@ impl Request {
             | Self::WorldProtection(_)
             | Self::WorldAssign(_)
             | Self::WorldTp(_)
+            | Self::WorldDungeonPlace(_)
+            | Self::WorldPlaceObject(_)
+            | Self::WorldRegen(_)
             | Self::PuppetAdd(_)
             | Self::PuppetAct(_)
             | Self::PuppetRemove(_)
             | Self::InventoryGrant(_)
             | Self::InventoryRemove(_)
             | Self::GearGrant(_)
-            | Self::GemGrant(_) => true,
+            | Self::GemGrant(_)
+            | Self::XpGrant(_)
+            | Self::LevelSet(_)
+            | Self::MasteryGrant(_)
+            | Self::MasterySet(_)
+            | Self::AccountPrivilege(_)
+            | Self::CollectionGrant(_)
+            | Self::CollectionRemove(_)
+            | Self::MobSpawn(_)
+            | Self::MobDespawn(_) => true,
         }
     }
 
@@ -888,7 +1402,9 @@ impl Request {
     /// printable text, `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows, a `puppet.act` action
     /// keeps to its ranges ([`PuppetAction::check`]), and the item methods' counts, rarities,
     /// levels and tiers keep to theirs ([`GRANT_MAX`], [`RARITY_MAX`], [`GEAR_LEVEL_MAX`],
-    /// [`GEM_TIER_MAX`], [`GEM_LEVEL_MAX`]).
+    /// [`GEM_TIER_MAX`], [`GEM_LEVEL_MAX`]), as do the experience and level of `xp.grant` and
+    /// `level.set` ([`XP_GRANT_MAX`], [`CLASS_LEVEL_MAX`]) and of `mastery.grant` and
+    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]).
     ///
     /// # Errors
     ///
@@ -899,6 +1415,26 @@ impl Request {
                 return Err(AdminError::invalid_params(
                     "world.reset requires \"confirm\": true",
                 ));
+            }
+            Self::WorldRegen(params) if !params.confirm => {
+                return Err(AdminError::invalid_params(
+                    "world.regen requires \"confirm\": true",
+                ));
+            }
+            Self::WorldPlaceObject(params) if params.rotation.is_some_and(|r| r > 3) => {
+                Err(InvalidValue::new("rotation must be 0 to 3 quarter turns"))
+            }
+            Self::WorldDungeonPlace(params)
+                if params.kit.is_empty()
+                    || params.kit.len() > KIT_NAME_MAX
+                    || !params
+                        .kit
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "kit must be 1 to {KIT_NAME_MAX} letters, digits, '_', '-' or '.'"
+                )))
             }
             Self::ImportSkip(params) if !params.confirm => {
                 return Err(AdminError::invalid_params(
@@ -938,19 +1474,38 @@ impl Request {
             Self::InventoryRemove(InventoryRemoveParams { count: Some(0), .. }) => {
                 Err(InvalidValue::new("count must be at least 1"))
             }
-            Self::GearGrant(params) if params.rarity > RARITY_MAX => Err(InvalidValue::new(
-                format!("rarity must be between 0 and {RARITY_MAX}"),
+            Self::GearGrant(params) => params.check(),
+            Self::GemGrant(params) => params.check(),
+            Self::MobSpawn(params) if !(1..=MOB_SPAWN_MAX).contains(&params.count) => Err(
+                InvalidValue::new(format!("count must be between 1 and {MOB_SPAWN_MAX}")),
+            ),
+            Self::XpGrant(params) if !(1..=XP_GRANT_MAX).contains(&params.amount) => Err(
+                InvalidValue::new(format!("amount must be between 1 and {XP_GRANT_MAX}")),
+            ),
+            Self::LevelSet(params) if !(1..=CLASS_LEVEL_MAX).contains(&params.level) => Err(
+                InvalidValue::new(format!("level must be between 1 and {CLASS_LEVEL_MAX}")),
+            ),
+            Self::MasteryGrant(params) if !(1..=MASTERY_GRANT_MAX).contains(&params.amount) => Err(
+                InvalidValue::new(format!("amount must be between 1 and {MASTERY_GRANT_MAX}")),
+            ),
+            Self::MasterySet(params) if params.level > MASTERY_LEVEL_MAX => Err(InvalidValue::new(
+                format!("level must be between 0 and {MASTERY_LEVEL_MAX}"),
             )),
-            Self::GearGrant(params) if params.level > GEAR_LEVEL_MAX => Err(InvalidValue::new(
-                format!("level must be between 0 and {GEAR_LEVEL_MAX}"),
-            )),
-            Self::GemGrant(params)
-                if params.tier.is_some_and(|tier| tier > GEM_TIER_MAX)
-                    || !(1..=GEM_LEVEL_MAX).contains(&params.level) =>
+            Self::CollectionGrant(params) | Self::CollectionRemove(params)
+                if params.prefab.is_none() && params.kind.is_none() =>
             {
-                Err(InvalidValue::new(format!(
-                    "tier must be at most {GEM_TIER_MAX} and level between 1 and {GEM_LEVEL_MAX}"
-                )))
+                Err(InvalidValue::new("name a collectable's prefab or a kind"))
+            }
+            Self::ItemSearch(params) => {
+                if params
+                    .limit
+                    .is_some_and(|limit| !(1..=ITEM_SEARCH_MAX).contains(&limit))
+                {
+                    return Err(AdminError::invalid_params(format!(
+                        "limit must be between 1 and {ITEM_SEARCH_MAX}"
+                    )));
+                }
+                Ok(())
             }
             Self::AuditTail(params) => {
                 if !(1..=AUDIT_TAIL_MAX).contains(&params.n) {
@@ -1111,6 +1666,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::grants::StatName;
     use crate::types::{AccountId, WorldId};
     use crate::wire::{decode_request, encode_request};
 
@@ -1218,6 +1774,54 @@ mod tests {
                        "params": {"account": 4, "world": 2, "position": [1.5, 90.0, -3.5]}}),
             ),
             (
+                Request::WorldZone(WorldZoneParams {
+                    world: WorldRef::Id(WorldId(2)),
+                    x: -300,
+                    z: 45,
+                }),
+                json!({"method": "world.zone", "params": {"world": 2, "x": -300, "z": 45}}),
+            ),
+            (
+                Request::WorldDungeons(WorldParams {
+                    world: WorldRef::Id(WorldId(2)),
+                }),
+                json!({"method": "world.dungeons", "params": {"world": 2}}),
+            ),
+            (
+                Request::AccountPrivilege(AccountPrivilegeParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    level: PrivilegeName::Staff,
+                }),
+                json!({"method": "account.privilege", "params": {"account": 3, "level": "staff"}}),
+            ),
+            (
+                Request::WorldPlaceObject(WorldPlaceObjectParams {
+                    world: WorldRef::Id(WorldId(1)),
+                    prefab: PrefabPath::new("placeable/chest_community").unwrap(),
+                    at: [10, 40, -3],
+                    rotation: Some(2),
+                }),
+                json!({"method": "world.place_object", "params": {"world": 1,
+                    "prefab": "placeable/chest_community", "at": [10, 40, -3], "rotation": 2}}),
+            ),
+            (
+                Request::WorldDungeonPlace(WorldDungeonPlaceParams {
+                    world: WorldRef::Id(WorldId(2)),
+                    kit: "lair".into(),
+                    at: Some([100, -40]),
+                }),
+                json!({"method": "world.dungeon_place",
+                       "params": {"world": 2, "kit": "lair", "at": [100, -40]}}),
+            ),
+            (
+                Request::WorldRegen(WorldRegenParams {
+                    world: WorldRef::Id(WorldId(2)),
+                    seed: Some(7),
+                    confirm: true,
+                }),
+                json!({"method": "world.regen", "params": {"world": 2, "seed": 7, "confirm": true}}),
+            ),
+            (
                 Request::WorldReset(WorldResetParams {
                     world: WorldRef::Id(WorldId(2)),
                     confirm: true,
@@ -1323,22 +1927,101 @@ mod tests {
             (
                 Request::GearGrant(GearGrantParams {
                     account: AccountRef::Id(AccountId(3)),
-                    prefab: PrefabPath::new("equipment/zq_sword").unwrap(),
-                    rarity: 7,
-                    level: 2,
+                    prefab: Some(PrefabPath::new("equipment/zq_sword").unwrap()),
+                    item_type: None,
+                    rarity: Some(7),
+                    level: Some(2),
+                    stats: vec![StatGiven {
+                        stat: StatName::CriticalDamage,
+                        amount: Some(12.5),
+                    }],
+                    style: Some(StyleName::new("zq_sword_b.blueprint").unwrap()),
+                    unchecked: false,
                 }),
                 json!({"method": "gear.grant", "params": {"account": 3,
-                       "prefab": "equipment/zq_sword", "rarity": 7, "level": 2}}),
+                       "prefab": "equipment/zq_sword", "rarity": 7, "level": 2,
+                       "stats": [{"stat": "critical_damage", "amount": 12.5}],
+                       "style": "zq_sword_b.blueprint"}}),
+            ),
+            (
+                Request::ItemSearch(ItemSearchParams {
+                    query: ItemQuery::new("zq party hat").unwrap(),
+                    kind: ItemSearchKind::Gear,
+                    limit: Some(20),
+                }),
+                json!({"method": "item.search", "params": {"query": "zq party hat",
+                       "kind": "gear", "limit": 20}}),
             ),
             (
                 Request::GemGrant(GemGrantParams {
                     account: AccountRef::Id(AccountId(3)),
-                    prefab: PrefabPath::new("item/gem/zq_gem").unwrap(),
+                    prefab: Some(PrefabPath::new("item/gem/zq_gem").unwrap()),
+                    element: None,
+                    size: None,
+                    ability: None,
                     tier: Some(3),
-                    level: 1,
+                    level: Some(1),
+                    stats: Vec::new(),
+                    unchecked: false,
                 }),
                 json!({"method": "gem.grant", "params": {"account": 3,
                        "prefab": "item/gem/zq_gem", "tier": 3, "level": 1}}),
+            ),
+            (
+                Request::XpGrant(XpGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    amount: 500,
+                    class: None,
+                }),
+                json!({"method": "xp.grant", "params": {"account": 3, "amount": 500}}),
+            ),
+            (
+                Request::LevelSet(LevelSetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    level: 20,
+                    class: Some(ClassName::new("knight").unwrap()),
+                }),
+                json!({"method": "level.set", "params": {"account": 3, "level": 20,
+                       "class": "knight"}}),
+            ),
+            (
+                Request::MasteryGrant(MasteryGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    amount: 250,
+                }),
+                json!({"method": "mastery.grant", "params": {"account": 3, "amount": 250}}),
+            ),
+            (
+                Request::MasterySet(MasterySetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    level: 0,
+                }),
+                json!({"method": "mastery.set", "params": {"account": 3, "level": 0}}),
+            ),
+            (
+                Request::CollectionGrant(CollectionParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    prefab: Some(PrefabPath::new("collections/mount/dragon_zq").unwrap()),
+                    kind: None,
+                }),
+                json!({"method": "collection.grant", "params": {"account": 3,
+                       "prefab": "collections/mount/dragon_zq"}}),
+            ),
+            (
+                Request::CollectionRemove(CollectionParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    prefab: None,
+                    kind: Some(CollectionKindName::FishingPole),
+                }),
+                json!({"method": "collection.remove", "params": {"account": 3,
+                       "kind": "fishing_pole"}}),
+            ),
+            (
+                Request::CollectionList(CollectionListParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    kind: None,
+                }),
+                json!({"method": "collection.list", "params": {"account": 3}}),
             ),
             (
                 Request::AuditTail(AuditTailParams {
@@ -1346,6 +2029,24 @@ mod tests {
                     action_prefix: Some("import.".to_owned()),
                 }),
                 json!({"method": "audit.tail", "params": {"n": 20, "action_prefix": "import."}}),
+            ),
+            (Request::MobList, json!({"method": "mob.list"})),
+            (
+                Request::MobSpawn(MobSpawnParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    mob: MobName::new("spider").unwrap(),
+                    count: 2,
+                }),
+                json!({"method": "mob.spawn",
+                       "params": {"account": 3, "mob": "spider", "count": 2}}),
+            ),
+            (
+                Request::MobDespawn(account(3)),
+                json!({"method": "mob.despawn", "params": {"account": 3}}),
+            ),
+            (
+                Request::PlayerWhere(account(3)),
+                json!({"method": "player.where", "params": {"account": 3}}),
             ),
         ]
     }
@@ -1421,12 +2122,61 @@ mod tests {
     }
 
     #[test]
+    fn grants_without_a_prefab_round_trip() {
+        let cases = [
+            (
+                Request::GearGrant(GearGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    prefab: None,
+                    item_type: Some(GearType::Hat),
+                    rarity: None,
+                    level: None,
+                    stats: Vec::new(),
+                    style: None,
+                    unchecked: false,
+                }),
+                json!({"method": "gear.grant", "params": {"account": 3, "item_type": "hat"}}),
+            ),
+            (
+                Request::GemGrant(GemGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    prefab: None,
+                    element: Some(GemElement::Water),
+                    size: Some(GemSize::Big),
+                    ability: Some(GemAbility::new("nova_stun").unwrap()),
+                    tier: None,
+                    level: None,
+                    stats: vec![StatGiven {
+                        stat: StatName::Light,
+                        amount: None,
+                    }],
+                    unchecked: false,
+                }),
+                json!({"method": "gem.grant", "params": {"account": 3, "element": "water",
+                       "size": "big", "ability": "nova_stun", "stats": [{"stat": "light"}]}}),
+            ),
+        ];
+        for (request, expected) in cases {
+            assert_eq!(serde_json::to_value(&request).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<Request>(expected).unwrap(),
+                request
+            );
+        }
+    }
+
+    #[test]
     fn a_gem_grant_without_a_tier_leaves_it_out() {
         let request = Request::GemGrant(GemGrantParams {
             account: AccountRef::Id(AccountId(3)),
-            prefab: PrefabPath::new("item/gem/zq_gem").unwrap(),
+            prefab: Some(PrefabPath::new("item/gem/zq_gem").unwrap()),
+            element: None,
+            size: None,
+            ability: None,
             tier: None,
-            level: 2,
+            level: Some(2),
+            stats: Vec::new(),
+            unchecked: false,
         });
         let expected = json!({"method": "gem.grant", "params": {"account": 3,
                               "prefab": "item/gem/zq_gem", "level": 2}});
@@ -1461,6 +2211,8 @@ mod tests {
             "world.protection",
             "world.assign",
             "world.tp",
+            "world.dungeon_place",
+            "world.regen",
             "puppet.add",
             "puppet.act",
             "puppet.remove",
@@ -1468,6 +2220,16 @@ mod tests {
             "inventory.remove",
             "gear.grant",
             "gem.grant",
+            "xp.grant",
+            "level.set",
+            "mastery.grant",
+            "mastery.set",
+            "collection.grant",
+            "collection.remove",
+            "world.place_object",
+            "account.privilege",
+            "mob.spawn",
+            "mob.despawn",
         ]
         .into_iter()
         .collect();
@@ -1528,6 +2290,87 @@ mod tests {
 
     #[test]
     fn validation_rules() {
+        // Experience and levels keep to their ranges.
+        let xp = |amount| {
+            Request::XpGrant(XpGrantParams {
+                account: AccountRef::Id(AccountId(1)),
+                amount,
+                class: None,
+            })
+            .validate()
+        };
+        let level = |level| {
+            Request::LevelSet(LevelSetParams {
+                account: AccountRef::Id(AccountId(1)),
+                level,
+                class: None,
+            })
+            .validate()
+        };
+        // A regeneration needs its confirmation; a kit's name keeps to its characters.
+        let regen = |confirm| {
+            Request::WorldRegen(WorldRegenParams {
+                world: WorldRef::Id(WorldId(1)),
+                seed: None,
+                confirm,
+            })
+            .validate()
+        };
+        assert!(regen(true).is_ok() && regen(false).is_err());
+        let place = |kit: &str| {
+            Request::WorldDungeonPlace(WorldDungeonPlaceParams {
+                world: WorldRef::Id(WorldId(1)),
+                kit: kit.into(),
+                at: None,
+            })
+            .validate()
+        };
+        assert!(place("faesanctuary").is_ok() && place("lair").is_ok());
+        assert!(place("").is_err() && place("../x").is_err() && place(&"k".repeat(65)).is_err());
+        assert!(xp(1).is_ok() && xp(XP_GRANT_MAX).is_ok());
+        assert!(level(1).is_ok() && level(CLASS_LEVEL_MAX).is_ok());
+        for refused in [
+            xp(0),
+            xp(XP_GRANT_MAX + 1),
+            level(0),
+            level(CLASS_LEVEL_MAX + 1),
+        ] {
+            assert_eq!(refused.unwrap_err().code, AdminError::INVALID_PARAMS);
+        }
+        let mastery = |amount| {
+            Request::MasteryGrant(MasteryGrantParams {
+                account: AccountRef::Id(AccountId(1)),
+                amount,
+            })
+            .validate()
+        };
+        let mastery_level = |level| {
+            Request::MasterySet(MasterySetParams {
+                account: AccountRef::Id(AccountId(1)),
+                level,
+            })
+            .validate()
+        };
+        assert!(mastery(MASTERY_GRANT_MAX).is_ok() && mastery_level(0).is_ok());
+        assert!(mastery_level(MASTERY_LEVEL_MAX).is_ok());
+        for refused in [mastery(0), mastery_level(MASTERY_LEVEL_MAX + 1)] {
+            assert_eq!(refused.unwrap_err().code, AdminError::INVALID_PARAMS);
+        }
+        // A collection change names a prefab or a kind.
+        let collection = |prefab: Option<&str>, kind| {
+            Request::CollectionRemove(CollectionParams {
+                account: AccountRef::Id(AccountId(1)),
+                prefab: prefab.map(|p| PrefabPath::new(p).unwrap()),
+                kind,
+            })
+            .validate()
+        };
+        assert!(collection(Some("collections/mount/zq"), None).is_ok());
+        assert!(collection(None, Some(CollectionKindName::Mount)).is_ok());
+        assert_eq!(
+            collection(None, None).unwrap_err().code,
+            AdminError::INVALID_PARAMS
+        );
         // A world takes a name, or else the tier of an adventure world, at most 15.
         let create = |name: Option<&str>, kind, tier| {
             Request::WorldCreate(WorldCreateParams {
@@ -1616,30 +2459,63 @@ mod tests {
         };
         assert!(remove(None).validate().is_ok() && remove(Some(1)).validate().is_ok());
         assert!(remove(Some(0)).validate().is_err());
-        let gear = |rarity, level| {
-            Request::GearGrant(GearGrantParams {
-                account: account(),
-                prefab: prefab(),
-                rarity,
-                level,
-            })
+        let gear = |rarity, level, stats: Vec<StatGiven>| GearGrantParams {
+            account: account(),
+            prefab: Some(prefab()),
+            item_type: None,
+            rarity,
+            level,
+            stats,
+            style: None,
+            unchecked: false,
         };
-        assert!(gear(RARITY_MAX, GEAR_LEVEL_MAX).validate().is_ok());
-        assert!(gear(RARITY_MAX + 1, 0).validate().is_err());
-        assert!(gear(0, GEAR_LEVEL_MAX + 1).validate().is_err());
-        let gem = |tier, level| {
-            Request::GemGrant(GemGrantParams {
-                account: account(),
-                prefab: prefab(),
-                tier,
-                level,
-            })
+        let stat = |stat, amount| StatGiven { stat, amount };
+        let ok = |params: GearGrantParams| Request::GearGrant(params).validate().is_ok();
+        assert!(ok(gear(Some(RARITY_MAX), Some(GEAR_LEVEL_MAX), Vec::new())));
+        assert!(ok(gear(None, None, vec![stat(StatName::Jump, Some(1.0))])));
+        assert!(!ok(gear(Some(RARITY_MAX + 1), None, Vec::new())));
+        assert!(!ok(gear(None, Some(GEAR_LEVEL_MAX + 1), Vec::new())));
+        assert!(!ok(gear(None, None, vec![stat(StatName::Jump, Some(0.0))])));
+        assert!(!ok(gear(
+            None,
+            None,
+            vec![stat(StatName::Jump, None), stat(StatName::Jump, Some(1.0))]
+        )));
+        assert!(!ok(gear(None, None, vec![stat(StatName::Jump, None); 6])));
+        let both = GearGrantParams {
+            item_type: Some(GearType::Hat),
+            ..gear(None, None, Vec::new())
         };
-        assert!(gem(Some(GEM_TIER_MAX), GEM_LEVEL_MAX).validate().is_ok());
-        assert!(gem(None, 1).validate().is_ok());
-        assert!(gem(Some(GEM_TIER_MAX + 1), 1).validate().is_err());
-        assert!(gem(None, 0).validate().is_err());
-        assert!(gem(None, GEM_LEVEL_MAX + 1).validate().is_err());
+        assert!(!ok(both));
+        let gem = |tier, level| GemGrantParams {
+            account: account(),
+            prefab: Some(prefab()),
+            element: None,
+            size: None,
+            ability: None,
+            tier,
+            level,
+            stats: Vec::new(),
+            unchecked: false,
+        };
+        let ok = |params: GemGrantParams| Request::GemGrant(params).validate().is_ok();
+        assert!(ok(gem(Some(GEM_TIER_MAX), Some(GEM_LEVEL_MAX))));
+        assert!(ok(gem(None, Some(1))) && ok(gem(None, None)));
+        assert!(!ok(gem(Some(GEM_TIER_MAX + 1), Some(1))));
+        assert!(!ok(gem(None, Some(0))));
+        assert!(!ok(gem(None, Some(GEM_LEVEL_MAX + 1))));
+        let element = GemGrantParams {
+            element: Some(GemElement::Fire),
+            ..gem(None, None)
+        };
+        assert!(!ok(element));
+        let small_ability = GemGrantParams {
+            prefab: None,
+            size: Some(GemSize::Small),
+            ability: Some(GemAbility::new("nova_stun").unwrap()),
+            ..gem(None, None)
+        };
+        assert!(!ok(small_ability));
 
         for n in [0, AUDIT_TAIL_MAX + 1] {
             let tail = Request::AuditTail(AuditTailParams {
@@ -1768,6 +2644,32 @@ mod tests {
                 },
                 json!({"kind": "unstyle", "style": "zq_hat_style.blueprint"}),
             ),
+            (
+                PuppetAction::Costume {
+                    costume: StyleName::new("zq_pirate").unwrap(),
+                },
+                json!({"kind": "costume", "costume": "zq_pirate"}),
+            ),
+            (
+                PuppetAction::Uncostume {
+                    costume: StyleName::new("zq_pirate").unwrap(),
+                },
+                json!({"kind": "uncostume", "costume": "zq_pirate"}),
+            ),
+            (
+                PuppetAction::Choose {
+                    collection: CollectionKindName::Ally,
+                    prefab: PrefabPath::new("collections/pet/zq").unwrap(),
+                },
+                json!({"kind": "choose", "collection": "ally", "prefab": "collections/pet/zq"}),
+            ),
+            (
+                PuppetAction::Unchoose {
+                    collection: CollectionKindName::Ally,
+                    prefab: PrefabPath::new("collections/pet/zq").unwrap(),
+                },
+                json!({"kind": "unchoose", "collection": "ally", "prefab": "collections/pet/zq"}),
+            ),
         ]
     }
 
@@ -1791,7 +2693,7 @@ mod tests {
             assert_eq!(decode_request(&line).unwrap(), (7, request));
             assert!(names.insert(kind), "{kind} sampled twice");
         }
-        assert_eq!(names.len(), 20, "every action is sampled");
+        assert_eq!(names.len(), 24, "every action is sampled");
 
         // A player to follow by name.
         assert_eq!(
@@ -1931,6 +2833,19 @@ mod tests {
             Request::from_method_params("puppet.list", Some(json!({}))).unwrap(),
             Request::PuppetList
         );
+    }
+
+    #[test]
+    fn an_objects_rotation_is_a_quarter_turn_count() {
+        let request = |rotation| {
+            Request::from_method_params(
+                "world.place_object",
+                Some(json!({"world": 1, "prefab": "placeable/chest_community",
+                    "at": [0, 1, 2], "rotation": rotation})),
+            )
+        };
+        assert!(request(3).unwrap().validate().is_ok());
+        assert!(request(4).unwrap().validate().is_err());
     }
 
     #[test]

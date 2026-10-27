@@ -45,6 +45,11 @@ pub const WORLD_FULL: i32 = 1;
 /// [`WORLD_NOT_FOUND`]).
 pub const WORLD_ACCESS_DENIED: i32 = 2;
 
+/// `NM_WORLD_INFO` field 0 of a refusal: the world's requirements are not met,
+/// `$WorldAccessDenied_RequirementsNotMet` (FACT, as [`WORLD_NOT_FOUND`]): a join of a tier above
+/// the player's power rank.
+pub const WORLD_REQUIREMENTS_NOT_MET: i32 = 9;
+
 /// `WORLD_TRANSFER {0: 3, 3: old kind, 4: new kind, 6: portal key}` on the old world connection:
 /// the world kinds as `NM_WORLD_INFO` field 4 names them, 10 the hub and 12 an adventure world, and
 /// the new world's portal key, its `WORLD_DATA` f10 (OBSERVED, S1's portal trip; fields 1, 2 and 5

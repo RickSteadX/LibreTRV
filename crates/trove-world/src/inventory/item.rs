@@ -56,6 +56,10 @@ pub struct GearData {
     pub rarity: i64,
     /// Its level, 0x100 field 7.
     pub level: i64,
+    /// How many secondary stats it has, 0x100 field 3 (`crate::gear::make`); 0 in rows stored
+    /// before it was kept.
+    #[serde(default)]
+    pub secondaries: i64,
     /// Its rolled stats, 0x100 field 8.
     pub rolls: Vec<StatRoll>,
     /// The modifiers it gives while equipped, 0x82 field 1.
@@ -74,19 +78,10 @@ pub struct GemData {
     pub level: i64,
     /// The modifiers it gives while socketed, 0x82 field 1.
     pub stats: Vec<Modifier>,
-}
-
-impl GemData {
-    /// A gem of `tier` and `level`: an admin's grant, with no stat given until gear step 11 reads
-    /// the gem records.
-    #[must_use]
-    pub fn granted(tier: i64, level: i64) -> Self {
-        Self {
-            tier,
-            level,
-            stats: Vec::new(),
-        }
-    }
+    /// How many level steps each of `stats` took (`crate::gems::make`), 0x2D2 field 5's boosts;
+    /// none in rows stored before they were kept.
+    #[serde(default)]
+    pub steps: Vec<i64>,
 }
 
 /// A filled slot: an item and how many of it, at least 1 (FACT, `{f0: the item, f1: count}`,

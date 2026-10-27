@@ -302,7 +302,11 @@ the biome its ground. The map draws the same zones (w2 section 5), so the ground
 that cell's zone's: parity by construction.
 
 - **Height**: each biome has a field, its base plus its relief times three octaves of value noise of its
-  wavelength (the hub ground's noise, section 2), seeded by the world and the biome. The fields of the cells near
+  wavelength (the hub ground's noise, section 2), the rolling ground, plus its hills (since step W7d,
+  `adventure::Hills`): where a slower noise of their own passes a level they rise over the rolling ground to
+  their height, ridges rise along their crests where a third noise lies near 0, and where a cliff noise runs high
+  they step in terraces of 12 blocks, each ending in a cliff of 9; where the hills' noise falls as far below the
+  level's negative, dells sink, smoothly. Each noise is seeded by the world and the biome. The fields of the cells near
   a column blend: a cell whose site lies `e` blocks farther than the nearest weighs `smoothstep(1 - e / 96)`, so
   the blend reaches 48 blocks into each side of a zone border, on the line through the two sites, and the height
   is continuous across it. The block columns of one map column share their cells' sites, so a column and its
@@ -322,26 +326,49 @@ that cell's zone's: parity by construction.
   holds the ground, 16 blocks in, so the fields its neighbours blend with hold none of its cliffs.
 
 The biome table (ours, but for the cells, which are the install's natural blocks of each biome, FACT, section 2;
-the official medians are OBSERVED, below):
+the official surfaces are OBSERVED, below). Base, relief and wavelength are the rolling ground's; the hills'
+height, dells' depth, wavelength, level, rise (the noise past the level over which they reach their height),
+ridges' height and cliffs' share (the cliff noise's level lies 0.4 less this) are step W7d's, every terrace 12
+blocks:
 
-| Biome | Base | Relief | Wavelength | Surface, soil, stone | Official median surface |
+| Biome | Base | Relief | Wavelength | Hills: height, dells, wavelength, level, rise, ridges, cliffs | Surface, soil, stone |
 |---|---:|---:|---:|---|---|
-| sea (the edge ring) | 40 | 6 | 128 | sand, sand, stone 0 | the sea floor some 20 blocks under y 60 |
-| highlands | 102 | 14 | 112 | grass 0, dirt 0, stone 0 | 99 to 108 |
-| peaceful hills | 84 | 6 | 128 | grass 2, dirt 2, stone 2 | 83 or 84 |
-| cursed vale | 92 | 12 | 96 | grass 1, dirt 1, stone 1 | none captured |
-| fae forest | 96 | 12 | 96 | grass 4, dirt 3, stone 3 | none captured |
-| desert frontier | 86 | 10 | 96 | grass 6, dirt 5, stone 5 | 78 to 93 |
-| permafrost | 104 | 8 | 128 | snow (kind 100), tundra dirt (kind 102), stone 6 | 104 |
-| candoria | 104 | 10 | 96 | grass 7, dirt 6, stone 7 | 102 to 104 |
-| dragonfire peaks | 108 | 18 | 144 | grass 5, dirt 4, stone 4 | none captured |
-| radiant ruins | 96 | 12 | 96 | grass 9, dirt 8, stone 9 | none captured |
-| saurian swamp | 68 | 8 | 96 | grass 12, dirt 10, stone 15 | none captured |
-| sundered uplands, upper / lower | 129 / 66 | 3 / 3 | 96 / 72 | grass 9, stone 17, stone 17 / stone 17 | 128 to 131 / 63 to 69 |
+| sea (the edge ring) | 40 | 6 | 128 | none | sand, sand, stone 0 |
+| highlands | 98 | 12 | 112 | 40, 0, 160, 0.15, 0.4, 30, 0.5 | grass 0, dirt 0, stone 0 |
+| peaceful hills | 84 | 6 | 128 | 54, 18, 96, 0.37, 0.3, 0, 1.0 | grass 2, dirt 2, stone 2 |
+| cursed vale | 90 | 12 | 96 | 36, 10, 144, 0.15, 0.35, 20, 0.3 | grass 1, dirt 1, stone 1 |
+| fae forest | 94 | 14 | 96 | 36, 0, 128, 0.10, 0.4, 0, 0.15 | grass 4, dirt 3, stone 3 |
+| desert frontier | 82 | 8 | 96 | 32, 10, 128, 0.15, 0.15, 0, 0.6 | grass 6, dirt 5, stone 5 |
+| permafrost | 104 | 5 | 128 | 50, 0, 144, 0.36, 0.3, 20, 1.0 | snow (kind 100), tundra dirt (kind 102), stone 6 |
+| candoria | 102 | 14 | 48 | 50, 0, 144, 0.20, 0.35, 10, 0.7 | grass 7, dirt 6, stone 7 |
+| dragonfire peaks | 104 | 14 | 144 | 60, 0, 192, 0.10, 0.45, 40, 0.5 | grass 5, dirt 4, stone 4 |
+| radiant ruins | 92 | 12 | 96 | as the cursed vale's | grass 9, dirt 8, stone 9 |
+| saurian swamp | 66 | 8 | 96 | 30, 0, 160, 0.30, 0.3, 0, 0.3 | grass 12, dirt 10, stone 15 |
+| sundered uplands, upper / lower | 129 / 66 | 3 / 3 | 96 / 72 | none | grass 9, stone 17, stone 17 / stone 17 |
 
-A relief over its wavelength of at most 1/8 keeps a field's steps under a block, so that blended and rounded,
-every step between neighbouring land columns is two blocks or fewer and 95 % of them one or none (the unit tests,
-on tiers 0, 3 and 15), the two-level biome's cliffs apart.
+The rolling ground's relief over its wavelength stays small, so its steps are a block or none; the hills' flanks
+step two blocks and more here and there and their terraces end in cliffs. Before step W7d the ground was the
+rolling field alone, its relief 3 to 18: troved's surfaces spread 8 to 17 blocks from their tenth percentile to
+their ninetieth, their highest 10 to 27 above the median, with no step over two blocks, where the official
+worlds' spread 7 to 41 and peak 24 to 95 above it, with cliffs; the owner's playtest found the ground too flat.
+Measured with a scratch probe on troved's own ground (six worlds of tiers 0 to 15, every sixth block column of
+each, land only), as the private measurement reads the official ones, the surfaces' tenth percentile, median,
+ninetieth and highest, and the steps between neighbours of a block or none and of nine or more:
+
+| Biome | troved, W7d | Official (OBSERVED) |
+|---|---|---|
+| highlands | 92, 99, 122, 174; 97.1 %, 0.66 % | 92 or 93, 99 to 108, 115 to 133, 139 to 172; 96.7 to 97.0 %, 0.6 to 0.8 % |
+| peaceful hills | 82, 85, 97, 156; 98.6 %, 0.69 % | 64 to 74, 83 or 84, 88 or 89, 140 to 142; 97.4 to 98.3 %, 1.1 to 1.7 % |
+| desert frontier | 74, 84, 109, 170; 97.4 %, 0.53 % | 67 to 86, 78 to 93, 87 to 116, 102 to 188; 96.6 to 97.1 %, 0.4 to 0.9 % |
+| permafrost | 100, 104, 110, 167; 98.8 %, 0.52 % | 100, 104, 107, 153; 98.1 %, 0.9 % |
+| candoria | 96, 103, 121, 165; 98.3 %, 0.49 % | 99, 102 to 104, 114 to 119, 155 to 160; 93.3 to 96.2 %, 0.9 to 1.3 % |
+| cursed vale | 82, 91, 113, 153; 97.1 %, 0.24 % | none captured |
+| fae forest | 89, 97, 117, 140; 98.4 %, 0.14 % | none captured |
+| dragonfire peaks | 98, 106, 146, 211; 96.3 %, 0.64 % | none captured |
+| saurian swamp | 64, 69, 85, 133; 99.4 %, 0.01 % | none captured |
+
+The zone borders hold no step of their own: on lines across tiers 0, 3 and 15, at most one step in twenty at a
+border is steeper than two blocks (the unit tests), the cliffs of the hills either side fading with the blend.
 
 ### What the official worlds hold
 
@@ -357,7 +384,9 @@ path together; the surface is a column's highest cell of a ground kind or water:
   or 5, ninetieth 10 or 11). The candy biomes' underground is coloured blocks (kind 21) to the bedrock; troved's
   candy ground has the install's candy stone instead.
 - Steps between neighbouring surfaces: one block or none at 92 to 98 % of the pairs, two or fewer at 95 to 99 %,
-  nine or more (cliffs) at 0.4 to 1.7 %; 4.0 % in the two-level biome.
+  nine or more (cliffs) at 0.4 to 1.7 %; 4.0 % in the two-level biome. The surfaces per biome, the tenth
+  percentile, median, ninetieth and highest, are in the table above (rerun on 2026-10-26 for step W7d; the
+  zones of value-1 grass in two captures are a hub's, not the cursed vale's).
 - The sea: its water's top lies at y 60 in three worlds; the capture's sea is 20 blocks deep at the median (14
   at the tenth percentile, 41 at the ninetieth), on sand two deep (97 % of its floor). Its top water cells hold
   value 0 and light 11, and the cells below 7, 3 and then 0. Elsewhere water lies in ponds one block deep, at
@@ -370,21 +399,25 @@ path together; the surface is a column's highest cell of a ground kind or water:
 
 ### What stays ours or the server's
 
-No overhangs. Trees and decorations came with W5 (section 7), caves and ore with W6 (section 8). The official
-two-level biome's upper level overhangs its lower one; troved's is a heightmap with cliffs. The client's alternate biomes (zone f20)
-stay unused, as in the official worlds.
+No overhangs but a cave's mouth. Trees and decorations came with W5 (section 7), caves and ore with W6 (section
+8). The official two-level biome's upper level overhangs its lower one; troved's is a heightmap with cliffs. The
+hills' shapes are ours: the official generator's are the server's, and troved matches what the goldens count, not
+their shapes. The client's alternate biomes (zone f20) stay unused, as in the official worlds.
 
 ### Cost
 
 In a release build: an adventure world's ground made in 0.09 ms; a column in 0.84 ms and encoded in 0.50 ms,
-about 1.1 KB; a height in 1.2 µs (a scratch probe on 256 columns of an Uber 12 world). Columns go through the
-memo of `ColumnTerrain::encode_column` as the hub's do.
+about 1.1 KB; a height in 1.2 µs (a scratch probe on 256 columns of an Uber 12 world). With step W7d's hills a
+height takes 1.7 µs. Columns go through the memo of `ColumnTerrain::encode_column` as the hub's do.
 
 ### Tests
 
 trove-world, synthetic only: every biome's cells are the install's; the ground is deterministic and another seed
 changes it; on lines across tiers 3 and 15 every column shows its own zone's ground and the surface switches at
-every border between two biomes and nowhere else; heights step two blocks at most and one or none at 95 %; a
+every border between two biomes and nowhere else; heights step one block or none at 95 %, nine or more at 2 % at
+most, and steeper than two at one border step in twenty at most; each land biome of a Novice and a Master world
+spreads 7 blocks or more from its tenth percentile to its ninetieth and peaks 25 or more above its median, with
+cliffs in the biomes the goldens hold; a
 column's cells are those `cell` gives one by one; the floor's two forms; the sea's water and sand; the spawn's
 plateau; the two-level biome's lower level in 15 to 35 % of its columns, below its upper one and never outside its
 zones; an adventure set's columns, spawn, profile id and memo. trove-tools: the private measurements, whose
@@ -494,23 +527,36 @@ every decoration the ground placed in its columns, by name, and every plant with
 ## 8. Caves and ore
 
 Built on 2026-10-26 (step W6 of [worlds-plan.md](worlds-plan.md)), reworked the same day after the owner's
-playtest (step W7b): `trove_world::adventure::underground`, and the ore's drop in `trove_world::drops`. Under an
-adventure world's surface run caves, and the resource block lies in clusters, buried, on the caves' walls and on
-the ground.
+playtests (steps W7b and W7d): `trove_world::adventure::underground`, and the ore's drop in `trove_world::drops`.
+Under an adventure world's surface run caves, and the resource block lies in clusters, buried, on the caves'
+walls and on the ground, some with souls mixed in.
 
 ### What the official worlds hold
 
 FACT: kind 27 is the resource block (`$Block_Resource_name`, research/w3-world-data-and-content.md section 4), and
 the client registers the models of its ores by the cell's value (`FUN_140454310`, through `FUN_140453990`): 0
-common, 1 uncommon, 2 rare, 3 fire, 4 star, 5 recipe, 6 ice, 8 sky, 9 cinnabar, 10 cryptic, 11 to 22 the later
-ores, 23 to 25 the builder's box, chest and vault, 26 nitroglitterine, 27 veridium, 29 and 30 the two-level biome's
-upper and lower ores, 31 to 33 three of the highest tiers'. The install has items of nine of them,
+common, 1 uncommon, 2 rare, 3 fire, 4 star (`ore_star_00` alone), 5 recipe, 6 ice, 7 the somber soul (one model,
+`ore_darksoul_face`, which the client also falls back to for a `spawnondestroy` block without a texture,
+`FUN_14056b490`), 8 sky, 9 cinnabar, 10 cryptic, 11 to 22 the later ores, 23 to 25 the builder's box, chest and
+vault, 26 nitroglitterine, 27 veridium, 28 the bard's (`ore_bard_top` and `_side`), 29 and 30 the two-level
+biome's upper and lower ores, 31 to 33 three of the highest tiers'. The install has items of nine of them,
 `item/crafting/ore_{common,uncommon,rare,fire,ice,sky,cinnabar,gl_upper,gl_lower}`. Its English texts name them
 and say where they lie, and nothing by tier: Shapestone (common, value 0), "purple, ... found on or below the
 surface in most Trovian Adventure Worlds"; Formicite (uncommon) "on or below the surface"; Infinium (rare) "found
 in most biomes"; Primordial Flame (fire) "found within Shapestone, Formicite, and Infinium veins" and "in Neon City
 and the Dragonfire Peaks"; Glacial Shard (ice) "only within Permafrost zones"; Crystallized Cloud (sky) "only in
 the Sky Realms".
+
+The souls (FACT, step W7d): of the install's twelve `item/crafting/*soul*` items, two come from ore. The Somber
+Soul (`crafting/darksoul`) is "found in ore veins in the Cursed Vale biome", "rarely when mining ores" (its item's
+and its guide's texts), and its model is value 7's. The Golden Soul (`crafting/goldensoul`) is "found rarely
+within ore nodes in most biomes", and "can appear rarely in any ore vein in Trovian adventure worlds" (a quest's
+text); the client counts "Somber Souls Mined" and "GoldenSouls Mined" beside its mined Cinnabar, Primordial Flame,
+Glacial Shard and Crystallized Cloud (metrics 0x3F to 0x44, `FUN_1408136d0`), and the Luxion lands take both as
+`donation/ore_darksoul` and `donation/ore_goldensoul`. The others come from vaults, caches, trophies and crafting
+(Lunar, Titan, Shadow, Divine, Ashen, Irradiant, Phoenix, the depths' and the stellar). That value 4, the star,
+is the golden soul's ore is INFERRED: no install table ties an ore value to an item, but the official worlds hold
+value 4 as the texts place the golden soul (below).
 
 OBSERVED with the env-gated `private_underground_of_the_official_worlds` in
 `crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand on 2026-10-26 on S1, c1 and
@@ -524,6 +570,10 @@ biome, a depth counted from the column's highest ground cell:
   (value 9) in one world's second highlands (5 %) and its spires (35 %). In the worlds of levels 3, 5 and 12,
   63 to 75 % common, 4 to 30 % uncommon, up to 15 % rare, 1 to 28 % fire, up to 2 % star; the tundra adds 7 %
   ice, the two-level biome 4 % of value 29 and 8 % of value 30. No ore cell carries a block entity.
+- **Souls** (a scratch probe, step W7d, the ore's 6-connected clusters of whole worlds): value 4 lies in 2.4 to
+  3.9 % of the clusters of three worlds above Novice (14 of 574, 16 of 412 and 15 of 560), mixed into a cluster
+  of other ore in 43 of 46 cases, one cell in each but for three clusters with two; in the three Novice worlds
+  one cluster of 3,777 holds it. Value 7 shows nowhere: no golden holds the cursed vale.
 - **Caves**: covered air, an air cell under its column's highest ground cell, holds 0.6 to 10.1 % of the land
   biomes' ground (the spires 0.1 %, the neon city 0.3 %, the two-level biome 25 %, its upper level over its
   lower one), at a median 11 to 24 blocks down, at the ninetieth percentile 15 to 48, at light 0 in 65 to 100 %
@@ -549,16 +599,23 @@ biome, a depth counted from the column's highest ground cell:
   edges), 1.9 times as wide as their biome's radius (`Biome::caves`, 0.13 to 0.20; none in the sea and the
   two-level biome), and only under ground at least 12 blocks above the sea. A cave stays at `y` 6 and above, ends
   44 blocks down, narrowing over the last 12, and runs neither within 52 blocks of the spawn (the plateau, its
-  ramp and 16 more) nor under the shore. It keeps a roof of 6 blocks, so that a tunnel that only nears the
-  surface carves nothing, and opens only through its mouths. A mouth's spot lies in each square of 32 blocks, at a
-  chance of 0.7, where the square's spot lies inside a cave region with a cave under its roof: from the cave's
-  floor under the spot a passage climbs in a direction of its own, a block up for every block along (45
-  degrees), until its floor lies 8 blocks above the spot's surface, so it leaves the ground wherever the ground
-  lies lower. Across it is round, 8 to 12 blocks wide and 7 high; under its lower half 3 blocks of floor stay
-  whatever the caves carve, so that where it crosses a cave's hall it comes down to the floor as a ramp, never a
-  drop. Where two mouths cross, the passage wins over the other's floor. The caves' cells are air of light 0; a
-  mouth's open to the sky take the sky's light 15 (INFERRED, as the air above the ground does), and no plant,
-  decoration or surface ore grows on them.
+  ramp and 16 more) nor under the shore. A sheet of ground three blocks thick or less between a cave's cells
+  above and below is carved too, as it would float.
+- **Mouths** (ours, step W7d, after the owner's playtest: the passages of step W7b looked like staircases, hung in
+  the air and ended in a bowl): a cave keeps a roof of 6 blocks under flat ground, which thins as the ground's
+  slope, the steeper rise across 2 blocks either side along x or z, grows from 0.45 to 0.9 blocks a block, and is
+  gone once thinner than 3. There a tunnel that meets the hillside opens it: the mouth is the tunnel's own end,
+  cut by the slope, with the cave's floor under it, so there is no seam, no passage and no bowl. A column whose
+  opening would drop more than 6 blocks keeps a lintel over the rest, as thick as the excess, 3 to 6 blocks, so
+  that a mouth is walked into, never fallen into; one that would open less than 3 keeps its cells, so that a
+  tunnel that only grazes the hillside leaves no dent. An opening is a mouth only if, with the openings it joins
+  (neighbours whose floors lie at most a block apart, 400 columns at most), it leads out to ground no higher than
+  a floor beside it and in to a cave under cover, two blocks high from a floor beside it; else its cells stay, a
+  hole or a dent with no cave behind it. A column that a cave does not open keeps 3 blocks of ground over it at
+  least, so that its neighbours' on a slope meet it; and a roof or lintel beside an opening that no neighbour as
+  high or higher holds, its ground's top meeting this one's and higher or thicker, stands on the cave's floor as a
+  pillar, so that nothing floats. The caves' cells are air of light 0; a mouth's open to the sky take the sky's
+  light 15 (INFERRED, as the air above the ground does), and no plant, decoration or surface ore grows on them.
 - **Ore** (ours, shaped on the observed): three kinds of cluster, each cell of one ore by a draw of its own at 60 %
   within its radius:
   - buried: a spot in each square of 12 blocks holds one at a chance of 0.18 (none in the sea), its centre 1 to
@@ -572,19 +629,27 @@ biome, a depth counted from the column's highest ground cell:
     sinking into it, the surface cell included. A decoration's cell keeps its place; the ore takes a plant's.
 - **Values**: drawn per cluster by the world's tier and the biome (`ore_values`). The install has no table by
   tier (its texts name biomes only), so the mixes are the goldens': Novice 97 Shapestone to 3 cinnabar in the
-  highlands; from Master up 70 % common, 22 % uncommon, 7 % rare and 1 % star, ice in the tundra, values 29 and 30
-  in the two-level biome, 3 % cinnabar in the highlands. Adept (85 common, 15 uncommon) and Expert (75, 20 and 5
+  highlands; from Master up 70 % common, 22 % uncommon and 8 % rare, ice in the tundra, values 29 and 30 in the
+  two-level biome, 3 % cinnabar in the highlands; the star comes as a soul since step W7d. Adept (85 common, 15 uncommon) and Expert (75, 20 and 5
   rare), which no golden holds, step between (ours). Above Novice, fire ore comes inside the clusters, as the
   install says: 5 % of their cells, 25 % in the dragon biome (`Biome::fire_vein`). The cell is kind 27, the value
   its data, light 0.
+- **Souls** (step W7d, the owner's rule): above Novice, a cluster of any of the three kinds holds a soul at a
+  chance of 2 %, and each further one at 50 %, a chain, six at most; the first takes the cluster's own ore cell
+  nearest its centre, each next a neighbour of the last that is the cluster's own too (on a cave's wall for a wall
+  patch, as the caves under its spot run). The soul is the somber soul (value 7) in the cursed vale and the
+  golden soul (value 4) elsewhere, none in the sea (`Biome::soul`). The goldens hold no soul in Novice worlds and
+  a second in 3 of 46 clusters, where the owner's chain gives one in two (OBSERVED, above).
 - **What troved's own ground measures** (the same measurements' synthetic twins, troved's columns written as a
-  session, over a Novice world's 1,048,576 block columns, scratch probes over four worlds' 1,048,576, and the unit
-  tests): covered air 2.1 to 6.1 % of the land ground, at a median 20 to 23 blocks down; 0.2 to 0.7 caves per
-  10,000 block columns (3.1 to 4.9 before step W7b), 23 to 100 % of them open; 0.18 to 0.87 % of the land's block
-  columns open (1.3 to 2.8 % before), in 35 to 157 mouths per 1,048,576 block columns, a mouth's opening a median
-  52 to 55 block columns, the largest 75 to 153. Ore 0.027 to 0.041 per block column, more than the official
-  worlds' as the owner asked: 26 to 37 % on the ground, 12 to 27 % in the caves' walls, the rest buried; per
-  1,000 block columns 0.53 to 0.62 clusters on the ground, 1.1 to 3.1 on cave walls, 2.3 to 3.0 buried.
+  session, scratch probes over eight worlds' 1,048,576 block columns each, tiers 0 to 15, and the unit tests):
+  around a mouth of a Novice world (36,864 block columns) covered air 4.5 % of the ground, at a median 22 blocks
+  down, 2.2 caves per 10,000 block columns, 62 % of them open, and ore 0.040 per block column, 26 % on the
+  ground, 22 % in the caves' walls, the rest buried. Since step W7d 0.01 to 0.14 % of the land's block columns
+  open, in 6 to 107 mouths per 1,048,576 block columns, a mouth's opening a median 3 to 11 block columns (the
+  hillside cuts the tunnel, so most of a mouth is its face), the largest 88 to 144; before, 0.18 to 0.87 % in 35
+  to 157 passages. Nothing floats over the caves: over 4,800 map columns of five worlds no solid cell within 12
+  blocks of the surface is cut off from the ground; deeper, inside a hall, a piece thicker than 3 blocks still
+  can, 1 or 2 per 262,144 block columns.
 - **The mouths before step W7b**: kept wide up to the surface (step W6), the caves opened 10 to 13 % of the land's
   block columns, and on the owner's rig the real client's player walked into a pit 18 blocks deep 60 blocks from
   the spawn; narrowed to 0.6 of their width at the surface they opened 1.3 to 2.8 %, and the owner's playtest
@@ -595,37 +660,73 @@ biome, a depth counted from the column's highest ground cell:
 - **The drop**: breaking an ore gives its breaker one of the item of its model's name (`drops::of_cell`, called
   by `Registry::break_block` once the block goes, through gear's `Registry::drop_loot`). That the model names the
   item is INFERRED, and the count is ours until a capture shows a mined ore (worlds-plan.md section 4, step 7):
-  one a block. The star ore and the models without an item give nothing; no ore value is new since step W6.
+  one a block. The models without an item give nothing, the souls' among them (values 4 and 7, whose items are
+  `crafting/goldensoul` and `crafting/darksoul`) until the drop table names them.
 - A cave's cells are air for the instance as for the client (`AdventureGround::solid`); under an opening a
   column's top is its shaft's bottom, over surface ore its top cell (`AdventureGround::top_solid`).
 
-The ground's version is 6 (`adventure/6`).
+The ground's version is 7 (`adventure/7`).
 
 ### What stays ours
 
-The carving and every rate and shape. The official caves' generator is the server's; troved matches what the
-goldens count, not their shapes. The two-level biome's overhang, and the cave harvesting layer the official zones
+The carving, the mouths and every rate and shape. The official caves' generator is the server's; troved matches
+what the goldens count, not their shapes. The two-level biome's overhang, and the cave harvesting layer the official zones
 name (research/w3-world-data-and-content.md section 5), stay out.
 
 ### Cost
 
 In a release build with the install's 86 decorations: a column made in 1.3 to 1.5 ms and encoded in 0.49 ms,
-about 1.4 KB. The caves' samples are kept per column, and a cell read alone costs one column's profile and its
-lattice cell's samples. A mouth is found once, from its spot's profile and at most 38 samples down its column,
-and kept with the ground's mouths found so far (without that, columns among the cave regions took 2.4 ms).
+about 1.4 KB; since step W7d, without decorations, 1.4 to 1.9 ms. The caves' samples are kept per column, and a
+cell read alone costs one column's profile and its lattice cell's samples. A column's heights, its caves before
+their opening is judged and its openings' judgements are kept while it is made: a column in a cave region reads
+its neighbours' heights for its slope, and an opening the openings it joins. A cell read alone takes 4 µs on
+plain ground and 8 to 11 µs around a mouth; the ground keeps the caves of the last 65,536 columns read alone, as a
+body moving reads the same few columns again and again.
 
 ### Tests
 
 trove-world, synthetic: over 144 map columns of a Master and a Novice world, caves only in the biomes that have
-them, above the floor, away from the spawn and the shore, on ground high enough, within their depth and under their
-roof but in a mouth's passage, covered air of light 0 and mouths open up to the sky; ore of a model the client
-knows, of the tier's values, fire in the higher tier's veins, a tenth or more of it on the ground, resting on it,
-and a twentieth or more on the caves' walls; covered air 0.5 to 10 % of the land ground, ore 0.006 to 0.05 per
-block column, openings under a fiftieth of the land, and nothing grown on them; along 20 mouths of each world from
-its cave's floor up, ground under the feet and two cells of air over them, but where another mouth crosses, until
-it leaves the ground open to the sky, where a cell read alone matches its column; the tier's and biome's ore
-values; a cell read alone as its column holds it, down to the floor, through caves and ore; the spawn's ground
-uncarved; the column model's cave air, ore block and opening. trove-world, the registry: an ore broken goes to its
-breaker's inventory as its item, stone gives nothing. trove-tools: the private measurement and its synthetic twin,
-centred on a cave's mouth, which finds the ore the columns hold, on the ground and in the caves' walls too, dark
-covered air at a few per cent and open caves.
+them, above the floor, away from the spawn and the shore, on ground high enough, within their depth, under 3
+blocks of ground at least or open to the sky up from a drop of under 6, covered air of light 0; ore of a model
+the client knows, of the tier's values, fire in the higher tier's veins, a tenth or more of it on the ground,
+resting on it, and a twentieth or more on the caves' walls; covered air 0.5 to 10 % of the land ground, ore 0.006
+to 0.05 per block column, openings under a fiftieth of the land, and nothing grown on them; at a dozen openings
+of a Novice and a Master world, a drop of 3 to 6 onto ground, a slope of 0.45 or more, a neighbour's floor at
+most a block above, a way in through the openings joined to a covered cave two blocks high, and the cells read
+alone as the column holds them; nothing within 12 blocks of the surface cut off from the ground around two
+worlds' openings; souls in 1.2 to 3 % of the clusters of three worlds above Novice and none in a Novice world's,
+a second in 30 to 65 % of them, each next to the last, of the biome's soul, taking their cell whatever the draw;
+the tier's and biome's ore values and the models' table; a cell read alone as its column holds it, down to the
+floor, through caves and ore; the spawn's ground uncarved; the column model's cave air, ore block and opening.
+trove-world, the registry: an ore broken goes to its breaker's inventory as its item, stone gives nothing.
+trove-tools: the private measurement and its synthetic twin, centred on a cave's mouth, which finds the ore the
+columns hold, on the ground and in the caves' walls too, dark covered air at a few per cent and open caves.
+
+## 9. Dungeons
+
+An adventure world's dungeons are kits of pieces assembled by the client's generator's rules
+([research/w11-dungeons.md](research/w11-dungeons.md), `trove_world::dungeons`) and placed by troved's own rules
+(`trove_world::adventure::dungeons`, all ours):
+
+- Each hex of the layout whose zone is a biome's, outside the starting region, holds a dungeon at a chance of 0.5.
+  The kit is one of its biome's: those of the owner's folder `world.dungeons`, each in the biome its name says,
+  or troved's own lairs from the install's blueprints without it. It is assembled with a seed of the hex (up to
+  three tries), with its root's plug at the hex's site, one cell above the ground there.
+- It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each
+  stands in its zone. A site on the shore or in the sea, a dungeon reaching the spawn's plateau, or one past the
+  world's height holds none.
+- Within its pieces' footprints the ground lies flat at its floor, the cell under the root's plug: higher ground
+  is cut down to it and lower ground raised. No cave opens there, and no plant, decoration or surface ore grows
+  within 3 blocks of the pieces. The pieces' cells take their places over the ground; a carve's cell is air.
+- The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex.
+
+With the owner's kits, 170 of the 173 kits that read assemble, and the Novice, Adept and Master worlds of the
+private test hold 35, 38 and 41 dungeons in those rings (`crates/trove-world/tests/it/dungeons.rs`, gated on
+`TROVEPS_DUNGEONS`, counts only). The ground's profile names the kits' digest, so stored edits sit on the
+ground they were made on. A world without kits keeps its ground and its profile as before.
+
+Tests: the assembler's rules (`crates/trove-world/src/dungeons/tests.rs`); a ground with made-up lairs: a flat
+floor in their footprints, the column agreeing with a cell read alone, the boss's spot in the room's air over a
+carve, nothing growing on it, the same dungeons each time, and a ground without kits unchanged
+(`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); troved's own lairs from the install
+standing in a world.

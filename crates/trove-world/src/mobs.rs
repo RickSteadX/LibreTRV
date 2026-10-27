@@ -99,6 +99,9 @@
 
 use std::time::{Duration, Instant};
 
+use trove_content::tables::DamageInfo;
+
+use crate::combat::CombatStats;
 use crate::events::EntityId;
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
@@ -327,8 +330,10 @@ impl Ranged {
 }
 
 /// How far a birth is lifted out of the blocks it would stand in, at most, in blocks
-/// ([`settle`]); ours.
-pub const BIRTH_RISE: f32 = 3.0;
+/// ([`settle`]); ours. Far enough for any spot buried under a floor: on rig 2 (2026-10-27) a mob
+/// of the Coliseum kit, whose spot lay 53 blocks under the arena's floor, lived inside the rock
+/// when the lift stopped at 3, where no strike reached it and the client did not show it.
+pub const BIRTH_RISE: f32 = 64.0;
 
 /// How far a birth is set down onto the ground under it, at most, in blocks ([`settle`]); ours.
 pub const BIRTH_DROP: f32 = 16.0;
@@ -350,10 +355,152 @@ pub struct MobSeed {
     pub gravity: f32,
     /// How it attacks ([`MobAttack::Melee`] unless the host says it shoots).
     pub attack: MobAttack,
+    /// Its stats in a hit, as attacker and as target ([`crate::combat::damage_dealt`],
+    /// [`crate::combat::damage_taken`]; [`base_stats`] unless a tier's are given, [`TierStats`]).
+    pub stats: CombatStats,
+    /// What one of its swings or shots deals ([`MOB_SWING`] unless a tier's is given).
+    pub swing: DamageInfo,
+    /// Its moves ([`BossMove`]) when its prefab has several ability sequences; empty for one with
+    /// one, which swings its basic attack.
+    pub moves: Vec<BossMove>,
+    /// Whether it is a dungeon's boss ([`MobRank::Boss`]): as the client's `meleeboss` it neither
+    /// wanders nor walks home.
+    pub boss: bool,
+}
+
+/// A mob's stats without a tier: the incoming and outgoing factors at 1, every other stat 0, so
+/// that a hit on it is the attacker's side alone and its swing deals its [`DamageInfo`] as it is
+/// (ours, the seam with gear, docs/gear-plan.md step 12).
+#[must_use]
+pub fn base_stats() -> CombatStats {
+    let mut values = [0.0; crate::stats::STAT_COUNT];
+    values[crate::combat::INCOMING_DAMAGE] = 1.0;
+    values[crate::combat::OUTGOING_DAMAGE] = 1.0;
+    CombatStats::from_values(values)
+}
+
+/// A mob's swing without a tier: [`crate::combat::MOB_HIT_SHARE`] of the player's maximum health,
+/// physical (ours, as before mobs had stats).
+pub const MOB_SWING: DamageInfo = DamageInfo {
+    health_share: crate::combat::MOB_HIT_SHARE as f32,
+    flat: 0,
+    damage_type: 0,
+    factor: 1.0,
+    ..DamageInfo::DEFAULT
+};
+
+/// One of a boss's moves (docs/worlds-plan.md step W12). FACT, the install: a boss prefab's brain
+/// (0x56) holds its ability sequences in f19, each `{0: [ability paths], 2: an int, 4: a
+/// condition}`; the Death Knight's are the basic melee attack (5), `slam`, `winduppunch` and
+/// `spike_bomb` (1 each), all with the condition `none`. Its behaviour host (0xDE) is
+/// `meleeBasic` and its ability slots (0x16) are empty: the server fills them. FACT, the exe:
+/// `NPCBrain.meleeboss` keeps only the `meleeattack` state (2), clearing `idlewander` (1) and
+/// `return` (6) (`FUN_14074d7d0`). How the server's brain picks a sequence was not found
+/// (UNKNOWN; the melee state only moves, faces and gives up, `FUN_14061de30`). Ours, until a
+/// capture shows a boss fight: a sequence's int is its weight in a draw among the moves whose
+/// reach covers the target, each sequence takes the ability slot of its index (S1's births put
+/// the basic attack in slot 0, OBSERVED), and a move's reach, area, delay and power come from its
+/// ability's prefab (troved).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BossMove {
+    /// The ability slot its ability stands in, which `UseItemInSlot` names.
+    pub slot: u8,
+    /// Its weight in a draw (its sequence's f2).
+    pub weight: u32,
+    /// It is drawn only for a target this near, in blocks.
+    pub reach: f32,
+    /// It hits a player this near where it lands, in blocks.
+    pub area: f32,
+    /// From the move to its hit.
+    pub delay: Duration,
+    /// A thrown move lands where the target stood when it was thrown; any other where the boss
+    /// stands.
+    pub thrown: bool,
+    /// Its hit's share of the boss's swing.
+    pub power: f32,
+}
+
+/// Most moves a boss keeps (ours: the boss prefabs hold up to four sequences).
+pub const MAX_BOSS_MOVES: usize = 8;
+
+/// How long a boss rests after a move's hit before the next (ours).
+pub const BOSS_RECOVERY: Duration = Duration::from_millis(900);
+
+/// What the host knows of a kind of mob beyond its tier (troved: its prefab's), which every birth
+/// of the kind takes ([`MobSeed::with_kind`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobKind {
+    /// How it attacks.
+    pub attack: MobAttack,
+    /// Its collision box.
+    pub bounds: [f32; 3],
+    /// Its gravity.
+    pub gravity: f32,
+    /// A boss's moves ([`BossMove`]); empty for any other mob.
+    pub moves: Vec<BossMove>,
+}
+
+/// A mob's place in a dungeon, which its tier's stats scale by ([`TierStats::of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MobRank {
+    /// An ordinary mob.
+    Normal,
+    /// A lesser boss of a dungeon.
+    Elite,
+    /// A dungeon's boss.
+    Boss,
+}
+
+/// A mob's health, stats and swing at a zone level (seam 3 with gear; ours, an interim table until
+/// a capture holds mobs of two tiers, docs/worlds-plan.md step W14).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TierStats {
+    /// Its health at birth.
+    pub max_health: f64,
+    /// Its stats ([`base_stats`] with its physical damage).
+    pub stats: CombatStats,
+    /// Its swing.
+    pub swing: DamageInfo,
+}
+
+impl TierStats {
+    /// The health of an ordinary mob of zone level 0 (ours: the official Novice mobs S1 showed).
+    pub const BASE_HEALTH: f64 = 1_100.0;
+
+    /// A mob of `rank` at zone level `level` (ours): health `BASE_HEALTH × (1 + level)²`, times
+    /// 4 for an elite and 12 for a boss; a swing of [`crate::combat::MOB_HIT_SHARE`] × (1 + level
+    /// / 5) of the player's maximum health, times 1.5 for an elite and 2 for a boss, plus its
+    /// physical damage, 50 × (1 + level); the incoming and outgoing factors at 1.
+    #[must_use]
+    pub fn of(level: u8, rank: MobRank) -> Self {
+        let level = f64::from(level.min(15));
+        let (health_by, swing_by) = match rank {
+            MobRank::Normal => (1.0, 1.0),
+            MobRank::Elite => (4.0, 1.5),
+            MobRank::Boss => (12.0, 2.0),
+        };
+        let mut values = [0.0; crate::stats::STAT_COUNT];
+        values[crate::combat::INCOMING_DAMAGE] = 1.0;
+        values[crate::combat::OUTGOING_DAMAGE] = 1.0;
+        #[allow(clippy::cast_possible_truncation)]
+        let physical = (50.0 * (1.0 + level)) as f32;
+        values[crate::combat::PHYSICAL_DAMAGE] = physical;
+        #[allow(clippy::cast_possible_truncation)]
+        let share = (crate::combat::MOB_HIT_SHARE * (1.0 + level / 5.0) * swing_by) as f32;
+        Self {
+            max_health: Self::BASE_HEALTH * (1.0 + level) * (1.0 + level) * health_by,
+            stats: CombatStats::from_values(values),
+            swing: DamageInfo {
+                health_share: share,
+                ..MOB_SWING
+            },
+        }
+    }
 }
 
 impl MobSeed {
-    /// A melee mob of `kind` born with `max_health`, with [`MOB_BOUNDS`] and [`MOB_GRAVITY`].
+    /// A melee mob of `kind` born with `max_health`, with [`MOB_BOUNDS`] and [`MOB_GRAVITY`], the
+    /// [`base_stats`] and the [`MOB_SWING`].
     pub fn new(kind: impl Into<String>, max_health: f64) -> Self {
         Self {
             kind: kind.into(),
@@ -361,6 +508,32 @@ impl MobSeed {
             bounds: MOB_BOUNDS,
             gravity: MOB_GRAVITY,
             attack: MobAttack::Melee,
+            stats: base_stats(),
+            swing: MOB_SWING,
+            moves: Vec::new(),
+            boss: false,
+        }
+    }
+
+    /// This seed with what the host knows of its kind: its attack, its body and a boss's moves
+    /// (at most [`MAX_BOSS_MOVES`]).
+    #[must_use]
+    pub fn with_kind(self, kind: &MobKind) -> Self {
+        let mut seed = self
+            .with_body(kind.bounds, kind.gravity)
+            .with_attack(kind.attack);
+        seed.moves = kind.moves.iter().take(MAX_BOSS_MOVES).copied().collect();
+        seed
+    }
+
+    /// A melee mob of `kind` of `rank` at zone level `level` ([`TierStats::of`]).
+    pub fn of_tier(kind: impl Into<String>, level: u8, rank: MobRank) -> Self {
+        let tier = TierStats::of(level, rank);
+        Self {
+            stats: tier.stats,
+            swing: tier.swing,
+            boss: rank == MobRank::Boss,
+            ..Self::new(kind, tier.max_health)
         }
     }
 
@@ -423,6 +596,9 @@ pub struct MobView {
     pub yaw: f32,
     /// Its health at birth and most ([`MobSeed::max_health`]).
     pub max_health: f64,
+    /// The entity ids of a boss's abilities in the slots after 0, by slot ([`BossMove::slot`]);
+    /// empty for any other mob.
+    pub slots: Vec<(u8, EntityId)>,
 }
 
 /// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the
@@ -467,8 +643,9 @@ pub(crate) enum Act {
     },
     /// Its AI state changed.
     State(MobState),
-    /// The mob swings at the player entity `target`, facing it; a shooting mob shoots at it.
-    Swing { target: EntityId },
+    /// The mob swings at the player entity `target`, facing it, with the ability of `slot` (0,
+    /// its basic attack, but for a boss's moves); a shooting mob shoots at it.
+    Swing { target: EntityId, slot: u8 },
     /// A shooting mob's pace changes: it runs (its walking slow off, `None`), or it walks round
     /// its target or away from it (`Some` slow); `casting` says whether a shot's slow is on
     /// beside it ([`Act::Cast`]).
@@ -482,8 +659,9 @@ pub(crate) enum Act {
         from: [f32; 3],
         velocity: [f32; 3],
     },
-    /// Its swing lands on the player entity `target`.
-    Hit { target: EntityId },
+    /// Its swing lands on the player entity `target`, with `power` times its swing's damage (1
+    /// but for a boss's moves).
+    Hit { target: EntityId, power: f32 },
     /// It is home and whole again: its health is `health`.
     Healed { health: f64 },
 }
@@ -585,6 +763,12 @@ pub(crate) struct Brain {
     /// xorshift64 state, seeded from the entity id: each mob wanders its own way, the same way
     /// each run.
     rng: u64,
+    /// Its moves ([`BossMove`]); empty for a mob of one ability sequence.
+    moves: Vec<BossMove>,
+    /// Whether it is a dungeon's boss ([`MobSeed::boss`]).
+    boss: bool,
+    /// A boss's move on its way: when it lands, on whom, the move, and where a thrown one lands.
+    boss_swing: Option<(Instant, EntityId, BossMove, Option<[f32; 3]>)>,
 }
 
 impl Brain {
@@ -629,7 +813,49 @@ impl Brain {
             health: max_health,
             max_health,
             rng: entity.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            moves: seed.moves.clone(),
+            boss: seed.boss,
+            boss_swing: None,
         }
+    }
+
+    /// Whether it is a dungeon's boss: as the client's `meleeboss` it neither wanders nor walks
+    /// home ([`BossMove`]).
+    pub(crate) fn is_boss(&self) -> bool {
+        self.boss
+    }
+
+    /// Whether it makes moves of its own ([`BossMove`]) rather than swing its basic attack.
+    fn has_moves(&self) -> bool {
+        !self.moves.is_empty()
+    }
+
+    /// A boss's move for a target `away` blocks off: a draw by weight among the moves whose reach
+    /// covers it ([`BossMove`]).
+    fn pick_move(&mut self, away: f32) -> Option<BossMove> {
+        let fit: Vec<BossMove> = self
+            .moves
+            .iter()
+            .copied()
+            .filter(|mv| away <= mv.reach && mv.weight > 0)
+            .collect();
+        let total: u32 = fit.iter().map(|mv| mv.weight).sum();
+        if total == 0 {
+            return None;
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let mut draw = ((self.unit() * total as f32) as u32).min(total - 1);
+        for mv in fit {
+            if draw < mv.weight {
+                return Some(mv);
+            }
+            draw -= mv.weight;
+        }
+        None
     }
 
     /// Where the mob is at `now`.
@@ -778,7 +1004,7 @@ impl Brain {
                     acts.push(Act::State(MobState::Chase { target }));
                     self.running = true;
                     self.chase(now, here, players, &mut acts);
-                } else if now >= self.next_think {
+                } else if now >= self.next_think && !self.is_boss() {
                     self.next_think = now + WANDER_THINK;
                     self.wander(now, here, &mut acts);
                 }
@@ -945,6 +1171,53 @@ impl Brain {
         self.state = State::Walk;
     }
 
+    /// A boss's part of a chase tick ([`BossMove`]): its move on its way lands, and when it may it
+    /// draws its next for the target at `at` and stops to make it. Returns whether it made one.
+    fn boss_move(
+        &mut self,
+        now: Instant,
+        here: [f32; 3],
+        at: [f32; 3],
+        target: EntityId,
+        players: &[(EntityId, [f32; 3])],
+        acts: &mut Vec<Act>,
+    ) -> bool {
+        if let Some((lands, on, mv, spot)) = self.boss_swing
+            && now >= lands
+        {
+            self.boss_swing = None;
+            let centre = spot.unwrap_or(here);
+            if players.iter().any(|(entity, p)| {
+                *entity == on
+                    && distance(centre, *p) <= mv.area
+                    && (p[1] - centre[1]).abs() <= HIT_HEIGHT * 2.0
+            }) {
+                acts.push(Act::Hit {
+                    target: on,
+                    power: mv.power,
+                });
+            }
+        }
+        if self.boss_swing.is_some() || now < self.next_swing {
+            // It stands in its move.
+            return self.boss_swing.is_some();
+        }
+        let away = distance(here, at);
+        let Some(mv) = self.pick_move(away) else {
+            return false;
+        };
+        self.set_motion(now, here, [0.0; 3], acts);
+        self.face(now, here, at, acts);
+        self.next_swing = now + mv.delay + BOSS_RECOVERY;
+        self.engaged = now;
+        self.boss_swing = Some((now + mv.delay, target, mv, mv.thrown.then_some(at)));
+        acts.push(Act::Swing {
+            target,
+            slot: mv.slot,
+        });
+        true
+    }
+
     /// One tick of a chase: give up and go home, stop and swing, or run at the target.
     fn chase(
         &mut self,
@@ -977,9 +1250,18 @@ impl Brain {
                     walking: !self.running,
                 });
             }
+            self.boss_swing = None;
+            self.running = false;
+            if self.is_boss() {
+                // `meleeboss` has no `return` state (FACT, [`BossMove`]): it stays where it is.
+                self.home = here;
+                self.set_motion(now, here, [0.0; 3], acts);
+                self.state = State::Idle;
+                acts.push(Act::State(MobState::Idle));
+                return;
+            }
             self.state = State::Return;
             acts.push(Act::State(MobState::GiveUp));
-            self.running = false;
             self.head_for(now, here, self.home, WALK_SPEED, acts);
             return;
         };
@@ -996,17 +1278,24 @@ impl Brain {
                     && distance(here, *at) <= HIT_REACH
                     && (at[1] - here[1]).abs() <= HIT_HEIGHT
             }) {
-                acts.push(Act::Hit { target: on });
+                acts.push(Act::Hit {
+                    target: on,
+                    power: 1.0,
+                });
             }
         }
         let away = distance(here, at);
         let level = (at[1] - here[1]).abs() <= HIT_HEIGHT;
-        if away <= ATTACK_REACH && level && now >= self.next_swing {
+        if self.has_moves() {
+            if self.boss_move(now, here, at, target, players, acts) {
+                return;
+            }
+        } else if away <= ATTACK_REACH && level && now >= self.next_swing {
             self.face(now, here, at, acts);
             self.next_swing = now + ATTACK_PERIOD;
             self.engaged = now;
             self.swing = Some((now + HIT_DELAY, target));
-            acts.push(Act::Swing { target });
+            acts.push(Act::Swing { target, slot: 0 });
             return;
         }
         // Alone, at the player; with others, at its own place around it.
@@ -1078,7 +1367,7 @@ impl Brain {
             self.next_swing = now + ranged.period;
             self.engaged = now;
             self.swing = Some((now + ranged.wind_up, target));
-            acts.push(Act::Swing { target });
+            acts.push(Act::Swing { target, slot: 0 });
             // Each shot slows it for a while, moving or not (OBSERVED, module docs).
             if self.cast_until.is_none() {
                 acts.push(Act::Cast {
@@ -1260,6 +1549,10 @@ impl Brain {
 pub(crate) struct Mob {
     pub(crate) view: MobView,
     pub(crate) brain: Brain,
+    /// Its stats in a hit ([`MobSeed::stats`]).
+    pub(crate) stats: CombatStats,
+    /// What its swing deals ([`MobSeed::swing`]).
+    pub(crate) swing: DamageInfo,
     /// When a dead mob goes away ([`crate::combat::REMOVE_AFTER_DEATH`] after its killing blow).
     pub(crate) remove_at: Option<Instant>,
 }
@@ -1291,6 +1584,43 @@ pub fn angle_between(a: f32, b: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_mobs_tier_scales_its_health_and_swing_through_the_combat_formula() {
+        use crate::combat::{damage_dealt, damage_taken};
+        let novice = TierStats::of(0, MobRank::Normal);
+        assert_eq!(novice.max_health, TierStats::BASE_HEALTH);
+        // A mob without a tier hits as before mobs had stats: 3 % of the player's maximum.
+        let seed = MobSeed::new("fae", 1_100.0);
+        let player = base_stats();
+        let dealt = damage_dealt(Some(&seed.stats), &seed.swing, 10_000, &mut || 1.0);
+        assert_eq!(damage_taken(&dealt, Some(&seed.stats), Some(&player)), 300);
+        // A Novice mob adds its physical damage.
+        let dealt = damage_dealt(Some(&novice.stats), &novice.swing, 10_000, &mut || 1.0);
+        assert_eq!(
+            damage_taken(&dealt, Some(&novice.stats), Some(&player)),
+            350
+        );
+        // Higher levels and ranks hit harder and live longer.
+        let boss = TierStats::of(5, MobRank::Boss);
+        let elite = TierStats::of(5, MobRank::Elite);
+        let normal = TierStats::of(5, MobRank::Normal);
+        assert_eq!(normal.max_health, 1_100.0 * 36.0);
+        assert_eq!(boss.max_health, normal.max_health * 12.0);
+        assert_eq!(elite.max_health, normal.max_health * 4.0);
+        let hit = |tier: &TierStats| {
+            let dealt = damage_dealt(Some(&tier.stats), &tier.swing, 10_000, &mut || 1.0);
+            damage_taken(&dealt, Some(&tier.stats), Some(&player))
+        };
+        assert!(hit(&boss) > hit(&elite) && hit(&elite) > hit(&normal) && hit(&normal) > 350);
+        // Past Uber 12 the table holds.
+        assert_eq!(
+            TierStats::of(40, MobRank::Normal),
+            TierStats::of(15, MobRank::Normal)
+        );
+        let seed = MobSeed::of_tier("spider", 2, MobRank::Elite);
+        assert_eq!(seed.max_health, TierStats::of(2, MobRank::Elite).max_health);
+    }
     use super::*;
 
     const MOB: EntityId = EntityId(200_001);
@@ -1911,10 +2241,14 @@ mod tests {
             settle([0.5, 85.0, 0.5], MOB_BOUNDS, &ground),
             [0.5, 85.0, 0.5]
         );
-        // Too deep, or nothing under it within reach: where it was put.
+        // Deep in it: lifted out onto it all the same; too deep for any lift, where it was put.
         assert_eq!(
-            settle([0.5, 70.0, 0.5], MOB_BOUNDS, &ground),
-            [0.5, 70.0, 0.5]
+            settle([0.5, 30.0, 0.5], MOB_BOUNDS, &ground),
+            [0.5, 85.0, 0.5]
+        );
+        assert_eq!(
+            settle([0.5, 10.0, 0.5], MOB_BOUNDS, &ground),
+            [0.5, 10.0, 0.5]
         );
         let void = Ground {
             top: 0,
@@ -1985,12 +2319,22 @@ mod tests {
         assert!((velocity[0] - CHASE_SPEED).abs() < 1e-3);
         let swings: Vec<Duration> = acts
             .iter()
-            .filter(|(_, act)| *act == Act::Swing { target: PLAYER })
+            .filter(|(_, act)| {
+                *act == Act::Swing {
+                    target: PLAYER,
+                    slot: 0,
+                }
+            })
             .map(|(at, _)| *at)
             .collect();
         let hits: Vec<Duration> = acts
             .iter()
-            .filter(|(_, act)| *act == Act::Hit { target: PLAYER })
+            .filter(|(_, act)| {
+                *act == Act::Hit {
+                    target: PLAYER,
+                    power: 1.0,
+                }
+            })
             .map(|(at, _)| *at)
             .collect();
         assert!(swings.len() >= 3, "{swings:?}");
@@ -2007,16 +2351,122 @@ mod tests {
         assert!(!brain.moving());
     }
 
+    /// A boss with the Death Knight's sequences' shape: its basic attack (5), a strong move and a
+    /// thrown one (1 each).
+    fn boss(at: [f32; 3], start: Instant) -> Brain {
+        let mv = |slot, weight, reach, area, delay, thrown, power| BossMove {
+            slot,
+            weight,
+            reach,
+            area,
+            delay: Duration::from_millis(delay),
+            thrown,
+            power,
+        };
+        let kind = MobKind {
+            attack: MobAttack::Melee,
+            bounds: MOB_BOUNDS,
+            gravity: MOB_GRAVITY,
+            moves: vec![
+                mv(0, 5, 2.0, 3.0, 320, false, 1.0),
+                mv(1, 1, 3.5, 4.5, 900, false, 2.0),
+                mv(2, 1, 14.0, 3.0, 1200, true, 1.5),
+            ],
+        };
+        let mut seed = MobSeed::new("boss", HEALTH * 12.0).with_kind(&kind);
+        seed.boss = true;
+        Brain::new(MOB, at, 0.0, &seed, start - WAKE)
+    }
+
+    #[test]
+    fn a_boss_makes_its_moves_by_their_weights_and_reach() {
+        let start = Instant::now();
+        // Close by: every move reaches; the basic attack is drawn most, each move lands with its
+        // power after its delay, and the boss stands while it makes them.
+        let mut brain = boss([0.5, 85.0, 0.5], start);
+        let near = [1.5, 85.0, 0.5];
+        let acts = run(&mut brain, start, 120.0, &[(PLAYER, near)]);
+        let mut count = [0usize; 3];
+        for (_, act) in &acts {
+            if let Act::Swing { target, slot } = act {
+                assert_eq!(*target, PLAYER);
+                count[usize::from(*slot)] += 1;
+            }
+        }
+        assert!(count[0] > count[1] + count[2], "{count:?}");
+        assert!(count[1] > 0 && count[2] > 0, "{count:?}");
+        let powers: Vec<f32> = acts
+            .iter()
+            .filter_map(|(_, act)| match act {
+                Act::Hit { power, .. } => Some(*power),
+                _ => None,
+            })
+            .collect();
+        assert!(powers.contains(&1.0) && powers.contains(&2.0) && powers.contains(&1.5));
+        // From afar only the thrown move reaches; it lands where the player stood.
+        let mut brain = boss([0.5, 85.0, 0.5], start);
+        let far = [10.5, 85.0, 0.5];
+        let acts = run(&mut brain, start, 0.2, &[(PLAYER, far)]);
+        assert!(acts.iter().any(|(_, act)| *act
+            == Act::Swing {
+                target: PLAYER,
+                slot: 2
+            }));
+        // The player steps aside before it lands: no hit.
+        let aside = [10.5, 85.0, 8.5];
+        let later = run(
+            &mut brain,
+            start + Duration::from_millis(200),
+            1.5,
+            &[(PLAYER, aside)],
+        );
+        assert!(!later.iter().any(|(_, act)| matches!(act, Act::Hit { .. })));
+    }
+
+    #[test]
+    fn a_boss_neither_wanders_nor_walks_home() {
+        let start = Instant::now();
+        let mut brain = boss([0.5, 85.0, 0.5], start);
+        let idle = run(&mut brain, start, 20.0, &[]);
+        assert!(
+            !idle.iter().any(|(_, act)| matches!(act, Act::Move { .. })),
+            "{idle:?}"
+        );
+        // A player out of every reach on a ledge: it gives up and stays where it stands.
+        let ledge = [20.0, 95.0, 0.5];
+        let acts = run(
+            &mut brain,
+            start + Duration::from_secs(20),
+            30.0,
+            &[(PLAYER, ledge)],
+        );
+        assert!(
+            !acts
+                .iter()
+                .any(|(_, act)| *act == Act::State(MobState::GiveUp))
+        );
+        if acts
+            .iter()
+            .any(|(_, act)| *act == Act::State(MobState::Idle))
+        {
+            let here = brain.position(start + Duration::from_secs(50));
+            let after = run(&mut brain, start + Duration::from_secs(50), 10.0, &[]);
+            assert!(!after.iter().any(|(_, act)| matches!(act, Act::Move { .. })));
+            assert_eq!(brain.position(start + Duration::from_secs(60)), here);
+        }
+    }
+
     #[test]
     fn a_dodged_swing_does_not_hit() {
         let start = Instant::now();
         let mut brain = brain([0.5, 85.0, 0.5], start);
         let near = [1.5, 85.0, 0.5];
         let acts = run(&mut brain, start, 0.08, &[(PLAYER, near)]);
-        assert!(
-            acts.iter()
-                .any(|(_, act)| *act == Act::Swing { target: PLAYER })
-        );
+        assert!(acts.iter().any(|(_, act)| *act
+            == Act::Swing {
+                target: PLAYER,
+                slot: 0
+            }));
         // The player steps away before the swing lands.
         let far = [5.5, 85.0, 0.5];
         let acts = run(&mut brain, start + TICK * 2, 0.4, &[(PLAYER, far)]);

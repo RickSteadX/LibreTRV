@@ -20,6 +20,10 @@
 //! its tests serve [`HubEntry::synthetic`]: a synthetic shared entry, and players built from
 //! made-up class bodies without an install.
 //!
+//! One service of the hub entry is troved's own: the atlas ([`atlas_body`]), which lists the hub
+//! and a tier per zone level, each locked by the client below its power rank (docs/worlds-plan.md
+//! step W9).
+//!
 //! What the other players get of a player, and of its class switches, is the builder's to say
 //! ([`HubEntry::others_entity`], [`HubEntry::class_change_components`]): the player's own entity
 //! without what only its owner gets.
@@ -37,8 +41,11 @@
 //! ([`crate::ServerBuilder::product_books`]), but the store no longer answers from it; it goes once
 //! the built page has shown itself on the real client.
 
+mod atlas;
 mod built;
 mod captured;
+mod costume;
+mod dungeon_map;
 mod entry;
 mod look;
 mod mobs;
@@ -52,14 +59,23 @@ use std::fmt;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_store::{WorldKind, mask_glyph_id};
 
+pub use self::atlas::{
+    ATLAS_SERVICE, HUB_ITEM, HUB_ITEM_ID, HUB_NODE, TIER_ITEM, atlas_body, item_tier, node_key,
+    tier_item_id,
+};
 pub use self::built::{
-    BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
-    CollectionKind, Equippable, MOTION_MODE, OWN_COMPONENTS, PLAYER_BOUNDS, PLAYER_GRAVITY,
-    PLAYER_SCALE, PlayerBuilder, PlayerBuilderError, START_LEVEL, STARTER_BLOCK_COUNT,
-    STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK,
+    ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
+    CollectionKind, EMBLEM_KIND, Equippable, MASTERY, MOTION_MODE, NONE_BY_DEFAULT, OWN_COMPONENTS,
+    OWNED_KINDS, PLAYER_BOUNDS, PLAYER_GRAVITY, PLAYER_SCALE, PlayerBuilder, PlayerBuilderError,
+    START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
+pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, with_secondary};
+pub use self::dungeon_map::{
+    DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, cell_key, dungeon_map_body, dungeon_map_body_with,
+    map_type,
+};
 pub use self::entry::{HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity};
 pub use self::look::{
     GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, Part, Restyle, STYLE_SLOTS, Style, Worn,
@@ -67,9 +83,9 @@ pub use self::look::{
 };
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BASIC_ATTACK, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_HEALTH,
-    MOB_SLOTS, MOB_STATS, MobCatalog, MobPrefab, MobRefusal,
+    MOB_SLOTS, MOB_STATS, MobCatalog, MobPrefab, MobRefusal, Sequence, attack_of, boss_moves,
 };
-pub use self::player::{OwnIds, PlayerProfile};
+pub use self::player::{MasteryShown, OwnIds, PlayerProfile};
 pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};
 pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 pub use self::store::{

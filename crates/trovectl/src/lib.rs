@@ -14,25 +14,31 @@ use std::fmt;
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use clap::Parser;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trove_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, PendingLogin, ProtectedArea, PuppetStatus,
-    WorldSummary,
+    AccountSummary, ApplyReport, AuditEntry, ItemMatch, ItemMatches, PendingLogin, ProtectedArea,
+    PuppetStatus, WorldSummary,
 };
 use trove_admin::{
     Aabb, AccountAllowParams, AccountParams, AccountRef, AccountResetProfileParams, AdminClient,
-    AllowPendingParams, AuditTailParams, ClientError, GearGrantParams, GemGrantParams,
-    ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams,
-    PuppetActParams, PuppetAddParams, PuppetParams, Request, WorldAssignParams, WorldCreateParams,
-    WorldKind, WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
-    WorldResetParams, WorldTpParams, WorldUnprotectParams,
+    AllowPendingParams, AuditTailParams, ClientError, CollectionListParams, CollectionParams,
+    GearGrantParams, GemAbility, GemElement, GemGrantParams, GemShorthand, ITEM_SEARCH_MAX,
+    ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams, ItemQuery,
+    ItemSearchKind, ItemSearchParams, LevelSetParams, MasteryGrantParams, MasterySetParams,
+    PrefabPath, PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request,
+    WorldAssignParams, WorldCreateParams, WorldDungeonPlaceParams, WorldKind, WorldParams,
+    WorldPlaceObjectParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
+    WorldRegenParams, WorldResetParams, WorldTpParams, WorldUnprotectParams, WorldZoneParams,
+    XpGrantParams,
 };
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, Command, GearCommand, GemCommand, ImportCommand, IncludeArg,
-    ItemCommand, OnOff, PuppetCommand, WorldCommand,
+    AccountCommand, AuditCommand, CollectionCommand, Command, DungeonCommand, GearCommand,
+    GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand, OnOff,
+    PuppetCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -118,11 +124,46 @@ enum Plan {
         params: ImportApplyParams,
         confirmed: bool,
     },
+    /// A grant or an equip of an item named by words: the item found first (`item.search`, a
+    /// choice when several match), then the request.
+    Resolve { item: ItemQuery, wanted: Wanted },
+}
+
+/// What a resolved item goes into.
+enum Wanted {
+    /// `item grant`.
+    Item { account: AccountRef, count: u32 },
+    /// `gear grant`: the request, the piece found its prefab.
+    Gear(GearGrantParams),
+    /// `gem grant`: the request, the gem found its prefab.
+    Gem(GemGrantParams),
+    /// `gem grant --ability`: the request, the empowered gem found its ability.
+    Ability(GemGrantParams),
+    /// `puppet act equip`.
+    Equip { puppet: u32 },
+}
+
+impl Wanted {
+    /// The items to look among.
+    fn kind(&self) -> ItemSearchKind {
+        match self {
+            Self::Item { .. } => ItemSearchKind::Holdable,
+            Self::Gear(_) => ItemSearchKind::Gear,
+            Self::Gem(_) | Self::Ability(_) => ItemSearchKind::Gem,
+            Self::Equip { .. } => ItemSearchKind::Equipment,
+        }
+    }
 }
 
 /// Why an invocation failed.
 enum Failure {
     Usage(String),
+    /// No item matches the words.
+    NoMatch(String),
+    /// Several items match and no one can choose: the words and the list.
+    Ambiguous(String, String),
+    /// The choice of an item was left empty.
+    Cancelled,
     Connect(ClientError),
     Call {
         method: &'static str,
@@ -139,8 +180,9 @@ enum Failure {
 impl Failure {
     fn exit_code(&self) -> u8 {
         match self {
-            Self::Usage(_) => EXIT_USAGE,
+            Self::Usage(_) | Self::Ambiguous(..) => EXIT_USAGE,
             Self::Connect(_) => EXIT_CONNECT,
+            Self::NoMatch(_) | Self::Cancelled => EXIT_ERROR,
             Self::Call { .. }
             | Self::Preview(_)
             | Self::Declined
@@ -160,6 +202,13 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(message) => f.write_str(message),
+            Self::NoMatch(words) => write!(f, "no item matches {}", render::clean(words)),
+            Self::Ambiguous(words, list) => write!(
+                f,
+                "several items match {}; give the prefab or more words:\n{list}",
+                render::clean(words)
+            ),
+            Self::Cancelled => f.write_str("no item chosen; nothing was done"),
             Self::Connect(error) => {
                 write!(f, "{error}")?;
                 if let ClientError::Connect { source, .. } = error {
@@ -207,6 +256,15 @@ where
         Plan::Apply { params, confirmed } => {
             apply_import(&mut client, io, cli.json, params, confirmed).await
         }
+        Plan::Resolve { item, wanted } => {
+            let request = resolve(&mut client, io, &item, wanted).await?;
+            request
+                .validate()
+                .map_err(|error| Failure::Usage(error.message))?;
+            let value = call(&mut client, &request).await?;
+            print_result(&mut io.out, &mut io.err, cli.json, &request, &value)?;
+            Ok(())
+        }
     }
 }
 
@@ -224,6 +282,15 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         }),
         Command::Account(AccountCommand::Deny { account }) => {
             Request::AccountDeny(AccountParams { account })
+        }
+        Command::Account(AccountCommand::Privilege { account, level }) => {
+            Request::AccountPrivilege(trove_admin::AccountPrivilegeParams {
+                account,
+                level: match level {
+                    cli::Privilege::Staff => trove_admin::PrivilegeName::Staff,
+                    cli::Privilege::Player => trove_admin::PrivilegeName::Player,
+                },
+            })
         }
         Command::Account(AccountCommand::Pending) => Request::AccountPending,
         Command::Account(AccountCommand::AllowPending { token, name }) => {
@@ -326,6 +393,44 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 _ => None,
             },
         }),
+        Command::World(WorldCommand::Zone { world, x, z }) => {
+            Request::WorldZone(WorldZoneParams { world, x, z })
+        }
+        Command::World(WorldCommand::Dungeon {
+            command: DungeonCommand::List { world },
+        }) => Request::WorldDungeons(WorldParams { world }),
+        Command::World(WorldCommand::Dungeon {
+            command: DungeonCommand::Place { world, kit, x, z },
+        }) => Request::WorldDungeonPlace(WorldDungeonPlaceParams {
+            world,
+            kit,
+            at: x.zip(z).map(|(x, z)| [x, z]),
+        }),
+        Command::World(WorldCommand::Place {
+            world,
+            prefab,
+            x,
+            y,
+            z,
+            rotation,
+        }) => Request::WorldPlaceObject(WorldPlaceObjectParams {
+            world,
+            prefab: PrefabPath::new(prefab).map_err(|error| Failure::Usage(error.to_string()))?,
+            at: [x, y, z],
+            rotation: Some(rotation),
+        }),
+        Command::World(WorldCommand::Regen { world, seed, yes }) => {
+            if !yes {
+                return Err(Failure::Usage(format!(
+                    "world regen makes world {world} anew and discards its block edits; re-run with --yes to confirm"
+                )));
+            }
+            Request::WorldRegen(WorldRegenParams {
+                world,
+                seed,
+                confirm: true,
+            })
+        }
         Command::World(WorldCommand::Reset { world, yes }) => {
             if !yes {
                 return Err(Failure::Usage(format!(
@@ -376,12 +481,21 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Puppet(PuppetCommand::Status { puppet }) => {
             Request::PuppetStatus(PuppetParams { puppet })
         }
-        Command::Puppet(PuppetCommand::Act { puppet, action }) => {
-            Request::PuppetAct(PuppetActParams {
-                puppet,
-                action: action.into(),
-            })
-        }
+        Command::Puppet(PuppetCommand::Act { puppet, action }) => match action.into_action() {
+            Ok(action) => Request::PuppetAct(PuppetActParams { puppet, action }),
+            Err(item) => match as_prefab(&item)? {
+                Some(prefab) => Request::PuppetAct(PuppetActParams {
+                    puppet,
+                    action: PuppetAction::Equip { prefab },
+                }),
+                None => {
+                    return Ok(Plan::Resolve {
+                        item,
+                        wanted: Wanted::Equip { puppet },
+                    });
+                }
+            },
+        },
         Command::Puppet(PuppetCommand::Remove { puppet }) => {
             Request::PuppetRemove(PuppetParams { puppet })
         }
@@ -391,13 +505,28 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         }),
         Command::Item(ItemCommand::Grant {
             account,
-            prefab,
+            item,
             count,
-        }) => Request::InventoryGrant(InventoryGrantParams {
-            account,
-            prefab,
-            count,
-        }),
+        }) => match as_prefab(&item)? {
+            Some(prefab) => Request::InventoryGrant(InventoryGrantParams {
+                account,
+                prefab,
+                count,
+            }),
+            None => {
+                return Ok(Plan::Resolve {
+                    item,
+                    wanted: Wanted::Item { account, count },
+                });
+            }
+        },
+        Command::Item(ItemCommand::Find { query, kind, limit }) => {
+            Request::ItemSearch(ItemSearchParams {
+                query,
+                kind: kind.into(),
+                limit: Some(limit),
+            })
+        }
         Command::Item(ItemCommand::Remove {
             account,
             container,
@@ -409,36 +538,383 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             slot,
             count,
         }),
+        Command::Xp(XpCommand::Grant {
+            account,
+            amount,
+            class,
+        }) => Request::XpGrant(XpGrantParams {
+            account,
+            amount,
+            class,
+        }),
+        Command::Level(LevelCommand::Set {
+            account,
+            level,
+            class,
+        }) => Request::LevelSet(LevelSetParams {
+            account,
+            level,
+            class,
+        }),
+        Command::Mastery(MasteryCommand::Grant { account, amount }) => {
+            Request::MasteryGrant(MasteryGrantParams { account, amount })
+        }
+        Command::Mastery(MasteryCommand::Set { account, level }) => {
+            Request::MasterySet(MasterySetParams { account, level })
+        }
+        Command::Collection(CollectionCommand::Grant {
+            account,
+            prefab,
+            kind,
+        }) => Request::CollectionGrant(CollectionParams {
+            account,
+            prefab,
+            kind,
+        }),
+        Command::Collection(CollectionCommand::Remove {
+            account,
+            prefab,
+            kind,
+        }) => Request::CollectionRemove(CollectionParams {
+            account,
+            prefab,
+            kind,
+        }),
+        Command::Collection(CollectionCommand::List { account, kind }) => {
+            Request::CollectionList(CollectionListParams { account, kind })
+        }
         Command::Item(ItemCommand::List { account }) => {
             Request::InventoryList(AccountParams { account })
         }
         Command::Gear(GearCommand::Grant {
             account,
-            prefab,
+            item,
+            random: _,
+            item_type,
             rarity,
             level,
-        }) => Request::GearGrant(GearGrantParams {
-            account,
-            prefab,
-            rarity,
-            level,
-        }),
+            stats,
+            style,
+            force,
+        }) => {
+            let params = GearGrantParams {
+                account,
+                prefab: None,
+                item_type,
+                rarity: rarity.map(|rarity| rarity.0),
+                level,
+                stats,
+                style,
+                unchecked: force,
+            };
+            // Without an item clap saw --random: troved draws the piece.
+            match item {
+                None => Request::GearGrant(params),
+                Some(item) => match as_prefab(&item)? {
+                    Some(prefab) => Request::GearGrant(GearGrantParams {
+                        prefab: Some(prefab),
+                        ..params
+                    }),
+                    None => {
+                        return Ok(Plan::Resolve {
+                            item,
+                            wanted: Wanted::Gear(params),
+                        });
+                    }
+                },
+            }
+        }
         Command::Gem(GemCommand::Grant {
             account,
-            prefab,
+            gem,
+            ability,
             tier,
             level,
-        }) => Request::GemGrant(GemGrantParams {
-            account,
-            prefab,
-            tier,
-            level,
-        }),
+            stats,
+            force,
+        }) => {
+            let mut params = GemGrantParams {
+                account,
+                prefab: None,
+                element: None,
+                size: None,
+                ability: None,
+                tier,
+                level,
+                stats,
+                unchecked: force,
+            };
+            let shorthand = gem
+                .as_ref()
+                .and_then(|gem| gem.as_str().parse::<GemShorthand>().ok());
+            match (gem, shorthand) {
+                (_, Some(shorthand)) => {
+                    params.element = Some(shorthand.element);
+                    params.size = shorthand.size;
+                }
+                (Some(_), None) if ability.is_some() => {
+                    return Err(Failure::Usage(
+                        "--ability goes with an ELEMENT or no GEM, not with a gem named".to_owned(),
+                    ));
+                }
+                (Some(gem), None) => match as_prefab(&gem)? {
+                    Some(prefab) => params.prefab = Some(prefab),
+                    None => {
+                        return Ok(Plan::Resolve {
+                            item: gem,
+                            wanted: Wanted::Gem(params),
+                        });
+                    }
+                },
+                (None, None) => {}
+            }
+            if let Some(ability) = ability {
+                return Ok(Plan::Resolve {
+                    item: ability,
+                    wanted: Wanted::Ability(params),
+                });
+            }
+            Request::GemGrant(params)
+        }
     };
     request
         .validate()
         .map_err(|error| Failure::Usage(error.message))?;
     Ok(Plan::Call(request))
+}
+
+/// The prefab `item` is when it is a path (it has a `/`), as scripts give it; `None` for words.
+fn as_prefab(item: &ItemQuery) -> Result<Option<PrefabPath>, Failure> {
+    if !item.as_str().contains('/') {
+        return Ok(None);
+    }
+    PrefabPath::new(item.as_str())
+        .map(Some)
+        .map_err(|invalid| Failure::Usage(format!("invalid ITEM: {invalid}")))
+}
+
+/// The request a grant or an equip of the item named by the words `item` makes
+/// ([`Plan::Resolve`]): the item found, chosen from a list when several match.
+async fn resolve<O, E, R>(
+    client: &mut AdminClient,
+    io: &mut Io<O, E, R>,
+    item: &ItemQuery,
+    wanted: Wanted,
+) -> Result<Request, Failure>
+where
+    O: Write,
+    E: Write,
+    R: BufRead,
+{
+    let kind = wanted.kind();
+    if let Wanted::Ability(mut params) = wanted {
+        let ability = pick_ability(client, io, item, params.element).await?;
+        params.ability = Some(ability);
+        return Ok(Request::GemGrant(params));
+    }
+    let found = search(client, item, kind).await?;
+    let chosen = pick(io, item.as_str(), found)?;
+    announce(io, &chosen)?;
+    let prefab = prefab_of(&chosen)?;
+    Ok(match wanted {
+        Wanted::Item { account, count } => Request::InventoryGrant(InventoryGrantParams {
+            account,
+            prefab,
+            count,
+        }),
+        Wanted::Gear(params) => Request::GearGrant(GearGrantParams {
+            prefab: Some(prefab),
+            ..params
+        }),
+        Wanted::Gem(params) | Wanted::Ability(params) => Request::GemGrant(GemGrantParams {
+            prefab: Some(prefab),
+            ..params
+        }),
+        Wanted::Equip { puppet } => Request::PuppetAct(PuppetActParams {
+            puppet,
+            action: PuppetAction::Equip { prefab },
+        }),
+    })
+}
+
+/// The prefab of a found item.
+fn prefab_of(found: &ItemMatch) -> Result<PrefabPath, Failure> {
+    PrefabPath::new(found.prefab.clone())
+        .map_err(|invalid| Failure::Usage(format!("the item found: {invalid}")))
+}
+
+/// Most items a numbered list offers; more words narrow the rest.
+const CHOICES_MAX: usize = 30;
+
+/// The one of `found` that the words name: the one match, or the one exact match, else the one
+/// chosen from a numbered list on a terminal, of the exact matches when there are several, of
+/// the first [`CHOICES_MAX`] otherwise; several without a terminal are an error that lists them,
+/// so that a script never waits.
+fn pick<O, E, R>(
+    io: &mut Io<O, E, R>,
+    words: &str,
+    found: ItemMatches,
+) -> Result<ItemMatch, Failure>
+where
+    E: Write,
+    R: BufRead,
+{
+    let total = usize::try_from(found.total).unwrap_or(usize::MAX);
+    let mut candidates = found.matches;
+    let mut more = total > candidates.len();
+    if candidates.iter().any(|found| found.exact) {
+        candidates.retain(|found| found.exact);
+        more = false;
+    }
+    if candidates.len() > CHOICES_MAX {
+        candidates.truncate(CHOICES_MAX);
+        more = true;
+    }
+    match candidates.len() {
+        0 => Err(Failure::NoMatch(words.to_owned())),
+        1 => Ok(candidates.remove(0)),
+        _ => choose(io, words, candidates, more),
+    }
+}
+
+/// `item.search` for `item` among `kind`, as many matches as it gives.
+async fn search(
+    client: &mut AdminClient,
+    item: &ItemQuery,
+    kind: ItemSearchKind,
+) -> Result<ItemMatches, Failure> {
+    let request = Request::ItemSearch(ItemSearchParams {
+        query: item.clone(),
+        kind,
+        limit: Some(ITEM_SEARCH_MAX),
+    });
+    let value = call(client, &request).await?;
+    ItemMatches::deserialize(&value).map_err(|error| Failure::Call {
+        method: request.method(),
+        error: ClientError::Protocol(error.to_string()),
+    })
+}
+
+/// Says which item was found, on stderr.
+fn announce<O, E, R>(io: &mut Io<O, E, R>, found: &ItemMatch) -> Result<(), Failure>
+where
+    E: Write,
+{
+    writeln!(
+        io.err,
+        "item: {} ({})",
+        render::clean(found.name.as_deref().unwrap_or("unnamed")),
+        render::clean(&found.prefab)
+    )?;
+    Ok(())
+}
+
+/// One of `candidates`, chosen by number at the prompt on a terminal (an empty answer cancels);
+/// without a terminal, the error that lists them.
+fn choose<O, E, R>(
+    io: &mut Io<O, E, R>,
+    words: &str,
+    candidates: Vec<ItemMatch>,
+    more: bool,
+) -> Result<ItemMatch, Failure>
+where
+    E: Write,
+    R: BufRead,
+{
+    let mut list = Vec::new();
+    render::item_choices(&mut list, &candidates, more)?;
+    let list = String::from_utf8_lossy(&list).into_owned();
+    if !io.interactive {
+        return Err(Failure::Ambiguous(words.to_owned(), list));
+    }
+    write!(io.err, "{list}")?;
+    write!(
+        io.err,
+        "choose 1 to {} (Enter to cancel): ",
+        candidates.len()
+    )?;
+    io.err.flush()?;
+    let mut answer = String::new();
+    io.input.read_line(&mut answer).map_err(Failure::Input)?;
+    let answer = answer.trim();
+    if answer.is_empty() {
+        return Err(Failure::Cancelled);
+    }
+    let chosen = answer
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|index| candidates.get(index))
+        .cloned()
+        .ok_or_else(|| {
+            Failure::Usage(format!(
+                "{} is not one of the choices",
+                render::clean(answer)
+            ))
+        })?;
+    Ok(chosen)
+}
+
+/// The colours the gem prefabs are named by, by element.
+fn gem_colour(element: GemElement) -> &'static str {
+    match element {
+        GemElement::Fire => "red",
+        GemElement::Water => "blue",
+        GemElement::Air => "yellow",
+        GemElement::Cosmic => "opal",
+    }
+}
+
+/// The colour and ability an empowered gem's prefab names, `item/gem/large/<colour>_<ability>_t<n>`.
+fn gem_ability(prefab: &str) -> Option<(&str, &str)> {
+    let stem = prefab.strip_prefix("item/gem/large/")?;
+    let (rest, tier) = stem.rsplit_once("_t")?;
+    if tier.is_empty() || !tier.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (colour, ability) = rest.split_once('_')?;
+    ["red", "blue", "yellow", "opal"]
+        .contains(&colour)
+        .then_some((colour, ability))
+}
+
+/// The ability the words `item` name among the empowered gems (of `element` when given), as
+/// [`pick`] picks: one gem of each ability, by its name.
+async fn pick_ability<O, E, R>(
+    client: &mut AdminClient,
+    io: &mut Io<O, E, R>,
+    item: &ItemQuery,
+    element: Option<GemElement>,
+) -> Result<GemAbility, Failure>
+where
+    E: Write,
+    R: BufRead,
+{
+    let found = search(client, item, ItemSearchKind::Gem).await?;
+    let mut seen: Vec<String> = Vec::new();
+    let mut matches = Vec::new();
+    for found in found.matches {
+        let Some((colour, ability)) = gem_ability(&found.prefab) else {
+            continue;
+        };
+        if element.is_some_and(|element| gem_colour(element) != colour)
+            || seen.iter().any(|known| known == ability)
+        {
+            continue;
+        }
+        seen.push(ability.to_owned());
+        matches.push(found);
+    }
+    let total = u32::try_from(matches.len()).unwrap_or(u32::MAX);
+    let chosen = pick(io, item.as_str(), ItemMatches { matches, total })?;
+    let (_, ability) = gem_ability(&chosen.prefab).unwrap_or_default();
+    writeln!(
+        io.err,
+        "ability: {} ({})",
+        render::clean(chosen.name.as_deref().unwrap_or("unnamed")),
+        render::clean(ability)
+    )?;
+    GemAbility::new(ability).map_err(|invalid| Failure::Usage(invalid.message().to_owned()))
 }
 
 async fn call(client: &mut AdminClient, request: &Request) -> Result<Value, Failure> {
@@ -563,6 +1039,11 @@ fn print_result(
         | Request::ImportCancel(_)
         | Request::ImportSkip(_) => show(out, err, value, render::import_status),
         Request::ImportApply(_) => show(out, err, value, render::apply_report),
+        // Not yet rendered as tables (the admin GUI's methods): the JSON.
+        Request::MobList
+        | Request::MobSpawn(_)
+        | Request::MobDespawn(_)
+        | Request::PlayerWhere(_) => print_json(out, value),
         Request::WorldList => show(out, err, value, |out, list: &Vec<WorldSummary>| {
             render::worlds(out, list)
         }),
@@ -572,6 +1053,11 @@ fn print_result(
         Request::WorldProtection(_) => show(out, err, value, render::world_protection),
         Request::WorldAssign(_) => show(out, err, value, render::world_assigned),
         Request::WorldTp(_) => show(out, err, value, render::world_travel),
+        Request::WorldZone(_) => show(out, err, value, render::zone),
+        Request::WorldDungeons(_) => show(out, err, value, render::dungeons),
+        Request::WorldDungeonPlace(_) => show(out, err, value, render::dungeon_placed),
+        Request::WorldPlaceObject(_) => show(out, err, value, render::object_placed),
+        Request::WorldRegen(_) => show(out, err, value, render::world_regen),
         Request::WorldProtect(_) => show(out, err, value, render::area_added),
         Request::WorldUnprotect(_) => show(out, err, value, render::area_removed),
         Request::WorldAreas(_) => show(out, err, value, |out, list: &Vec<ProtectedArea>| {
@@ -592,6 +1078,14 @@ fn print_result(
         | Request::GearGrant(_)
         | Request::GemGrant(_) => show(out, err, value, render::items_changed),
         Request::InventoryList(_) => show(out, err, value, render::items_held),
+        Request::XpGrant(_) | Request::LevelSet(_) => show(out, err, value, render::class_progress),
+        Request::MasteryGrant(_) | Request::MasterySet(_) => show(out, err, value, render::mastery),
+        Request::AccountPrivilege(_) => show(out, err, value, render::privilege),
+        Request::CollectionGrant(_) | Request::CollectionRemove(_) => {
+            show(out, err, value, render::collections_changed)
+        }
+        Request::CollectionList(_) => show(out, err, value, render::collections_held),
+        Request::ItemSearch(_) => show(out, err, value, render::item_matches),
     }
 }
 
@@ -941,12 +1435,53 @@ mod tests {
             request,
             Request::GearGrant(GearGrantParams {
                 account: "3".parse().unwrap(),
-                prefab: "equipment/zq_sword".parse().unwrap(),
-                rarity: 7,
-                level: 2,
+                prefab: Some("equipment/zq_sword".parse().unwrap()),
+                item_type: None,
+                rarity: Some(7),
+                level: Some(2),
+                stats: Vec::new(),
+                style: None,
+                unchecked: false,
             })
         );
-        // A gem at the prefab's tier and level 1 unless told otherwise.
+        // --force asks troved to skip the game's rules for what is given.
+        let Ok(Plan::Call(request)) =
+            plan_of(&["gear", "grant", "3", "equipment/zq_sword", "--force"])
+        else {
+            panic!("a forced gear grant did not plan one call");
+        };
+        assert!(matches!(
+            request,
+            Request::GearGrant(GearGrantParams {
+                unchecked: true,
+                ..
+            })
+        ));
+        let Ok(Plan::Call(request)) = plan_of(&["gem", "grant", "3", "water_big", "--force"])
+        else {
+            panic!("a forced gem grant did not plan one call");
+        };
+        assert!(matches!(
+            request,
+            Request::GemGrant(GemGrantParams {
+                unchecked: true,
+                ..
+            })
+        ));
+        // A random piece is troved's to draw.
+        let Ok(Plan::Call(request)) = plan_of(&["gear", "grant", "3", "--random", "--type", "gun"])
+        else {
+            panic!("a random gear grant did not plan one call");
+        };
+        assert!(matches!(
+            request,
+            Request::GearGrant(GearGrantParams {
+                prefab: None,
+                item_type: Some(trove_admin::GearType::Pistol),
+                ..
+            })
+        ));
+        // A gem by its prefab, with nothing else given.
         let Ok(Plan::Call(request)) = plan_of(&["gem", "grant", "3", "item/gem/zq"]) else {
             panic!("gem grant did not plan one call");
         };
@@ -954,11 +1489,56 @@ mod tests {
             request,
             Request::GemGrant(GemGrantParams {
                 account: "3".parse().unwrap(),
-                prefab: "item/gem/zq".parse().unwrap(),
+                prefab: Some("item/gem/zq".parse().unwrap()),
+                element: None,
+                size: None,
+                ability: None,
                 tier: None,
-                level: 1,
+                level: None,
+                stats: Vec::new(),
+                unchecked: false,
             })
         );
+        // A shorthand names the element and the size; troved draws the gem.
+        let Ok(Plan::Call(request)) = plan_of(&["gem", "grant", "3", "water_big"]) else {
+            panic!("a gem shorthand did not plan one call");
+        };
+        assert!(matches!(
+            request,
+            Request::GemGrant(GemGrantParams {
+                prefab: None,
+                element: Some(GemElement::Water),
+                size: Some(trove_admin::GemSize::Big),
+                ..
+            })
+        ));
+        // Words are looked up first, as an ability's are.
+        for args in [
+            &["item", "grant", "3", "zq potion"][..],
+            &["gear", "grant", "3", "zq party hat"],
+            &["gem", "grant", "3", "zq water gem"],
+            &["gem", "grant", "3", "cosmic", "--ability", "zq frenzy"],
+            &["puppet", "act", "1", "equip", "zq party hat"],
+        ] {
+            assert!(
+                matches!(plan_of(args), Ok(Plan::Resolve { .. })),
+                "{args:?}"
+            );
+        }
+        // An ability goes with no gem named; a path that is no prefab is refused.
+        for args in [
+            &[
+                "gem",
+                "grant",
+                "3",
+                "zq water gem",
+                "--ability",
+                "zq frenzy",
+            ][..],
+            &["item", "grant", "3", "../zq"],
+        ] {
+            assert!(matches!(plan_of(args), Err(Failure::Usage(_))), "{args:?}");
+        }
         for (args, method) in [
             (&["item", "list", "3"][..], "inventory.list"),
             (&["item", "remove", "3", "bag", "0"], "inventory.remove"),
@@ -985,7 +1565,6 @@ mod tests {
         for args in [
             &["item", "grant", "3", "item/zq", "0"][..],
             &["item", "grant", "3", "item/zq", "1000001"],
-            &["item", "grant", "3", "../zq"],
             &["item", "remove", "3", "chest7", "0"],
             &["item", "remove", "3", "bag", "0", "--count", "0"],
             &["gear", "grant", "3", "equipment/zq", "--rarity", "32"],

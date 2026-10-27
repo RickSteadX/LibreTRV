@@ -1,0 +1,719 @@
+//! The swings of the class abilities' melee components: per class ability whose melee component
+//! names an animation state (field 7), the animations that state plays, their hit events, and,
+//! for a shape on a bone ([`super::melee_volume`]), the bone's path through each in the attacker's
+//! frame (docs/research/w13c-granny-swings.md). A shape on the attacker itself (no bone: the
+//! knight's smash, the bard's swing) stands still at the feet; its swing gives only the timing.
+//!
+//! The chain, each link FACT or OBSERVED as the research file says: the class prefab names the
+//! skeleton (field 4) and the animation set (field 5, a `.gsf`); the ability's melee component
+//! 0x6C names in field 7 the state it asks the animation set for (`melee_swing`); that state's
+//! animation files ([`granny::gsf::state_files`]) carry the bone tracks and the `hit_begin` /
+//! `hit_end` / `hit` events the client's melee component acts on (`FUN_140766c30` maps them to
+//! 0, 1 and 2; `FUN_14076f7f0`: 0 opens a window in which `FUN_14076f7b0` hits every update, 1
+//! closes it, 2 hits once). The bone's model-space transform is evaluated under the animation at
+//! 60 samples a second ([`granny::Skeleton::pose`]).
+//!
+//! The attacker frame is the model's own: y up, +z the facing, +x the attacker's left, the feet at
+//! the origin (OBSERVED: `VFX_spawn` rests 1.5 ahead, the right hand at x −0.62; the exe applies
+//! the entity's world matrix to the bone's model-space pose with no other conversion, FACT
+//! `FUN_1405fa2f0`), one model unit one block (INFERRED: the knight's head rests 1.37 up, its
+//! camera point 2.43). The client layers the ability state over movement and aim (the set's
+//! `Movement/Ability`, `Upper AimAt IK` nodes); the path here is the ability animation alone on
+//! the class skeleton, standing still.
+
+use std::collections::BTreeMap;
+
+use crate::binfab;
+use crate::granny::{self, Animation, GrannyFile, Skeleton};
+use crate::{Error, Install};
+
+use super::attacks::MELEE_COMPONENT;
+use super::{MELEE_BONE_FIELD, class_look};
+
+/// The melee component's field naming the animation state it plays (OBSERVED: `melee_swing` in
+/// every class basic melee, `melee_special` in the lancer's `two_hit_combo`, `whirlwind` in the
+/// candy barbarian's `swirlwind`).
+pub const MELEE_STATE_FIELD: u64 = 7;
+
+/// Samples a second along a path.
+pub const SAMPLE_RATE: f32 = 60.0;
+
+/// One sample of a bone's path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwingSample {
+    /// Seconds from the animation's start.
+    pub time: f32,
+    /// The bone's place in the attacker frame, in blocks.
+    pub position: [f32; 3],
+    /// The bone's turn in the attacker frame, a unit quaternion (x, y, z, w).
+    pub orientation: [f32; 4],
+}
+
+/// One animation of a melee ability, and its bone's path through it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwingPath {
+    /// The ability prefab, relative to `prefabs/`, without the extension, folded.
+    pub ability: String,
+    /// The animation state it asks for (field 7).
+    pub state: String,
+    /// The node under the state that plays this animation (the knight's `melee_swing` and
+    /// `melee_swing_1`); the set's transitions, not read, pick among them.
+    pub variant: String,
+    /// The animation's file in the install.
+    pub animation: String,
+    /// The bone (field 15); empty for a shape on the attacker itself, whose path stands at the
+    /// feet.
+    pub bone: String,
+    /// The animation's length in seconds, at speed 1.
+    pub duration: f32,
+    /// Whether the client plays it at the attack speed (`granny::gsf::scaled_variants`), else at
+    /// speed 1.
+    pub at_attack_speed: bool,
+    /// The animation's text events, in time order: (seconds, text).
+    pub events: Vec<(f32, String)>,
+    /// The bone's path, from 0 to `duration`.
+    pub samples: Vec<SwingSample>,
+}
+
+impl SwingPath {
+    /// Its hit windows: each `hit_begin` with the first `hit_end` after it (the adventurer's
+    /// third swing and the lancer's `melee_special` have two, OBSERVED); a `hit_begin` with no
+    /// `hit_end` after it runs to the animation's end.
+    #[must_use]
+    pub fn hit_windows(&self) -> Vec<(f32, f32)> {
+        let mut windows = Vec::new();
+        let mut open: Option<f32> = None;
+        for (t, e) in &self.events {
+            match e.as_str() {
+                "hit_begin" if open.is_none() => open = Some(*t),
+                "hit_end" => {
+                    if let Some(begin) = open.take() {
+                        windows.push((begin, *t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(begin) = open {
+            windows.push((begin, self.duration));
+        }
+        windows
+    }
+
+    /// The times of its single `hit` events.
+    pub fn hits(&self) -> impl Iterator<Item = f32> + '_ {
+        self.events
+            .iter()
+            .filter(|(_, e)| e == "hit")
+            .map(|(t, _)| *t)
+    }
+
+    /// The bone's place and turn at `t`, linear between samples (the turn normalised).
+    #[must_use]
+    pub fn at(&self, t: f32) -> Option<SwingSample> {
+        let first = self.samples.first()?;
+        let i = self.samples.partition_point(|s| s.time <= t);
+        if i == 0 {
+            return Some(*first);
+        }
+        let a = self.samples[i - 1];
+        let Some(b) = self.samples.get(i) else {
+            return Some(a);
+        };
+        let span = b.time - a.time;
+        let f = if span > 0.0 { (t - a.time) / span } else { 0.0 };
+        let lerp = |x: f32, y: f32| x + (y - x) * f;
+        let dot: f32 = a
+            .orientation
+            .iter()
+            .zip(&b.orientation)
+            .map(|(x, y)| x * y)
+            .sum();
+        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
+        let mut q: [f32; 4] =
+            std::array::from_fn(|k| lerp(a.orientation[k], sign * b.orientation[k]));
+        let len = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if len > 0.0 {
+            q = q.map(|v| v / len);
+        }
+        Some(SwingSample {
+            time: t,
+            position: std::array::from_fn(|k| lerp(a.position[k], b.position[k])),
+            orientation: q,
+        })
+    }
+}
+
+/// The swings of the install's class abilities, by ability path (as [`SwingPath::ability`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Swings {
+    by_ability: BTreeMap<String, Vec<SwingPath>>,
+    cycles: BTreeMap<String, SwingCycle>,
+    /// Abilities with a bone-attached melee shape whose swing could not be read, with why.
+    pub skipped: Vec<(String, String)>,
+    /// Abilities whose bone the class skeleton lacks: their paths stand at the attacker's feet
+    /// (FACT, `FUN_14053b880` gives a bone it cannot find the place zero, the entity's own; its
+    /// turn taken as none, INFERRED), as the candy barbarian's `swirlwind` on `AP_r_prop`.
+    pub centered: Vec<String>,
+}
+
+/// Which of an ability's swings ([`Swings::get`], by index) the client plays (FACT, the
+/// animation set's state machine, `granny::gsf::state_cycle`): entered anew, the state plays
+/// `start`; each new request of it while a swing plays, or after one that does not leave the
+/// state at its end, plays that swing's `next`; a swing whose `exit_on_end` is set leaves the
+/// state when its animation ends, so the next request plays `start` again.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SwingCycle {
+    /// The swing played when the state is entered anew.
+    pub start: usize,
+    /// Per swing, the one after it.
+    pub next: Vec<usize>,
+    /// Per swing, whether its animation's end leaves the state.
+    pub exit_on_end: Vec<bool>,
+}
+
+impl SwingCycle {
+    /// The swing a new request plays (module docs of `granny::gsf`): `start` when none played
+    /// before, else after the swing `last`, begun `elapsed` seconds ago and lasting `duration`,
+    /// its next while it plays or when it does not leave the state at its end, else `start`.
+    #[must_use]
+    pub fn after(&self, last: Option<usize>, elapsed: f32, duration: f32) -> usize {
+        let Some(last) = last.filter(|&last| last < self.next.len()) else {
+            return self.start;
+        };
+        let playing = elapsed < duration;
+        if playing || !self.exit_on_end.get(last).copied().unwrap_or(true) {
+            self.next[last]
+        } else {
+            self.start
+        }
+    }
+
+    /// The cycle of `paths` (one per variant) under `cycle`; `None` when a variant it names is
+    /// not among them, or one of them has no next.
+    #[must_use]
+    pub fn of(paths: &[SwingPath], cycle: &granny::gsf::StateCycle) -> Option<Self> {
+        let index = |name: &str| paths.iter().position(|path| path.variant == name);
+        Some(Self {
+            start: index(&cycle.start)?,
+            next: paths
+                .iter()
+                .map(|path| cycle.next.get(&path.variant).and_then(|next| index(next)))
+                .collect::<Option<Vec<_>>>()?,
+            exit_on_end: paths
+                .iter()
+                .map(|path| cycle.exit_on_end.contains(&path.variant))
+                .collect(),
+        })
+    }
+}
+
+impl Swings {
+    /// The table with `paths`, for tests and fixtures.
+    #[must_use]
+    pub fn from_paths(paths: impl IntoIterator<Item = SwingPath>) -> Self {
+        let mut by_ability: BTreeMap<String, Vec<SwingPath>> = BTreeMap::new();
+        for path in paths {
+            by_ability
+                .entry(path.ability.to_ascii_lowercase())
+                .or_default()
+                .push(path);
+        }
+        Self {
+            by_ability,
+            ..Self::default()
+        }
+    }
+
+    /// The table with `cycle` as the swing cycle of `ability`, for tests and fixtures.
+    #[must_use]
+    pub fn with_cycle(mut self, ability: &str, cycle: SwingCycle) -> Self {
+        self.cycles.insert(ability.to_ascii_lowercase(), cycle);
+        self
+    }
+
+    /// The order in which the client plays the swings of the ability at `path` (named as for
+    /// [`Swings::get`]); `None` for an ability of one swing, or whose state names no cycle.
+    #[must_use]
+    pub fn cycle(&self, path: &str) -> Option<&SwingCycle> {
+        self.cycles.get(&path.to_ascii_lowercase())
+    }
+
+    /// The swings of the ability at `path` (relative to `prefabs/`, ASCII case ignored), one per
+    /// variant of its state, in variant name order.
+    #[must_use]
+    pub fn get(&self, path: &str) -> &[SwingPath] {
+        self.by_ability
+            .get(&path.to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Every ability with a swing.
+    pub fn abilities(&self) -> impl Iterator<Item = (&str, &[SwingPath])> {
+        self.by_ability
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+    }
+
+    /// Reads, for every class prefab, the abilities of its bar whose melee shape hangs on a bone,
+    /// and their swings (module docs). An ability whose state, animation or bone cannot be found
+    /// or read is listed in [`Swings::skipped`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when an archive entry cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        let mut table = Self::default();
+        for (_, data) in install.scan(install.entries("prefabs/class/*.binfab")?) {
+            let Some(look) = class_look(&data?) else {
+                continue;
+            };
+            let mut abilities: Vec<String> = look
+                .abilities
+                .values()
+                .flatten()
+                .map(|a| a.to_ascii_lowercase())
+                .collect();
+            abilities.sort();
+            abilities.dedup();
+            let mut class: Option<Result<Rig, String>> = None;
+            for ability in abilities {
+                if table.by_ability.contains_key(&ability) {
+                    continue;
+                }
+                let Ok(prefab) = install.read(&format!("prefabs/{ability}.binfab")) else {
+                    continue;
+                };
+                let Some((bone, state)) = melee_bone_and_state(&prefab) else {
+                    continue;
+                };
+                let rig = class
+                    .get_or_insert_with(|| class_rig(install, &look.skeleton, &look.animation_set));
+                let (skeleton, sources, set) = match rig {
+                    Ok(rig) => (&rig.skeleton, &rig.sources, &rig.set),
+                    Err(why) => {
+                        table.skipped.push((ability, why.clone()));
+                        continue;
+                    }
+                };
+                let files = granny::gsf::state_files(sources, &state);
+                if files.is_empty() {
+                    table
+                        .skipped
+                        .push((ability, format!("no animation for state {state:?}")));
+                    continue;
+                }
+                let scaled = granny::gsf::scaled_variants(set, &state).unwrap_or_default();
+                for (variant, file) in files {
+                    let at_attack_speed = scaled.contains(&variant);
+                    match swing(install, skeleton, &file, &bone) {
+                        Ok((animation, samples, centered)) => {
+                            if centered && !table.centered.contains(&ability) {
+                                table.centered.push(ability.clone());
+                            }
+                            table
+                                .by_ability
+                                .entry(ability.clone())
+                                .or_default()
+                                .push(SwingPath {
+                                    ability: ability.clone(),
+                                    state: state.clone(),
+                                    variant,
+                                    animation: file,
+                                    bone: bone.clone(),
+                                    duration: animation.duration,
+                                    at_attack_speed,
+                                    events: animation
+                                        .events
+                                        .into_iter()
+                                        .map(|e| (e.time, e.text))
+                                        .collect(),
+                                    samples,
+                                });
+                        }
+                        Err(why) => table
+                            .skipped
+                            .push((ability.clone(), format!("{file}: {why}"))),
+                    }
+                }
+                let cycle = granny::gsf::state_cycle(set, &state).ok().flatten();
+                if let (Some(paths), Some(cycle)) = (table.by_ability.get(&ability), cycle)
+                    && let Some(cycle) = SwingCycle::of(paths, &cycle)
+                {
+                    table.cycles.insert(ability.clone(), cycle);
+                }
+            }
+        }
+        Ok(table)
+    }
+}
+
+/// The bone (field 15, empty for none) and the state (field 7) of a prefab's melee component,
+/// when it names a state.
+fn melee_bone_and_state(prefab: &[u8]) -> Option<(String, String)> {
+    let entity = binfab::parse_entity(prefab).ok()?;
+    let doc = binfab::parse_sections(entity.component(MELEE_COMPONENT)?);
+    let section = doc.sections.get(1).or(doc.sections.first())?;
+    let bone = section.str(MELEE_BONE_FIELD).unwrap_or_default();
+    let state = section.str(MELEE_STATE_FIELD).filter(|s| !s.is_empty())?;
+    Some((bone.to_owned(), state.to_owned()))
+}
+
+/// A class's skeleton and animation set.
+struct Rig {
+    skeleton: Skeleton,
+    sources: Vec<granny::gsf::Source>,
+    set: GrannyFile,
+}
+
+fn class_rig(install: &Install, skeleton: &str, set: &str) -> Result<Rig, String> {
+    let read = |name: &str| -> Result<GrannyFile, String> {
+        let data = install
+            .read(&format!("models/{name}"))
+            .map_err(|e| e.to_string())?;
+        GrannyFile::parse(&data).map_err(|e| format!("{name}: {e}"))
+    };
+    let skeleton = Skeleton::read(&read(skeleton)?).map_err(|e| format!("{skeleton}: {e}"))?;
+    let file = read(set)?;
+    let sources = granny::gsf::sources(&file).map_err(|e| format!("{set}: {e}"))?;
+    Ok(Rig {
+        skeleton,
+        sources,
+        set: file,
+    })
+}
+
+/// The animation of `file` and the path of `bone` through it; whether the skeleton lacks the
+/// bone, whose path then stands at the feet ([`Swings::centered`]).
+fn swing(
+    install: &Install,
+    skeleton: &Skeleton,
+    file: &str,
+    bone: &str,
+) -> Result<(Animation, Vec<SwingSample>, bool), String> {
+    let data = install.read(file).map_err(|e| e.to_string())?;
+    let animation = Animation::read(&GrannyFile::parse(&data).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if bone.is_empty() {
+        let samples = centered(&animation);
+        return Ok((animation, samples, false));
+    }
+    Ok(match skeleton.bone(bone) {
+        Some(index) => {
+            let samples = sample(skeleton, &animation, index);
+            (animation, samples, false)
+        }
+        None => {
+            let samples = centered(&animation);
+            (animation, samples, true)
+        }
+    })
+}
+
+/// A path standing at the attacker's feet, unturned, through `animation` (a bone the skeleton
+/// lacks, [`Swings::centered`]).
+fn centered(animation: &Animation) -> Vec<SwingSample> {
+    [0.0, animation.duration]
+        .into_iter()
+        .map(|time| SwingSample {
+            time,
+            position: [0.0; 3],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+        })
+        .collect()
+}
+
+/// The path of bone `index` under `animation` (module docs).
+#[must_use]
+pub fn sample(skeleton: &Skeleton, animation: &Animation, index: usize) -> Vec<SwingSample> {
+    // Ours: at most 1,024 samples (17 s at 60 a second).
+    let steps = (animation.duration * SAMPLE_RATE).ceil().clamp(1.0, 1023.0) as usize;
+    (0..=steps)
+        .filter_map(|k| {
+            let time = animation.duration * k as f32 / steps as f32;
+            let pose = skeleton.pose(Some(animation), time);
+            let m = pose.get(index)?;
+            Some(SwingSample {
+                time,
+                position: m.translation(),
+                orientation: m.rotation(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::granny::{Bone, Curve, Transform, TransformTrack};
+
+    fn rest(position: [f32; 3]) -> Transform {
+        Transform {
+            flags: 1,
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            scale_shear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+
+    #[test]
+    fn a_swing_turns_the_hand_about_the_shoulder() {
+        // A shoulder 1.5 up, a hand 1 along its +z; the shoulder turns 90° about y over 1 s.
+        let skeleton = Skeleton {
+            name: "test".into(),
+            bones: vec![
+                Bone {
+                    name: "root".into(),
+                    parent: None,
+                    rest: rest([0.0; 3]),
+                },
+                Bone {
+                    name: "shoulder".into(),
+                    parent: Some(0),
+                    rest: rest([0.0, 1.5, 0.0]),
+                },
+                Bone {
+                    name: "hand".into(),
+                    parent: Some(1),
+                    rest: rest([0.0, 0.0, 1.0]),
+                },
+            ],
+        };
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let animation = Animation {
+            name: "swing".into(),
+            duration: 1.0,
+            tracks: vec![TransformTrack {
+                name: "shoulder".into(),
+                orientation: Curve::Spline {
+                    degree: 1,
+                    knots: vec![0.0, 1.0],
+                    controls: vec![0.0, 0.0, 0.0, 1.0, 0.0, s, 0.0, s],
+                },
+                position: Curve::Constant(vec![0.0, 1.5, 0.0]),
+                scale_shear: Curve::Identity,
+            }],
+            events: vec![],
+        };
+        let samples = sample(&skeleton, &animation, 2);
+        assert_eq!(samples.len(), 61);
+        let first = samples[0];
+        assert!((first.position[2] - 1.0).abs() < 1e-5 && (first.position[1] - 1.5).abs() < 1e-5);
+        // 90° about y takes +z to +x.
+        let last = samples[60];
+        assert!((last.position[0] - 1.0).abs() < 1e-4 && last.position[2].abs() < 1e-4);
+        assert!((last.orientation[1] - s).abs() < 1e-4);
+        let path = SwingPath {
+            ability: "a".into(),
+            state: "melee_swing".into(),
+            variant: "melee_swing".into(),
+            animation: "f".into(),
+            bone: "hand".into(),
+            duration: 1.0,
+            at_attack_speed: true,
+            events: vec![
+                (0.2, "hit_begin".into()),
+                (0.3, "hit_end".into()),
+                (0.5, "hit".into()),
+            ],
+            samples,
+        };
+        assert_eq!(path.hit_windows(), [(0.2, 0.3)]);
+        assert_eq!(path.hits().collect::<Vec<_>>(), [0.5]);
+        let mid = path.at(0.5).unwrap();
+        let r = mid.position[0].hypot(mid.position[2]);
+        assert!((r - 1.0).abs() < 1e-3);
+        let table = Swings::from_paths([path]);
+        assert_eq!(table.get("A").len(), 1);
+        assert!(table.get("b").is_empty());
+    }
+
+    #[test]
+    fn a_swing_cycle_goes_on_while_a_swing_plays_and_starts_again_after() {
+        let path = |variant: &str| SwingPath {
+            ability: "a".into(),
+            state: "melee_swing".into(),
+            variant: variant.into(),
+            animation: "f".into(),
+            bone: "hand".into(),
+            duration: 0.8,
+            at_attack_speed: true,
+            events: vec![],
+            samples: vec![],
+        };
+        let paths = [
+            path("melee_swing_1"),
+            path("melee_swing_2"),
+            path("melee_swing_3"),
+        ];
+        // The adventurer's: entered at its third node in the container, which is `_1`.
+        let state = granny::gsf::StateCycle {
+            start: "melee_swing_1".into(),
+            next: [
+                ("melee_swing_1", "melee_swing_2"),
+                ("melee_swing_2", "melee_swing_3"),
+                ("melee_swing_3", "melee_swing_1"),
+            ]
+            .into_iter()
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .collect(),
+            exit_on_end: ["melee_swing_1", "melee_swing_3"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        let cycle = SwingCycle::of(&paths, &state).unwrap();
+        assert_eq!(cycle.start, 0);
+        assert_eq!(cycle.next, [1, 2, 0]);
+        assert_eq!(cycle.exit_on_end, [true, false, true]);
+        assert_eq!(cycle.after(None, 0.0, 0.0), 0);
+        assert_eq!(cycle.after(Some(0), 0.4, 0.8), 1, "while it plays");
+        assert_eq!(cycle.after(Some(0), 0.9, 0.8), 0, "after it left the state");
+        assert_eq!(cycle.after(Some(1), 5.0, 0.8), 2, "one that loops on");
+        assert_eq!(cycle.after(Some(2), 0.1, 0.8), 0);
+        assert_eq!(cycle.after(Some(9), 0.1, 0.8), 0, "out of range");
+        // A variant the paths lack: no cycle.
+        let mut odd = state.clone();
+        odd.start = "melee_swing_9".into();
+        assert!(SwingCycle::of(&paths, &odd).is_none());
+        odd = state;
+        odd.next.remove("melee_swing_2");
+        assert!(SwingCycle::of(&paths, &odd).is_none());
+    }
+
+    #[test]
+    fn the_installs_swings_when_one_is_named() {
+        let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+            return;
+        };
+        let install = Install::open(root).unwrap();
+        let swings = Swings::load(&install).unwrap();
+        // The knight swings left, then right, and again (FACT, `biped_medium.gsf`); the candy
+        // barbarian's whirlwind names a bone its skeleton lacks and stands at its feet.
+        let knight = swings.cycle("abilities/knight/basic_melee").unwrap();
+        assert_eq!(
+            (knight.start, knight.next.as_slice()),
+            (0, [1, 0].as_slice())
+        );
+        assert_eq!(knight.exit_on_end, [true, true]);
+        let ninja = swings
+            .cycle("abilities/neonninja/basic_attack_normal")
+            .unwrap();
+        assert_eq!(ninja.next, [1, 2, 3, 0]);
+        assert!(swings.cycle("abilities/spirittank/basic_melee").is_none());
+        assert_eq!(swings.centered, ["abilities/candybarbarian/swirlwind"]);
+        // A shape on the attacker itself is timed by its swing too: the knight's smash hits once,
+        // 0.8 s into its slam (FACT, `biped_medium@...melee_slam`).
+        let smash = swings.get("abilities/knight/smash");
+        assert_eq!(smash.len(), 1);
+        assert!(smash[0].bone.is_empty());
+        assert_eq!(smash[0].hits().count(), 1);
+        assert!(smash[0].hits().all(|at| (at - 0.8).abs() < 1e-3));
+        // The swings play at the attack speed, the slam at speed 1 (FACT, its graph has no
+        // `Time shift`).
+        assert!(!smash[0].at_attack_speed);
+        assert!(
+            swings
+                .get("abilities/knight/basic_melee")
+                .iter()
+                .all(|path| path.at_attack_speed)
+        );
+        let scaled: Vec<(&str, &str, bool)> = swings
+            .abilities()
+            .flat_map(|(ability, paths)| {
+                paths
+                    .iter()
+                    .map(move |path| (ability, path.variant.as_str(), path.at_attack_speed))
+            })
+            .collect();
+        eprintln!("at the attack speed: {scaled:?}");
+        assert!(!swings.get("abilities/bard/basic_attack_01").is_empty());
+        assert!(swings.skipped.is_empty(), "{:?}", swings.skipped);
+        for (ability, paths) in swings.abilities() {
+            for p in paths {
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for s in &p.samples {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(s.position[k]);
+                        hi[k] = hi[k].max(s.position[k]);
+                    }
+                }
+                let windows = p.hit_windows();
+                let in_window =
+                    |s: &&SwingSample| windows.iter().any(|&(b, e)| s.time >= b && s.time <= e);
+                let reach = p
+                    .samples
+                    .iter()
+                    .filter(in_window)
+                    .map(|s| s.position[0].hypot(s.position[2]))
+                    .fold(0.0f32, f32::max);
+                // The bone's +z (a capsule's axis) and how far the shape's far end reaches over
+                // the window: its distance along the ground, its angle off the facing (+ to the
+                // attacker's left) and its height.
+                let prefab = install.read(&format!("prefabs/{ability}.binfab")).unwrap();
+                let shape = super::super::melee_volume(&prefab).unwrap().shape;
+                let length = match shape {
+                    super::super::MeleeShape::Lengthwise { radius, length } => length + radius,
+                    other => other.extent(),
+                };
+                let tips: Vec<[f32; 3]> = p
+                    .samples
+                    .iter()
+                    .filter(in_window)
+                    .map(|s| {
+                        let [x, y, z, w] = s.orientation;
+                        let axis = [
+                            2.0 * (x * z + y * w),
+                            2.0 * (y * z - x * w),
+                            1.0 - 2.0 * (x * x + y * y),
+                        ];
+                        std::array::from_fn(|k| s.position[k] + length * axis[k])
+                    })
+                    .collect();
+                let tip_reach = tips.iter().map(|t| t[0].hypot(t[2])).fold(0.0f32, f32::max);
+                let tip_angles: Vec<i32> = tips
+                    .iter()
+                    .map(|t| t[0].atan2(t[2]).to_degrees().round() as i32)
+                    .collect();
+                let tip_y: Vec<i32> = tips.iter().map(|t| (t[1] * 100.0).round() as i32).collect();
+                println!(
+                    "{ability} {} {} bone {} {:.3}s windows {windows:?} hits {:?} samples {} \
+                     x {:.2}..{:.2} y {:.2}..{:.2} z {:.2}..{:.2} reach-in-window {reach:.2}",
+                    p.variant,
+                    p.animation,
+                    p.bone,
+                    p.duration,
+                    p.hits().collect::<Vec<_>>(),
+                    p.samples.len(),
+                    lo[0],
+                    hi[0],
+                    lo[1],
+                    hi[1],
+                    lo[2],
+                    hi[2],
+                );
+                println!(
+                    "    {shape:?}: far end in the window reaches {tip_reach:.2}, angles {tip_angles:?} deg, heights {tip_y:?} cm; events {:?}",
+                    p.events
+                );
+                assert!(!p.samples.is_empty());
+                assert!(
+                    p.samples
+                        .iter()
+                        .all(|s| s.position.iter().all(|v| v.is_finite()))
+                );
+            }
+        }
+        for (ability, why) in &swings.skipped {
+            println!("skipped {ability}: {why}");
+        }
+        // OBSERVED, 103-457: the knight's basic melee plays two swings of the right-hand prop.
+        let knight = swings.get("abilities/knight/basic_melee");
+        assert_eq!(knight.len(), 2);
+        assert!(
+            knight
+                .iter()
+                .all(|p| p.bone == "AP_r_prop" && p.hit_windows().len() == 1)
+        );
+    }
+}

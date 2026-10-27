@@ -36,7 +36,8 @@ framing:
   notes: >-
     The 103-457 exe holds the same key and IV bytes as 103-455 (same digests), each once, the IV directly
     after the key, 0x500 bytes lower than in 103-455; found by searching the new exe for the 103-455 bytes
-    (2026-10-21). The routine that uses them was not re-located. troved decrypted the 103-457 client's
+    (2026-10-21). The routine that uses them is FUN_1404e46e0 (2026-10-27, Ghidra): it builds both direction
+    ciphers with key 0x1410e05d0 (16 bytes) and IV 0x1410e05e0 (16 bytes), the .rdata addresses of these offsets. troved decrypted the 103-457 client's
     AUTH_HANDSHAKE with them, so the static key still applies. Everything else as in the 103-455 profile:
     AES-128-CFB, fixed IV per direction and connection, X9.23 padding, per-direction sync-flushed zlib.
     Key bytes are never stored in this repository: they are read from the user's install (or

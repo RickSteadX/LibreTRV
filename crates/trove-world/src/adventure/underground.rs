@@ -1,5 +1,5 @@
 //! What lies under an adventure world's ground and on it (docs/worldgen.md section 8,
-//! docs/worlds-plan.md steps W6 and W7b): caves and ore.
+//! docs/worlds-plan.md steps W6, W7b and W7d): caves and ore.
 //!
 //! - **Caves** are tunnels where two fields of 3D value noise both lie near 0 (`CaveField`):
 //!   a cell under the surface is carved to air of light 0 when the sum of the two fields' squares
@@ -9,16 +9,19 @@
 //!   ([`CAVE_REGION_LEVEL`]), [`CAVE_SIZE`] times as wide as their biome's radius
 //!   ([`Biome::caves`]), under ground at least [`CAVE_MIN_HEIGHT`] high, above the floor, to an
 //!   end [`CAVE_DEPTH`] blocks down (`narrowing`), and never within reach of the spawn's plateau.
-//!   They keep a roof of [`CAVE_MOUTH_DEPTH`] blocks but at their mouths: from a spot on a
-//!   lattice of [`CAVE_MOUTH_STEP`] blocks inside a cave region, by [`CAVE_MOUTH_CHANCE`], a
-//!   passage climbs from the floor of the cave under it to the surface at [`CAVE_MOUTH_SLOPE`],
-//!   [`CAVE_MOUTH_WIDTH`] wide and [`CAVE_MOUTH_HEIGHT`] high, on a floor no cave carves
-//!   ([`CAVE_MOUTH_FLOOR`]), so that every mouth leads down to a cave without a drop. A mouth's
+//!   They keep a roof of [`CAVE_ROOF`] blocks under flat ground, which thins to nothing where
+//!   the ground slopes ([`CAVE_SLOPE`]): there a tunnel that meets the hillside opens it, and the
+//!   mouth is the tunnel's own end, cut by the slope, with the cave's floor under it. A column
+//!   whose opening would drop more than [`CAVE_MOUTH_DROP`] blocks keeps a lintel over it, and
+//!   one that would open less than [`CAVE_MOUTH_LEAST`] keeps its cells. So do openings that
+//!   lead nowhere: those that, with the openings they join, do not lead both out to the ground
+//!   beside them and in to a cave under cover, two blocks high from their floor at least. A
+//!   mouth's
 //!   cells open to the sky take the sky's light, as the air above the ground does (ours;
 //!   INFERRED, the official worlds' covered air is mostly dark, what lights their openings is not
 //!   measured).
 //! - **Ore** is the install's resource block, kind 27 ([`ORE_KIND`]), its value the ore's model
-//!   (FACT, the client registers the models of 32 ores by value, `FUN_140454310`; value 0 is
+//!   (FACT, the client registers the models of 34 ores by value, `FUN_140454310`; value 0 is
 //!   Shapestone, 1 Formicite, 2 Infinium, 3 Primordial Flame, 6 Glacial Shard by their items'
 //!   names in the install). It comes in three places, as in the official worlds: clusters buried
 //!   around spots on a lattice of [`ORE_STEP`] blocks ([`Biome::ores`]); clusters standing on the
@@ -27,6 +30,8 @@
 //!   regions ([`CAVE_ORE_CHANCE`], [`CAVE_WALL`]). A cluster's value is drawn by the world's tier
 //!   and the biome ([`ore_values`]), and above Novice some of its cells are fire ore
 //!   ([`Biome::fire_vein`]). Buried ore never takes the surface, air, water or the floor.
+//! - **Souls** are rare mix-ins to the ore ([`Biome::soul`]): above Novice, a cluster holds one
+//!   by [`SOUL_CHANCE`], and each further one by [`SOUL_CHAIN`], beside the one before.
 //!
 //! OBSERVED in the official worlds (docs/worldgen.md section 8): covered air holds 0.6 to 10 % of
 //! the land biomes' ground, at a median 11 to 24 blocks down, at light 0 in 75 to 100 % of its
@@ -35,11 +40,7 @@
 //! walls and 45 to 57 % lie buried, in clusters of a median 1 to 3 cells; a Novice world's ore is
 //! all common but for some cinnabar, the higher tiers' a mix. After the owner's playtest of
 //! 2026-10-26 troved's caves come a quarter as often and bigger, and its ore more often than the
-//! official worlds' (the private measurement's synthetic twin, a Novice world's 1,048,576 block
-//! columns): covered air 2.1 to 6.1 %, 0.2 to 0.7 caves per 10,000 block columns, 0.18 to 0.87 %
-//! of the land's block columns open (four worlds), against 3.1 to 4.9 and 1.3 to 2.8 % before; ore
-//! 0.027 to 0.041 per block column, 26 to 37 % on the ground, 12 to 27 % in the caves' walls, the
-//! rest buried.
+//! official worlds'.
 
 use trove_content::kiwi::Cell;
 
@@ -80,35 +81,43 @@ pub const CAVE_SIZE: f64 = 1.9;
 /// width (ours): none under the plains by the sea.
 pub const CAVE_MIN_HEIGHT: i32 = super::SEA_LEVEL + 12;
 
-/// The caves' roof, in blocks (ours): no cave runs less deep but through a mouth, so that a
-/// tunnel that only nears the surface carves nothing.
-pub const CAVE_MOUTH_DEPTH: i32 = 6;
+/// The caves' roof under flat ground, in blocks (ours): no cave runs less deep there, so that a
+/// tunnel that only nears a flat surface carves nothing.
+pub const CAVE_ROOF: i32 = 6;
 
-/// The lattice of the mouths' spots, in blocks (ours).
-pub const CAVE_MOUTH_STEP: i32 = 32;
+/// The ground's slope over which the caves' roof thins from [`CAVE_ROOF`] to nothing, least and
+/// most, in blocks up for every block along (ours): a cave opens only a hillside, a cliff or a
+/// valley's side, never flat ground. The slope is the steeper of the rises across
+/// [`CAVE_SLOPE_SPAN`] blocks either side along x and along z.
+pub const CAVE_SLOPE: [f64; 2] = [0.45, 0.9];
 
-/// The chance of a mouth's spot inside a cave region holding a mouth, when a cave runs under it
-/// (ours).
-pub const CAVE_MOUTH_CHANCE: f64 = 0.7;
+/// How far either side of a block column the slope that thins its roof is read, in blocks (ours).
+pub const CAVE_SLOPE_SPAN: i32 = 2;
 
-/// How many blocks a mouth's floor climbs for every block along the ground (ours: 45 degrees, a
-/// stair of single blocks; the owner's playtest of 2026-10-26 asked for diagonal mouths, not a
-/// drop).
-pub const CAVE_MOUTH_SLOPE: f64 = 1.0;
+/// The deepest a cave's opening drops from its column's surface, in blocks (ours): a column whose
+/// cells would open deeper keeps a lintel over the rest, as thick as the excess, at least
+/// [`CAVE_LINTEL`] and at most the roof, so that a mouth is walked into, never fallen into (the
+/// owner's playtests of 2026-10-26).
+pub const CAVE_MOUTH_DROP: i32 = 6;
 
-/// A mouth's half width, least and most, in blocks (ours).
-pub const CAVE_MOUTH_WIDTH: [f64; 2] = [4.0, 6.0];
+/// The most block columns a mouth opens (ours): openings joined beyond this make none.
+pub const CAVE_MOUTH_SPAN: usize = 400;
 
-/// A mouth's height over its floor, in blocks (ours).
-pub const CAVE_MOUTH_HEIGHT: f64 = 7.0;
+/// The thinnest lintel over a mouth and the thinnest roof, in blocks (ours): a thinner one would
+/// float where the columns around it open.
+pub const CAVE_LINTEL: i32 = 3;
 
-/// How thick the floor under a mouth stays where the mouth crosses a cave, in blocks (ours): a
-/// ramp down to the cave's floor rather than a drop.
-pub const CAVE_MOUTH_FLOOR: f64 = 3.0;
+/// The thickest sheet of ground between a cave's cells above and below that the cave carves
+/// through, in blocks (ours): the fields leave such sheets inside a hall, where they float.
+pub const CAVE_SHEET: i32 = 3;
 
-/// How far above its spot's surface a mouth's floor climbs, in blocks (ours): past ground that
-/// rises along its way.
-pub const CAVE_MOUTH_RISE: f64 = 8.0;
+/// How deep under a column's surface beside an opening a cave makes its top a pillar, when
+/// nothing uphill holds it, in blocks (ours): the roof and the deepest opening.
+pub const CAVE_PILLAR_REACH: i32 = CAVE_ROOF + CAVE_MOUTH_DROP;
+
+/// The shallowest a cave's opening is, in blocks (ours): a column whose cells would open less
+/// deep keeps them, so that a tunnel that only grazes the hillside leaves no dent in it.
+pub const CAVE_MOUTH_LEAST: i32 = 3;
 
 /// The lattice of the ore clusters' spots, in blocks (ours).
 pub const ORE_STEP: i32 = 12;
@@ -145,8 +154,10 @@ pub const CAVE_AIR: Cell = Cell {
 };
 
 /// Each ore model's value and name (FACT, the models `FUN_140454310` registers by value): the
-/// value the resource block's cell holds, and the name of its models `ore_<name>_00` to `_02`.
-pub const ORE_MODELS: [(u32, &str); 32] = [
+/// value the resource block's cell holds, and the name of its models `ore_<name>_00` to `_02`;
+/// the star has `_00` alone, the somber soul one model `ore_darksoul_face` and the bard's two,
+/// `ore_bard_top` and `ore_bard_side`.
+pub const ORE_MODELS: [(u32, &str); 34] = [
     (0, "common"),
     (1, "uncommon"),
     (2, "rare"),
@@ -154,6 +165,7 @@ pub const ORE_MODELS: [(u32, &str); 32] = [
     (4, "star"),
     (5, "recipe"),
     (6, "ice"),
+    (7, "darksoul"),
     (8, "sky"),
     (9, "cinnabar"),
     (10, "cryptic"),
@@ -174,12 +186,39 @@ pub const ORE_MODELS: [(u32, &str); 32] = [
     (25, "buildersvault"),
     (26, "nitroglitterine"),
     (27, "veridium"),
+    (28, "bard"),
     (29, "gl_upper"),
     (30, "gl_lower"),
     (31, "maxuber1"),
     (32, "maxuber2"),
     (33, "maxuber3"),
 ];
+
+/// The golden soul's ore, value 4 (INFERRED: the install's Golden Soul is "found rarely within
+/// ore nodes in most biomes" and "can appear rarely in any ore vein in Trovian adventure worlds",
+/// FACT, its item's and a quest's texts; the official worlds above Novice hold value 4 as single
+/// cells mixed into 2.4 to 3.9 % of their ore clusters, OBSERVED, and the client's metrics count
+/// "GoldenSouls Mined" beside the mined ores, FACT).
+pub const GOLDEN_SOUL: u32 = 4;
+
+/// The somber soul's ore, value 7 (FACT, the model `ore_darksoul_face`; the install's Somber Soul,
+/// item `crafting/darksoul`, is "found in ore veins in the Cursed Vale biome", found "rarely when
+/// mining ores", FACT, its item's and its guide's texts; no golden holds the biome).
+pub const SOMBER_SOUL: u32 = 7;
+
+/// The chance that an ore cluster above Novice holds a soul (the owner's, "about 2 % per node";
+/// OBSERVED, 2.4 to 3.9 % of the official clusters above Novice, 1 of 3,777 in three Novice
+/// worlds).
+pub const SOUL_CHANCE: f64 = 0.02;
+
+/// The chance of each further soul beside the last one in a cluster (the owner's, "every further
+/// soul ore has a 50 % chance": a chain; OBSERVED, 3 of the 46 official clusters with a soul hold
+/// two, none more).
+pub const SOUL_CHAIN: f64 = 0.5;
+
+/// The most souls a cluster holds (ours): the chain stops there, where one cluster with a soul in
+/// 32 would run on.
+pub const SOUL_MOST: usize = 6;
 
 /// The name of the ore model of value `value`.
 #[must_use]
@@ -240,6 +279,18 @@ impl Biome {
         }
     }
 
+    /// The soul the ore of the biome holds ([`SOUL_CHANCE`]): the somber soul in the cursed vale,
+    /// the golden soul elsewhere, none in the sea (ours, after the install's texts, FACT: the
+    /// somber soul lies in the cursed vale's ore veins, the golden in most biomes' ore nodes).
+    #[must_use]
+    pub fn soul(self) -> Option<u32> {
+        match self {
+            Self::Sea => None,
+            Self::Undead => Some(SOMBER_SOUL),
+            _ => Some(GOLDEN_SOUL),
+        }
+    }
+
     /// The share of a non-Novice cluster's cells that are fire ore, value 3 (FACT, the install's
     /// text: Primordial Flame is "found within Shapestone, Formicite, and Infinium veins", and
     /// "in Neon City and the Dragonfire Peaks"; the shares ours, OBSERVED fire at 1 to 8 % of the
@@ -257,11 +308,12 @@ impl Biome {
 /// comes inside the clusters ([`Biome::fire_vein`]). The install holds no table of ore by tier
 /// (its item and guide texts name biomes only, FACT), so the tiers' mixes are what the goldens
 /// show (OBSERVED: a Novice world's ore is common but for some cinnabar; the Master, Adept 5 and
-/// Uber 9 worlds' about two thirds common, a fifth uncommon, then rare, fire and star; the tundra
+/// Uber 9 worlds' about two thirds common, a fifth uncommon, then rare and fire; the tundra
 /// adds ice, FACT "found only within Permafrost zones", and the two-level biome its upper and
 /// lower ores; cinnabar lies in one Novice world's second highlands at 5 %, not in another's, so
 /// troved's one highlands holds 3 %). The Adept and Expert tiers, which no golden holds, step
-/// from the Novice mix to the Master one (ours).
+/// from the Novice mix to the Master one (ours). The star of those worlds is the golden soul,
+/// which comes as a mix-in ([`Biome::soul`]).
 #[must_use]
 pub fn ore_values(tier: ZoneLevel, biome: Biome) -> Vec<(u32, u32)> {
     let novice = tier == ZoneLevel::NOVICE;
@@ -269,7 +321,7 @@ pub fn ore_values(tier: ZoneLevel, biome: Biome) -> Vec<(u32, u32)> {
         0 => vec![(0, 97)],
         1 => vec![(0, 85), (1, 15)],
         2 => vec![(0, 75), (1, 20), (2, 5)],
-        _ => vec![(0, 70), (1, 22), (2, 7), (4, 1)],
+        _ => vec![(0, 70), (1, 22), (2, 8)],
     };
     match biome {
         Biome::Highlands => values.push((9, 3)),

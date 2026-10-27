@@ -77,6 +77,7 @@ fn damaged(hits: &[(BlockPos, u32)], hitter: EntityId) -> Vec<Outgoing> {
                     WorldEvent::BlockDamaged {
                         pos,
                         amount,
+                        power: TOOL.power,
                         hitter,
                     },
                 )
@@ -348,7 +349,7 @@ fn ore_broken_gives_its_item_to_who_broke_it() {
         .position(|event| matches!(event, WorldEvent::BlocksChanged(_)));
     let cube = seen.iter().position(falls);
     assert!(changed.is_some() && changed < cube, "{seen:?}");
-    // Stone gives nothing.
+    // Stone's block item is no item of this catalog: nothing reaches the inventory.
     let stone = t
         .registry
         .break_block(SessionId(1), STONE, TOOL, Instant::now())
@@ -365,4 +366,63 @@ fn ore_broken_gives_its_item_to_who_broke_it() {
         out.event,
         WorldEvent::InventoryChanged { .. } | WorldEvent::LootCollected(_)
     )));
+}
+
+#[test]
+fn an_ore_wears_out_at_its_model_s_maximum_and_a_basic_attack_does_not_touch_it() {
+    // Formicite, the resource block of value 1: hardness 200, 80 to wear (mining.md section 2.1).
+    let ore = Cell {
+        kind: 27,
+        data: 1,
+        light: 0,
+    };
+    let mut t = harness_of(terrain_with(&[([6, 20, 6], ore)]), content());
+    let (alice, _) = alice_and_bob(&mut t);
+    let now = Instant::now();
+    // A basic attack (power 100) is softer than any ore: nothing.
+    let basic = BlockTool {
+        power: 100,
+        damage: 12,
+    };
+    let hits = t
+        .registry
+        .hit_blocks(SessionId(1), &[ORE], basic, now)
+        .unwrap();
+    assert_eq!(hits, ToolHits::default());
+    // The knight's smash (power 200, 10 a hit) wears it out in eight hits, as the client
+    // predicts, where stone's 600 would have taken sixty.
+    let smash = BlockTool {
+        power: 200,
+        damage: 10,
+    };
+    for hit in 1..=8 {
+        let hits = t
+            .registry
+            .hit_blocks(SessionId(1), &[ORE], smash, now)
+            .unwrap();
+        assert_eq!(hits.worn_out.is_empty(), hit < 8, "hit {hit}");
+    }
+    assert_eq!(t.hub().block_wear(ORE), 80);
+    // The block tool's confirm of a fresh Shapestone (value 0) sends the 35 it has as the last
+    // hit, no more than the client predicted.
+    let mut t = harness_of(
+        terrain_with(&[([6, 20, 6], Cell { data: 0, ..ore })]),
+        content(),
+    );
+    alice_and_bob(&mut t);
+    let gone = t
+        .registry
+        .break_block(SessionId(1), ORE, TOOL, Instant::now())
+        .unwrap();
+    assert_eq!(
+        gone.events
+            .iter()
+            .filter_map(|out| match out.event {
+                WorldEvent::BlockDamaged { amount, hitter, .. } if out.to == SessionId(1) =>
+                    Some((amount, hitter)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [(35, alice)]
+    );
 }

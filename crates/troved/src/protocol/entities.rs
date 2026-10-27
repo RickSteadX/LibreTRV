@@ -304,6 +304,45 @@ pub fn mobs() -> &'static [Mob] {
             health: 825,
             shot: Some(FIREFLY_SHOT),
         },
+        // The dungeons' bosses (`trove_world::dungeon_runs::boss_kind`), one `_boss` prefab of the
+        // install per biome whose name fits it (ours; their own attacks are step W12's, until then
+        // the basic melee attack).
+        melee("boss_highlands", "npc/biped_death_knight_boss"),
+        melee("boss_peaceful", "npc/biped_mushroom_boss"),
+        melee("boss_undead", "npc/biped_wight_king_boss"),
+        melee("boss_fae", "npc/biped_mushroom_cave_boss"),
+        melee("boss_frontier", "npc/biped_cactusking_boss"),
+        melee("boss_tundra", "npc/biped_yeti_boss"),
+        melee("boss_candy", "npc/biped_candy_muffin_king_boss"),
+        melee("boss_dragon", "npc/biped_lavaman_boss"),
+        melee("boss_radiant", "npc/punchbot_boss"),
+        melee("boss_dino", "npc/trog_dinoboss"),
+        melee("boss_giantlands", "npc/biped_baleking_boss"),
+        // The open ground's mobs by biome (`trove_world::spawner::kinds`): prefabs of
+        // the install whose names fit the biome (ours; S1's highlands showed the spider, the
+        // mushroom, the fae and the skeleton, OBSERVED). Each attacks with the basic melee attack.
+        melee("mushroom", "npc/biped_mushroom"),
+        melee("skeleton", "npc/biped_skeleton_bare"),
+        melee("ladybug", "npc/beetle_ladybug"),
+        melee("bee", "npc/bee"),
+        melee("skeleton_knight", "npc/biped_skeleton_knight"),
+        melee("skeleton_noble", "npc/biped_skeleton_noble"),
+        melee("wildfae", "npc/fae_wildfae_mwarrior"),
+        melee("wildfae_fighter", "npc/fae_wildfae_fwarrior"),
+        melee("fae_spider", "npc/spider_fae"),
+        melee("scarab", "npc/beetle_scarab"),
+        melee("frostfae", "npc/fae_frostfae_mwarrior"),
+        melee("icebeetle", "npc/beetle_icebeetle"),
+        melee("tundra_bee", "npc/bee_tundra"),
+        melee("candy_beetle", "npc/beetle_candy"),
+        melee("candy_bee", "npc/bee_candy"),
+        melee("lava_skeleton", "npc/biped_skeleton_drak_lava"),
+        melee("firebug", "npc/beetle_firebug"),
+        melee("radiant_fae", "npc/fae_radiant_melee"),
+        melee("crystal_spider", "npc/spider_crystal"),
+        melee("trog", "npc/trog_ape"),
+        melee("jade_beetle", "npc/beetle_jade"),
+        melee("viking_skeleton", "npc/biped_skeleton_viking"),
     ];
     MOBS
 }
@@ -389,6 +428,55 @@ pub fn object_despawn(entity: u64, position: [f32; 3]) -> RawMessage {
         type_id: wire::WorldEntityPosition::TYPE_ID,
         fields,
     }
+}
+
+/// The tag of an ally (STUB, the PS4 stub's ally spawn; FACT that the client tests entities for
+/// it, docs/research/protocol-map/components.md 0xD4).
+pub const ALLY_TAG: &str = "playerally";
+
+/// An ally's health, its maximum health (stat 2) and current health (0x02 field 22); ours, as a
+/// mob birth gives its health in both (OBSERVED, s7-spawn-and-chat section 3.2): an NPC whose
+/// prefab leaves them at the constructor's is not alive to the client (FACT, the alive rule of
+/// docs/research/protocol-map/alive-and-stats.md section 4).
+pub const ALLY_HEALTH: f32 = 1000.0;
+
+/// The stats of 0x0E f0 (FACT, 47).
+const STAT_COUNT: u64 = 47;
+
+/// `WORLD_SPAWN_ENTITY {0: ally, 1: overrides, 2: npc prefab, 3/4/5: cell}`: a player's ally of the
+/// NPC prefab `npc` at `position` facing `yaw`, the form-A spawn S1's allies had in 94 of 263
+/// (OBSERVED, docs/research/gear-items.md section 6.3). The overrides over its prefab, in their
+/// order: the transform 0x2E {0: position, 6: rotation}; the team 0x0C {0: its player} (OBSERVED
+/// in 205 of 263: a player of the world); the tags 0xD4 {1: [[`ALLY_TAG`]]} (STUB); its stats 0x0E
+/// f0's stat 2 and its health 0x02 f22 at [`ALLY_HEALTH`], as a mob's birth sets them.
+#[must_use]
+pub fn ally_spawn(ally: u64, owner: u64, npc: &str, position: [f32; 3], yaw: f32) -> RawMessage {
+    let mut moved = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    moved
+        .set(0, Val::Floats(position.to_vec()))
+        .and_then(|t| t.set(6, Val::Floats(yaw_quaternion(yaw).to_vec())))
+        .expect(IN_SCHEMA);
+    let mut team = Delta::new(wires::TEAM).expect(IN_SCHEMA);
+    team.set(0, Val::I64(i64::try_from(owner).unwrap_or(i64::MAX)))
+        .expect(IN_SCHEMA);
+    let mut tags = Delta::new(wires::TAGS).expect(IN_SCHEMA);
+    tags.set(1, Val::List(vec![Val::Str(ALLY_TAG.to_owned())]))
+        .expect(IN_SCHEMA);
+    let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
+    stats
+        .set_index(0, STAT_COUNT, 2, Val::F32(ALLY_HEALTH))
+        .expect(IN_SCHEMA);
+    let mut health = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+    health
+        .set(22, Val::F64(f64::from(ALLY_HEALTH)))
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&moved)
+        .push_delta(&team)
+        .push_delta(&tags)
+        .push_delta(&stats)
+        .push(&health);
+    object_spawn(ally, npc, run.bytes(), position)
 }
 
 /// The team every mob's bullet carries in 0x0C f1 (OBSERVED: 2 in all 31 mob bullets of S1).
@@ -556,11 +644,32 @@ pub fn conveyance_component(kind: i64, slot: Option<i64>) -> Vec<u8> {
 /// 1e` (OBSERVED form: 1 with a conveyance, `04 02`; 8 in build mode, `04 10`; both, `04 12`).
 #[must_use]
 pub fn hide_mask_component(mask: i64) -> Vec<u8> {
+    slot_hide_component(0, mask)
+}
+
+/// A delta of the equipment component setting the hide flags of equipment slot `slot`, its
+/// element of field 2 (the weapon's is [`hide_mask_component`]'s; the client hides the banner's,
+/// 33, and the hat's and face's too, FACT `FUN_1407c1db0`). Callers keep to the 53 slots; one past
+/// them takes the last's rather than fail.
+#[must_use]
+pub fn slot_hide_component(slot: u64, mask: i64) -> Vec<u8> {
     let mut equipment = Delta::new(wires::EQUIPMENT).expect(IN_SCHEMA);
     equipment
-        .set_index(2, EQUIPMENT_SLOTS, 0, Val::Int(mask))
+        .set_index(
+            2,
+            EQUIPMENT_SLOTS,
+            slot.min(EQUIPMENT_SLOTS - 1),
+            Val::Int(mask),
+        )
         .expect(IN_SCHEMA);
     framed_delta(&equipment)
+}
+
+/// The answer to `HideEquipmentSlot` for a slot other than the weapon's:
+/// `WORLD_ENTITY_UPDATE {0: player, 1: <0x84 with the slot's flags>}`.
+#[must_use]
+pub fn slot_hide_update(player: u64, slot: u64, mask: i64) -> RawMessage {
+    entity_update(player, &[slot_hide_component(slot, mask)])
 }
 
 /// The collision mask of a player's rigid body, 0x0A f11: the groups it collides with, the
@@ -1013,4 +1122,53 @@ pub fn health_component(health: f64) -> Vec<u8> {
 #[must_use]
 pub fn health_update(entity: u64, health: f64) -> RawMessage {
     entity_update(entity, &[health_component(health)])
+}
+
+/// The asset path of a dungeon's prop (OBSERVED, the chest and the completion portals S1's
+/// cleared lair left, docs/research/w11-dungeons.md section 3).
+#[must_use]
+pub const fn prop_asset(prop: trove_world::dungeon_runs::Prop) -> &'static str {
+    match prop {
+        trove_world::dungeon_runs::Prop::Chest(_) => "gameplay/chest_quest_standard_small",
+        trove_world::dungeon_runs::Prop::Completion => "portal_questcompleted",
+        trove_world::dungeon_runs::Prop::Teleporter => "portal_dungeonbasic",
+    }
+}
+
+/// `WORLD_SPAWN_ENTITY` of a dungeon's prop at `position`: its transform (0x2E f0), and for a
+/// chest its tags (0xD4 f1) naming its biome and its health (0x02 f22, `health` hits left), as
+/// S1's (OBSERVED: its completion portals carried their transform alone, its chest its
+/// transform, `highlands` among its tags, its health 3.0 and an effect troved leaves out). The
+/// chest's prefab holds a current health of -1, so a chest spawned without one is dead to the
+/// client, which does not draw it (FACT, its 0x02 field 22; OBSERVED on rig 2, 2026-10-27).
+///
+/// # Panics
+///
+/// Never: the components are the schema's (the tests build them).
+#[must_use]
+pub fn prop_spawn(
+    entity: u64,
+    prop: trove_world::dungeon_runs::Prop,
+    position: [f32; 3],
+    health: u8,
+) -> RawMessage {
+    use trove_entity::{Body, UpdateBuilder, Val};
+    let mut transform = Body::new(0x2E).expect("in the schema");
+    transform
+        .set(0, Val::Floats(position.to_vec()))
+        .expect("a position");
+    let mut run = UpdateBuilder::new();
+    run.push(&transform);
+    if let trove_world::dungeon_runs::Prop::Chest(biome) = prop {
+        let mut tags = Body::new(0xD4).expect("in the schema");
+        tags.set(1, Val::List(vec![Val::Str(biome.name().to_owned())]))
+            .expect("the tags");
+        run.push(&tags);
+        let mut health_body = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+        health_body
+            .set(22, Val::F64(f64::from(health)))
+            .expect(IN_SCHEMA);
+        run.push(&health_body);
+    }
+    object_spawn(entity, prop_asset(prop), run.bytes(), position)
 }

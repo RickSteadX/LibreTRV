@@ -19,7 +19,7 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: swings (below); another class ability: one strike after [`FIRST_SWING`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: swings (below); another class ability: its strikes at its animation's hits ([`SwingPlan`]), else one strike after [`FIRST_SWING`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
 //! | `EndOrQueueInteraction (counter, path)` | stops the teleport, or the swings, the counter names | `EndInteraction ()` |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
@@ -30,9 +30,15 @@
 //! # Attacks
 //!
 //! The official server works out every hit itself: no client message names the mob
-//! (docs/research/s8-combat.md section 3). A class basic attack held down swings
+//! (docs/research/s8-combat.md section 3). A class basic attack held down swings as the client
+//! animates it when its ability's swings were read from the install ([`SwingPlan`], the world
+//! host's answer to the begin): one swing after another at the player's attack speed, each the
+//! next variant, a strike at each of its hit windows and single hits, and no new swing after the
+//! end (FACT, the animations and their set; OBSERVED on rig 2 against the client's own hit events,
+//! docs/research/w13c-granny-swings.md section 4.1). Any other basic attack swings
 //! [`FIRST_SWING`] after its begin and then every [`SWING_PERIOD`] until its end (OBSERVED
-//! cadence), and the official server did not cancel it. Each swing, class ability and shot goes to
+//! cadence), and the official server did not cancel it; a click, whose end comes before its first
+//! swing, swings once ([`SWING_GRACE`]). Each swing, class ability and shot goes to
 //! the world host as a [`Strike`] ([`super::host::WorldHost::strike`]), which finds the mobs it
 //! hits from the player's position and the facing of its last `SetInput`. The host answers the
 //! player and the others itself, through their outboxes.
@@ -119,6 +125,9 @@ pub(crate) const MAX_PATH: usize = 256;
 /// 8); ours.
 pub(crate) const MAX_HIDE_REASON: i64 = 1 << 30;
 
+/// The equipment's slot types, the length of 0x84 field 2 (FACT, the table at `0x141351520`).
+const EQUIPMENT_SLOTS: u64 = 53;
+
 /// Largest world clock troved takes from a client, in seconds (about 31 years); ours. The official
 /// worlds' clocks were minutes to an hour (s7-net-events section 5.2).
 pub(crate) const MAX_WORLD_CLOCK: f64 = 1e9;
@@ -130,7 +139,9 @@ pub(crate) const MAX_WORLD_CLOCK: f64 = 1e9;
 pub(crate) const FIRST_SWING: Duration = Duration::from_millis(300);
 pub(crate) const SWING_PERIOD: Duration = Duration::from_millis(400);
 
-/// A swing due this soon after the attack's end still runs (s8-combat section 8.1).
+/// A swing due this soon after the attack's end still runs (s8-combat section 8.1), and the first
+/// swing always does: a click, whose end comes before it, swings once (OBSERVED, s8-combat
+/// section 3.2: holds of 0.07 s and more, a hit 0.14 s after the release).
 pub(crate) const SWING_GRACE: Duration = Duration::from_millis(150);
 
 /// Longest troved swings for a held basic attack whose end never comes; ours.
@@ -297,6 +308,19 @@ struct Timer {
 /// A frame for the others in range, and how the outboxes take it.
 pub(super) type Relay = (Vec<RawMessage>, Delivery);
 
+/// An attack for the world host: the strike, and the class ability whose interaction made it, by
+/// prefab path, which says what it does to blocks
+/// ([`super::host::WorldHost::attack_blocks`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Attack {
+    /// The strike.
+    pub(super) strike: Strike,
+    /// The ability's prefab path, as `BeginOrQueueInteraction` named it.
+    pub(super) ability: Option<Bytes>,
+    /// Which swing's hit it is, for a swing timed by its animations.
+    pub(super) timed: Option<SwingHit>,
+}
+
 /// What one client event gets.
 #[derive(Debug, Default)]
 pub(super) struct Answer {
@@ -305,7 +329,7 @@ pub(super) struct Answer {
     /// Frames for the other players in range, in order.
     pub(super) others: Vec<Relay>,
     /// Attacks for the world host to resolve.
-    pub(super) strikes: Vec<Strike>,
+    pub(super) strikes: Vec<Attack>,
     /// Block edits for the world host to carry out.
     pub(super) builds: Vec<BuildRequest>,
     /// A new facing (yaw, radians) for the world host to keep.
@@ -315,6 +339,13 @@ pub(super) struct Answer {
     /// The weapon slot's hide mask after a change, for the world host to take the weapon off the
     /// model or put it back.
     pub(super) weapon_hidden: Option<i64>,
+    /// An interaction with a world entity (its subject and counter), for the world host to let
+    /// stand when the entity is a chest and to cancel otherwise
+    /// ([`super::host::WorldHost::world_interaction`]).
+    pub(super) interactive: Option<(i64, i64)>,
+    /// A held basic attack began (its counter and ability): the game connection asks the world
+    /// host how its swings fall ([`Actions::set_plan`]).
+    pub(super) swing_begin: Option<(i64, Bytes)>,
 }
 
 impl Answer {
@@ -340,6 +371,8 @@ impl Answer {
         self.facing = other.facing.or(self.facing);
         self.respawn |= other.respawn;
         self.weapon_hidden = other.weapon_hidden.or(self.weapon_hidden);
+        self.interactive = other.interactive.or(self.interactive);
+        self.swing_begin = other.swing_begin.or(self.swing_begin.take());
     }
 }
 
@@ -368,7 +401,7 @@ impl<'a> Context<'a> {
         // The spawn block's centre at its floor, where trove-world puts players: (63.5, 85, 64.5)
         // in the hub, against the official (63.5, 85.1, 64.5).
         let home = (instance.world.kind == WorldKind::Hub).then(|| {
-            let [x, y, z] = instance.spawn.map(f64::from);
+            let [x, y, z] = instance.spawn().map(f64::from);
             [(x + 0.5) as f32, y as f32, (z + 0.5) as f32]
         });
         Self {
@@ -381,17 +414,225 @@ impl<'a> Context<'a> {
     }
 }
 
+/// When a held basic attack's hits fall when its ability's swings are read from the install
+/// ([`super::host::WorldHost::swing_plan`]): the client plays one swing after another at its
+/// attack speed, each the next variant of the ability's cycle, the next one beginning at the
+/// last one's `interruptible` event, and its melee component hits at each hit window and single
+/// hit (FACT, the swing animations and their set, docs/research/w13c-granny-swings.md section 4;
+/// the timing OBSERVED on rig 2). Times are in seconds of the animations at speed 1.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SwingPlan {
+    /// The variant the first swing plays.
+    pub(crate) start: usize,
+    /// Its variants.
+    pub(crate) variants: Vec<PlannedSwing>,
+}
+
+/// One variant of a [`SwingPlan`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlannedSwing {
+    /// Its hits' times.
+    pub(crate) hits: Vec<f32>,
+    /// When the next swing begins.
+    pub(crate) next_at: f32,
+    /// The next swing's variant.
+    pub(crate) after: usize,
+    /// How fast the client plays it: the attack speed stat × 0.01 for a variant the set scales
+    /// (FACT, the "Attack Speed" parameter, `FUN_140777aa0` at `0x140778605`, through the
+    /// variant's `Time shift`), else 1 (`trove_content::granny::gsf::scaled_variants`).
+    pub(crate) rate: f32,
+}
+
+/// Which hit of which swing of a [`SwingPlan`] a strike is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SwingHit {
+    /// The swing's variant.
+    pub(crate) variant: usize,
+    /// The hit, by index in the variant's hits.
+    pub(crate) hit: usize,
+    /// When the swing began.
+    pub(crate) began: std::time::Instant,
+    /// The plan's rate.
+    pub(crate) rate: f32,
+}
+
+/// How a held basic attack's swings are timed.
+#[derive(Debug, Clone)]
+enum Timing {
+    /// The world host has not answered yet ([`SwingPlan`]): nothing before the first swing.
+    Waiting,
+    /// Every [`SWING_PERIOD`] from [`FIRST_SWING`] (an ability without read swings).
+    Fixed,
+    /// By the swing animations: the swing of `variant` begun at `start`, its hits up to `hit`
+    /// struck.
+    Animated {
+        plan: Arc<SwingPlan>,
+        variant: usize,
+        start: Instant,
+        hit: usize,
+    },
+}
+
 /// A held basic attack's swings (module docs).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Swings {
     /// The interaction's counter, which its end names.
     counter: i64,
-    /// When the next swing is due.
+    /// How its swings are timed.
+    timing: Timing,
+    /// When it began: the first swing's start.
+    began: Instant,
+    /// When it ended, if it did: an animated swing begins only before (the client begins its
+    /// next swing at the last one's `interruptible` only while the button is held; OBSERVED, rig
+    /// 2: no swing after a release).
+    ended: Option<Instant>,
+    /// When the next fixed swing is due.
     next: Instant,
+    /// When the first swing is due, which runs however soon the attack ends: a click swings once.
+    first: Instant,
     /// The last moment a swing may run: [`MAX_HOLD`] after the begin, or [`SWING_GRACE`] after
-    /// the end.
+    /// the end, never before the first swing. An animated swing begun by then strikes all its
+    /// hits, as the client plays it out.
     until: Instant,
 }
+
+impl Timing {
+    /// The timing of `plan` for an attack begun at `began`; the fixed one without a plan.
+    fn of(plan: Option<SwingPlan>, began: Instant) -> Self {
+        match plan {
+            Some(plan)
+                if !plan.variants.is_empty() && plan.variants.iter().all(|v| v.rate > 0.0) =>
+            {
+                Self::Animated {
+                    variant: plan.start.min(plan.variants.len() - 1),
+                    plan: Arc::new(plan),
+                    start: began,
+                    hit: 0,
+                }
+            }
+            _ => Self::Fixed,
+        }
+    }
+}
+
+/// A class ability's strikes (module docs): one [`FIRST_SWING`] after its begin, or, with a
+/// [`SwingPlan`] from the world host, one at each hit window and single hit of its swing's
+/// animation at the player's attack speed (the knight's smash at 0.8 s of its slam, the candy
+/// barbarian's whirlwind at the end of its window), whatever the button does: the client plays
+/// the ability's animation out.
+#[derive(Debug, Clone)]
+struct AbilityStrike {
+    /// Its interaction's counter.
+    counter: i64,
+    /// When it began.
+    began: Instant,
+    /// How its strikes are timed.
+    timing: Timing,
+}
+
+impl AbilityStrike {
+    /// When its next strike is due.
+    fn next(&self) -> Instant {
+        match &self.timing {
+            Timing::Waiting | Timing::Fixed => self.began + FIRST_SWING,
+            Timing::Animated {
+                plan,
+                variant,
+                start,
+                hit,
+            } => plan
+                .variants
+                .get(*variant)
+                .and_then(|swing| Some((swing.hits.get(*hit)?, swing.rate)))
+                .map_or(*start, |(&at, rate)| *start + animation_time(at, rate)),
+        }
+    }
+
+    /// Its strikes due by `now` (`None` for an untimed one), and whether more are to come.
+    fn due(&mut self, now: Instant) -> (Vec<Option<SwingHit>>, bool) {
+        if matches!(self.timing, Timing::Waiting) && now >= self.began + FIRST_SWING {
+            // No answer by then: the fixed strike.
+            self.timing = Timing::Fixed;
+        }
+        match &mut self.timing {
+            Timing::Waiting => (Vec::new(), true),
+            Timing::Fixed => {
+                if now >= self.began + FIRST_SWING {
+                    (vec![None], false)
+                } else {
+                    (Vec::new(), true)
+                }
+            }
+            Timing::Animated {
+                plan,
+                variant,
+                start,
+                hit,
+            } => {
+                let Some(swing) = plan.variants.get(*variant) else {
+                    return (Vec::new(), false);
+                };
+                let hits = &swing.hits;
+                let mut due = Vec::new();
+                while let Some(&at) = hits.get(*hit) {
+                    if *start + animation_time(at, swing.rate) > now {
+                        break;
+                    }
+                    due.push(Some(SwingHit {
+                        variant: *variant,
+                        hit: *hit,
+                        began: start.into_std(),
+                        rate: swing.rate,
+                    }));
+                    *hit += 1;
+                }
+                let more = *hit < hits.len();
+                (due, more)
+            }
+        }
+    }
+}
+
+impl Swings {
+    /// When its next strike or swing is due.
+    fn due(&self) -> Instant {
+        match &self.timing {
+            Timing::Waiting => self.first,
+            Timing::Fixed => self.next,
+            Timing::Animated {
+                plan,
+                variant,
+                start,
+                hit,
+            } => plan.variants.get(*variant).map_or(*start, |swing| {
+                let seconds = |at: f32| animation_time(at, swing.rate);
+                swing
+                    .hits
+                    .get(*hit)
+                    .map_or(*start + seconds(swing.next_at.max(MIN_SWING)), |&at| {
+                        *start + seconds(at)
+                    })
+            }),
+        }
+    }
+}
+
+/// `at` seconds of an animation at speed 1 played at `rate`, to the microsecond.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn animation_time(at: f32, rate: f32) -> Duration {
+    let micros = (f64::from(at) / f64::from(rate) * 1e6).round();
+    Duration::from_micros(if micros.is_finite() {
+        micros.clamp(0.0, 3.6e9) as u64
+    } else {
+        0
+    })
+}
+
+/// The most hits one call of [`Actions::attacks`] gives (ours: a guard).
+const MAX_HITS_AT_ONCE: usize = 64;
+
+/// The shortest time between two animated swings, in seconds at speed 1 (ours: a guard).
+const MIN_SWING: f32 = 0.05;
 
 /// The game actions of one world connection (module docs).
 #[derive(Debug, Default)]
@@ -402,10 +643,13 @@ pub(super) struct Actions {
     yaw: Option<f32>,
     /// The swings of the basic attack held down.
     swings: Option<Swings>,
-    /// Class abilities' strikes, due later, with their interactions' counters.
-    ability_strikes: Vec<(Instant, i64)>,
+    /// Class abilities' strikes, due later ([`AbilityStrike`]).
+    ability_strikes: Vec<AbilityStrike>,
     /// The last class ability's interaction: its counter and when it began, until it ends.
     open_ability: Option<(i64, Instant)>,
+    /// The prefab paths of the last [`MAX_HELD`] class abilities' interactions, by counter,
+    /// oldest first: what their strikes do to blocks.
+    ability_paths: VecDeque<(i64, Bytes)>,
     /// Shots taken in the current second, and when that second began.
     shots: (u32, Option<Instant>),
     /// Item RPC names logged.
@@ -414,8 +658,12 @@ pub(super) struct Actions {
     ride: Ride,
     /// What it rode before it started gliding, while it glides.
     before_glide: Option<Ride>,
-    /// The `HideEquipmentSlot` reasons in force, ORed: the equipment component's hide mask.
+    /// The `HideEquipmentSlot` reasons in force for the weapon's slot, ORed: the equipment
+    /// component's hide mask.
     hide_mask: i64,
+    /// The same for the other equipment slots the client hides (the banner's, the hat's, the
+    /// face's), by slot type.
+    slot_masks: std::collections::BTreeMap<u64, i64>,
     /// Answers due later, at most [`MAX_TIMERS`].
     timers: Vec<Timer>,
     /// When the next time synchronization is due, and the interval, once in game.
@@ -647,18 +895,34 @@ impl Actions {
         }
     }
 
-    /// `HideEquipmentSlot (int 0, uint hide, int reason)`: the reason's bit of the hide mask is set
-    /// (hide not 0; OBSERVED 2) or cleared, and the mask goes to the player and the others.
+    /// `HideEquipmentSlot (int slot, uint hide, int reason)`: the reason's bit of the slot's hide
+    /// flags is set (hide not 0; OBSERVED 2) or cleared, and the slot's flags go to the player and
+    /// the others: the weapon's (slot 0) as the hide mask, another slot's as its element of 0x84
+    /// field 2 (the client hides the banner's, 33, too; FACT `FUN_1407c1db0`). A slot past the
+    /// equipment's 53 is not read.
     fn hide_equipment_slot(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
-        let [_, hide, reason, ..] = params else {
+        let [slot, hide, reason, ..] = params else {
             return None;
         };
-        let (hide, reason) = (hide.as_i64()?, reason.as_i64()?);
+        let (slot, hide, reason) = (slot.as_i64()?, hide.as_i64()?, reason.as_i64()?);
         if !(1..=MAX_HIDE_REASON).contains(&reason) || reason.count_ones() != 1 {
             return None;
         }
-        self.set_hide_reason(reason, hide != 0);
-        let update = protocol::hide_mask_update(entity, self.hide_mask);
+        let slot = u64::try_from(slot)
+            .ok()
+            .filter(|slot| *slot < EQUIPMENT_SLOTS)?;
+        let update = if slot == 0 {
+            self.set_hide_reason(reason, hide != 0);
+            protocol::hide_mask_update(entity, self.hide_mask)
+        } else {
+            let mask = self.slot_masks.entry(slot).or_default();
+            if hide != 0 {
+                *mask |= reason;
+            } else {
+                *mask &= !reason;
+            }
+            protocol::slot_hide_update(entity, slot, *mask)
+        };
         Some(Answer {
             own: vec![vec![update.clone()]],
             others: vec![(vec![update], Delivery::Reliable)],
@@ -731,7 +995,14 @@ impl Actions {
             vec![protocol::begin_interaction(entity, subject)],
             Delivery::Lossy,
         );
-        let served = if is_conveyance(path) {
+        let served = if path.is_empty() {
+            // A world interactive: the target is the spawned entity, the path empty (OBSERVED,
+            // all 32 of S1, s7-action-content section 3.3). The world host knows which entities
+            // are chests, whose window the client opens itself (INFERRED, gear-inventory.md
+            // section 4.1), and cancels the rest.
+            answer.interactive = Some((subject, counter));
+            true
+        } else if is_conveyance(path) {
             // SetClientMounted, in the same frame, does the mounting.
             self.schedule(
                 context.now + COOLDOWN_AFTER_USE,
@@ -761,16 +1032,31 @@ impl Actions {
         } else if path.starts_with(CLASS_ABILITY_PREFIX) && path.len() <= MAX_PATH {
             // Mining abilities hit blocks as the block tool does (s7-action-content section 2.3).
             self.hold(counter, Held::BlockTool);
+            self.ability_paths.retain(|(kept, _)| *kept != counter);
+            if self.ability_paths.len() >= MAX_HELD {
+                self.ability_paths.pop_front();
+            }
+            self.ability_paths
+                .push_back((counter, Bytes::copy_from_slice(path)));
             self.open_ability = Some((counter, context.now));
             if is_basic_attack(path) {
                 self.swings = Some(Swings {
                     counter,
+                    timing: Timing::Waiting,
+                    began: context.now,
+                    ended: None,
                     next: context.now + FIRST_SWING,
+                    first: context.now + FIRST_SWING,
                     until: context.now + MAX_HOLD,
                 });
+                answer.swing_begin = Some((counter, Bytes::copy_from_slice(path)));
             } else if self.ability_strikes.len() < MAX_TIMERS {
-                self.ability_strikes
-                    .push((context.now + FIRST_SWING, counter));
+                self.ability_strikes.push(AbilityStrike {
+                    counter,
+                    began: context.now,
+                    timing: Timing::Waiting,
+                });
+                answer.swing_begin = Some((counter, Bytes::copy_from_slice(path)));
             }
             true
         } else {
@@ -799,7 +1085,12 @@ impl Actions {
         if let Some(swings) = self.swings.as_mut()
             && swings.counter == counter
         {
-            swings.until = swings.until.min(context.now + SWING_GRACE);
+            // A click ends 0.05 to 0.1 s after its begin, before the first swing is due; it
+            // swings once (OBSERVED: holds from 0.07 s, a hit 0.14 s after a release).
+            swings.until = swings
+                .until
+                .min((context.now + SWING_GRACE).max(swings.first));
+            swings.ended.get_or_insert(context.now);
         }
         if self.open_ability.is_some_and(|(open, _)| open == counter) {
             self.open_ability = None;
@@ -830,14 +1121,26 @@ impl Actions {
                 && self.take_shot(context.now)
             {
                 if let Some(counter) = counter.as_i64() {
-                    if self.swings.is_some_and(|swings| swings.counter == counter) {
+                    if self
+                        .swings
+                        .as_ref()
+                        .is_some_and(|swings| swings.counter == counter)
+                    {
                         self.swings = None;
                     }
                     self.ability_strikes
-                        .retain(|(_, waiting)| *waiting != counter);
+                        .retain(|waiting| waiting.counter != counter);
                 }
+                let ability = counter
+                    .as_i64()
+                    .or(self.open_ability.map(|(open, _)| open))
+                    .and_then(|counter| self.ability_path(counter));
                 return Answer {
-                    strikes: vec![Strike::Shot { origin, direction }],
+                    strikes: vec![Attack {
+                        strike: Strike::Shot { origin, direction },
+                        ability,
+                        timed: None,
+                    }],
                     ..Answer::default()
                 };
             }
@@ -933,27 +1236,139 @@ impl Actions {
         true
     }
 
-    /// The strikes that fell due by `now`: swings of the basic attack held down and class
-    /// abilities, each with the facing of the last `SetInput`.
+    /// The prefab path of the class ability whose interaction is `counter`, if it is one of the
+    /// last [`MAX_HELD`].
+    fn ability_path(&self, counter: i64) -> Option<Bytes> {
+        self.ability_paths
+            .iter()
+            .rev()
+            .find(|(kept, _)| *kept == counter)
+            .map(|(_, path)| path.clone())
+    }
+
+    /// The strikes that fell due by `now` ([`Actions::attacks`]), without their abilities.
+    #[cfg(test)]
     pub(super) fn strikes(&mut self, now: Instant) -> Vec<Strike> {
-        let mut strikes = Vec::new();
-        if let Some(swings) = self.swings.as_mut() {
-            while swings.next <= now && swings.next <= swings.until {
-                strikes.push(Strike::Swing { yaw: self.yaw });
-                swings.next += SWING_PERIOD;
+        self.attacks(now)
+            .into_iter()
+            .map(|attack| attack.strike)
+            .collect()
+    }
+
+    /// The attacks that fell due by `now`: swings of the basic attack held down and class
+    /// abilities, each with the facing of the last `SetInput` and its ability.
+    pub(super) fn attacks(&mut self, now: Instant) -> Vec<Attack> {
+        let mut attacks = Vec::new();
+        if let Some(mut swings) = self.swings.take() {
+            let ability = self.ability_path(swings.counter);
+            let yaw = self.yaw;
+            let swing = |timed| Attack {
+                strike: Strike::Swing { yaw },
+                ability: ability.clone(),
+                timed,
+            };
+            if matches!(swings.timing, Timing::Waiting) && now >= swings.first {
+                // No answer by the first swing: the fixed cadence.
+                swings.timing = Timing::Fixed;
             }
-            if swings.next > swings.until {
-                self.swings = None;
+            let keep = match &mut swings.timing {
+                Timing::Waiting => true,
+                Timing::Fixed => {
+                    while swings.next <= now && swings.next <= swings.until {
+                        attacks.push(swing(None));
+                        swings.next += SWING_PERIOD;
+                    }
+                    swings.next <= swings.until
+                }
+                Timing::Animated {
+                    plan,
+                    variant,
+                    start,
+                    hit,
+                } => {
+                    let mut keep = true;
+                    while attacks.len() < MAX_HITS_AT_ONCE {
+                        let Some(planned) = plan.variants.get(*variant) else {
+                            keep = false;
+                            break;
+                        };
+                        let seconds = |at: f32| animation_time(at, planned.rate);
+                        let (hits, next_at, after) =
+                            (&planned.hits, planned.next_at, planned.after);
+                        if let Some(&at) = hits.get(*hit) {
+                            if *start + seconds(at) > now {
+                                break;
+                            }
+                            attacks.push(swing(Some(SwingHit {
+                                variant: *variant,
+                                hit: *hit,
+                                began: start.into_std(),
+                                rate: planned.rate,
+                            })));
+                            *hit += 1;
+                            continue;
+                        }
+                        let next = *start + seconds(next_at.max(MIN_SWING));
+                        let last = swings
+                            .ended
+                            .map_or(swings.until, |end| end.min(swings.until));
+                        if next > last {
+                            keep = false;
+                            break;
+                        }
+                        if next > now {
+                            break;
+                        }
+                        (*start, *variant, *hit) = (next, after, 0);
+                    }
+                    keep
+                }
+            };
+            if keep {
+                self.swings = Some(swings);
             }
         }
-        let due = self
+        let mut waiting = std::mem::take(&mut self.ability_strikes);
+        waiting.retain_mut(|strike| {
+            let ability = self.ability_path(strike.counter);
+            let (timed, keep) = strike.due(now);
+            attacks.extend(timed.into_iter().map(|timed| Attack {
+                strike: Strike::Ability,
+                ability: ability.clone(),
+                timed,
+            }));
+            keep
+        });
+        self.ability_strikes = waiting;
+        attacks
+    }
+
+    /// The world host's answer for the held attack `counter`: its swings timed by `plan`, or
+    /// by the fixed cadence without one.
+    pub(super) fn set_plan(&mut self, counter: i64, plan: Option<SwingPlan>) {
+        if let Some(strike) = self
             .ability_strikes
-            .iter()
-            .filter(|(at, _)| *at <= now)
-            .count();
-        self.ability_strikes.retain(|(at, _)| *at > now);
-        strikes.extend(std::iter::repeat_n(Strike::Ability, due));
-        strikes
+            .iter_mut()
+            .find(|strike| strike.counter == counter)
+        {
+            if matches!(strike.timing, Timing::Waiting) {
+                // A swing without a hit of its own strikes at the fixed time.
+                let hits = plan.as_ref().is_some_and(|plan| {
+                    plan.variants
+                        .get(plan.start)
+                        .is_some_and(|swing| !swing.hits.is_empty())
+                });
+                strike.timing = Timing::of(plan.filter(|_| hits), strike.began);
+            }
+            return;
+        }
+        let Some(swings) = self.swings.as_mut() else {
+            return;
+        };
+        if swings.counter != counter || !matches!(swings.timing, Timing::Waiting) {
+            return;
+        }
+        swings.timing = Timing::of(plan, swings.began);
     }
 
     /// Keeps `due` for `at`; `false` when [`MAX_TIMERS`] are waiting.
@@ -975,13 +1390,13 @@ impl Actions {
     /// When the next answer or strike is due, if any.
     pub(super) fn next_due(&self) -> Option<Instant> {
         let sync = self.sync.map(|(at, _)| at);
-        let swing = self.swings.map(|swings| swings.next);
+        let swing = self.swings.as_ref().map(Swings::due);
         self.timers
             .iter()
             .map(|timer| timer.at)
             .chain(sync)
             .chain(swing)
-            .chain(self.ability_strikes.iter().map(|(at, _)| *at))
+            .chain(self.ability_strikes.iter().map(AbilityStrike::next))
             .min()
     }
 
@@ -1052,7 +1467,7 @@ impl Actions {
         &mut self,
         shared: &Shared,
         session: SessionId,
-        strikes: Vec<Strike>,
+        strikes: Vec<Attack>,
     ) {
         if strikes.is_empty() {
             return;
@@ -1061,11 +1476,19 @@ impl Actions {
             self.dropped_relays += 1;
             return;
         };
+        let yaw = self.yaw;
         let posted = shared.store.post_world(move |store, world| {
             let _slot = slot;
             let now = std::time::Instant::now();
-            for strike in strikes {
-                world.strike(store, session, strike, now);
+            for Attack {
+                strike,
+                ability,
+                timed,
+            } in strikes
+            {
+                let strike = world.melee_of(session, strike, ability.as_deref(), yaw, now, timed);
+                world.strike(store, session, strike.clone(), ability.as_deref(), now);
+                world.attack_blocks(session, strike, ability.as_deref(), now);
             }
         });
         if !posted {
@@ -1091,6 +1514,27 @@ impl Actions {
 
     /// Asks the world host to respawn `session`'s dead player ([`super::host::WorldHost::respawn`]),
     /// under the same bound as the relays.
+    /// Hands an interaction with a world entity to the world host
+    /// ([`super::host::WorldHost::world_interaction`]), under the same bound as the relays.
+    pub(super) fn post_interactive(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        (subject, counter): (i64, i64),
+    ) {
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.dropped_relays += 1;
+            return;
+        };
+        let posted = shared.store.post_world(move |store, world| {
+            let _slot = slot;
+            world.world_interaction(store, session, subject, counter);
+        });
+        if !posted {
+            trace!("the world host is gone; an interaction dropped");
+        }
+    }
+
     pub(super) fn post_respawn(&mut self, shared: &Shared, session: SessionId) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
             self.dropped_relays += 1;
@@ -1740,6 +2184,22 @@ mod tests {
         assert_eq!(mask_of(again), 9);
         let left = f.on(net_event::HIDE_EQUIPMENT_SLOT, &hide(0, 8)).unwrap();
         assert_eq!(mask_of(left), 1);
+        // The banner's slot has flags of its own, which leave the weapon's alone.
+        let banner = f
+            .on(
+                net_event::HIDE_EQUIPMENT_SLOT,
+                &[Param::Int(33), Param::Uint(2), Param::Int(1)],
+            )
+            .unwrap();
+        assert_eq!(banner.weapon_hidden, None);
+        assert_eq!(banner.own[0][0], protocol::slot_hide_update(ENTITY, 33, 1));
+        assert!(
+            f.on(
+                net_event::HIDE_EQUIPMENT_SLOT,
+                &[Param::Int(53), Param::Uint(2), Param::Int(1)]
+            )
+            .is_none()
+        );
         // A reason that is not a single bit is not read.
         for reason in [0, 3, -8, 1 << 31] {
             assert!(
@@ -1766,15 +2226,20 @@ mod tests {
         };
         let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
 
-        // A world entity (empty path) or an item troved does not serve: cancelled at once, to the
-        // player and the others.
+        // A world entity (empty path) goes to the world host, which lets a chest's stand and
+        // cancels the rest; an item troved does not serve is cancelled at once, to the player and
+        // the others.
         let mut f = Fixture::new();
-        for (counter, path) in [(1, ""), (2, "item/consumable/x")] {
-            let answer = f.on(begin, &interaction(500, counter, path)).unwrap();
-            let cancel = protocol::cancel_interaction(ENTITY, counter);
-            assert_eq!(answer.own, own(cancel.clone()));
-            assert_eq!(answer.others, [begun(500), (vec![cancel], Delivery::Lossy)]);
-        }
+        let entity = f.on(begin, &interaction(500, 1, "")).unwrap();
+        assert!(entity.own.is_empty());
+        assert_eq!(entity.others, [begun(500)]);
+        assert_eq!(entity.interactive, Some((500, 1)));
+        let answer = f
+            .on(begin, &interaction(500, 2, "item/consumable/x"))
+            .unwrap();
+        let cancel = protocol::cancel_interaction(ENTITY, 2);
+        assert_eq!(answer.own, own(cancel.clone()));
+        assert_eq!(answer.others, [begun(500), (vec![cancel], Delivery::Lossy)]);
         assert_eq!(f.actions.next_due(), None);
         // Its end is shown to the others.
         let end = f
@@ -2114,6 +2579,185 @@ mod tests {
     }
 
     #[test]
+    fn a_clicked_basic_attack_swings_once() {
+        let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
+        let mut f = Fixture::new();
+        let start = f.now;
+        f.on(
+            begin,
+            &[
+                Param::Int64(900),
+                Param::Int64(4),
+                text("abilities/knight/basic_attack_melee"),
+            ],
+        )
+        .unwrap();
+        // Released 50 ms later, before the first swing is due: that swing still runs, and no other.
+        f.now = start + Duration::from_millis(50);
+        f.on(
+            net_event::END_OR_QUEUE_INTERACTION,
+            &[Param::Int64(4), text("")],
+        )
+        .unwrap();
+        assert_eq!(f.actions.next_due(), Some(start + FIRST_SWING));
+        assert_eq!(
+            f.actions.strikes(start + Duration::from_secs(3)),
+            [Strike::Swing { yaw: None }]
+        );
+        assert_eq!(f.actions.next_due(), None);
+    }
+
+    /// A held attack whose swings the world host times ([`SwingPlan`]): each swing's hits at
+    /// its hit times over the rate, the next swing at its `interruptible` over the rate with the
+    /// next variant, and after the end the swing begun before it plays out.
+    #[test]
+    fn a_held_attack_follows_its_swing_animations() {
+        let interaction = |counter: i64| {
+            vec![
+                Param::Int64(900),
+                Param::Int64(counter),
+                text("abilities/knight/basic_melee"),
+            ]
+        };
+        let mut f = Fixture::new();
+        let start = f.now;
+        let answer = f
+            .on(net_event::BEGIN_OR_QUEUE_INTERACTION, &interaction(7))
+            .unwrap();
+        assert_eq!(
+            answer.swing_begin,
+            Some((7, Bytes::from_static(b"abilities/knight/basic_melee")))
+        );
+        // Until the world host answers, nothing swings.
+        assert_eq!(f.actions.next_due(), Some(start + FIRST_SWING));
+        assert!(f.actions.attacks(start + ms(100)).is_empty());
+        // Twice as fast: the left swing's hit at 0.15 s, the right one from 0.25 s with hits at
+        // 0.35 and 0.55, the left again from 0.65 with its hit at 0.8.
+        f.actions.set_plan(
+            7,
+            Some(SwingPlan {
+                start: 0,
+                variants: vec![
+                    planned(&[0.3], 0.5, 1, 2.0),
+                    planned(&[0.2, 0.6], 0.8, 0, 2.0),
+                ],
+            }),
+        );
+        f.actions.set_plan(7, None);
+        let hits = |f: &mut Fixture, at: u64| -> Vec<(usize, usize, u64)> {
+            f.actions
+                .attacks(start + ms(at))
+                .into_iter()
+                .map(|attack| {
+                    let timed = attack.timed.unwrap();
+                    let began = timed.began.duration_since(start.into_std()).as_millis();
+                    (timed.variant, timed.hit, u64::try_from(began).unwrap())
+                })
+                .collect()
+        };
+        assert_eq!(f.actions.next_due(), Some(start + ms(150)));
+        assert!(hits(&mut f, 149).is_empty());
+        assert_eq!(hits(&mut f, 150), [(0, 0, 0)]);
+        assert_eq!(f.actions.next_due(), Some(start + ms(250)));
+        assert_eq!(hits(&mut f, 560), [(1, 0, 250), (1, 1, 250)]);
+        // Released at 0.7 s: the swing begun at 0.65 plays out; the next, due at 0.9, does not
+        // begin.
+        f.now = start + ms(700);
+        f.on(
+            net_event::END_OR_QUEUE_INTERACTION,
+            &[Param::Int64(7), text("")],
+        )
+        .unwrap();
+        assert_eq!(hits(&mut f, 800), [(0, 0, 650)]);
+        assert!(hits(&mut f, 5000).is_empty());
+        assert_eq!(f.actions.next_due(), None);
+        // Without a plan, the fixed cadence.
+        f.now = start + ms(6000);
+        f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &interaction(8))
+            .unwrap();
+        f.actions.set_plan(8, None);
+        let fixed = f.actions.attacks(f.now + FIRST_SWING);
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].timed, None);
+    }
+
+    /// A class ability with a swing plan strikes at its swing's hits over the rate, once each,
+    /// whatever its end; without a plan, once after [`FIRST_SWING`].
+    #[test]
+    fn a_class_ability_strikes_at_its_animation_s_hits() {
+        let interaction = |counter: i64| {
+            vec![
+                Param::Int64(900),
+                Param::Int64(counter),
+                text("abilities/candybarbarian/swirlwind"),
+            ]
+        };
+        let mut f = Fixture::new();
+        let start = f.now;
+        let answer = f
+            .on(net_event::BEGIN_OR_QUEUE_INTERACTION, &interaction(5))
+            .unwrap();
+        assert_eq!(
+            answer.swing_begin,
+            Some((5, Bytes::from_static(b"abilities/candybarbarian/swirlwind")))
+        );
+        assert!(f.actions.attacks(start + ms(100)).is_empty());
+        // Two hits, at 0.567 and 0.9 s of the animation, at speed 1.5.
+        f.actions.set_plan(
+            5,
+            Some(SwingPlan {
+                start: 0,
+                variants: vec![planned(&[0.567, 0.9], 0.633, 0, 1.5)],
+            }),
+        );
+        f.now = start + ms(50);
+        f.on(
+            net_event::END_OR_QUEUE_INTERACTION,
+            &[Param::Int64(5), text("")],
+        )
+        .unwrap();
+        assert_eq!(f.actions.next_due(), Some(start + ms(378)));
+        assert!(f.actions.attacks(start + ms(377)).is_empty());
+        let hit = |attacks: Vec<Attack>| -> Vec<(Strike, Option<usize>)> {
+            attacks
+                .into_iter()
+                .map(|attack| (attack.strike, attack.timed.map(|timed| timed.hit)))
+                .collect()
+        };
+        assert_eq!(
+            hit(f.actions.attacks(start + ms(378))),
+            [(Strike::Ability, Some(0))]
+        );
+        assert_eq!(
+            hit(f.actions.attacks(start + ms(1000))),
+            [(Strike::Ability, Some(1))]
+        );
+        assert!(f.actions.attacks(start + ms(5000)).is_empty());
+        assert_eq!(f.actions.next_due(), None);
+        // Without a plan: once, after FIRST_SWING.
+        f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &interaction(6))
+            .unwrap();
+        f.actions.set_plan(6, None);
+        assert_eq!(
+            hit(f.actions.attacks(f.now + FIRST_SWING)),
+            [(Strike::Ability, None)]
+        );
+    }
+
+    fn planned(hits: &[f32], next_at: f32, after: usize, rate: f32) -> PlannedSwing {
+        PlannedSwing {
+            hits: hits.to_vec(),
+            next_at,
+            after,
+            rate,
+        }
+    }
+
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    #[test]
     fn held_basic_attacks_swing_until_their_end_and_abilities_strike_once() {
         let interaction = |counter: i64, path: &'static str| {
             vec![Param::Int64(900), Param::Int64(counter), text(path)]
@@ -2143,10 +2787,17 @@ mod tests {
         // Held for a second: swings at 0.3, 0.7 and 1.1 s; the end at 1.0 s lets the one due
         // within the grace run, and no more.
         let swing = Strike::Swing { yaw: Some(1.25) };
-        assert_eq!(f.actions.strikes(start + FIRST_SWING), [swing]);
+        assert_eq!(
+            f.actions.attacks(start + FIRST_SWING),
+            [Attack {
+                strike: swing.clone(),
+                ability: Some(Bytes::from_static(b"abilities/knight/basic_attack_melee")),
+                timed: None,
+            }]
+        );
         assert_eq!(
             f.actions.strikes(start + FIRST_SWING + SWING_PERIOD),
-            [swing]
+            std::slice::from_ref(&swing)
         );
         f.now = start + Duration::from_millis(1000);
         f.on(
@@ -2165,7 +2816,14 @@ mod tests {
         let answer = f.on(begin, &interaction(9, "ability_dodge")).unwrap();
         assert!(answer.own.is_empty());
         assert_eq!(f.actions.next_due(), Some(f.now + FIRST_SWING));
-        assert_eq!(f.actions.strikes(f.now + FIRST_SWING), [Strike::Ability]);
+        assert_eq!(
+            f.actions.attacks(f.now + FIRST_SWING),
+            [Attack {
+                strike: Strike::Ability,
+                ability: Some(Bytes::from_static(b"abilities/knight/shieldbash")),
+                timed: None,
+            }]
+        );
         assert_eq!(f.actions.next_due(), None);
 
         // A basic attack whose end never comes stops after MAX_HOLD.
@@ -2215,11 +2873,16 @@ mod tests {
         let answer = f
             .on(name, &rpc("SetProjectileOrigin", payload.clone()))
             .unwrap();
+        // With the ability it is of, which says what it does to blocks.
         assert_eq!(
             answer.strikes,
-            [Strike::Shot {
-                origin: [1.0, 86.5, 2.0],
-                direction: [0.0, 0.0, 1.0]
+            [Attack {
+                strike: Strike::Shot {
+                    origin: [1.0, 86.5, 2.0],
+                    direction: [0.0, 0.0, 1.0]
+                },
+                ability: Some(Bytes::from_static(b"abilities/shadowhunter/basic_attack")),
+                timed: None,
             }]
         );
         assert!(answer.own.is_empty() && answer.others.is_empty());

@@ -130,6 +130,49 @@ pub struct InventoryChange {
     pub trashed: Vec<(usize, Trashed)>,
 }
 
+impl InventoryChange {
+    /// The change of `slots` of `container`, `before` the entity each slot held before it: the
+    /// slots that still hold that entity are kept.
+    #[must_use]
+    pub fn of(container: &Container, slots: &[usize], before: &[(usize, EntityId)]) -> Self {
+        let mut slots: Vec<usize> = slots.to_vec();
+        slots.sort_unstable();
+        slots.dedup();
+        let now: Vec<(usize, Option<Slot>)> = slots
+            .iter()
+            .map(|at| (*at, container.get(*at).cloned()))
+            .collect();
+        let kept = now
+            .iter()
+            .filter(|(at, slot)| {
+                slot.as_ref().is_some_and(|slot| {
+                    before
+                        .iter()
+                        .any(|(was, id)| was == at && *id == slot.item.id)
+                })
+            })
+            .map(|(at, _)| *at)
+            .collect();
+        Self {
+            container: container.kind(),
+            size: container.len(),
+            slots: now,
+            kept,
+            trashed: Vec::new(),
+        }
+    }
+}
+
+/// The entity each filled slot of `container` holds.
+fn ids_of(container: &Container) -> Vec<(usize, EntityId)> {
+    container
+        .slots()
+        .iter()
+        .enumerate()
+        .filter_map(|(at, slot)| Some((at, slot.as_ref()?.item.id)))
+        .collect()
+}
+
 /// What an operation changed; empty when nothing did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InventoryUpdate {
@@ -576,6 +619,113 @@ impl Inventory {
             }
         }
         Ok(touched.finish(self))
+    }
+
+    /// Moves `count` of the item in slot `at` of `from` into `chest`, another entity's storage (a
+    /// community chest's, `crate::chests`), at `target` or wherever it goes, as [`Inventory::give_to`]
+    /// moves it between the player's own (FACT, `FUN_14074b920`): the count leaves the source,
+    /// a clone under a new id arrives. Any item may go into a chest (ours: `FUN_140749530`'s
+    /// rules for another owner's storage are not read). Returns the player's change and the
+    /// chest's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Inventory::give_to`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn give_to_container(
+        &mut self,
+        from: ContainerKind,
+        at: usize,
+        count: u32,
+        chest: &mut Container,
+        target: Option<usize>,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+    ) -> Result<(InventoryUpdate, InventoryChange), InventoryRefusal> {
+        let source = self.open(from)?;
+        let held = source.get(at).ok_or(InventoryRefusal::NoItem)?;
+        if count < 1 || count > held.count {
+            return Err(InventoryRefusal::BadCount);
+        }
+        let item = held.item.clone();
+        let stackable = items.get(&item.prefab).is_some_and(|def| def.stackable);
+        match target {
+            Some(slot) => chest.can_place(slot, &item.prefab, &item.data, stackable, count)?,
+            None => chest.fits(&item.prefab, &item.data, stackable, count)?,
+        }
+        let before = ids_of(chest);
+        let mut touched = Touched::of(self);
+        self.open_mut(from)?.remove(at, count);
+        touched.slot(from, at);
+        let clone = item.clone_as(ids.next());
+        let slots = match target {
+            Some(slot) => {
+                chest.add_at(slot, clone, count);
+                vec![slot]
+            }
+            None => chest.add_anywhere(clone, stackable, count, ids),
+        };
+        Ok((
+            touched.finish(self),
+            InventoryChange::of(chest, &slots, &before),
+        ))
+    }
+
+    /// Moves `count` of the item in slot `at` of `chest` into the player's `to`, at `target` or
+    /// wherever it goes ([`Inventory::give_to_container`]'s way back): the player's container
+    /// takes only what its category allows, as a move between its own containers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Inventory::give_to`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_from_container(
+        &mut self,
+        chest: &mut Container,
+        at: usize,
+        count: u32,
+        to: ContainerKind,
+        target: Option<usize>,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+    ) -> Result<(InventoryUpdate, InventoryChange), InventoryRefusal> {
+        let held = chest.get(at).ok_or(InventoryRefusal::NoItem)?;
+        if count < 1 || count > held.count {
+            return Err(InventoryRefusal::BadCount);
+        }
+        let item = held.item.clone();
+        let def = items.get(&item.prefab);
+        if !may_move(ContainerKind::Service, to, def) {
+            return Err(InventoryRefusal::CannotHold);
+        }
+        let stackable = def.is_some_and(|def| def.stackable);
+        let destination = self.open(to)?;
+        match target {
+            Some(slot) => {
+                destination.can_place(slot, &item.prefab, &item.data, stackable, count)?
+            }
+            None => destination.fits(&item.prefab, &item.data, stackable, count)?,
+        }
+        let before = ids_of(chest);
+        let mut touched = Touched::of(self);
+        chest.remove(at, count);
+        let clone = item.clone_as(ids.next());
+        let destination = self.open_mut(to)?;
+        match target {
+            Some(slot) => {
+                destination.add_at(slot, clone, count);
+                touched.slot(to, slot);
+            }
+            None => {
+                for slot in destination.add_anywhere(clone, stackable, count, ids) {
+                    touched.slot(to, slot);
+                }
+            }
+        }
+        Ok((
+            touched.finish(self),
+            InventoryChange::of(chest, &[at], &before),
+        ))
     }
 
     /// Puts a stack into the container its category names (FACT, `FUN_1408d4bd0`), wherever it
@@ -1076,9 +1226,14 @@ fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bo
         }
         _ => true,
     };
-    // The pairs FUN_140749530 lets through for one owner.
+    // The pairs FUN_140749530 lets through for one owner; a community chest's storage as a
+    // personal chest (ours: the rules for another entity's storage were not read).
     let pair = [from, to].into_iter().any(|kind| {
-        kind.is_personal_chest() || matches!(kind, ContainerKind::Deleted | ContainerKind::Overflow)
+        kind.is_personal_chest()
+            || matches!(
+                kind,
+                ContainerKind::Deleted | ContainerKind::Overflow | ContainerKind::Service
+            )
     }) || (category == "Crafting"
         && from == ContainerKind::Adventure
         && to == ContainerKind::Currency);

@@ -104,6 +104,17 @@ impl ZoneLevel {
         POWER_RANKS[usize::from(self.0)]
     }
 
+    /// Whether a player of `power_rank` may enter a world of the level: the atlas's
+    /// `ZoneRankPowerRank` requirement of the level passes when the player's power rank reaches
+    /// the level's (FACT: `FUN_140859c30` compares the player's power rank, `FUN_1408146d0`, with
+    /// the bound `FUN_1408466e0` sets from [`ZoneLevel::power_rank`], by the comparison `Min`,
+    /// which that function sets too). The atlas draws the lock by this rule and troved refuses a
+    /// join by it ([`crate::Registry::tier_admission`]).
+    #[must_use]
+    pub fn admits(self, power_rank: i64) -> bool {
+        power_rank >= self.power_rank()
+    }
+
     /// The level's name, a text key such as `$ZoneLevel_Novice` (FACT, the exe's names).
     #[must_use]
     pub fn name_key(self) -> &'static str {
@@ -347,8 +358,9 @@ impl fmt::Display for Biome {
 
 /// The newest version of the built-in recipes, the one a world of a tier is made with. Version 2
 /// adds the two-level biome to the tiers from Uber 9 up and gives every biome of a tier the same
-/// share of the weighted cells.
-pub const RECIPE_VERSION: u32 = 2;
+/// share of the weighted cells; version 3 takes the radiant ruins out of every tier, as the
+/// owner chose: the biome is the Radiant Ruins world's alone.
+pub const RECIPE_VERSION: u32 = 3;
 
 /// The ring of hexes from which the sea takes every hex outward: the world's edge (ours).
 pub const EDGE_RING: i32 = 9;
@@ -378,12 +390,44 @@ const NOISE_SCALE: [f32; 2] = [256.0, 256.0];
 /// take one less and one more, [`Recipe::of`]).
 const BIOME_WEIGHT: i32 = 2;
 
-/// The tier's biomes in the newest recipes, in the order a recipe lists them (ours): the classic
-/// four at Novice; each tier after Master every land biome but the peaceful hills, whose ground
-/// the starting region keeps; and from Uber 9 (tier 12) the two-level biome too, as the official
-/// Uber 9 world of the capture of 2026-10-26 holds it (OBSERVED, the only world read that does).
+/// The tier's biomes in the newest recipes, in the order a recipe lists them (ours): those of
+/// version 2 but the radiant ruins, which belong to the Radiant Ruins world alone (the owner's
+/// choice of 2026-10-26).
 #[must_use]
 pub fn biomes_of(tier: ZoneLevel) -> &'static [Biome] {
+    use Biome as B;
+    match tier.get() {
+        0..=2 => biomes_of_version_1(tier),
+        3 => &[B::Frontier, B::Tundra, B::Candy, B::Dragon, B::Dino],
+        4..=11 => &[
+            B::Highlands,
+            B::Undead,
+            B::Fae,
+            B::Frontier,
+            B::Tundra,
+            B::Candy,
+            B::Dragon,
+            B::Dino,
+        ],
+        _ => &[
+            B::Highlands,
+            B::Undead,
+            B::Fae,
+            B::Frontier,
+            B::Tundra,
+            B::Candy,
+            B::Dragon,
+            B::Dino,
+            B::Giantlands,
+        ],
+    }
+}
+
+/// The tier's biomes in the recipes of version 2: the classic four at Novice; each tier after
+/// Master every land biome but the peaceful hills, whose ground the starting region keeps; and
+/// from Uber 9 (tier 12) the two-level biome too, as the official Uber 9 world of the capture of
+/// 2026-10-26 holds it (OBSERVED, the only world read that does).
+fn biomes_of_version_2(tier: ZoneLevel) -> &'static [Biome] {
     use Biome as B;
     match tier.get() {
         12.. => &[
@@ -529,6 +573,22 @@ impl ZoneRecipe {
     }
 }
 
+/// Why a player may not enter the adventure world of a tier ([`crate::Registry::tier_admission`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TierRefusal {
+    /// The player is in no world, so its power rank is not known.
+    #[error("the player is in no world")]
+    NotInWorld,
+    /// The player's power rank falls short of the tier's ([`ZoneLevel::admits`]).
+    #[error("{tier} asks for a power rank of {needs}")]
+    PowerRank {
+        /// The tier.
+        tier: ZoneLevel,
+        /// The power rank it asks for.
+        needs: i64,
+    },
+}
+
 /// Why a recipe cannot make a world.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RecipeError {
@@ -613,7 +673,8 @@ impl Recipe {
     pub fn of(tier: ZoneLevel, version: u32) -> Result<Self, RecipeError> {
         match version {
             1 => Ok(Self::made(tier, 1, biomes_of_version_1(tier))),
-            2 => Ok(Self::made(tier, 2, biomes_of(tier))),
+            2 => Ok(Self::made(tier, 2, biomes_of_version_2(tier))),
+            3 => Ok(Self::made(tier, 3, biomes_of(tier))),
             _ => Err(RecipeError::UnknownVersion { tier, version }),
         }
     }
@@ -626,7 +687,8 @@ impl Recipe {
 
     /// The recipe of `version` for `tier` with the biomes `biomes`: the sea from ring
     /// [`EDGE_RING`] outward, the starting region's seven hexes, and one weighted zone for each
-    /// biome, from the first ring past the region. Versions 1 and 2 differ in their biomes and weights.
+    /// biome, from the first ring past the region. The versions differ in their biomes and, from
+    /// version 2, their weights.
     fn made(tier: ZoneLevel, version: u32, biomes: &[Biome]) -> Self {
         let zone = |role, rule, biome: Biome, name, tags| ZoneRecipe {
             role,

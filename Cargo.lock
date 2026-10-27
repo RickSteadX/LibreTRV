@@ -1460,6 +1460,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "trove-admin-gui"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "getrandom",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "trove-admin",
+ "trove-client",
+ "trove-content",
+ "trove-store",
+ "troved",
+]
+
+[[package]]
 name = "trove-client"
 version = "0.1.0"
 dependencies = [

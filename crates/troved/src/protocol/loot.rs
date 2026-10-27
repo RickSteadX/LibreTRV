@@ -1,6 +1,6 @@
 //! Loot cubes, entity kind 46, and the "+n" notice of what a player collected
-//! (docs/research/gear-inventory.md section 5): the spawn of a cube that collects itself, its
-//! collection, and `OnQueuedText`. Its removal is [`super::object_despawn`] and its toss
+//! (docs/research/gear-inventory.md section 5): the spawn of a cube, one that collects itself or
+//! one that waits for its owner's `Loot`, its collection, and `OnQueuedText`. Its removal is [`super::object_despawn`] and its toss
 //! [`super::set_velocity`].
 //!
 //! The cube's own section has no class in the component schema, so it is written here with
@@ -10,8 +10,9 @@
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage, RawValue};
 use trove_content::binfab::{Element, Field, Object, Pointer, Value, encode_sections};
-use trove_content::varint::{write_uleb, zigzag};
-use trove_entity::{EntityBuilder, UpdateBuilder};
+use trove_content::varint::zigzag;
+use trove_entity::{BuildError, EntityBuilder, UpdateBuilder, prefab_payload};
+use trove_world::LootCube;
 
 use super::entities::{cell_fields, entity_update, transform};
 use super::events::net_event_message;
@@ -46,40 +47,27 @@ fn field(number: u64, value: Value<'_>) -> Field<'_> {
     Field { number, value }
 }
 
-/// The payload of a custom pointer the client fills by building the prefab at `path` and giving
-/// it `id`: `00`, the path's uleb length and bytes, the zigzag id (FACT, the pointer reader
-/// `FUN_140762660`; docs/research/protocol-map/player-build.md section 2.2).
-fn prefab_pointer(path: &str, id: i64) -> Vec<u8> {
-    let mut payload = vec![0x00];
-    write_uleb(path.len() as u64, &mut payload);
-    payload.extend_from_slice(path.as_bytes());
-    write_uleb(zigzag(id), &mut payload);
-    payload
-}
-
-/// `WORLD_SPAWN_ENTITY {0: cube, 1: entity, 3/4/5: cell}`: a loot cube that collects itself, the
-/// form-B spawn of every official cube (OBSERVED, the cubes of a mined ore in the capture of
-/// 2026-10-26; gear-inventory.md section 5.5). The entity is of kind 46 with its own section (0x00)
-/// and its transform (0x2E) at `position` with the toss `velocity`; the client's constructor adds
-/// the cube's other components itself (FACT, `0x14076a570`: 0x7E, 0x60, 0x12, 0x2A, 0x0A, which
-/// the official spawn also carried). The own section: section 0 field 0 "" and field 2 2;
-/// section 1 field 0 the collector, 0 for none yet, field 1 1.1, field 2 the owner,
-/// field 4 the count, field 5 the item's prefab path, field 6 the item, built by the client from
-/// that prefab under the id `item`, field 7 true (it collects itself), field 8 its flight time,
-/// 0 until collected, and fields 9 to 13 at the client's defaults, every field the official cube
-/// carried (OBSERVED; the official item rode whole, an embedded entity of the item's prefab).
-#[must_use]
+/// `WORLD_SPAWN_ENTITY {0: cube, 1: entity, 3/4/5: cell}`: a loot cube, the form-B spawn of every
+/// official cube (OBSERVED, the cubes of a mined ore in the capture of 2026-10-26; gear-inventory.md
+/// sections 5.2 and 5.5). The entity is of kind 46 with its own section (0x00) and its transform
+/// (0x2E) at the cube's place with its toss; the client's constructor adds the cube's other
+/// components itself (FACT, `0x14076a570`: 0x7E, 0x60, 0x12, 0x2A, 0x0A, which the official spawn
+/// also carried). The own section: section 0 field 0 "" and field 2 2; section 1 field 0 the
+/// collector, 0 for none yet, field 1 1.1, field 2 the owner, field 4 the count, field 5 the
+/// item's prefab path, field 6 the item, built by the client from that prefab under the cube's
+/// item id with the item's own values over it (a rolled piece's rarity and rolls, a gem's tier:
+/// the client reads its rarity off it, FACT section 5.1), field 7 whether it collects itself,
+/// field 8 its flight time, 0 until collected, and fields 9 to 13 at the client's defaults,
+/// every field the official cube carried (OBSERVED; the official item rode whole, an embedded
+/// entity of the item's prefab).
+///
+/// # Errors
+///
+/// [`BuildError`] when the item's overrides do not fit their components, a bug here.
 #[allow(clippy::cast_possible_wrap)]
-pub fn loot_cube_spawn(
-    cube: u64,
-    item: u64,
-    owner: u64,
-    prefab: &str,
-    count: u32,
-    position: [f32; 3],
-    velocity: [f32; 3],
-) -> RawMessage {
-    let item_pointer = prefab_pointer(prefab, item as i64);
+pub fn loot_cube_spawn(cube: &LootCube) -> Result<RawMessage, BuildError> {
+    let overrides = super::inventory::item_overrides(&cube.data)?;
+    let item_pointer = prefab_payload(&cube.prefab, cube.item.0 as i64, &overrides);
     let own = encode_sections(&[
         Object {
             fields: vec![field(0, Value::Bytes(b"")), field(2, int(ENTITY_S0_F2))],
@@ -88,11 +76,11 @@ pub fn loot_cube_spawn(
             fields: vec![
                 field(0, Value::Fixed64(0)),
                 field(1, Value::Fixed32(CUBE_F1.to_bits())),
-                field(2, Value::Fixed64(owner)),
-                field(4, int(i64::from(count))),
-                field(5, Value::Bytes(prefab.as_bytes())),
+                field(2, Value::Fixed64(cube.owner.0)),
+                field(4, int(i64::from(cube.count))),
+                field(5, Value::Bytes(cube.prefab.as_bytes())),
                 field(6, Value::Pointer(Pointer::Other(&item_pointer))),
-                field(7, int(1)),
+                field(7, int(i64::from(cube.collects_itself))),
                 field(8, Value::Fixed64(0.0f64.to_bits())),
                 field(9, Value::Bytes(b"")),
                 field(10, Value::Bytes(b"")),
@@ -102,18 +90,19 @@ pub fn loot_cube_spawn(
             ],
         },
     ]);
-    let mut entity = EntityBuilder::new(LOOT_KIND_BYTE, cube as i64);
+    let position = [cube.at.x, cube.at.y, cube.at.z];
+    let mut entity = EntityBuilder::new(LOOT_KIND_BYTE, cube.cube.0 as i64);
     entity.push_raw(0x00, own);
-    entity.push(&transform(position, Some(velocity), None));
+    entity.push(&transform(position, Some(cube.toss), None));
     let mut fields = vec![
-        RawField::new(0, RawValue::Varint(cube)),
+        RawField::new(0, RawValue::Varint(cube.cube.0)),
         RawField::bytes(1, entity.assemble()),
     ];
     fields.extend(cell_fields(3, position));
-    RawMessage {
+    Ok(RawMessage {
         type_id: wire::WorldSpawnEntity::TYPE_ID,
         fields,
-    }
+    })
 }
 
 /// `WORLD_ENTITY_UPDATE {0: cube, 1: 0x00 delta}`: the cube flies to `collector` over `flight`
@@ -186,18 +175,47 @@ mod tests {
     use super::*;
     use crate::world::net_event::parse_params;
 
+    fn cube(data: trove_world::ItemData, collects_itself: bool) -> LootCube {
+        LootCube {
+            cube: trove_world::EntityId(70_000),
+            item: trove_world::EntityId(70_001),
+            owner: trove_world::EntityId(41),
+            prefab: "item/crafting/ore_zq".into(),
+            count: 3,
+            data,
+            collects_itself,
+            at: trove_world::Position::new(20.5, 33.5, -4.5),
+            toss: [7.0, 7.0, 0.0],
+            flight: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_waiting_cube_does_not_collect_itself_and_carries_its_items_own_values() {
+        let gear = trove_world::ItemData::Gear(trove_world::inventory::GearData {
+            rarity: 5,
+            level: 2,
+            secondaries: 0,
+            rolls: Vec::new(),
+            stats: Vec::new(),
+            look: None,
+        });
+        let spawn = loot_cube_spawn(&cube(gear, false)).unwrap();
+        let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
+        let view = EntityView::parse_lenient(blob).unwrap();
+        let own = view.component(0x00).unwrap();
+        assert_eq!(own.get(1, 7), Some(Val::Int(0)));
+        let Some(Val::Prefab { overrides, .. }) = own.get(1, 6) else {
+            panic!("the item");
+        };
+        let wires: Vec<u64> = overrides.iter().map(|(w, _)| *w).collect();
+        assert!(wires.contains(&0x62) && wires.contains(&0x100), "{wires:?}");
+    }
+
     #[test]
     fn a_cube_spawns_whole_with_its_item_and_flies_to_its_collector() {
         // Made-up values: cube 70000, its item 70001, owner 41, three of an ore.
-        let spawn = loot_cube_spawn(
-            70_000,
-            70_001,
-            41,
-            "item/crafting/ore_zq",
-            3,
-            [20.5, 33.5, -4.5],
-            [7.0, 7.0, 0.0],
-        );
+        let spawn = loot_cube_spawn(&cube(trove_world::ItemData::Plain, true)).unwrap();
         assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
         let fields: Vec<u32> = spawn.fields.iter().map(|f| f.num).collect();
         assert_eq!(fields, [0, 1, 3, 4, 5]);

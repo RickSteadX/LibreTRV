@@ -403,6 +403,25 @@ impl BlockCatalog {
         })
     }
 
+    /// The block a map cell of `kind` whose data word is `data` stands for: the entry whose
+    /// material has that block type and the same value (wire data bits 0 to 23, the inverse of
+    /// `crate::columns::material_cell`), else the first entry of that block type (ours: a
+    /// terrain variant no item has gives its type's first block). `None` for a type without
+    /// entries (air, plants, ores and other kinds no block item places).
+    #[must_use]
+    pub fn cell_block(&self, kind: u16, data: u32) -> Option<BlockId> {
+        let shades = self.by_type.get(&i64::from(kind))?;
+        let value = i64::from(data & 0x00FF_FFFF);
+        shades
+            .iter()
+            .find(|shade| {
+                self.material(shade.id)
+                    .is_some_and(|material| material.value & 0x00FF_FFFF == value)
+            })
+            .or_else(|| shades.iter().min_by_key(|shade| shade.id))
+            .map(|shade| shade.id)
+    }
+
     /// Whether the catalog is empty (never true for a catalog built by this module).
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()

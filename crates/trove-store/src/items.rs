@@ -154,3 +154,101 @@ impl Items<'_> {
         Ok(())
     }
 }
+
+/// One filled slot of a placed object's own storage (a community chest's; schema version 7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChestRow {
+    /// The slot.
+    pub slot: u32,
+    /// The item's prefab, relative to `prefabs/` without the extension.
+    pub prefab: String,
+    /// How many, at least 1.
+    pub count: u32,
+    /// What the item holds beyond its prefab; `None` for a plain item.
+    pub data: Option<Value>,
+}
+
+/// What placed objects hold in their own storage; obtained from [`Store::chest_items`].
+pub struct ChestItems<'s> {
+    pub(crate) store: &'s mut Store,
+}
+
+impl ChestItems<'_> {
+    /// Every item `object` holds, by slot.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ObjectNotFound`].
+    pub fn load(&self, object: crate::ObjectId) -> Result<Vec<ChestRow>> {
+        if crate::objects::get(&self.store.conn, object)?.is_none() {
+            return Err(StoreError::ObjectNotFound(object));
+        }
+        let mut statement = self.store.conn.prepare_cached(
+            "SELECT slot, prefab, count, data_json FROM chest_items
+             WHERE object_id = ?1 ORDER BY slot",
+        )?;
+        let rows = statement
+            .query_map([object], |row| {
+                Ok(ChestRow {
+                    slot: row.get(0)?,
+                    prefab: row.get(1)?,
+                    count: row.get(2)?,
+                    data: json_column(row, 3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// A gameplay write of some of `object`'s slots, in one transaction, all or none, as
+    /// [`Items::write`] writes a player's.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ObjectNotFound`], [`StoreError::InvalidInput`] for a row out of range.
+    pub fn write(
+        &mut self,
+        object: crate::ObjectId,
+        filled: &[ChestRow],
+        emptied: &[u32],
+    ) -> Result<()> {
+        for row in filled {
+            check(&ItemRow {
+                container: 11,
+                slot: row.slot,
+                prefab: row.prefab.clone(),
+                count: row.count,
+                data: None,
+            })?;
+        }
+        let tx = self.store.conn.transaction()?;
+        if crate::objects::get(&tx, object)?.is_none() {
+            return Err(StoreError::ObjectNotFound(object));
+        }
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO chest_items (object_id, slot, prefab, count, data_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (object_id, slot) DO UPDATE SET
+                     prefab = excluded.prefab, count = excluded.count,
+                     data_json = excluded.data_json",
+            )?;
+            for row in filled {
+                upsert.execute(params![
+                    object,
+                    row.slot,
+                    row.prefab,
+                    row.count,
+                    json_param(row.data.as_ref()),
+                ])?;
+            }
+            let mut delete =
+                tx.prepare_cached("DELETE FROM chest_items WHERE object_id = ?1 AND slot = ?2")?;
+            for slot in emptied {
+                delete.execute(params![object, slot])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

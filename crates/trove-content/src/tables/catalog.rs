@@ -16,11 +16,11 @@
 //! | 0x62 identity | 1 name key, 2 category, 5 description key, 8 stackable, 9 rarity, 10 item type, 17 rarity override | `name_key`, `category`, `description_key`, `stackable`, `rarity`, `item_type`, `rarity_override` |
 //! | 0x4A model | 0 blueprint | `blueprint` |
 //! | 0x82 equippable | 0 slot type, 1 modifiers, 3 power rank key, 4 class | [`Equip`] |
-//! | 0x100 gear | 1 level requirement, 3 upgrades, 7 level, 8 rolls, 9 effects | [`Gear`] |
+//! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects | [`Gear`] |
 //! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
 //! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
-//! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 4 level | [`Gem`] |
+//! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
 
 use serde::{Deserialize, Serialize};
 
@@ -103,8 +103,10 @@ pub struct Equip {
 pub struct Gear {
     /// Field 1: added to the rarity's level requirement (FACT, `FUN_140760c50`).
     pub level_requirement: i64,
-    /// Field 3: an upgrade count; another upgrade of the first kind needs it below 3 (FACT,
-    /// `FUN_14078a5e0` case 0; the meaning INFERRED).
+    /// Field 3: how many secondary stats the piece has; another upgrade of the first kind needs
+    /// it below 3 (FACT, `FUN_14078a5e0` case 0). OBSERVED: in all 7,526 official pieces of the
+    /// goldens it was the number of rolls after the primary stat, and after the light of a
+    /// Crystal or Mystic piece. 0 in the prefabs.
     pub upgrades: i64,
     /// Field 7: the item's level, 0 to 5 (INFERRED; it scales gear's power rank, FACT,
     /// `FUN_14078aa90`).
@@ -121,6 +123,12 @@ pub struct Gear {
 pub struct StatRoll {
     /// Field 0: the stat.
     pub stat: i64,
+    /// Field 3: the operation of the stat's modifier, 1 (Add) in the prefabs. OBSERVED: in all
+    /// 7,525 of the 7,526 official pieces of the goldens each roll's field 3 was the operation of its piece's
+    /// modifier of the same place in 0x82 field 1, 0 (MultiplySum) for the percent of maximum
+    /// health and 1 for every other stat. Rows stored before it was read take 1.
+    #[serde(default = "add_op")]
+    pub op: i64,
     /// Field 7: the stat's boosts; another needs it below 2 (FACT, `FUN_14078a5e0` case 5), and
     /// their sum scales gear's power rank (FACT, `FUN_14078aa90`).
     pub boosts: i64,
@@ -128,6 +136,11 @@ pub struct StatRoll {
     pub value: f32,
     /// Field 9: STUB, the top of its range (0 in the prefabs).
     pub top: f32,
+}
+
+/// The operation Add, which a stored roll without one takes ([`StatRoll::op`]).
+fn add_op() -> i64 {
+    1
 }
 
 /// A look gear can wear: the exe's `EquipmentAppearance`, 0x1BA field 0, also the element of the
@@ -185,6 +198,21 @@ impl CollectionBonus {
     }
 }
 
+/// A stat a gem may roll, and its weight: the exe's `WeightedStat`, an element of the gem's
+/// `GemGenerationData` (0x2D2 field 3).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct WeightedStat {
+    /// Field 0: the stat.
+    pub stat: i64,
+    /// Field 1: the operation of its modifier (0 MultiplySum, 1 Add, as in 0x82 field 1).
+    pub op: i64,
+    /// Field 2: its weight; 0 in every 103-457 gem for health regeneration.
+    pub weight: f32,
+}
+
+/// The ability augment component of an empowered gem (index 0x95, [`Gem::augments`]).
+pub const AUGMENT_COMPONENT: u64 = 0x12A;
+
 /// A gem's definition: component 0x2D2 (index 361).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Gem {
@@ -199,6 +227,18 @@ pub struct Gem {
     /// FACT: 0x2D2's vtable +0xC8 (`0x140682c00`) returns it, and the inventory's details show it
     /// as "Level n / highest" (`FUN_140327a50`, the highest from [`super::GemTiers`]).
     pub level: i64,
+    /// Field 3, field 1: the stats the gem may roll, `GemGenerationData`'s first `WeightedStat`
+    /// list (FACT, the install: the plain gems list physical and magic damage, maximum health and
+    /// its percent, health regeneration at weight 0, critical hit and critical damage, the cosmic
+    /// empowered ones light too; the concentrated gems of `small/*_concat*` list just their three).
+    /// Field 3's field 0 (1 in every gem), field 2 (`GemSetBonusInfo`, empty in every gem) and
+    /// field 3 (a second list, only the concentrated gems') are left out.
+    pub pool: Vec<WeightedStat>,
+    /// The ability augments of an empowered gem, the prefab paths component 0x12A (index 0x95)
+    /// names (OBSERVED: `abilities/gems/adventurer_swap_bomb_to_bawk_bomb`). FACT, the socket
+    /// check (`FUN_1406923f0`, `FUN_140692490`): a gem whose augment the player already has from
+    /// another slot is refused (`$GemDialog_DuplicatePower`). Empty for a plain gem.
+    pub augments: Vec<String>,
 }
 
 /// One item prefab (module docs).
@@ -320,6 +360,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             rolls: objects(o, 8)
                 .map(|roll| StatRoll {
                     stat: int(roll, 0).unwrap_or_default(),
+                    op: int(roll, 3).unwrap_or(1),
                     boosts: int(roll, 7).unwrap_or_default(),
                     value: float(roll, 8).unwrap_or_default(),
                     top: float(roll, 9).unwrap_or_default(),
@@ -350,6 +391,29 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 .collect(),
             class: int(o, 2).unwrap_or(-1),
             level: int(o, 4).unwrap_or(-1),
+            pool: o
+                .get(3)
+                .and_then(Value::as_object)
+                .map(|generation| {
+                    objects(generation, 1)
+                        .map(|entry| WeightedStat {
+                            stat: int(entry, 0).unwrap_or_default(),
+                            op: int(entry, 1).unwrap_or(1),
+                            weight: float(entry, 2).unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            augments: entity
+                .component(AUGMENT_COMPONENT)
+                .map(|body| {
+                    binfab::harvest_strings_from(body, 0, 4)
+                        .into_iter()
+                        .map(|found| found.text.into_owned())
+                        .filter(|text| text.starts_with("abilities/"))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }),
         ..identity
     })
@@ -584,12 +648,7 @@ mod tests {
                         field(
                             8,
                             list(
-                                vec![object(vec![
-                                    int(0, 22),
-                                    float(1, 0.0),
-                                    int(3, 1),
-                                    int(7, 1),
-                                ])],
+                                vec![object(vec![int(0, 2), float(1, 0.0), int(3, 0), int(7, 1)])],
                                 Element::Composite(2),
                             ),
                         ),
@@ -636,7 +695,10 @@ mod tests {
             (2, 1, 5)
         );
         assert_eq!(gear.rolls.len(), 1);
-        assert_eq!((gear.rolls[0].stat, gear.rolls[0].boosts), (22, 1));
+        assert_eq!(
+            (gear.rolls[0].stat, gear.rolls[0].op, gear.rolls[0].boosts),
+            (2, 0, 1)
+        );
         let look = item.appearance.as_ref().expect("0x1BA");
         assert_eq!(
             (look.blueprint.as_str(), look.appearance_type),
@@ -723,6 +785,22 @@ mod tests {
                         int(0, 2),
                         field(1, list(vec![Value::Varint(zigzag(1))], Element::Scalar(0))),
                         int(2, -1),
+                        field(
+                            3,
+                            object(vec![
+                                int(0, 1),
+                                field(
+                                    1,
+                                    list(
+                                        vec![
+                                            object(vec![int(0, 7), int(1, 1), float(2, 0.25)]),
+                                            object(vec![int(0, 2), int(1, 0), float(2, 0.5)]),
+                                        ],
+                                        Element::Composite(2),
+                                    ),
+                                ),
+                            ]),
+                        ),
                         int(4, 3),
                     ]),
                 ),
@@ -735,6 +813,21 @@ mod tests {
             (2, &[1][..], -1)
         );
         assert_eq!(gem.level, 3);
+        assert_eq!(
+            gem.pool,
+            [
+                WeightedStat {
+                    stat: 7,
+                    op: 1,
+                    weight: 0.25
+                },
+                WeightedStat {
+                    stat: 2,
+                    op: 0,
+                    weight: 0.5
+                }
+            ]
+        );
     }
 
     #[test]

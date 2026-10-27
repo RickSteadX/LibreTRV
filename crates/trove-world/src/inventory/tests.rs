@@ -612,6 +612,7 @@ fn a_full_deleted_list_gives_up_its_lowest_rarity_or_an_old_item() {
         ItemData::Gear(GearData {
             rarity,
             level: 0,
+            secondaries: 0,
             rolls: Vec::new(),
             stats: Vec::new(),
             look: None,

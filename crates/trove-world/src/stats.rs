@@ -18,20 +18,24 @@
 //! |---|---|---|---|
 //! | [`Source::Class`] | `classmods` | the class file's stat records of every level up to the active class's ([`trove_content::tables::ClassGear`]) and 15 × the level in power rank | `FUN_140645890`, `FUN_140644b20`, `FUN_140814bd0` |
 //! | [`Source::Equipment`] | the slot type's name (`Hat`, `Face`, `Ring`, `Weapon`, `PVPBanner`, `Edible`) | each gear piece in the active class's six class inventory slots: its 0x82 field 1 and its power rank ([`item_modifiers`]) | `FUN_1407c13f0`, `FUN_140760d30`, `FUN_14078aa90` |
+//! | [`Source::Gems`] | `GEM_USER_STATS` | each gem in the active class's twelve gem slots: its 0x82 field 1, then one power rank modifier of their gem power ranks' sum, 0 without gems ([`gem_modifiers`], [`crate::sockets::gem_power_rank`]) | `FUN_140690ef0`, `FUN_140692290` |
 //! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: troved's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
+//! | [`Source::Chosen`] | the slot type's name (`Flask`, `Pet`, ...) | the collectables the player chose for its bar: their 0x82 field 1 and power rank key ([`chosen_modifiers`], the host's, [`Granted::Chosen`]) | gear-items.md section 6.1 |
+//! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level ([`mastery_modifiers`]; step 9c, the mastery's stat rewards not yet) | `FUN_1406f6200`, `FUN_1406f63c0` |
 //!
 //! The context is the world's bits, 1 in every troved world (no combat mode, not a Discovery nor
 //! a Delve world; FACT, `FUN_1408f5f70`, which the client applies when its player joins a world),
 //! and bit 3 while the active class is owned (FACT, `FUN_140645890`), which collection bonuses
-//! need ([`context`]). Not written yet: the gems' `GEM_USER_STATS` (gear step 11: no gem is
-//! socketed before it), subclasses' `subclassmods`, mastery (none, the owner's decision 6),
+//! need ([`context`]). Not written yet: subclasses' `subclassmods`, the mastery's stat rewards (its
+//! power rank is written, step 9c; a player without mastery has none, the owner's decision 6),
 //! `ArmorMods` (stat 44), and the bar items' (the abilities, the mount, magrider and wings carry no
 //! 0x82 modifier nor power rank key in 103-457, FACT, the install).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use trove_content::tables::{
-    ArmorStat, ClassGear, CollectionBonus, ItemDef, Modifier, PowerRankTable, StatRoll, slot_type,
+    ArmorStat, ClassGear, CollectionBonus, ItemDef, MasteryTable, Modifier, PowerRankTable,
+    StatRoll, slot_type,
 };
 
 use crate::class::ClassId;
@@ -53,8 +57,15 @@ pub const MAX_HEALTH: usize = 2;
 /// The maximum energy's stat, `MaxEnergy` (FACT, the stat names of `FUN_140873600`).
 pub const MAX_ENERGY: usize = 3;
 
+/// The Trove mastery's label (FACT, the 0x1C4 class's vtable name, `FUN_140227100`; OBSERVED on
+/// the official entities).
+pub const MASTERY_LABEL: &str = "metamods";
+
 /// The class progression's label (FACT, `FUN_140645890`).
 pub const CLASS_LABEL: &str = "classmods";
+
+/// The gems' label (FACT, `FUN_140690ef0`, the string at `0x141357a50`).
+pub const GEM_LABEL: &str = "GEM_USER_STATS";
 
 /// A power rank modifier's flags (FACT, `FUN_1408142c0`).
 pub const POWER_RANK_FLAGS: i64 = 0x33;
@@ -110,6 +121,14 @@ pub enum Source {
     Equipment(i64),
     /// What the host grants (troved: the collection bonuses).
     Bonuses,
+    /// The collectables the player chose for its bar, each under its slot type's name (`Flask`,
+    /// `Pet`, ...): their 0x82 field 1 and their power rank key's (FACT, docs/research/
+    /// gear-items.md section 6.1); the host gives them ([`Granted::Chosen`]).
+    Chosen,
+    /// The Trove mastery (docs/gear-plan.md step 9c).
+    Mastery,
+    /// The gems socketed in the active class's twelve gem slots ([`GEM_LABEL`]).
+    Gems,
     /// The armor stat, which follows the others ([`armor_modifiers`]).
     Armor,
 }
@@ -531,6 +550,25 @@ pub fn collection_modifiers(bonus: &CollectionBonus, ranks: &PowerRankTable) -> 
     modifiers
 }
 
+/// What the gems socketed in a class's slots add (FACT, `FUN_140690ef0`): each gem's 0x82 field 1
+/// under [`GEM_LABEL`], in slot order, then one power rank modifier of `power_rank`, the sum of
+/// their gem power ranks (`FUN_140692290`), which the authority adds even when it is 0.
+#[must_use]
+pub fn gem_modifiers<'a>(
+    stats: impl IntoIterator<Item = &'a Modifier>,
+    power_rank: i64,
+) -> Vec<Modifier> {
+    let mut modifiers: Vec<Modifier> = stats
+        .into_iter()
+        .map(|m| Modifier {
+            label: GEM_LABEL.to_owned(),
+            ..m.clone()
+        })
+        .collect();
+    modifiers.push(power_rank_modifier(power_rank, GEM_LABEL));
+    modifiers
+}
+
 /// Merges `later` into `change` ([`StatChange`]'s order: removals, then additions).
 pub(crate) fn merge(change: &mut StatChange, later: StatChange) {
     change.merge(later);
@@ -541,7 +579,8 @@ pub(crate) fn merge(change: &mut StatChange, later: StatChange) {
 pub(crate) struct Restat {
     /// The class progression: a class switch, a level up.
     pub(crate) class: bool,
-    /// The active class's gear: a class switch, an equip, a change of the class inventory.
+    /// The active class's gear and gems: a class switch, an equip, a change of the class
+    /// inventory, a gem socketed or removed.
     pub(crate) equipment: bool,
 }
 
@@ -551,6 +590,40 @@ impl Restat {
         class: true,
         equipment: true,
     };
+}
+
+/// A source of modifiers the host gives rather than the world works out
+/// ([`Registry::set_granted`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Granted {
+    /// The collection bonuses of what the account owns ([`Source::Bonuses`]).
+    Bonuses,
+    /// The collectables the player chose ([`Source::Chosen`]).
+    Chosen,
+}
+
+impl Granted {
+    fn source(self) -> Source {
+        match self {
+            Self::Bonuses => Source::Bonuses,
+            Self::Chosen => Source::Chosen,
+        }
+    }
+}
+
+/// What a chosen collectable adds under its slot type's name (FACT, docs/research/gear-items.md
+/// section 6.1: the authority applies a chosen collectable as an equipped item of its slot): its
+/// 0x82 field 1 and its power rank key's power rank ([`item_modifiers`]); nothing for one whose
+/// slot type has no name.
+#[must_use]
+pub fn chosen_modifiers(
+    def: &ItemDef,
+    ranks: &PowerRankTable,
+    bar_slot_type: i64,
+) -> Vec<Modifier> {
+    slot_type::name(bar_slot_type)
+        .map(|label| item_modifiers(def, &ItemData::Plain, ranks, label))
+        .unwrap_or_default()
 }
 
 /// The armor stat's label (FACT, `FUN_140647fc0`).
@@ -604,7 +677,84 @@ pub fn armor_modifiers(
         .collect()
 }
 
+/// The modifiers of Trove mastery `level` (FACT, `FUN_1406f68e0`, `FUN_1406f6200`): its power
+/// rank ([`MasteryTable::power_rank`]) as one power rank modifier labelled [`MASTERY_LABEL`],
+/// none at 0. The track's stat rewards are not written yet (docs/gear-plan.md step 9c).
+#[must_use]
+pub fn mastery_modifiers(
+    level: u32,
+    table: &MasteryTable,
+    ranks: &PowerRankTable,
+) -> Vec<Modifier> {
+    let power_rank = table.power_rank(level, ranks);
+    if power_rank > 0 {
+        vec![power_rank_modifier(power_rank, MASTERY_LABEL)]
+    } else {
+        Vec::new()
+    }
+}
+
 impl Registry {
+    /// The mastery modifiers of `level` ([`mastery_modifiers`]) from the world's content.
+    pub(crate) fn mastery_source(&self, level: u32) -> Vec<Modifier> {
+        let content = self.content();
+        mastery_modifiers(level, &content.mastery, &content.power_ranks)
+    }
+
+    /// Sets `session`'s player's Trove mastery `level` in its stats (an admin's change, troved's
+    /// `mastery.grant` and `mastery.set`; [`mastery_modifiers`]): every player of its world is
+    /// told the change ([`WorldEvent::StatsChanged`]) and the player its power rank when it
+    /// changed ([`WorldEvent::PowerRankChanged`]), as a restat tells them.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    pub fn set_mastery(
+        &mut self,
+        session: SessionId,
+        level: u32,
+    ) -> Result<Vec<Outgoing>, crate::WorldError> {
+        let modifiers = self.mastery_source(level);
+        let (_, instance) = self.located(session)?;
+        let sessions: Vec<SessionId> = instance.sessions().collect();
+        let player = self
+            .player_mut(session)
+            .ok_or(crate::WorldError::UnknownSession(session))?;
+        let entity = player.entity;
+        let before = player.stats.power_rank();
+        let mut change = StatChange {
+            size: player.stats.modifiers().len(),
+            ..StatChange::default()
+        };
+        merge(&mut change, player.stats.set(Source::Mastery, modifiers));
+        let after = player.stats.power_rank();
+        if change.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut events: Vec<Outgoing> = sessions
+            .into_iter()
+            .map(|to| {
+                Outgoing::new(
+                    to,
+                    WorldEvent::StatsChanged {
+                        player: entity,
+                        change: change.clone(),
+                    },
+                )
+            })
+            .collect();
+        if after != before {
+            events.push(Outgoing::new(
+                session,
+                WorldEvent::PowerRankChanged {
+                    player: entity,
+                    power_rank: after,
+                },
+            ));
+        }
+        Ok(events)
+    }
+
     /// The class progression's modifiers of `class` at the level `progress` gives it.
     fn class_source(
         &self,
@@ -657,6 +807,24 @@ impl Registry {
             .collect()
     }
 
+    /// The gems' modifiers of `class` in `inventory` ([`gem_modifiers`]).
+    fn gem_source(&self, class: ClassId, inventory: &Inventory) -> Vec<Modifier> {
+        let content = self.content();
+        let block = self.class_block(class);
+        let gems: Vec<_> = crate::sockets::socketed(inventory, block)
+            .map(|(_, item)| item)
+            .collect();
+        let power_rank = gems
+            .iter()
+            .map(|item| crate::sockets::item_power_rank(item, content))
+            .sum();
+        let stats = gems.iter().flat_map(|item| match &item.data {
+            ItemData::Gem(gem) => gem.stats.as_slice(),
+            _ => &[],
+        });
+        gem_modifiers(stats, power_rank)
+    }
+
     /// The item type of `class`'s bound weapon in `inventory`.
     fn weapon_type(
         &self,
@@ -682,7 +850,7 @@ impl Registry {
     pub(crate) fn joining_stats(
         &self,
         base: &[f32; STAT_COUNT],
-        bonuses: Vec<Modifier>,
+        (bonuses, chosen): (Vec<Modifier>, Vec<Modifier>),
         class: ClassId,
         progress: &BTreeMap<ClassId, Progress>,
         inventory: &Inventory,
@@ -690,10 +858,12 @@ impl Registry {
         let unbound = BTreeSet::new();
         let mut sheet = StatSheet::new(*base);
         sheet.set(Source::Bonuses, bonuses);
+        sheet.set(Source::Chosen, chosen);
         sheet.set(Source::Class, self.class_source(class, progress));
         for (source, modifiers) in self.equipment_sources(class, inventory, &unbound) {
             sheet.set(source, modifiers);
         }
+        sheet.set(Source::Gems, self.gem_source(class, inventory));
         sheet.set_context(context(true));
         let armor = armor_modifiers(
             self.class_gear(class),
@@ -712,10 +882,20 @@ impl Registry {
         session: SessionId,
         what: Restat,
     ) -> (StatChange, Option<i64>) {
+        self.restat_change_with(session, what, Vec::new())
+    }
+
+    /// [`Registry::restat_change`] with `given`'s sources set first, the host's.
+    fn restat_change_with(
+        &mut self,
+        session: SessionId,
+        what: Restat,
+        given: Vec<(Source, Vec<Modifier>)>,
+    ) -> (StatChange, Option<i64>) {
         let Some(player) = self.player(session) else {
             return (StatChange::default(), None);
         };
-        let mut sources = Vec::new();
+        let mut sources = given;
         if what.class {
             sources.push((
                 Source::Class,
@@ -727,6 +907,10 @@ impl Registry {
                 player.class,
                 &player.inventory,
                 &player.unbound,
+            ));
+            sources.push((
+                Source::Gems,
+                self.gem_source(player.class, &player.inventory),
             ));
         }
         let gear = self.class_gear(player.class).cloned();
@@ -758,6 +942,41 @@ impl Registry {
     /// power rank when it changed ([`WorldEvent::PowerRankChanged`]). Nothing for a player in no
     /// world or a change of nothing.
     pub(crate) fn restat(&mut self, session: SessionId, what: Restat) -> Vec<Outgoing> {
+        self.restat_with(session, what, Vec::new())
+    }
+
+    /// Sets the host's source `granted` of `session`'s player's stats to `modifiers` (troved: the
+    /// collection bonuses of what its account owns, the collectables it chose), then its armor: as
+    /// a restat, every player of its world is told the change ([`WorldEvent::StatsChanged`]) and
+    /// the player its power rank when it changed ([`WorldEvent::PowerRankChanged`]).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    pub fn set_granted(
+        &mut self,
+        session: SessionId,
+        granted: Granted,
+        modifiers: Vec<Modifier>,
+    ) -> Result<Vec<Outgoing>, crate::WorldError> {
+        self.located(session)?;
+        Ok(self.restat_with(
+            session,
+            Restat {
+                class: false,
+                equipment: false,
+            },
+            vec![(granted.source(), modifiers)],
+        ))
+    }
+
+    /// [`Registry::restat`] with `given`'s sources set first, the host's.
+    fn restat_with(
+        &mut self,
+        session: SessionId,
+        what: Restat,
+        given: Vec<(Source, Vec<Modifier>)>,
+    ) -> Vec<Outgoing> {
         let Ok((_, instance)) = self.located(session) else {
             return Vec::new();
         };
@@ -765,7 +984,7 @@ impl Registry {
         let Some(entity) = instance.player_state(session).map(|player| player.entity) else {
             return Vec::new();
         };
-        let (change, power_rank) = self.restat_change(session, what);
+        let (change, power_rank) = self.restat_change_with(session, what, given);
         if change.is_empty() {
             return Vec::new();
         }
@@ -827,9 +1046,10 @@ impl Registry {
     /// The contract for worlds' admission: read it when a player joins or transfers to a world
     /// whose tier asks for a power rank, and again on [`crate::WorldEvent::PowerRankChanged`],
     /// which follows every change: a class switch or a level up, a change of the active class's
-    /// gear, a class granted. It is the base's stat 25 ([`crate::PlayerSeed::with_base_power_rank`],
-    /// 0 in troved) and the sum of the power rank modifiers the sheet holds for what the player
-    /// has (module docs).
+    /// gear, a class granted, a Trove mastery level ([`Registry::set_mastery`], step 9c). It is
+    /// the base's stat 25 ([`crate::PlayerSeed::with_base_power_rank`], 0 in troved) and the sum
+    /// of the power rank modifiers the sheet holds for what the player has (module docs), the
+    /// mastery's among them ([`Source::Mastery`]: step 9c's term, from the mastery track).
     #[must_use]
     pub fn power_rank(&self, session: SessionId) -> Option<i64> {
         self.stats(session).map(StatSheet::power_rank)

@@ -394,3 +394,72 @@ async fn a_puppet_killed_in_pvp_respawns_by_itself() {
     until_event(&mut player.world, puppet.entity, "OnPlayerResurrect").await;
     assert!(died.elapsed() >= trove_world::combat::RESPAWN_DELAY - Duration::from_millis(200));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppets_ally_comes_beside_it_and_goes_when_taken_off() {
+    use trove_admin::{CollectionKindName, PrefabPath};
+    use trove_content::tables::{Equip, ItemCatalog, ItemDef};
+    use troved::world::content::SYNTHETIC_MARK;
+
+    // A made-up ally of the synthetic builder's, its NPC prefab named in its 0x9A.
+    let pet = format!("collections/pet/{SYNTHETIC_MARK}_1");
+    let npc = format!("collections/pet/{SYNTHETIC_MARK}_1_npc");
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Collections".into(),
+        equip: Some(Equip {
+            slot_type: 11,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ally_npc: Some(npc.clone()),
+        ..ItemDef::new(&pet)
+    }]);
+    let content = std::sync::Arc::new(
+        std::sync::Arc::unwrap_or_clone(troved::world::tables::placeholder()).with_items(items),
+    );
+    let harness = Harness::start_with(Options {
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(harness.allow_and_skip(PLAYER, "Watcher").await, 1);
+    assert_eq!(harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await, 2);
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, 2, true).await;
+    expect_arrival(&mut player.world).await;
+    let choose = |on: bool| {
+        let collection = CollectionKindName::Ally;
+        let prefab = PrefabPath::new(pet.clone()).unwrap();
+        if on {
+            PuppetAction::Choose { collection, prefab }
+        } else {
+            PuppetAction::Unchoose { collection, prefab }
+        }
+    };
+    let status = act(&harness, puppet.id, choose(true)).await;
+    assert_eq!(status.note.as_deref(), Some("chosen"));
+    // The player sees the ally come from its NPC prefab.
+    let ally = loop {
+        let message: RawMessage = player.world.next().await;
+        if message.type_id == wire::WorldSpawnEntity::TYPE_ID
+            && message
+                .field(2)
+                .and_then(|f| f.value.as_bytes())
+                .map(|b| &b[..])
+                == Some(npc.as_bytes())
+        {
+            break message.field(0).unwrap().value.as_int().unwrap();
+        }
+    };
+    let status = act(&harness, puppet.id, choose(false)).await;
+    assert_eq!(status.note.as_deref(), Some("taken off"));
+    loop {
+        let message: RawMessage = player.world.next().await;
+        if message.type_id == wire::WorldEntityPosition::TYPE_ID
+            && message.field(0).and_then(|f| f.value.as_int()) == Some(ally)
+        {
+            break;
+        }
+    }
+}

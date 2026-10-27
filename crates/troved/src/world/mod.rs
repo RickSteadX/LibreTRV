@@ -60,6 +60,14 @@ use crate::sessions::Session;
 use crate::type_name;
 use crate::world::content::EntryContext;
 
+/// How long after its `EquipItem` of gear a player's answer comes, at the least (ours, within the
+/// official 47 to 190 ms, OBSERVED, docs/research/gear-inventory.md section 3.1). The client's
+/// item tooltip keeps the item it shows by pointer and listens to the bindings (0x84) for the
+/// frame after the pointer reaches the item (FACT, `FUN_14039a9f0`, `FUN_1403a1730`); an answer
+/// in that frame that empties the item's slot and binds the piece calls it with the deleted item,
+/// which crashed the real client (docs/research/client-crashes.md section 8).
+pub const EQUIP_ANSWER_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The world listen addresses and port plan.
 #[derive(Debug, Clone)]
 pub(crate) struct WorldNet {
@@ -93,14 +101,16 @@ pub(crate) struct Instance {
     pub(crate) slot: u16,
     pub(crate) port: u16,
     pub(crate) addrs: Vec<SocketAddr>,
-    /// The block players appear on, from trove-world's instance (PROVISIONAL, crate::protocol).
-    pub(crate) spawn: [i32; 3],
+    /// The block players appear on, from trove-world's instance (PROVISIONAL, crate::protocol);
+    /// an admin's `world.regen` moves it ([`Instance::remake`]).
+    spawn: Mutex<[i32; 3]>,
     /// The world clock its players' `MovementUpdate`, `Ping` and time synchronizations use, which
     /// the world host reads for the spawns that carry the world's time (a mob's bullet).
     pub(crate) clock: Arc<actions::WorldClock>,
     /// What a player entering the world gets: the hub entry, or for an adventure world of a tier
-    /// the entry made from it ([`content::HubEntry::adventure`], [`adventure_entry`]).
-    pub(crate) entry: Arc<content::HubEntry>,
+    /// the entry made from it ([`content::HubEntry::adventure`], [`adventure_entry`]); an admin's
+    /// `world.regen` makes it anew ([`Instance::remake`]).
+    entry: Mutex<Arc<content::HubEntry>>,
     /// Whether the world's terrain is map columns the world host encodes: the hub with the entry's
     /// map columns, an adventure world of a tier. Its map-data connections ask the host for the
     /// entry's map data (`crate::world::host::WorldHost::entry_map_data`).
@@ -128,8 +138,31 @@ impl Instance {
             session.account.id.0,
             session.glyph(),
             entity,
-            self.spawn,
+            self.spawn(),
         )
+    }
+
+    /// The block players appear on.
+    pub(crate) fn spawn(&self) -> [i32; 3] {
+        *lock(&self.spawn)
+    }
+
+    /// What a player entering the world gets now.
+    pub(crate) fn current_entry(&self) -> Arc<content::HubEntry> {
+        Arc::clone(&lock(&self.entry))
+    }
+
+    /// The world made anew (an admin's `world.regen`): `world`'s row with its new seed, whose
+    /// players appear on `spawn`; the players who enter from now on get the entry made from it.
+    pub(crate) fn remake(
+        &self,
+        shared: &Shared,
+        world: &World,
+        spawn: [i32; 3],
+        dungeon_map: Option<&[u8]>,
+    ) {
+        *lock(&self.entry) = adventure_entry(&shared.hub_entry, world, spawn, dungeon_map);
+        *lock(&self.spawn) = spawn;
     }
 }
 
@@ -235,10 +268,11 @@ impl WorldManager {
         shared: &Arc<Shared>,
         world: World,
         spawn: [i32; 3],
+        dungeon_map: Option<&[u8]>,
         slot: u16,
         bound: BoundPorts,
     ) -> Arc<Instance> {
-        let entry = adventure_entry(&shared.hub_entry, &world, spawn);
+        let entry = adventure_entry(&shared.hub_entry, &world, spawn, dungeon_map);
         let columns = shared.column_world == Some(world.id) || world.tier.is_some();
         let portal_key = entry
             .descriptor()
@@ -250,9 +284,9 @@ impl WorldManager {
             slot,
             port: bound.port,
             addrs: bound.addrs,
-            spawn,
+            spawn: Mutex::new(spawn),
             clock: Arc::new(actions::WorldClock::new(shared.started)),
-            entry,
+            entry: Mutex::new(entry),
             columns,
             portal_key,
         });
@@ -282,12 +316,14 @@ impl WorldManager {
 /// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier, the
 /// entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with the world's
 /// definition built from its recipe ([`crate::protocol::WorldDefinition::adventure`], its spawn's
-/// column in f15) and the columns around the spawn ([`columns::adventure_entry`], those the world's
-/// model counts as the entry's); for any other world, `hub` itself.
+/// column in f15), the columns around the spawn ([`columns::adventure_entry`], those the world's
+/// model counts as the entry's) and `dungeon_map`, the dungeons its ground places on its map
+/// (`crate::world::host::WorldHost::entry_dungeon_map`); for any other world, `hub` itself.
 pub(crate) fn adventure_entry(
     hub: &Arc<content::HubEntry>,
     world: &World,
     spawn: [i32; 3],
+    dungeon_map: Option<&[u8]>,
 ) -> Arc<content::HubEntry> {
     let Some(tier_world) = trove_world::worlds::TierWorld::of_row(world) else {
         return Arc::clone(hub);
@@ -308,7 +344,11 @@ pub(crate) fn adventure_entry(
         world: definition.encode().into(),
         ..Default::default()
     };
-    Arc::new(hub.adventure(descriptor, &columns::adventure_entry(column)))
+    Arc::new(hub.adventure_with_dungeons(
+        descriptor,
+        &columns::adventure_entry(column),
+        dungeon_map,
+    ))
 }
 
 /// Reads the first message of a world-port connection and hands the connection to the game or

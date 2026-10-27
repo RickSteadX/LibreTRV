@@ -1,0 +1,785 @@
+//! A dungeon comes alive (docs/worlds-plan.md step W11, `trove_world::dungeon_runs`): a player
+//! near wakes its boss and mobs, the boss's death leaves a chest and a completion portal, and a
+//! dungeon nobody is near sleeps; a cleared one wakes without its boss. Made-up kits.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use trove_content::blueprint::BoundingBox;
+use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape};
+use trove_store::{Store, WorldId, WorldKind};
+use trove_world::dungeon_runs::{
+    BREAK_REMOVAL, CHEST_HEALTH, Prop, SLEEP_AFTER, boss_kind, stand, start_of,
+};
+use trove_world::dungeons::{Kits, MemoryPieces, Spot};
+use trove_world::worlds::{Biome, TierWorld, ZoneLevel};
+use trove_world::{
+    AdventureGround, ColumnSet, ColumnTerrain, PlayerSeed, Position, Rotation, SessionId,
+    ShellTemplate, Strike, WorldEvent, WorldFactory, WorldSpec, mobs::MobView,
+};
+
+use crate::common::*;
+
+/// A one-room lair in every biome: a 9 × 9 floor, its boss in the middle, two mobs and the
+/// completion portal's spot around it.
+fn kits() -> Kits {
+    let path = PathBuf::from("room.blueprint");
+    let cells = (0..9)
+        .flat_map(|x| (0..9).map(move |z| (x, z)))
+        .filter(|&(x, z)| (x, z) != (0, 0))
+        .map(|(x, z)| PieceCell {
+            pos: [x, 0, z],
+            kind: 21,
+            data: 0x30_4050,
+        })
+        .collect();
+    let mut source = MemoryPieces::new();
+    source.insert(
+        path.clone(),
+        PieceCells {
+            cells,
+            carves: Vec::new(),
+        },
+    );
+    let tag = |number, pos| Joint {
+        number,
+        turns: 0,
+        pos,
+    };
+    let shape = PieceShape {
+        name: "room".into(),
+        path,
+        plug: tag(0, [0, 0, 0]),
+        sockets: Vec::new(),
+        tags: vec![
+            tag(4, [4, 1, 4]),
+            tag(1, [2, 1, 2]),
+            tag(1, [6, 1, 6]),
+            tag(8, [4, 1, 7]),
+            tag(7, [1, 1, 1]),
+            tag(7, [7, 1, 1]),
+        ],
+        bounds: BoundingBox {
+            min: [0, 0, 0],
+            max: [8, 1, 8],
+        },
+        collisions: Vec::new(),
+        cells: 80,
+    };
+    let kit = Kit {
+        name: "room".into(),
+        kind: KitKind::Lair,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        skipped: Vec::new(),
+    };
+    Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
+}
+
+fn template() -> ShellTemplate {
+    crate::worlds::template()
+}
+
+fn ground(world: TierWorld) -> AdventureGround {
+    AdventureGround::new(world, template())
+        .unwrap()
+        .with_dungeons(kits())
+}
+
+/// A harness whose adventure worlds stand on their ground with the made-up kits.
+fn harness() -> Harness {
+    harness_on(Store::open_in_memory().unwrap())
+}
+
+/// [`harness`] over `store`: troved started anew on the same database.
+fn harness_on(store: Store) -> Harness {
+    let content = content();
+    let flat = flat_worlds(&content.blocks);
+    let blocks = content.blocks.clone();
+    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        if spec.kind == WorldKind::Adventure
+            && let Some(world) = spec.tier
+        {
+            let ground = ground(world);
+            let spawn = ground.spawn_column();
+            let set = ColumnSet::adventure(ground, [spawn])?;
+            setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
+        }
+        Ok(setup)
+    });
+    Harness::with_options(store, content, factory, options())
+}
+
+fn step(t: &mut Harness, at: [f32; 3]) {
+    t.registry
+        .move_player(
+            SessionId(1),
+            Position::new(at[0], at[1], at[2]),
+            Rotation::default(),
+        )
+        .unwrap();
+}
+
+fn everyone(_: trove_world::EntityId) -> bool {
+    true
+}
+
+#[test]
+fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier_world = TierWorld::of_row(&row).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let (_, dungeon) = ground(tier_world).mapped_dungeons().remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let start = Instant::now();
+    // Far from it: nothing of it wakes (the open ground's mobs may come).
+    assert!(!to(&t.registry.tick(start), 1).iter().any(|event| matches!(
+        event,
+        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_")
+    )));
+    // Beside the boss's spot: the boss and two mobs, activated a moment later.
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let woke = to(&t.registry.tick(start + Duration::from_secs(1)), 1);
+    // The dungeon's own mobs, not the open ground's (trove_world::spawner), which stand farther.
+    let in_dungeon = |at: [f32; 3]| {
+        let [dx, dz] = [at[0] - here[0], at[2] - here[2]];
+        (dx * dx + dz * dz).sqrt() < 12.0
+    };
+    let born: Vec<_> = woke
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) if in_dungeon(view.position) => Some(view.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(born.len(), 3, "{woke:?}");
+    let boss = born
+        .iter()
+        .find(|view| view.kind.starts_with("boss_"))
+        .unwrap()
+        .clone();
+    assert!(Biome::ALL.iter().any(|&b| boss_kind(b) == boss.kind));
+    // The tier's boss: twelve times the health of a mob of its level, four times level 0's.
+    assert_eq!(boss.max_health, 1_100.0 * 4.0 * 12.0);
+    let later = to(&t.registry.tick(start + Duration::from_millis(1_100)), 1);
+    let activated = later
+        .iter()
+        .filter(|event| {
+            matches!(event, WorldEvent::MobActivated { mob } if born.iter().any(|view| view.entity == *mob))
+        })
+        .count();
+    assert_eq!(activated, 3);
+    // Struck down.
+    let mut now = start + Duration::from_millis(1_200);
+    let mut fell = false;
+    for _ in 0..5_000 {
+        let outcome = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, None, now, &everyone)
+            .unwrap();
+        let told = to(&outcome.events, 1);
+        fell = told.iter().any(|event| {
+            matches!(event, WorldEvent::MobHit { mob, died: true, .. } if *mob == boss.entity)
+        });
+        if fell {
+            // A boss's kill in an Adept world: ten kills' experience, twice a Novice kill's.
+            let gained: u32 = told
+                .iter()
+                .filter_map(|event| match event {
+                    WorldEvent::ExperienceGained { amount, .. } => Some(*amount),
+                    _ => None,
+                })
+                .sum();
+            assert!(
+                gained >= trove_world::progress::KILL_XP * 10 * 2,
+                "{gained}"
+            );
+        }
+        if fell {
+            break;
+        }
+        now += Duration::from_millis(10);
+    }
+    assert!(fell, "the boss died");
+    // The chest where it fell, the portal at the completion spot: the world ticks every 40 ms,
+    // and the boss goes 80 ms after its death, before the dungeons are looked at again.
+    let mut cleared = Vec::new();
+    for step in 1..=25 {
+        cleared.extend(to(
+            &t.registry.tick(now + Duration::from_millis(40 * step)),
+            1,
+        ));
+    }
+    let props: Vec<(Prop, [f32; 3])> = cleared
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::PropSpawned { prop, position, .. } => Some((*prop, *position)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(props.len(), 2, "{cleared:?}");
+    // The world map's marks go again (its cleared dungeon marked).
+    assert!(
+        cleared
+            .iter()
+            .any(|event| matches!(event, WorldEvent::DungeonsCleared))
+    );
+    assert!(
+        t.registry
+            .instance(world)
+            .unwrap()
+            .dungeon_cleared(dungeon.origin)
+    );
+    assert!(matches!(props[0].0, Prop::Chest(_)));
+    let (_, completion) = spots.iter().find(|(s, _)| *s == Spot::Completion).unwrap();
+    assert_eq!(props[1], (Prop::Completion, stand(*completion)));
+    // A player who comes now is shown them, and the dungeon's teleporter pair.
+    let shown = t.registry.show_mobs(SessionId(1), now).unwrap();
+    assert_eq!(
+        to(&shown, 1)
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::PropSpawned { .. }))
+            .count(),
+        4
+    );
+    // Each end of the pair takes a player beside the other.
+    let ends: Vec<[f32; 3]> = spots
+        .iter()
+        .filter(|(s, _)| *s == Spot::Teleporter)
+        .map(|&(_, at)| stand(at))
+        .collect();
+    assert_eq!(ends.len(), 2);
+    step(&mut t, [ends[0][0] + 0.5, ends[0][1], ends[0][2]]);
+    let to_other = t.registry.portal_use(SessionId(1), None).unwrap();
+    assert!(
+        (to_other[0] - (ends[1][0] + 1.5)).abs() < 1e-3 && (to_other[2] - ends[1][2]).abs() < 1e-3
+    );
+    // The chest stands with its health; the portal takes a player near it to the dungeon's start
+    // (no exit spot here: above its root's plug), and does nothing for one away from it.
+    let chest_at = props[0].1;
+    assert!(cleared.iter().any(|event| matches!(
+        event,
+        WorldEvent::PropSpawned { prop: Prop::Chest(_), health, .. } if *health == CHEST_HEALTH
+    )));
+    let start_cell = start_of(&dungeon);
+    assert_eq!(
+        start_cell,
+        stand([dungeon.origin[0], dungeon.origin[1] + 1, dungeon.origin[2]])
+    );
+    step(&mut t, [here[0] + 60.0, here[1], here[2]]);
+    assert_eq!(t.registry.portal_use(SessionId(1), None), None);
+    let portal_at = props[1].1;
+    step(&mut t, [portal_at[0] + 1.0, portal_at[1], portal_at[2]]);
+    assert_eq!(t.registry.portal_use(SessionId(1), None), Some(start_cell));
+    // Three hits break the chest, whatever their damage; it goes a moment later.
+    step(&mut t, [chest_at[0] + 0.5, chest_at[1], chest_at[2]]);
+    let mut left = Vec::new();
+    for hit in 0..4 {
+        let at = now + Duration::from_millis(1_100 + 500 * hit);
+        let outcome = t
+            .registry
+            .strike(
+                SessionId(1),
+                Strike::Swing { yaw: None },
+                None,
+                at,
+                &everyone,
+            )
+            .unwrap();
+        left.extend(
+            to(&outcome.events, 1)
+                .iter()
+                .filter_map(|event| match event {
+                    WorldEvent::PropHit { health_after, .. } => Some(*health_after),
+                    _ => None,
+                }),
+        );
+        if hit == 2 {
+            assert_eq!(outcome.broken_chests.len(), 1);
+            assert_eq!(outcome.broken_chests[0].0, chest_at);
+        }
+    }
+    assert_eq!(left, [2, 1, 0], "the fourth strike finds no chest");
+    let broke = now + Duration::from_millis(2_100);
+    let gone = to(&t.registry.tick(broke + BREAK_REMOVAL), 1);
+    assert!(
+        gone.iter()
+            .any(|event| matches!(event, WorldEvent::PropRemoved { .. }))
+    );
+    let shown = t.registry.show_mobs(SessionId(1), broke).unwrap();
+    assert_eq!(
+        to(&shown, 1)
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::PropSpawned { .. }))
+            .count(),
+        3,
+        "the portal and the teleporters"
+    );
+    let now = broke + Duration::from_millis(200);
+    // Far away for long enough: its mobs and props go.
+    step(&mut t, [here[0] + 400.0, here[1] + 40.0, here[2] + 400.0]);
+    let away = now + Duration::from_secs(2);
+    t.registry.tick(away);
+    let slept = to(
+        &t.registry.tick(away + SLEEP_AFTER + Duration::from_secs(1)),
+        1,
+    );
+    let removed = slept
+        .iter()
+        .filter(|event| matches!(event, WorldEvent::PropRemoved { .. }))
+        .count();
+    assert_eq!(removed, 3, "the portal and the teleporters: {slept:?}");
+    // Back again: its mobs, not its boss.
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let again = to(
+        &t.registry.tick(away + SLEEP_AFTER + Duration::from_secs(3)),
+        1,
+    );
+    let kinds: Vec<String> = again
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) if in_dungeon(view.position) => Some(view.kind.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds.len(), 2, "{again:?}");
+    assert!(kinds.iter().all(|kind| !kind.starts_with("boss_")));
+}
+
+#[test]
+fn an_adventure_world_tells_its_player_what_it_has_seen() {
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    let joined = t
+        .registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let seen = |events: &[WorldEvent]| -> Vec<trove_world::explored::Region> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::Explored { regions } => Some(regions.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let first = seen(&to(&joined, 1));
+    assert!(
+        !first.is_empty(),
+        "the cells around its spawn, at its entry"
+    );
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let mut known = trove_world::explored::Explored::default();
+    known.reveal(spawn.to_array());
+    assert_eq!(first, known.regions());
+    // Standing still tells nothing; going 600 blocks tells the regions it saw anew.
+    let moved = t
+        .registry
+        .move_player(SessionId(1), spawn, Rotation::default())
+        .unwrap();
+    assert!(seen(&to(&moved, 1)).is_empty());
+    let far = Position::new(spawn.x + 600.0, spawn.y, spawn.z);
+    let moved = t
+        .registry
+        .move_player(SessionId(1), far, Rotation::default())
+        .unwrap();
+    let next = seen(&to(&moved, 1));
+    assert!(!next.is_empty());
+    // It leaves and comes back: what it saw comes back with it, both places.
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let again = t
+        .registry
+        .join(&mut t.store, world, SessionId(2), PlayerSeed::new(alice))
+        .unwrap();
+    let back = seen(&to(&again, 2));
+    known.reveal(far.to_array());
+    assert_eq!(back, known.regions());
+    // The hub's players get none.
+    let bob = t.account("Bob");
+    let hub = t
+        .registry
+        .join_hub(&mut t.store, SessionId(3), PlayerSeed::new(bob))
+        .unwrap();
+    assert!(seen(&to(&hub, 3)).is_empty());
+}
+
+#[test]
+fn attacks_wear_an_adventure_worlds_ground() {
+    use trove_world::attack::AttackReach;
+    use trove_world::wear::BlockTool;
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let instance = t.registry.instance(world).unwrap();
+    let below = trove_world::BlockPos::new(
+        spawn.x.floor() as i32,
+        spawn.y.floor() as i32 - 1,
+        spawn.z.floor() as i32,
+    );
+    eprintln!(
+        "spawn {spawn:?} below {:?} cell {:?} block {:?}",
+        below,
+        instance.cell_at(below, false),
+        instance.block_at(below)
+    );
+    let tool = BlockTool {
+        power: 200,
+        damage: 100,
+    };
+    let hits = t
+        .registry
+        .attack_blocks(SessionId(1), AttackReach::Around, tool, Instant::now())
+        .unwrap();
+    assert!(!hits.events.is_empty(), "the ground under it wears");
+}
+
+/// The residents the ticks from `start` wake, one check apart, for `checks` checks: the views of
+/// the open ground's mobs, and how many of those listed in `watched` went back to sleep.
+fn residents_over(
+    t: &mut Harness,
+    start: Instant,
+    checks: u32,
+    watched: &[MobView],
+) -> (Vec<MobView>, usize) {
+    use trove_world::spawner::{SPAWN_CHECK, all_kinds};
+    let mut born = Vec::new();
+    let mut slept = 0;
+    for check in 0..checks {
+        for event in to(&t.registry.tick(start + SPAWN_CHECK * check), 1) {
+            match event {
+                WorldEvent::MobSpawned(view) if all_kinds().contains(view.kind.as_str()) => {
+                    born.push(view);
+                }
+                WorldEvent::MobRemoved { mob, .. }
+                    if watched.iter().any(|view| view.entity == mob) =>
+                {
+                    slept += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    (born, slept)
+}
+
+#[test]
+fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
+    use trove_world::spawner::{SLEEP_AFTER, SPAWN_CHECK, SPAWN_CLEAR, WAKE_RADIUS};
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    assert!(!born.is_empty(), "the ground round the spawn has residents");
+    for view in &born {
+        let [dx, dz] = [view.position[0] - spawn.x, view.position[2] - spawn.z];
+        let away = (dx * dx + dz * dz).sqrt();
+        assert!(away <= WAKE_RADIUS + 1.0, "{view:?}");
+        assert!(
+            away >= SPAWN_CLEAR - 1.0,
+            "the spawn's ring stays clear: {view:?}"
+        );
+    }
+    // Standing still, nothing new comes: the columns are populated and their residents awake.
+    let (again, _) = residents_over(&mut t, start + SPAWN_CHECK * 2, 5, &[]);
+    assert!(again.is_empty(), "{again:?}");
+    // Far away, those left behind go to sleep, and the residents there wake.
+    let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
+    t.registry
+        .move_player(SessionId(1), far, Rotation::default())
+        .unwrap();
+    let later = start + SPAWN_CHECK * 7;
+    let (_, slept) = residents_over(&mut t, later, 2, &born);
+    assert_eq!(slept, 0, "not before SLEEP_AFTER");
+    let (_, slept) = residents_over(&mut t, later + SLEEP_AFTER + SPAWN_CHECK, 2, &born);
+    assert_eq!(slept, born.len());
+    // Back at the spawn, the same residents wake at their homes, and no others.
+    t.registry
+        .move_player(SessionId(1), spawn, Rotation::default())
+        .unwrap();
+    let back = later + SLEEP_AFTER * 3;
+    let (woke, _) = residents_over(&mut t, back, 3, &[]);
+    assert_eq!(homes(&woke), homes(&born));
+    assert!(
+        woke.iter()
+            .all(|view| born.iter().all(|first| first.entity != view.entity))
+    );
+}
+
+/// Alice stands on `victim` in `world` from `now` and strikes until it dies; the time after.
+fn kill(t: &mut Harness, world: WorldId, victim: &MobView, mut now: Instant) -> Instant {
+    let on = Position::new(victim.position[0], victim.position[1], victim.position[2]);
+    t.registry
+        .move_player(SessionId(1), on, Rotation::default())
+        .unwrap();
+    let everyone = |_| true;
+    let died = (0..40).any(|_| {
+        t.registry
+            .strike(SessionId(1), Strike::Ability, None, now, &everyone)
+            .unwrap();
+        now += Duration::from_millis(100);
+        t.registry.tick(now);
+        t.registry
+            .instance(world)
+            .unwrap()
+            .mob(victim.entity)
+            .is_none()
+    });
+    assert!(died, "no kill within forty strikes");
+    now
+}
+
+/// The home and kind of each of `views`, sorted.
+fn homes(views: &[MobView]) -> Vec<([i32; 3], String)> {
+    let mut homes: Vec<([i32; 3], String)> = views
+        .iter()
+        .map(|view| (view.home, view.kind.clone()))
+        .collect();
+    homes.sort();
+    homes
+}
+
+#[test]
+fn a_killed_resident_never_comes_back() {
+    use trove_world::spawner::{SLEEP_AFTER, SPAWN_CHECK};
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    let victim = born.first().expect("a resident").clone();
+    let now = kill(&mut t, world, &victim, start + SPAWN_CHECK * 2);
+    // Away until the others sleep, then back: the others wake, the killed one does not.
+    let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
+    t.registry
+        .move_player(SessionId(1), far, Rotation::default())
+        .unwrap();
+    let later = now + SPAWN_CHECK;
+    residents_over(&mut t, later, 2, &[]);
+    residents_over(&mut t, later + SLEEP_AFTER + SPAWN_CHECK, 2, &[]);
+    t.registry
+        .move_player(SessionId(1), spawn, Rotation::default())
+        .unwrap();
+    let (woke, _) = residents_over(&mut t, later + SLEEP_AFTER * 3, 3, &[]);
+    assert_eq!(woke.len(), born.len() - 1, "{woke:?}");
+    assert!(
+        !woke
+            .iter()
+            .any(|view| view.home == victim.home && view.kind == victim.kind)
+    );
+}
+
+#[test]
+fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() {
+    use trove_world::spawner::SPAWN_CHECK;
+    let adept = ZoneLevel::new(1).unwrap();
+    let mut t = harness();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    let enter = |t: &mut Harness| {
+        t.registry
+            .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+            .unwrap();
+    };
+    enter(&mut t);
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    let victim = born.first().expect("a resident").clone();
+    let now = kill(&mut t, world, &victim, start + SPAWN_CHECK * 2);
+    // troved's timer writes the kill; then troved stops.
+    t.registry.flush_due(&mut t.store, now).unwrap();
+    assert_eq!(
+        t.store.worlds().dead_residents(world).unwrap(),
+        [victim.home]
+    );
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    t.registry.flush_all(&mut t.store).unwrap();
+    let store = std::mem::replace(&mut t.store, Store::open_in_memory().unwrap());
+    drop(t);
+
+    // Started anew on the same database: the same residents but the killed one.
+    let mut t = harness_on(store);
+    assert_eq!(t.registry.tier_world(&mut t.store, adept).unwrap(), world);
+    enter(&mut t);
+    let (woke, _) = residents_over(&mut t, Instant::now(), 2, &[]);
+    let mut alive = homes(&born);
+    alive.retain(|(home, _)| *home != victim.home);
+    assert_eq!(homes(&woke), alive);
+
+    // Made anew from the same seed, the world's columns populate anew, the killed one too.
+    let seed = t.store.worlds().get(world).unwrap().unwrap().seed.unwrap();
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    t.registry
+        .admin_regenerate(&mut t.store, admin(), world, u32::try_from(seed).unwrap())
+        .unwrap();
+    assert!(t.store.worlds().dead_residents(world).unwrap().is_empty());
+    enter(&mut t);
+    let (again, _) = residents_over(&mut t, Instant::now(), 2, &[]);
+    assert_eq!(homes(&again), homes(&born));
+}
+
+#[test]
+fn a_world_reset_brings_the_killed_residents_back() {
+    use trove_world::spawner::{SLEEP_AFTER, SPAWN_CHECK};
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    let first = born.first().expect("a resident").clone();
+    let now = kill(&mut t, world, &first, start + SPAWN_CHECK * 2);
+    t.registry.flush_due(&mut t.store, now).unwrap();
+    // A second kill, not yet written when the reset comes.
+    let second = born.get(1).expect("two residents").clone();
+    let now = kill(&mut t, world, &second, now);
+    t.registry
+        .admin_reset(&mut t.store, admin(), world)
+        .unwrap();
+    t.registry.flush_all(&mut t.store).unwrap();
+    assert!(t.store.worlds().dead_residents(world).unwrap().is_empty());
+    // Away until the others sleep, then back: every resident wakes, the killed ones too.
+    let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
+    t.registry
+        .move_player(SessionId(1), far, Rotation::default())
+        .unwrap();
+    let later = now + SPAWN_CHECK;
+    residents_over(&mut t, later, 2, &[]);
+    residents_over(&mut t, later + SLEEP_AFTER + SPAWN_CHECK, 2, &[]);
+    t.registry
+        .move_player(SessionId(1), spawn, Rotation::default())
+        .unwrap();
+    let (woke, _) = residents_over(&mut t, later + SLEEP_AFTER * 3, 3, &[]);
+    assert_eq!(homes(&woke), homes(&born));
+}
+
+#[test]
+fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_the_cave() {
+    use trove_world::spawner::{SPAWN_CHECK, all_kinds};
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let ground = ground(TierWorld::of_row(&row).unwrap());
+    // A cave open to the sky near the spawn, and a floor well under its ground.
+    let cave = (-400..400)
+        .step_by(3)
+        .flat_map(|x| (-400..400).step_by(3).map(move |z| (x, z)))
+        .find_map(|(x, z)| {
+            if !ground.open(x, z) {
+                return None;
+            }
+            let top = ground.height(x, z);
+            (0..top - 6)
+                .rev()
+                .find(|&y| {
+                    ground.solid(x, y - 1, z)
+                        && !ground.solid(x, y, z)
+                        && !ground.solid(x, y + 1, z)
+                })
+                .map(|y| (x, y, z))
+        });
+    let Some((x, y, z)) = cave else {
+        eprintln!("no open cave in the test world: skipped");
+        return;
+    };
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let floor = Position::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
+    t.registry
+        .move_player(SessionId(1), floor, Rotation::default())
+        .unwrap();
+    let start = Instant::now();
+    let mut born = Vec::new();
+    for check in 0..20 {
+        let now = start + SPAWN_CHECK * check;
+        born.extend(
+            to(&t.registry.tick(now), 1)
+                .into_iter()
+                .filter_map(|event| match event {
+                    WorldEvent::MobSpawned(view) if all_kinds().contains(view.kind.as_str()) => {
+                        Some(view)
+                    }
+                    _ => None,
+                }),
+        );
+    }
+    // The residents near it, each on the ground's top, none down in the cave by it.
+    assert!(!born.is_empty(), "{born:?}");
+    for view in &born {
+        let [bx, _, bz] = view.home;
+        assert!(
+            view.home[1] > ground.height(bx, bz),
+            "on the ground's top: {view:?}"
+        );
+        assert!(view.home[1] > y + 4, "not in the cave: {view:?}");
+    }
+}

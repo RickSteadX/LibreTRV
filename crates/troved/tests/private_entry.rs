@@ -22,7 +22,9 @@ use std::sync::Arc;
 use trove_codec::RawMessage;
 use trove_store::WorldKind;
 use troved::EntryContext;
-use troved::world::content::{CapturedEntryContent, HubEntry, PlayerBuilder, PlayerProfile};
+use troved::world::content::{
+    ATLAS_SERVICE, CapturedEntryContent, HubEntry, PlayerBuilder, PlayerProfile,
+};
 
 /// The knight's wire number: the starter class of troved's configuration by default.
 const KNIGHT: i64 = 0;
@@ -64,6 +66,27 @@ fn report(path: &Path) -> String {
     let entry = HubEntry::new(&file, Arc::new(PlayerBuilder::synthetic()), Some(KNIGHT))
         .unwrap_or_else(|e| panic!("{e}"));
     let _ = writeln!(report, "model: {}", entry.summary());
+    // troved's atlas in the service that held the captured one: its items, by count.
+    for service in entry.services() {
+        let Ok(view) = trove_entity::EntityView::parse(&service.entity) else {
+            continue;
+        };
+        let Some(atlas) = view.component(ATLAS_SERVICE) else {
+            continue;
+        };
+        let items = match atlas.get(0, 0) {
+            Some(trove_entity::Val::Obj(mapping)) => match mapping.get(0, 0) {
+                Some(trove_entity::Val::List(items)) => items.len(),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        let _ = writeln!(
+            report,
+            "the atlas: {items} items, {} notes",
+            atlas.notes().len()
+        );
+    }
 
     let entity = entry.highest_entity_id() + 1;
     let embedded: Vec<u64> = (0..entry.embedded_entities() as u64)
@@ -122,8 +145,8 @@ fn the_report_reads_a_made_up_entry() {
     let report = report(&path);
     for expected in [
         "file: 4 messages (2 map data, 1 world data, 1 after WORLD_READY)",
-        "model: the descriptor, 0 services, 0 notices, no permission state, 0 spawns held typed; \
-         2 messages as captured (0 of a typed kind)",
+        "model: the descriptor, 0 services (no atlas), 0 notices, no permission state, 0 spawns \
+         held typed; 2 messages as captured (0 of a typed kind)",
         "map data #1: 0x0744D098, ",
         "map data: 2 messages, ",
         "world data: 1 messages, ",

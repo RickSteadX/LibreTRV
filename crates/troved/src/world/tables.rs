@@ -94,7 +94,7 @@ pub const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
 /// the two forms of the install's object items (docs/research/s9-map-columns.md section 14): a
 /// crafting station spawned as its world entity `<item>_interactive`, and a decoration spawned
 /// from its own item prefab.
-pub const PLACEHOLDER_OBJECTS: [(&str, &str); 2] = [
+pub const PLACEHOLDER_OBJECTS: [(&str, &str); 3] = [
     (
         "placeable/crafting/placeholder_station",
         "placeable/crafting/placeholder_station_interactive",
@@ -102,6 +102,11 @@ pub const PLACEHOLDER_OBJECTS: [(&str, &str); 2] = [
     (
         "placeable/deco/placeholder_plant",
         "placeable/deco/placeholder_plant",
+    ),
+    // A community chest, whose object keeps its own storage (`trove_world::chests`).
+    (
+        "placeable/placeholder_community_chest",
+        "placeable/chest_community_interactive",
     ),
 ];
 

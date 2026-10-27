@@ -579,6 +579,116 @@ impl fmt::Display for PrefabPath {
     }
 }
 
+/// A collection kind troved fills, as the collection methods name it, with the game's
+/// `KCollectionType` (FACT, the exe's enum; docs/research/gear-items.md section 6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionKindName {
+    /// Mounts (2).
+    Mount,
+    /// Allies (3).
+    Ally,
+    /// Magriders (5).
+    Magrider,
+    /// Flasks (6).
+    Flask,
+    /// Wings (7).
+    Wings,
+    /// Tomes (8).
+    Tome,
+    /// Boats (9).
+    Boat,
+    /// Sails (10).
+    Sail,
+    /// Fishing poles (11).
+    FishingPole,
+    /// The flask's emblems (13).
+    Emblem,
+    /// Badges (14).
+    Badge,
+    /// Auras (15).
+    Aura,
+}
+
+impl CollectionKindName {
+    /// Every kind, in this order.
+    pub const ALL: [Self; 12] = [
+        Self::Mount,
+        Self::Ally,
+        Self::Magrider,
+        Self::Flask,
+        Self::Wings,
+        Self::Tome,
+        Self::Boat,
+        Self::Sail,
+        Self::FishingPole,
+        Self::Emblem,
+        Self::Badge,
+        Self::Aura,
+    ];
+
+    /// The game's `KCollectionType`.
+    #[must_use]
+    pub fn kind(self) -> i64 {
+        match self {
+            Self::Mount => 2,
+            Self::Ally => 3,
+            Self::Magrider => 5,
+            Self::Flask => 6,
+            Self::Wings => 7,
+            Self::Tome => 8,
+            Self::Boat => 9,
+            Self::Sail => 10,
+            Self::FishingPole => 11,
+            Self::Emblem => 13,
+            Self::Badge => 14,
+            Self::Aura => 15,
+        }
+    }
+
+    /// The kind of `KCollectionType` `kind`, when troved fills it.
+    #[must_use]
+    pub fn of(kind: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|name| name.kind() == kind)
+    }
+
+    /// Its name as the wire and trovectl write it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mount => "mount",
+            Self::Ally => "ally",
+            Self::Magrider => "magrider",
+            Self::Flask => "flask",
+            Self::Wings => "wings",
+            Self::Tome => "tome",
+            Self::Boat => "boat",
+            Self::Sail => "sail",
+            Self::FishingPole => "fishing_pole",
+            Self::Emblem => "emblem",
+            Self::Badge => "badge",
+            Self::Aura => "aura",
+        }
+    }
+}
+
+impl std::str::FromStr for CollectionKindName {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|name| name.as_str() == text)
+            .ok_or_else(|| InvalidValue::new("not a collection kind troved fills"))
+    }
+}
+
+impl std::fmt::Display for CollectionKindName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One of a player's containers, as the item methods name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -837,11 +947,53 @@ impl fmt::Display for Emote {
     }
 }
 
+/// Longest item query (`item.search`, trovectl's item arguments), in characters; ours.
+pub const MAX_ITEM_QUERY_CHARS: usize = 100;
+
+/// Words to find an item by (`item.search`): a part of its display name or of its prefab path
+/// (`party hat`, `hat_party`, `equipment/hat_party`), 1 to [`MAX_ITEM_QUERY_CHARS`] characters,
+/// not only spaces, no control characters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ItemQuery(String);
+
+impl ItemQuery {
+    /// Validates an item query.
+    pub fn new(query: impl Into<String>) -> Result<Self, InvalidValue> {
+        let query = query.into();
+        if query.trim().is_empty() || query.chars().count() > MAX_ITEM_QUERY_CHARS {
+            return Err(InvalidValue::new(format!(
+                "an item query has 1 to {MAX_ITEM_QUERY_CHARS} characters, not only spaces"
+            )));
+        }
+        if query.chars().any(char::is_control) {
+            return Err(InvalidValue::new(
+                "an item query contains no control characters",
+            ));
+        }
+        Ok(Self(query))
+    }
+
+    /// The query as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(ItemQuery);
+
+impl fmt::Display for ItemQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Longest style name `puppet.act` `style` takes, in characters; ours.
 pub const MAX_STYLE_CHARS: usize = 160;
 
 /// A style's name, as the game's loot pools name it (`puppet.act` `style`): the blueprint of its
-/// look (`zq_hat[Zq].blueprint`), or a banner's prefab path; 1 to [`MAX_STYLE_CHARS`] printable
+/// look (`zq_hat[Zq].blueprint`), or a banner's prefab path; also a costume's, a skin prefab's
+/// stem (`puppet.act` `costume`); 1 to [`MAX_STYLE_CHARS`] printable
 /// ASCII characters other than a space (the pools' names use `_ - . / [ ] & , \` besides letters
 /// and digits). troved knows which styles exist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1523,6 +1675,13 @@ mod tests {
             assert!(StyleName::new(bad).is_err(), "{bad:?}");
         }
         assert!(StyleName::new("a".repeat(MAX_STYLE_CHARS + 1)).is_err());
+        for good in ["party hat", "hat_party", "equipment/hat_party", "Zq's Hat"] {
+            assert!(ItemQuery::new(good).is_ok(), "{good}");
+        }
+        for bad in ["", "   ", "zq\nhat"] {
+            assert!(ItemQuery::new(bad).is_err(), "{bad:?}");
+        }
+        assert!(ItemQuery::new("a".repeat(MAX_ITEM_QUERY_CHARS + 1)).is_err());
         assert_eq!(
             serde_json::to_value(ContainerName::Chest3).unwrap(),
             json!("chest3")

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use trove_content::Install;
 
 use trove_content::tables::{
-    self, ClassGear, GemTiers, ItemCatalog, LanguageTable, PowerRankTable,
+    self, ClassGear, GemSlots, GemTiers, ItemCatalog, LanguageTable, MasteryTable, PowerRankTable,
 };
 
 use crate::block::BlockCatalog;
@@ -29,6 +29,8 @@ pub struct WorldContent {
     pub items: ItemCatalog,
     /// Each gem tier's highest level ([`GemTiers`]); empty unless given.
     pub gem_tiers: GemTiers,
+    /// The gem slots every class has ([`GemSlots`], `crate::sockets`); empty unless given.
+    pub gem_slots: GemSlots,
     /// Each class's gear table by file stem ([`ClassGear`]): the weapon types it equips
     /// ([`crate::gear`]), its level records and its armor sources ([`crate::stats`]); empty unless
     /// given, when a class equips only what any class does and its level adds its power rank
@@ -37,6 +39,17 @@ pub struct WorldContent {
     /// The power rank of each key ([`PowerRankTable`], [`crate::stats`]); empty unless given,
     /// when every key's power rank is 0.
     pub power_ranks: PowerRankTable,
+    /// The Trove mastery track ([`MasteryTable`], [`crate::progress::Mastery`]; docs/gear-plan.md
+    /// step 9c); empty unless given, when no mastery level gives a power rank.
+    pub mastery: MasteryTable,
+    /// The display names of the items and of the loot pools' looks, by name key, from the
+    /// language table; empty unless given ([`WorldContent::find_items`] then matches prefabs
+    /// alone).
+    pub names: BTreeMap<String, String>,
+    /// What the host knows of each kind of mob by its name (troved: its prefab's attack, body
+    /// and a boss's moves, [`crate::mobs::MobKind`]); empty unless given, when every mob is born
+    /// a plain melee mob.
+    pub mob_kinds: BTreeMap<String, crate::mobs::MobKind>,
 }
 
 impl WorldContent {
@@ -52,9 +65,49 @@ impl WorldContent {
             objects: ObjectCatalog::default(),
             items: ItemCatalog::default(),
             gem_tiers: GemTiers::default(),
+            gem_slots: GemSlots::default(),
             class_gear: BTreeMap::new(),
             power_ranks: PowerRankTable::default(),
+            mastery: MasteryTable::default(),
+            names: BTreeMap::new(),
+            mob_kinds: BTreeMap::new(),
         }
+    }
+
+    /// This content with `kinds` as what it knows of each kind of mob.
+    #[must_use]
+    pub fn with_mob_kinds(mut self, kinds: BTreeMap<String, crate::mobs::MobKind>) -> Self {
+        self.mob_kinds = kinds;
+        self
+    }
+
+    /// The seed of a mob of `kind` of `rank` at zone level `level`: its tier's health, stats and
+    /// swing ([`crate::mobs::TierStats`]) with what is known of its kind.
+    #[must_use]
+    pub fn mob_seed(
+        &self,
+        kind: &str,
+        level: u8,
+        rank: crate::mobs::MobRank,
+    ) -> crate::mobs::MobSeed {
+        let seed = crate::mobs::MobSeed::of_tier(kind, level, rank);
+        match self.mob_kinds.get(kind) {
+            Some(known) => seed.with_kind(known),
+            None => seed,
+        }
+    }
+
+    /// This content with `names` as its display names, by name key.
+    #[must_use]
+    pub fn with_names(mut self, names: BTreeMap<String, String>) -> Self {
+        self.names = names;
+        self
+    }
+
+    /// The display name of the item `def`.
+    #[must_use]
+    pub fn item_name(&self, def: &trove_content::tables::ItemDef) -> Option<&str> {
+        self.names.get(&def.name_key).map(String::as_str)
     }
 
     /// This content with `objects` as its object items.
@@ -78,10 +131,24 @@ impl WorldContent {
         self
     }
 
+    /// This content with `slots` as its gem slots.
+    #[must_use]
+    pub fn with_gem_slots(mut self, slots: GemSlots) -> Self {
+        self.gem_slots = slots;
+        self
+    }
+
     /// This content with `gear` as its classes' gear tables, by file stem.
     #[must_use]
     pub fn with_class_gear(mut self, gear: BTreeMap<String, ClassGear>) -> Self {
         self.class_gear = gear;
+        self
+    }
+
+    /// This content with `mastery` as its Trove mastery track.
+    #[must_use]
+    pub fn with_mastery(mut self, mastery: MasteryTable) -> Self {
+        self.mastery = mastery;
         self
     }
 
@@ -97,9 +164,11 @@ impl WorldContent {
     /// which keeps an object item only when its object's prefab is in the install), the class
     /// table (`prefabs/class/*.binfab`, display names from `languages/<locale>/`) and the item
     /// catalog (every item prefab, [`ItemCatalog::load`]), the gem tiers
-    /// (`prefabs/gems/meta/gem_upgradedata.binfab`, [`GemTiers::load`]), the classes' gear tables
+    /// (`prefabs/gems/meta/gem_upgradedata.binfab`, [`GemTiers::load`]), the gem slots
+    /// (`prefabs/gems/meta/gem_gemuserinfo.binfab`, [`GemSlots::load`]), the classes' gear tables
     /// ([`tables::load_class_gear`]) and the power rank table
-    /// (`prefabs/meta/powerrank.binfab`, [`PowerRankTable::load`]) from the user's install. Only
+    /// (`prefabs/meta/powerrank.binfab`, [`PowerRankTable::load`]) and the Trove mastery track
+    /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]) from the user's install. Only
     /// archive files are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
@@ -111,9 +180,23 @@ impl WorldContent {
             install.entry(&format!("prefabs/{path}.binfab")).is_some()
         });
         let catalog = ItemCatalog::load(install)?;
+        let pools = tables::AppearancePools::load(install)?;
+        let looks = pools
+            .pools
+            .iter()
+            .flat_map(|pool| pool.appearances().map(|look| &look.name_key));
+        let names = catalog
+            .items
+            .iter()
+            .map(|item| &item.name_key)
+            .chain(looks)
+            .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
+            .collect();
         let gem_tiers = GemTiers::load(install)?;
+        let gem_slots = GemSlots::load(install)?;
         let class_gear = tables::load_class_gear(install)?;
         let power_ranks = PowerRankTable::load(install)?;
+        let mastery = MasteryTable::load(install)?;
         tracing::info!(
             palette = blocks.palette_len(),
             blocks = blocks.len(),
@@ -131,8 +214,12 @@ impl WorldContent {
             objects,
             items: catalog,
             gem_tiers,
+            gem_slots,
             class_gear,
             power_ranks,
+            mastery,
+            names,
+            mob_kinds: BTreeMap::new(),
         })
     }
 }

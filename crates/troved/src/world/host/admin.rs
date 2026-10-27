@@ -33,7 +33,7 @@
 //! instance in memory and do not survive a restart.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tracing::{debug, error, warn};
 use trove_content::blueprint::Blueprint;
@@ -42,12 +42,11 @@ use trove_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ProtectedArea, Store, WorldId, WorldKind,
 };
 use trove_world::inventory::{ContainerKind, Inventory};
-use trove_world::worlds::ZoneLevel;
+use trove_world::worlds::{TierRefusal, ZoneLevel};
 use trove_world::{
     Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
-    GrantError, HeldChange, ItemStack, MobAttack, MobSeed, ObjectId, ObjectView, PlayerView,
-    Position, Protection, Ranged, SessionId, StampedCell, TransferDecision, WorldError,
-    WorldTarget,
+    GrantError, HeldChange, ItemStack, MobSeed, ObjectId, ObjectView, PlayerView, Position,
+    Protection, SessionId, StampedCell, TransferDecision, WorldError, WorldTarget,
 };
 
 use super::{Delivery, HostedWorld, WorldHost, block_of};
@@ -175,6 +174,20 @@ pub(crate) enum StampRefusal {
     NothingToTakeBack,
     #[error("the world of the last stamp is not loaded")]
     NotLoaded,
+    #[error("the world refused: {0}")]
+    World(WorldError),
+}
+
+/// Why an admin's `world.place_object` placed nothing.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PlaceRefusal {
+    #[error("no placeable item places that object, and no object of that name is placed by one")]
+    UnknownObject,
+    #[error(
+        "the cell is outside the world, protected, in a cornerstone, holds a block or an object, \
+         or the world holds as many objects as it may"
+    )]
+    Refused,
     #[error("the world refused: {0}")]
     World(WorldError),
 }
@@ -309,28 +322,26 @@ impl WorldHost {
         let Some(prefab) = self.mobs.as_deref().and_then(|mobs| mobs.prefab(mob).ok()) else {
             return Err(unspawnable);
         };
-        // It moves over the blocks with its prefab's box and gravity, and a mob that shoots takes
-        // its range, keep-away, back-away chance and give-up from its prefab's behaviour and the
-        // rest from its shot.
-        let attack = match (mob.shot, prefab.shooter) {
-            (Some(shot), Some(shooter)) => MobAttack::Ranged(Ranged {
-                range: shooter.range,
-                keep_away: shooter.keep_away,
-                back_away: shooter.back_away,
-                give_up: Duration::from_secs_f64(shooter.give_up.max(0.0)),
-                period: shot.period,
-                wind_up: shot.wind_up,
-                speed: f32::from(shot.speed),
-                flight: shot.lifetime + Duration::from_secs(1),
-                walk_slow: shot.walk_slow,
-                cast: shot.cast,
-                cast_slow: shot.cast_slow,
-            }),
-            _ => MobAttack::Melee,
+        // It moves over the blocks with its prefab's box and gravity, attacks as its prefab says
+        // and, a boss, makes its moves (`crate::world::content::mobs::MobCatalog::kinds`).
+        // In an adventure world of a tier, a mob of that tier (`trove_world::mobs::TierStats`, as
+        // the world's own are born).
+        let level = self
+            .registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world))
+            .and_then(trove_world::Instance::adventure_ground)
+            .map(|ground| ground.world().tier.get());
+        let content = self.registry.content();
+        let seed = match (level, content.mob_kinds.get(mob.name)) {
+            (Some(level), _) => {
+                content.mob_seed(mob.name, level, trove_world::mobs::MobRank::Normal)
+            }
+            (None, Some(kind)) => MobSeed::new(mob.name, f64::from(mob.health)).with_kind(kind),
+            (None, None) => MobSeed::new(mob.name, f64::from(mob.health))
+                .with_body(prefab.bounds, prefab.gravity)
+                .with_attack(crate::world::content::attack_of(mob, &prefab)),
         };
-        let seed = MobSeed::new(mob.name, f64::from(mob.health))
-            .with_body(prefab.bounds, prefab.gravity)
-            .with_attack(attack);
         let spawned = self
             .registry
             .spawn_mobs(session, seed, count, Instant::now())
@@ -429,7 +440,11 @@ impl WorldHost {
                 None
             }
         };
-        Ok(HostedWorld { world, spawn })
+        Ok(HostedWorld {
+            dungeon_map: self.entry_dungeon_map(world.id),
+            world,
+            spawn,
+        })
     }
 
     /// `world.tp` within a world: `account`'s player gets `TeleportTo (at)`, as the recall's in the
@@ -447,6 +462,152 @@ impl WorldHost {
             Delivery::Reliable,
         );
         true
+    }
+
+    /// An admin's `world.dungeon_place`: the kit `kit` (a kit's name, or `lair` or `dungeon` for
+    /// one of that kind fit for the biome) placed in the hex of the adventure world `world` that
+    /// holds the column `at`, or without one the first hex two to four rings round the spawn where
+    /// it fits (`trove_world::AdventureGround::with_placed`); stored, then the world, with no
+    /// player in it, loaded again at once. Returns it as it now is and the dungeon placed with
+    /// its ground.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::WorldBusy`] with players in it, [`WorldError::InvalidConfig`] for a world
+    /// that is no adventure world of a tier, a kit unknown, or one that fits nowhere asked; the
+    /// store's error.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn place_dungeon(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        kit: &str,
+        at: Option<[i32; 2]>,
+    ) -> Result<
+        (
+            HostedWorld,
+            Arc<trove_world::dungeons::PlacedDungeon>,
+            Arc<trove_world::AdventureGround>,
+        ),
+        WorldError,
+    > {
+        use trove_world::zones::Hex;
+        let instance = self
+            .registry
+            .instance(world)
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let ground = instance.adventure_ground().ok_or_else(|| {
+            WorldError::InvalidConfig(format!("world {world} is no adventure world of a tier"))
+        })?;
+        if instance.player_count() > 0 {
+            return Err(WorldError::WorldBusy {
+                world,
+                players: instance.player_count(),
+            });
+        }
+        let known = matches!(kit, "lair" | "dungeon")
+            || ground.kits().list().iter().any(|known| known.name == kit);
+        if !known {
+            return Err(WorldError::InvalidConfig(format!(
+                "no dungeon kit is called {kit:?}; `trovectl world dungeon list` shows the kits in use"
+            )));
+        }
+        let fits = |hex: Hex| {
+            let mut placed = ground.placed_kits().clone();
+            placed.insert(hex, kit.to_owned());
+            (*ground)
+                .clone()
+                .with_placed(placed)
+                .dungeon_of(hex)
+                .is_some()
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let hex = match at {
+            Some([x, z]) => {
+                let hex = ground.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5);
+                if !fits(hex) {
+                    return Err(WorldError::InvalidConfig(format!(
+                        "{kit} does not fit in the hex at {x}, {z}: it lies in no biome's land, \
+                         by the spawn, or the kit leaves its hex"
+                    )));
+                }
+                hex
+            }
+            None => (2..=4)
+                .flat_map(|ring| Hex::ORIGIN.ring(ring))
+                .find(|&hex| fits(hex))
+                .ok_or_else(|| {
+                    WorldError::InvalidConfig(format!("{kit} fits in no hex near the spawn"))
+                })?,
+        };
+        store
+            .worlds()
+            .place_dungeon(actor, world, hex.q, hex.r, kit)?;
+        self.registry.unload(store, world)?;
+        let hosted = self.reload(store, world)?;
+        let ground = self
+            .registry
+            .instance(world)
+            .and_then(trove_world::Instance::adventure_ground)
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let dungeon = ground.dungeon_of(hex).ok_or_else(|| {
+            WorldError::InvalidConfig(format!("{kit} was stored but its world does not place it"))
+        })?;
+        Ok((hosted, dungeon, ground))
+    }
+
+    /// An admin's `world.regen` (`trove_world::Registry::admin_regenerate`): the adventure world
+    /// `world`, with no player in it, made anew from `seed` (its block edits and placed objects
+    /// go), loaded again at once with its entry's columns encoded. Returns it as it now is and how
+    /// many edited chunks went.
+    ///
+    /// # Errors
+    ///
+    /// The registry's refusal: players in it ([`WorldError::WorldBusy`]), not an adventure world,
+    /// the store's error.
+    pub(crate) fn regen_world(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        seed: u32,
+    ) -> Result<(HostedWorld, usize), WorldError> {
+        let removed = self.registry.admin_regenerate(store, actor, world, seed)?;
+        Ok((self.reload(store, world)?, removed.removed_chunks))
+    }
+
+    /// The world `world`, unloaded, loaded again at once with its entry's columns encoded: its
+    /// row, spawn and map's dungeons as they now are.
+    fn reload(&mut self, store: &mut Store, world: WorldId) -> Result<HostedWorld, WorldError> {
+        self.registry.load(store, world)?;
+        self.warm_adventure(world);
+        let row = store
+            .worlds()
+            .get(world)?
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let spawn = self
+            .registry
+            .instance(world)
+            .map(|instance| block_of(instance.spawn()));
+        Ok(HostedWorld {
+            dungeon_map: self.entry_dungeon_map(world),
+            world: row,
+            spawn,
+        })
+    }
+
+    /// Whether `account`'s player may enter the adventure world of `tier` by its power rank
+    /// ([`trove_world::Registry::tier_admission`]), asked before the atlas's join of a tier.
+    pub(crate) fn tier_admission(
+        &self,
+        account: AccountId,
+        tier: ZoneLevel,
+    ) -> Result<(), TierRefusal> {
+        let session = self
+            .session_of_account(account)
+            .ok_or(TierRefusal::NotInWorld)?;
+        self.registry.tier_admission(session, tier)
     }
 
     /// A world change's first visit to `tier`: the adventure world the store holds for the tier,
@@ -467,7 +628,11 @@ impl WorldHost {
             .registry
             .instance(id)
             .map(|instance| block_of(instance.spawn()));
-        Ok(HostedWorld { world, spawn })
+        Ok(HostedWorld {
+            dungeon_map: self.entry_dungeon_map(world.id),
+            world,
+            spawn,
+        })
     }
 
     /// `world.create --tier`: creates the adventure world of `tier` from its recipe and `seed`
@@ -494,7 +659,11 @@ impl WorldHost {
                 None
             }
         };
-        Ok(HostedWorld { world, spawn })
+        Ok(HostedWorld {
+            dungeon_map: self.entry_dungeon_map(world.id),
+            world,
+            spawn,
+        })
     }
 
     /// `world.protect`: defines the area and enforces it at once on a loaded world.
@@ -631,6 +800,57 @@ impl WorldHost {
         Ok(change)
     }
 
+    /// Drops `stacks` as loot for `account`'s player at `now` ([`Registry::drop_loot`], `!drop`):
+    /// [`DROP_AHEAD`] blocks ahead of it, its cubes collecting themselves or waiting for its
+    /// `Loot` as trove-world decides; every player of its world is told. Audited as
+    /// [`WorldHost::grant_items`] is, under `inventory.drop`, when anything fell.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] when the account's player is in no world.
+    pub(crate) fn drop_items(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        account: AccountId,
+        stacks: Vec<ItemStack>,
+        note: &str,
+        now: Instant,
+    ) -> Result<trove_world::LootOutcome, WorldError> {
+        let session = self
+            .session_of_account(account)
+            .ok_or(WorldError::UnknownSession(SessionId(0)))?;
+        let world = self
+            .registry
+            .world_of(session)
+            .ok_or(WorldError::UnknownSession(session))?;
+        let (position, yaw) = self
+            .registry
+            .instance(world)
+            .and_then(|instance| instance.player(session))
+            .map(|player| (player.position, player.rotation.yaw))
+            .ok_or(WorldError::UnknownSession(session))?;
+        let at = trove_world::Position::new(
+            position.x + DROP_AHEAD * yaw.sin(),
+            position.y + 0.5,
+            position.z + DROP_AHEAD * yaw.cos(),
+        );
+        let outcome = self.registry.drop_loot(
+            world,
+            trove_world::LootDrop {
+                owner: session,
+                at,
+                items: stacks,
+            },
+            now,
+        )?;
+        self.route(outcome.events.clone(), None);
+        if !(outcome.cubes.is_empty() && outcome.waiting.is_empty()) {
+            audit_items(store, actor, "inventory.drop", account, note);
+        }
+        Ok(outcome)
+    }
+
     /// Takes `count` of the item in slot `at` of `kind` from `account`'s player, its whole stack
     /// without `count` (`inventory.remove`; [`Registry::take_items`]), told and stored as
     /// [`WorldHost::grant_items`] does, and audited the same way.
@@ -736,6 +956,52 @@ impl WorldHost {
             self.send_map(session, vec![change], Delivery::Reliable);
         }
         Some(pos)
+    }
+
+    // ----- objects an admin places --------------------------------------------------------------
+
+    /// `world.place_object`: the object `prefab` names, a placeable item's object or the object
+    /// itself, placed on `cell` of the loaded `world` as the server's, turned by `rotation`
+    /// quarter turns, through the guard a stamp's objects pass and audited the same way
+    /// ([`Registry::admin_place_objects`], `world.place_objects` with `actor`); every player of
+    /// the world is shown it. For what the game's own placement rules refuse a player: a
+    /// community chest is not placed on public worlds (FACT, its item's 0x64 field 4, bit 2,
+    /// `$PlaceableNotOnPublicWorlds`), so it can be tested in the hub.
+    pub(crate) fn place_object_for_admin(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        world: WorldId,
+        prefab: &str,
+        cell: [i32; 3],
+        rotation: u8,
+    ) -> Result<ObjectView, PlaceRefusal> {
+        let objects = &self.registry.content().objects;
+        let spawn = objects
+            .item(prefab)
+            .map(|item| item.spawn.clone())
+            .or_else(|| objects.spawned(prefab).map(str::to_owned))
+            .ok_or(PlaceRefusal::UnknownObject)?;
+        let [x, y, z] = cell;
+        let spec = trove_world::ObjectSpec {
+            path: spawn,
+            cell: BlockPos::new(x, y, z),
+            rotation,
+        };
+        let note = format!("{} at {x}, {y}, {z}", spec.path);
+        let placed = self
+            .registry
+            .admin_place_objects(store, actor, world, &[spec], None, Some(&note))
+            .map_err(PlaceRefusal::World)?;
+        self.route(placed.events, None);
+        let object = placed
+            .placed
+            .into_iter()
+            .next()
+            .ok_or(PlaceRefusal::Refused)?;
+        self.registry.forget_wear(world, object.cell);
+        debug!(world = %world, object = %object.id, "object placed for an admin");
+        Ok(object)
     }
 
     // ----- blueprint stamps (crate::world::stamp) ---------------------------------------------
@@ -928,6 +1194,9 @@ impl WorldHost {
 
 /// Writes the audit row of a change of `account`'s items, after the change: `action` by `actor`,
 /// the account as target, `note` saying what changed (prefabs and counts, never a player's name).
+/// How far ahead of a player `!drop` drops its loot, in blocks (ours: within [`trove_world::loot::LOOT_REACH`]).
+pub(crate) const DROP_AHEAD: f32 = 3.0;
+
 fn audit_items(store: &mut Store, actor: Actor, action: &str, account: AccountId, note: &str) {
     let target = format!("account:{}", account.0);
     let recorded = store.audit().record(

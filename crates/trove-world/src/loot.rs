@@ -1,21 +1,33 @@
 //! Loot: what falls for a player, and how it reaches the player (the gear plan's seam with the
-//! worlds work, docs/gear-plan.md).
+//! worlds work, docs/gear-plan.md steps 8b-2 and 13; docs/research/gear-inventory.md section 5).
 //!
 //! Worlds' drop tables (`trove_world::drops`) decide what a mob, a boss, a chest, an ore or a
 //! plant gives and to whom, as a [`LootDrop`] of [`ItemStack`]s, and hand it to
-//! [`Registry::drop_loot`]. Each stack goes into the owner's inventory at once
-//! ([`crate::Inventory::add`]) and falls as a loot cube (kind 46) that collects itself, the
-//! official form of a mined ore (OBSERVED, docs/research/gear-inventory.md section 5.5): every
-//! player present sees the cube appear where the loot fell and fly to its owner
-//! ([`WorldEvent::LootCollected`]), it goes when its flight is over ([`WorldEvent::LootGone`]),
-//! and the owner gets a "+n" notice of what it gained ([`WorldEvent::LootNoticed`]). Cubes that
-//! wait for their owner to loot them are gear step 13's.
+//! [`Registry::drop_loot`]. Every stack falls as a loot cube (kind 46) at [`LootDrop::at`], owned
+//! by the drop's owner, the one player who may collect it (FACT, `FUN_14076af20`):
+//!
+//! - A stack that collects itself (everything but gear and gems) goes into the owner's inventory
+//!   at once ([`crate::Inventory::add`]) and its cube flies to the owner, the official form of a
+//!   mined ore (OBSERVED, section 5.5): every player present sees the cube appear and fly
+//!   ([`WorldEvent::LootCollected`]).
+//! - Gear and gems, and a stack the inventory has no room for, wait: the cube appears tossed up
+//!   ([`WorldEvent::LootSpawned`]) and stays until its owner loots it ([`Registry::loot`]: the
+//!   client's `Loot (id)` names one cube, `Loot (0)` every cube, within [`LOOT_REACH`], the
+//!   gear among them only from the owner's loot-all rarity up; FACT, `FUN_1408ce690`), then flies
+//!   to it ([`WorldEvent::LootPickedUp`]). Which official cubes waited is OBSERVED only in count
+//!   (57 of S1's 667, 11 of them the own player's, looted 1.75 to 11.75 s after their spawn);
+//!   that gear and gems wait is INFERRED, and so ours. A waiting cube goes after
+//!   [`LOOT_LIFETIME`] (ours) or when its owner leaves the world.
+//!
+//! A cube goes when its flight is over ([`WorldEvent::LootGone`]), and the owner gets a "+n"
+//! notice of what it gained ([`WorldEvent::LootNoticed`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::warn;
+use trove_content::tables::{ItemCatalog, ItemDef};
 use trove_store::WorldId;
 
 use crate::error::WorldError;
@@ -82,8 +94,20 @@ pub const NOTICE_AFTER: Duration = Duration::from_secs(1);
 /// The most items one notice names (OBSERVED: 1 to 5 entries).
 pub const NOTICE_ITEMS: usize = 5;
 
-/// A loot cube that collects itself (entity kind 46, docs/research/gear-inventory.md section 5):
-/// it appears at [`LootCube::at`] holding its item and flies to its owner at once.
+/// How near a cube must be to the player for `Loot` to collect it, in blocks (FACT: the radius
+/// `0x40E00000` of `FUN_1408ce690`).
+pub const LOOT_REACH: f32 = 7.0;
+
+/// How long a cube waits for its owner before it goes; ours (the official lifetime is UNKNOWN).
+pub const LOOT_LIFETIME: Duration = Duration::from_secs(300);
+
+/// The most cubes one world keeps waiting; the oldest goes first beyond it (ours, a bound on what
+/// a drop table or an admin can leave lying).
+pub const MAX_WAITING: usize = 512;
+
+/// A loot cube (entity kind 46, docs/research/gear-inventory.md section 5): it appears at
+/// [`LootCube::at`] holding its item, and flies to its owner at once when it collects itself, or
+/// when the owner loots it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LootCube {
     /// The cube's entity.
@@ -97,14 +121,31 @@ pub struct LootCube {
     pub prefab: String,
     /// How many.
     pub count: u32,
+    /// What the item holds beyond its prefab (a rolled piece's rarity and rolls, a gem's tier),
+    /// which the client reads off the cube for its rarity's effects and its fit (FACT, section
+    /// 5.1).
+    pub data: ItemData,
+    /// Whether it collects itself (its own section's field 7); `false` for one that waits for its
+    /// owner's `Loot`.
+    pub collects_itself: bool,
     /// Where it appears.
     pub at: Position,
     /// The velocity it is thrown up at: the client's own form for a cube it makes, 11 blocks a
     /// second along `(dx, 1, dz)` for a horizontal unit `(dx, dz)` (FACT, `FUN_14076aff0`); the
     /// direction is the cube's own (ours).
     pub toss: [f32; 3],
-    /// Its flight to the owner, in seconds: the distance over [`CUBE_FLIGHT_SPEED`].
+    /// Its flight to the owner, in seconds: the distance over [`CUBE_FLIGHT_SPEED`]; 0 for a cube
+    /// that waits, until it is looted.
     pub flight: f32,
+}
+
+/// A cube waiting for its owner's `Loot` (module docs).
+#[derive(Clone, Debug)]
+struct Waiting {
+    cube: LootCube,
+    owner: SessionId,
+    stack: ItemStack,
+    until: Instant,
 }
 
 /// The cubes in flight and the notices due of one world (crate::instance's tick sends them).
@@ -115,6 +156,8 @@ pub(crate) struct LootClock {
     /// Per player: when its first unnoticed item came, and the items by name key with counts, in
     /// the order they came.
     unnoticed: BTreeMap<SessionId, (Instant, Vec<(String, u32)>)>,
+    /// The cubes waiting for their owners, oldest first.
+    waiting: Vec<Waiting>,
 }
 
 impl LootClock {
@@ -138,17 +181,98 @@ impl LootClock {
         }
     }
 
+    /// `cube` of `stack` waits for its owner `owner` until `until`; the oldest waiting cube goes
+    /// beyond [`MAX_WAITING`], returned so that the players present are told.
+    fn wait(
+        &mut self,
+        cube: LootCube,
+        owner: SessionId,
+        stack: ItemStack,
+        until: Instant,
+    ) -> Option<(EntityId, Position)> {
+        self.waiting.push(Waiting {
+            cube,
+            owner,
+            stack,
+            until,
+        });
+        (self.waiting.len() > MAX_WAITING).then(|| {
+            let oldest = self.waiting.remove(0);
+            (oldest.cube.cube, oldest.cube.at)
+        })
+    }
+
+    /// The waiting cubes of `owner` that `pick` takes, out of the clock, in the order they fell.
+    fn take_waiting(
+        &mut self,
+        owner: SessionId,
+        pick: impl Fn(&LootCube) -> bool,
+    ) -> Vec<(LootCube, ItemStack)> {
+        let (taken, kept): (Vec<_>, Vec<_>) = self
+            .waiting
+            .drain(..)
+            .partition(|waiting| waiting.owner == owner && pick(&waiting.cube));
+        self.waiting = kept;
+        taken
+            .into_iter()
+            .map(|waiting| (waiting.cube, waiting.stack))
+            .collect()
+    }
+
+    /// Puts back a cube [`LootClock::take_waiting`] took that its owner could not hold, in its
+    /// place by age.
+    fn rewait(&mut self, cube: LootCube, owner: SessionId, stack: ItemStack, until: Instant) {
+        let at = self
+            .waiting
+            .iter()
+            .position(|waiting| waiting.until > until)
+            .unwrap_or(self.waiting.len());
+        self.waiting.insert(
+            at,
+            Waiting {
+                cube,
+                owner,
+                stack,
+                until,
+            },
+        );
+    }
+
+    /// When the waiting cube `cube` would have gone.
+    fn waiting_until(&self, cube: EntityId) -> Option<Instant> {
+        self.waiting
+            .iter()
+            .find(|waiting| waiting.cube.cube == cube)
+            .map(|waiting| waiting.until)
+    }
+
+    /// The cubes waiting in this world, oldest first (for a newcomer's view and tests).
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = &LootCube> {
+        self.waiting.iter().map(|waiting| &waiting.cube)
+    }
+
     /// What is due by `now` for the players `present`: each cube whose flight is over goes, to
-    /// every player present ([`WorldEvent::LootGone`]); each player's notice once
+    /// every player present ([`WorldEvent::LootGone`]), and so does each waiting cube whose
+    /// [`LOOT_LIFETIME`] ran out or whose owner is not present; each player's notice once
     /// [`NOTICE_AFTER`] has passed since its first item, [`NOTICE_ITEMS`] items a notice
     /// ([`WorldEvent::LootNoticed`]). A player no longer present loses its notice.
     pub(crate) fn due(&mut self, now: Instant, present: &[SessionId]) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        let (gone, flying): (Vec<_>, Vec<_>) = self
+        let (mut gone, flying): (Vec<_>, Vec<_>) = self
             .flying
             .drain(..)
             .partition(|(until, _, _)| *until <= now);
         self.flying = flying;
+        let (expired, waiting): (Vec<_>, Vec<_>) = self
+            .waiting
+            .drain(..)
+            .partition(|waiting| waiting.until <= now || !present.contains(&waiting.owner));
+        self.waiting = waiting;
+        gone.extend(
+            expired
+                .into_iter()
+                .map(|waiting| (now, waiting.cube.cube, waiting.cube.at)),
+        );
         for (_, cube, at) in gone {
             let event = WorldEvent::LootGone { cube, at };
             events.extend(present.iter().map(|&to| Outgoing::new(to, event.clone())));
@@ -186,41 +310,100 @@ fn toss(cube: EntityId) -> [f32; 3] {
     [dx * scale, scale, dz * scale]
 }
 
-/// What a drop did.
+/// What a drop or a pick-up did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LootOutcome {
     /// For the players present: to every one, [`WorldEvent::LootCollected`] for each stack that
-    /// went in; to the owner, [`crate::WorldEvent::InventoryChanged`] with every slot the drop
-    /// filled; to each other player, the same event with the slots of the containers they are
-    /// shown ([`InventoryUpdate::for_others`]), when there are any.
+    /// went in at once, [`WorldEvent::LootSpawned`] for each cube that waits and
+    /// [`WorldEvent::LootPickedUp`] for each waiting cube looted; to the owner,
+    /// [`crate::WorldEvent::InventoryChanged`] (or [`crate::WorldEvent::EquipmentChanged`]) with
+    /// every slot the items filled; to each other player, the same event with the slots of the
+    /// containers they are shown ([`InventoryUpdate::for_others`]), when there are any.
     pub events: Vec<Outgoing>,
     /// The stacks that went into the owner's inventory, in order.
     pub given: Vec<ItemStack>,
-    /// The stacks that did not, each with the reason: no room, or a prefab the item catalog
-    /// lacks. Until step 13 they are lost (and logged); from then they wait in the world as cubes.
+    /// The stacks that did not go in at once, each with the reason: those of
+    /// [`InventoryRefusal::NoRoom`] wait as cubes ([`LootOutcome::waiting`]), those of a prefab
+    /// the item catalog lacks are lost (and logged).
     pub left: Vec<(ItemStack, InventoryRefusal)>,
-    /// The cubes of the stacks that went in, in order.
+    /// The cubes that flew to the owner, in order: of a drop, the stacks that went in at once; of
+    /// a pick-up, the cubes looted.
     pub cubes: Vec<LootCube>,
+    /// The cubes of a drop that wait for the owner's `Loot`, in order: gear, gems, and what found
+    /// no room.
+    pub waiting: Vec<LootCube>,
+}
+
+impl LootOutcome {
+    fn empty() -> Self {
+        Self {
+            events: Vec::new(),
+            given: Vec::new(),
+            left: Vec::new(),
+            cubes: Vec::new(),
+            waiting: Vec::new(),
+        }
+    }
+}
+
+/// Whether the item `def` waits for its owner's `Loot` rather than collect itself (module docs:
+/// gear and gems; INFERRED).
+fn waits(def: &ItemDef) -> bool {
+    def.gear.is_some() || def.gem.is_some()
+}
+
+/// The rarity the loot-all filter reads of `cube` of `def`: a rolled piece's, else its prefab's.
+fn rarity_of(cube: &LootCube, def: &ItemDef) -> i64 {
+    match &cube.data {
+        ItemData::Gear(gear) => gear.rarity,
+        _ => def.rarity,
+    }
+}
+
+/// The flight time of a cube at `at` to a player standing at `standing`: the distance over
+/// [`CUBE_FLIGHT_SPEED`].
+#[allow(clippy::cast_possible_truncation)]
+fn flight(standing: Position, at: Position) -> f32 {
+    (standing.distance_squared(at).sqrt() as f32) / CUBE_FLIGHT_SPEED
+}
+
+/// The name key of the item `prefab` for its notice: its prefab's 0x62 field 1, else the path.
+fn name_key(items: &ItemCatalog, prefab: &str) -> String {
+    items
+        .get(prefab)
+        .map_or_else(|| prefab.to_owned(), |item| item.name_key.clone())
+}
+
+/// Which waiting cubes a `Loot` names ([`Registry::loot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LootPick {
+    /// `Loot (id)`: the one cube of that entity.
+    One(EntityId),
+    /// `Loot (0)`: every cube in reach, gear only from the loot-all rarity up (the player's own
+    /// section field 28, which `SetMinLootAllRarity` sets; FACT, section 5.3).
+    All {
+        /// The lowest rarity of gear it takes.
+        min_rarity: i64,
+    },
 }
 
 impl Registry {
-    /// Gives `drop` to its owner in `world`, at `now`: each stack goes into the owner's inventory
-    /// in turn, all of it or nothing ([`crate::Inventory::add`]: into the container its category
-    /// names, onto a stack of the same item first), and the outcome says which went and what the
-    /// players present are told. The registry writes the change to the store at its next flush
+    /// Gives `drop` to its owner in `world`, at `now` (module docs): each stack that collects
+    /// itself goes into the owner's inventory in turn, all of it or nothing
+    /// ([`crate::Inventory::add`]: into the container its category names, onto a stack of the same
+    /// item first), its cube flying to the owner; gear, gems and a stack without room wait as
+    /// cubes for the owner's [`Registry::loot`]. The outcome says which went, which wait and what
+    /// the players present are told. The registry writes the change to the store at its next flush
     /// ([`Registry::flush_due`]).
     ///
-    /// Each stack that went in falls as a cube at [`LootDrop::at`] that flies to its owner at once
-    /// ([`LootCube`]): every player present is told ([`WorldEvent::LootCollected`]), the cube goes
-    /// when its flight is over and the owner's notice follows, which the world's tick sends
-    /// ([`Registry::tick`]), `now` timing both.
+    /// Each cube that flies goes when its flight is over and the owner's notice follows, which
+    /// the world's tick sends ([`Registry::tick`]), `now` timing both; a waiting cube goes after
+    /// [`LOOT_LIFETIME`] or when its owner leaves the world.
     ///
-    /// The contract for worlds' drop tables, which holds from step 13 on as well: call it when the
-    /// source gives its loot (a mob or a boss at its death, a chest or an ore when it breaks), with
-    /// stacks of prefabs the item catalog has; send [`LootOutcome::events`] like any other events;
-    /// the call never fails for a stack, which is reported in [`LootOutcome::left`] instead. From
-    /// step 13 the items that do not collect themselves wait as cubes at [`LootDrop::at`] until
-    /// the owner loots them, so their inventory events come at the pick-up rather than here.
+    /// The contract for worlds' drop tables: call it when the source gives its loot (a mob or a
+    /// boss at its death, a chest or an ore when it breaks), with stacks of prefabs the item
+    /// catalog has; send [`LootOutcome::events`] like any other events; the call never fails for a
+    /// stack, which is reported in [`LootOutcome::left`] instead.
     ///
     /// # Errors
     ///
@@ -232,7 +415,8 @@ impl Registry {
         drop: LootDrop,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        let (account, update, given, left, cubes, mut events) = {
+        let mut outcome = LootOutcome::empty();
+        let (account, update) = {
             let instance = self
                 .instance_mut(world)
                 .ok_or(WorldError::UnknownWorld(world))?;
@@ -243,64 +427,182 @@ impl Registry {
                 .ok_or(WorldError::UnknownSession(drop.owner))?;
             let (account, owner, standing) = (player.account, player.entity, player.position);
             let mut update = InventoryUpdate::default();
-            let mut given = Vec::new();
-            let mut left = Vec::new();
-            let mut cubes = Vec::new();
+            let mut waiting = Vec::new();
             for stack in drop.items {
-                match player.inventory.add(&stack, &content.items, &ids) {
-                    Ok(change) => {
-                        update.merge(change);
-                        let cube = ids.next();
-                        #[allow(clippy::cast_possible_truncation)]
-                        let flight =
-                            (standing.distance_squared(drop.at).sqrt() as f32) / CUBE_FLIGHT_SPEED;
-                        cubes.push(LootCube {
-                            cube,
-                            item: ids.next(),
-                            owner,
-                            prefab: stack.prefab.clone(),
-                            count: stack.count,
-                            at: drop.at,
-                            toss: toss(cube),
-                            flight,
-                        });
-                        given.push(stack);
-                    }
-                    Err(refusal) => {
-                        warn!(
-                            world = %world,
-                            session = %drop.owner,
-                            prefab = %stack.prefab,
-                            count = stack.count,
-                            %refusal,
-                            "loot did not go into its owner's inventory and is lost"
-                        );
-                        left.push((stack, refusal));
+                let Some(def) = content.items.get(&stack.prefab) else {
+                    warn!(
+                        world = %world,
+                        session = %drop.owner,
+                        prefab = %stack.prefab,
+                        count = stack.count,
+                        "loot of an item the catalog lacks is lost"
+                    );
+                    outcome.left.push((stack, InventoryRefusal::UnknownItem));
+                    continue;
+                };
+                let cube = ids.next();
+                let mut made = LootCube {
+                    cube,
+                    item: ids.next(),
+                    owner,
+                    prefab: stack.prefab.clone(),
+                    count: stack.count,
+                    data: stack.data.clone(),
+                    collects_itself: false,
+                    at: drop.at,
+                    toss: toss(cube),
+                    flight: 0.0,
+                };
+                if !waits(def) {
+                    match player.inventory.add(&stack, &content.items, &ids) {
+                        Ok(change) => {
+                            update.merge(change);
+                            made.collects_itself = true;
+                            made.flight = flight(standing, drop.at);
+                            outcome.cubes.push(made);
+                            outcome.given.push(stack);
+                            continue;
+                        }
+                        Err(refusal) => outcome.left.push((stack.clone(), refusal)),
                     }
                 }
+                waiting.push((made, stack));
             }
-            let mut events = Vec::new();
-            for cube in &cubes {
+            for cube in &outcome.cubes {
                 let until = now + Duration::from_secs_f32(cube.flight);
                 instance.loot_clock().fly(cube.cube, cube.at, until);
-                let name_key = content
-                    .items
-                    .get(&cube.prefab)
-                    .map_or_else(|| cube.prefab.clone(), |item| item.name_key.clone());
-                instance
-                    .loot_clock()
-                    .notice(drop.owner, name_key, cube.count, now);
-                events.extend(instance.to_all(&WorldEvent::LootCollected(cube.clone())));
+                instance.loot_clock().notice(
+                    drop.owner,
+                    name_key(&content.items, &cube.prefab),
+                    cube.count,
+                    now,
+                );
+                let told = instance.to_all(&WorldEvent::LootCollected(cube.clone()));
+                outcome.events.extend(told);
             }
-            (account, update, given, left, cubes, events)
+            for (cube, stack) in waiting {
+                let told = instance.to_all(&WorldEvent::LootSpawned(cube.clone()));
+                outcome.events.extend(told);
+                outcome.waiting.push(cube.clone());
+                let pushed_out =
+                    instance
+                        .loot_clock()
+                        .wait(cube, drop.owner, stack, now + LOOT_LIFETIME);
+                if let Some((gone, at)) = pushed_out {
+                    let told = instance.to_all(&WorldEvent::LootGone { cube: gone, at });
+                    outcome.events.extend(told);
+                }
+            }
+            (account, update)
         };
         self.note_inventory(account, &update, None);
-        events.extend(self.gear_outcome(drop.owner, update, &[]));
-        Ok(LootOutcome {
-            events,
-            given,
-            left,
-            cubes,
-        })
+        outcome
+            .events
+            .extend(self.gear_outcome(drop.owner, update, &[]));
+        Ok(outcome)
+    }
+
+    /// The player of `session` loots at `now` the waiting cubes `pick` names that it owns within
+    /// [`LOOT_REACH`] (module docs; FACT, `FUN_1408ce690`, `FUN_14076af20`): each goes into its
+    /// inventory in turn, all of it or nothing, flies to it ([`WorldEvent::LootPickedUp`] to every
+    /// player present), goes when its flight is over and joins the owner's notice; the
+    /// inventory's change follows as a drop's does. A cube the inventory has no room for stays.
+    /// Nothing to loot is an empty outcome: the client asks only when something fits (FACT,
+    /// `FUN_140490f80`), so a refusal has no answer.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn loot(
+        &mut self,
+        session: SessionId,
+        pick: LootPick,
+        now: Instant,
+    ) -> Result<LootOutcome, WorldError> {
+        let mut outcome = LootOutcome::empty();
+        let (account, update) = {
+            let instance = self.located_mut(session)?;
+            let content = Arc::clone(instance.content());
+            let ids = instance.ids().clone();
+            let (owner, standing) = {
+                let player = instance
+                    .player(session)
+                    .ok_or(WorldError::UnknownSession(session))?;
+                (player.entity, player.position)
+            };
+            let near = |cube: &LootCube| {
+                standing.distance_squared(cube.at).sqrt() <= f64::from(LOOT_REACH)
+            };
+            let taken = instance.loot_clock().take_waiting(session, |cube| {
+                near(cube)
+                    && match pick {
+                        LootPick::One(entity) => cube.cube == entity,
+                        LootPick::All { min_rarity } => {
+                            content.items.get(&cube.prefab).is_none_or(|def| {
+                                def.gear.is_none() || rarity_of(cube, def) >= min_rarity
+                            })
+                        }
+                    }
+            });
+            let mut update = InventoryUpdate::default();
+            let mut kept = Vec::new();
+            let account = {
+                let player = instance
+                    .player_mut(session)
+                    .ok_or(WorldError::UnknownSession(session))?;
+                for (mut cube, stack) in taken {
+                    match player.inventory.add(&stack, &content.items, &ids) {
+                        Ok(change) => {
+                            update.merge(change);
+                            cube.flight = flight(standing, cube.at);
+                            outcome.given.push(stack);
+                            outcome.cubes.push(cube);
+                        }
+                        Err(refusal) => {
+                            outcome.left.push((stack.clone(), refusal));
+                            kept.push((cube, stack));
+                        }
+                    }
+                }
+                player.account
+            };
+            for (cube, stack) in kept {
+                let until = instance
+                    .loot_clock()
+                    .waiting_until(cube.cube)
+                    .unwrap_or(now + LOOT_LIFETIME);
+                instance.loot_clock().rewait(cube, session, stack, until);
+            }
+            for cube in &outcome.cubes {
+                let until = now + Duration::from_secs_f32(cube.flight);
+                instance.loot_clock().fly(cube.cube, cube.at, until);
+                instance.loot_clock().notice(
+                    session,
+                    name_key(&content.items, &cube.prefab),
+                    cube.count,
+                    now,
+                );
+                let told = instance.to_all(&WorldEvent::LootPickedUp {
+                    cube: cube.cube,
+                    collector: owner,
+                    flight: cube.flight,
+                });
+                outcome.events.extend(told);
+            }
+            (account, update)
+        };
+        self.note_inventory(account, &update, None);
+        outcome
+            .events
+            .extend(self.gear_outcome(session, update, &[]));
+        Ok(outcome)
+    }
+
+    /// The cubes waiting for their owners in `world`, oldest first; none for a world not loaded.
+    #[must_use]
+    pub fn waiting_loot(&self, world: WorldId) -> Vec<LootCube> {
+        self.instance(world)
+            .map(|instance| instance.loot_waiting().cloned().collect())
+            .unwrap_or_default()
     }
 }

@@ -41,6 +41,17 @@ pub enum Val {
     Obj(Obj),
     /// `array`, `objectarray` and `formatstring` fields: elements of one kind.
     List(Vec<Val>),
+    /// `array` and `objectarray` fields inside a changed object (a map entry patched in place):
+    /// only the elements named, each read into the element the client holds, the vector resized
+    /// to `count` first, no reset of the others (FACT, the vector readers' sparse form,
+    /// docs/research/protocol-map/encoding.md section 3.1). [`Val::List`] there resets every
+    /// element to its defaults before reading them.
+    Elements {
+        /// The vector's count after the change.
+        count: u64,
+        /// Index and element, in rising index order, each below `count`.
+        items: Vec<(u64, Val)>,
+    },
     /// `map` fields (and `bigmap` written in the map form): int keys.
     Map(Vec<(u64, Val)>),
     /// `stringmap` fields.
@@ -105,8 +116,10 @@ fn patch_payload(changes: &[(u64, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// The payload of a [`Val::Prefab`]: `00`, the path's uleb length and bytes, the zigzag id, then
-/// the overrides framed as an update's components, `[uleb wire][uleb length][body]`.
-fn prefab_payload(path: &str, id: i64, overrides: &[(u64, Vec<u8>)]) -> Vec<u8> {
+/// the overrides framed as an update's components, `[uleb wire][uleb length][body]`; public for a
+/// pointer written outside a schema body (a loot cube's item, troved's `protocol::loot`).
+#[must_use]
+pub fn prefab_payload(path: &str, id: i64, overrides: &[(u64, Vec<u8>)]) -> Vec<u8> {
     let mut payload = vec![0x00];
     write_uleb(path.len() as u64, &mut payload);
     payload.extend_from_slice(path.as_bytes());
@@ -430,6 +443,18 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
             }
             check_elements(field, items.iter(), at)
         }
+        (T::Array | T::Objectarray, Val::Elements { count, items }) => {
+            if items.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+                || items.last().is_some_and(|(index, _)| index >= count)
+            {
+                return Err(BuildError::BadElements {
+                    at: at.to_owned(),
+                    num,
+                    why: "the indexes are not rising below the count",
+                });
+            }
+            check_elements(field, items.iter().map(|(_, v)| v), at)
+        }
         (T::Map | T::Bigmap, Val::Map(entries)) => {
             check_elements(field, entries.iter().map(|(_, v)| v), at)
         }
@@ -560,6 +585,7 @@ fn kind_name(value: &Val) -> &'static str {
         Val::Ints(_) => "ints",
         Val::Obj(_) => "an object",
         Val::List(_) => "a list",
+        Val::Elements { .. } => "elements",
         Val::Map(_) => "a map",
         Val::StrMap(_) => "a string map",
         Val::Null | Val::Entity(_) | Val::Prefab { .. } | Val::Patch { .. } => "a pointer",
@@ -586,6 +612,7 @@ impl<'v> Payloads<'v> {
                 Val::Patch { changes } => out.push((value, patch_payload(changes))),
                 Val::Obj(obj) => stack.extend(obj.sections.iter().flatten().map(|(_, v)| v)),
                 Val::List(items) => stack.extend(items),
+                Val::Elements { items, .. } => stack.extend(items.iter().map(|(_, v)| v)),
                 Val::Map(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
                 Val::StrMap(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
                 _ => {}
@@ -667,6 +694,14 @@ pub(crate) fn tree<'a>(
                 .collect(),
             element: element_tag(items.first(), expect, payloads),
             header_extra: 0,
+        },
+        Val::Elements { count, items } => Value::VectorDelta {
+            count: *count,
+            entries: items
+                .iter()
+                .map(|(index, item)| (*index, tree(item, element, payloads)))
+                .collect(),
+            element: element_tag(items.first().map(|(_, v)| v), expect, payloads),
         },
         Val::Map(entries) => Value::Map {
             entries: entries

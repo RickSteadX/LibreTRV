@@ -54,6 +54,7 @@ fn hat(path: &str, rarity: i64) -> ItemDef {
             level: 0,
             rolls: vec![StatRoll {
                 stat: 2,
+                op: 1,
                 boosts: 0,
                 value: 0.0,
                 top: 0.0,
@@ -142,9 +143,13 @@ async fn grant(
         admin
             .call(&Request::GearGrant(GearGrantParams {
                 account: AccountRef::Id(AccountId(id)),
-                prefab: PrefabPath::new(prefab).unwrap(),
-                rarity,
-                level: 0,
+                prefab: Some(PrefabPath::new(prefab).unwrap()),
+                item_type: None,
+                rarity: Some(rarity),
+                level: Some(0),
+                stats: Vec::new(),
+                style: None,
+                unchecked: false,
             }))
             .await
             .unwrap(),
@@ -176,6 +181,7 @@ async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
     let granted = grant(&mut admin, id, HAT, 0).await;
     assert_eq!(granted.slots[0].container, ContainerName::Bag);
     let bag_slot = i64::from(granted.slots[0].slot);
+    let asked = std::time::Instant::now();
     session
         .send_net_event(&equip_event("EquipItem", bag_slot))
         .await
@@ -184,6 +190,8 @@ async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
         !equipment_updates(&tap, own).is_empty()
     })
     .await;
+    // Not in the frame of the client's item tooltip (docs/research/client-crashes.md section 8).
+    assert!(asked.elapsed() >= troved::world::EQUIP_ANSWER_DELAY);
     let run = equipment_updates(&tap, own).pop().unwrap();
     let update = UpdateView::parse(&run).unwrap();
     let wires: Vec<u64> = update.components().iter().map(|c| c.wire()).collect();

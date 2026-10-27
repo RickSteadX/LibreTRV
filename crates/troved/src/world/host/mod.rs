@@ -126,11 +126,13 @@ use std::time::Instant;
 
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::Modifier;
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
 };
 use trove_world::adventure::Decorations;
+use trove_world::attack::{AttackReach, TRAMPLE};
+use trove_world::combat::MeleeReach;
+use trove_world::dungeons::Kits;
 use trove_world::inventory::{ContainerKind, resolve_global};
 use trove_world::wear::BlockTool;
 use trove_world::worlds::TierWorld;
@@ -143,7 +145,7 @@ use trove_world::{
 };
 
 use crate::protocol;
-use crate::world::actions::WorldClock;
+use crate::world::actions::{PlannedSwing, SwingHit, SwingPlan, WorldClock};
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
@@ -152,9 +154,11 @@ use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
 
 mod admin;
+mod collections;
 mod encode;
 mod mapdata;
 mod outbox;
+mod progress;
 
 use admin::LastStamp;
 pub(crate) use admin::{
@@ -165,6 +169,9 @@ pub(crate) use encode::class_switch_update;
 pub(crate) use mapdata::MapStream;
 pub(crate) use outbox::{
     Delivery, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Pushed, map_outbox, outbox,
+};
+pub(crate) use progress::{
+    MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal, STAFF_PRIVILEGE,
 };
 
 /// Most movement ticks of one session waiting for the store thread; ours.
@@ -279,6 +286,8 @@ pub(crate) struct AdventureGrounds {
     pub(crate) template: ShellTemplate,
     /// The install's decorations; none on content without them.
     pub(crate) decorations: Arc<Decorations>,
+    /// The dungeon kits its ground places; none on content without them.
+    pub(crate) dungeons: Kits,
     /// Its columns past the entry's go to a player as it walks, within this radius.
     pub(crate) stream: StreamSettings,
 }
@@ -290,6 +299,7 @@ impl AdventureGrounds {
         Self {
             template: ShellTemplate::blank(),
             decorations: Arc::new(Decorations::default()),
+            dungeons: Kits::none(),
             stream: StreamSettings::default(),
         }
     }
@@ -300,10 +310,17 @@ impl AdventureGrounds {
     pub(crate) fn terrain(
         &self,
         world: TierWorld,
+        placed: &[trove_store::PlacedDungeonRow],
         blocks: &BlockCatalog,
     ) -> Result<ColumnTerrain, WorldError> {
         let ground = AdventureGround::new(world, self.template.clone())?
-            .with_decorations(Arc::clone(&self.decorations));
+            .with_decorations(Arc::clone(&self.decorations))
+            .with_dungeons(self.dungeons.clone())
+            .with_placed(
+                placed
+                    .iter()
+                    .map(|row| (trove_world::zones::Hex::new(row.q, row.r), row.kit.clone())),
+            );
         let spawn = ground.spawn_column();
         let set = ColumnSet::adventure(ground, columns::adventure_entry(spawn))?;
         ColumnTerrain::from_set(set, blocks, spawn)
@@ -316,6 +333,9 @@ impl AdventureGrounds {
 pub(crate) struct HostedWorld {
     pub(crate) world: World,
     pub(crate) spawn: Option<[i32; 3]>,
+    /// For an adventure world of a tier, its map's dungeons as its entry lists them
+    /// ([`WorldHost::entry_dungeon_map`]).
+    pub(crate) dungeon_map: Option<Vec<u8>>,
 }
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's chosen collectables:
@@ -330,6 +350,18 @@ pub(crate) const STYLES_KEY: &str = "styles";
 /// Each class's styles by item type ([`PlayerProfile::styles`]).
 type Styles = BTreeMap<i64, BTreeMap<i64, String>>;
 
+/// The key of `profile_meta`'s `extra` under which troved keeps a player's loot-all rarity, an
+/// integer (`SetMinLootAllRarity`, `WorldHost::set_loot_all_rarity`).
+pub(crate) const LOOT_RARITY_KEY: &str = "loot_all_rarity";
+
+/// The key of `profile_meta`'s `extra` under which troved keeps a player's costumes: an object
+/// from the class wire number (as text) to the skin's stem (`WorldHost::costume`).
+pub(crate) const COSTUMES_KEY: &str = "costumes";
+
+/// The key of `profile_meta`'s `extra` under which troved keeps a player's secondary skins: an
+/// object from the class wire number (as text) to the list of their stems (`WorldHost::costume`).
+pub(crate) const SECONDARY_SKINS_KEY: &str = "secondary_skins";
+
 /// `profile`, whose active class is at `progress` after a level up of `levels`, as it was before:
 /// that class at the level it came from ([`HubEntry::changes`] lays both out).
 pub(crate) fn before_level_up(
@@ -340,10 +372,7 @@ pub(crate) fn before_level_up(
     let mut before = profile.clone();
     before.progress.insert(
         profile.active_class,
-        Progress {
-            level: progress.level.saturating_sub(levels),
-            xp: 0,
-        },
+        Progress::at(progress.level.saturating_sub(levels), 0),
     );
     before
 }
@@ -367,6 +396,20 @@ pub(crate) enum StyleRefusal {
     #[error("no style of that name")]
     Unknown,
     #[error("the style's item type hangs on no part of the player's class")]
+    NotForClass,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Why a costume or a secondary skin was not put on or taken off ([`WorldHost::costume`]).
+/// Messages hold no name.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CostumeRefusal {
+    #[error("the player is in no world")]
+    NotInWorld,
+    #[error("no costume or secondary skin of that name")]
+    Unknown,
+    #[error("the costume is another class's")]
     NotForClass,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -420,6 +463,29 @@ pub(crate) struct Listeners {
 pub(crate) use trove_world::Strike;
 
 /// A player in a world, as the host tracks it.
+/// A player's last melee swing on a bone ([`WorldHost::melee_of`]).
+#[derive(Debug, Clone, PartialEq)]
+struct LastSwing {
+    /// The ability prefab whose swings it played.
+    ability: String,
+    /// Which of them.
+    variant: usize,
+    /// When it began.
+    began: Instant,
+    /// How fast its animation played ([`WorldHost::attack_rate`]).
+    rate: f32,
+}
+
+impl LastSwing {
+    /// How far into its animation it is at `now`, in seconds at speed 1.
+    fn elapsed(&self, now: Instant) -> f32 {
+        now.saturating_duration_since(self.began).as_secs_f32() * self.rate
+    }
+}
+
+/// The attack speed stat, `AttackSpeed` (FACT, the stat names of `FUN_140873600`).
+const ATTACK_SPEED: usize = 15;
+
 struct Member {
     account: AccountId,
     entity: EntityId,
@@ -451,6 +517,8 @@ struct Member {
     level_up_ids: Option<OwnIds>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
     shown_name: Option<String>,
+    /// Its last melee swing on a bone ([`WorldHost::melee_of`]).
+    swing: Option<LastSwing>,
     /// The collectables it chose, by kind, as the store keeps them ([`COLLECTIONS_KEY`]): read
     /// at the join and kept with each choice, so that its own entity and the others' view of it
     /// hold the same ones.
@@ -459,9 +527,27 @@ struct Member {
     styles: Styles,
     /// Its weapon slot's hide mask, as its client last set it ([`WorldHost::hide_weapon`]).
     weapon_hidden: i64,
+    /// The costume it chose per class, as the store keeps them ([`COSTUMES_KEY`]).
+    costumes: BTreeMap<i64, String>,
+    /// The secondary skins it put on per class, as the store keeps them
+    /// ([`SECONDARY_SKINS_KEY`]).
+    secondary: BTreeMap<i64, Vec<String>>,
     /// Its look as its own client and the others were last told it (`crate::world::content`'s look
     /// of gear): what an equip's look is told against ([`WorldHost::keep_look`]).
     look: Option<Look>,
+    /// Its Trove mastery, as the store keeps it (`progress::MASTERY_KEY`; docs/gear-plan.md step
+    /// 9c).
+    mastery: trove_world::progress::Mastery,
+    /// Its loot-all rarity, as the store keeps it ([`LOOT_RARITY_KEY`]): `Loot (0)` takes gear
+    /// from it up.
+    loot_rarity: i64,
+    /// Its privilege level, as the store keeps it (`progress::PRIVILEGE_KEY`); 0 a player's.
+    privilege: i64,
+    /// The community chest whose window it opened last ([`WorldHost::world_interaction`]): the
+    /// one its moves on the world's `gmworldinventory` service go to.
+    open_chest: Option<EntityId>,
+    /// The collectables an admin took away from its account (`collections::UNOWNED_KEY`).
+    unowned: std::collections::BTreeSet<String>,
 }
 
 /// trove-world's registry and troved's delivery around it (module docs).
@@ -474,8 +560,6 @@ pub(crate) struct WorldHost {
     /// The maximum health the players get at their entry, in their seeds' base stats (module
     /// docs); their stats' modifiers add to it ([`trove_world::stats`]).
     player_health: f64,
-    /// The collection bonuses every player's seed carries ([`collection_bonuses`]).
-    bonuses: Vec<Modifier>,
     /// The hub when its terrain is the entry's map columns (module docs): the world whose columns
     /// trove-world streams and sends again after a protection switch, and whose entry's map data
     /// the host encodes for the map-data connections ([`WorldHost::entry_map_data`]).
@@ -519,23 +603,62 @@ pub(crate) enum EquipRequest {
     Remove,
 }
 
-/// The modifiers of the collection bonuses every built player has: those of each collectable the
-/// builder gives every player that carries one ([`crate::world::content::PlayerBuilder::owned`],
-/// [`trove_world::stats::collection_modifiers`]), in the builder's order.
-fn collection_bonuses(entry: &HubEntry, content: &WorldContent) -> Vec<Modifier> {
-    entry
-        .players()
-        .owned()
-        .filter_map(|path| content.items.get(path)?.collection_bonus.as_ref())
-        .filter(|bonus| !bonus.is_empty())
-        .flat_map(|bonus| trove_world::stats::collection_modifiers(bonus, &content.power_ranks))
-        .collect()
+/// A request of the gem window, on the gems component 0x2D6 (`trove_world::sockets`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GemRequest {
+    /// `Equip (gem slot, source slot, source container)`.
+    Socket {
+        /// The active class's gem slot, 0 to 11.
+        index: i64,
+        /// The gem's slot in its container.
+        slot: i64,
+        /// The container's registry index.
+        container: i64,
+    },
+    /// `Unequip (gem slot, gem entity, keep, target slot)`.
+    Remove {
+        /// The active class's gem slot, 0 to 11.
+        index: i64,
+        /// The gem's entity id.
+        gem: i64,
+        /// Whether the gem goes to the bag (else it is destroyed).
+        keep: bool,
+        /// The bag slot it goes to, when that is free.
+        target: i64,
+    },
 }
+
+/// The world service whose `ServiceInventory` the client's community chest window uses
+/// ([`WorldHost::chest_service`]; OBSERVED, the hub's entry and the rig).
+const CHEST_SERVICE: &str = "gmworldinventory";
+
+/// Whether a placed object of prefab `path` is a chest whose window the client opens: the
+/// personal chest (FACT, the install's one prefab with 0xF0) or a community chest
+/// (`trove_world::chests`).
+fn is_chest(path: &str) -> bool {
+    path.eq_ignore_ascii_case(PERSONAL_CHEST) || trove_world::chests::is_community_chest(path)
+}
+
+/// The personal chest's prefab (FACT, the install: the only prefab with component 0xF0, which
+/// names PersonalChest1).
+const PERSONAL_CHEST: &str = "placeable/chest_personal_basic_interactive";
 
 /// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
 /// range, which trove-world never lets a player reach).
 fn block_of(position: Position) -> [i32; 3] {
     position.block().map_or([0, 0, 0], BlockPos::to_array)
+}
+
+/// The world map's dungeons of the loaded adventure world `world` ([`WorldHost::entry_dungeon_map`]).
+fn dungeon_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
+    let ground = registry.instance(world)?.adventure_ground()?;
+    let mapped: Vec<_> = ground
+        .mapped_dungeons()
+        .into_iter()
+        .map(|(hex, dungeon)| (hex, dungeon.kind(), dungeon.origin))
+        .collect();
+    info!(world = %world, dungeons = mapped.len(), "the world map lists the world's dungeons");
+    Some(crate::world::content::dungeon_map_body(&mapped))
 }
 
 /// The player entity an event is about, if it is about one.
@@ -555,7 +678,8 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         WorldEvent::InventoryChanged { player, .. }
         | WorldEvent::EquipmentChanged { player, .. }
         | WorldEvent::StatsChanged { player, .. } => Some(player.0),
-        WorldEvent::LootCollected(cube) => Some(cube.owner.0),
+        WorldEvent::LootCollected(cube) | WorldEvent::LootSpawned(cube) => Some(cube.owner.0),
+        WorldEvent::LootPickedUp { collector, .. } => Some(collector.0),
         _ => None,
     }
 }
@@ -579,6 +703,8 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::PlayerRespawned { .. } => "player respawned",
         WorldEvent::InventoryChanged { .. } => "inventory changed",
         WorldEvent::LootCollected(_) => "loot collected",
+        WorldEvent::LootSpawned(_) => "loot spawned",
+        WorldEvent::LootPickedUp { .. } => "loot picked up",
         WorldEvent::LootGone { .. } => "loot gone",
         WorldEvent::LootNoticed { .. } => "loot noticed",
         WorldEvent::EquipmentChanged { .. } => "equipment changed",
@@ -688,7 +814,7 @@ impl WorldHost {
                 return factory.setup(spec);
             };
             let mut setup = tiered.setup(spec)?;
-            setup.generator = Box::new(adventure.terrain(world, &content.blocks)?);
+            setup.generator = Box::new(adventure.terrain(world, spec.placed, &content.blocks)?);
             let (min, max) = columns::ADVENTURE_STREAM_BOUNDS;
             setup.config.bounds = Aabb::from_corners(min, max);
             setup.config.column_views = true;
@@ -709,7 +835,6 @@ impl WorldHost {
                 .filter_map(|(wire, class)| Some((class, usize::try_from(wire).ok()?)))
                 .collect(),
         );
-        let bonuses = collection_bonuses(&entry, registry.content());
         let hub = registry.ensure_hub(store)?;
         let mut worlds = Vec::new();
         let mut tier_worlds = Vec::new();
@@ -733,7 +858,12 @@ impl WorldHost {
                     None
                 }
             };
-            worlds.push(HostedWorld { world, spawn });
+            let dungeon_map = dungeon_map_of(&registry, world.id);
+            worlds.push(HostedWorld {
+                world,
+                spawn,
+                dungeon_map,
+            });
         }
         let host = Self {
             registry,
@@ -741,7 +871,6 @@ impl WorldHost {
             members: HashMap::new(),
             clocks: HashMap::new(),
             player_health: f64::from(entry.players().stats().max_health()),
-            bonuses,
             column_world: map.as_ref().map(|_| hub),
             block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
             no_block_entities: BlockEntities::default(),
@@ -760,6 +889,13 @@ impl WorldHost {
             host.warm_adventure(world);
         }
         Ok((host, worlds))
+    }
+
+    /// The world map's dungeons of the loaded adventure world `world` as its entry lists them
+    /// (`worldmapdungeon`, [`crate::world::content::dungeon_map_body`]): those its ground places,
+    /// an admin's among them. `None` for any other world.
+    pub(crate) fn entry_dungeon_map(&self, world: WorldId) -> Option<Vec<u8>> {
+        dungeon_map_of(&self.registry, world)
     }
 
     /// Encodes the entry's columns of the adventure world `world` once, when it is loaded, so that
@@ -829,6 +965,11 @@ impl WorldHost {
         &self.registry
     }
 
+    /// The look of gear and its styles, for the gear grants.
+    pub(crate) fn looks(&self) -> &crate::world::content::GearLooks {
+        self.entry.players().looks()
+    }
+
     /// The class numbering in force.
     pub(crate) fn classes(&self) -> &ClassNumbering {
         &self.classes
@@ -874,16 +1015,37 @@ impl WorldHost {
         // A player with a map-data connection holds map columns, the entry's from its entry on
         // (trove-world's column view of it, the `mapdata` module's docs); a puppet holds every
         // column.
+        let unowned = self.stored_unowned(store, join.account);
         let seed = PlayerSeed::new(join.account)
             .with_entity(join.entity)
             .with_base_stats(self.entry.players().stats().0)
             .with_max_health(self.player_health)
-            .with_bonuses(self.bonuses.clone())
+            .with_bonuses(collections::collection_bonuses(
+                &self.entry,
+                self.registry.content(),
+                &unowned,
+            ))
+            .with_chosen(collections::chosen_bonuses(
+                &self.entry,
+                self.registry.content(),
+                &PlayerProfile::new(String::new(), 0, [0.0; 3])
+                    .with_selected(self.stored_selections(store, join.account))
+                    .with_unowned(unowned.clone()),
+            ))
             .with_starter_items(self.entry.starter_items())
             .with_columns(join.map.is_some())
+            // A client shows a loading screen first; no mob fights it until it has loaded
+            // (`WorldHost::client_loaded`). A puppet loads nothing.
+            .with_loading(join.map.is_some())
             .with_progress(self.stored_progress(store, join.account));
+        let mastery = self.stored_mastery(store, join.account);
+        let seed = seed.with_mastery(mastery.level);
         let selected = self.stored_selections(store, join.account);
-        let styles = self.stored_styles(store, join.account);
+        let styles: Styles = self.stored_extra(store, join.account, STYLES_KEY);
+        let costumes = self.stored_extra(store, join.account, COSTUMES_KEY);
+        let secondary = self.stored_extra(store, join.account, SECONDARY_SKINS_KEY);
+        let loot_rarity = self.stored_extra(store, join.account, LOOT_RARITY_KEY);
+        let privilege: i64 = self.stored_extra(store, join.account, progress::PRIVILEGE_KEY);
         let events = self.registry.join(store, join.world, join.session, seed)?;
         self.log_stats(join.session);
         if let Some(clock) = join.clock {
@@ -908,10 +1070,18 @@ impl WorldHost {
                 embedded: join.embedded,
                 level_up_ids: None,
                 shown_name: join.shown_name,
+                swing: None,
                 selected,
                 styles,
                 weapon_hidden: 0,
+                costumes,
+                secondary,
                 look: None,
+                mastery,
+                loot_rarity,
+                unowned,
+                open_chest: None,
+                privilege,
             },
         );
         self.keep_look(join.session);
@@ -939,6 +1109,16 @@ impl WorldHost {
             Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
             Err(error) => debug!(session = %join.session, %error, "no mobs shown at the join"),
         }
+        // The others' allies as they are, then its own, which every player present is shown.
+        let allies: Vec<Outgoing> = self
+            .registry
+            .allies(join.world, now)
+            .into_iter()
+            .map(|ally| Outgoing::new(join.session, WorldEvent::AllySpawned(ally)))
+            .collect();
+        direct.extend(self.route(allies, Some(join.session)));
+        let own = self.ally_events(store, join.session);
+        direct.extend(self.route(own, Some(join.session)));
         Ok(direct)
     }
 
@@ -982,6 +1162,12 @@ impl WorldHost {
                         .map(|member| member.selected.clone())
                         .unwrap_or_default(),
                 )
+                .with_unowned(
+                    self.members
+                        .get(&session)
+                        .map(|member| member.unowned.clone())
+                        .unwrap_or_default(),
+                )
                 .with_inventory(
                     self.registry
                         .inventory(session)
@@ -1005,8 +1191,220 @@ impl WorldHost {
                     self.members
                         .get(&session)
                         .map_or(0, |member| member.weapon_hidden),
+                )
+                .with_costumes(
+                    self.members
+                        .get(&session)
+                        .map(|member| member.costumes.clone())
+                        .unwrap_or_default(),
+                    self.members
+                        .get(&session)
+                        .map(|member| member.secondary.clone())
+                        .unwrap_or_default(),
+                )
+                .with_mastery(
+                    self.members
+                        .get(&session)
+                        .and_then(|member| self.shown_mastery(member.mastery)),
+                )
+                .with_loot_all_rarity(
+                    self.members
+                        .get(&session)
+                        .map_or(0, |member| member.loot_rarity),
+                )
+                .with_privilege(
+                    self.members
+                        .get(&session)
+                        .map_or(0, |member| member.privilege),
                 ),
         )
+    }
+
+    /// `session`'s player began an interaction `counter` with the world entity `subject`
+    /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`): a personal or
+    /// community chest's stands, its window the client's (gear plan step 16), and anything else
+    /// troved does not serve is cancelled, for the player and those shown it, as the connection
+    /// cancelled it before (`CancelInteractionRPC (counter)`).
+    pub(crate) fn world_interaction(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        subject: i64,
+        counter: i64,
+    ) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        let chest = self
+            .registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world))
+            .and_then(|instance| {
+                instance
+                    .objects()
+                    .find(|object| {
+                        object.entity.map(|e| i64::try_from(e.0).unwrap_or(-1)) == Some(subject)
+                            && is_chest(&object.path)
+                    })
+                    .map(|object| (object.entity, object.path.clone()))
+            });
+        if let Some((chest, path)) = chest {
+            trace!(session = %session, "a chest's window opened");
+            if let Some(chest) = chest.filter(|_| trove_world::chests::is_community_chest(&path)) {
+                self.show_open_chest(store, session, chest);
+            }
+            return;
+        }
+        let portal = u64::try_from(subject)
+            .ok()
+            .and_then(|subject| self.registry.portal_use(session, Some(EntityId(subject))));
+        if let Some(to) = portal {
+            self.through_portal(session, to);
+        }
+        let cancel = protocol::cancel_interaction(entity.0, counter);
+        self.deliver_frame(session, vec![cancel.clone()], Delivery::Lossy);
+        for other in self.world_mates(session) {
+            self.deliver_frame(other, vec![cancel.clone()], Delivery::Lossy);
+        }
+    }
+
+    /// The id of the world's `gmworldinventory` service entity, whose `ServiceInventory` (0x822)
+    /// the client's community chest window shows and its `GiveTo` and `TakeFrom` name (OBSERVED
+    /// on the rig, 2026-10-27: `GiveTo (35, ..., 1041, ...)`, 35 that service's id in the hub's
+    /// entry); `None` when the entry has no such service.
+    fn chest_service(&self) -> Option<u64> {
+        self.entry
+            .services()
+            .find(|service| service.name.as_deref() == Some(CHEST_SERVICE))
+            .map(|service| service.id)
+    }
+
+    /// Remembers `chest` as the community chest `session`'s player has open and shows it its
+    /// slots in the chest service's `ServiceInventory` ([`WorldHost::chest_service`]; ours: one
+    /// service shows the chest each player opened, which the store keeps per placed chest).
+    fn show_open_chest(&mut self, store: &mut Store, session: SessionId, chest: EntityId) {
+        let Some(service) = self.chest_service() else {
+            return;
+        };
+        if let Some(member) = self.members.get_mut(&session) {
+            member.open_chest = Some(chest);
+        }
+        let held = match self.registry.chest(store, session, chest) {
+            Ok(Some(held)) => held,
+            Ok(None) => return,
+            Err(error) => {
+                warn!(session = %session, %error, "a community chest could not be read");
+                return;
+            }
+        };
+        match protocol::service_inventory(service, &held) {
+            Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
+            Err(error) => error!(%error, "a community chest's slots could not be built"),
+        }
+    }
+
+    /// `session`'s player moves items into or out of the community chest shown as `chest`
+    /// (`GiveTo`, `TakeFrom`; `trove_world::chests`): trove-world applies it
+    /// ([`Registry::chest_move`]) and the player is told its containers' change and every player
+    /// shown the chest the chest's slots; a refusal changes nothing and tells nobody.
+    ///
+    /// # Errors
+    ///
+    /// The refusal ([`trove_world::chests::ChestError`]).
+    pub(crate) fn chest_move(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        chest: EntityId,
+        request: trove_world::chests::ChestMove,
+        now: Instant,
+    ) -> Result<(), trove_world::chests::ChestError> {
+        // A move naming the chest service goes to the chest the player has open.
+        let chest = match self.chest_service() {
+            Some(service) if service == chest.0 => self
+                .members
+                .get(&session)
+                .and_then(|member| member.open_chest)
+                .ok_or(trove_world::InventoryRefusal::NoAccess)?,
+            _ => chest,
+        };
+        let events = self
+            .registry
+            .chest_move(store, session, chest, request, now)?;
+        self.route(events, None);
+        Ok(())
+    }
+
+    /// `session`'s player loots at `now` (`Loot (cube)`, crate::world::game): the cube of that
+    /// entity, or with 0 every cube in reach, gear from its loot-all rarity up, as trove-world
+    /// decides it ([`Registry::loot`]); the cubes fly to it, every player present is told, and its
+    /// inventory's change and notice follow as a drop's do. Nothing to loot answers nothing.
+    /// Returns how many cubes it looted.
+    pub(crate) fn loot(&mut self, session: SessionId, cube: i64, now: Instant) -> usize {
+        let Some(member) = self.members.get(&session) else {
+            return 0;
+        };
+        let pick = match u64::try_from(cube) {
+            Ok(0) | Err(_) => trove_world::LootPick::All {
+                min_rarity: member.loot_rarity,
+            },
+            Ok(entity) => trove_world::LootPick::One(EntityId(entity)),
+        };
+        match self.registry.loot(session, pick, now) {
+            Ok(outcome) => {
+                let looted = outcome.cubes.len();
+                debug!(session = %session, looted, "loot");
+                self.route(outcome.events, None);
+                // The Loot key at a dungeon's exit portal, when it looted nothing
+                // (trove_world::dungeon_runs).
+                let named = u64::try_from(cube).ok().filter(|&id| id != 0).map(EntityId);
+                if looted == 0
+                    && let Some(to) = self.registry.portal_use(session, named)
+                {
+                    self.through_portal(session, to);
+                }
+                looted
+            }
+            Err(error) => {
+                debug!(session = %session, %error, "loot of a player in no world");
+                0
+            }
+        }
+    }
+
+    /// `session`'s player goes through a dungeon's exit portal to `to`, the dungeon's start
+    /// (`trove_world::dungeon_runs`): `TeleportTo`, as an admin's teleport within a world.
+    fn through_portal(&mut self, session: SessionId, to: [f32; 3]) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
+            return;
+        };
+        debug!(session = %session, "through a dungeon's exit portal");
+        self.deliver_frame(
+            session,
+            vec![protocol::teleport_to(entity, to)],
+            Delivery::Reliable,
+        );
+    }
+
+    /// `session`'s player's loot-all rarity (`SetMinLootAllRarity`): kept for its `Loot (0)` and
+    /// in the store ([`LOOT_RARITY_KEY`]), shown in its own entity at its next entry. The client
+    /// keeps it itself, so nothing is sent.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store refuses the write; the member keeps the rarity anyway.
+    pub(crate) fn set_loot_all_rarity(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        rarity: i64,
+    ) -> Result<(), StoreError> {
+        let Some(member) = self.members.get_mut(&session) else {
+            return Ok(());
+        };
+        member.loot_rarity = rarity;
+        let account = member.account;
+        self.store_extra(store, account, LOOT_RARITY_KEY, &rarity)
     }
 
     /// `session`'s player's inventory request (`crate::world::inventory`), as trove-world applies
@@ -1053,6 +1451,38 @@ impl WorldHost {
             EquipRequest::Equip => self.registry.equip(session, slot)?,
             EquipRequest::Unequip => self.registry.unequip(session, slot)?,
             EquipRequest::Remove => self.registry.unequip_and_remove(session, slot)?,
+        };
+        self.route(events, None);
+        Ok(())
+    }
+
+    /// A request of `session`'s player's gem window (`trove_world::sockets`): the gem socketed or
+    /// removed as trove-world decides it, and every player of its world told in place
+    /// (`WorldEvent::EquipmentChanged`: the slots, 0x0E). A refusal changes nothing and gets no
+    /// answer, as the client changed nothing itself.
+    ///
+    /// # Errors
+    ///
+    /// [`trove_world::sockets::SocketRefusal`], why nothing changed.
+    pub(crate) fn gem_request(
+        &mut self,
+        session: SessionId,
+        request: GemRequest,
+    ) -> Result<(), trove_world::sockets::SocketRefusal> {
+        let events = match request {
+            GemRequest::Socket {
+                index,
+                slot,
+                container,
+            } => self.registry.socket_gem(session, index, slot, container)?,
+            GemRequest::Remove {
+                index,
+                gem,
+                keep,
+                target,
+            } => self
+                .registry
+                .unsocket_gem(session, index, gem, keep, target)?,
         };
         self.route(events, None);
         Ok(())
@@ -1164,6 +1594,14 @@ impl WorldHost {
             }
         };
         let now = Instant::now();
+        // A mounted player tramples the plants it passes (`trove_world::attack`).
+        let mounted = self
+            .members
+            .get(&session)
+            .is_some_and(|member| member.weapon_hidden & protocol::CONVEYANCE_HIDE_REASON != 0);
+        if mounted && velocity.is_some_and(|velocity| velocity != [0.0; 3]) {
+            self.trample(session, now);
+        }
         let period = self.transform_period;
         let actual = [position.x, position.y, position.z];
         let Some(member) = self.members.get_mut(&session) else {
@@ -1221,6 +1659,9 @@ impl WorldHost {
                 rotation,
             } = outgoing.event
             else {
+                // What else the move brought (what the mover sees of its adventure world,
+                // `trove_world::explored`) goes as the encode table sends it.
+                self.route(vec![outgoing], None);
                 continue;
             };
             if entity != mover {
@@ -1306,6 +1747,17 @@ impl WorldHost {
     #[cfg(test)]
     pub(crate) fn set_transform_period(&mut self, period: std::time::Duration) {
         self.transform_period = period;
+    }
+
+    /// The client of `session` has loaded its world (its first `MovementUpdate`,
+    /// `crate::sessions::Session::set_loaded`): mobs may fight its player from now on
+    /// (`trove_world::Registry::client_loaded`).
+    pub(crate) fn client_loaded(&mut self, session: SessionId) {
+        match self.registry.client_loaded(session) {
+            Ok(true) => debug!(session = %session, "the player is in play: its client has loaded"),
+            Ok(false) => {}
+            Err(error) => trace!(session = %session, %error, "loaded, but in no world"),
+        }
     }
 
     /// A player's facing from its `SetInput` ([`super::actions`]): kept by trove-world, so the
@@ -1404,7 +1856,11 @@ impl WorldHost {
                     let class = self.classes.class(i64::from(row.value.class_id))?;
                     Some((
                         class,
-                        Progress::new(i64::from(row.value.level), row.value.xp),
+                        Progress::stored(
+                            i64::from(row.value.level),
+                            row.value.xp,
+                            i64::from(row.value.prestige),
+                        ),
                     ))
                 })
                 .collect(),
@@ -1419,8 +1875,8 @@ impl WorldHost {
         }
     }
 
-    /// Keeps `progress` of the class of wire number `wire` for `account` in the store, its
-    /// prestige and gear as they were; a failed write is logged.
+    /// Keeps `progress` of the class of wire number `wire` for `account` in the store, its Paragon
+    /// levels as the row's prestige and its gear as it was; a failed write is logged.
     fn store_progress(&self, store: &mut Store, account: AccountId, wire: i64, progress: Progress) {
         let Ok(class_id) = u32::try_from(wire) else {
             return;
@@ -1436,7 +1892,7 @@ impl WorldHost {
             class_id,
             level: progress.level,
             xp: i64::from(progress.xp),
-            prestige: before.as_ref().map_or(0, |row| row.prestige),
+            prestige: progress.paragon,
             gear: before.and_then(|row| row.gear),
         };
         if let Err(error) = store.profile().upsert_character_local(account, &character) {
@@ -1674,14 +2130,20 @@ impl WorldHost {
     /// A player's attack (module docs), as trove-world works it out ([`Registry::strike`]): the
     /// mobs of its world it hits lose health, chase the attacker or die, and in a PvP world the
     /// other players it sees are hurt too; a hidden puppet is no target of a client's
-    /// ([`WorldHost::shown_to`]). A kill's experience is kept in the store, and the striker's
-    /// own client gets its class's progress after the kill ([`WorldHost::progress_made`]).
-    /// Returns how many mobs and players it hit.
+    /// ([`WorldHost::shown_to`]). What each hit takes is the client's formula with the ability's
+    /// damage (`ability`, the prefab path of the class ability, whose `DamageInfo` the install's
+    /// attacks give, [`crate::world::content::PlayerBuilder::attacks`]; one troved knows no
+    /// damage of, or none, hits as `trove_world::combat::unknown_attack`; one that hurts nothing
+    /// itself or through what it spawns, a heal or a shield, strikes nothing) and the stats of the
+    /// striker and its targets. A kill's experience is kept in the store, and the striker's own
+    /// client gets its class's progress after the kill ([`WorldHost::progress_made`]). Returns
+    /// how many mobs and players it hit.
     pub(crate) fn strike(
         &mut self,
         store: &mut Store,
         session: SessionId,
         strike: Strike,
+        ability: Option<&[u8]>,
         now: Instant,
     ) -> usize {
         if !self.members.contains_key(&session) {
@@ -1694,13 +2156,27 @@ impl WorldHost {
             .filter(|entity| !self.shown_to(entity.0, session))
             .collect();
         let sees = |entity: EntityId| !unseen.contains(&entity);
-        let outcome = match self.registry.strike(session, strike, now, &sees) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                trace!(session = %session, %error, "strike of a player not in a world");
-                return 0;
-            }
-        };
+        let path = ability.and_then(|path| std::str::from_utf8(path).ok());
+        // An ability that hurts nothing, itself or through what it spawns (a heal, a shield),
+        // strikes nothing.
+        if path.is_some_and(|path| self.entry.players().attacks().is_harmless(path)) {
+            return 0;
+        }
+        let damage = path
+            .and_then(|path| self.entry.players().attacks().damage(path))
+            .filter(trove_content::tables::DamageInfo::deals_damage);
+        let outcome =
+            match self
+                .registry
+                .strike(session, strike.clone(), damage.as_ref(), now, &sees)
+            {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    trace!(session = %session, %error, "strike of a player not in a world");
+                    return 0;
+                }
+            };
+        trace!(session = %session, ?strike, hits = outcome.hits, known = damage.is_some(), "strike");
         let gained: Vec<(Progress, u32)> = outcome
             .events
             .iter()
@@ -1841,35 +2317,63 @@ impl WorldHost {
         key: &str,
     ) -> Result<(), EquipRefusal> {
         let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
-        let (account, entity) = (member.account, member.entity);
-        if !self.entry.owns_collectable(kind, key) {
+        // The emblems are not chosen this way (FACT, `FUN_14064e1e0` refuses their kind), and an
+        // account chooses only what it owns.
+        if kind == crate::world::content::EMBLEM_KIND
+            || !self.entry.owns_collectable(kind, key)
+            || member.unowned.contains(key)
+        {
             return Err(EquipRefusal::Unknown);
         }
         if member.selected.get(&kind).map(String::as_str) == Some(key) {
             return Ok(());
         }
-        let mut meta = store
-            .profile()
-            .load(account)?
-            .meta
-            .map(|row| row.value)
-            .unwrap_or_default();
-        let mut extra = meta.extra.take().unwrap_or_else(|| serde_json::json!({}));
-        if !extra.is_object() {
-            extra = serde_json::json!({});
+        self.choose(store, session, kind, key)
+    }
+
+    /// `session`'s player took the collectable `key` of kind `kind` off in its collections window
+    /// (`Unequip`, `crate::world::game`): when it stands on the bar, the kind's choice is cleared
+    /// and stored, its bar slot empties in place for the player and the others, every id kept,
+    /// and its stats and ally follow ([`WorldHost::equip`]'s way). Anything else changes nothing.
+    pub(crate) fn unequip_collectable(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        kind: i64,
+        key: &str,
+    ) -> Result<(), EquipRefusal> {
+        let profile = self
+            .player_profile(store, session)
+            .ok_or(EquipRefusal::NotInWorld)?;
+        let on_bar = self
+            .entry
+            .players()
+            .chosen_on_bar(&profile)
+            .iter()
+            .any(|(path, _)| *path == key);
+        if kind == crate::world::content::EMBLEM_KIND || !on_bar {
+            return Ok(());
         }
-        let chosen = extra
-            .as_object_mut()
-            .and_then(|object| {
-                object
-                    .entry(COLLECTIONS_KEY)
-                    .or_insert_with(|| serde_json::json!({}))
-                    .as_object_mut()
-            })
-            .ok_or(EquipRefusal::Unknown)?;
-        chosen.insert(kind.to_string(), serde_json::Value::String(key.to_owned()));
-        meta.extra = Some(extra);
-        store.profile().upsert_profile_meta_local(account, &meta)?;
+        self.choose(store, session, kind, "")
+    }
+
+    /// `session`'s player's choice of kind `kind` becomes `key` (empty: none), as [`WorldHost::equip`]
+    /// and [`WorldHost::unequip_collectable`] decided it: stored, the bar's slot in place (a fresh
+    /// id for a new collectable), the stats ([`WorldHost::regrant`]) and the ally
+    /// ([`WorldHost::sync_ally`]).
+    fn choose(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        kind: i64,
+        key: &str,
+    ) -> Result<(), EquipRefusal> {
+        let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
+        let (account, entity) = (member.account, member.entity);
+        let mut chosen: BTreeMap<String, String> =
+            self.stored_extra(store, account, COLLECTIONS_KEY);
+        chosen.insert(kind.to_string(), key.to_owned());
+        self.store_extra(store, account, COLLECTIONS_KEY, &chosen)?;
         let before = self
             .player_profile(store, session)
             .ok_or(EquipRefusal::NotInWorld)?;
@@ -1877,30 +2381,33 @@ impl WorldHost {
         if let Some(member) = self.members.get_mut(&session) {
             member.selected.insert(kind, key.to_owned());
         }
-        // A fresh id for the collectable.
-        self.renew(session, self.entry.collectable_role(kind));
+        if !key.is_empty() {
+            // A fresh id for the collectable.
+            self.renew(session, self.entry.collectable_role(kind));
+        }
         let after = self
             .player_profile(store, session)
             .ok_or(EquipRefusal::NotInWorld)?;
-        let Some(changes) = self
-            .entry
-            .changes(&before, &before_ids, &after, &self.own_ids(entity))
-        else {
-            return Ok(());
-        };
-        if !changes.own.is_empty() {
-            self.deliver_frame(
-                session,
-                vec![class_switch_update(entity.0, changes.own)],
-                Delivery::Reliable,
-            );
-        }
-        if !changes.others.is_empty() {
-            let update = class_switch_update(entity.0, changes.others);
-            for other in self.world_mates(session) {
-                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
+        if let Some(changes) =
+            self.entry
+                .changes(&before, &before_ids, &after, &self.own_ids(entity))
+        {
+            if !changes.own.is_empty() {
+                self.deliver_frame(
+                    session,
+                    vec![class_switch_update(entity.0, changes.own)],
+                    Delivery::Reliable,
+                );
+            }
+            if !changes.others.is_empty() {
+                let update = class_switch_update(entity.0, changes.others);
+                for other in self.world_mates(session) {
+                    self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
+                }
             }
         }
+        self.regrant(store, session);
+        self.sync_ally(store, session);
         debug!(account = %account, kind, "a collectable chosen");
         Ok(())
     }
@@ -2090,7 +2597,7 @@ impl WorldHost {
                 }
             }
         }
-        self.store_styles(store, account, &styles)?;
+        self.store_extra(store, account, STYLES_KEY, &styles)?;
         if let Some(member) = self.members.get_mut(&session) {
             member.styles = styles;
         }
@@ -2120,43 +2627,125 @@ impl WorldHost {
         Ok(())
     }
 
-    /// The styles `account` put over its gear, as the store keeps them (`profile_meta`'s `extra`,
-    /// [`STYLES_KEY`]); none when they cannot be read.
-    fn stored_styles(&self, store: &mut Store, account: AccountId) -> Styles {
-        let Ok(profile) = store.profile().load(account) else {
-            return Styles::new();
+    /// `session`'s player put the costume or secondary skin `name` on (`Equip (4 or 17, name)` from
+    /// its collections window, `EquipSkin (name)`) or took it off (`on` false: `UnequipSkin (name)`,
+    /// `Unequip (4 or 17, name)`), as the authority does (FACT `FUN_140728aa0`; docs/research/
+    /// gear-items.md section 4.3): a costume, a skin of its active class, goes at the class in
+    /// 0x1AC field 1, and taken off the class wears the skin of its level again; a secondary skin
+    /// goes into the class's list in field 2, in place of the one of its group. The store keeps
+    /// them ([`COSTUMES_KEY`], [`SECONDARY_SKINS_KEY`]), and one update goes to the own client and
+    /// one to the others of its world ([`HubEntry::changes`]): the skin's parts replaced at their
+    /// keys, 0x1AC's class, 0x178 and 0x1CA, every id kept. What it holds already, or does not
+    /// hold, changes nothing. Refused: a name no skin has, and another class's costume.
+    pub(crate) fn costume(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        name: &str,
+        on: bool,
+    ) -> Result<(), CostumeRefusal> {
+        let member = self
+            .members
+            .get(&session)
+            .ok_or(CostumeRefusal::NotInWorld)?;
+        let (account, entity) = (member.account, member.entity);
+        let (mut costumes, mut secondary) = (member.costumes.clone(), member.secondary.clone());
+        let before = self
+            .player_profile(store, session)
+            .ok_or(CostumeRefusal::NotInWorld)?;
+        let class = before.active_class;
+        let players = self.entry.players();
+        let found = players.costumes();
+        if let Some(skin) = found.skin(name) {
+            if skin.class != Some(class) {
+                return Err(CostumeRefusal::NotForClass);
+            }
+            let held = costumes.get(&class).map(String::as_str) == Some(name);
+            if on == held {
+                return Ok(());
+            }
+            if on {
+                costumes.insert(class, name.to_owned());
+            } else {
+                costumes.remove(&class);
+            }
+            self.store_extra(store, account, COSTUMES_KEY, &costumes)?;
+        } else if let Some(skin) = found.secondary(name) {
+            let list = secondary.entry(class).or_default();
+            let held = list.iter().any(|held| held == name);
+            if on == held {
+                return Ok(());
+            }
+            *list = if on {
+                crate::world::content::with_secondary(list, name, &skin.group, |held| {
+                    found.secondary(held).map(|other| other.group.clone())
+                })
+            } else {
+                list.iter().filter(|held| *held != name).cloned().collect()
+            };
+            if list.is_empty() {
+                secondary.remove(&class);
+            }
+            self.store_extra(store, account, SECONDARY_SKINS_KEY, &secondary)?;
+        } else {
+            return Err(CostumeRefusal::Unknown);
+        }
+        if let Some(member) = self.members.get_mut(&session) {
+            member.costumes = costumes;
+            member.secondary = secondary;
+        }
+        let after = self
+            .player_profile(store, session)
+            .ok_or(CostumeRefusal::NotInWorld)?;
+        let ids = self.own_ids(entity);
+        let changes = self.entry.changes(&before, &ids, &after, &ids);
+        self.keep_look(session);
+        let Some(changes) = changes else {
+            return Ok(());
         };
-        let Some(classes) = profile
-            .meta
-            .and_then(|row| row.value.extra)
-            .and_then(|extra| extra.get(STYLES_KEY).cloned())
-        else {
-            return Styles::new();
-        };
-        let Some(classes) = classes.as_object() else {
-            return Styles::new();
-        };
-        classes
-            .iter()
-            .filter_map(|(class, by_type)| {
-                let by_type: BTreeMap<i64, String> = by_type
-                    .as_object()?
-                    .iter()
-                    .filter_map(|(item, name)| {
-                        Some((item.parse().ok()?, name.as_str()?.to_owned()))
-                    })
-                    .collect();
-                Some((class.parse().ok()?, by_type))
-            })
-            .collect()
+        if !changes.own.is_empty() {
+            self.deliver_frame(
+                session,
+                vec![class_switch_update(entity.0, changes.own)],
+                Delivery::Reliable,
+            );
+        }
+        if !changes.others.is_empty() {
+            let update = class_switch_update(entity.0, changes.others);
+            for other in self.world_mates(session) {
+                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
+            }
+        }
+        debug!(account = %account, on, "a costume changed");
+        Ok(())
     }
 
-    /// Writes `styles` as `account`'s ([`STYLES_KEY`]), keeping the rest of `profile_meta`.
-    fn store_styles(
+    /// The value `profile_meta`'s `extra` keeps under `key` for `account`, read as a `T`; the
+    /// default when there is none or it does not read.
+    fn stored_extra<T: serde::de::DeserializeOwned + Default>(
         &self,
         store: &mut Store,
         account: AccountId,
-        styles: &Styles,
+        key: &str,
+    ) -> T {
+        store
+            .profile()
+            .load(account)
+            .ok()
+            .and_then(|profile| profile.meta)
+            .and_then(|row| row.value.extra)
+            .and_then(|extra| extra.get(key).cloned())
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes `value` under `key` of `account`'s `profile_meta` `extra`, keeping the rest.
+    fn store_extra<T: serde::Serialize>(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        key: &str,
+        value: &T,
     ) -> Result<(), StoreError> {
         let mut meta = store
             .profile()
@@ -2168,18 +2757,9 @@ impl WorldHost {
         if !extra.is_object() {
             extra = serde_json::json!({});
         }
-        let value: serde_json::Map<String, serde_json::Value> = styles
-            .iter()
-            .map(|(class, by_type)| {
-                let by_type: serde_json::Map<String, serde_json::Value> = by_type
-                    .iter()
-                    .map(|(item, name)| (item.to_string(), serde_json::Value::String(name.clone())))
-                    .collect();
-                (class.to_string(), serde_json::Value::Object(by_type))
-            })
-            .collect();
+        let value = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
         if let Some(object) = extra.as_object_mut() {
-            object.insert(STYLES_KEY.to_owned(), serde_json::Value::Object(value));
+            object.insert(key.to_owned(), value);
         }
         meta.extra = Some(extra);
         store.profile().upsert_profile_meta_local(account, &meta)?;
@@ -2339,6 +2919,261 @@ impl WorldHost {
             }
             Err(error) => debug!(session = %session, %error, "the block tool's hits not taken"),
         }
+    }
+
+    /// What `session`'s player's attack does to blocks (`trove_world::attack`): the strike's
+    /// blocks take a hit of the power and damage of the ability's prefab
+    /// ([`crate::world::content::PlayerBuilder::attacks`], its mining part from troved's stat 14,
+    /// [`BaseStats::troved`]): a swing the blocks before the player, a class ability those
+    /// around it, a shot the first block on its line. Every player of the world is shown the
+    /// hits, and what they wear out goes as the block tool takes a block away
+    /// ([`WorldHost::take_block`]), its block item to the player. An ability troved knows no
+    /// attack of, or one that does nothing to blocks, hits none.
+    pub(crate) fn attack_blocks(
+        &mut self,
+        session: SessionId,
+        strike: Strike,
+        ability: Option<&[u8]>,
+        now: Instant,
+    ) {
+        let attack = ability
+            .and_then(|path| std::str::from_utf8(path).ok())
+            .and_then(|path| self.entry.players().attacks().get(path));
+        let Some(attack) = attack else {
+            return;
+        };
+        let mining = f64::from(self.entry.players().stats().0[build::MINING_STAT]);
+        let tool = BlockTool {
+            power: attack.power,
+            damage: attack.hit(mining),
+        };
+        if tool.damage == 0 {
+            return;
+        }
+        let reach = match strike {
+            Strike::Swing { yaw } => AttackReach::Swing { yaw },
+            Strike::Ability => AttackReach::Around,
+            Strike::Melee { yaw, reach, .. } => AttackReach::Melee { yaw, reach },
+            Strike::Shot { origin, direction } => AttackReach::Shot { origin, direction },
+        };
+        self.hit_by(session, reach, tool, now);
+    }
+
+    /// How the client times the swings of `session`'s player's attack of `path` begun at `now`
+    /// ([`SwingPlan`]: a held basic attack's swings, a class ability's one), when the ability's
+    /// swings were read from the install and hold a hit event
+    /// ([`crate::world::content::PlayerBuilder::swing_set`]): each variant at its attack speed if
+    /// the set scales it, else at speed 1 (the knight's slam, the whirlwind;
+    /// `trove_content::granny::gsf::scaled_variants`), from the variant after the player's last
+    /// swing while that one's animation still plays, else the state's start
+    /// (`trove_content::granny::gsf::state_cycle`).
+    pub(crate) fn swing_plan(
+        &mut self,
+        session: SessionId,
+        path: &[u8],
+        now: Instant,
+    ) -> Option<SwingPlan> {
+        let path = std::str::from_utf8(path).ok()?;
+        let players = self.entry.players();
+        let (source, set) = players.swing_set(path)?;
+        // An animation without a hit event times nothing: the fixed cadence.
+        if set.variants.iter().all(|variant| variant.hits.is_empty()) {
+            return None;
+        }
+        let last = self
+            .members
+            .get(&session)
+            .and_then(|member| member.swing.as_ref())
+            .filter(|last| last.ability == source);
+        let start = set.next(
+            last.map(|last| last.variant),
+            last.map_or(f32::MAX, |last| last.elapsed(now)),
+        );
+        let rate = self.attack_rate(session);
+        trace!(session = %session, ability = %source, rate, start, "an attack's swing plan");
+        Some(SwingPlan {
+            start,
+            variants: set
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(index, variant)| PlannedSwing {
+                    hits: variant.hits.iter().map(|(at, _)| *at).collect(),
+                    next_at: variant.next_at,
+                    after: set.after(index),
+                    rate: if variant.at_attack_speed { rate } else { 1.0 },
+                })
+                .collect(),
+        })
+    }
+
+    /// How fast `session`'s player's client plays its swings: its attack speed stat × 0.01
+    /// (FACT, `FUN_140777aa0`: stat 15 times 0.01 at `0x14077860d` into the animation set's
+    /// "Attack Speed" parameter, which scales the swings' `Time shift`; rig 2: 1.79 at a stat of
+    /// 179, the swings' events 1.79 times as fast). 1 without stats; at least 0.1 (ours).
+    fn attack_rate(&self, session: SessionId) -> f32 {
+        let rate = self
+            .registry
+            .stats(session)
+            .map_or(1.0, |stats| stats.value(ATTACK_SPEED) * 0.01);
+        if rate.is_finite() {
+            rate.clamp(0.1, 10.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// `strike` of `session`'s player at `now` with the melee volume of its ability (`ability`,
+    /// its prefab path), when the install gives one
+    /// ([`trove_content::tables::BlockAttacks::melee`]): a swing of any, a class ability of one
+    /// on the attacker itself (the knight's smash) or of one on a bone whose swing was read,
+    /// facing `yaw`. A shape on a bone sweeps the swing the client plays
+    /// ([`crate::world::content::PlayerBuilder::swing_set`]): for a held attack's hit `timed` by
+    /// its [`SwingPlan`], that swing's hit window or pose; otherwise the whole of the variant
+    /// after the player's last one while that one's animation plays, else the first (the
+    /// animation set's state machine, `trove_content::granny::gsf::state_cycle`). Another
+    /// ability's strike between them starts the cycle again, as the client's state machine
+    /// leaves the swing for it. A class ability whose shape hangs on a bone without a read swing
+    /// keeps hitting all around; a swing without a volume keeps S1's rule.
+    pub(crate) fn melee_of(
+        &mut self,
+        session: SessionId,
+        strike: Strike,
+        ability: Option<&[u8]>,
+        yaw: Option<f32>,
+        now: Instant,
+        timed: Option<SwingHit>,
+    ) -> Strike {
+        let path = ability.and_then(|path| std::str::from_utf8(path).ok());
+        let rate = self.attack_rate(session);
+        let players = self.entry.players();
+        let set = path.and_then(|path| players.swing_set(path));
+        let last = self
+            .members
+            .get_mut(&session)
+            .and_then(|member| member.swing.take());
+        let Some(volume) = path.and_then(|path| players.attacks().melee(path)) else {
+            return strike;
+        };
+        let mut reach = MeleeReach::of(volume);
+        if reach.on_bone
+            && let Some((source, set)) = set
+        {
+            let (variant, sweep, swing) = match timed {
+                Some(timed) => {
+                    let sweep = set
+                        .variants
+                        .get(timed.variant)
+                        .and_then(|variant| variant.hits.get(timed.hit))
+                        .and_then(|(_, sweep)| sweep.clone());
+                    let swing = LastSwing {
+                        ability: source.clone(),
+                        variant: timed.variant,
+                        began: timed.began,
+                        rate: timed.rate,
+                    };
+                    (timed.variant, sweep, swing)
+                }
+                None => {
+                    let last = last.filter(|last| last.ability == source);
+                    let variant = set.next(
+                        last.as_ref().map(|last| last.variant),
+                        last.as_ref().map_or(f32::MAX, |last| last.elapsed(now)),
+                    );
+                    let sweep = set
+                        .variants
+                        .get(variant)
+                        .and_then(|variant| variant.sweep.clone());
+                    let at_attack_speed = set
+                        .variants
+                        .get(variant)
+                        .is_some_and(|variant| variant.at_attack_speed);
+                    let swing = LastSwing {
+                        ability: source.clone(),
+                        variant,
+                        began: now,
+                        rate: if at_attack_speed { rate } else { 1.0 },
+                    };
+                    (variant, sweep, swing)
+                }
+            };
+            reach = reach.with_sweep(sweep);
+            trace!(session = %session, ability = %source, variant, hit = ?timed.map(|t| t.hit), "a swing's variant");
+            if let Some(member) = self.members.get_mut(&session) {
+                member.swing = Some(swing);
+            }
+        }
+        match strike {
+            Strike::Swing { yaw } => Strike::Melee {
+                yaw,
+                reach,
+                ability: false,
+            },
+            Strike::Ability if !reach.on_bone || reach.sweep.is_some() => Strike::Melee {
+                yaw,
+                reach,
+                ability: true,
+            },
+            other => other,
+        }
+    }
+
+    /// `session`'s player, mounted, moved: the plants near its feet are trampled
+    /// (`trove_world::attack::TRAMPLE`), as the official server trampled them (OBSERVED, module
+    /// docs of `trove_world::attack`).
+    fn trample(&mut self, session: SessionId, now: Instant) {
+        self.hit_by(session, AttackReach::Trample, TRAMPLE, now);
+    }
+
+    /// The hits of `tool` on the blocks `reach` reaches for `session`'s player, as trove-world
+    /// decides them ([`Registry::attack_blocks`]): shown to every player of its world, and what
+    /// they wear out taken away.
+    fn hit_by(&mut self, session: SessionId, reach: AttackReach, tool: BlockTool, now: Instant) {
+        let Some(world) = self.registry.world_of(session) else {
+            return;
+        };
+        match self.registry.attack_blocks(session, reach, tool, now) {
+            Ok(hits) => {
+                trace!(
+                    session = %session,
+                    power = tool.power,
+                    damage = tool.damage,
+                    hits = hits.events.len(),
+                    worn = hits.worn_out.len(),
+                    "an attack's hits on blocks"
+                );
+                self.route(hits.events, None);
+                for pos in hits.worn_out {
+                    self.take_worn(world, session, pos.to_array(), tool, now);
+                }
+            }
+            Err(error) => {
+                trace!(session = %session, %error, "an attack's hits on blocks not taken")
+            }
+        }
+    }
+
+    /// A block an attack or a mount wore out goes (module docs): trove-world's edit to air with
+    /// what the block gives ([`Registry::break_block`]); every player learns of the change through
+    /// its events, and the hitter gets the cell as the world now holds it.
+    fn take_worn(
+        &mut self,
+        world: WorldId,
+        session: SessionId,
+        pos: [i32; 3],
+        tool: BlockTool,
+        now: Instant,
+    ) {
+        let taken = self
+            .registry
+            .break_block(session, build::block_pos(pos), tool, now);
+        debug!(
+            session = %session,
+            power = tool.power,
+            gone = taken.as_ref().is_ok_and(|applied| applied.change.is_some()),
+            "a block worn out by an attack or a mount"
+        );
+        self.edited(world, session, pos, taken);
     }
 
     /// The placed object standing on `pos` in `world`.

@@ -66,6 +66,11 @@ world:
   # (docs/refactor.md step 4.2); leave it out. The file comes from a private capture: keep it 0600
   # as trovecap writes it.
   # spawn_templates: /var/lib/troved/s1.spawn-templates.jsonl
+  # A folder of dungeon kits (docs/research/w11-dungeons.md): subfolders each holding a `.dungeon`
+  # file and its piece blueprints. The adventure worlds place the kits of their biomes. troved reads
+  # the folder as untrusted data, within limits, and runs nothing from it. Left out, the worlds hold
+  # troved's own lairs, made from the install's blueprints.
+  # dungeons: /var/lib/troved/dungeons
   # The product books that `trovecap product-books` cut from a redacted capture. troved no longer
   # answers from them: the store sells the class page troved builds from its class table, with or
   # without this key, and a purchase grants the class, makes it active and is answered as the

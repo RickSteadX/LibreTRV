@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use serde_json::{Map, Value};
 use tracing::{error, info, warn};
-use trove_content::tables::Modifier;
+use trove_content::tables::{DamageInfo, Modifier};
 use trove_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ItemRow, NewObject, NewWorld, ObjectId,
     ProfileMeta, ProtectedArea, Store, World, WorldId, WorldKind,
@@ -34,7 +34,7 @@ use trove_store::{
 use crate::block::{Block, BlockCatalog};
 use crate::class::ClassId;
 use crate::columns::COLUMN_EDGE;
-use crate::combat::{Dice, RespawnRefusal, Strike, StrikeOutcome};
+use crate::combat::{Dice, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 use crate::content::WorldContent;
 use crate::cornerstone;
 use crate::error::{CornerstoneRejection, WorldError};
@@ -55,7 +55,7 @@ use crate::stats::{POWER_RANK, Restat, STAT_COUNT};
 use crate::terrain::FlatTerrain;
 use crate::voxels::{self, VoxelSet};
 use crate::wear::BlockTool;
-use crate::worlds::{RECIPE_VERSION, Recipe, TierWorld, ZoneLevel};
+use crate::worlds::{RECIPE_VERSION, Recipe, TierRefusal, TierWorld, ZoneLevel};
 
 /// What a [`WorldFactory`] is asked to set up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,9 @@ pub struct WorldSpec<'a> {
     /// For the adventure world of a tier, its tier, seed and recipe version ([`TierWorld`]), from
     /// which its zones and ground are made.
     pub tier: Option<TierWorld>,
+    /// The dungeons an admin placed in it (`trove_store::Worlds::place_dungeon`), which its
+    /// ground holds ([`crate::AdventureGround::with_placed`]).
+    pub placed: &'a [trove_store::PlacedDungeonRow],
 }
 
 /// Supplies the terrain and settings of a world, when it is created and every time it is loaded.
@@ -209,6 +212,12 @@ pub struct PlayerSeed {
     /// the collectables its players own, [`crate::stats::collection_modifiers`]). None by
     /// [`PlayerSeed::new`].
     pub bonuses: Vec<Modifier>,
+    /// Modifiers of the collectables the player chose for its bar ([`crate::stats::Source::Chosen`];
+    /// troved: [`crate::stats::chosen_modifiers`] of each). None by [`PlayerSeed::new`].
+    pub chosen: Vec<Modifier>,
+    /// The player's Trove mastery level ([`crate::progress::Mastery`]), whose power rank its stats
+    /// hold ([`crate::stats::Source::Mastery`]); 0, none, by [`PlayerSeed::new`].
+    pub mastery: u32,
     /// Whether the player receives map columns (troved: a player with a map-data connection; a
     /// puppet has none). In a world that keeps column views ([`InstanceConfig::column_views`])
     /// the registry keeps which columns such a player holds ([`crate::stream`]); a player that
@@ -227,6 +236,10 @@ pub struct PlayerSeed {
     /// starter weapon in its class inventory slot and the generic blocks in the build bag, the
     /// owner's decision 2). None by [`PlayerSeed::new`].
     pub starter_items: Vec<(ContainerKind, usize, ItemStack)>,
+    /// Whether the player's client still has to load the world it joins: until the host says it
+    /// has ([`Registry::client_loaded`]), no mob fights it (troved: true for a real client, which
+    /// shows a loading screen; a puppet loads nothing). False by [`PlayerSeed::new`].
+    pub loading: bool,
 }
 
 /// The client's constructor array of base stats (stats 11, 12, 24, 45 and 46 at 1, FACT
@@ -264,11 +277,21 @@ impl PlayerSeed {
             entity: None,
             base_stats: client_base_stats(),
             bonuses: Vec::new(),
+            chosen: Vec::new(),
+            mastery: 0,
             columns: true,
             progress: BTreeMap::new(),
             inventory: Inventory::new(),
             starter_items: Vec::new(),
+            loading: false,
         }
+    }
+
+    /// This seed with a client that loads the world first, or not (see [`PlayerSeed::loading`]).
+    #[must_use]
+    pub fn with_loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
     }
 
     /// This seed with the player's progress in its classes (see [`PlayerSeed::progress`]).
@@ -307,10 +330,24 @@ impl PlayerSeed {
         self
     }
 
+    /// This seed with `chosen` (see [`PlayerSeed::chosen`]).
+    #[must_use]
+    pub fn with_chosen(mut self, chosen: Vec<Modifier>) -> Self {
+        self.chosen = chosen;
+        self
+    }
+
     /// This seed with `bonuses` (see [`PlayerSeed::bonuses`]).
     #[must_use]
     pub fn with_bonuses(mut self, bonuses: Vec<Modifier>) -> Self {
         self.bonuses = bonuses;
+        self
+    }
+
+    /// This seed at Trove mastery `level` (see [`PlayerSeed::mastery`]).
+    #[must_use]
+    pub fn with_mastery(mut self, level: u32) -> Self {
+        self.mastery = level;
         self
     }
 
@@ -633,6 +670,8 @@ pub struct Registry {
     ids: EntityIds,
     /// The dice for critical hits, one for every world ([`crate::combat`]).
     dice: Dice,
+    /// The community chests loaded so far and their unsaved slots ([`crate::chests`]).
+    pub(crate) chests: crate::chests::Chests,
     /// Whether a hit to 0 kills a player, else knocks it out ([`Registry::set_player_death`]).
     deaths: bool,
     /// Inventory changes not yet written, by account.
@@ -748,6 +787,7 @@ impl Registry {
             pending_saves: BTreeMap::new(),
             ids,
             dice: Dice::default(),
+            chests: crate::chests::Chests::default(),
             deaths: true,
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
@@ -875,7 +915,7 @@ impl Registry {
         Ok((world, instance))
     }
 
-    fn located_mut(&mut self, session: SessionId) -> Result<&mut Instance, WorldError> {
+    pub(crate) fn located_mut(&mut self, session: SessionId) -> Result<&mut Instance, WorldError> {
         let world = self
             .world_of(session)
             .ok_or(WorldError::UnknownSession(session))?;
@@ -928,6 +968,7 @@ impl Registry {
                         kind: WorldKind::Hub,
                         seed: None,
                         tier: None,
+                        placed: &[],
                     },
                 )?
             }
@@ -959,6 +1000,7 @@ impl Registry {
             kind: world.kind,
             seed: world.seed,
             tier: TierWorld::of_row(world),
+            placed: &[],
         })?;
         let actor = self.options.server;
         for area in &setup.initial_protection {
@@ -1036,6 +1078,7 @@ impl Registry {
             kind,
             seed,
             tier: None,
+            placed: &[],
         };
         self.create(store, actor, &spec)
     }
@@ -1055,6 +1098,7 @@ impl Registry {
             kind,
             seed,
             tier: None,
+            placed: &[],
         };
         self.create(store, actor, &spec)
     }
@@ -1079,6 +1123,7 @@ impl Registry {
                     kind: WorldKind::Adventure,
                     seed: Some(i64::from(made.seed)),
                     tier: Some(made),
+                    placed: &[],
                 };
                 let actor = self.options.server;
                 self.create(store, actor, &spec)?.id
@@ -1086,6 +1131,27 @@ impl Registry {
         };
         self.load(store, world)?;
         Ok(world)
+    }
+
+    /// Whether `session`'s player may enter the adventure world of `tier`: its power rank as its
+    /// client computes it ([`Registry::power_rank`]) reaches the tier's ([`ZoneLevel::admits`]),
+    /// the rule by which the atlas locks the tier. The atlas's join of a tier asks it before the
+    /// world change; an admin's move does not.
+    ///
+    /// # Errors
+    ///
+    /// [`TierRefusal::NotInWorld`] for a player in no world; [`TierRefusal::PowerRank`] when its
+    /// power rank falls short.
+    pub fn tier_admission(&self, session: SessionId, tier: ZoneLevel) -> Result<(), TierRefusal> {
+        let power_rank = self.power_rank(session).ok_or(TierRefusal::NotInWorld)?;
+        if tier.admits(power_rank) {
+            Ok(())
+        } else {
+            Err(TierRefusal::PowerRank {
+                tier,
+                needs: tier.power_rank(),
+            })
+        }
     }
 
     /// `trovectl world create --tier`: makes the adventure world of `tier` from the tier's newest
@@ -1113,6 +1179,7 @@ impl Registry {
             kind: WorldKind::Adventure,
             seed: Some(i64::from(made.seed)),
             tier: Some(made),
+            placed: &[],
         };
         self.create(store, actor, &spec)
     }
@@ -1176,11 +1243,13 @@ impl Registry {
         if let Some(tier) = tier {
             tier.recipe()?;
         }
+        let placed = store.worlds().placed_dungeons(world)?;
         let setup = self.factory.setup(&WorldSpec {
             name: &row.name,
             kind: row.kind,
             seed: row.seed,
             tier,
+            placed: &placed,
         })?;
         let instance = Instance::open(
             store,
@@ -1190,6 +1259,17 @@ impl Registry {
             Arc::clone(&self.content),
             self.ids.clone(),
         )?;
+        // Its community chests' storage, which their spawns show (crate::chests).
+        let chests: Vec<ObjectId> = instance
+            .objects()
+            .filter(|object| crate::chests::is_community_chest(&object.path))
+            .map(|object| object.id)
+            .collect();
+        for object in chests {
+            if let Err(error) = self.chests.preload(store, object, &self.ids) {
+                warn!(world = %world, object = %object, %error, "a chest's storage could not be read");
+            }
+        }
         self.instances.insert(world, instance);
         Ok(())
     }
@@ -1273,7 +1353,17 @@ impl Registry {
             .is_some_and(|entry| owned.iter().any(|key| key.eq_ignore_ascii_case(&entry.key)))
     }
 
-    fn stored_class(&self, store: &mut Store, account: AccountId) -> Result<ClassId, WorldError> {
+    /// The active class `account` has stored (`profile_meta.active_class_id`), else the default
+    /// class: the class its player joins in.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError`] when the store cannot be read or the class table is empty.
+    pub fn stored_class(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<ClassId, WorldError> {
         let fallback = || {
             self.content
                 .classes
@@ -1388,12 +1478,16 @@ impl Registry {
         let inventory =
             self.stored_inventory(store, seed.account, seed.inventory, &seed.starter_items)?;
         let base_health = seed.base_stats[crate::stats::MAX_HEALTH];
-        let stats = self.joining_stats(
+        let mut stats = self.joining_stats(
             &seed.base_stats,
-            seed.bonuses,
+            (seed.bonuses, seed.chosen),
             class,
             &seed.progress,
             &inventory,
+        );
+        stats.set(
+            crate::stats::Source::Mastery,
+            self.mastery_source(seed.mastery),
         );
         let max_health = stats.max_health();
         if !(base_health.is_finite() && base_health > 0.0 && max_health > 0.0) {
@@ -1417,6 +1511,7 @@ impl Registry {
                 inventory,
                 stats,
                 unbound: BTreeSet::new(),
+                loading: seed.loading,
             },
         )?;
         self.sessions.insert(session, world);
@@ -1562,6 +1657,16 @@ impl Registry {
         instance.move_player(session, position, rotation)
     }
 
+    /// The client of `session`'s player has loaded its world ([`PlayerSeed::loading`]): mobs may
+    /// fight it from now on. Returns whether it was still loading.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a session in no world.
+    pub fn client_loaded(&mut self, session: SessionId) -> Result<bool, WorldError> {
+        self.located_mut(session)?.client_loaded(session)
+    }
+
     /// A player switches class. Every class of the catalog is available (MVP 4). The class is
     /// stored first (`profile_meta.active_class_id`, keeping the row's other fields), then the
     /// others are told; if the store fails nothing changes.
@@ -1697,7 +1802,17 @@ impl Registry {
         let id = instance
             .check_object_removal(account, cell)
             .map_err(|reason| instance.object_rejection(cell, reason))?;
+        // A chest's emptied slots go first, so that the store sees it empty (crate::chests).
+        let (_, failed) = self.chests.flush(store);
+        if let Some(error) = failed {
+            return Err(error);
+        }
         store.objects().remove(id)?;
+        self.chests.forget(id);
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownSession(session))?;
         let (object, events) = instance
             .take_object(id)
             .ok_or(WorldError::UnknownSession(session))?;
@@ -1866,12 +1981,15 @@ impl Registry {
 
     // ----- combat (crate::combat) -----
 
-    /// A strike of the player of `session` at `now` ([`crate::combat`]): the live mobs of its
-    /// world it reaches lose health, chase the attacker or die; in a world whose PvP switch is on,
-    /// the other players it reaches are hurt too, those `sees` accepts (troved: a hidden puppet is
-    /// no target of a client's). Each hit rolls the registry's dice for a critical hit, the mobs'
-    /// first, in spawn order, then the players', in session order. Every player of the world is
-    /// told ([`StrikeOutcome::events`]).
+    /// A strike of the player of `session` at `now` with the attack `damage` ([`crate::combat`];
+    /// troved: its ability's, `None` for one it knows no damage of, which hits as
+    /// [`crate::combat::unknown_attack`]): the live mobs of its world it reaches lose health,
+    /// chase the attacker or die; in a world whose PvP switch is on, the other players it reaches
+    /// are hurt too, those `sees` accepts (troved: a hidden puppet is no target of a client's).
+    /// What each hit takes is the client's formula with the attacker's stats and the target's
+    /// ([`crate::combat::damage_dealt`], [`crate::combat::damage_taken`]). Each hit rolls the
+    /// registry's dice for a critical and a double hit, the mobs' first, in spawn order, then the
+    /// players', in session order. Every player of the world is told ([`StrikeOutcome::events`]).
     ///
     /// # Errors
     ///
@@ -1880,9 +1998,13 @@ impl Registry {
         &mut self,
         session: SessionId,
         strike: Strike,
+        damage: Option<&DamageInfo>,
         now: Instant,
         sees: &dyn Fn(EntityId) -> bool,
     ) -> Result<StrikeOutcome, WorldError> {
+        let damage = damage
+            .copied()
+            .unwrap_or_else(|| crate::combat::unknown_attack(HitKind::of(&strike)));
         let world = self
             .world_of(session)
             .ok_or(WorldError::UnknownSession(session))?;
@@ -1890,11 +2012,45 @@ impl Registry {
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownSession(session))?;
-        let mut outcome =
-            instance.strike(session, strike, now, &mut self.dice, sees, self.deaths)?;
+        let mut outcome = instance.strike(
+            session,
+            strike,
+            &damage,
+            now,
+            &mut self.dice,
+            sees,
+            self.deaths,
+        )?;
         let restat = self.restat_levels(session, &outcome.events);
         outcome.events.extend(restat);
+        // A dungeon chest it broke gives its loot to the attacker where it stood.
+        for &(at, _, level) in &outcome.broken_chests {
+            let seed = self.dice.roll();
+            let items = crate::drops::of_chest(&self.content, level, seed);
+            if items.is_empty() {
+                continue;
+            }
+            let drop = crate::loot::LootDrop {
+                owner: session,
+                at: Position::new(at[0], at[1] + 0.5, at[2]),
+                items,
+            };
+            match self.drop_loot(world, drop, now) {
+                Ok(dropped) => outcome.events.extend(dropped.events),
+                Err(error) => warn!(%session, %error, "a dungeon chest's loot failed"),
+            }
+        }
         Ok(outcome)
+    }
+
+    /// Where a dungeon's completion portal takes the player of `session` (the "Dungeon Exit
+    /// Portal" of [`crate::dungeon_runs`]): the portal `named`, or without one the nearest, within
+    /// [`crate::dungeon_runs::PORTAL_REACH`]; `None` when no portal is in reach (or the player is
+    /// in no world, or dead).
+    #[must_use]
+    pub fn portal_use(&self, session: SessionId, named: Option<EntityId>) -> Option<[f32; 3]> {
+        let world = self.world_of(session)?;
+        self.instances.get(&world)?.portal_use(session, named)
     }
 
     /// Whether a hit that takes a player to 0 kills it, as it does by default, or knocks it out
@@ -1921,6 +2077,41 @@ impl Registry {
         instance
             .player_state(session)
             .map(|player| player.progress.clone())
+    }
+
+    /// Sets `session`'s player's progress in `class` (an admin's change, troved's `xp.grant` and
+    /// `level.set`; [`crate::progress::ProgressChange`]). A change of the active class's level
+    /// restats its class progression as a level up does: the
+    /// [`crate::WorldEvent::StatsChanged`] and [`crate::WorldEvent::PowerRankChanged`] that
+    /// follow, to tell after the level is shown. Nothing else is told: the host shows the
+    /// progress.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn set_class_progress(
+        &mut self,
+        session: SessionId,
+        class: ClassId,
+        progress: Progress,
+    ) -> Result<Vec<Outgoing>, WorldError> {
+        let player = self
+            .player_mut(session)
+            .ok_or(WorldError::UnknownSession(session))?;
+        let before = player.progress.get(&class).copied().unwrap_or_default();
+        player.progress.insert(class, progress);
+        let active = player.class == class;
+        if active && before.level != progress.level {
+            Ok(self.restat(
+                session,
+                Restat {
+                    class: true,
+                    equipment: false,
+                },
+            ))
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     /// Whether `session`'s player is dead ([`crate::combat`]); `false` when it is in no world.
@@ -1999,6 +2190,26 @@ impl Registry {
             .hit_blocks(session, positions, tool, now)
     }
 
+    /// One hit of an attack at `now` by the player of `session` on the blocks `reach` reaches
+    /// (crate::attack; troved: its swings, class abilities and shots with the power and damage of
+    /// the ability's prefab, and a mount's trampling with [`crate::attack::TRAMPLE`]), decided as
+    /// [`Registry::hit_blocks`] decides the block tool's: the client's gates, the wear, the
+    /// regrowth, and what wears out is the caller's to take away ([`Registry::break_block`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn attack_blocks(
+        &mut self,
+        session: SessionId,
+        reach: crate::attack::AttackReach,
+        tool: BlockTool,
+        now: Instant,
+    ) -> Result<ToolHits, WorldError> {
+        self.located_mut(session)?
+            .attack_blocks(session, reach, tool, now)
+    }
+
     /// One hit of the block tool `tool` at `now` by the player of `session` on the placed objects
     /// standing on `positions` (troved: the cells of a `DamageBlocks` that hold one, after their
     /// blocks' part, [`Registry::hit_blocks`]): each the player may take, its own or any when
@@ -2027,11 +2238,10 @@ impl Registry {
     /// goes, the rest of its health goes to every player of the world as one last hit before the
     /// change ([`crate::WorldEvent::BlockDamaged`], where the client's gates let the tool hit the
     /// block and something was left), and its wear ends without a regrowth. What the block gives
-    /// ([`crate::drops::of_cell`], an ore's item) drops for the player at `now` at the block's
+    /// ([`crate::drops::of_cell`]: an ore's or a soul's item, else the block's own block item,
+    /// ours where the official server gave nothing) drops for the player at `now` at the block's
     /// centre, as a cube that flies to it ([`Registry::drop_loot`]), its events after the
-    /// change's; a drop that fails is logged and the block still goes. Any other block gives
-    /// nothing, as officially in an adventure world (OBSERVED: no block reached a player's
-    /// inventory in the four worlds of the capture of 2026-10-26).
+    /// change's; a drop that fails is logged and the block still goes.
     ///
     /// # Errors
     ///
@@ -2046,7 +2256,10 @@ impl Registry {
         let (world, instance) = self.located(session)?;
         let cell = instance.cell_at(pos, false);
         let mut applied = self.located_mut(session)?.break_block(session, pos, tool)?;
-        let items = cell.map(crate::drops::of_cell).unwrap_or_default();
+        let blocks = &self.content.blocks;
+        let items = cell
+            .map(|cell| crate::drops::of_cell(cell, blocks))
+            .unwrap_or_default();
         if applied.change.is_some() && !items.is_empty() {
             let drop = crate::loot::LootDrop {
                 owner: session,
@@ -2277,6 +2490,9 @@ impl Registry {
                 inventory: player.inventory,
                 stats: player.stats,
                 unbound: player.unbound,
+                // A transfer within the registry moves no client (troved's world change is a
+                // leave and a join).
+                loading: false,
             },
         )?;
         events.extend(target.show_objects(session));
@@ -2335,7 +2551,16 @@ impl Registry {
         }
         self.retry_pending_saves(store, &mut report, &mut failure);
         self.write_all_items(store, &mut report, &mut failure);
+        self.write_chests(store, &mut failure);
         failure.map_or(Ok(report), Err)
+    }
+
+    /// Writes the community chests' unsaved slots ([`crate::chests`]).
+    fn write_chests(&mut self, store: &mut Store, failure: &mut Option<WorldError>) {
+        let (_, failed) = self.chests.flush(store);
+        if let Some(error) = failed {
+            failure.get_or_insert(error);
+        }
     }
 
     /// Writes everything unsaved: every world's edits, every placed cornerstone that changed
@@ -2382,6 +2607,7 @@ impl Registry {
         }
         self.retry_pending_saves(store, &mut report, &mut failure);
         self.write_all_items(store, &mut report, &mut failure);
+        self.write_chests(store, &mut failure);
         failure.map_or(Ok(report), Err)
     }
 
@@ -2766,9 +2992,20 @@ impl Registry {
             note: Some(&note),
             ..AuditRecord::default()
         };
+        let (_, failed) = self.chests.flush(store);
+        if let Some(error) = failed {
+            return Err(error);
+        }
         store
             .objects()
             .remove_all(&present, Some((actor, &record)))?;
+        for id in &present {
+            self.chests.forget(*id);
+        }
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownWorld(world))?;
         let mut removed = Vec::with_capacity(present.len());
         let mut events = Vec::new();
         for id in present {
@@ -2787,7 +3024,8 @@ impl Registry {
 
     /// `trovectl world reset`: discards every block edit and placed object of a world (audited as
     /// `world.reset`), unsaved edits included, and reverts the blocks and takes the objects away
-    /// for the players in it. Protected areas and cornerstones stay.
+    /// for the players in it; its killed residents live again ([`crate::spawner`]). Protected
+    /// areas and cornerstones stay.
     pub fn admin_reset(
         &mut self,
         store: &mut Store,
@@ -2796,12 +3034,18 @@ impl Registry {
     ) -> Result<ResetOutcome, WorldError> {
         require_admin(actor, "world.reset")?;
         let removed = store.worlds().reset(actor, world)?;
+        let chests = &mut self.chests;
         let events = self
             .instances
             .get_mut(&world)
             .map(|instance| {
+                // The chests went with their objects, what they held with them.
+                for object in instance.objects() {
+                    chests.forget(object.id);
+                }
                 let mut events = instance.reset_edits();
                 events.extend(instance.clear_objects());
+                instance.revive_residents();
                 events
             })
             .unwrap_or_default();

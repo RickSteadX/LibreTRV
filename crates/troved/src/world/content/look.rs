@@ -570,7 +570,7 @@ impl Part {
     }
 
     /// The part whole, as an entity carries it: every field.
-    fn whole(&self) -> Val {
+    pub(super) fn whole(&self) -> Val {
         let mut obj = Obj::new()
             .with(0, Val::Str(self.blueprint.clone()))
             .with(1, Val::Str(self.point.clone()))

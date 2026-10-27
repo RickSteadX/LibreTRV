@@ -81,6 +81,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
                 home,
                 yaw,
                 max_health: HEALTH,
+                slots: Vec::new(),
             }
         })
         .collect();
@@ -130,7 +131,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     // each where it runs, chasing Alice, with the health the hit left.
     let hit = t
         .registry
-        .strike(SessionId(1), Strike::Ability, now, &|_| true)
+        .strike(SessionId(1), Strike::Ability, None, now, &|_| true)
         .unwrap();
     assert_eq!(hit.hits, 2);
     let left: Vec<f64> = to(&hit.events, 1)

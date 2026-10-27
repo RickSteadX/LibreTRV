@@ -1,10 +1,10 @@
 //! Gear (docs/gear-plan.md step 8; docs/research/gear-items.md sections 2.1 and 2.4): rolled
 //! pieces, and equipping them as the authority does.
 //!
-//! A rolled piece ([`roll`]) is its equipment prefab with a rarity, a level and values for the
-//! stats its roll definitions name (0x100 field 8), each also a modifier of its 0x82 field 1. The
-//! official ranges live on the official server only; troved's are its own, by rarity and level
-//! within the prefab's definitions (the owner's decision 4, [`RANGES`]).
+//! A made piece ([`make`], module `rolls`) is its equipment prefab with a rarity, a level, a look
+//! and rolled stats (0x100 field 8), each also a modifier of its 0x82 field 1, by the rules the
+//! official pieces showed; the official ranges live on the official server only, troved's are its
+//! own (the owner's decision 4, [`RANGES`]).
 //!
 //! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`):
 //!
@@ -23,11 +23,11 @@
 
 use std::collections::BTreeSet;
 
-use trove_content::tables::{ClassGear, ItemDef, Modifier, StatRoll, item_type, slot_type};
+use trove_content::tables::{ClassGear, ItemDef, item_type, slot_type};
 
 use crate::events::{Outgoing, SessionId, WorldEvent};
 use crate::inventory::{
-    ContainerKind, GearData, InventoryRefusal, InventoryUpdate, ItemData, class_offset, class_slot,
+    ContainerKind, InventoryRefusal, InventoryUpdate, ItemData, class_offset, class_slot,
     global_slot, resolve_global,
 };
 use crate::moves::inventory_events;
@@ -178,98 +178,6 @@ pub fn check(
         return Err(EquipRefusal::Level { needs });
     }
     Ok(())
-}
-
-/// troved's range of a rolled stat (module docs): its value at the rarity's tier 1, which each
-/// tier (the rarity + 1) and each level (10 % a level) raise; a roll lands in the top tenth.
-/// Ours; the official values are on the official server.
-pub const RANGES: [(i64, f32); 15] = [
-    (0, 20.0),
-    (1, 20.0),
-    (2, 100.0),
-    (3, 2.0),
-    (4, 5.0),
-    (5, 1.0),
-    (6, 2.0),
-    (7, 2.0),
-    (8, 0.5),
-    (9, 0.2),
-    (13, 5.0),
-    (15, 1.0),
-    (21, 1.0),
-    (22, 1.0),
-    (39, 5.0),
-];
-
-/// The tier-1 value of a stat without a range of its own ([`RANGES`]).
-const DEFAULT_UNIT: f32 = 1.0;
-
-/// A rolled piece of `def` at `rarity` and `level` (0 to 5), its values drawn from `seed`
-/// (module docs): each of the prefab's roll definitions gets a value in its range's top tenth
-/// and the top of the range, no boost, and a modifier that adds the value to its stat (the
-/// `ModData` class's default flags, as the prefabs' own modifiers). `None` for an item that is no
-/// gear (no 0x100).
-#[must_use]
-pub fn roll(def: &ItemDef, rarity: i64, level: i64, seed: u64) -> Option<GearData> {
-    let gear = def.gear.as_ref()?;
-    let mut dice = SplitMix(seed);
-    // The tier times ten plus the level, a tenth taken last so whole values stay whole.
-    #[allow(clippy::cast_precision_loss)]
-    let scale = ((rarity.max(0) + 1) * (10 + level.clamp(0, 5))) as f32;
-    let rolls: Vec<StatRoll> = gear
-        .rolls
-        .iter()
-        .map(|definition| {
-            let unit = RANGES
-                .iter()
-                .find(|(stat, _)| *stat == definition.stat)
-                .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
-            let top = unit * scale / 10.0;
-            let value = top * (0.9 + 0.1 * dice.unit());
-            StatRoll {
-                stat: definition.stat,
-                boosts: 0,
-                value,
-                top,
-            }
-        })
-        .collect();
-    let stats = rolls
-        .iter()
-        .map(|roll| Modifier {
-            stat: roll.stat,
-            op: crate::stats::op::ADD,
-            amount: roll.value,
-            label: String::new(),
-            flags: Modifier::DEFAULT_FLAGS,
-            depth_factor: 0.0,
-            depth_mode: 0,
-            added: 0.0,
-        })
-        .collect();
-    Some(GearData {
-        rarity,
-        level: level.clamp(0, 5),
-        rolls,
-        stats,
-        look: None,
-    })
-}
-
-/// A small generator for [`roll`] (splitmix64).
-struct SplitMix(u64);
-
-impl SplitMix {
-    /// The next value in `[0, 1)`.
-    #[allow(clippy::cast_precision_loss)]
-    fn unit(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        (z >> 40) as f32 / (1u64 << 24) as f32
-    }
 }
 
 /// What the player's active class wears, for the equip requests: its number (its class inventory
@@ -460,7 +368,7 @@ impl Registry {
     }
 
     /// The quick slots as the store keeps them, when `update` changed them.
-    fn quick_slots_of(
+    pub(crate) fn quick_slots_of(
         &self,
         session: SessionId,
         update: &InventoryUpdate,
@@ -574,6 +482,15 @@ pub const GEAR_TYPES: [i64; 6] = [
     slot_type::PVP_BANNER,
     slot_type::EDIBLE,
 ];
+
+mod rolls;
+
+pub(crate) use rolls::Dice;
+pub use rolls::{
+    GearKind, GivenStat, LEVEL_MAX, PieceRefusal, PieceSpec, RANGES, RARITY_MAX, SECONDARIES_MAX,
+    STAT_NAMES, StatKind, dropped_secondaries, has_light, is_loot, make, primary, range, roll,
+    secondary_groups, stat_kind,
+};
 
 #[cfg(test)]
 mod tests;

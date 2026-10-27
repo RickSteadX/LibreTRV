@@ -54,11 +54,14 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 use trove_codec::FoundOffsets;
+use trove_content::dungeon::{KitLimits, load_kits};
 use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use trove_world::WorldContent;
 use trove_world::adventure::Decorations;
+use trove_world::dungeons::{FilePieces, Kits, own_lairs};
+use trove_world::worlds::Biome;
 
 use crate::config::{Config, ContentSource};
 use crate::protocol;
@@ -111,6 +114,9 @@ pub struct Prepared {
     /// The decorations the adventure worlds' ground grows, the install's blueprints
     /// ([`load_decorations`]); `None` on the placeholder content.
     pub decorations: Option<Arc<Decorations>>,
+    /// The dungeon kits the adventure worlds place ([`load_dungeons`]): `world.dungeons`'s, or
+    /// troved's own lairs; `None` on the placeholder content.
+    pub dungeons: Option<Kits>,
     /// The spawn templates, when `world.spawn_templates` names a file.
     pub spawn_templates: Option<Arc<SpawnTemplates>>,
     /// The store's product books, when `world.product_books` names a file.
@@ -239,6 +245,9 @@ pub enum StartupError {
     /// The install's environment blueprints could not be read for the adventure worlds.
     #[error("the adventure worlds' decorations: {0}")]
     Decorations(String),
+    /// The dungeon kits `world.dungeons` names could not be read.
+    #[error("world.dungeons: {0}")]
+    Dungeons(String),
     /// The spawn template file could not be used.
     #[error(
         "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
@@ -605,6 +614,52 @@ pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, Sta
     Ok(Some(Arc::new(decorations)))
 }
 
+/// Step 6 too: the dungeon kits the adventure worlds place: those of the folder `world.dungeons`
+/// names (`trove_content::dungeon::load_kits`, untrusted data read within limits), or troved's own
+/// lairs from the install's blueprints (`trove_world::dungeons::own_lairs`); `None` on the
+/// placeholder content.
+///
+/// # Errors
+///
+/// [`StartupError::Dungeons`] when the folder cannot be listed; [`StartupError::Decorations`] when
+/// the install cannot be opened.
+pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
+    if config.world.content == ContentSource::Placeholder {
+        return Ok(None);
+    }
+    if let Some(folder) = &config.world.dungeons {
+        let limits = KitLimits::DEFAULT;
+        let (kits, failed) = load_kits(folder, &limits)
+            .map_err(|error| StartupError::Dungeons(format!("{}: {error}", folder.display())))?;
+        let skipped: usize = kits.iter().map(|kit| kit.skipped.len()).sum();
+        let kits = Kits::new(kits, Arc::new(FilePieces::new(limits)));
+        let placed = Biome::ALL
+            .into_iter()
+            .map(|biome| kits.in_biome(biome).count())
+            .sum::<usize>();
+        info!(
+            kits = kits.list().len(),
+            unreadable = failed.len(),
+            pieces_skipped = skipped,
+            in_a_biome = placed,
+            "the adventure worlds place the dungeon kits of world.dungeons"
+        );
+        return Ok(Some(kits));
+    }
+    let install = Install::open(&config.install.path).map_err(|error| {
+        StartupError::Decorations(format!(
+            "install.path {}: {error}",
+            config.install.path.display()
+        ))
+    })?;
+    let kits = own_lairs(&install);
+    info!(
+        kits = kits.list().len(),
+        "the adventure worlds hold troved's own lairs (world.dungeons names no folder)"
+    );
+    Ok(Some(kits))
+}
+
 /// The names of the mobs `mobs` can bring into being, for a log line: `none` when it has none.
 fn mob_names(mobs: &MobCatalog) -> String {
     let names: Vec<&str> = mobs.spawnable().map(|mob| mob.name).collect();
@@ -810,6 +865,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         }
     }
     let decorations = load_decorations(config)?;
+    let dungeons = load_dungeons(config)?;
     if let Some(decorations) = &decorations {
         info!(
             decorations = decorations.len(),
@@ -859,6 +915,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         hub_entry,
         mobs,
         decorations,
+        dungeons,
         spawn_templates,
         product_books,
         map_columns,

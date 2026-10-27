@@ -8,9 +8,12 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use trove_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, HeldItem, ImportStatus, InventoryReport, MessageCount,
-    PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldAssignment,
-    WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary, WorldTravel,
+    AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
+    CollectionListReport, CollectionReport, DungeonList, DungeonPlaced, DungeonSummary, Given,
+    HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress,
+    MasteryReport, MessageCount, ObjectPlaced, PendingLogin, ProfileResetReport, ProtectedArea,
+    PuppetStatus, ServerStatus, WorldAssignment, WorldProtectionReport, WorldPvpReport,
+    WorldRegenReport, WorldResetReport, WorldSummary, WorldTravel, ZoneReport,
 };
 
 /// Message names `puppet status` lists, most received first.
@@ -405,6 +408,128 @@ pub(crate) fn world_travel(out: &mut dyn Write, travel: &WorldTravel) -> io::Res
     }
 }
 
+/// A dungeon's line: its kit, kind, biome, origin, span and start.
+fn dungeon_line(dungeon: &DungeonSummary) -> String {
+    let [x0, z0, x1, z1] = dungeon.span;
+    let [ox, oy, oz] = dungeon.origin;
+    let [sx, sy, sz] = dungeon.start;
+    format!(
+        "{} ({}, {}) at {ox}, {oy}, {oz}, x {x0} to {x1}, z {z0} to {z1}; start {sx}, {sy}, {sz}{}{}",
+        clean(&dungeon.kit),
+        dungeon.kind,
+        clean(&dungeon.biome),
+        dungeon
+            .boss
+            .map_or_else(String::new, |[x, y, z]| format!("; boss {x}, {y}, {z}")),
+        if dungeon.placed_by_admin {
+            " (placed by an admin)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// `world zone`.
+pub(crate) fn zone(out: &mut dyn Write, report: &ZoneReport) -> io::Result<()> {
+    let [x, z] = report.at;
+    let zone = match (report.zone, &report.biome) {
+        (Some(zone), Some(biome)) => format!("zone {zone}, {}", clean(biome)),
+        _ => "no zone".to_owned(),
+    };
+    writeln!(
+        out,
+        "world {} {} at {x}, {z}: {zone}, level {}{}",
+        report.world.id,
+        clean(&report.world.name),
+        report.level,
+        report
+            .height
+            .map_or_else(String::new, |height| format!(", ground at {height}"))
+    )?;
+    if let Some(dungeon) = &report.dungeon {
+        writeln!(out, "dungeon: {}", dungeon_line(dungeon))?;
+    }
+    Ok(())
+}
+
+/// `world dungeon list`.
+pub(crate) fn dungeons(out: &mut dyn Write, list: &DungeonList) -> io::Result<()> {
+    writeln!(
+        out,
+        "world {} {}: {} dungeons",
+        list.world.id,
+        clean(&list.world.name),
+        list.dungeons.len()
+    )?;
+    for dungeon in &list.dungeons {
+        writeln!(out, "  {}", dungeon_line(dungeon))?;
+    }
+    Ok(())
+}
+
+/// `world dungeon place`.
+pub(crate) fn dungeon_placed(out: &mut dyn Write, placed: &DungeonPlaced) -> io::Result<()> {
+    writeln!(
+        out,
+        "placed in world {} {}: {}; {} players got its columns",
+        placed.world.id,
+        clean(&placed.world.name),
+        dungeon_line(&placed.dungeon),
+        placed.players
+    )
+}
+
+/// `account privilege`.
+pub(crate) fn privilege(
+    out: &mut dyn Write,
+    report: &trove_admin::results::PrivilegeReport,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "account {}: privilege {} ({}); {}",
+        clean(&report.account.to_string()),
+        report.privilege,
+        if report.privilege >= 400 {
+            "staff"
+        } else {
+            "player"
+        },
+        if report.online {
+            "its player has it now"
+        } else {
+            "at its next login"
+        }
+    )
+}
+
+/// `world place`.
+pub(crate) fn object_placed(out: &mut dyn Write, placed: &ObjectPlaced) -> io::Result<()> {
+    let [x, y, z] = placed.at;
+    writeln!(
+        out,
+        "placed {} in world {} {} at {x}, {y}, {z}, turned {} (object {})",
+        clean(&placed.object),
+        placed.world.id,
+        clean(&placed.world.name),
+        u32::from(placed.rotation) * 90,
+        placed.id
+    )
+}
+
+/// `world regen`.
+pub(crate) fn world_regen(out: &mut dyn Write, report: &WorldRegenReport) -> io::Result<()> {
+    writeln!(
+        out,
+        "world {} {} made anew: seed {} (was {}), {} block edits discarded, {} players load it again",
+        report.world.id,
+        clean(&report.world.name),
+        report.world.seed,
+        report.old_seed,
+        report.edits_discarded,
+        report.players
+    )
+}
+
 /// `world assign`.
 pub(crate) fn world_assigned(out: &mut dyn Write, assignment: &WorldAssignment) -> io::Result<()> {
     match &assignment.world {
@@ -656,8 +781,11 @@ fn slots(out: &mut dyn Write, slots: &[HeldItem]) -> io::Result<()> {
     table.write(out)
 }
 
-/// `item grant`, `item remove`, `gear grant`, `gem grant`.
+/// `item grant`, `item remove`, `gear grant`, `gem grant`: the piece or gem made, then the slots.
 pub(crate) fn items_changed(out: &mut dyn Write, report: &InventoryReport) -> io::Result<()> {
+    if let Some(made) = &report.made {
+        made_item(out, made)?;
+    }
     writeln!(
         out,
         "changed {} slot(s) of account {}; {}",
@@ -670,6 +798,208 @@ pub(crate) fn items_changed(out: &mut dyn Write, report: &InventoryReport) -> io
         }
     )?;
     slots(out, &report.slots)
+}
+
+/// `xp grant`, `level set`: the class's level and experience before and after.
+pub(crate) fn class_progress(out: &mut dyn Write, report: &ClassProgressReport) -> io::Result<()> {
+    let shown = |progress: &ClassProgress| match (progress.needed, progress.paragon_needed) {
+        (Some(needed), _) => format!("level {} ({} / {} xp)", progress.level, progress.xp, needed),
+        (None, Some(paragon)) => format!(
+            "level {} (the highest), Paragon {} ({} / {} xp)",
+            progress.level, progress.paragon, progress.xp, paragon
+        ),
+        (None, None) => format!("level {} (the highest)", progress.level),
+    };
+    writeln!(
+        out,
+        "account {}, class {}{}: {} -> {}, {} xp gained; {}",
+        clean(&report.account.to_string()),
+        clean(&report.class),
+        if report.active { " (active)" } else { "" },
+        shown(&report.before),
+        shown(&report.after),
+        report.gained,
+        if report.online {
+            "its player sees it now"
+        } else {
+            "stored for its next login"
+        }
+    )
+}
+
+/// `collection grant`, `collection remove`: how many collectables changed, the power rank.
+pub(crate) fn collections_changed(
+    out: &mut dyn Write,
+    report: &CollectionReport,
+) -> io::Result<()> {
+    let power_rank = report
+        .power_rank
+        .map_or_else(String::new, |rank| format!(", power rank {rank}"));
+    writeln!(
+        out,
+        "account {}: {} collectable(s) changed{power_rank}; {}",
+        clean(&report.account.to_string()),
+        report.changed.len(),
+        if report.online {
+            "its player sees it now"
+        } else {
+            "stored for its next login"
+        }
+    )?;
+    for key in &report.changed {
+        writeln!(out, "  {}", clean(key))?;
+    }
+    Ok(())
+}
+
+/// `collection list`: per kind, how many the player owns of how many, and those it lacks.
+pub(crate) fn collections_held(
+    out: &mut dyn Write,
+    report: &CollectionListReport,
+) -> io::Result<()> {
+    let power_rank = report
+        .power_rank
+        .map_or_else(String::new, |rank| format!(", power rank {rank}"));
+    writeln!(
+        out,
+        "account {}{power_rank}{}",
+        clean(&report.account.to_string()),
+        if report.online { ", in a world" } else { "" }
+    )?;
+    for kind in &report.kinds {
+        writeln!(
+            out,
+            "  {:<13} {} of {}",
+            kind.kind.as_str(),
+            kind.owned,
+            kind.total
+        )?;
+        for key in &kind.missing {
+            writeln!(out, "    missing {}", clean(key))?;
+        }
+    }
+    Ok(())
+}
+
+/// `mastery grant`, `mastery set`: the mastery level and experience before and after, and its
+/// power rank.
+pub(crate) fn mastery(out: &mut dyn Write, report: &MasteryReport) -> io::Result<()> {
+    let shown = |progress: &MasteryProgress| match progress.needed {
+        Some(needed) => format!("level {} ({} / {} xp)", progress.level, progress.xp, needed),
+        None => format!("level {} (the highest)", progress.level),
+    };
+    writeln!(
+        out,
+        "account {}, Trove mastery: {} -> {}, {} xp gained, power rank {}; {}",
+        clean(&report.account.to_string()),
+        shown(&report.before),
+        shown(&report.after),
+        report.gained,
+        report.power_rank,
+        if report.online {
+            "its player sees it now"
+        } else {
+            "stored for its next login"
+        }
+    )
+}
+
+/// A made piece or gem: its name and values, then its stats, each said to be given or rolled.
+fn made_item(out: &mut dyn Write, made: &MadeItem) -> io::Result<()> {
+    let mut values = Vec::new();
+    if let Some(rarity) = &made.rarity {
+        values.push(clean(rarity));
+    }
+    if let Some(tier) = made.tier {
+        values.push(format!("tier {tier}"));
+    }
+    values.push(format!("level {}", made.level));
+    if let Some(style) = &made.style {
+        values.push(format!("style {}", clean(style)));
+    }
+    writeln!(
+        out,
+        "made {} ({}): {}",
+        clean(made.name.as_deref().unwrap_or("unnamed")),
+        clean(&made.prefab),
+        values.join(", ")
+    )?;
+    let mut table = Table::new(["STAT", "AMOUNT", "GIVEN"]).right_aligned(&[1]);
+    for stat in &made.stats {
+        table.row([
+            stat.stat.clone(),
+            amount(stat.amount),
+            match stat.given {
+                Given::Amount => "amount",
+                Given::Stat => "stat",
+                Given::Rolled => "rolled",
+            }
+            .to_owned(),
+        ]);
+    }
+    table.write(out)?;
+    if !made.rolled.is_empty() {
+        let rolled: Vec<String> = made.rolled.iter().map(|what| clean(what)).collect();
+        writeln!(out, "rolled: {}", rolled.join(", "))?;
+    }
+    Ok(())
+}
+
+/// An amount, with at most three decimals and none that are 0.
+fn amount(value: f32) -> String {
+    let text = format!("{value:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// What `item find` found.
+pub(crate) fn item_matches(out: &mut dyn Write, found: &ItemMatches) -> io::Result<()> {
+    if found.matches.is_empty() {
+        return writeln!(out, "no item matches");
+    }
+    let mut table = Table::new(["NAME", "RARITY", "TYPE", "PREFAB"]);
+    for item in &found.matches {
+        let [name, rarity, kind, prefab] = item_cells(item);
+        table.row([name, rarity, kind, prefab]);
+    }
+    table.write(out)?;
+    let shown = found.matches.len();
+    if usize::try_from(found.total).unwrap_or(usize::MAX) > shown {
+        writeln!(out, "{shown} of {} matches shown", found.total)?;
+    }
+    Ok(())
+}
+
+/// The numbered list of items to choose from; `more` when there were more than it lists.
+pub(crate) fn item_choices(
+    out: &mut dyn Write,
+    candidates: &[ItemMatch],
+    more: bool,
+) -> io::Result<()> {
+    let mut table = Table::new(["#", "NAME", "RARITY", "TYPE", "PREFAB"]).right_aligned(&[0]);
+    for (index, item) in candidates.iter().enumerate() {
+        let [name, rarity, kind, prefab] = item_cells(item);
+        table.row([(index + 1).to_string(), name, rarity, kind, prefab]);
+    }
+    table.write(out)?;
+    if more {
+        writeln!(out, "(more match; more words narrow them)")?;
+    }
+    Ok(())
+}
+
+/// A found item's name, rarity, type (or else its category) and prefab.
+fn item_cells(item: &ItemMatch) -> [String; 4] {
+    let kind = if item.item_type.is_empty() {
+        &item.category
+    } else {
+        &item.item_type
+    };
+    [
+        item.name.clone().unwrap_or_else(|| "-".to_owned()),
+        item.rarity_name.clone(),
+        if kind.is_empty() { "-" } else { kind }.to_owned(),
+        item.prefab.clone(),
+    ]
 }
 
 /// `item list`.
@@ -720,6 +1050,7 @@ mod tests {
                     count: 0,
                 },
             ],
+            made: None,
         };
         let mut out = Vec::new();
         items_changed(&mut out, &report).unwrap();

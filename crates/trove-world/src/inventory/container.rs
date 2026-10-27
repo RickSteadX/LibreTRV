@@ -50,6 +50,12 @@ pub enum ContainerKind {
     Deleted,
     /// `OverflowInventory` (INFERRED: items that did not fit).
     Overflow,
+    /// `ServiceInventory` (0x822): a community chest's storage, which the client's chest window
+    /// shows and its `GiveTo` and `TakeFrom` name (registry index 1041, OBSERVED on the rig
+    /// 2026-10-27; FACT the component, its slots in section 0 field 0 as a container's). The
+    /// chest prefab's own `FlatInventory` (0x16, index 11) is not what the window uses. Never a
+    /// player's: [`ContainerKind::ALL`] leaves it out, and the chests keep it (`crate::chests`).
+    Service,
 }
 
 impl ContainerKind {
@@ -107,6 +113,7 @@ impl ContainerKind {
             Self::PersonalChest6 => 1047,
             Self::Deleted => 341,
             Self::Overflow => 168,
+            Self::Service => 1041,
         }
     }
 
@@ -198,6 +205,7 @@ impl ContainerKind {
             | Self::PersonalChest6 => 50,
             Self::Deleted => 100,
             Self::Overflow => 1,
+            Self::Service => crate::chests::CHEST_SLOTS,
         }
     }
 
@@ -315,7 +323,7 @@ impl Container {
         self.slots[at] = slot;
     }
 
-    pub(super) fn valid(&self, at: usize) -> bool {
+    pub(crate) fn valid(&self, at: usize) -> bool {
         at < self.slots.len()
     }
 

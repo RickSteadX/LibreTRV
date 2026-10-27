@@ -4,12 +4,12 @@
 //! blocks regrow. troved turns these events into messages; the tests read
 //! the events.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_store::WorldId;
 use trove_world::combat::{
-    ABILITY_FACTOR, MOB_HIT_SHARE, PLAYER_DAMAGE, PVP_HIT_SHARE, REGEN_PERIOD, REMOVE_AFTER_DEATH,
-    RESPAWN_DELAY,
+    ABILITY_FACTOR, MOB_HIT_SHARE, PLAYER_DAMAGE, REGEN_PERIOD, REMOVE_AFTER_DEATH, RESPAWN_DELAY,
 };
 use trove_world::mobs::TICK;
 use trove_world::progress::{KILL_XP, Progress};
@@ -19,7 +19,7 @@ use trove_world::{
     WorldEvent,
 };
 
-use crate::common::{Harness, SURFACE, recipients, server, to};
+use crate::common::{Harness, SURFACE, install_root, recipients, server, to};
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
 const HEALTH: f64 = 1100.0;
@@ -66,6 +66,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         .strike(
             SessionId(1),
             Strike::Swing { yaw: Some(west) },
+            None,
             now,
             &everyone,
         )
@@ -84,7 +85,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         };
         let outcome = t
             .registry
-            .strike(SessionId(1), strike, now, &everyone)
+            .strike(SessionId(1), strike.clone(), None, now, &everyone)
             .unwrap();
         assert_eq!(outcome.hits, 1);
         hits += 1;
@@ -111,7 +112,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         };
         assert_eq!(
             (hit, attacker, kind),
-            (mob, EntityId(1), HitKind::of(strike))
+            (mob, EntityId(1), HitKind::of(&strike))
         );
         if died {
             assert_eq!(
@@ -120,10 +121,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
                     player: EntityId(1),
                     class: t.hub().player(SessionId(1)).unwrap().class,
                     amount: KILL_XP,
-                    progress: Progress {
-                        level: 1,
-                        xp: KILL_XP
-                    },
+                    progress: Progress::at(1, KILL_XP),
                     levels: 0,
                 }]
             );
@@ -133,10 +131,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
                     .unwrap()
                     .into_values()
                     .collect::<Vec<_>>(),
-                [Progress {
-                    level: 1,
-                    xp: KILL_XP
-                }]
+                [Progress::at(1, KILL_XP)]
             );
         } else {
             assert_eq!(told.len(), 1);
@@ -162,7 +157,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
     // A dead mob takes no more hits and goes away REMOVE_AFTER_DEATH after the blow.
     let after = t
         .registry
-        .strike(SessionId(1), Strike::Ability, now, &everyone)
+        .strike(SessionId(1), Strike::Ability, None, now, &everyone)
         .unwrap();
     assert_eq!(after.hits, 0);
     assert!(t.registry.tick(now + REMOVE_AFTER_DEATH / 2).is_empty());
@@ -185,6 +180,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
                 origin: [at[0] - 1.5, at[1] + 10.0, at[2]],
                 direction: [1.0, 0.0, 0.0],
             },
+            None,
             now,
             &everyone,
         )
@@ -210,19 +206,20 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     // PvE: an ability within reach of Bob does nothing to him.
     let pve = t
         .registry
-        .strike(SessionId(1), Strike::Ability, now, &unseen)
+        .strike(SessionId(1), Strike::Ability, None, now, &unseen)
         .unwrap();
     assert_eq!((pve.hits, pve.events.len()), (0, 0));
 
-    // PvP on: the ability costs Bob twice PVP_HIT_SHARE, half again on a critical hit, and
-    // every player of the world is told.
+    // PvP on: the ability, which troved knows no damage of, costs Bob ABILITY_FACTOR times
+    // PLAYER_DAMAGE (Alice's base stats add no physical damage, nor a chance of a critical or a
+    // double hit), and every player of the world is told.
     let hub = t.hub;
     t.registry
         .set_pvp(&mut t.store, server(), hub, true, None)
         .unwrap();
     let hit = t
         .registry
-        .strike(SessionId(1), Strike::Ability, now, &unseen)
+        .strike(SessionId(1), Strike::Ability, None, now, &unseen)
         .unwrap();
     assert_eq!(hit.hits, 1);
     assert_eq!(
@@ -243,17 +240,12 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     else {
         panic!("one hurt player: {:?}", hit.events);
     };
-    let share = PVP_HIT_SHARE * ABILITY_FACTOR * if critical { 1.5 } else { 1.0 };
     assert_eq!(
-        (victim, attacker, kind, killed),
-        (EntityId(2), EntityId(1), HitKind::Ability, false)
+        (victim, attacker, kind, killed, critical),
+        (EntityId(2), EntityId(1), HitKind::Ability, false, false)
     );
-    assert_eq!(amount, 1000.0 * share);
+    assert_eq!(amount, PLAYER_DAMAGE * ABILITY_FACTOR);
     assert_eq!(health_after, 1000.0 - amount);
-    assert!(
-        health_after == 840.0 || health_after == 760.0,
-        "{health_after}"
-    );
     let bob_health = t.registry.player_health(SessionId(2)).unwrap();
     assert_eq!(bob_health.now, health_after);
     assert_eq!(bob_health.regen_at, Some(now + REGEN_PERIOD));
@@ -267,7 +259,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     for _ in 0..10 {
         let hit = t
             .registry
-            .strike(SessionId(1), Strike::Ability, now, &unseen)
+            .strike(SessionId(1), Strike::Ability, None, now, &unseen)
             .unwrap();
         let told = to(&hit.events, 2);
         if let [
@@ -300,12 +292,12 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     // heals him, and his respawn is not allowed yet.
     let passed = t
         .registry
-        .strike(SessionId(1), Strike::Ability, now, &unseen)
+        .strike(SessionId(1), Strike::Ability, None, now, &unseen)
         .unwrap();
     assert_eq!(passed.hits, 0);
     let his = t
         .registry
-        .strike(SessionId(2), Strike::Ability, now, &everyone)
+        .strike(SessionId(2), Strike::Ability, None, now, &everyone)
         .unwrap();
     assert_eq!((his.hits, his.events.len()), (0, 0));
     assert_eq!(
@@ -366,7 +358,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         .unwrap();
     let off = t
         .registry
-        .strike(SessionId(1), Strike::Ability, now, &unseen)
+        .strike(SessionId(1), Strike::Ability, None, now, &unseen)
         .unwrap();
     assert_eq!(off.hits, 0);
 }
@@ -560,7 +552,7 @@ fn with_deaths_off_a_hit_to_0_is_a_knockout() {
     for _ in 0..12 {
         let hit = t
             .registry
-            .strike(SessionId(1), Strike::Ability, now, &everyone)
+            .strike(SessionId(1), Strike::Ability, None, now, &everyone)
             .unwrap();
         if let [
             WorldEvent::PlayerHurt {
@@ -592,11 +584,8 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
     let alice = t.account("Alice");
     // Alice joins with her class 2 short of level 4 (120 takes level 3 to 4).
     let class = t.registry.content().classes.iter().next().unwrap().id;
-    let seed = trove_world::PlayerSeed::new(alice).with_progress(
-        [(class, Progress { level: 3, xp: 118 })]
-            .into_iter()
-            .collect(),
-    );
+    let seed = trove_world::PlayerSeed::new(alice)
+        .with_progress([(class, Progress::at(3, 118))].into_iter().collect());
     t.registry
         .join_hub(&mut t.store, SessionId(1), seed)
         .unwrap();
@@ -609,7 +598,7 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
     for _ in 0..10 {
         let outcome = t
             .registry
-            .strike(SessionId(1), Strike::Ability, now, &everyone)
+            .strike(SessionId(1), Strike::Ability, None, now, &everyone)
             .unwrap();
         if let Some(gained) = to(&outcome.events, 1)
             .into_iter()
@@ -621,10 +610,7 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
                     player: EntityId(1),
                     class,
                     amount: KILL_XP,
-                    progress: Progress {
-                        level: 4,
-                        xp: KILL_XP - 2
-                    },
+                    progress: Progress::at(4, KILL_XP - 2),
                     levels: 1,
                 }
             );
@@ -834,7 +820,7 @@ fn a_bullet_flies_on_after_its_mob_is_gone() {
                     // She kills it as its bullet leaves, then steps aside: the bullet flies on.
                     let outcome = t
                         .registry
-                        .strike(SessionId(1), Strike::Ability, now, &everyone)
+                        .strike(SessionId(1), Strike::Ability, None, now, &everyone)
                         .unwrap();
                     assert_eq!(outcome.hits, 1, "the blow reaches it");
                     step(&mut t, 1, [here.x, here.y, here.z + 6.0]);
@@ -851,4 +837,112 @@ fn a_bullet_flies_on_after_its_mob_is_gone() {
     let removed = removed.expect("the dead mob went");
     let gone = gone.expect("its bullet went");
     assert!(removed < gone, "the bullet outlived its mob");
+}
+
+#[test]
+fn no_mob_fights_a_player_whose_client_still_loads_the_world() {
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            trove_world::PlayerSeed::new(alice).with_loading(true),
+        )
+        .unwrap();
+    let start = Instant::now();
+    let (_, at) = fae_beside(&mut t, start);
+    step(&mut t, 1, [at[0] - 1.0, at[1], at[2]]);
+    let hurt = |events: Vec<WorldEvent>| {
+        events
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::PlayerHurt { .. }))
+            .count()
+    };
+    // Three seconds beside the mob while the loading screen is up: not one hit.
+    let mut now = start;
+    let mut hits = 0;
+    while now < start + Duration::from_secs(3) {
+        now += TICK;
+        hits += hurt(to(&t.registry.tick(now), 1));
+    }
+    assert_eq!(hits, 0);
+    assert_eq!(t.registry.player_health(SessionId(1)).unwrap().now, 1000.0);
+    // Loaded, it is in the fight; said once.
+    assert!(t.registry.client_loaded(SessionId(1)).unwrap());
+    assert!(!t.registry.client_loaded(SessionId(1)).unwrap());
+    let until = now + Duration::from_secs(3);
+    while now < until {
+        now += TICK;
+        hits += hurt(to(&t.registry.tick(now), 1));
+    }
+    assert!(hits >= 1, "{hits}");
+}
+
+/// With the install, every class ability whose melee shape hangs on a bone and whose swing the
+/// animations give sweeps where its bone goes (`trove_world::combat::Sweep`): within a few
+/// blocks of the attacker, hitting what stands 1.5 blocks ahead and nothing beyond its reach.
+/// Prints counts and reaches only.
+#[test]
+fn the_installs_class_swings_sweep_their_bones_paths() {
+    use trove_content::tables::{BlockAttacks, Swings};
+    use trove_world::combat::{MeleeReach, Sweep, TARGET_RADIUS};
+    let Some(root) = install_root() else {
+        return;
+    };
+    let install = trove_content::Install::open(&root).unwrap();
+    let swings = Swings::load(&install).unwrap();
+    let attacks = BlockAttacks::load(&install).unwrap();
+    let at = [0.0, 50.0, 0.0];
+    let mut classes = 0;
+    for (ability, paths) in swings.abilities() {
+        let volume = attacks.melee(ability).expect("a melee volume");
+        // A shape on the attacker itself: its swing times it, and sweeps nothing.
+        if volume.bone.is_none() {
+            continue;
+        }
+        let sweep = Sweep::of(paths).expect("a sweep");
+        let reach = MeleeReach::of(volume).with_sweep(Some(Arc::new(sweep.clone())));
+        let radius = reach.radius();
+        let (low, high) = reach.heights();
+        eprintln!(
+            "{ability}: {} variant(s), {} anchors, reach {radius:.2}, heights {low:.2} to {high:.2}",
+            paths.len(),
+            sweep.anchors().len()
+        );
+        assert!((1.5..7.0).contains(&radius), "{ability}: {radius}");
+        // Facing +z: what stands 1.5 ahead is hit by every class's swing; what stands past
+        // the reach, in any direction, is not.
+        assert!(
+            reach.reaches(at, Some(0.0), [0.0, 50.0, 1.5], TARGET_RADIUS, 2.5),
+            "{ability}: 1.5 ahead"
+        );
+        for deg in (0..360).step_by(15) {
+            let r = (deg as f32).to_radians();
+            let far = radius + 0.05;
+            let target = [far * r.sin(), 50.0, far * r.cos()];
+            assert!(
+                !reach.reaches(at, Some(0.0), target, TARGET_RADIUS, 2.5),
+                "{ability} at {deg}°"
+            );
+        }
+        classes += 1;
+    }
+    eprintln!(
+        "{classes} class abilities sweep; skipped {:?}",
+        swings.skipped
+    );
+    assert!(classes >= 7, "{classes}");
+    // The knight's two swings sweep both sides in front of it.
+    let knight = swings.get("abilities/knight/basic_melee");
+    let reach = MeleeReach::of(attacks.melee("abilities/knight/basic_melee").unwrap())
+        .with_sweep(Sweep::of(knight).map(Arc::new));
+    for deg in [-60.0f32, -30.0, 0.0, 30.0, 60.0] {
+        let r = deg.to_radians();
+        let target = [2.5 * r.sin(), 50.0, 2.5 * r.cos()];
+        assert!(
+            reach.reaches(at, Some(0.0), target, TARGET_RADIUS, 2.5),
+            "knight at {deg}°"
+        );
+    }
 }

@@ -1,0 +1,644 @@
+//! Dungeon kits: a `.dungeon` file and the piece blueprints beside it (docs/research/w11-dungeons.md).
+//!
+//! ```text
+//! <folder>/<any>.dungeon   INI: [Dungeon] Type = Dungeon | Lair; [<piece section>] Blueprint, Quantity, Weight
+//! <folder>/<name>.blueprint  a piece: kiwib v5 voxels, with the special blocks below
+//! ```
+//!
+//! A piece's special blocks (FACT, the client's generator, w11 section 2; OBSERVED in the owner's
+//! download): a plug (type [`PLUG`]) joins the piece to a socket (type [`SOCKET`]) of another one
+//! with the same number, a tag (type [`TAG`] or [`TAG_OTHER`]) marks a gameplay spot or, numbered 5
+//! or 6, a collision volume, a carve (type [`CARVE`]) is air the piece cuts. Each one's number is its colour's blue byte and its quarter turn
+//! bits 3 and 4 of the fourth byte ([`Joint`]). Every other voxel is the piece's own block, except
+//! an entity anchor (a voxel an entity record stands on), which needs an object record troved does
+//! not write ([`PieceShape::cells`]).
+//!
+//! The files are untrusted data (a folder the owner names in troved's configuration): every read is
+//! bounded ([`KitLimits`]), only regular files directly in the folder are read, a name that is not a
+//! plain file name is refused, and a malformed file is an error, never a panic.
+//!
+//! A kit holds its pieces' shapes ([`PieceShape`]): joints, tags, bounds and a coarse occupancy, not
+//! their cells, which [`load_piece_cells`] reads again from the file when a placed dungeon needs
+//! them, since the owner's 179 kits hold some 80 million voxels.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::blueprint::{self, Blueprint, BlueprintError, BoundingBox};
+
+/// A plug: the cell where a piece joins a socket of its number.
+pub const PLUG: u16 = 57;
+/// A socket: where a piece whose plug has its number joins.
+pub const SOCKET: u16 = 58;
+/// A tag: a gameplay spot (an enemy, the boss, the completion portal...) or a collision volume.
+pub const TAG: u16 = 38;
+/// The other type the client's generator reads tags of (FACT, `FUN_1407e5180`: 37 and 38).
+pub const TAG_OTHER: u16 = 37;
+/// The tag of a small collision volume, and its radius (FACT, `FUN_1407e5180`).
+pub const COLLISION_SMALL: (u8, i32) = (5, 2);
+/// The tag of a large collision volume, and its radius (FACT).
+pub const COLLISION_LARGE: (u8, i32) = (6, 9);
+/// A collision volume's height from its tag's cell up (FACT, `FUN_1407e54e0`).
+pub const COLLISION_HEIGHT: i32 = 8;
+/// A carve: air the piece cuts out of what lies there.
+pub const CARVE: u16 = 39;
+
+/// What a kit's reading may take; ours, each well above the owner's download (largest piece
+/// 127 × 182 × 126, at most a few hundred piece sections a kit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KitLimits {
+    /// The largest `.dungeon` file.
+    pub max_kit_bytes: u64,
+    /// The most piece sections a kit names.
+    pub max_pieces: usize,
+    /// The largest piece file.
+    pub max_blueprint_bytes: u64,
+    /// The most voxels a piece holds.
+    pub max_piece_voxels: usize,
+    /// The largest extent of a piece on any axis.
+    pub max_piece_extent: u64,
+    /// The most kit folders under a root.
+    pub max_kits: usize,
+}
+
+impl KitLimits {
+    /// The limits troved reads the owner's download with.
+    pub const DEFAULT: Self = Self {
+        max_kit_bytes: 256 * 1024,
+        max_pieces: 1_024,
+        max_blueprint_bytes: 16 * 1024 * 1024,
+        max_piece_voxels: 4_000_000,
+        max_piece_extent: 256,
+        max_kits: 4_096,
+    };
+}
+
+/// Why a kit could not be read.
+#[derive(Debug, Error)]
+pub enum KitError {
+    /// A file could not be read.
+    #[error("{path}: {source}")]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// The failure.
+        source: std::io::Error,
+    },
+    /// The folder holds no `.dungeon` file.
+    #[error("no .dungeon file")]
+    NoKitFile,
+    /// A file is over its limit.
+    #[error("{what} over its limit ({size} > {limit})")]
+    TooLarge {
+        /// What.
+        what: &'static str,
+        /// Its size.
+        size: u64,
+        /// The limit.
+        limit: u64,
+    },
+    /// The `.dungeon` file is not text the reader takes.
+    #[error("line {line}: {reason}")]
+    Syntax {
+        /// The line, from 1.
+        line: usize,
+        /// Why.
+        reason: &'static str,
+    },
+    /// A piece file does not decode.
+    #[error("piece {name}: {source}")]
+    Blueprint {
+        /// The piece.
+        name: String,
+        /// The failure.
+        source: BlueprintError,
+    },
+    /// A piece holds no plug, so nothing can join it.
+    #[error("piece {0} has no plug")]
+    NoPlug(String),
+    /// No piece of the kit has a plug of number 0, so the kit has no root.
+    #[error("no piece with plug 0")]
+    NoRoot,
+}
+
+/// The `.dungeon` file: the kit's type and its piece sections.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KitFile {
+    /// `[Dungeon] Type`, as written.
+    pub kind: Option<String>,
+    /// The piece sections in file order.
+    pub pieces: Vec<KitEntry>,
+}
+
+/// One piece section.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KitEntry {
+    /// The section's name.
+    pub section: String,
+    /// `Blueprint`: the piece file's name without `.blueprint`.
+    pub blueprint: String,
+    /// `Quantity`: how often the piece may be used; `None` when absent or not a number.
+    pub quantity: Option<u32>,
+    /// `Weight`, 1 when absent or not a finite number at least 0 (ours: the client's default is
+    /// UNKNOWN).
+    pub weight: f32,
+}
+
+/// Reads a `.dungeon` file: `[section]` lines and `key = value` lines, keys without regard to
+/// case, `;` and `#` comments. A section that names no blueprint is no piece; `[Dungeon]` holds
+/// the type.
+///
+/// # Errors
+///
+/// [`KitError::Syntax`] for a line that is neither, or a key before any section.
+pub fn parse_kit(text: &str, limits: &KitLimits) -> Result<KitFile, KitError> {
+    let mut kind = None;
+    let mut sections: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let name = rest.strip_suffix(']').ok_or(KitError::Syntax {
+                line: index + 1,
+                reason: "a section without its ]",
+            })?;
+            if sections.len() >= limits.max_pieces {
+                return Err(KitError::TooLarge {
+                    what: "piece sections",
+                    size: sections.len() as u64 + 1,
+                    limit: limits.max_pieces as u64,
+                });
+            }
+            sections.push((name.trim().to_owned(), BTreeMap::new()));
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(KitError::Syntax {
+                line: index + 1,
+                reason: "neither a section nor key = value",
+            });
+        };
+        let Some((_, keys)) = sections.last_mut() else {
+            return Err(KitError::Syntax {
+                line: index + 1,
+                reason: "a key before any section",
+            });
+        };
+        keys.insert(key.trim().to_ascii_lowercase(), value.trim().to_owned());
+    }
+    let mut pieces = Vec::new();
+    for (section, keys) in sections {
+        if section.eq_ignore_ascii_case("dungeon") {
+            kind = keys.get("type").cloned();
+            continue;
+        }
+        let Some(blueprint) = keys.get("blueprint").filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let quantity = keys.get("quantity").and_then(|q| q.parse::<u32>().ok());
+        let weight = keys
+            .get("weight")
+            .and_then(|w| w.parse::<f32>().ok())
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .unwrap_or(1.0);
+        pieces.push(KitEntry {
+            section,
+            blueprint: blueprint.clone(),
+            quantity,
+            weight,
+        });
+    }
+    Ok(KitFile { kind, pieces })
+}
+
+/// A plug, socket or tag: its number, its quarter turn and its cell in the piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Joint {
+    /// The colour's blue byte.
+    pub number: u8,
+    /// Bits 3 and 4 of the fourth byte: quarter turns, 0 to 3.
+    pub turns: u8,
+    /// The cell, in the piece's own coordinates.
+    pub pos: [i32; 3],
+}
+
+/// A piece's shape: what the assembler needs, without the cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceShape {
+    /// The piece file's name without `.blueprint`, lower case.
+    pub name: String,
+    /// The file it was read from.
+    pub path: PathBuf,
+    /// The plug (the first, where a piece has two).
+    pub plug: Joint,
+    /// The sockets, in file order.
+    pub sockets: Vec<Joint>,
+    /// The tags, in file order.
+    pub tags: Vec<Joint>,
+    /// The box of its cells, carves and tags.
+    pub bounds: BoundingBox,
+    /// Its collision volumes: the cell of a tag [`COLLISION_SMALL`] or [`COLLISION_LARGE`] and the
+    /// radius; each covers `x ± r`, `z ± r` and [`COLLISION_HEIGHT`] cells from `y` up.
+    pub collisions: Vec<([i32; 3], i32)>,
+    /// How many cells it writes.
+    pub cells: usize,
+}
+
+/// A cell a piece writes: its block type and its colour as the column's data, red the high byte
+/// (as `crate`'s decorations write theirs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PieceCell {
+    /// The cell, in the piece's own coordinates.
+    pub pos: [i32; 3],
+    /// The voxel's type.
+    pub kind: u16,
+    /// `0xRRGGBB`.
+    pub data: u32,
+}
+
+/// A piece's cells and carves.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PieceCells {
+    /// The blocks it writes.
+    pub cells: Vec<PieceCell>,
+    /// The air it cuts.
+    pub carves: Vec<[i32; 3]>,
+}
+
+fn joint(voxel: &blueprint::Voxel) -> Joint {
+    Joint {
+        number: voxel.colour.b,
+        turns: (voxel.flags >> 3) & 3,
+        pos: voxel.pos,
+    }
+}
+
+/// A piece's cells and carves from its blueprint: every voxel but the special ones and the entity
+/// anchors.
+#[must_use]
+pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
+    let anchors: BTreeSet<[i32; 3]> = blueprint.entities.iter().map(|e| e.pos).collect();
+    let mut out = PieceCells::default();
+    for voxel in &blueprint.voxels {
+        match voxel.block_type {
+            PLUG | SOCKET | TAG | TAG_OTHER => {}
+            CARVE => out.carves.push(voxel.pos),
+            _ if anchors.contains(&voxel.pos) => {}
+            kind => out.cells.push(PieceCell {
+                pos: voxel.pos,
+                kind,
+                data: u32::from(voxel.colour.r) << 16
+                    | u32::from(voxel.colour.g) << 8
+                    | u32::from(voxel.colour.b),
+            }),
+        }
+    }
+    out
+}
+
+/// A piece's shape from its blueprint.
+///
+/// # Errors
+///
+/// [`KitError::NoPlug`] when it holds no plug.
+pub fn piece_shape(name: &str, path: &Path, blueprint: &Blueprint) -> Result<PieceShape, KitError> {
+    let mut plug = None;
+    let mut sockets = Vec::new();
+    let mut tags = Vec::new();
+    for voxel in &blueprint.voxels {
+        match voxel.block_type {
+            PLUG if plug.is_none() => plug = Some(joint(voxel)),
+            SOCKET => sockets.push(joint(voxel)),
+            TAG | TAG_OTHER => tags.push(joint(voxel)),
+            _ => {}
+        }
+    }
+    let plug = plug.ok_or_else(|| KitError::NoPlug(name.to_owned()))?;
+    let cells = piece_cells(blueprint);
+    let collisions = tags
+        .iter()
+        .filter_map(|tag| match tag.number {
+            n if n == COLLISION_SMALL.0 => Some((tag.pos, COLLISION_SMALL.1)),
+            n if n == COLLISION_LARGE.0 => Some((tag.pos, COLLISION_LARGE.1)),
+            _ => None,
+        })
+        .collect();
+    let mut low = plug.pos;
+    let mut high = plug.pos;
+    let mut grow = |p: [i32; 3]| {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(p[axis]);
+            high[axis] = high[axis].max(p[axis]);
+        }
+    };
+    for cell in &cells.cells {
+        grow(cell.pos);
+    }
+    for carve in &cells.carves {
+        grow(*carve);
+    }
+    for joint in sockets.iter().chain(&tags) {
+        grow(joint.pos);
+    }
+    Ok(PieceShape {
+        name: name.to_owned(),
+        path: path.to_owned(),
+        plug,
+        sockets,
+        tags,
+        bounds: BoundingBox {
+            min: low,
+            max: high,
+        },
+        collisions,
+        cells: cells.cells.len(),
+    })
+}
+
+/// A kit's type: the client's generator's two (FACT, w11 section 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum KitKind {
+    /// `Lair`: 42 × 96 × 42.
+    Lair,
+    /// `Dungeon`, and the client's default: 128 × 256 × 128.
+    Dungeon,
+}
+
+impl KitKind {
+    /// The kind a `Type` names, the client's way: `lair` without regard to case is a lair, any other
+    /// value or none a dungeon.
+    #[must_use]
+    pub fn of(kind: Option<&str>) -> Self {
+        match kind {
+            Some(kind) if kind.trim().eq_ignore_ascii_case("lair") => Self::Lair,
+            _ => Self::Dungeon,
+        }
+    }
+}
+
+/// A piece of a kit, with its section's use limit and weight.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KitPiece {
+    /// The piece.
+    pub shape: std::sync::Arc<PieceShape>,
+    /// How often it may be used ([`u32::MAX`] when the section gives no number).
+    pub quantity: u32,
+    /// Its weight.
+    pub weight: f32,
+}
+
+/// A kit: its name (the folder's), its type and its pieces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kit {
+    /// The folder's name, lower case.
+    pub name: String,
+    /// Its type.
+    pub kind: KitKind,
+    /// Its pieces in the file's order; a piece two sections name is shared.
+    pub pieces: Vec<KitPiece>,
+    /// Sections whose piece could not be read, with why (the kit goes on without them).
+    pub skipped: Vec<(String, String)>,
+}
+
+fn read_bounded(path: &Path, limit: u64, what: &'static str) -> Result<Vec<u8>, KitError> {
+    let io = |source| KitError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let meta = fs::symlink_metadata(path).map_err(io)?;
+    if !meta.file_type().is_file() {
+        return Err(io(std::io::Error::other("not a regular file")));
+    }
+    if meta.len() > limit {
+        return Err(KitError::TooLarge {
+            what,
+            size: meta.len(),
+            limit,
+        });
+    }
+    let mut data = Vec::new();
+    fs::File::open(path)
+        .map_err(io)?
+        .take(limit + 1)
+        .read_to_end(&mut data)
+        .map_err(io)?;
+    if data.len() as u64 > limit {
+        return Err(KitError::TooLarge {
+            what,
+            size: data.len() as u64,
+            limit,
+        });
+    }
+    Ok(data)
+}
+
+/// The regular files directly in `folder`, by lower-case name.
+fn files_in(folder: &Path) -> Result<BTreeMap<String, PathBuf>, KitError> {
+    let io = |source| KitError::Io {
+        path: folder.to_owned(),
+        source,
+    };
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(folder).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if entry.file_type().map_err(io)?.is_file() {
+            files.insert(name.to_ascii_lowercase(), entry.path());
+        }
+    }
+    Ok(files)
+}
+
+/// Reads a blueprint within the limits.
+fn read_blueprint(path: &Path, name: &str, limits: &KitLimits) -> Result<Blueprint, KitError> {
+    let data = read_bounded(path, limits.max_blueprint_bytes, "piece file")?;
+    let blueprint = blueprint::decode(&data).map_err(|source| KitError::Blueprint {
+        name: name.to_owned(),
+        source,
+    })?;
+    if blueprint.voxels.len() > limits.max_piece_voxels {
+        return Err(KitError::TooLarge {
+            what: "piece voxels",
+            size: blueprint.voxels.len() as u64,
+            limit: limits.max_piece_voxels as u64,
+        });
+    }
+    if let Some(bounds) = blueprint.bounds
+        && bounds
+            .size()
+            .iter()
+            .any(|&side| side > limits.max_piece_extent)
+    {
+        return Err(KitError::TooLarge {
+            what: "piece extent",
+            size: bounds.size().into_iter().max().unwrap_or(0),
+            limit: limits.max_piece_extent,
+        });
+    }
+    Ok(blueprint)
+}
+
+/// Reads the kits in `folder`: one per `.dungeon` file, named after the folder, or after the
+/// folder and the file where the folder holds several (they share its pieces). A piece that cannot
+/// be read is skipped and listed in [`Kit::skipped`].
+///
+/// # Errors
+///
+/// [`KitError`] when the folder cannot be listed or holds no `.dungeon` file; each kit that cannot be
+/// read (its file over the limits or malformed, no piece with plug 0) is returned with its error.
+pub fn load_kit(folder: &Path, limits: &KitLimits) -> Result<Vec<Result<Kit, KitError>>, KitError> {
+    let files = files_in(folder)?;
+    let kit_files: Vec<(&String, &PathBuf)> = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".dungeon"))
+        .collect();
+    if kit_files.is_empty() {
+        return Err(KitError::NoKitFile);
+    }
+    let folder_name = folder
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut shapes: BTreeMap<String, Result<std::sync::Arc<PieceShape>, String>> = BTreeMap::new();
+    let several = kit_files.len() > 1;
+    Ok(kit_files
+        .into_iter()
+        .map(|(file_name, kit_path)| {
+            let name = if several {
+                format!("{folder_name}/{}", file_name.trim_end_matches(".dungeon"))
+            } else {
+                folder_name.clone()
+            };
+            read_kit(name, kit_path, &files, &mut shapes, limits)
+        })
+        .collect())
+}
+
+fn read_kit(
+    name: String,
+    kit_path: &Path,
+    files: &BTreeMap<String, PathBuf>,
+    shapes: &mut BTreeMap<String, Result<std::sync::Arc<PieceShape>, String>>,
+    limits: &KitLimits,
+) -> Result<Kit, KitError> {
+    let text = read_bounded(kit_path, limits.max_kit_bytes, "kit file")?;
+    let file = parse_kit(&String::from_utf8_lossy(&text), limits)?;
+    let mut pieces = Vec::new();
+    let mut skipped = Vec::new();
+    for entry in &file.pieces {
+        let piece = entry.blueprint.to_ascii_lowercase();
+        let shape = shapes
+            .entry(piece.clone())
+            .or_insert_with(|| {
+                let file_name = format!("{piece}.blueprint");
+                match files.get(&file_name) {
+                    None => Err(format!("no file {file_name}")),
+                    Some(path) => read_blueprint(path, &piece, limits)
+                        .and_then(|blueprint| piece_shape(&piece, path, &blueprint))
+                        .map(std::sync::Arc::new)
+                        .map_err(|error| error.to_string()),
+                }
+            })
+            .clone();
+        match shape {
+            Ok(shape) => pieces.push(KitPiece {
+                shape,
+                quantity: entry.quantity.unwrap_or(u32::MAX),
+                weight: entry.weight,
+            }),
+            Err(why) => skipped.push((entry.section.clone(), why)),
+        }
+    }
+    if !pieces.iter().any(|piece| piece.shape.plug.number == 0) {
+        return Err(KitError::NoRoot);
+    }
+    Ok(Kit {
+        name,
+        kind: KitKind::of(file.kind.as_deref()),
+        pieces,
+        skipped,
+    })
+}
+
+/// Reads every kit folder under `root` (its subfolders, and theirs, at most two levels down), in
+/// name order. Folders that hold no `.dungeon` file are passed over; a kit that cannot be read is
+/// returned with why.
+///
+/// # Errors
+///
+/// [`KitError::Io`] when `root` cannot be listed, [`KitError::TooLarge`] past `max_kits` folders.
+#[allow(clippy::type_complexity)]
+pub fn load_kits(
+    root: &Path,
+    limits: &KitLimits,
+) -> Result<(Vec<Kit>, Vec<(PathBuf, KitError)>), KitError> {
+    let mut folders = Vec::new();
+    let mut walk = vec![(root.to_owned(), 0u8)];
+    while let Some((folder, depth)) = walk.pop() {
+        let io = |source| KitError::Io {
+            path: folder.clone(),
+            source,
+        };
+        for entry in fs::read_dir(&folder).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            if !entry.file_type().map_err(io)?.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            let holds_kit = files_in(&path)
+                .map(|files| files.keys().any(|name| name.ends_with(".dungeon")))
+                .unwrap_or(false);
+            if holds_kit {
+                folders.push(path.clone());
+            }
+            if depth < 1 {
+                walk.push((path, depth + 1));
+            }
+            if folders.len() > limits.max_kits {
+                return Err(KitError::TooLarge {
+                    what: "kit folders",
+                    size: folders.len() as u64,
+                    limit: limits.max_kits as u64,
+                });
+            }
+        }
+    }
+    folders.sort();
+    let mut kits = Vec::new();
+    let mut failed = Vec::new();
+    for folder in folders {
+        match load_kit(&folder, limits) {
+            Ok(read) => {
+                for kit in read {
+                    match kit {
+                        Ok(kit) => kits.push(kit),
+                        Err(error) => failed.push((folder.clone(), error)),
+                    }
+                }
+            }
+            Err(error) => failed.push((folder, error)),
+        }
+    }
+    Ok((kits, failed))
+}
+
+/// Reads a piece's cells again from its file (the kit keeps shapes only).
+///
+/// # Errors
+///
+/// [`KitError`] when the file no longer reads within the limits.
+pub fn load_piece_cells(shape: &PieceShape, limits: &KitLimits) -> Result<PieceCells, KitError> {
+    let blueprint = read_blueprint(&shape.path, &shape.name, limits)?;
+    Ok(piece_cells(&blueprint))
+}
+
+#[cfg(test)]
+mod tests;

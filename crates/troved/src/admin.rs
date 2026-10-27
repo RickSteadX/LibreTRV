@@ -21,10 +21,14 @@
 //! ([`WorldHost::grant_items`], [`WorldHost::take_items`], [`WorldHost::held_items`]): the
 //! inventory's rules decide where items go and what is refused, a player in a world sees the
 //! change at once, and an account in no world has it stored for its next login. Each change is
-//! audited after it, naming the account. A granted piece of gear is rolled at its rarity and level
-//! (`trove_world::gear::roll`, troved's ranges); a gem has its tier (the prefab's unless the
-//! request names one) and a level the tier has (the install's `gem_upgradedata`), and no stat
-//! until gear step 11 rolls them.
+//! audited after it, naming the account. A granted piece of gear or gem gets what the request
+//! gives and the rest rolled by the game's rules (`grants`, `trove_world::gear::make` and
+//! `trove_world::gems::make`), and the report says what it got.
+//!
+//! The progress methods (`xp.grant`, `level.set`, `mastery.grant`, `mastery.set`) go to the world
+//! host too ([`WorldHost::change_progress`], [`WorldHost::change_mastery`]): a player in a world
+//! sees its class's experience and level, or its Trove mastery, change as the official server
+//! shows them, an account in no world has them stored; each is audited after it.
 //!
 //! The puppet methods (`puppet.add`, `puppet.list`, `puppet.status`, `puppet.act`,
 //! `puppet.remove`) go to [`crate::world::puppets::Puppets`]. Puppets live in memory, so the audit
@@ -38,27 +42,39 @@ use std::time::SystemTime;
 use serde_json::Value;
 use tracing::{error, info};
 use trove_admin::results::{
-    AccountLabel, AccountSummary, ApplyReport, AuditEntry, HeldItem, ImportStatus, InventoryReport,
+    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
+    CollectionKindHeld, CollectionListReport, CollectionReport, HeldItem, ImportStatus,
+    InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress, MasteryReport,
     MessageCount, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus,
     SessionInfo, TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport,
     WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{
-    AccountRef, AdminBackend, AdminError, ContainerName, Request, Timestamp, WorldRef, to_result,
+    AccountRef, AdminBackend, AdminError, CollectionKindName, ContainerName, ItemSearchKind,
+    Request, Timestamp, WorldRef, to_result,
 };
+use trove_content::tables::{item_rarity, item_type};
 use trove_store::{
-    Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ImportState, ProfileTable,
-    Store, StoreError, World, WorldId, WorldKind,
+    Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ErrorClass, ImportState,
+    ProfileTable, Store, StoreError, World, WorldId, WorldKind,
 };
-use trove_world::inventory::{ContainerKind, GemData, InventoryRefusal, ItemData};
+use trove_world::finder::ItemKind;
+use trove_world::inventory::{ContainerKind, InventoryRefusal};
+use trove_world::progress::{Progress, ProgressChange};
 use trove_world::worlds::ZoneLevel;
 use trove_world::{GrantError, HeldChange, ItemStack, WorldError};
 
 use crate::server::Shared;
 use crate::token::fill_random;
-use crate::world::host::WorldHost;
+use crate::world::host::{MasteryMade, ProgressMade, ProgressRefusal, WorldHost};
 use crate::world::puppets::{FollowTarget, PuppetAction, PuppetError, PuppetReport, PuppetSpec};
+
+mod grants;
+
+/// How many matches `item.search` returns when it is not told (`trove_admin::ITEM_SEARCH_MAX`
+/// at most).
+const ITEM_SEARCH_LIMIT: u32 = 50;
 
 /// troved's [`AdminBackend`].
 pub(crate) struct Backend {
@@ -119,15 +135,149 @@ impl Backend {
         id: AccountId,
         stack: ItemStack,
         note: String,
+        made: Option<MadeItem>,
     ) -> Result<Value, AdminError> {
         let report = self
             .world(move |store, host| {
                 let account = existing(store, id)?;
                 let change = host.grant_items(store, actor, action, id, &[stack], &note)?;
-                Ok(changed_report(&account, &change))
+                Ok(InventoryReport {
+                    made,
+                    ..changed_report(&account, &change)
+                })
             })
             .await?;
         to_result(&report)
+    }
+
+    /// `change` of the progress of account `id`'s player in `class`, its active class without
+    /// one (`xp.grant`, `level.set`; [`WorldHost::change_progress`]), audited as `action`.
+    async fn change_progress(
+        &self,
+        actor: Actor,
+        action: &'static str,
+        id: AccountId,
+        class: Option<String>,
+        change: ProgressChange,
+    ) -> Result<Value, AdminError> {
+        let report = self
+            .world(move |store, host| {
+                let account = existing(store, id)?;
+                let made =
+                    host.change_progress(store, actor, action, id, class.as_deref(), change)?;
+                Ok(progress_report(&account, &made))
+            })
+            .await?;
+        to_result(&report)
+    }
+
+    /// `change` of the Trove mastery of account `id`'s player (`mastery.grant`, `mastery.set`;
+    /// [`WorldHost::change_mastery`]), audited as `action`.
+    async fn change_mastery(
+        &self,
+        actor: Actor,
+        action: &'static str,
+        id: AccountId,
+        change: ProgressChange,
+    ) -> Result<Value, AdminError> {
+        let report = self
+            .world(move |store, host| {
+                let account = existing(store, id)?;
+                let made = host.change_mastery(store, actor, action, id, change)?;
+                Ok(mastery_report(&account, &made))
+            })
+            .await?;
+        to_result(&report)
+    }
+
+    /// `collection.grant` (`grant`) or `collection.remove` ([`WorldHost::change_collections`]).
+    async fn change_collections(
+        &self,
+        actor: Actor,
+        params: trove_admin::CollectionParams,
+        grant: bool,
+    ) -> Result<Value, AdminError> {
+        let id = self.account_id(params.account).await?;
+        let key = params.prefab.map(|prefab| prefab.as_str().to_owned());
+        let kind = params.kind.map(CollectionKindName::kind);
+        let report = self
+            .world(move |store, host| {
+                let account = existing(store, id)?;
+                let keys = host
+                    .collectables_named(key.as_deref(), kind)
+                    .ok_or_else(|| {
+                        JobError::Refused(
+                            "troved gives no such collectable, or none of that kind".into(),
+                        )
+                    })?;
+                let made = host.change_collections(store, actor, id, &keys, grant)?;
+                Ok(CollectionReport {
+                    account: label(&account),
+                    online: made.online,
+                    changed: made.changed,
+                    power_rank: made.power_rank,
+                })
+            })
+            .await?;
+        to_result(&report)
+    }
+
+    /// Gives what a gear or gem grant made, as [`Backend::grant`] gives it.
+    async fn grant_made(
+        &self,
+        actor: Actor,
+        action: &'static str,
+        id: AccountId,
+        made: grants::Made,
+    ) -> Result<Value, AdminError> {
+        self.grant(actor, action, id, made.stack, made.note, Some(made.made))
+            .await
+    }
+}
+
+/// The report of a class's progress changed ([`Backend::change_progress`]).
+fn progress_report(account: &Account, made: &ProgressMade) -> ClassProgressReport {
+    let shown = |progress: Progress| {
+        let needed = Progress::needed(progress.level);
+        ClassProgress {
+            level: progress.level,
+            xp: progress.xp,
+            needed,
+            paragon: progress.paragon,
+            paragon_needed: needed
+                .is_none()
+                .then_some(trove_world::progress::PARAGON_XP),
+        }
+    };
+    ClassProgressReport {
+        account: label(account),
+        online: made.online,
+        class: made.class.clone(),
+        active: made.active,
+        before: shown(made.before),
+        after: shown(made.after),
+        gained: made.gained,
+    }
+}
+
+/// The report of a mastery changed ([`Backend::change_mastery`]).
+fn mastery_report(account: &Account, made: &MasteryMade) -> MasteryReport {
+    MasteryReport {
+        account: label(account),
+        online: made.online,
+        before: MasteryProgress {
+            level: made.before.level,
+            xp: made.before.xp,
+            needed: made.needed_before,
+        },
+        after: MasteryProgress {
+            level: made.after.level,
+            xp: made.after.xp,
+            needed: made.needed,
+        },
+        gained: made.gained,
+        power_rank: made.power_rank,
+        max_level: made.max_level,
     }
 }
 
@@ -190,6 +340,7 @@ fn changed_report(account: &Account, change: &HeldChange) -> InventoryReport {
         account: label(account),
         online: change.online,
         slots,
+        made: None,
     }
 }
 
@@ -210,12 +361,20 @@ enum JobError {
     Items(InventoryRefusal),
     /// `gear.grant` or `gem.grant` names an item of another kind: what the prefab is not.
     NotOfKind(&'static str),
-    /// `gem.grant` names a tier the game lacks (no highest level) or a level above the tier's
-    /// highest.
-    GemLevel {
-        tier: i64,
-        highest: Option<i64>,
-    },
+    /// The game's rules refuse what a grant gives: why.
+    Refused(String),
+    /// `xp.grant` or `level.set` names a class the game lacks.
+    NoClassNamed(String),
+}
+
+impl From<ProgressRefusal> for JobError {
+    fn from(error: ProgressRefusal) -> Self {
+        match error {
+            ProgressRefusal::UnknownClass(name) => Self::NoClassNamed(name),
+            ProgressRefusal::World(error) => error.into(),
+            ProgressRefusal::Store(error) => error.into(),
+        }
+    }
 }
 
 impl From<GrantError> for JobError {
@@ -266,7 +425,11 @@ impl JobError {
                     AdminError::not_found("the game has no item with that prefab")
                 }
                 InventoryRefusal::NoItem => AdminError::not_found("that slot holds nothing"),
-                InventoryRefusal::NoContainer | InventoryRefusal::InvalidSlot => {
+                InventoryRefusal::NoContainer => AdminError::invalid_params(
+                    "no container of the player holds that item (a collectable or an ability \
+                     goes to the collections, not to a bag)",
+                ),
+                InventoryRefusal::InvalidSlot => {
                     AdminError::not_found("the player has no such slot")
                 }
                 InventoryRefusal::NoRoom => {
@@ -280,16 +443,16 @@ impl JobError {
             Self::NotOfKind(what) => {
                 AdminError::invalid_params(format!("that prefab is not {what}"))
             }
-            Self::GemLevel { tier, highest } => AdminError::invalid_params(match highest {
-                Some(highest) => format!("a gem of tier {tier} has levels 1 to {highest}"),
-                None => format!("the game has no gem tier {tier}"),
-            }),
+            Self::Refused(why) => AdminError::invalid_params(why),
+            Self::NoClassNamed(name) => {
+                AdminError::not_found(format!("the game has no class named {name:?}"))
+            }
         }
     }
 }
 
-/// A seed for a granted piece's roll (`trove_world::gear::roll`): the clock's nanoseconds, so that
-/// each grant rolls its own values.
+/// A seed for a grant's rolls (`trove_world::gear::make`, `trove_world::gems::make`): the clock's
+/// nanoseconds, so that each grant rolls its own values.
 fn roll_seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -336,10 +499,10 @@ fn store_error(error: StoreError) -> AdminError {
         }
         StoreError::InvalidStaging(message) => AdminError::invalid_state(message),
         StoreError::InvalidInput(message) => AdminError::invalid_params(message),
-        other => {
+        other => refusal(other.class(), &other).unwrap_or_else(|| {
             error!(error = %other, "store failure during an admin request");
             AdminError::internal("the store failed; see troved's log")
-        }
+        }),
     }
 }
 
@@ -357,10 +520,27 @@ fn world_error(error: WorldError) -> AdminError {
         WorldError::UnsupportedKind { world, kind } => AdminError::invalid_state(format!(
             "world #{world} is a {kind} world, which troved does not run"
         )),
-        other => {
+        WorldError::WorldBusy { world, players } => AdminError::invalid_state(format!(
+            "world #{world} still has {players} player(s); move them out first (world tp)"
+        )),
+        other => refusal(other.class(), &other).unwrap_or_else(|| {
             error!(error = %other, "world failure during an admin request");
             AdminError::internal("the world failed; see troved's log")
-        }
+        }),
+    }
+}
+
+/// The answer to an error that is a refusal, not a failure of troved ([`ErrorClass`]): the
+/// asker is told why, in the error's own words (which name local ids only), and troved's log
+/// holds nothing of it. `None` for a failure, which the caller logs.
+fn refusal(class: ErrorClass, error: &dyn std::fmt::Display) -> Option<AdminError> {
+    let message = error.to_string();
+    match class {
+        ErrorClass::NotFound => Some(AdminError::not_found(message)),
+        ErrorClass::Invalid => Some(AdminError::invalid_params(message)),
+        ErrorClass::Refused => Some(AdminError::invalid_state(message)),
+        ErrorClass::AdminOnly => Some(AdminError::forbidden(message)),
+        ErrorClass::Failure => None,
     }
 }
 
@@ -518,6 +698,30 @@ fn area(area: &trove_store::ProtectedArea) -> Result<ProtectedArea, AdminError> 
 /// Maps a puppet error to an admin error: an unknown puppet is not found, a refusal (an account
 /// that is not allowed or already in a world, say) is the state's, and a troved shutting down is
 /// internal, as for a store that is gone.
+/// The error of an admin request for account `id`'s player when it is in no world.
+fn not_in_world(id: AccountId) -> AdminError {
+    AdminError::invalid_state(format!("account #{} is not in a world", id.0))
+}
+
+/// A refused `mob.spawn` or `mob.despawn` as an admin error.
+fn object_refusal(id: AccountId, refusal: crate::world::host::ObjectRefusal) -> AdminError {
+    use crate::world::host::ObjectRefusal;
+    match refusal {
+        ObjectRefusal::NotInWorld => not_in_world(id),
+        ObjectRefusal::Full { held } => AdminError::invalid_state(format!(
+            "the world holds {held} spawned mobs, the most it keeps; mob.despawn first"
+        )),
+        ObjectRefusal::Unspawnable { mob } => AdminError::invalid_state(format!(
+            "{mob} cannot be spawned: its prefab cannot be used"
+        )),
+    }
+}
+
+/// troved's world id as the admin protocol's.
+fn admin_world(id: WorldId) -> trove_admin::WorldId {
+    trove_admin::WorldId(u64::try_from(id.0).unwrap_or(0))
+}
+
 fn puppet_error(error: PuppetError) -> AdminError {
     match error {
         PuppetError::NotFound(_) => AdminError::not_found(error.to_string()),
@@ -574,6 +778,24 @@ fn puppet_action(action: trove_admin::PuppetAction) -> Result<PuppetAction, Worl
         },
         Admin::Unstyle { style } => PuppetAction::Style {
             style: style.as_str().to_owned(),
+            on: false,
+        },
+        Admin::Costume { costume } => PuppetAction::Costume {
+            skin: costume.as_str().to_owned(),
+            on: true,
+        },
+        Admin::Uncostume { costume } => PuppetAction::Costume {
+            skin: costume.as_str().to_owned(),
+            on: false,
+        },
+        Admin::Choose { collection, prefab } => PuppetAction::Choose {
+            kind: collection.kind(),
+            key: prefab.as_str().to_owned(),
+            on: true,
+        },
+        Admin::Unchoose { collection, prefab } => PuppetAction::Choose {
+            kind: collection.kind(),
+            key: prefab.as_str().to_owned(),
             on: false,
         },
         Admin::World { world } => return Err(world),
@@ -653,6 +875,68 @@ fn summary_on_host(
 ) -> Result<Option<WorldSummary>, JobError> {
     let areas = store.worlds().protected_areas(world.id)?.len();
     Ok(world_summary(world, areas, host.player_count(world.id)))
+}
+
+/// The adventure ground of the served world `world` and the origins of its dungeons cleared
+/// since it loaded (`world.zone`, `world.dungeons`).
+fn adventure_of(
+    host: &WorldHost,
+    world: trove_store::WorldId,
+) -> Result<(Arc<trove_world::AdventureGround>, Vec<[i32; 3]>), JobError> {
+    let instance = host
+        .registry()
+        .instance(world)
+        .ok_or_else(|| JobError::Refused(format!("world #{} is not served", world.0)))?;
+    let ground = instance.adventure_ground().ok_or_else(|| {
+        JobError::Refused(format!(
+            "world #{} is no adventure world of a tier",
+            world.0
+        ))
+    })?;
+    let cleared = ground
+        .mapped_dungeons()
+        .iter()
+        .map(|(_, dungeon)| dungeon.origin)
+        .filter(|&origin| instance.dungeon_cleared(origin))
+        .collect();
+    Ok((ground, cleared))
+}
+
+/// A placed dungeon as `world.dungeons` and `world.zone` show it.
+fn dungeon_summary(
+    ground: &trove_world::AdventureGround,
+    dungeon: &trove_world::dungeons::PlacedDungeon,
+    cleared: &[[i32; 3]],
+) -> trove_admin::results::DungeonSummary {
+    use trove_world::dungeon_runs::{Roster, start_of};
+    let origin = dungeon.origin;
+    let biome = ground
+        .zone_at(origin[0], origin[2])
+        .map_or("highlands", |zone| ground.recipe().zones[zone].biome.name());
+    let (low, high) = dungeon.extent();
+    let kind = match dungeon.kind() {
+        trove_content::dungeon::KitKind::Lair => "lair",
+        _ => "dungeon",
+    };
+    let cleared_note = if cleared.contains(&origin) {
+        " (cleared)"
+    } else {
+        ""
+    };
+    trove_admin::results::DungeonSummary {
+        kit: dungeon.kit.name.clone(),
+        kind: format!("{kind}{cleared_note}"),
+        biome: biome.to_owned(),
+        origin,
+        start: start_of(dungeon),
+        boss: Roster::of(dungeon).boss,
+        span: [low[0], low[1], high[0], high[1]],
+        placed_by_admin: ground.placed_kits().keys().any(|hex| {
+            ground
+                .dungeon_of(*hex)
+                .is_some_and(|placed| placed.origin == origin)
+        }),
+    }
 }
 
 impl Backend {
@@ -851,6 +1135,104 @@ impl Backend {
                     objects_removed: u64::try_from(removed.1).unwrap_or(u64::MAX),
                 })
             }
+            Request::WorldZone(params) => {
+                let report = self
+                    .world(move |store, host| {
+                        let world = resolve_world(store, &params.world)?;
+                        let (ground, cleared) = adventure_of(host, world.id)?;
+                        let summary = summary_on_host(store, host, &world)?
+                            .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
+                        let (x, z) = (params.x, params.z);
+                        let zone = ground.zone_at(x, z);
+                        let dungeon = ground
+                            .dungeons_covering(x, z, 0)
+                            .first()
+                            .map(|dungeon| dungeon_summary(&ground, dungeon, &cleared));
+                        Ok(trove_admin::results::ZoneReport {
+                            world: summary,
+                            at: [x, z],
+                            zone: zone.and_then(|zone| u32::try_from(zone).ok()),
+                            biome: zone
+                                .map(|zone| ground.recipe().zones[zone].biome.name().to_owned()),
+                            level: ground.world().tier.get(),
+                            height: Some(ground.top_solid(x, z)),
+                            dungeon,
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::WorldDungeons(params) => {
+                let list = self
+                    .world(move |store, host| {
+                        let world = resolve_world(store, &params.world)?;
+                        let (ground, cleared) = adventure_of(host, world.id)?;
+                        let summary = summary_on_host(store, host, &world)?
+                            .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
+                        let mut dungeons: Vec<_> = ground
+                            .mapped_dungeons()
+                            .iter()
+                            .map(|(_, dungeon)| dungeon_summary(&ground, dungeon, &cleared))
+                            .collect();
+                        dungeons.sort_by_key(|dungeon| dungeon.origin);
+                        Ok(trove_admin::results::DungeonList {
+                            world: summary,
+                            dungeons,
+                        })
+                    })
+                    .await?;
+                to_result(&list)
+            }
+            Request::WorldDungeonPlace(params) => {
+                let (hosted, summary, dungeon) = self
+                    .world(move |store, host| {
+                        let world = resolve_world(store, &params.world)?;
+                        let (hosted, dungeon, ground) =
+                            host.place_dungeon(store, actor, world.id, &params.kit, params.at)?;
+                        let summary = summary_on_host(store, host, &hosted.world)?
+                            .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
+                        let mut placed = dungeon_summary(&ground, &dungeon, &[]);
+                        placed.placed_by_admin = true;
+                        Ok((hosted, summary, placed))
+                    })
+                    .await?;
+                self.remake_served(&hosted);
+                info!(world = %hosted.world.id, kit = %dungeon.kit, "dungeon placed by an admin");
+                to_result(&trove_admin::results::DungeonPlaced {
+                    world: summary,
+                    dungeon,
+                    players: 0,
+                })
+            }
+            Request::WorldPlaceObject(params) => {
+                let placed = self
+                    .world(move |store, host| {
+                        let world = resolve_world(store, &params.world)?;
+                        let rotation = params.rotation.unwrap_or(0);
+                        let object = host
+                            .place_object_for_admin(
+                                store,
+                                actor,
+                                world.id,
+                                params.prefab.as_str(),
+                                params.at,
+                                rotation,
+                            )
+                            .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
+                        let summary = summary_on_host(store, host, &world)?
+                            .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
+                        Ok(trove_admin::results::ObjectPlaced {
+                            world: summary,
+                            object: object.path.clone(),
+                            at: object.cell.to_array(),
+                            rotation,
+                            id: object.id.0,
+                        })
+                    })
+                    .await?;
+                to_result(&placed)
+            }
+            Request::WorldRegen(params) => self.world_regen(actor, params).await,
             Request::WorldPvp(params) => {
                 let (summary, changed) = self
                     .world(move |store, host| {
@@ -990,56 +1372,130 @@ impl Backend {
                 let id = self.account_id(params.account).await?;
                 let stack = ItemStack::new(params.prefab.as_str(), params.count);
                 let note = format!("{} of {}", params.count, params.prefab);
-                self.grant(actor, "inventory.grant", id, stack, note).await
+                self.grant(actor, "inventory.grant", id, stack, note, None)
+                    .await
             }
             Request::GearGrant(params) => {
-                let id = self.account_id(params.account).await?;
-                let prefab = params.prefab.as_str().to_owned();
-                let (rarity, level) = (i64::from(params.rarity), i64::from(params.level));
-                let stack = self
+                let id = self.account_id(params.account.clone()).await?;
+                let made = self
                     .world(move |_, host| {
-                        let items = &host.registry().content().items;
-                        let def = items
-                            .get(&prefab)
-                            .ok_or(JobError::Items(InventoryRefusal::UnknownItem))?;
-                        let data = trove_world::gear::roll(def, rarity, level, roll_seed())
-                            .ok_or(JobError::NotOfKind("a piece of gear"))?;
-                        Ok(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(data)))
+                        grants::piece(
+                            host.registry().content(),
+                            host.looks(),
+                            &params,
+                            roll_seed(),
+                        )
                     })
                     .await?;
-                let note = format!(
-                    "1 of {} at rarity {} and level {}",
-                    params.prefab, params.rarity, params.level
-                );
-                self.grant(actor, "gear.grant", id, stack, note).await
+                self.grant_made(actor, "gear.grant", id, made).await
             }
             Request::GemGrant(params) => {
-                let id = self.account_id(params.account).await?;
-                let prefab = params.prefab.as_str().to_owned();
-                let level = i64::from(params.level);
-                let (stack, tier) = self
+                let id = self.account_id(params.account.clone()).await?;
+                let made = self
                     .world(move |_, host| {
-                        let content = host.registry().content();
-                        let def = content
-                            .items
-                            .get(&prefab)
-                            .ok_or(JobError::Items(InventoryRefusal::UnknownItem))?;
-                        let gem = def.gem.as_ref().ok_or(JobError::NotOfKind("a gem"))?;
-                        // The prefab's tier unless the request names one; either must be a tier
-                        // of the game, and the level within its levels.
-                        let tier = params.tier.map_or(gem.tier, i64::from);
-                        let highest = content.gem_tiers.highest_level(tier);
-                        if highest.is_none_or(|highest| level > highest) {
-                            return Err(JobError::GemLevel { tier, highest });
-                        }
-                        let data = GemData::granted(tier, level);
-                        let stack =
-                            ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gem(data));
-                        Ok((stack, tier))
+                        grants::gem(host.registry().content(), &params, roll_seed())
                     })
                     .await?;
-                let note = format!("1 of {} at tier {tier} and level {level}", params.prefab);
-                self.grant(actor, "gem.grant", id, stack, note).await
+                self.grant_made(actor, "gem.grant", id, made).await
+            }
+            Request::XpGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                let class = params.class.map(|class| class.as_str().to_owned());
+                self.change_progress(
+                    actor,
+                    "xp.grant",
+                    id,
+                    class,
+                    ProgressChange::Gain(params.amount),
+                )
+                .await
+            }
+            Request::LevelSet(params) => {
+                let id = self.account_id(params.account).await?;
+                let class = params.class.map(|class| class.as_str().to_owned());
+                self.change_progress(
+                    actor,
+                    "level.set",
+                    id,
+                    class,
+                    ProgressChange::SetLevel(params.level),
+                )
+                .await
+            }
+            Request::MasteryGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                self.change_mastery(
+                    actor,
+                    "mastery.grant",
+                    id,
+                    ProgressChange::Gain(params.amount),
+                )
+                .await
+            }
+            Request::MasterySet(params) => {
+                let id = self.account_id(params.account).await?;
+                self.change_mastery(
+                    actor,
+                    "mastery.set",
+                    id,
+                    ProgressChange::SetLevel(params.level),
+                )
+                .await
+            }
+            Request::AccountPrivilege(params) => {
+                let id = self.account_id(params.account).await?;
+                let privilege = match params.level {
+                    trove_admin::PrivilegeName::Staff => crate::world::host::STAFF_PRIVILEGE,
+                    trove_admin::PrivilegeName::Player => crate::world::host::PLAYER_PRIVILEGE,
+                };
+                let report = self
+                    .world(move |store, host| {
+                        let account = existing(store, id)?;
+                        let online = host.change_privilege(store, actor, id, privilege)?;
+                        Ok(trove_admin::results::PrivilegeReport {
+                            account: label(&account),
+                            online,
+                            privilege,
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::CollectionGrant(params) => self.change_collections(actor, params, true).await,
+            Request::CollectionRemove(params) => {
+                self.change_collections(actor, params, false).await
+            }
+            Request::CollectionList(params) => {
+                let id = self.account_id(params.account).await?;
+                let kind = params.kind.map(CollectionKindName::kind);
+                let report = self
+                    .world(move |store, host| {
+                        let account = existing(store, id)?;
+                        let held = host.collections_of(store, id, kind)?;
+                        Ok(CollectionListReport {
+                            account: label(&account),
+                            online: held.online,
+                            power_rank: held.power_rank,
+                            kinds: held
+                                .kinds
+                                .into_iter()
+                                .filter_map(|(kind, keys)| {
+                                    Some(CollectionKindHeld {
+                                        kind: CollectionKindName::of(kind)?,
+                                        owned: keys.iter().filter(|(_, owned)| *owned).count(),
+                                        total: keys.len(),
+                                        missing: keys
+                                            .into_iter()
+                                            .filter(|(_, owned)| !owned)
+                                            .map(|(key, _)| key)
+                                            .collect(),
+                                    })
+                                })
+                                .collect(),
+                        })
+                    })
+                    .await?;
+                to_result(&report)
             }
             Request::InventoryRemove(params) => {
                 let id = self.account_id(params.account).await?;
@@ -1075,10 +1531,53 @@ impl Backend {
                             account: label(&account),
                             online,
                             slots,
+                            made: None,
                         })
                     })
                     .await?;
                 to_result(&report)
+            }
+            Request::ItemSearch(params) => {
+                let kind = match params.kind {
+                    ItemSearchKind::Any => ItemKind::Any,
+                    ItemSearchKind::Gear => ItemKind::Gear,
+                    ItemSearchKind::Gem => ItemKind::Gem,
+                    ItemSearchKind::Equipment => ItemKind::Equipment,
+                    ItemSearchKind::Holdable => ItemKind::Holdable,
+                };
+                let limit = usize::try_from(params.limit.unwrap_or(ITEM_SEARCH_LIMIT))
+                    .unwrap_or(usize::MAX);
+                let query = params.query;
+                let found = self
+                    .world(move |_, host| {
+                        Ok(host
+                            .registry()
+                            .content()
+                            .find_items(query.as_str(), kind, limit))
+                    })
+                    .await?;
+                let matches = found
+                    .items
+                    .into_iter()
+                    .map(|item| ItemMatch {
+                        prefab: item.prefab,
+                        name: item.name,
+                        rarity: item.rarity,
+                        rarity_name: item_rarity::name(item.rarity)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        item_type: item_type::name(item.item_type)
+                            .filter(|_| item.item_type != item_type::NONE)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        category: item.category,
+                        exact: item.exact,
+                    })
+                    .collect();
+                to_result(&ItemMatches {
+                    matches,
+                    total: u32::try_from(found.total).unwrap_or(u32::MAX),
+                })
             }
             Request::AuditTail(params) => {
                 let n = usize::try_from(params.n).unwrap_or(usize::MAX);
@@ -1109,6 +1608,128 @@ impl Backend {
                     .collect();
                 to_result(&entries)
             }
+            Request::MobList => to_result(&trove_admin::results::MobList {
+                mobs: crate::protocol::mobs()
+                    .iter()
+                    .map(|mob| mob.name.to_owned())
+                    .collect(),
+                available: self.shared.mobs.is_some(),
+                spawn_max: u32::try_from(crate::chat::MAX_SPAWN_COUNT)
+                    .unwrap_or(trove_admin::MOB_SPAWN_MAX)
+                    .min(trove_admin::MOB_SPAWN_MAX),
+            }),
+            Request::MobSpawn(params) => self.mob_spawn(actor, params).await,
+            Request::MobDespawn(params) => self.mob_despawn(actor, params.account).await,
+            Request::PlayerWhere(params) => {
+                let (id, account) = self.online_account(params.account).await?;
+                let found = self
+                    .world(move |_, host| Ok(host.whereabouts(id)))
+                    .await?
+                    .ok_or_else(|| not_in_world(id))?;
+                let position = found.position;
+                to_result(&trove_admin::results::PlayerWhereabouts {
+                    account,
+                    world: admin_world(found.world),
+                    world_name: found.name,
+                    position: [position.x, position.y, position.z],
+                    players: u32::try_from(found.players).unwrap_or(u32::MAX),
+                    mobs: u32::try_from(found.objects).unwrap_or(u32::MAX),
+                })
+            }
+        }
+    }
+
+    /// The local id and label of the existing account `account` names.
+    async fn online_account(
+        &self,
+        account: AccountRef,
+    ) -> Result<(AccountId, AccountLabel), AdminError> {
+        let id = self.account_id(account).await?;
+        let account = self.store(move |store| existing(store, id)).await?;
+        Ok((id, label(&account)))
+    }
+
+    /// `mob.spawn`: as the account's player's `!spawn` ([`crate::chat::spawn_mobs`]), audited.
+    async fn mob_spawn(
+        &self,
+        actor: Actor,
+        params: trove_admin::MobSpawnParams,
+    ) -> Result<Value, AdminError> {
+        let mob = crate::protocol::mob(params.mob.as_str()).ok_or_else(|| {
+            AdminError::not_found(format!(
+                "no mob is called {:?}; mob.list names them",
+                params.mob.as_str()
+            ))
+        })?;
+        let (id, account) = self.online_account(params.account).await?;
+        let count = usize::try_from(params.count).unwrap_or(usize::MAX);
+        let spawned = crate::chat::spawn_mobs(&self.shared, id, mob, count)
+            .await
+            .map_err(|failure| match failure {
+                crate::chat::SpawnFailure::NoPrefabs => AdminError::invalid_state(
+                    "no mobs can be spawned: troved runs without the install's mob prefabs",
+                ),
+                crate::chat::SpawnFailure::Unusable(reason) => {
+                    AdminError::invalid_state(format!("{} cannot be spawned: {reason}", mob.name))
+                }
+                crate::chat::SpawnFailure::Refused(refusal) => object_refusal(id, refusal),
+                crate::chat::SpawnFailure::ShuttingDown => {
+                    AdminError::internal("troved is shutting down")
+                }
+            })?;
+        let note = format!(
+            "mob:{} count:{} world:{}",
+            mob.name, spawned.placed, spawned.world.0
+        );
+        self.audit_account(actor, "mob.spawn", id, note).await;
+        to_result(&trove_admin::results::MobSpawnReport {
+            account,
+            world: admin_world(spawned.world),
+            mob: mob.name.to_owned(),
+            spawned: u32::try_from(spawned.placed).unwrap_or(u32::MAX),
+            shown_to: u32::try_from(spawned.told).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// `mob.despawn`: as the account's player's `!despawn`, audited.
+    async fn mob_despawn(&self, actor: Actor, account: AccountRef) -> Result<Value, AdminError> {
+        let (id, account) = self.online_account(account).await?;
+        let removed = self
+            .world(move |_, host| Ok(host.despawn_objects(id)))
+            .await?
+            .map_err(|refusal| object_refusal(id, refusal))?;
+        self.audit_account(actor, "mob.despawn", id, format!("removed:{removed}"))
+            .await;
+        to_result(&trove_admin::results::MobDespawnReport {
+            account,
+            removed: u32::try_from(removed).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Writes the audit row of a change to account `id`'s world, logging a failure (as
+    /// `world.tp` does).
+    async fn audit_account(&self, actor: Actor, action: &'static str, id: AccountId, note: String) {
+        let written = self
+            .store(move |store| {
+                let target = format!("account:{}", id.0);
+                store.audit().record(
+                    actor,
+                    &AuditRecord {
+                        action,
+                        target: Some(&target),
+                        note: Some(&note),
+                        ..AuditRecord::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .await;
+        if let Err(error) = written {
+            error!(
+                action,
+                code = error.code,
+                "the audit row of an admin change could not be written"
+            );
         }
     }
 
@@ -1302,12 +1923,20 @@ impl Backend {
             })
             .await?;
         let world = hosted.world;
+        let dungeon_map = hosted.dungeon_map;
         let Some(spawn) = hosted.spawn else {
             return Err(AdminError::internal(
                 "the world was created but cannot be loaded; see troved's log",
             ));
         };
-        let instance = worlds.start(&self.shared, world.clone(), spawn, slot, bound);
+        let instance = worlds.start(
+            &self.shared,
+            world.clone(),
+            spawn,
+            dungeon_map.as_deref(),
+            slot,
+            bound,
+        );
         info!(world = %world.id, port = instance.port, "world created by an admin");
         let areas = self
             .store(move |store| Ok(store.worlds().protected_areas(world.id)?.len()))
@@ -1400,6 +2029,89 @@ impl Backend {
     }
 }
 
+/// How long an admin's `world.tp` waits for the client to load its world ([`wait_loaded`]); ours.
+pub(crate) const TP_LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Waits until `session`'s client has loaded its world ([`crate::sessions::Session::set_loaded`]),
+/// at most [`TP_LOAD_WAIT`]; `false` when it has not by then or the session ended.
+async fn wait_loaded(session: &crate::sessions::Session) -> bool {
+    let deadline = tokio::time::Instant::now() + TP_LOAD_WAIT;
+    while !session.is_loaded() {
+        if session.phase() == crate::sessions::Phase::Ended
+            || tokio::time::Instant::now() >= deadline
+        {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    true
+}
+
+impl Backend {
+    /// The served instance of `hosted`'s world takes its new entry and spawn (an admin's
+    /// `world.regen` or `world.dungeon_place`): the players who enter next get them.
+    fn remake_served(&self, hosted: &crate::world::host::HostedWorld) {
+        let Some(spawn) = hosted.spawn else {
+            return;
+        };
+        if let Some(instance) = self
+            .shared
+            .worlds
+            .all()
+            .into_iter()
+            .find(|instance| instance.world.id == hosted.world.id)
+        {
+            instance.remake(
+                &self.shared,
+                &hosted.world,
+                spawn,
+                hosted.dungeon_map.as_deref(),
+            );
+        }
+    }
+}
+
+impl Backend {
+    /// `world.regen`: an adventure world with no player in it made anew from the seed given, or
+    /// one drawn ([`WorldHost::regen_world`]); the world's served instance gets the new entry and
+    /// spawn, so the players who enter next load the new ground. Audited by the store as
+    /// `world.regenerate`.
+    async fn world_regen(
+        &self,
+        actor: Actor,
+        params: trove_admin::WorldRegenParams,
+    ) -> Result<Value, AdminError> {
+        let seed = match params.seed {
+            Some(seed) => u32::try_from(seed).map_err(|_| {
+                AdminError::invalid_params(format!("seed must be at most {}", u32::MAX))
+            })?,
+            None => {
+                let mut bytes = [0u8; 4];
+                fill_random(&mut bytes).map_err(|_| AdminError::internal("no random seed"))?;
+                u32::from_le_bytes(bytes)
+            }
+        };
+        let (hosted, discarded, old_seed, summary) = self
+            .world(move |store, host| {
+                let world = resolve_world(store, &params.world)?;
+                let old_seed = world.seed.unwrap_or_default();
+                let (hosted, discarded) = host.regen_world(store, actor, world.id, seed)?;
+                let summary = summary_on_host(store, host, &hosted.world)?
+                    .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
+                Ok((hosted, discarded, old_seed, summary))
+            })
+            .await?;
+        self.remake_served(&hosted);
+        info!(world = %hosted.world.id, "world made anew by an admin");
+        to_result(&trove_admin::results::WorldRegenReport {
+            world: summary,
+            old_seed: old_seed.cast_unsigned(),
+            edits_discarded: u64::try_from(discarded).unwrap_or(u64::MAX),
+            players: 0,
+        })
+    }
+}
+
 impl Backend {
     /// `world.tp`: `account`'s player, in a world, goes to the world named: within its own world
     /// a `TeleportTo` the point (its spawn without one), to another a world change
@@ -1431,6 +2143,13 @@ impl Backend {
         let session = self.shared.registry.in_world(account).ok_or_else(|| {
             AdminError::invalid_state(format!("account #{} is not in a world", account.0))
         })?;
+        // A world change while the client still loads its world made it quit: wait for it.
+        if !wait_loaded(&session).await {
+            return Err(AdminError::invalid_state(format!(
+                "account #{} is still loading its world; try again when it is in",
+                account.0
+            )));
+        }
         let position = params.position;
         let changed = session.assignment().world != world.id;
         if changed {
@@ -1449,7 +2168,7 @@ impl Backend {
             }
         } else {
             let at = position.unwrap_or_else(|| {
-                let [x, y, z] = instance.spawn.map(|v| v as f32);
+                let [x, y, z] = instance.spawn().map(|v| v as f32);
                 [x + 0.5, y, z + 0.5]
             });
             let told = self
@@ -1528,6 +2247,56 @@ mod tests {
         let gone = puppet_error(PuppetError::Gone);
         assert_eq!(gone.code, AdminError::INTERNAL);
         assert_eq!(gone.message, "troved is shutting down");
+    }
+
+    #[test]
+    fn a_refusal_is_told_to_the_admin_and_only_a_failure_is_internal() {
+        // world.regen of a world a player is in: a refusal, with the reason.
+        let busy = world_error(WorldError::WorldBusy {
+            world: WorldId(2),
+            players: 1,
+        });
+        assert_eq!(busy.code, AdminError::INVALID_STATE);
+        assert_eq!(
+            busy.message,
+            "world #2 still has 1 player(s); move them out first (world tp)"
+        );
+        // Refusals the catch-all used to call internal errors.
+        for (error, code) in [
+            (
+                WorldError::Store(StoreError::TierTaken(3)),
+                AdminError::INVALID_STATE,
+            ),
+            (
+                WorldError::UnknownWorldName("x".into()),
+                AdminError::NOT_FOUND,
+            ),
+            (
+                WorldError::AlreadyInWorld(WorldId(4)),
+                AdminError::INVALID_STATE,
+            ),
+            (
+                WorldError::InvalidPosition(WorldId(4)),
+                AdminError::INVALID_PARAMS,
+            ),
+            (
+                WorldError::Store(StoreError::ObjectCellTaken {
+                    world: WorldId(4),
+                    pos: [1, 2, 3],
+                }),
+                AdminError::INVALID_STATE,
+            ),
+        ] {
+            let message = error.to_string();
+            let answer = world_error(error);
+            assert_eq!((answer.code, answer.message), (code, message));
+        }
+        // A failure of troved's own stays internal, and its detail stays in the log.
+        let broken = world_error(WorldError::Store(StoreError::Corrupt("row 7".into())));
+        assert_eq!(broken.code, AdminError::INTERNAL);
+        assert!(!broken.message.contains("row 7"));
+        let broken = world_error(WorldError::EntityIdsExhausted(WorldId(2)));
+        assert_eq!(broken.code, AdminError::INTERNAL);
     }
 
     #[test]

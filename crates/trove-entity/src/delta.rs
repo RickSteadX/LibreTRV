@@ -932,6 +932,41 @@ mod tests {
     }
 
     #[test]
+    fn a_patched_map_entry_changes_named_elements_of_its_vector_alone() {
+        // The gem inventory 0x2D8: a class's entry patched in place, slot 5 of its twelve.
+        let mut gems = Delta::new(0x2d8).unwrap();
+        let slot = Obj::new().with(0, Val::Null).with(1, Val::Int(0));
+        let entry = Obj::new().with(
+            0,
+            Val::Elements {
+                count: 12,
+                items: vec![(5, Val::Obj(slot.clone()))],
+            },
+        );
+        gems.patch_entry(0, 3, Val::Obj(entry)).unwrap();
+        let bytes = gems.encode();
+        let doc = binfab::parse_sections_delta(&bytes);
+        assert!(doc.is_complete());
+        let Some(Value::MapDelta { entries, .. }) = doc.sections[0].get(0) else {
+            panic!("not a map delta: {:?}", doc.sections[0].get(0));
+        };
+        assert_eq!(entries.len(), 1);
+        let (key, change) = &entries[0];
+        assert_eq!(*key, 3);
+        let Some(Value::Object(object)) = change.value() else {
+            panic!("not an object: {change:?}");
+        };
+        assert!(
+            matches!(
+                object.get(0),
+                Some(Value::VectorDelta { count: 12, entries, .. }) if entries.len() == 1 && entries[0].0 == 5
+            ),
+            "{:?}",
+            object.get(0)
+        );
+    }
+
+    #[test]
     fn deltas_are_checked_against_the_schema() {
         assert!(matches!(
             Delta::new(0x3),

@@ -1,0 +1,846 @@
+//! What the class abilities' attacks do to blocks: each ability's `DamageParameters`, the part the
+//! client's block code reads (docs/research/protocol-map/mining.md sections 1 and 3).
+//!
+//! FACT, the 103-457 exe: every attack that damages blocks calls `FUN_140765c00` with its own
+//! `DamageParameters` (the class at `0x140930e00`): a block takes a hit when the attack's power
+//! (field 2) reaches the block's hardness, and the hit is field 31 (an int64), plus the hitter's
+//! stat 14 × field 12 × 0.1 when the damage type (field 11) is 3, the mining type. The melee
+//! component 0x6C carries its parameters in field 0 (`FUN_14076e410` hits the blocks of the
+//! swing's shape with them), the projectile component 0xAE in field 3 (`FUN_140785650` hits the
+//! one block the projectile strikes), both in the component's second section. OBSERVED on the rig
+//! (2026-10-27, gdb on the client's block-damage manager): the knight's basic attack hit the blocks
+//! under its swing with power 100 and 12 a block, `abilities/knight/basic_melee`'s field 2 and 31.
+//!
+//! What the same `DamageParameters` do to a mob or a player is [`DamageInfo`] (FACT,
+//! `FUN_140765e60`, the authority's hit; docs/research/gear-items.md section 9): a share of the
+//! target's maximum health (field 5), a flat amount (field 32, an int64), the attacker's damage
+//! stat of the damage type (field 26, or field 11 when field 26 is −1) times field 12, and a
+//! critical hit's multiplier (field 25) and chance bonus (field 28). The knight's basic attack has
+//! field 32 150, field 12 4.55 and field 11 0 (physical); the ice mage's shards field 32 350,
+//! field 12 2.25 and field 11 1 (spell) (FACT, the install).
+//!
+//! An ability that shoots (component 0xBA) names its projectile's prefab inside that component
+//! (OBSERVED: `abilities/icemage/iceshards` names `abilities/icemage/iceshards_bullet`); its
+//! attack is the projectile's. An ability hurts through whichever of its components holds
+//! `DamageParameters` that deal damage ([`DAMAGE_PARAMETERS`]): the knight's `charge` through its
+//! dash component 0x78, whose field 1 hits what it meets (FACT, the exe). Most abilities hurt
+//! through the prefabs they name: a spawner, an effect, a projectile or an explosion (the ice
+//! mage's `freezeblast` names `freezeblast_effect_spawner` in its 0x10E, FACT the install); an
+//! ability's hit is then the first of those, breadth first, whose `DamageParameters` deal damage
+//! (ours: the official server runs each spawned part on its own). An ability that picks a variant
+//! when used ([`VARIANT_COMPONENT`]) reaches its variants. One that reaches none hurts nothing (a
+//! heal, a shield).
+
+use std::collections::BTreeMap;
+
+use crate::binfab::{self, Object, Value};
+use crate::{Error, Install};
+
+/// Where the class abilities' prefabs live.
+pub const ABILITY_PREFABS: &str = "prefabs/abilities/";
+
+/// The melee attack component; its `DamageParameters` are field 0 (FACT, `FUN_14076e410`).
+pub const MELEE_COMPONENT: u64 = 0x6C;
+/// The projectile component; its `DamageParameters` are field 3 (FACT, `FUN_140785650`).
+pub const PROJECTILE_COMPONENT: u64 = 0xAE;
+/// The shooter component of an ability that fires a projectile (OBSERVED, its prefab names the
+/// projectile's).
+pub const SHOOTER_COMPONENT: u64 = 0xBA;
+
+/// The explosion component; its `DamageParameters` are field 1.
+pub const EXPLOSION_COMPONENT: u64 = 0xB2;
+
+/// The dash component (the knight's `charge`): its `DamageParameters` are field 1, the hit on
+/// each entity it meets on the way (`FUN_14075cf80`, `FUN_14075bfc0`, at `+0xE0`), and field 12,
+/// a hit around it (`FUN_14075bd30`, at `+0x630`) (FACT, the exe).
+pub const DASH_COMPONENT: u64 = 0x78;
+
+/// Every place a component holds `DamageParameters` (component, field, in the component's second
+/// section, or its first when it has one), in the order an ability's hit is taken from: melee and
+/// projectile first, then the dash, the explosion and the rest (FACT, the exe's field visitors,
+/// docs/research/protocol-map/components.md: the twelve component kinds with the nested type
+/// `DamageParameters`; 0x22A holds one in its first section too, field 3).
+pub const DAMAGE_PARAMETERS: [(u64, u64); 16] = [
+    (MELEE_COMPONENT, 0),
+    (PROJECTILE_COMPONENT, 3),
+    (DASH_COMPONENT, 1),
+    (DASH_COMPONENT, 12),
+    (EXPLOSION_COMPONENT, 1),
+    (0x8A, 0),
+    (0x138, 1),
+    (0x138, 2),
+    (0x138, 3),
+    (0x184, 6),
+    (0x22A, 1),
+    (0x22A, 3),
+    (0x244, 4),
+    (0x276, 0),
+    (0x2FE, 0),
+    (0x36A, 0),
+];
+
+/// The damage type whose hits add the hitter's mining stat (FACT, `FUN_140765c00`).
+pub const MINING_DAMAGE_TYPE: i64 = 3;
+
+/// What one hit of an attack does to a block (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockAttack {
+    /// Field 2: a block harder than this takes no damage.
+    pub power: u32,
+    /// Field 31: the damage of one hit, before the mining stat's part.
+    pub damage: u32,
+    /// Field 12 when field 11 is the mining type: the hit adds the hitter's stat 14 times it,
+    /// times 0.1.
+    pub mining_factor: Option<f32>,
+}
+
+impl BlockAttack {
+    /// The damage of one hit by a hitter whose stat 14 is `mining`: field 31, plus `mining` ×
+    /// the factor × 0.1 for a mining attack, truncated as the client truncates it (FACT).
+    #[must_use]
+    pub fn hit(&self, mining: f64) -> u32 {
+        let extra = self
+            .mining_factor
+            .map_or(0.0, |factor| mining * f64::from(factor) * 0.1);
+        let total = f64::from(self.damage) + extra;
+        if total.is_finite() && total > 0.0 {
+            // Truncated, as the client's `(longlong)` cast does; bounded to u32.
+            total.min(f64::from(u32::MAX)) as u32
+        } else {
+            0
+        }
+    }
+}
+
+/// What one hit of an attack does to a mob or a player, the part of its `DamageParameters` the
+/// authority's hit reads (FACT, `FUN_140765e60`, the field offsets in the object as the exe reads
+/// them; module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamageInfo {
+    /// Field 5 (`+0xF8`): the share of the target's maximum health every hit takes.
+    pub health_share: f32,
+    /// Field 32 (`+0x98`): the flat amount.
+    pub flat: i64,
+    /// Field 11 (`+0x278`): the damage type, 0 physical, 1 spell, 3 mining (module docs of
+    /// [`MINING_DAMAGE_TYPE`]); −1 for none.
+    pub damage_type: i64,
+    /// Field 26 (`+0x2D8`): the stat whose value the hit adds, −1 for the damage type's.
+    pub stat: i64,
+    /// Field 12 (`+0x308`): the factor of that stat.
+    pub factor: f32,
+    /// Field 25 (`+0x338`): the critical hit's multiplier; 0 or less, the hit is never critical.
+    pub critical: f32,
+    /// Field 28 (`+0x368`): what the hit adds to the attacker's critical hit chance.
+    pub critical_chance: f32,
+    /// Field 18 (`+0x488`): flags; bit 2 leaves the outgoing and incoming damage factors out
+    /// (FACT, `FUN_1408bfb90`).
+    pub flags: i64,
+}
+
+impl DamageInfo {
+    /// The constructor's values of the fields that a prefab leaves out (ours where the schema's
+    /// default is not known: 0, and −1 for the two enums, as the install's prefabs write them).
+    pub const DEFAULT: Self = Self {
+        health_share: 0.0,
+        flat: 0,
+        damage_type: -1,
+        stat: -1,
+        factor: 0.0,
+        critical: 0.0,
+        critical_chance: 0.0,
+        flags: 0,
+    };
+
+    /// Whether a hit of it deals anything before the attacker's critical hit: a share, a flat
+    /// amount or a damage stat.
+    #[must_use]
+    pub fn deals_damage(&self) -> bool {
+        self.health_share > 0.0
+            || self.flat > 0
+            || (self.factor != 0.0 && (self.stat != -1 || matches!(self.damage_type, 0 | 1)))
+    }
+}
+
+/// The attacks of the install's abilities, by prefab path relative to `prefabs/`, without the
+/// extension, ASCII case folded: what each does to blocks and to mobs and players.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockAttacks {
+    by_path: BTreeMap<String, BlockAttack>,
+    damage: BTreeMap<String, DamageInfo>,
+    /// The ability prefabs that reach no `DamageParameters` that deal damage.
+    harmless: std::collections::BTreeSet<String>,
+    /// The melee volume of each ability that has one, its own or its first variant's.
+    melee: BTreeMap<String, super::MeleeVolume>,
+    /// The variant whose melee volume a picker took ([`BlockAttacks::melee_source`]).
+    melee_from: BTreeMap<String, String>,
+}
+
+impl BlockAttacks {
+    /// A table of `entries` (path, attack), for tests and fixtures.
+    pub fn from_entries<'a>(entries: impl IntoIterator<Item = (&'a str, BlockAttack)>) -> Self {
+        Self {
+            by_path: entries
+                .into_iter()
+                .map(|(path, attack)| (path.to_ascii_lowercase(), attack))
+                .collect(),
+            damage: BTreeMap::new(),
+            harmless: std::collections::BTreeSet::new(),
+            melee: BTreeMap::new(),
+            melee_from: BTreeMap::new(),
+        }
+    }
+
+    /// The table with `entries` (path, volume) as the abilities' melee volumes, for tests and
+    /// fixtures.
+    #[must_use]
+    pub fn with_melee<'a>(
+        mut self,
+        entries: impl IntoIterator<Item = (&'a str, super::MeleeVolume)>,
+    ) -> Self {
+        self.melee.extend(
+            entries
+                .into_iter()
+                .map(|(path, volume)| (path.to_ascii_lowercase(), volume)),
+        );
+        self
+    }
+
+    /// The volume a melee hit of the ability prefab at `path` covers (named as for
+    /// [`BlockAttacks::get`]): its own melee component's (`super::melee_volume`), else that of
+    /// the first of the variants it picks, in path order.
+    #[must_use]
+    pub fn melee(&self, path: &str) -> Option<&super::MeleeVolume> {
+        self.melee.get(&path.to_ascii_lowercase())
+    }
+
+    /// The ability prefab whose melee component [`BlockAttacks::melee`] gives for `path`: the
+    /// variant a picker took its volume from, else `path` itself, folded.
+    #[must_use]
+    pub fn melee_source(&self, path: &str) -> String {
+        let path = path.to_ascii_lowercase();
+        self.melee_from.get(&path).cloned().unwrap_or(path)
+    }
+
+    /// The table with `paths` as abilities that hurt nothing, for tests and fixtures.
+    #[must_use]
+    pub fn with_harmless<'a>(mut self, paths: impl IntoIterator<Item = &'a str>) -> Self {
+        self.harmless
+            .extend(paths.into_iter().map(str::to_ascii_lowercase));
+        self
+    }
+
+    /// Whether the ability prefab at `path` hurts nothing: neither its `DamageParameters`
+    /// ([`DAMAGE_PARAMETERS`]) nor those of the prefabs it names, followed (module docs), deal
+    /// damage (a heal, a shield; named as for [`BlockAttacks::get`]).
+    #[must_use]
+    pub fn is_harmless(&self, path: &str) -> bool {
+        self.harmless.contains(&path.to_ascii_lowercase())
+    }
+
+    /// The table with `entries` (path, damage) as the abilities' damage to mobs and players, for
+    /// tests and fixtures.
+    #[must_use]
+    pub fn with_damage<'a>(
+        mut self,
+        entries: impl IntoIterator<Item = (&'a str, DamageInfo)>,
+    ) -> Self {
+        self.damage.extend(
+            entries
+                .into_iter()
+                .map(|(path, damage)| (path.to_ascii_lowercase(), damage)),
+        );
+        self
+    }
+
+    /// Reads every prefab under [`ABILITY_PREFABS`]: its own melee or projectile attack, else the
+    /// attack of the projectile its shooter names. Prefabs that do not parse are skipped.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when an archive entry cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        let mut own = BTreeMap::new();
+        let mut damage = BTreeMap::new();
+        let mut shoots = BTreeMap::new();
+        let mut refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut paths = Vec::new();
+        let mut pickers = Vec::new();
+        let mut melee = BTreeMap::new();
+        for (entry, data) in install.scan(install.entries(&format!("{ABILITY_PREFABS}**.binfab"))?)
+        {
+            let data = data?;
+            let Some(path) = entry
+                .path()
+                .strip_prefix("prefabs/")
+                .and_then(|path| path.strip_suffix(".binfab"))
+            else {
+                continue;
+            };
+            let read = read_prefab(&data);
+            let path = path.to_ascii_lowercase();
+            if let Some(volume) = super::melee_volume(&data) {
+                melee.insert(path.clone(), volume);
+            }
+            if let Some(attack) = read.attack {
+                own.insert(path.clone(), attack);
+            }
+            if let Some(hit) = read.damage {
+                damage.insert(path.clone(), hit);
+            }
+            if read.picks_variant {
+                pickers.push(path.clone());
+            }
+            if !read.refs.is_empty() {
+                refs.insert(path.clone(), read.refs);
+            }
+            if !read.named.is_empty() {
+                shoots.insert(path.clone(), read.named);
+            }
+            paths.push(path);
+        }
+        // The abilities of the class bars (the class files' field 7, every level).
+        let mut bar = std::collections::BTreeSet::new();
+        for (_, data) in install.scan(install.entries("prefabs/class/*.binfab")?) {
+            if let Some(look) = super::class_look(&data?) {
+                for ability in look.abilities.values().flatten() {
+                    let path = ability.to_ascii_lowercase();
+                    let path = path.strip_prefix("prefabs/").unwrap_or(&path);
+                    bar.insert(path.strip_suffix(".binfab").unwrap_or(path).to_owned());
+                }
+            }
+        }
+        // An ability that picks a variant names the prefabs beside it named after it.
+        let mut picks = BTreeMap::new();
+        for picker in pickers {
+            let stem = format!("{picker}_");
+            let mut variants: Vec<String> = paths
+                .iter()
+                .filter(|path| path.starts_with(&stem) && !path[stem.len()..].contains('/'))
+                .cloned()
+                .collect();
+            variants.sort();
+            // A delegate (`basic_melee_delegate`) has none beside it: it picks the ability named
+            // as it is without `_delegate` (INFERRED from the names and S1, whose lancer's
+            // interaction began on `revamp/basic_melee_delegate` and ended on `basic_melee`,
+            // docs/research/s8-combat.md section 3.2).
+            let variants = if variants.is_empty()
+                && let Some(stem) = picker.strip_suffix("_delegate")
+                && paths.iter().any(|path| path == stem)
+            {
+                vec![stem.to_owned()]
+            } else {
+                variants
+            };
+            picks.insert(picker, variants);
+        }
+        // A picker's melee volume is its first variant's.
+        let mut melee_from = BTreeMap::new();
+        for (picker, variants) in &picks {
+            if !melee.contains_key(picker)
+                && let Some((variant, volume)) = variants
+                    .iter()
+                    .find_map(|variant| melee.get(variant).map(|volume| (variant, volume)))
+            {
+                melee.insert(picker.clone(), volume.clone());
+                melee_from.insert(picker.clone(), variant.clone());
+            }
+        }
+        // Each ability's hit and whether it hurts: its own, else what it spawns, shoots or
+        // applies (module docs).
+        let mut hits = BTreeMap::new();
+        let mut harmless = std::collections::BTreeSet::new();
+        for path in paths {
+            match reach(&path, &damage, &refs, &picks, &bar) {
+                Some(hit) => {
+                    hits.insert(path, hit);
+                }
+                None => {
+                    if let Some(hit) = damage.get(&path) {
+                        hits.insert(path.clone(), *hit);
+                    }
+                    harmless.insert(path);
+                }
+            }
+        }
+        Ok(Self {
+            by_path: link(own, &shoots),
+            damage: hits,
+            harmless,
+            melee,
+            melee_from,
+        })
+    }
+
+    /// The attack of the ability prefab at `path` (relative to `prefabs/`, as
+    /// `BeginOrQueueInteraction` names it, ASCII case ignored).
+    #[must_use]
+    pub fn get(&self, path: &str) -> Option<BlockAttack> {
+        self.by_path.get(&path.to_ascii_lowercase()).copied()
+    }
+
+    /// What one hit of the ability prefab at `path` does to a mob or a player (named as for
+    /// [`BlockAttacks::get`]).
+    #[must_use]
+    pub fn damage(&self, path: &str) -> Option<DamageInfo> {
+        self.damage.get(&path.to_ascii_lowercase()).copied()
+    }
+
+    /// How many abilities have an attack on blocks.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.by_path.len()
+    }
+
+    /// Whether no ability has an attack on blocks.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_path.is_empty()
+    }
+}
+
+/// `own` (path, attack), each shooter in `shoots` given the first projectile it names that `own`
+/// has, unless it has its own.
+fn link<T: Copy>(
+    mut own: BTreeMap<String, T>,
+    shoots: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, T> {
+    for (path, named) in shoots {
+        if own.contains_key(path) {
+            continue;
+        }
+        if let Some(attack) = named.iter().find_map(|name| own.get(name).copied()) {
+            own.insert(path.clone(), attack);
+        }
+    }
+    own
+}
+
+/// What one ability prefab says of its attack.
+#[derive(Debug, Default, PartialEq)]
+struct PrefabAttack {
+    /// Its own melee or projectile attack on blocks.
+    attack: Option<BlockAttack>,
+    /// What the same attack does to a mob or a player.
+    damage: Option<DamageInfo>,
+    /// The prefab paths its shooter component names (folded).
+    named: Vec<String>,
+    /// Every ability prefab path it names anywhere (folded): what it spawns, shoots or applies.
+    refs: Vec<String>,
+    /// Whether it picks one of its variants ([`VARIANT_COMPONENT`]).
+    picks_variant: bool,
+}
+
+fn read_prefab(data: &[u8]) -> PrefabAttack {
+    let Ok(entity) = binfab::parse_entity(data) else {
+        return PrefabAttack::default();
+    };
+    let parameters = |kind: u64, field: u64| -> Option<Object<'_>> {
+        let doc = binfab::parse_sections(entity.component(kind)?);
+        let section = doc.sections.get(1).or(doc.sections.first())?;
+        section.get(field)?.as_object().cloned()
+    };
+    // The block attack: the melee's or the projectile's, as the client's block code reads them.
+    let melee_or_projectile =
+        parameters(MELEE_COMPONENT, 0).or_else(|| parameters(PROJECTILE_COMPONENT, 3));
+    let attack = melee_or_projectile.as_ref().and_then(damage_parameters);
+    // The hit on mobs and players: the first that deals damage, else the melee's or projectile's.
+    let damage = DAMAGE_PARAMETERS
+        .into_iter()
+        .filter_map(|(kind, field)| parameters(kind, field))
+        .map(|object| damage_info(&object))
+        .find(DamageInfo::deals_damage)
+        .or_else(|| melee_or_projectile.as_ref().map(damage_info));
+    let named: Vec<String> = entity
+        .component(SHOOTER_COMPONENT)
+        .map(|body| {
+            binfab::harvest_strings_from(body, 0, 4)
+                .into_iter()
+                .map(|found| found.text.to_ascii_lowercase())
+                .filter(|text| text.starts_with("abilities/"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut refs: Vec<String> = binfab::harvest_strings(data, 4)
+        .into_iter()
+        .map(|found| found.text.to_ascii_lowercase())
+        .filter(|text| text.starts_with("abilities/"))
+        .collect();
+    refs.dedup();
+    PrefabAttack {
+        attack,
+        damage,
+        named,
+        refs,
+        picks_variant: entity.component(VARIANT_COMPONENT).is_some(),
+    }
+}
+
+/// The component of an ability that picks one of its variants when used (its net event
+/// `VerifySlot`; the boomeranger's, bard's, neon ninja's and others' `basic_attack`, the
+/// gunslinger's `charge_shot`). It names no prefab (FACT, the install); the variants it picks lie
+/// beside it, named after it (`basic_attack_normal`, `charge_shot_full_charge`; INFERRED from the
+/// names and the class files, which list both).
+pub const VARIANT_COMPONENT: u64 = 0x144;
+
+/// How deep [`reach`] follows the prefabs an ability names (ours: the install's deepest chain of
+/// spawners, effects and projectiles is shorter).
+const REACH_DEPTH: usize = 8;
+
+/// The hit of the ability at `path`: its own when it deals damage, else the first that deals
+/// damage among the prefabs it names (`refs`) and the variants it picks (`variants`), breadth
+/// first, up to [`REACH_DEPTH`] steps, never through a named ability of the class bars (`bar`).
+fn reach(
+    path: &str,
+    own: &BTreeMap<String, DamageInfo>,
+    refs: &BTreeMap<String, Vec<String>>,
+    variants: &BTreeMap<String, Vec<String>>,
+    bar: &std::collections::BTreeSet<String>,
+) -> Option<DamageInfo> {
+    let mut seen = std::collections::BTreeSet::from([path.to_owned()]);
+    let mut level = vec![path.to_owned()];
+    for _ in 0..=REACH_DEPTH {
+        let mut next = Vec::new();
+        for at in &level {
+            if let Some(hit) = own.get(at).filter(|hit| hit.deals_damage()) {
+                return Some(*hit);
+            }
+            // Another ability of a class bar is not spawned but changed (a buff naming it); a
+            // variant is picked.
+            let named = refs
+                .get(at)
+                .into_iter()
+                .flatten()
+                .filter(|named| !bar.contains(*named))
+                .chain(variants.get(at).into_iter().flatten());
+            for named in named {
+                if seen.insert(named.clone()) {
+                    next.push(named.clone());
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    None
+}
+
+/// The hit part of a `DamageParameters` object (module docs), each field left out at
+/// [`DamageInfo::DEFAULT`]'s.
+fn damage_info(object: &Object<'_>) -> DamageInfo {
+    let float = |field| object.get(field).and_then(Value::as_f32);
+    let default = DamageInfo::DEFAULT;
+    DamageInfo {
+        health_share: float(5).unwrap_or(default.health_share),
+        flat: object.get(32).and_then(integer).unwrap_or(default.flat),
+        damage_type: object
+            .get(11)
+            .and_then(integer)
+            .unwrap_or(default.damage_type),
+        stat: object.get(26).and_then(integer).unwrap_or(default.stat),
+        factor: float(12).unwrap_or(default.factor),
+        critical: float(25).unwrap_or(default.critical),
+        critical_chance: float(28).unwrap_or(default.critical_chance),
+        flags: object.get(18).and_then(integer).unwrap_or(default.flags),
+    }
+}
+
+/// An integer field as the binfab writes it: a zigzag varint, a signed varint or eight bytes.
+fn integer(value: &Value<'_>) -> Option<i64> {
+    match value {
+        Value::Varint(_) => value.as_zigzag(),
+        Value::Signed(n) => Some(*n),
+        Value::Fixed64(bits) => Some(i64::from_le_bytes(bits.to_le_bytes())),
+        _ => None,
+    }
+}
+
+/// The block part of a `DamageParameters` object (module docs); `None` without a power.
+fn damage_parameters(object: &Object<'_>) -> Option<BlockAttack> {
+    let power = u32::try_from(integer(object.get(2)?)?).ok()?;
+    let damage = object
+        .get(31)
+        .and_then(integer)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    let mining_factor = (object.get(11).and_then(integer) == Some(MINING_DAMAGE_TYPE))
+        .then(|| object.get(12).and_then(Value::as_f32).unwrap_or(0.0));
+    Some(BlockAttack {
+        power,
+        damage,
+        mining_factor,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binfab::{Entity, Field, assemble_entity, encode_sections};
+    use crate::varint::zigzag;
+
+    fn field(number: u64, value: Value<'static>) -> Field<'static> {
+        Field { number, value }
+    }
+
+    fn parameters(power: i64, damage: i64, kind: i64, factor: f32) -> Value<'static> {
+        Value::Object(Object {
+            fields: vec![
+                field(2, Value::Varint(zigzag(power))),
+                field(11, Value::Varint(zigzag(kind))),
+                field(12, Value::Fixed32(factor.to_bits())),
+                field(25, Value::Fixed32(1.0f32.to_bits())),
+                field(31, Value::Fixed64(u64::from_le_bytes(damage.to_le_bytes()))),
+                field(32, Value::Fixed64(u64::from_le_bytes(150i64.to_le_bytes()))),
+            ],
+        })
+    }
+
+    /// A component body of an empty first section and a second holding `fields`.
+    fn body(fields: Vec<Field<'static>>) -> Vec<u8> {
+        encode_sections(&[Object::default(), Object { fields }])
+    }
+
+    fn prefab(components: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+        assemble_entity(&Entity {
+            kind: 0x36,
+            id: 0,
+            components,
+        })
+    }
+
+    #[test]
+    fn reads_a_melee_and_a_projectile_attack() {
+        // The knight's basic attack: power 100, 12 a block.
+        let melee = prefab(vec![(
+            MELEE_COMPONENT,
+            body(vec![field(0, parameters(100, 12, 0, 4.55))]),
+        )]);
+        assert_eq!(
+            read_prefab(&melee).attack,
+            Some(BlockAttack {
+                power: 100,
+                damage: 12,
+                mining_factor: None
+            })
+        );
+        let bullet = prefab(vec![(
+            PROJECTILE_COMPONENT,
+            body(vec![field(3, parameters(200, 20, 1, 1.0))]),
+        )]);
+        assert_eq!(read_prefab(&bullet).attack.map(|a| a.power), Some(200));
+        // A mining attack keeps its factor.
+        let laser = prefab(vec![(
+            MELEE_COMPONENT,
+            body(vec![field(0, parameters(300, 0, 3, 1.5))]),
+        )]);
+        let laser = read_prefab(&laser).attack.unwrap();
+        assert_eq!(laser.mining_factor, Some(1.5));
+        assert_eq!(laser.hit(1000.0), 150);
+        assert_eq!(
+            BlockAttack {
+                mining_factor: None,
+                ..laser
+            }
+            .hit(1000.0),
+            0
+        );
+        // What the knight's basic attack does to a mob: its flat 150 and 4.55 × physical damage.
+        let knight = read_prefab(&melee).damage.unwrap();
+        assert_eq!(
+            (knight.flat, knight.damage_type, knight.factor),
+            (150, 0, 4.55)
+        );
+        assert_eq!(knight.stat, -1, "field 26 left out");
+        assert!((knight.critical - 1.0).abs() < f32::EPSILON);
+        assert_eq!(knight.health_share, 0.0);
+        // A prefab without `DamageParameters` hurts nothing; one that does not read is not known
+        // to.
+        assert_eq!(read_prefab(&prefab(vec![])), PrefabAttack::default());
+        assert_eq!(read_prefab(b"not a prefab"), PrefabAttack::default());
+    }
+
+    #[test]
+    fn a_dash_or_an_explosion_hurts_through_its_own_damage_parameters() {
+        // The knight's charge: no melee, its dash's field 1 (made-up values).
+        let charge = prefab(vec![(
+            DASH_COMPONENT,
+            body(vec![
+                field(1, parameters(400, 0, 0, 6.5)),
+                field(12, parameters(200, 0, 0, 5.0)),
+            ]),
+        )]);
+        let read = read_prefab(&charge);
+        assert_eq!(read.attack, None, "the dash's blocks are not the melee's");
+        let hit = read.damage.unwrap();
+        assert_eq!((hit.flat, hit.damage_type, hit.factor), (150, 0, 6.5));
+        // An explosion's field 1.
+        let blast = prefab(vec![(
+            EXPLOSION_COMPONENT,
+            body(vec![field(1, parameters(100, 0, 1, 2.0))]),
+        )]);
+        let read = read_prefab(&blast);
+        assert_eq!(read.damage.unwrap().damage_type, 1);
+        // A melee that deals nothing gives way to a dash that does.
+        let nothing = Value::Object(Object {
+            fields: vec![field(2, Value::Varint(zigzag(100)))],
+        });
+        let both = prefab(vec![
+            (MELEE_COMPONENT, body(vec![field(0, nothing.clone())])),
+            (
+                DASH_COMPONENT,
+                body(vec![field(1, parameters(400, 0, 0, 6.5))]),
+            ),
+        ]);
+        let read = read_prefab(&both);
+        assert_eq!(read.damage.unwrap().factor, 6.5);
+        assert_eq!(
+            read.attack.unwrap().power,
+            100,
+            "the melee still breaks blocks"
+        );
+        // A heal whose parameters deal nothing deals nothing itself.
+        let heal = prefab(vec![(0x8A, body(vec![field(0, nothing)]))]);
+        assert!(!read_prefab(&heal).damage.is_some_and(|d| d.deals_damage()));
+    }
+
+    #[test]
+    fn an_ability_hurts_through_what_it_names_and_a_heal_through_nothing() {
+        // The ice mage's freezeblast names its spawner in its 0x10E; the spawner names the blast.
+        let spawner = prefab(vec![(
+            0x10E,
+            body(vec![field(1, Value::Bytes(b"abilities/icemage/Blast"))]),
+        )]);
+        assert_eq!(read_prefab(&spawner).refs, ["abilities/icemage/blast"]);
+        let blast = DamageInfo {
+            flat: 70,
+            factor: 3.0,
+            damage_type: 1,
+            ..DamageInfo::DEFAULT
+        };
+        let own = BTreeMap::from([("abilities/icemage/blast".to_owned(), blast)]);
+        let refs = BTreeMap::from([
+            (
+                "abilities/icemage/freezeblast".to_owned(),
+                vec!["abilities/icemage/spawner".to_owned()],
+            ),
+            (
+                "abilities/icemage/spawner".to_owned(),
+                vec!["abilities/icemage/blast".to_owned()],
+            ),
+            // A heal names its effect, which deals nothing; a loop ends.
+            (
+                "abilities/knight/heal".to_owned(),
+                vec!["abilities/knight/heal_effect".to_owned()],
+            ),
+            (
+                "abilities/knight/heal_effect".to_owned(),
+                vec!["abilities/knight/heal".to_owned()],
+            ),
+        ]);
+        // A variant is picked, even one on a bar.
+        let normal = BTreeMap::from([("abilities/ninja/basic_attack_normal".to_owned(), blast)]);
+        let picks = BTreeMap::from([(
+            "abilities/ninja/basic_attack".to_owned(),
+            vec!["abilities/ninja/basic_attack_normal".to_owned()],
+        )]);
+        let bar_variant =
+            std::collections::BTreeSet::from(["abilities/ninja/basic_attack_normal".to_owned()]);
+        assert_eq!(
+            reach(
+                "abilities/ninja/basic_attack",
+                &normal,
+                &BTreeMap::new(),
+                &picks,
+                &bar_variant
+            ),
+            Some(blast)
+        );
+        let bar = std::collections::BTreeSet::new();
+        assert_eq!(
+            reach(
+                "abilities/icemage/freezeblast",
+                &own,
+                &refs,
+                &BTreeMap::new(),
+                &bar
+            ),
+            Some(blast)
+        );
+        assert_eq!(
+            reach("abilities/knight/heal", &own, &refs, &BTreeMap::new(), &bar),
+            None
+        );
+        // A buff naming another bar ability does not take its hit.
+        let bar = std::collections::BTreeSet::from(["abilities/icemage/spawner".to_owned()]);
+        assert_eq!(
+            reach(
+                "abilities/icemage/freezeblast",
+                &own,
+                &refs,
+                &BTreeMap::new(),
+                &bar
+            ),
+            None
+        );
+        let bar = std::collections::BTreeSet::new();
+        // Its own damage comes first.
+        let own_hit = DamageInfo {
+            flat: 5,
+            ..DamageInfo::DEFAULT
+        };
+        let mut both = own.clone();
+        both.insert("abilities/icemage/freezeblast".to_owned(), own_hit);
+        assert_eq!(
+            reach(
+                "abilities/icemage/freezeblast",
+                &both,
+                &refs,
+                &BTreeMap::new(),
+                &bar
+            ),
+            Some(own_hit)
+        );
+    }
+
+    #[test]
+    fn a_shooter_takes_its_projectiles_attack() {
+        let shooter = prefab(vec![(
+            SHOOTER_COMPONENT,
+            body(vec![field(
+                4,
+                Value::Bytes(b"abilities/icemage/IceShards_Bullet"),
+            )]),
+        )]);
+        let read = read_prefab(&shooter);
+        assert_eq!(read.attack, None);
+        assert_eq!(read.named, ["abilities/icemage/iceshards_bullet"]);
+        let bullet = BlockAttack {
+            power: 200,
+            damage: 20,
+            mining_factor: None,
+        };
+        let shoots = BTreeMap::from([("abilities/icemage/iceshards".to_owned(), read.named)]);
+        let hit = DamageInfo {
+            flat: 350,
+            ..DamageInfo::DEFAULT
+        };
+        let table = BlockAttacks {
+            harmless: std::collections::BTreeSet::new(),
+            melee: BTreeMap::new(),
+            melee_from: BTreeMap::new(),
+            by_path: link(
+                BTreeMap::from([("abilities/icemage/iceshards_bullet".to_owned(), bullet)]),
+                &shoots,
+            ),
+            damage: link(
+                BTreeMap::from([("abilities/icemage/iceshards_bullet".to_owned(), hit)]),
+                &shoots,
+            ),
+        };
+        assert_eq!(table.get("Abilities/IceMage/IceShards"), Some(bullet));
+        assert_eq!(table.damage("Abilities/IceMage/IceShards"), Some(hit));
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.get("abilities/icemage/other"), None);
+    }
+}

@@ -23,6 +23,7 @@ const SHADOW_HAT: &str = "equipment/zq_shadow_hat";
 const SWORD: &str = "equipment/zq_sword";
 const BOW: &str = "equipment/zq_bow";
 const POTION: &str = "item/zq_potion";
+const AXE: &str = "equipment/zq_axe";
 
 fn gear_def(path: &str, rarity: i64, kind: i64, slot: i64) -> ItemDef {
     ItemDef {
@@ -41,6 +42,7 @@ fn gear_def(path: &str, rarity: i64, kind: i64, slot: i64) -> ItemDef {
             level: 0,
             rolls: vec![StatRoll {
                 stat: 2,
+                op: 1,
                 boosts: 0,
                 value: 0.0,
                 top: 0.0,
@@ -86,6 +88,19 @@ fn harness() -> Harness {
             category: "Items".into(),
             stackable: true,
             ..ItemDef::new(POTION)
+        },
+        {
+            // A melee weapon whose roll is physical damage (stat 0).
+            let mut axe = gear_def(
+                AXE,
+                item_rarity::COMMON,
+                item_type::WEAPON_MELEE,
+                slot_type::WEAPON,
+            );
+            if let Some(gear) = axe.gear.as_mut() {
+                gear.rolls[0].stat = 0;
+            }
+            axe
         },
     ]);
     let class = ClassGear {
@@ -376,4 +391,69 @@ fn a_full_bag_keeps_the_piece_worn() {
             .at_global(worn(slot_type::HAT))
             .is_some()
     );
+}
+
+/// A player with better gear deals more (docs/gear-plan.md step 12): the knight's basic attack on
+/// a mob, before and after an axe that rolls physical damage, by the client's formula.
+#[test]
+fn better_gear_deals_more_damage() {
+    use trove_content::tables::DamageInfo;
+    use trove_world::combat::{PHYSICAL_DAMAGE, damage_dealt, damage_taken};
+    use trove_world::{MobSeed, Strike};
+
+    let mut t = harness();
+    let (_, alice) = alice_and_bob(&mut t);
+    let knight = DamageInfo {
+        flat: 150,
+        damage_type: 0,
+        factor: 4.55,
+        critical: 1.0,
+        ..DamageInfo::DEFAULT
+    };
+    let now = std::time::Instant::now();
+    let dealt = |t: &mut Harness| -> f64 {
+        t.registry
+            .spawn_mobs(SessionId(1), MobSeed::new("fae", 100_000.0), 1, now)
+            .unwrap();
+        let outcome = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&knight), now, &|_| true)
+            .unwrap();
+        outcome
+            .events
+            .iter()
+            .filter(|o| o.to == SessionId(1))
+            .find_map(|o| match o.event {
+                WorldEvent::MobHit { amount, .. } => Some(amount),
+                _ => None,
+            })
+            .expect("a hit")
+    };
+    // No physical damage, no critical chance: the flat 150.
+    assert_eq!(dealt(&mut t), 150.0);
+    let def = t.registry.content().items.get(AXE).unwrap().clone();
+    let axe = roll(&def, item_rarity::COMMON, 0, 5).unwrap();
+    t.registry
+        .grant_items(
+            &mut t.store,
+            alice,
+            &[ItemStack::new(AXE, 1).with_data(ItemData::Gear(axe))],
+            &[],
+        )
+        .unwrap();
+    t.registry.equip(SessionId(1), bag(1)).unwrap();
+    let sheet = t.registry.stats(SessionId(1)).unwrap();
+    let physical = sheet.value(PHYSICAL_DAMAGE);
+    assert!(physical > 0.0, "the axe adds physical damage");
+    let stats = trove_world::combat::CombatStats::of(sheet);
+    let expected = damage_taken(
+        &damage_dealt(Some(&stats), &knight, 100_000, &mut || 0.99),
+        Some(&stats),
+        None,
+    );
+    let after = dealt(&mut t);
+    #[allow(clippy::cast_precision_loss)]
+    let expected = expected as f64;
+    assert_eq!(after, expected);
+    assert!(after > 150.0);
 }

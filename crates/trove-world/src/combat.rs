@@ -5,11 +5,11 @@
 //! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s (troved: the swings of a held
 //! basic attack, class abilities and shots its game connection reads). The registry decides every
 //! hit itself, as the official server did: no client message names the mob
-//! (docs/research/s8-combat.md section 3). Each mob hit loses [`PLAYER_DAMAGE`] health (a critical
-//! hit, one in [`CRITICAL_ONE_IN`], half as much again), makes the mob chase the attacker, and kills
-//! it at 0; it goes away [`REMOVE_AFTER_DEATH`] later (s8-combat sections 4, 5 and 8). In a world
-//! whose PvP switch is on ([`crate::Registry::set_pvp`]) the other players the attacker sees are
-//! hit too: [`PVP_HIT_SHARE`] of the victim's maximum per hit. A mob's swing that lands on a player
+//! (docs/research/s8-combat.md section 3). Each mob hit takes what the hit's formula gives (below),
+//! makes the mob chase the attacker, and kills it at 0; it goes away [`REMOVE_AFTER_DEATH`] later
+//! (s8-combat sections 4, 5 and 8). In a world whose PvP switch is on
+//! ([`crate::Registry::set_pvp`]) the other players the attacker sees are hit too, through the
+//! same formula with the victim's stats. A mob's swing that lands on a player
 //! ([`crate::Registry::tick`]) costs [`MOB_HIT_SHARE`] of the player's maximum; a hurt player's
 //! health comes back by [`REGEN_SHARE`] every [`REGEN_PERIOD`].
 //!
@@ -25,24 +25,56 @@
 //! hit shows 1, the player is whole again and goes to the world's spawn
 //! ([`crate::WorldEvent::Knockout`]).
 //!
-//! The dice for critical hits are one xorshift64 per registry with a fixed seed, so the same hits
-//! roll the same way in every run.
+//! What a player's hit does is the client's own formula ([`damage_dealt`], [`damage_taken`],
+//! docs/gear-plan.md step 12): its ability's `DamageInfo` from the install, the attacker's stats
+//! (its gear, gems, class and collections) and the target's. A strike whose ability troved
+//! knows no damage of hits as [`unknown_attack`]. Mobs have no stats yet (the worlds work's,
+//! seam 3): a player's hit on a mob takes the player's outgoing factor alone, and a mob's swing
+//! costs a player [`MOB_HIT_SHARE`] of its maximum, through the player's incoming factor.
+//!
+//! The dice for critical and double hits are one xorshift64 per registry with a fixed seed, so
+//! the same hits roll the same way in every run.
 
 use std::time::Duration;
+
+use trove_content::tables::DamageInfo;
 
 use crate::events::{EntityId, Outgoing};
 use crate::mobs;
 
-/// What one hit of a player costs a mob. Ours: the official amounts killed every mob at once
-/// (s8-combat section 6); this takes five hits from a 1,100-health mob.
+mod hit;
+mod melee;
+
+pub use hit::{
+    CRITICAL_HIT_CHANCE, CRITICAL_HIT_DAMAGE, CombatStats, DARK, DOUBLE_HIT_CHANCE, Dealt,
+    INCOMING_DAMAGE, LIGHT, NO_DAMAGE_FACTORS, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE,
+    damage_dealt, damage_taken, light_factor,
+};
+pub use melee::{Anchor, HAND_REACH, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
+
+/// The flat damage of a swing or shot whose ability troved knows no damage of
+/// ([`unknown_attack`]). Ours: it took five hits from a 1,100-health mob when every hit was it.
 pub const PLAYER_DAMAGE: f64 = 230.0;
 
-/// One hit in this many is critical: half as much again, combat text kind 3 (OBSERVED rate 21 %,
-/// multiplier ours; s8-combat section 8.4).
-pub const CRITICAL_ONE_IN: u64 = 5;
-
-/// A class ability hits this many times as hard as a swing; ours.
+/// A class ability troved knows no damage of hits this many times as hard as a swing; ours.
 pub const ABILITY_FACTOR: f64 = 2.0;
+
+/// The attack of a strike of `kind` whose ability troved knows no damage of (a puppet's, or an
+/// ability whose attack hurts through a part troved does not read): [`PLAYER_DAMAGE`] flat plus
+/// the attacker's physical damage, [`ABILITY_FACTOR`] times both for a class ability, critical at
+/// the attacker's chance with the knight's multiplier 1. Ours.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn unknown_attack(kind: HitKind) -> DamageInfo {
+    let factor = kind.factor();
+    DamageInfo {
+        flat: (PLAYER_DAMAGE * factor) as i64,
+        damage_type: 0,
+        factor: factor as f32,
+        critical: 1.0,
+        ..DamageInfo::DEFAULT
+    }
+}
 
 /// A dead mob goes away this long after its killing blow (OBSERVED median 77 ms, s8-combat
 /// section 5).
@@ -50,7 +82,9 @@ pub const REMOVE_AFTER_DEATH: Duration = Duration::from_millis(80);
 
 /// A player's swing hits targets this near on the ground plane, this far above or below, and
 /// within this angle of its facing or this near at any angle (INFERRED from the hits of S1,
-/// s8-combat section 8.4).
+/// s8-combat section 8.4). Since 2026-10-27 the rule of a swing whose ability has no melee volume
+/// in the install ([`Strike::Swing`]); one that has swings it ([`Strike::Melee`], [`MeleeReach`]),
+/// which keeps the arc, the close range and the height for a shape on a bone.
 pub const SWING_REACH: f32 = 3.0;
 /// See [`SWING_REACH`].
 pub const SWING_HEIGHT: f32 = 2.0;
@@ -77,10 +111,6 @@ pub const SHOT_ORIGIN_SLACK: f32 = 4.0;
 /// What a mob's hit costs a player, as a share of its maximum health. Ours: the official level-6
 /// mobs took under 0.02 %, which would not show (s8-mob-attacks section 6).
 pub const MOB_HIT_SHARE: f64 = 0.03;
-
-/// Share of a player's maximum health one hit of another player takes in a PvP world, before
-/// [`ABILITY_FACTOR`] and critical hits; ours (no PvP hit was captured; docs/showcase.md, D10).
-pub const PVP_HIT_SHARE: f64 = 0.08;
 
 /// A hurt player's health comes back by this share of its maximum every [`REGEN_PERIOD`]
 /// (OBSERVED 0.5 to 1 % every 1.054 s, s8-mob-attacks section 5).
@@ -110,7 +140,7 @@ pub enum RespawnRefusal {
 const DICE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
 /// A player's attack (module docs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Strike {
     /// A swing of a held basic attack, facing `yaw` (troved: the last `SetInput`'s; `None` before
     /// one came).
@@ -120,6 +150,16 @@ pub enum Strike {
     },
     /// A class ability: every target near.
     Ability,
+    /// A swing or a class ability whose ability has a melee volume ([`MeleeReach`], from the
+    /// install), facing `yaw` as [`Strike::Swing`]'s.
+    Melee {
+        /// The attacker's facing, in radians.
+        yaw: Option<f32>,
+        /// What it reaches.
+        reach: MeleeReach,
+        /// Whether it is a class ability's rather than a basic attack's swing.
+        ability: bool,
+    },
     /// A shot from `origin` along `direction`.
     Shot {
         /// Where the shot starts.
@@ -145,10 +185,10 @@ pub enum HitKind {
 
 impl HitKind {
     /// The kind of `strike`'s hits.
-    pub fn of(strike: Strike) -> Self {
+    pub fn of(strike: &Strike) -> Self {
         match strike {
-            Strike::Swing { .. } => Self::Swing,
-            Strike::Ability => Self::Ability,
+            Strike::Swing { .. } | Strike::Melee { ability: false, .. } => Self::Swing,
+            Strike::Ability | Strike::Melee { ability: true, .. } => Self::Ability,
             Strike::Shot { .. } => Self::Shot,
         }
     }
@@ -168,8 +208,12 @@ pub struct StrikeOutcome {
     /// How many mobs and players it hit.
     pub hits: usize,
     /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit, then
-    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::PlayerDied`]) per player hit.
+    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::PlayerDied`]) per player hit,
+    /// then [`crate::WorldEvent::PropHit`] per dungeon chest hit.
     pub events: Vec<Outgoing>,
+    /// The dungeon chests it broke: where each stood, its biome and its world's zone level, whose
+    /// loot falls for the attacker ([`crate::drops::of_chest`]).
+    pub broken_chests: Vec<crate::instance::BrokenChest>,
 }
 
 /// Whether a swing from `at` facing `yaw` hits a target at `target` (module docs). Without a
@@ -184,6 +228,19 @@ pub(crate) fn swing_hits(at: [f32; 3], yaw: Option<f32>, target: [f32; 3]) -> bo
             away <= SWING_CLOSE || mobs::angle_between(mobs::yaw_to(at, target), yaw) <= SWING_ARC
         }
         None => away <= 2.0 * SWING_CLOSE,
+    }
+}
+
+/// Whether `strike`, made from feet at `at`, reaches a target of a mob's or player's body whose
+/// feet are at `target`; a shot reaches nothing here ([`shot_hits`]).
+pub(crate) fn strike_reaches(strike: &Strike, at: [f32; 3], target: [f32; 3]) -> bool {
+    match strike {
+        Strike::Swing { yaw } => swing_hits(at, *yaw, target),
+        Strike::Ability => ability_hits(at, target),
+        Strike::Melee { yaw, reach, .. } => {
+            reach.reaches(at, *yaw, target, TARGET_RADIUS, MOB_HEIGHT)
+        }
+        Strike::Shot { .. } => false,
     }
 }
 
@@ -251,9 +308,11 @@ impl Dice {
         x
     }
 
-    /// Whether the next hit is critical: one in [`CRITICAL_ONE_IN`].
-    pub(crate) fn critical(&mut self) -> bool {
-        self.roll().is_multiple_of(CRITICAL_ONE_IN)
+    /// A number in `[0, 1)` for a hit's rolls ([`damage_dealt`]): the top 24 bits of the next
+    /// roll.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn unit(&mut self) -> f32 {
+        (self.roll() >> 40) as f32 / (1u64 << 24) as f32
     }
 }
 
@@ -300,9 +359,11 @@ mod tests {
         let rolls = |dice: &mut Dice| (0..64).map(|_| dice.roll()).collect::<Vec<u64>>();
         let first = rolls(&mut Dice::default());
         assert_eq!(first, rolls(&mut Dice::default()));
-        // About one in five is critical.
+        // Numbers in [0, 1), about a fifth of them at most 0.2.
         let mut dice = Dice::default();
-        let critical = (0..1000).filter(|_| dice.critical()).count();
-        assert!((150..=250).contains(&critical), "{critical}");
+        let units: Vec<f32> = (0..1000).map(|_| dice.unit()).collect();
+        assert!(units.iter().all(|u| (0.0..1.0).contains(u)));
+        let low = units.iter().filter(|u| **u <= 0.2).count();
+        assert!((150..=250).contains(&low), "{low}");
     }
 }

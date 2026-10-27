@@ -158,20 +158,21 @@ pub use accounts::{Account, Accounts, mask_glyph_id};
 pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
 pub use chunks::{ChunkEdit, ChunkEdits};
 pub use cornerstones::{Cornerstone, CornerstoneRevision, Cornerstones, StagedCornerstone};
-pub use error::{Result, StoreError};
+pub use error::{ErrorClass, Result, StoreError};
 pub use ids::{AccountId, AreaId, ObjectId, WorldId};
 pub use import::{
     ApplyMode, ApplyOptions, ApplyReport, Import, ImportAction, ImportKind, ImportState,
     ProfileTable, StagedRow, TableCounts,
 };
-pub use items::{ItemRow, Items, MAX_ITEM_PREFAB};
+pub use items::{ChestItems, ChestRow, ItemRow, Items, MAX_ITEM_PREFAB};
 pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
 pub use profile::{
     CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile, ProfileMeta,
     ProfileSnapshot, Profiles, RESET_ACTION, ResetReport, Tracked,
 };
 pub use worlds::{
-    Aabb, InvalidAabb, MAX_TIER, NewWorld, ProtectedArea, World, WorldKind, WorldReset, Worlds,
+    Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, World, WorldKind,
+    WorldReset, Worlds,
 };
 
 /// Tunables for [`Store::open_with`].
@@ -275,6 +276,11 @@ impl Store {
     /// Players' held items.
     pub fn items(&mut self) -> Items<'_> {
         Items { store: self }
+    }
+
+    /// What placed objects hold in their own storage (community chests).
+    pub fn chest_items(&mut self) -> ChestItems<'_> {
+        ChestItems { store: self }
     }
 
     /// The import state machine.

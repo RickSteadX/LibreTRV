@@ -140,6 +140,15 @@ impl ObjectCatalog {
         self.by_item.get(&path.to_ascii_lowercase())
     }
 
+    /// The object prefab `path` names (ASCII case ignored) as the install spells it, when some
+    /// item places it: an admin may name the object or its item (`world.place_object`).
+    pub fn spawned(&self, path: &str) -> Option<&str> {
+        self.by_item
+            .values()
+            .map(|item| item.spawn.as_str())
+            .find(|spawn| spawn.eq_ignore_ascii_case(path))
+    }
+
     /// Number of object items.
     pub fn len(&self) -> usize {
         self.by_item.len()

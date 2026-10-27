@@ -637,7 +637,7 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
     );
 
     // A hit and its regeneration's schedule stay with the player, and with it alone: Alice's
-    // ability in a PvP world, both on the spawn.
+    // ability of 50 in a PvP world, both on the spawn.
     let at = std::time::Instant::now();
     let hub = t.hub;
     t.registry
@@ -645,7 +645,16 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
         .unwrap();
     let hit = t
         .registry
-        .strike(SessionId(1), trove_world::Strike::Ability, at, &|_| true)
+        .strike(
+            SessionId(1),
+            trove_world::Strike::Ability,
+            Some(&trove_content::tables::DamageInfo {
+                flat: 50,
+                ..trove_content::tables::DamageInfo::DEFAULT
+            }),
+            at,
+            &|_| true,
+        )
         .unwrap();
     let after = hit
         .events
@@ -660,7 +669,7 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
         max: 250.0,
         regen_at: Some(at + trove_world::combat::REGEN_PERIOD),
     };
-    assert!(after < 250.0);
+    assert_eq!(after, 200.0);
     assert_eq!(t.registry.player_health(SessionId(2)), Some(hurt));
     assert_eq!(t.registry.player_health(SessionId(1)), Some(full));
 

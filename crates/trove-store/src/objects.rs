@@ -94,7 +94,7 @@ fn check(object: &NewObject) -> Result<()> {
     Ok(())
 }
 
-fn get(conn: &Connection, id: ObjectId) -> Result<Option<PlacedObject>> {
+pub(crate) fn get(conn: &Connection, id: ObjectId) -> Result<Option<PlacedObject>> {
     Ok(conn
         .query_row(
             &format!("SELECT {OBJECT_COLUMNS} FROM placed_objects WHERE id = ?1"),
@@ -186,7 +186,7 @@ impl PlacedObjects<'_> {
     ///
     /// # Errors
     ///
-    /// [`StoreError::ObjectNotFound`].
+    /// [`StoreError::ObjectNotFound`], [`StoreError::ObjectHoldsItems`].
     pub fn remove(&mut self, id: ObjectId) -> Result<PlacedObject> {
         self.remove_all(&[id], None)?
             .pop()
@@ -198,8 +198,9 @@ impl PlacedObjects<'_> {
     ///
     /// # Errors
     ///
-    /// [`StoreError::ObjectNotFound`] for an id that is not stored (or named twice); nothing is
-    /// removed then.
+    /// [`StoreError::ObjectNotFound`] for an id that is not stored (or named twice),
+    /// [`StoreError::ObjectHoldsItems`] for one whose own storage holds items; nothing is removed
+    /// then.
     pub fn remove_all(
         &mut self,
         ids: &[ObjectId],
@@ -209,6 +210,14 @@ impl PlacedObjects<'_> {
         let mut removed = Vec::with_capacity(ids.len());
         for &id in ids {
             let object = get(&tx, id)?.ok_or(StoreError::ObjectNotFound(id))?;
+            let held: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM chest_items WHERE object_id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            if held > 0 {
+                return Err(StoreError::ObjectHoldsItems(id));
+            }
             tx.execute("DELETE FROM placed_objects WHERE id = ?1", [id])?;
             removed.push(object);
         }

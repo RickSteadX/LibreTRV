@@ -3,7 +3,7 @@
 //! Messages name local ids only: accounts by their local [`AccountId`] (never a Glyph id or an
 //! email), worlds, areas, sessions and positions. This crate handles no ticket, token or password.
 
-use trove_store::{AccountId, Actor, AreaId, StoreError, WorldId, WorldKind};
+use trove_store::{AccountId, Actor, AreaId, ErrorClass, StoreError, WorldId, WorldKind};
 
 use crate::block::{Block, BlockId};
 use crate::class::ClassId;
@@ -259,4 +259,48 @@ pub enum WorldError {
         /// The most one stamp may place.
         max: usize,
     },
+}
+
+impl WorldError {
+    /// What kind of failure this is ([`ErrorClass`]): a refusal the asker is told of, or a
+    /// failure of the server. The match names every variant, so a new one must be classed where
+    /// it is added.
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Store(error) => error.class(),
+            Self::UnknownWorld(_)
+            | Self::UnknownWorldName(_)
+            | Self::UnknownAccount(_)
+            | Self::UnknownClass(_) => ErrorClass::NotFound,
+            Self::InvalidConfig(_)
+            | Self::InvalidName
+            | Self::InvalidMaxHealth
+            | Self::InvalidPosition(_)
+            | Self::StampTooLarge { .. } => ErrorClass::Invalid,
+            Self::UnsupportedKind { .. }
+            | Self::WorldBusy { .. }
+            | Self::UnknownSession(_)
+            | Self::SessionInUse { .. }
+            | Self::AccountOnline { .. }
+            | Self::AccountDenied(_)
+            | Self::TooManyMobs { .. }
+            | Self::AlreadyInWorld(_)
+            | Self::StaleTransfer { .. }
+            | Self::ClassNotOwned(_)
+            | Self::EditRejected(_)
+            | Self::Cornerstone(_) => ErrorClass::Refused,
+            Self::AdminRequired { .. } => ErrorClass::AdminOnly,
+            Self::Content(_)
+            | Self::InvalidContent(_)
+            | Self::Recipe(_)
+            | Self::NoHub
+            | Self::CorruptChunkEdits { .. }
+            | Self::EditCellOutOfRange { .. }
+            | Self::CorruptCornerstone { .. }
+            | Self::Encode(_)
+            | Self::EntityIdsExhausted(_)
+            | Self::EntityInUse { .. } => ErrorClass::Failure,
+        }
+    }
 }

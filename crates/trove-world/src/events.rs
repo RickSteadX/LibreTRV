@@ -36,7 +36,11 @@
 //! | loot given ([`crate::Registry::drop_loot`]) | [`WorldEvent::LootCollected`] per stack that went in | every player present, the owner included |
 //! | loot given ([`crate::Registry::drop_loot`]) | [`WorldEvent::InventoryChanged`] with every slot it filled | the owner |
 //! | loot given | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
-//! | a loot cube's flight is over (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
+//! | loot given that waits (gear, gems, no room) | [`WorldEvent::LootSpawned`] per cube | every player present, the owner included |
+//! | a player's ally chosen or taken away ([`crate::Registry::set_ally`]), its player's leaving | [`WorldEvent::AllyGone`] of the old one, [`WorldEvent::AllySpawned`] of the new | every player present |
+//! | an ally follows its player (the tick) | [`WorldEvent::AllyMoved`] at each start, turn and stop | every player present |
+//! | a player's `Loot` ([`crate::Registry::loot`]) | [`WorldEvent::LootPickedUp`] per cube looted, then [`WorldEvent::InventoryChanged`] as for loot given | every player present; the change as for loot given |
+//! | a loot cube's flight is over, or a waiting cube's lifetime or its owner's presence (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
 //! | a player's collected loot, [`crate::loot::NOTICE_AFTER`] after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
 //! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
 //! | a player's inventory request | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
@@ -243,6 +247,47 @@ pub enum WorldEvent {
         /// shown, so that no client holds it.
         entity: Option<EntityId>,
     },
+    /// What the recipient has seen of its adventure world changed, or it entered one
+    /// ([`crate::explored`]): each region whole, `WORLD_ZONE_STATE`.
+    Explored {
+        /// The regions, each with all of its cells.
+        regions: Vec<crate::explored::Region>,
+    },
+    /// A dungeon's prop is there for the recipient: a cleared dungeon's chest or completion
+    /// portal ([`crate::dungeon_runs`]), as it appeared or for a player who comes later.
+    PropSpawned {
+        /// Its entity id.
+        entity: EntityId,
+        /// What it is.
+        prop: crate::dungeon_runs::Prop,
+        /// Where it stands.
+        position: [f32; 3],
+        /// A chest's hits left ([`crate::dungeon_runs::CHEST_HEALTH`]); 0 for a portal.
+        health: u8,
+    },
+    /// A player's strike reached a dungeon's chest: it lost one hit, and at 0 it broke
+    /// ([`crate::dungeon_runs`]); it goes [`crate::dungeon_runs::BREAK_REMOVAL`] later.
+    PropHit {
+        /// The chest.
+        entity: EntityId,
+        /// The player who struck.
+        attacker: EntityId,
+        /// What struck.
+        kind: crate::combat::HitKind,
+        /// Its hits left.
+        health_after: u8,
+    },
+    /// The world's cleared dungeons changed, or a player who comes is shown them: the world
+    /// map's dungeons go again with the cleared ones marked ([`crate::dungeon_runs`];
+    /// [`crate::Instance::dungeon_cleared`]).
+    DungeonsCleared,
+    /// A dungeon's prop went away.
+    PropRemoved {
+        /// Its entity id.
+        entity: EntityId,
+        /// Where it stood.
+        position: [f32; 3],
+    },
     /// A mob came into being, as it was born: at its birth, or for a player who comes later.
     MobSpawned(MobView),
     /// The mob may act now: troved sends its activation (docs/refactor.md step 5.2).
@@ -360,6 +405,8 @@ pub enum WorldEvent {
         mob: EntityId,
         /// The player it swings at.
         target: EntityId,
+        /// The ability slot it uses (0, its basic attack, but for a boss's moves).
+        slot: u8,
     },
     /// The mob is home and whole again.
     MobHealed {
@@ -494,6 +541,9 @@ pub enum WorldEvent {
         pos: BlockPos,
         /// The damage the hit did, at most what the block had left of its maximum.
         amount: u32,
+        /// The power of what hit it: the block tool's, an attack's or a trampling mount's
+        /// (OBSERVED, `MAPDATA_BLOCK_DAMAGE` field 4; the client never reads it, FACT).
+        power: u32,
         /// The player entity that hit it.
         hitter: EntityId,
     },
@@ -530,6 +580,46 @@ pub enum WorldEvent {
     /// Loot fell as a cube that collects itself ([`crate::loot::LootCube`]): it appears holding its
     /// item and flies to its owner at once.
     LootCollected(crate::loot::LootCube),
+    /// A community chest's slots changed ([`crate::chests`]): its entity and the change.
+    ChestChanged {
+        /// The chest's entity.
+        chest: EntityId,
+        /// Its changed slots.
+        change: crate::inventory::InventoryChange,
+    },
+    /// A player's ally came into being beside it ([`crate::allies`]).
+    AllySpawned(crate::allies::AllyView),
+    /// An ally set off, turned or stopped at `position`.
+    AllyMoved {
+        /// The ally.
+        ally: EntityId,
+        /// Where it is.
+        position: [f32; 3],
+        /// Its velocity from there.
+        velocity: [f32; 3],
+        /// The way it faces.
+        yaw: f32,
+    },
+    /// An ally went away from `position`: its player chose another or none, or left.
+    AllyGone {
+        /// The ally.
+        ally: EntityId,
+        /// Where it was.
+        position: [f32; 3],
+    },
+    /// Loot fell as a cube that waits for its owner's `Loot` ([`crate::loot::LootCube`], its
+    /// `collects_itself` false): it appears tossed up, holding its item, and stays.
+    LootSpawned(crate::loot::LootCube),
+    /// A waiting cube was looted: it flies to `collector` over `flight` seconds, then goes
+    /// ([`WorldEvent::LootGone`]).
+    LootPickedUp {
+        /// The cube.
+        cube: EntityId,
+        /// The player entity that looted it, its owner.
+        collector: EntityId,
+        /// Its flight, in seconds.
+        flight: f32,
+    },
     /// A collected cube's flight is over: it goes from `at`.
     LootGone {
         /// The cube.

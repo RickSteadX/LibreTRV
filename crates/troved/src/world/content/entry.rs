@@ -26,6 +26,11 @@
 //! goes out in the phase and at the place the file puts it, so a player gets the entry as the file
 //! holds it with troved's values in: the entity ids, the world id and the account id.
 //!
+//! One service is troved's own: the atlas. The service whose entity holds `AtlasPortalService`
+//! gets troved's in place of the captured one ([`super::atlas_body`], docs/worlds-plan.md step
+//! W9), which lists the worlds troved serves and locks them by power rank; the entity's other
+//! components and its header stay as captured ([`HubEntrySummary::atlas`]).
+//!
 //! A typed part writes an integer by the value rule, as the official encoders do (OBSERVED: 0 and
 //! 1 on wires 0 and 1, larger values on wire 3, negative ones on wire 2), where a message kept as
 //! captured keeps the wire its field had. A part is held typed only when it encodes back to its
@@ -53,7 +58,7 @@
 //! | `WORLD_ZONE_STATE` | the hub's, empty (the official adventure worlds' hold column states, UNKNOWN until W14) |
 //! | the map data | the column manifest of the entry's columns and a stub of each, which the world's model fills |
 //! | the notices, the permission state | the hub's |
-//! | the own `SetEffectivePrivilegeLevel` | the hub's (OBSERVED: 100 in the hub and in all three adventure worlds) |
+//! | the own `SetEffectivePrivilegeLevel` | the hub's (OBSERVED: 100 in the hub and in all three adventure worlds), or the player's privilege when an admin set one (`PlayerProfile::privilege`) |
 //! | the services | the hub's less [`HUB_ONLY_SERVICES`] (OBSERVED: 26 of the hub's 28) |
 //! | the own line | the hub's, with the player built into it |
 //! | the hub's spawn burst, its entity updates and events, its map columns and block changes | left out |
@@ -66,7 +71,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use tracing::error;
+use tracing::{error, warn};
 use trove_codec::typed::Message;
 use trove_codec::{Blob, RawMessage};
 use trove_world::ItemStack;
@@ -76,7 +81,7 @@ use super::captured::{
     Captured, CapturedEntryContent, Ids, MAP_DATA, OWN_ENTITY_FIELD, PLAYER_LOADED, Subst,
     WORLD_DATA, encode_base64,
 };
-use super::{Changes, EntryContext, OwnIds, PlayerBuilder, PlayerProfile, wire};
+use super::{Changes, EntryContext, MasteryShown, OwnIds, PlayerBuilder, PlayerProfile, wire};
 
 /// The hub's services an adventure world's entry leaves out (OBSERVED: S1's adventure world and
 /// the three of the capture of 2026-10-26 held every service of the hub but these,
@@ -121,6 +126,27 @@ pub enum HubEntryError {
         wire::SCHEMA_SET
     )]
     OwnLine,
+}
+
+/// `message` with `privilege` in place of its level, when it is the `SetEffectivePrivilegeLevel
+/// (int)` about `own` (the entry's, as captured: the hub's 100, OBSERVED); `None` otherwise.
+fn privilege_level(message: &RawMessage, own: u64, privilege: i64) -> Option<RawMessage> {
+    let mut event = wire::WorldNetEvent::from_raw(message).ok()?;
+    if event.entity_id != own || event.event_name != OWN_EVENTS[0] {
+        return None;
+    }
+    event.params = trove_codec::Blob::new(
+        "NetEventParams",
+        crate::world::net_event::encode_params(&[crate::world::net_event::Param::Int(privilege)]),
+    );
+    let mut raw = event.to_raw();
+    // The entity id as a wire-3 varint, as the entry's events carry it.
+    for field in &mut raw.fields {
+        if field.num == 0 {
+            *field = trove_codec::RawField::new(0, trove_codec::RawValue::Varint(own));
+        }
+    }
+    Some(raw)
 }
 
 /// A world service of the entry: one `WORLD_SERVICE_STATE`. The services are game-generic (27 of
@@ -367,6 +393,53 @@ impl<T: Fill> Part<T> {
     }
 }
 
+/// `service` with troved's atlas ([`super::atlas_body`]) in place of the `AtlasPortalService` its
+/// entity holds ([`with_component`]); `None` when it holds no atlas or cannot take troved's.
+fn with_troveds_atlas(service: &Part<ServiceEntity>) -> Option<Part<ServiceEntity>> {
+    with_component(service, super::ATLAS_SERVICE, &super::atlas_body())
+}
+
+/// `service` with `body` in place of the component `wire` its entity holds, every other
+/// component and the entity's header as captured, so the file's substitutions of the entity's id
+/// still apply; `None` when it holds no such component. An entity troved cannot take apart and
+/// put together again byte for byte, or one whose substitutions lie at an offset inside it, keeps
+/// its captured component (logged).
+fn with_component(
+    service: &Part<ServiceEntity>,
+    wire: u64,
+    body: &[u8],
+) -> Option<Part<ServiceEntity>> {
+    let entity = &service.part.entity;
+    let view = trove_entity::EntityView::parse(entity).ok()?;
+    view.component(wire)?;
+    let at_offset = service
+        .subst
+        .iter()
+        .any(|subst| matches!(subst, Subst::EntityFixed64(..) | Subst::WorldFixed64(..)));
+    let rebuilt = |ours: Option<&[u8]>| {
+        let mut builder = trove_entity::EntityBuilder::new(view.kind(), view.id());
+        for component in view.components() {
+            let body = match ours {
+                Some(ours) if component.wire() == wire => ours.to_vec(),
+                _ => component.body().to_vec(),
+            };
+            builder.push_raw(component.wire(), body);
+        }
+        builder.assemble()
+    };
+    if at_offset || rebuilt(None) != entity.as_ref() {
+        error!(
+            service = service.part.id,
+            component = format_args!("{wire:#x}"),
+            "an entry's service does not take troved's component; it keeps the captured one"
+        );
+        return None;
+    }
+    let mut ours = service.clone();
+    ours.part.entity = Bytes::from(rebuilt(Some(body)));
+    Some(ours)
+}
+
 /// Where each message of a phase comes from, in the order the entry sends them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
@@ -385,6 +458,8 @@ enum Slot {
 pub struct HubEntrySummary {
     /// Whether `WORLD_DATA` is held as its struct, the world's descriptor.
     pub descriptor: bool,
+    /// Whether a service holds troved's atlas in place of the captured one (module docs).
+    pub atlas: bool,
     /// The services held as [`ServiceEntity`].
     pub services: usize,
     /// The notices held as their struct.
@@ -404,14 +479,19 @@ impl fmt::Display for HubEntrySummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}, {} services, {} notices, {}, {} spawns held typed; {} messages as captured ({} \
-             of a typed kind)",
+            "{}, {} services ({}), {} notices, {}, {} spawns held typed; {} messages as captured \
+             ({} of a typed kind)",
             if self.descriptor {
                 "the descriptor"
             } else {
                 "no descriptor"
             },
             self.services,
+            if self.atlas {
+                "troved's atlas"
+            } else {
+                "no atlas"
+            },
             self.notices,
             if self.permission {
                 "the permission state"
@@ -579,8 +659,16 @@ impl HubEntry {
         }
         // A shared file marks its own line (CapturedEntryContent::load refuses one that does not).
         let own = own.ok_or(HubEntryError::OwnLine)?;
+        let mut atlas = false;
+        for service in &mut parts.services {
+            if let Some(ours) = with_troveds_atlas(service) {
+                *service = ours;
+                atlas = true;
+            }
+        }
         let summary = HubEntrySummary {
             descriptor: parts.descriptor.is_some(),
+            atlas,
             services: parts.services.len(),
             notices: parts.notices.len(),
             permission: parts.permission.is_some(),
@@ -636,6 +724,22 @@ impl HubEntry {
         Self::new(&synthetic_file(), Arc::new(players), starter_class)
     }
 
+    /// The entry with a service `name` of entity `id` besides its own (sent nowhere: for tests of
+    /// what the world host looks up among the services).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_service(mut self, id: u64, name: &str) -> Self {
+        self.services.push(Part {
+            part: ServiceEntity {
+                id,
+                name: Some(name.to_owned()),
+                entity: Bytes::new(),
+            },
+            subst: Vec::new(),
+        });
+        self
+    }
+
     /// What the entry holds, by counts.
     #[must_use]
     pub fn summary(&self) -> HubEntrySummary {
@@ -682,6 +786,18 @@ impl HubEntry {
     /// [`HUB_ONLY_SERVICES`] and the own line, in the hub's order. The players are this entry's.
     #[must_use]
     pub fn adventure(&self, descriptor: wire::WorldData, columns: &[[i32; 2]]) -> Self {
+        self.adventure_with_dungeons(descriptor, columns, None)
+    }
+
+    /// [`HubEntry::adventure`], with `dungeon_map`, a `worldmapdungeon` body
+    /// ([`super::dungeon_map_body`]), in place of the one the services hold, when given.
+    #[must_use]
+    pub fn adventure_with_dungeons(
+        &self,
+        descriptor: wire::WorldData,
+        columns: &[[i32; 2]],
+        dungeon_map: Option<&[u8]>,
+    ) -> Self {
         let mut captured = Vec::new();
         let mut script: [Vec<Slot>; 3] = Default::default();
         let mut keep = |message: RawMessage, subst: Vec<Subst>, phase: &mut Vec<Slot>| {
@@ -715,6 +831,7 @@ impl HubEntry {
             }
         }
         let mut services = Vec::new();
+        let mut mapped = false;
         for slot in &self.script[PLAYER_LOADED] {
             match *slot {
                 Slot::Notice(_) | Slot::Permission | Slot::Own => {
@@ -730,7 +847,11 @@ impl HubEntry {
                         .as_deref()
                         .is_some_and(|name| HUB_ONLY_SERVICES.contains(&name));
                     if !hub_only {
-                        services.push(service.clone());
+                        let ours = dungeon_map
+                            .and_then(|body| with_component(service, super::DUNGEON_MAP, body));
+                        mapped |= ours.is_some();
+                        let service = ours.unwrap_or_else(|| service.clone());
+                        services.push(service);
                         script[PLAYER_LOADED].push(Slot::Service(services.len() - 1));
                     }
                 }
@@ -748,8 +869,12 @@ impl HubEntry {
                 Slot::Spawn(_) | Slot::Descriptor => {}
             }
         }
+        if dungeon_map.is_some() && !mapped {
+            warn!("no service of the entry holds worldmapdungeon; the world map lists no dungeon");
+        }
         let summary = HubEntrySummary {
             descriptor: true,
+            atlas: self.summary.atlas,
             services: services.len(),
             notices: self.notices.len(),
             permission: self.permission.is_some(),
@@ -792,6 +917,18 @@ impl HubEntry {
     #[must_use]
     pub fn descriptor(&self) -> Option<&wire::WorldData> {
         self.descriptor.as_ref().map(|part| &part.part)
+    }
+
+    /// The id of the first service entity whose entity holds the component `wire`
+    /// (`worldmapdungeon`'s for a world change of its dungeons' marks).
+    #[must_use]
+    pub fn service_holding(&self, wire: u64) -> Option<u64> {
+        self.services().find_map(|service| {
+            trove_entity::EntityView::parse(&service.entity)
+                .ok()?
+                .component(wire)
+                .map(|_| service.id)
+        })
     }
 
     /// The world services, in the order sent, as the capture holds them.
@@ -952,7 +1089,15 @@ impl HubEntry {
                 error!(%build, "the player's own entity could not be built");
                 Vec::new()
             });
-        self.render(PLAYER_LOADED, entry, Some(&Bytes::from(own)))
+        let mut messages = self.render(PLAYER_LOADED, entry, Some(&Bytes::from(own)));
+        if profile.privilege != 0 {
+            for message in &mut messages {
+                if let Some(level) = privilege_level(message, entry.entity_id, profile.privilege) {
+                    *message = level;
+                }
+            }
+        }
+        messages
     }
 
     /// The entity the other players get of a player, as `WORLD_PLAYER_FULL_DATA` field 1 carries
@@ -1057,6 +1202,22 @@ impl HubEntry {
     #[must_use]
     pub fn owns_collectable(&self, kind: i64, key: &str) -> bool {
         self.players.collectable(kind, key).is_some()
+    }
+
+    /// The Trove mastery's body (0x1C4) of `mastery` for the own entity and for the others'
+    /// view of it ([`PlayerBuilder::mastery_body`], [`trove_entity::others_body`]). `None`,
+    /// logged, when the builder fails, a bug.
+    #[must_use]
+    pub fn mastery(&self, mastery: &MasteryShown) -> Option<(Vec<u8>, Vec<u8>)> {
+        let own = self
+            .players
+            .mastery_body(mastery)
+            .inspect_err(|build| error!(%build, "the mastery could not be built"))
+            .ok()?;
+        let others = trove_entity::others_body(super::MASTERY, &own)
+            .inspect_err(|error| error!(%error, "the others' mastery could not be built"))
+            .ok()?;
+        Some((own, others))
     }
 
     /// The class progression's body (0x14) of the player of `profile`
@@ -1283,6 +1444,8 @@ mod tests {
     const NPC: u64 = 7_001;
     const PET: u64 = 7_002;
     const GLYPH: u64 = 900_000_000_000_077;
+    /// The entries' local account id, the own entity's social id: `WORLD_PERMISSION_STATE`'s key.
+    const SOCIAL: u64 = 7;
 
     /// An entity blob: kind byte, zigzag id, then `rest`.
     fn blob(kind: u8, id: u64, rest: &[u8]) -> Vec<u8> {
@@ -1509,6 +1672,7 @@ mod tests {
             summary,
             HubEntrySummary {
                 descriptor: true,
+                atlas: false,
                 services: 3,
                 notices: 2,
                 permission: true,
@@ -1519,8 +1683,8 @@ mod tests {
         );
         assert_eq!(
             summary.to_string(),
-            "the descriptor, 3 services, 2 notices, the permission state, 3 spawns held typed; 5 \
-             messages as captured (0 of a typed kind)"
+            "the descriptor, 3 services (no atlas), 2 notices, the permission state, 3 spawns held \
+             typed; 5 messages as captured (0 of a typed kind)"
         );
         assert_eq!(hub.highest_entity_id(), OWN);
         // The model, as the capture holds it.
@@ -1588,7 +1752,7 @@ mod tests {
             ]
         );
         let permission = wire::WorldPermissionState::from_raw(&loaded[2]).unwrap();
-        assert_eq!(permission.account_id, Some(GLYPH));
+        assert_eq!(permission.account_id, Some(SOCIAL));
         assert_eq!(
             loaded[3].field(0).unwrap().value,
             RawValue::Varint(player),
@@ -1617,6 +1781,98 @@ mod tests {
         let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[7]).unwrap();
         assert_eq!(own.entity_id, 1);
         assert_eq!(loaded[7].field(0).unwrap().value, RawValue::Varint(1));
+    }
+
+    #[test]
+    fn the_captured_atlas_gives_way_to_troveds_and_the_rest_of_its_service_stays() {
+        use trove_entity::{Body, EntityBuilder, ObjectBuilder};
+
+        // A captured atlas of one made-up item, in a service beside another component.
+        let mut item = ObjectBuilder::new("portalmapitem").unwrap();
+        item.set(0, Val::Str("zq".into()))
+            .unwrap()
+            .set(2, Val::I64(-7))
+            .unwrap();
+        let mut mapping = ObjectBuilder::new("portalmapping").unwrap();
+        mapping.set(0, Val::List(vec![item.into_val()])).unwrap();
+        let mut captured_atlas = Body::new(crate::world::content::ATLAS_SERVICE).unwrap();
+        captured_atlas.set(0, mapping.into_val()).unwrap();
+        let mut dungeons = Body::new(0x264).unwrap();
+        dungeons.set(0, Val::Map(Vec::new())).unwrap();
+        let mut builder = EntityBuilder::new(0x36, 12);
+        builder.push(&dungeons).push(&captured_atlas);
+        let entity = builder.assemble();
+        let atlas_service = message(
+            wire::WorldServiceState::TYPE_ID,
+            vec![
+                RawField::uint(0, 12),
+                RawField::bytes(1, entity.clone()),
+                RawField::text(2, "AtlasPortalService"),
+            ],
+        );
+        let subst = r#"{"field":0,"kind":"entity"},{"field":1,"kind":"entity_header"}"#;
+        let hub = hub(&rich_lines(&[line("player_loaded", &atlas_service, subst)]));
+        assert!(hub.summary().atlas);
+        assert!(
+            hub.summary()
+                .to_string()
+                .contains("4 services (troved's atlas)")
+        );
+        let served = hub
+            .services()
+            .find(|service| service.id == 12)
+            .unwrap()
+            .entity
+            .clone();
+        let view = EntityView::parse(&served).unwrap();
+        assert_eq!((view.kind(), view.id()), (0x36, 12));
+        let wires: Vec<u64> = view.wires().collect();
+        assert_eq!(wires, [0x264, crate::world::content::ATLAS_SERVICE]);
+        assert_eq!(view.component(0x264).unwrap().body(), dungeons.encode());
+        assert_eq!(
+            view.component(crate::world::content::ATLAS_SERVICE)
+                .unwrap()
+                .body(),
+            crate::world::content::atlas_body()
+        );
+        // The other services are as captured, and the atlas's service takes troved's id.
+        let loaded = hub.player_loaded_messages(&entry(OWN + 1));
+        let state = loaded
+            .iter()
+            .filter_map(|m| wire::WorldServiceState::from_raw(m).ok())
+            .find(|state| state.service_name.as_deref() == Some("AtlasPortalService"))
+            .unwrap();
+        assert_eq!(
+            state.entity_id,
+            Some(header_id(&state.entity)),
+            "the header names the service"
+        );
+        // An adventure world's entry carries it too.
+        let adventure = hub.adventure(hub.descriptor().unwrap().clone(), &[]);
+        assert!(adventure.services().any(|service| service.entity == served));
+        // With its dungeons on the map: troved's worldmapdungeon in the same service, the atlas
+        // and the header as before.
+        let map = crate::world::content::dungeon_map_body(&[(
+            trove_world::zones::Hex::new(2, -1),
+            trove_content::dungeon::KitKind::Lair,
+            [400, 80, -200],
+        )]);
+        let adventure =
+            hub.adventure_with_dungeons(hub.descriptor().unwrap().clone(), &[], Some(&map));
+        let service = adventure
+            .services()
+            .find(|service| service.id == 12)
+            .unwrap();
+        let view = EntityView::parse(&service.entity).unwrap();
+        assert_eq!((view.kind(), view.id()), (0x36, 12));
+        assert_eq!(view.wires().collect::<Vec<_>>(), wires);
+        assert_eq!(view.component(0x264).unwrap().body(), map);
+        assert_eq!(
+            view.component(crate::world::content::ATLAS_SERVICE)
+                .unwrap()
+                .body(),
+            crate::world::content::atlas_body()
+        );
     }
 
     #[test]
@@ -1661,6 +1917,7 @@ mod tests {
             adventure.summary(),
             HubEntrySummary {
                 descriptor: true,
+                atlas: false,
                 services: 3,
                 notices: 2,
                 permission: true,
@@ -1709,6 +1966,17 @@ mod tests {
                 wire::WorldLocalPlayerLoaded::TYPE_ID,
             ]
         );
+        // A player an admin made staff gets its privilege in that event (`account.privilege`).
+        let mut staff = at.clone();
+        staff.profile = Some(PlayerProfile::new("Zq", 0, [0.0; 3]).with_privilege(400));
+        let event =
+            wire::WorldNetEvent::from_raw(&adventure.player_loaded_messages(&staff)[3]).unwrap();
+        assert_eq!(event.event_name, "SetEffectivePrivilegeLevel");
+        assert_eq!(event.entity_id, player);
+        assert_eq!(
+            crate::world::net_event::parse_params(&event.params.bytes).unwrap(),
+            [crate::world::net_event::Param::Int(400)]
+        );
         let names: Vec<Option<String>> = loaded[4..7]
             .iter()
             .map(|service| {
@@ -1729,7 +1997,7 @@ mod tests {
             wire::WorldPermissionState::from_raw(&loaded[2])
                 .unwrap()
                 .account_id,
-            Some(GLYPH)
+            Some(SOCIAL)
         );
         assert_eq!(loaded[3].field(0).unwrap().value, RawValue::Varint(player));
         let own = wire::WorldLocalPlayerLoaded::from_raw(&loaded[7]).unwrap();
@@ -1794,7 +2062,7 @@ mod tests {
             wire::WorldPermissionState::from_raw(&loaded[10])
                 .unwrap()
                 .account_id,
-            Some(GLYPH)
+            Some(SOCIAL)
         );
     }
 

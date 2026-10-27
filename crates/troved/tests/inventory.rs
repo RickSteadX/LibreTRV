@@ -14,13 +14,16 @@ use std::sync::Arc;
 use trove_admin::results::{HeldItem, InventoryReport};
 use trove_admin::{
     AccountId, AccountRef, AdminClient, AdminError, ContainerName, GearGrantParams, GemGrantParams,
-    InventoryGrantParams, InventoryRemoveParams, PrefabPath, Request,
+    InventoryGrantParams, InventoryRemoveParams, PrefabPath, Request, StatGiven, StatName,
 };
 use trove_client::{NetEvent, NetParam, Session};
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_content::tables::{Gear, Gem, GemTiers, ItemCatalog, ItemDef};
+use trove_content::tables::{
+    Gear, Gem, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers, ItemCatalog, ItemDef,
+    WeightedStat, item_type,
+};
 use trove_entity::{Change, EntityView, Obj, UpdateView, Val};
 use trove_world::WorldContent;
 use trove_world::inventory::ContainerKind;
@@ -45,16 +48,16 @@ const STACK: i64 = 100;
 
 /// A made-up potion, which stacks and goes to the bag.
 const POTION: &str = "item/zq_potion";
-/// A made-up piece of gear and a made-up gem, of [`GEM_TIER`].
+/// A made-up loot sword and a made-up gem, of [`GEM_TIER`].
 const SWORD: &str = "equipment/zq_sword";
 const GEM: &str = "item/gem/zq_gem";
-/// The made-up gem tiers and their highest levels.
+/// The made-up gem tiers: 4 of six levels and two stats, critical hit 1 to 2 and critical damage
+/// 10 to 20, a step a level of 1; and 104 of nine levels.
 const GEM_TIER: i64 = 4;
-const GEM_TIERS: [(i64, i64); 2] = [(GEM_TIER, 6), (104, 9)];
 
 /// The placeholder world content with an item catalog of what the synthetic builder's players
 /// hold (its blocks, which stack, and its weapons) and of [`POTION`], [`SWORD`] and [`GEM`], and
-/// the gem tiers [`GEM_TIERS`].
+/// the gem tiers of [`GEM_TIER`].
 fn content() -> Arc<WorldContent> {
     let mut items: Vec<ItemDef> = PlayerBuilder::synthetic()
         .starter_items()
@@ -75,6 +78,8 @@ fn content() -> Arc<WorldContent> {
     });
     items.push(ItemDef {
         category: "Equipment".into(),
+        name_key: "$prefabs_loot_zq_sword_name".into(),
+        item_type: item_type::WEAPON_MELEE,
         gear: Some(Gear {
             level_requirement: 0,
             upgrades: 0,
@@ -91,17 +96,58 @@ fn content() -> Arc<WorldContent> {
             colours: Vec::new(),
             class: -1,
             level: -1,
+            pool: [7, 22]
+                .map(|stat| WeightedStat {
+                    stat,
+                    op: 1,
+                    weight: 1.0,
+                })
+                .to_vec(),
+            augments: Vec::new(),
         }),
         ..ItemDef::new(GEM)
     });
     let placeholder = troved::world::tables::placeholder();
+    let range = |stat, low| GemStatRange {
+        stat,
+        op: 1,
+        low,
+        high: low * 2.0,
+        step: 1.0,
+    };
     let gem_tiers = GemTiers {
-        highest_level: BTreeMap::from(GEM_TIERS),
+        tiers: BTreeMap::from([
+            (
+                GEM_TIER,
+                GemTier {
+                    highest_level: 6,
+                    stat_count: 2,
+                    ranges: vec![range(7, 1.0), range(22, 10.0)],
+                    power_rank_keys: [0; 5],
+                },
+            ),
+            (
+                104,
+                GemTier {
+                    highest_level: 9,
+                    ..GemTier::default()
+                },
+            ),
+        ]),
     };
     Arc::new(
         Arc::unwrap_or_clone(placeholder)
             .with_items(ItemCatalog::from_items(items))
-            .with_gem_tiers(gem_tiers),
+            .with_gem_tiers(gem_tiers)
+            .with_gem_slots(GemSlots {
+                groups: vec![vec![GemSlot {
+                    min_tier: 0,
+                    max_tier: 99,
+                    unlock_level: 1,
+                    needs_unlock: false,
+                    colour: -1,
+                }]],
+            }),
     )
 }
 
@@ -377,24 +423,53 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
         &mut admin,
         Request::GearGrant(GearGrantParams {
             account: account(),
-            prefab: prefab(SWORD),
-            rarity: 7,
-            level: 2,
+            prefab: Some(prefab(SWORD)),
+            item_type: None,
+            rarity: Some(7),
+            level: Some(2),
+            stats: Vec::new(),
+            style: None,
+            unchecked: false,
         }),
     )
     .await;
     assert_eq!(gear.slots[0].slot, 1);
+    // Its report: a Shadow1 piece at level 2, its primary and the two secondaries a Shadow
+    // piece drops with.
+    let made = gear.made.expect("the piece made");
+    assert_eq!(
+        (made.rarity.as_deref(), made.level, made.stats.len()),
+        (Some("Shadow1"), 2, 3)
+    );
+    assert_eq!(made.stats[0].stat, "physical_damage");
     let gem = report(
         &mut admin,
         Request::GemGrant(GemGrantParams {
             account: account(),
-            prefab: prefab(GEM),
+            prefab: Some(prefab(GEM)),
+            element: None,
+            size: None,
+            ability: None,
             tier: None,
-            level: 3,
+            level: Some(3),
+            stats: vec![StatGiven {
+                stat: StatName::CriticalDamage,
+                amount: Some(21.5),
+            }],
+            unchecked: false,
         }),
     )
     .await;
     assert_eq!(gem.slots[0].slot, 2);
+    let made = gem.made.expect("the gem made");
+    assert_eq!((made.tier, made.level), (Some(GEM_TIER), 3));
+    assert_eq!(
+        made.stats
+            .iter()
+            .map(|stat| (stat.stat.as_str(), stat.amount == 21.5))
+            .collect::<Vec<_>>(),
+        [("critical_damage", true), ("critical_hit", false)]
+    );
     // The gem goes as its prefab with its tier and level over the prefab's (0x2D2 fields 0, 4).
     wait_for_record(&tap, "the gem's update", |_| {
         updates_of(&tap, own, BAG_WIRE).len() >= 3
@@ -421,14 +496,28 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
         (gem_data.field(0), gem_data.field(4)),
         (Some(Val::Int(GEM_TIER)), Some(Val::Int(3)))
     );
+    // Its rolls, which the item's details list: one entry a stat (0x2D2 field 5).
+    assert!(matches!(
+        gem_data.field(5),
+        Some(Val::Obj(rolls)) if matches!(rolls.get(0, 0), Some(Val::List(entries)) if entries.len() == 2)
+    ));
+    // Its two stats as 0x82's modifiers.
+    let (_, body) = overrides.iter().find(|(wire, _)| *wire == 0x82).unwrap();
+    let equip = trove_entity::ComponentView::parse_delta(0x82, body).unwrap();
+    assert!(matches!(equip.field(1), Some(Val::List(stats)) if stats.len() == 2));
     // A gem tier the game lacks, and a level above the tier's highest.
     for (tier, level) in [(Some(5), 1), (Some(104), 10), (None, 7)] {
         let error = admin
             .call(&Request::GemGrant(GemGrantParams {
                 account: account(),
-                prefab: prefab(GEM),
+                prefab: Some(prefab(GEM)),
+                element: None,
+                size: None,
+                ability: None,
                 tier,
-                level,
+                level: Some(level),
+                stats: Vec::new(),
+                unchecked: false,
             }))
             .await
             .unwrap_err();
@@ -452,9 +541,13 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
     let not_gear = admin
         .call(&Request::GearGrant(GearGrantParams {
             account: account(),
-            prefab: prefab(GEM),
-            rarity: 0,
-            level: 0,
+            prefab: Some(prefab(GEM)),
+            item_type: None,
+            rarity: None,
+            level: None,
+            stats: Vec::new(),
+            style: None,
+            unchecked: false,
         }))
         .await
         .unwrap_err();
@@ -551,6 +644,79 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
         Some(SWORD)
     );
     drop(again);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// The gem window's socket (`Equip` on 0x2D6, field 4 = 363): the granted gem leaves the bag for
+/// the active class's first gem slot, and one own update carries the bag, the gem inventory
+/// (0x2D8) and the gems' stats (0x0E).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gem_socketed_from_the_bag_reaches_the_gem_inventory_and_the_stats() {
+    let mut harness = Harness::start_with(Options {
+        world_content: Some(content()),
+        ..Options::default()
+    })
+    .await;
+    let id = harness.allow_and_skip(GLYPH, NAME).await;
+    let tap = Tap::start(&harness, untouched()).await;
+    let mut session = login_with(tap.as_addr(), client_config(GLYPH)).await;
+    let own = session.own_entity_id().unwrap();
+    let mut admin = harness.admin().await;
+    let gem = report(
+        &mut admin,
+        Request::GemGrant(GemGrantParams {
+            account: AccountRef::Id(AccountId(id)),
+            prefab: Some(PrefabPath::new(GEM).unwrap()),
+            element: None,
+            size: None,
+            ability: None,
+            tier: None,
+            level: Some(2),
+            stats: Vec::new(),
+            unchecked: false,
+        }),
+    )
+    .await;
+    let slot = i64::from(gem.slots[0].slot);
+    wait_for_record(&tap, "the gem's grant", |_| {
+        !updates_of(&tap, own, BAG_WIRE).is_empty()
+    })
+    .await;
+    let socket = event(
+        "Equip",
+        Some(363),
+        vec![NetParam::Int(0), NetParam::Int(slot), NetParam::Int(203)],
+    );
+    session.send_net_event(&socket).await.unwrap();
+    wait_for_record(&tap, "the socket's update", |_| {
+        !updates_of(&tap, own, 0x2d8).is_empty()
+    })
+    .await;
+    // The class's entry patched in place: its first slot alone, of twelve.
+    let body = updates_of(&tap, own, 0x2d8).pop().unwrap();
+    let gems = trove_entity::ComponentView::parse_delta(0x2d8, &body).unwrap();
+    use trove_content::binfab::{DeltaEntry, Value};
+    let Some(Value::MapDelta {
+        count: 18, entries, ..
+    }) = gems.sections()[0].get(0)
+    else {
+        panic!("not a map delta of the 18 classes");
+    };
+    let [(_, DeltaEntry::Update(Value::Object(entry)))] = &entries[..] else {
+        panic!("not one class patched");
+    };
+    assert!(matches!(
+        entry.get(0),
+        Some(Value::VectorDelta { count: 12, entries, .. }) if entries.len() == 1 && entries[0].0 == 0
+    ));
+    assert_eq!(
+        updates_of(&tap, own, BAG_WIRE).len(),
+        2,
+        "the bag slot left"
+    );
+    assert!(!updates_of(&tap, own, 0x0e).is_empty(), "the gems' stats");
+    drop(session);
     harness.wait_for_sessions(0).await;
     harness.stop().await;
 }

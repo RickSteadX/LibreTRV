@@ -118,8 +118,9 @@ pub struct Pseudonyms {
     tokens: Vec<(i128, u64)>,
     emails: Vec<(Secret<String>, String)>,
     names: Vec<(Secret<String>, String)>,
-    /// Original byte strings to overwrite wherever they appear, with the fill byte to use.
-    known: Vec<(Secret<Vec<u8>>, u8)>,
+    /// Original byte strings to overwrite wherever they appear, each with its replacement of the
+    /// same length.
+    known: Vec<(Secret<Vec<u8>>, Vec<u8>)>,
     /// Positions in the lists above by hashed original.
     index: Index,
     /// `known` by the first two bytes of each entry; rebuilt after `known` changes.
@@ -136,7 +137,7 @@ struct PrefixIndex {
 }
 
 impl PrefixIndex {
-    fn new(known: &[(Secret<Vec<u8>>, u8)]) -> Self {
+    fn new(known: &[(Secret<Vec<u8>>, Vec<u8>)]) -> Self {
         let key = |needle: &[u8]| match needle {
             [a, b, ..] => Some(usize::from(u16::from_be_bytes([*a, *b]))),
             _ => None,
@@ -226,8 +227,10 @@ impl Pseudonyms {
         self.scope
     }
 
-    fn remember_text(&mut self, text: &[u8], fill: u8, min_len: usize) {
-        if text.len() < min_len {
+    /// Remembers `text` to be overwritten with `replacement`, which has its length.
+    fn remember_text(&mut self, text: &[u8], replacement: Vec<u8>, min_len: usize) {
+        debug_assert_eq!(text.len(), replacement.len());
+        if text.len() < min_len || text.len() != replacement.len() {
             return;
         }
         let key = self.index.key(text);
@@ -243,7 +246,7 @@ impl Pseudonyms {
             .entry(key)
             .or_default()
             .push(self.known.len());
-        self.known.push((Secret::new(text.to_vec()), fill));
+        self.known.push((Secret::new(text.to_vec()), replacement));
         self.prefixes = None;
     }
 
@@ -251,7 +254,7 @@ impl Pseudonyms {
     /// has fewer than [`MIN_SCANNED_DISTINCT`] distinct byte values.
     fn remember_varied_text(&mut self, text: &[u8], min_len: usize) {
         if distinct_bytes(text) >= MIN_SCANNED_DISTINCT {
-            self.remember_text(text, b'x', min_len);
+            self.remember_text(text, vec![b'x'; text.len()], min_len);
         }
     }
 
@@ -271,7 +274,8 @@ impl Pseudonyms {
             .push(self.accounts.len());
         self.accounts.push((original, pseudonym));
         let digits = original.to_string();
-        self.remember_text(digits.as_bytes(), b'0', MIN_SCANNED_DIGITS);
+        let replacement = padded_digits(pseudonym, digits.len());
+        self.remember_text(digits.as_bytes(), replacement, MIN_SCANNED_DIGITS);
         pseudonym
     }
 
@@ -408,6 +412,18 @@ impl fmt::Debug for Pseudonyms {
     }
 }
 
+/// `value` in decimal, padded on the left with `0` to `len` digits, so that a decimal account id in
+/// text is replaced by its pseudonym, which parses to the same number; all `0` when the pseudonym
+/// has more digits than `len`.
+#[must_use]
+pub fn padded_digits(value: u64, len: usize) -> Vec<u8> {
+    let digits = value.to_string();
+    if digits.len() > len {
+        return vec![b'0'; len];
+    }
+    format!("{digits:0>len$}").into_bytes()
+}
+
 /// Number of distinct byte values in `bytes`.
 fn distinct_bytes(bytes: &[u8]) -> usize {
     let mut seen = [false; 256];
@@ -513,6 +529,14 @@ pub enum Scope {
     /// session tokens and the marked parts of blobs stay as they travelled (the owner's policy of
     /// 2026-10-23).
     TicketOnly,
+    /// The Glyph ticket as under [`Scope::TicketOnly`], and every value marked `account_id` as
+    /// under [`Scope::Full`]: the account ids the schema marks (the player's own: the Glyph
+    /// account id and the social id, `AUTH_LOGIN`, `WORLD_LOGIN`, `WORLD_PERMISSION_STATE`, ...)
+    /// become their pseudonyms, also where they appear unmarked as integers or decimal text, and
+    /// the placeholder ticket carries the Glyph account id's pseudonym with the placeholder email
+    /// ([`TICKET_ONLY_PLACEHOLDER_EMAIL`]). Nothing else is learned or rewritten (trove-contrib's
+    /// policy of 2026-10-27; its emails are trovecap's to remove).
+    TicketAndAccountIds,
 }
 
 /// The email of the placeholder ticket a [`Scope::TicketOnly`] redaction writes, with the account id
@@ -711,14 +735,10 @@ impl Ctx<'_, '_> {
     ) -> Sensitivity {
         match self.pseudonyms.scope {
             Scope::Full => field_class(def, fd, floor),
-            Scope::TicketOnly => match fd {
-                Some(fd)
-                    if fd.sensitive == Sensitivity::Secret
-                        && TICKET_FIELDS.contains(&fd.name.as_str()) =>
-                {
-                    Sensitivity::Secret
-                }
-                _ => Sensitivity::None,
+            Scope::TicketOnly => ticket_class(fd),
+            Scope::TicketAndAccountIds => match field_class(def, fd, floor) {
+                Sensitivity::AccountId => Sensitivity::AccountId,
+                _ => ticket_class(fd),
             },
         }
     }
@@ -727,6 +747,18 @@ impl Ctx<'_, '_> {
     /// [`Scope::TicketOnly`], since no blob carries a ticket.
     fn blob_parts(&self) -> bool {
         self.pseudonyms.scope == Scope::Full
+    }
+}
+
+/// A ticket field's secret mark ([`TICKET_FIELDS`]), else none.
+fn ticket_class(fd: Option<&FieldDef>) -> Sensitivity {
+    match fd {
+        Some(fd)
+            if fd.sensitive == Sensitivity::Secret && TICKET_FIELDS.contains(&fd.name.as_str()) =>
+        {
+            Sensitivity::Secret
+        }
+        _ => Sensitivity::None,
     }
 }
 
@@ -1102,8 +1134,12 @@ impl Ctx<'_, '_> {
                         .ok()
                         .map(|text| (text, GlyphTicket::parse(text)));
                     match parsed {
-                        Some((text, Ok(_))) if self.pseudonyms.scope == Scope::TicketOnly => {
-                            // The ticket's own parts alone: its signature and `<token>`.
+                        Some((text, Ok(identity))) if self.pseudonyms.scope != Scope::Full => {
+                            // The ticket's own parts alone: its signature and `<token>`, and under
+                            // Scope::TicketAndAccountIds its account id.
+                            if self.pseudonyms.scope == Scope::TicketAndAccountIds {
+                                self.pseudonyms.account_id(identity.account_id);
+                            }
                             for value in ticket_secrets(text) {
                                 self.pseudonyms.remember_varied_text(
                                     value.expose().as_bytes(),
@@ -1447,6 +1483,10 @@ impl Ctx<'_, '_> {
                     ACCOUNT_PSEUDONYM_BASE,
                     TICKET_ONLY_PLACEHOLDER_EMAIL.to_owned(),
                 ),
+                Scope::TicketAndAccountIds => (
+                    self.pseudonyms.account_id(identity.account_id),
+                    TICKET_ONLY_PLACEHOLDER_EMAIL.to_owned(),
+                ),
             };
             let minted = mint_local_ticket(account, &email, REDACTED_TICKET_EXPIRY);
             let replacement = if GlyphTicket::split(text).signature.is_some() {
@@ -1572,9 +1612,10 @@ impl Ctx<'_, '_> {
     /// `bytes`. Every occurrence is found in `bytes` as they were before any of them is overwritten, so a
     /// value that overlaps another is overwritten whole. `None` when nothing matched.
     fn scrub(&mut self, bytes: &Bytes, path: &str) -> Option<Bytes> {
-        let mut spans: Vec<(usize, usize, u8)> = ticket_regions(bytes)
+        // (start, end, the known value's index, or `None` for ticket-shaped text: `x`).
+        let mut spans: Vec<(usize, usize, Option<usize>)> = ticket_regions(bytes)
             .into_iter()
-            .map(|(start, end)| (start, end, b'x'))
+            .map(|(start, end)| (start, end, None))
             .collect();
         if bytes.len() >= 2 && !self.pseudonyms.known.is_empty() {
             let pseudonyms = &mut *self.pseudonyms;
@@ -1585,12 +1626,12 @@ impl Ctx<'_, '_> {
                 .get_or_insert_with(|| PrefixIndex::new(known));
             for (at, pair) in bytes.windows(2).enumerate() {
                 for &index in prefixes.get(pair[0], pair[1]) {
-                    let Some((needle, fill)) = known.get(index as usize) else {
+                    let Some((needle, _)) = known.get(index as usize) else {
                         continue;
                     };
                     let needle = needle.expose();
                     if bytes.get(at..at + needle.len()) == Some(needle.as_slice()) {
-                        spans.push((at, at + needle.len(), *fill));
+                        spans.push((at, at + needle.len(), Some(index as usize)));
                     }
                 }
             }
@@ -1599,9 +1640,13 @@ impl Ctx<'_, '_> {
             return None;
         }
         let mut out = bytes.to_vec();
-        for &(start, end, fill) in &spans {
+        for &(start, end, index) in &spans {
+            let replacement = index.and_then(|i| self.pseudonyms.known.get(i));
             if let Some(region) = out.get_mut(start..end) {
-                region.fill(fill);
+                match replacement {
+                    Some((_, with)) if with.len() == region.len() => region.copy_from_slice(with),
+                    _ => region.fill(b'x'),
+                }
             }
         }
         let hits = spans.len();

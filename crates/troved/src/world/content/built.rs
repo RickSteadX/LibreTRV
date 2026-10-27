@@ -15,7 +15,7 @@
 //! | 0x50 model rig | 0 skeleton, 1 parts | the class prefab's skeleton and the skin of its level ([`trove_content::tables::class_look`], [`trove_content::tables::skin`]) |
 //! | 0x52 animation player | 0 animation set | the class prefab's field 5 |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
-//! | 0x14 class progression | 0 level per class, 1 its experience, 2 active class, 3 starter class chosen, 4 owned per class | troved's records (`trove_world::progress`) |
+//! | 0x14 class progression | 0 level per class, 1 its experience, 2 active class, 3 starter class chosen, 4 owned per class, 9 Paragon levels per class, 10 experience at the cap | troved's records (`trove_world::progress`) |
 //! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes | the install's collectables (their 0x82 slot type) and troved's records of the choices |
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
@@ -62,16 +62,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use trove_content::Install;
 use trove_content::tables::{self, ClassLook, Skin, SkinPart, slot_type};
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val};
+use trove_world::combat::Sweep;
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
 use trove_world::stats::StatSheet;
 use trove_world::{EntityIds, ItemStack};
 
+use super::costume::{self, Costumes};
 use super::look::{self, GearLooks, Look, Part};
-use super::{OwnIds, PlayerProfile};
+use super::{MasteryShown, OwnIds, PlayerProfile};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
 
@@ -525,52 +528,209 @@ pub struct PlayerBuilder {
     stats: BaseStats,
     /// Per kind of [`COLLECTION_KINDS`], in its order: every collectable of the kind, by key.
     collections: Vec<Vec<Equippable>>,
+    /// Per kind of [`OWNED_KINDS`], in its order: every collectable's key.
+    owned_only: Vec<Vec<String>>,
     /// The look of gear on the model, and the styles (`super::look`).
     looks: GearLooks,
+    /// The costumes and secondary skins (`super::costume`).
+    costumes: Costumes,
+    /// What the class abilities' attacks do to blocks, by prefab path
+    /// ([`tables::BlockAttacks`]).
+    attacks: tables::BlockAttacks,
+    /// The swings of each melee ability whose shape hangs on a bone and whose swing the
+    /// install's animations give ([`tables::Swings`]), by prefab path.
+    swings: BTreeMap<String, SwingSet>,
 }
 
-/// A collection kind every built player owns all of (0x1BC): its `KCollectionType`, its field in
-/// 0x1BC, the equipment slot type its collectables bind to, and their directory below `prefabs/`.
+/// The swings of one melee ability ([`PlayerBuilder::swing_set`]): its variants, in
+/// [`tables::Swings::get`]'s order, and the order the client plays them in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwingSet {
+    /// Its variants.
+    pub variants: Vec<VariantSwing>,
+    /// The order of the variants; `None` for one variant.
+    pub cycle: Option<tables::SwingCycle>,
+}
+
+/// One variant of a [`SwingSet`], its times in seconds of its animation at speed 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariantSwing {
+    /// Its animation's length.
+    pub duration: f32,
+    /// Whether the client plays it at the attack speed, else at speed 1
+    /// (`tables::SwingPath::at_attack_speed`).
+    pub at_attack_speed: bool,
+    /// When a held attack's next swing begins: its `interruptible` event, else its end
+    /// (OBSERVED, rig 2: the knight's swings began 0.243 and 0.283 s apart at attack speed 179,
+    /// which is `interruptible` less the hit, then the next one's hit, over 1.79).
+    pub next_at: f32,
+    /// Its hits, in time order: each hit window's end with that window's sweep, each single
+    /// `hit` with its pose's ([`Sweep::of_window`], [`Sweep::of_hit`]).
+    pub hits: Vec<(f32, Option<Arc<Sweep>>)>,
+    /// All its hits' sweeps together, for a strike not timed by the animation ([`Sweep::of`]).
+    pub sweep: Option<Arc<Sweep>>,
+}
+
+impl VariantSwing {
+    /// The variant of `path`.
+    #[must_use]
+    pub fn of(path: &tables::SwingPath) -> Self {
+        let mut hits: Vec<(f32, Option<Arc<Sweep>>)> = path
+            .hit_windows()
+            .into_iter()
+            .map(|(begin, end)| (end, Sweep::of_window(path, begin, end).map(Arc::new)))
+            .chain(
+                path.hits()
+                    .map(|time| (time, Sweep::of_hit(path, time).map(Arc::new))),
+            )
+            .collect();
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let next_at = path
+            .events
+            .iter()
+            .find(|(_, event)| event == "interruptible")
+            .map_or(path.duration, |(time, _)| *time);
+        Self {
+            duration: path.duration,
+            at_attack_speed: path.at_attack_speed,
+            next_at,
+            hits,
+            sweep: Sweep::of(std::slice::from_ref(path)).map(Arc::new),
+        }
+    }
+}
+
+impl SwingSet {
+    /// The variant a new swing plays, after the variant `last` begun `elapsed` seconds of its
+    /// animation ago (`tables::SwingCycle::after`).
+    #[must_use]
+    pub fn next(&self, last: Option<usize>, elapsed: f32) -> usize {
+        let duration = last
+            .and_then(|last| self.variants.get(last))
+            .map_or(0.0, |variant| variant.duration);
+        self.cycle
+            .as_ref()
+            .map_or(0, |cycle| cycle.after(last, elapsed, duration))
+            .min(self.variants.len().saturating_sub(1))
+    }
+
+    /// The variant after `variant` in a held attack.
+    #[must_use]
+    pub fn after(&self, variant: usize) -> usize {
+        self.cycle
+            .as_ref()
+            .and_then(|cycle| cycle.next.get(variant).copied())
+            .unwrap_or(0)
+            .min(self.variants.len().saturating_sub(1))
+    }
+}
+
+/// The swings of each ability of `swings`, by its path, folded.
+fn swing_sets(swings: &tables::Swings) -> BTreeMap<String, SwingSet> {
+    swings
+        .abilities()
+        .map(|(ability, paths)| {
+            let set = SwingSet {
+                variants: paths.iter().map(VariantSwing::of).collect(),
+                cycle: swings.cycle(ability).cloned(),
+            };
+            (ability.to_ascii_lowercase(), set)
+        })
+        .collect()
+}
+
+/// A collection kind whose collectables go on the bar (0x1BC): its `KCollectionType`, its field
+/// in 0x1BC, the equipment slot type the chosen one binds to, which of the kind's collectables
+/// stands there when none is chosen, and where the collectables are: their directory below
+/// `prefabs/` and the slot type their 0x82 names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CollectionKind {
     /// The `KCollectionType`, as `Equip`'s first parameter names it (OBSERVED: 2 mount, 5
-    /// magrider, 7 wings, docs/research/s7-net-events.md section 8).
+    /// magrider, 7 wings, docs/research/s7-net-events.md section 8; FACT the exe's enum for the
+    /// rest, `trove_content::tables::collection_type`).
     pub kind: i64,
     /// Its object in 0x1BC: the type itself below 6, one more from 6 on (OBSERVED: mounts f2,
-    /// magriders f5, flasks f7, wings f8 in S1's own entity; the PS4 stub's mapping the same).
+    /// magriders f5, flasks f7, wings f8 in S1's own entity; FACT `FUN_14064ee90` for the rest,
+    /// docs/research/gear-items.md section 6.1).
     pub field: u64,
-    /// The slot type of its collectables' 0x82 (OBSERVED in the install: 1,200 mounts at 12, 73
-    /// magriders at 22, 97 wings at 13; the official bindings put them on the bar).
+    /// The slot type its chosen collectable binds on the bar (OBSERVED: S1's strangers bound 7,
+    /// 8, 11, 12, 13, 14, 22, 26, 27, 30 and 31 into the bar).
     pub slot_type: usize,
+    /// Which of the kind's collectables, in path order, stands on the bar when none is chosen:
+    /// the first, and none ([`NONE_BY_DEFAULT`]) for the emblems and allies.
+    pub pick: usize,
     /// Their directory below `prefabs/`; a key is the prefab's path below `prefabs/`.
     pub dir: &'static str,
+    /// The slot type their 0x82 names (FACT, the install: 1,200 mounts at 12, 73 magriders at
+    /// 22, 97 wings at 13, 23 flasks at 7 and 26 emblems at 30 in `collections/flask`, 75 tomes
+    /// at 8, 70 boats at 14, 94 sails at 26, 24 fishing poles at 27).
+    pub prefab_slot_type: usize,
 }
 
-/// The collection kinds troved fills: the conveyances, which `SetClientMounted` serves
-/// (`crate::world::actions`). Each player owns every collectable of these and has the one it
+impl CollectionKind {
+    const fn new(kind: i64, field: u64, slot_type: usize, dir: &'static str) -> Self {
+        Self {
+            kind,
+            field,
+            slot_type,
+            pick: 0,
+            dir,
+            prefab_slot_type: slot_type,
+        }
+    }
+}
+
+/// The [`CollectionKind::pick`] of a kind with nothing on the bar until the player chooses.
+pub const NONE_BY_DEFAULT: usize = usize::MAX;
+
+/// The allies' `KCollectionType`, `Pet` (FACT, the exe's enum).
+pub const ALLY_KIND: i64 = 3;
+
+/// The collection kinds troved puts on the bar, in the order of their bar slots (gear plan step
+/// 14): the conveyances, which `SetClientMounted` serves (`crate::world::actions`), then the
+/// flask, the tome, the boat, the sail, the fishing pole, the flask's two emblems and the ally.
+/// Each player owns every collectable of these (decision 3) unless an admin took it away, and has the one it
 /// chose of each on its ability bar, bound by its slot type, as the official own entity held the
 /// chosen mount, magrider and wings (OBSERVED: slot types 12, 22 and 13 bound to bar slots 13, 15
-/// and 17 in the hub capture's own entity).
-pub const COLLECTION_KINDS: [CollectionKind; 3] = [
+/// and 17 in the hub capture's own entity) and the strangers the rest. The emblems are not chosen
+/// by `Equip`, which the client refuses for their kind (FACT, `FUN_14064e1e0`): their two slots
+/// stay empty, with no power rank (the owner's decision of 2026-10-27; until capture shot 9).
+pub const COLLECTION_KINDS: [CollectionKind; 11] = [
+    CollectionKind::new(2, 2, 12, "collections/mount"),
+    CollectionKind::new(5, 5, 22, "collections/magrider"),
+    CollectionKind::new(7, 8, 13, "collections/wings"),
+    CollectionKind::new(6, 7, 7, "collections/flask"),
+    CollectionKind::new(8, 9, 8, "collections/tome"),
+    CollectionKind::new(9, 10, 14, "collections/boat"),
+    CollectionKind::new(10, 11, 26, "collections/sail"),
+    CollectionKind::new(11, 12, 27, "collections/fishing"),
+    // The emblems' slots stay empty (the owner's decision of 2026-10-27).
     CollectionKind {
-        kind: 2,
-        field: 2,
-        slot_type: 12,
-        dir: "collections/mount",
+        pick: NONE_BY_DEFAULT,
+        ..CollectionKind::new(EMBLEM_KIND, 14, 30, "collections/flask")
     },
     CollectionKind {
-        kind: 5,
-        field: 5,
-        slot_type: 22,
-        dir: "collections/magrider",
+        pick: NONE_BY_DEFAULT,
+        prefab_slot_type: 30,
+        ..CollectionKind::new(EMBLEM_KIND, 14, 31, "collections/flask")
     },
+    // An ally stands on the bar (slot type 11) only once chosen: it follows its player
+    // (`trove_world::allies`, docs/gear-plan.md step 15).
     CollectionKind {
-        kind: 7,
-        field: 8,
-        slot_type: 13,
-        dir: "collections/wings",
+        pick: NONE_BY_DEFAULT,
+        ..CollectionKind::new(ALLY_KIND, 3, 11, "collections/pet")
     },
 ];
+
+/// The emblems' `KCollectionType`, `FlaskEffect` (FACT, the exe's enum), which `Equip` cannot
+/// choose (FACT, `FUN_14064e1e0` refuses kinds 1 and 13).
+pub const EMBLEM_KIND: i64 = 13;
+
+/// The collection kinds every player owns all of with nothing on the bar: their
+/// `KCollectionType`, 0x1BC field and directory (FACT, gear-items.md section 6.1): badges and
+/// auras, every prefab of their directory.
+pub const OWNED_KINDS: [(i64, u64, &str); 2] =
+    [(14, 15, "collections/badge"), (15, 16, "collections/aura")];
 
 /// How many classes 0x1BC's per-class selections hold (OBSERVED: 18 entries in every kind).
 const SELECTION_SLOTS: usize = 18;
@@ -655,18 +815,48 @@ impl PlayerBuilder {
             .iter()
             .map(|kind| collectables(install, kind))
             .collect();
+        let owned_only = OWNED_KINDS
+            .iter()
+            .map(|(_, _, dir)| prefabs_in(install, dir))
+            .collect();
         let looks =
             GearLooks::load(install, &CLASS_NUMBERS).map_err(|e| PlayerBuilderError::Content {
                 path: "prefabs".into(),
                 why: e.to_string(),
             })?;
+        let costumes =
+            Costumes::load(install, &CLASS_NUMBERS).map_err(|e| PlayerBuilderError::Content {
+                path: tables::SKIN_DIR.into(),
+                why: e.to_string(),
+            })?;
+        let attacks =
+            tables::BlockAttacks::load(install).map_err(|e| PlayerBuilderError::Content {
+                path: tables::ABILITY_PREFABS.into(),
+                why: e.to_string(),
+            })?;
+        let swings = tables::Swings::load(install).map_err(|e| PlayerBuilderError::Content {
+            path: "models".into(),
+            why: e.to_string(),
+        })?;
+        for (ability, why) in &swings.skipped {
+            tracing::debug!(
+                ability,
+                why,
+                "a melee ability's swing not read; it sweeps S1's arc"
+            );
+        }
+        let swings = swing_sets(&swings);
         Ok(Self {
             classes,
             generic,
             blocks,
             stats,
             collections,
+            owned_only,
             looks,
+            costumes,
+            attacks,
+            swings,
         })
     }
 
@@ -684,8 +874,55 @@ impl PlayerBuilder {
             blocks,
             stats,
             collections: vec![Vec::new(); COLLECTION_KINDS.len()],
+            owned_only: vec![Vec::new(); OWNED_KINDS.len()],
             looks: GearLooks::default(),
+            costumes: Costumes::default(),
+            attacks: tables::BlockAttacks::default(),
+            swings: BTreeMap::new(),
         }
+    }
+
+    /// This builder with `attacks` as what the abilities do to blocks, for tests.
+    #[must_use]
+    pub fn with_attacks(mut self, attacks: tables::BlockAttacks) -> Self {
+        self.attacks = attacks;
+        self
+    }
+
+    /// What the class abilities' attacks do to blocks, by prefab path.
+    #[must_use]
+    pub fn attacks(&self) -> &tables::BlockAttacks {
+        &self.attacks
+    }
+
+    /// This builder with `swings` as its melee abilities' swings, for tests.
+    #[must_use]
+    pub fn with_swings(mut self, swings: &tables::Swings) -> Self {
+        self.swings = swing_sets(swings);
+        self
+    }
+
+    /// The swings of the melee ability at `path` (as `BeginOrQueueInteraction` names it): those
+    /// of the prefab its melee volume is ([`tables::BlockAttacks::melee_source`]), with that
+    /// prefab's path, if its swing was read.
+    #[must_use]
+    pub fn swing_set(&self, path: &str) -> Option<(String, &SwingSet)> {
+        let source = self.attacks.melee_source(path);
+        let set = self.swings.get(&source)?;
+        Some((source, set))
+    }
+
+    /// This builder with `costumes` as its costumes and secondary skins, for tests.
+    #[must_use]
+    pub fn with_costumes(mut self, costumes: Costumes) -> Self {
+        self.costumes = costumes;
+        self
+    }
+
+    /// The costumes and secondary skins it builds with.
+    #[must_use]
+    pub fn costumes(&self) -> &Costumes {
+        &self.costumes
     }
 
     /// This builder with `looks` as the look of gear and the styles, for tests.
@@ -743,7 +980,12 @@ impl PlayerBuilder {
             .map(|kind| {
                 (1..=2)
                     .map(|n| Equippable {
-                        path: format!("{}/{SYNTHETIC_MARK}_{n}", kind.dir),
+                        // The emblems share the flasks' directory.
+                        path: if kind.kind == EMBLEM_KIND {
+                            format!("{}/{SYNTHETIC_MARK}_effect_{n}", kind.dir)
+                        } else {
+                            format!("{}/{SYNTHETIC_MARK}_{n}", kind.dir)
+                        },
                         slot_type: Some(kind.slot_type),
                     })
                     .collect()
@@ -752,42 +994,107 @@ impl PlayerBuilder {
         Self::from_parts(classes, generic, blocks, BaseStats::troved())
             .with_collections(collections)
             .with_looks(synthetic_looks())
+            .with_costumes(synthetic_costumes())
     }
 
-    /// Every collectable each built player owns ([`COLLECTION_KINDS`]), by its prefab path, kind
-    /// after kind.
+    /// Every collectable a built player owns unless an admin took it away ([`COLLECTION_KINDS`],
+    /// [`OWNED_KINDS`]), by its prefab path, kind after kind, each once.
     pub fn owned(&self) -> impl Iterator<Item = &str> {
+        let mut seen = BTreeSet::new();
         self.collections
             .iter()
             .flatten()
             .map(|item| item.path.as_str())
+            .chain(self.owned_only.iter().flatten().map(String::as_str))
+            .filter(move |path| seen.insert(*path))
     }
 
-    /// The collectable of kind `kind` (a `KCollectionType`) keyed `key`, when every built player
-    /// owns it ([`COLLECTION_KINDS`]).
+    /// Every collectable of the `KCollectionType` `kind` a built player may own, by key; empty for
+    /// a kind troved does not fill.
+    pub fn collectables_of(&self, kind: i64) -> Vec<&str> {
+        let bar = COLLECTION_KINDS
+            .iter()
+            .position(|k| k.kind == kind)
+            .and_then(|index| self.collections.get(index))
+            .into_iter()
+            .flatten()
+            .map(|item| item.path.as_str());
+        let owned = OWNED_KINDS
+            .iter()
+            .position(|(k, _, _)| *k == kind)
+            .and_then(|index| self.owned_only.get(index))
+            .into_iter()
+            .flatten()
+            .map(String::as_str);
+        bar.chain(owned).collect()
+    }
+
+    /// The `KCollectionType` of the collectable keyed `key`, when a built player may own it.
+    #[must_use]
+    pub fn kind_of(&self, key: &str) -> Option<i64> {
+        COLLECTION_KINDS
+            .iter()
+            .zip(&self.collections)
+            .find(|(_, items)| items.iter().any(|item| item.path == key))
+            .map(|(kind, _)| kind.kind)
+            .or_else(|| {
+                OWNED_KINDS
+                    .iter()
+                    .zip(&self.owned_only)
+                    .find(|(_, keys)| keys.iter().any(|k| k == key))
+                    .map(|((kind, _, _), _)| *kind)
+            })
+    }
+
+    /// The collectable of kind `kind` (a `KCollectionType`) keyed `key` that goes on the bar, when
+    /// a built player may own it ([`COLLECTION_KINDS`]).
     #[must_use]
     pub fn collectable(&self, kind: i64, key: &str) -> Option<&Equippable> {
         let index = COLLECTION_KINDS.iter().position(|k| k.kind == kind)?;
         self.collections[index].iter().find(|item| item.path == key)
     }
 
-    /// The collectable `profile` has of the kind at `index` of [`COLLECTION_KINDS`]: the one it
-    /// chose, else the kind's first (also without a profile).
+    /// The collectable `profile` has on the bar for the kind at `index` of [`COLLECTION_KINDS`]:
+    /// the one it chose when it still owns it, none when its choice is empty (an admin took the
+    /// chosen one away), else the kind's [`CollectionKind::pick`]-th that it owns (also without a
+    /// profile).
     fn selected(&self, profile: Option<&PlayerProfile>, index: usize) -> Option<&Equippable> {
         let items = self.collections.get(index)?;
-        COLLECTION_KINDS
-            .get(index)
-            .and_then(|kind| profile?.selected.get(&kind.kind))
-            .and_then(|key| items.iter().find(|item| &item.path == key))
-            .or_else(|| items.first())
+        let kind = COLLECTION_KINDS.get(index)?;
+        let owns = |item: &&Equippable| profile.is_none_or(|p| !p.unowned.contains(&item.path));
+        let chosen = profile
+            .filter(|_| kind.kind != EMBLEM_KIND)
+            .and_then(|p| p.selected.get(&kind.kind));
+        match chosen {
+            Some(key) if key.is_empty() => None,
+            Some(key) => items
+                .iter()
+                .filter(owns)
+                .find(|item| &item.path == key)
+                .or_else(|| items.iter().filter(owns).nth(kind.pick)),
+            None => items.iter().filter(owns).nth(kind.pick),
+        }
     }
 
-    /// The collectables a player holds on its bar, one per kind of [`COLLECTION_KINDS`] that has
-    /// any: `profile`'s choices, the kinds' firsts without one. Whichever is chosen, each kind
-    /// takes the same bar slot and binding.
-    fn chosen(&self, profile: Option<&PlayerProfile>) -> Vec<&Equippable> {
+    /// The collectables a player holds on its bar, one place per kind of [`COLLECTION_KINDS`]
+    /// the builder holds any of, in order: `profile`'s choices, the kinds' firsts without one,
+    /// none where it has none. Each kind keeps the same bar slot and binding whatever stands there.
+    fn chosen(&self, profile: Option<&PlayerProfile>) -> Vec<Option<&Equippable>> {
         (0..COLLECTION_KINDS.len())
-            .filter_map(|index| self.selected(profile, index))
+            .filter(|index| !self.collections[*index].is_empty())
+            .map(|index| self.selected(profile, index))
+            .collect()
+    }
+
+    /// The collectables `profile` has on its bar with the slot type each binds, for their stats
+    /// (`trove_world::stats::chosen_modifiers`).
+    #[must_use]
+    pub fn chosen_on_bar(&self, profile: &PlayerProfile) -> Vec<(&str, usize)> {
+        (0..COLLECTION_KINDS.len())
+            .filter_map(|index| {
+                let item = self.selected(Some(profile), index)?;
+                Some((item.path.as_str(), COLLECTION_KINDS[index].slot_type))
+            })
             .collect()
     }
 
@@ -812,23 +1119,60 @@ impl PlayerBuilder {
             .styles()
             .map(|style| Val::Str(style.name().to_owned()))
             .collect();
-        if !styles.is_empty() {
+        // The costumes, kind 4 at field 4, and the secondary skins, kind 17 at field 22, every one
+        // owned, none chosen there: 0x1AC holds them per class (OBSERVED: the official own
+        // entities' field 1 held 18 empty names in both).
+        let costumes: Vec<Val> = self
+            .costumes
+            .skin_names()
+            .map(|name| Val::Str(name.to_owned()))
+            .collect();
+        let secondary: Vec<Val> = self
+            .costumes
+            .secondary_names()
+            .map(|name| Val::Str(name.to_owned()))
+            .collect();
+        for (field, owned) in [(0, styles), (4, costumes), (22, secondary)] {
+            if owned.is_empty() {
+                continue;
+            }
             body.set(
-                0,
+                field,
                 Val::Obj(
                     Obj::new()
-                        .with(0, Val::List(styles))
+                        .with(0, Val::List(owned))
                         .with(1, Val::List(vec![Val::Str(String::new()); SELECTION_SLOTS])),
                 ),
             )?;
         }
+        let owns = |key: &String| !profile.unowned.contains(key);
+        for ((_, field, _), keys) in OWNED_KINDS.iter().zip(&self.owned_only) {
+            let owned: Vec<Val> = keys
+                .iter()
+                .filter(|key| owns(key))
+                .map(|key| Val::Str(key.clone()))
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            body.set(
+                *field,
+                Val::Obj(
+                    Obj::new()
+                        .with(0, Val::List(owned))
+                        .with(1, Val::List(vec![Val::Str(String::new()); SELECTION_SLOTS])),
+                ),
+            )?;
+        }
+        let mut written = BTreeSet::new();
         for (index, kind) in COLLECTION_KINDS.iter().enumerate() {
             let items = &self.collections[index];
-            if items.is_empty() {
+            if items.is_empty() || !written.insert(kind.field) {
                 continue;
             }
             let owned = items
                 .iter()
+                .filter(|item| owns(&item.path))
                 .map(|item| Val::Str(item.path.clone()))
                 .collect();
             let chosen = self
@@ -931,7 +1275,7 @@ impl PlayerBuilder {
         &'a self,
         class: i64,
         level: u64,
-        chosen: Vec<&'a Equippable>,
+        chosen: Vec<Option<&'a Equippable>>,
         ids: &OwnIds,
     ) -> Layout<'a> {
         let body = self.classes.get(&class);
@@ -953,9 +1297,9 @@ impl PlayerBuilder {
             .iter()
             .enumerate()
             .map(|(g, item)| (generic_at + g, item, id_at(ids, self.ability_roles() + g)));
-        let chosen = chosen.into_iter().enumerate().map(|(k, item)| {
+        let chosen = chosen.into_iter().enumerate().filter_map(|(k, item)| {
             let role = self.ability_roles() + self.generic.len() + k;
-            (chosen_at + k, item, id_at(ids, role))
+            Some((chosen_at + k, item?, id_at(ids, role)))
         });
         let bar = class_abilities
             .chain(generic)
@@ -1183,16 +1527,40 @@ impl PlayerBuilder {
             }
             match wire {
                 0x00 => {
-                    entity.push_raw(wire, entity_section(&profile.name, social_id.max(1)));
+                    entity.push_raw(
+                        wire,
+                        entity_section(
+                            &profile.name,
+                            social_id.max(1),
+                            profile.loot_all_rarity,
+                            profile.privilege,
+                        ),
+                    );
                 }
                 0x1bc => {
                     entity.push(&self.collections(profile)?);
                 }
+                MASTERY => match &profile.mastery {
+                    Some(mastery) => {
+                        entity.push(&mastery_component(mastery)?);
+                    }
+                    None => {
+                        entity.push_raw(wire, ends(sections));
+                    }
+                },
                 OBJECTIVES_COMPONENT => {
                     entity.push(&objectives_body()?);
                 }
                 look::STYLES => {
                     entity.push(&look::styles_body(profile)?);
+                }
+                costume::COSTUME => {
+                    entity.push(&costume::costume_body(profile, |class| {
+                        self.worn_name(profile, class)
+                    })?);
+                }
+                costume::EFFECTS => {
+                    entity.push(&self.effects(profile)?);
                 }
                 look::HEAD => {
                     if let Some(look) = self.look(profile) {
@@ -1288,6 +1656,15 @@ impl PlayerBuilder {
     /// [`BuildError`] when the body does not fit the client's class, a bug here.
     pub fn class_progress_body(&self, profile: &PlayerProfile) -> Result<Vec<u8>, BuildError> {
         Ok(class_progress(profile)?.encode())
+    }
+
+    /// The Trove mastery's body (0x1C4) of `mastery` for the own entity ([`MASTERY`]).
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`] when the body does not fit the client's class, a bug here.
+    pub fn mastery_body(&self, mastery: &MasteryShown) -> Result<Vec<u8>, BuildError> {
+        Ok(mastery_component(mastery)?.encode())
     }
 
     /// What changes of the player's entity when the player of `before`, whose own entity got
@@ -1393,22 +1770,26 @@ impl PlayerBuilder {
         if let Some(rig) = rig {
             changes.both(look::RIG, rig);
         }
-        let skin = |profile: &PlayerProfile| {
-            self.classes
-                .get(&profile.active_class)
-                .and_then(|body| body.look.skin_at(profile.level()))
+        let worn = |profile: &PlayerProfile| {
+            self.worn_skin(profile, profile.active_class)
+                .map(|(name, _)| name.to_owned())
         };
-        if switched || skin(before) != skin(after) {
-            let scale = self
-                .classes
-                .get(&class)
-                .and_then(|body| self.skin(body, after.level()))
-                .and_then(|skin| skin.head_scale);
-            if let Some(scale) = scale {
-                let mut attachments = Body::new(0x178)?;
-                attachments.set(2, Val::F32(scale))?;
-                changes.both(0x178, attachments.encode());
-            }
+        if let Some(choices) = costume::costume_change(
+            before,
+            |class| self.worn_name(before, class),
+            after,
+            |class| self.worn_name(after, class),
+        )? {
+            changes.both(costume::COSTUME, choices);
+        }
+        if (switched || worn(before) != worn(after))
+            && let Some(attachments) = self.attachments(after)?
+        {
+            changes.both(costume::ATTACHMENTS, attachments.encode());
+        }
+        let effects = self.effects(after)?.encode();
+        if self.effects(before)?.encode() != effects {
+            changes.both(costume::EFFECTS, effects);
         }
         let (was, now) = (bindings(&old, before), bindings(&new, after));
         let mut equipment = Delta::new(0x84)?;
@@ -1510,12 +1891,7 @@ impl PlayerBuilder {
             let mut animation = Body::new(0x52)?;
             animation.set(0, Val::Str(class.look.animation_set.clone()))?;
             bodies.push(animation);
-            if let Some(scale) = self
-                .skin(class, profile.level())
-                .and_then(|skin| skin.head_scale)
-            {
-                let mut attachments = Body::new(0x178)?;
-                attachments.set(2, Val::F32(scale))?;
+            if let Some(attachments) = self.attachments(profile)? {
                 bodies.push(attachments);
             }
         }
@@ -1529,21 +1905,53 @@ impl PlayerBuilder {
         Ok(bodies)
     }
 
-    /// The skin a character of `class` wears at `level`.
-    fn skin<'a>(&self, class: &'a ClassBody, level: u64) -> Option<&'a Skin> {
-        class
-            .look
-            .skin_at(level)
-            .and_then(|name| class.skins.get(name))
+    /// The skin `profile`'s player wears in the class of wire number `class`, with its name: the
+    /// costume it chose there (`super::costume`), else the class's skin of its level there.
+    fn worn_skin(&self, profile: &PlayerProfile, class: i64) -> Option<(&str, &Skin)> {
+        if let Some(chosen) = self.costumes.chosen(profile, class) {
+            return Some(chosen);
+        }
+        let body = self.classes.get(&class)?;
+        let level = u64::from(profile.progress_of(class).level);
+        let (name, skin) = body.skins.get_key_value(body.look.skin_at(level)?)?;
+        Some((name.as_str(), skin))
+    }
+
+    /// The name of the skin `profile`'s player wears in the class of wire number `class`, empty
+    /// for a class the builder lacks (0x1AC field 1).
+    fn worn_name(&self, profile: &PlayerProfile, class: i64) -> String {
+        self.worn_skin(profile, class)
+            .map(|(name, _)| name.to_owned())
+            .unwrap_or_default()
+    }
+
+    /// The attachments 0x178 of `profile`'s player: the worn skin's parts, head scale and effect
+    /// mappings (`super::costume`); `None` without a skin.
+    fn attachments(&self, profile: &PlayerProfile) -> Result<Option<Body>, BuildError> {
+        let Some((_, skin)) = self.worn_skin(profile, profile.active_class) else {
+            return Ok(None);
+        };
+        let parts: Vec<Part> = skin.parts.iter().map(skin_part).collect();
+        costume::attachments_body(&parts, skin.head_scale, &skin.effects).map(Some)
+    }
+
+    /// The effect mappings 0x1CA of `profile`'s player: its class's own, its worn skin's, its
+    /// secondary skins' (`super::costume`).
+    fn effects(&self, profile: &PlayerProfile) -> Result<Body, BuildError> {
+        let class = profile.active_class;
+        let skin = self.worn_skin(profile, class).map(|(_, skin)| skin);
+        costume::effects_body(&self.costumes.mappings(profile, class, skin))
     }
 
     /// The look of `profile`'s player (`super::look`): on its class's skeleton, the parts of its
-    /// gear and of the skin of its level, the head's hat and face and the face a helmet hides;
-    /// `None` for a class the builder lacks.
+    /// gear and of the skin it wears (its costume, else the skin of its level), the head's hat and
+    /// face and the face a helmet hides; `None` for a class the builder lacks.
     #[must_use]
     pub fn look(&self, profile: &PlayerProfile) -> Option<Look> {
         let body = self.classes.get(&profile.active_class)?;
-        let skin = self.skin(body, profile.level());
+        let skin = self
+            .worn_skin(profile, profile.active_class)
+            .map(|(_, skin)| skin);
         let parts: Vec<Part> = skin
             .map(|skin| skin.parts.iter().map(skin_part).collect())
             .unwrap_or_default();
@@ -1667,23 +2075,64 @@ fn transform(position: [f32; 3], yaw: f32) -> Result<Body, BuildError> {
     Ok(body)
 }
 
+/// The Trove mastery component (docs/gear-plan.md step 9c).
+pub const MASTERY: u64 = 0x1c4;
+
+/// The Trove mastery (0x1C4) of `mastery`: field 0 the reward ids of every level reached, 1 and 2
+/// the level, 3 the experience into it, 5 the experience in all. OBSERVED: every official own
+/// entity of the five goldens of 2026-10 carried these five fields, field 1 equal to field 2,
+/// field 0 as long as the install's rewards of the levels 1 to it and field 3 below what the
+/// level takes (14 of 14); the others' view holds field 1 alone (245 of 245), as its flags say
+/// (FACT, protocol-map components.md). That field 3 is the experience into the level is
+/// INFERRED (`FUN_14035d3a0`), field 5's meaning UNKNOWN (troved's total; the official one was it
+/// in 8 of 14 and above it in the rest).
+fn mastery_component(mastery: &MasteryShown) -> Result<Body, BuildError> {
+    let rewards = mastery
+        .rewards
+        .iter()
+        .map(|id| Val::I64(i64::from_ne_bytes(id.to_ne_bytes())))
+        .collect();
+    let mut body = Body::new(MASTERY)?;
+    body.set(0, Val::List(rewards))?
+        .set(1, Val::Int(i64::from(mastery.level)))?
+        .set(2, Val::Int(i64::from(mastery.level)))?
+        .set(3, Val::Int(i64::from(mastery.xp)))?
+        .set(
+            5,
+            Val::Int(i64::try_from(mastery.total).unwrap_or(i64::MAX)),
+        )?;
+    Ok(body)
+}
+
 /// The class progression: the active class, every owned class at its level (the start level
-/// without progress) with its experience into the level, marked owned, the starter class chosen.
+/// without progress) with its experience into the level, marked owned, the starter class chosen;
+/// at the cap its Paragon levels (field 9, which the HUD shows there in place of the level) and
+/// the experience into the next (field 10; FACT, `FUN_140645500`, `FUN_14035e840`;
+/// `trove_world::progress`).
 fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     let mut levels = vec![Val::Int(0); CLASS_COUNT];
     let mut experience = vec![Val::Int(0); CLASS_COUNT];
     let mut owned = vec![Val::Int(0); CLASS_COUNT];
+    let mut paragon = vec![Val::Int(0); CLASS_COUNT];
+    let mut capped = vec![Val::Int(0); CLASS_COUNT];
     for class in profile.owned_classes.iter().chain([&profile.active_class]) {
         if let Some(index) = usize::try_from(*class).ok().filter(|i| *i < CLASS_COUNT) {
             let progress = profile.progress_of(*class);
             levels[index] = Val::Int(i64::from(progress.level).max(START_LEVEL));
-            experience[index] = Val::Int(i64::from(progress.xp));
+            if progress.level >= trove_world::progress::MAX_LEVEL {
+                paragon[index] = Val::Int(i64::from(progress.paragon));
+                capped[index] = Val::Int(i64::from(progress.xp));
+            } else {
+                experience[index] = Val::Int(i64::from(progress.xp));
+            }
             owned[index] = Val::Int(1);
         }
     }
     let mut body = Body::new(0x14)?;
     body.set(0, Val::List(levels))?;
     body.set(1, Val::List(experience))?;
+    body.set(9, Val::List(paragon))?;
+    body.set(10, Val::List(capped))?;
     body.set(2, Val::Int(profile.active_class))?;
     body.set(3, Val::Bool(false))?;
     body.set(4, Val::List(owned))?;
@@ -1692,17 +2141,30 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
 
 /// The entity's own fields (type 0x00): an empty base section, then the player's section with the
 /// name (field 2) and the social id (field 3, an int64 the client compares with friend lists, party
-/// members and owner ids); privilege level 0 and every other field at the default (FACT,
-/// player-build.md section 1).
-fn entity_section(name: &str, social_id: i64) -> Vec<u8> {
+/// members and owner ids), the loot-all rarity (field 28, an enum, when not the default 0; FACT,
+/// `SetMinLootAllRarity` writes it, `FUN_1408d0b30`), the privilege level (field 4, when not 0:
+/// an admin's `account.privilege`; FACT, player-build.md section 1, 400 or more is staff); every
+/// other field at the default.
+fn entity_section(name: &str, social_id: i64, loot_all_rarity: i64, privilege: i64) -> Vec<u8> {
+    use trove_content::varint::{write_uleb, zigzag};
     let mut out = vec![0x1e];
     // Field 2, a string (binfab nibble 8): token (2 << 4) | 8.
     out.push(0x28);
-    trove_content::varint::write_uleb(name.len() as u64, &mut out);
+    write_uleb(name.len() as u64, &mut out);
     out.extend_from_slice(name.as_bytes());
     // Field 3, eight bytes (nibble 6): token (3 << 4) | 6.
     out.push(0x36);
     out.extend_from_slice(&social_id.to_le_bytes());
+    if privilege != 0 {
+        // Field 4, the privilege level, a varint: token 4 << 4.
+        write_uleb(4 << 4, &mut out);
+        write_uleb(zigzag(privilege), &mut out);
+    }
+    if loot_all_rarity != 0 {
+        // Field 28, a varint (nibble 0): token 28 << 4.
+        write_uleb(28 << 4, &mut out);
+        write_uleb(zigzag(loot_all_rarity), &mut out);
+    }
     out.push(0x1e);
     out
 }
@@ -1726,9 +2188,28 @@ fn starter_blocks(install: &Install) -> Vec<String> {
     paths
 }
 
+/// Every prefab directly in `dir` below `prefabs/`, by its path below `prefabs/`, sorted.
+fn prefabs_in(install: &Install, dir: &str) -> Vec<String> {
+    let mut keys: Vec<String> = install
+        .entries_in_dir(&format!("prefabs/{dir}"))
+        .filter_map(|entry| {
+            Some(
+                entry
+                    .path()
+                    .strip_prefix("prefabs/")?
+                    .strip_suffix(".binfab")?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    keys.sort();
+    keys
+}
+
 /// Every collectable of `kind` in the install: the prefabs of its directory whose 0x82 names its
-/// slot type, keyed by their path below `prefabs/`, sorted (the directories also hold effects and
-/// helpers without it, OBSERVED, docs/research/s7-action-content.md section 5).
+/// prefabs' slot type, keyed by their path below `prefabs/`, sorted, each to bind the kind's bar
+/// slot type (the directories also hold effects and helpers without it, OBSERVED,
+/// docs/research/s7-action-content.md section 5).
 fn collectables(install: &Install, kind: &CollectionKind) -> Vec<Equippable> {
     let dir = format!("prefabs/{}", kind.dir);
     let mut items: Vec<Equippable> = install
@@ -1740,7 +2221,7 @@ fn collectables(install: &Install, kind: &CollectionKind) -> Vec<Equippable> {
                 .strip_suffix(".binfab")?
                 .to_owned();
             let data = install.read(entry.path()).ok()?;
-            (slot_type(&data) == Some(kind.slot_type)).then_some(Equippable {
+            (slot_type(&data) == Some(kind.prefab_slot_type)).then_some(Equippable {
                 path: key,
                 slot_type: Some(kind.slot_type),
             })
@@ -1932,6 +2413,7 @@ fn synthetic_class(stem: &str) -> ClassBody {
                 skeleton,
                 parts: vec![part("torso", "AP_chest"), part("L_hand", "AP_l_hand")],
                 head_scale: Some(0.5),
+                ..Skin::default()
             },
         )]
         .into(),
@@ -1943,7 +2425,7 @@ fn synthetic_class(stem: &str) -> ClassBody {
 /// The look of gear of [`PlayerBuilder::synthetic`]: every class names a melee weapon's part at
 /// `AP_r_prop` with its effects there, a hat's and a face's, as the knight's file does; each
 /// class's starter weapon has a made-up blueprint of its own; one melee style,
-/// `<SYNTHETIC_MARK>_blade.blueprint`.
+/// `<SYNTHETIC_MARK>_blade.blueprint`. Its costumes are [`synthetic_costumes`].
 fn synthetic_looks() -> GearLooks {
     let entries = CLASS_NUMBERS
         .iter()
@@ -1994,6 +2476,25 @@ fn synthetic_looks() -> GearLooks {
     GearLooks::from_parts(entries, items, vec![style])
 }
 
+/// The costumes of [`PlayerBuilder::synthetic`]: for every class one costume,
+/// `<SYNTHETIC_MARK>_<stem>_costume`, its level skin's parts under made-up models of their own;
+/// no secondary skin, no class mappings.
+fn synthetic_costumes() -> Costumes {
+    let skins = CLASS_NUMBERS
+        .iter()
+        .map(|(number, stem)| {
+            let body = synthetic_class(stem);
+            let mut skin = body.skins.values().next().cloned().unwrap_or_default();
+            for part in &mut skin.parts {
+                part.model = format!("{}_costume", part.model);
+            }
+            skin.class = Some(*number);
+            (format!("{SYNTHETIC_MARK}_{stem}_costume"), skin)
+        })
+        .collect();
+    Costumes::from_parts(skins, BTreeMap::new(), BTreeMap::new())
+}
+
 /// Synthetic class bodies and builders for the tests of other modules: made-up values only, no
 /// install.
 #[cfg(test)]
@@ -2031,6 +2532,7 @@ pub(crate) mod testing {
                         part("C_P_zq_L_hand", "AP_l_hand"),
                     ],
                     head_scale: Some(0.5),
+                    ..Skin::default()
                 },
             )]
             .into(),
@@ -2102,6 +2604,20 @@ mod tests {
     use super::testing::*;
     use super::*;
     use trove_world::Progress;
+
+    #[test]
+    fn the_own_section_carries_a_privilege_only_when_one_is_set() {
+        let field_4 = |privilege| {
+            let body = entity_section("Zq", 7, 0, privilege);
+            let doc = binfab::parse_sections(&body);
+            doc.sections
+                .get(1)
+                .and_then(|section| section.get(4))
+                .and_then(Value::as_zigzag)
+        };
+        assert_eq!(field_4(400), Some(400));
+        assert_eq!(field_4(0), None, "a player's comes from the entry's event");
+    }
 
     /// The components the others' view of a built player holds less of than its own entity: the
     /// private containers troved fills (the twelve but the auction's), the quick slots, the class
@@ -2224,6 +2740,33 @@ mod tests {
             let blob = players
                 .own(&profile, &ids, 7)
                 .unwrap_or_else(|e| panic!("{stem}: {e}"));
+            // A costume of its class builds into the entity too, its parts on the rig.
+            if let Some(costume) = players
+                .costumes()
+                .skin_names()
+                .find(|name| {
+                    players.costumes().skin(name).is_some_and(|skin| {
+                        skin.class == Some(number) && !skin.level_skin && !skin.parts.is_empty()
+                    })
+                })
+                .map(str::to_owned)
+            {
+                let mut dressed = profile.clone();
+                dressed.costumes.insert(number, costume.clone());
+                let blob = players
+                    .own(&dressed, &ids, 7)
+                    .unwrap_or_else(|e| panic!("{stem}: {e}"));
+                assert_eq!(misfits(&blob), [], "{stem}");
+                let look = players.look(&dressed).expect(stem);
+                let skin = players.costumes().skin(&costume).unwrap();
+                assert!(
+                    skin.parts.iter().all(|part| look
+                        .parts
+                        .values()
+                        .any(|shown| shown.blueprint == part.model)),
+                    "{stem}"
+                );
+            }
             // Its starter weapon hangs at its class's points with a model, before the skin.
             let look = players.look(&profile).expect(stem);
             let points = players.looks().points(number);
@@ -2335,21 +2878,28 @@ mod tests {
             );
             assert_eq!(prefab(&slots[3]).as_deref(), Some("abilities/jump/multi"));
             // The bar as the puppets read it: the same paths, with the ids the slots hold.
-            // After the generic abilities, the chosen mount, magrider and wings, bound by their
-            // slot types.
+            // After the generic abilities, the chosen mount, magrider, wings, flask, tome, boat,
+            // sail and fishing pole, then the first two emblems, bound by their slot types; no
+            // ally until one is chosen, and its slot type unbound.
             let bar = players.bar(number, &ids);
-            assert_eq!(
-                bar.len(),
-                2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len(),
-                "{stem}"
-            );
+            let shown = COLLECTION_KINDS
+                .iter()
+                .filter(|kind| kind.pick != NONE_BY_DEFAULT)
+                .count();
+            assert_eq!(bar.len(), 2 + GENERIC_ABILITIES.len() + shown, "{stem}");
+            assert_eq!(bindings[11], Val::Int(-1), "{stem}");
             let first = 2 + GENERIC_ABILITIES.len();
-            for (offset, kind) in COLLECTION_KINDS.iter().enumerate() {
-                assert_eq!(
-                    bar[first + offset].0,
-                    format!("{}/{SYNTHETIC_MARK}_1", kind.dir),
-                    "{stem}"
-                );
+            for (offset, kind) in COLLECTION_KINDS
+                .iter()
+                .enumerate()
+                .filter(|(_, kind)| kind.pick != NONE_BY_DEFAULT)
+            {
+                let name = if kind.kind == EMBLEM_KIND {
+                    format!("{}/{SYNTHETIC_MARK}_effect_{}", kind.dir, kind.pick + 1)
+                } else {
+                    format!("{}/{SYNTHETIC_MARK}_1", kind.dir)
+                };
+                assert_eq!(bar[first + offset].0, name, "{stem}");
                 assert_eq!(
                     bindings[kind.slot_type],
                     Val::Int(BAR_BASE + i64::try_from(first + offset).unwrap()),
@@ -2925,6 +3475,154 @@ mod tests {
         assert_eq!(parts.removed, [2]);
     }
 
+    /// The [`builder`] with a knight costume of two parts of its own, at another head scale and
+    /// with an effect mapping, and a secondary skin.
+    fn costumed() -> PlayerBuilder {
+        use super::super::costume::Costumes;
+        use trove_content::tables::{EffectMappings, ParticleMapping, SecondarySkin};
+        let mut pirate = knight().skins["zq_lvl1"].clone();
+        pirate.parts[0].model = "C_P_zq_pirate_torso".into();
+        pirate.parts[1].model = "C_P_zq_pirate_hand".into();
+        pirate.head_scale = Some(0.6);
+        pirate.class = Some(0);
+        pirate.effects = EffectMappings {
+            particles: vec![ParticleMapping {
+                name: "$VFX_ZQ_SWORD".into(),
+                effect: "zq_pirate_sword.pkfx".into(),
+                colors: None,
+            }],
+            sounds: Vec::new(),
+        };
+        let mut other = pirate.clone();
+        other.class = Some(1);
+        let bomb = SecondarySkin {
+            effects: EffectMappings {
+                particles: vec![ParticleMapping {
+                    name: "$VFX_ZQ_BOMB".into(),
+                    effect: "zq_bomb.pkfx".into(),
+                    colors: None,
+                }],
+                sounds: Vec::new(),
+            },
+            name_key: "$zq_bomb".into(),
+            group: "basic_bomb".into(),
+        };
+        builder().with_costumes(Costumes::from_parts(
+            [
+                ("zq_pirate".to_owned(), pirate),
+                ("zq_gunner_pirate".to_owned(), other),
+            ]
+            .into(),
+            [("zq_bomb".to_owned(), bomb)].into(),
+            BTreeMap::new(),
+        ))
+    }
+
+    #[test]
+    fn a_costume_replaces_the_skins_parts_in_place() {
+        let players = costumed();
+        let ids = OwnIds {
+            entity: 5,
+            embedded: (300..300 + players.max_embedded() as u64).collect(),
+        };
+        let plain = PlayerProfile::new("Zq", 0, [0.0; 3]);
+        let mut pirate = plain.clone();
+        pirate.costumes.insert(0, "zq_pirate".into());
+        let changes = players.changes(&plain, &ids, &pirate, &ids).unwrap();
+        // The two skin parts replaced at their keys, the class's costume, the attachments and
+        // the effect mappings; no bar item, no binding.
+        assert_eq!(wires(&changes.own), [0x50, 0x1ac, 0x178, 0x1ca]);
+        assert_eq!(wires(&changes.others), [0x50, 0x1ac, 0x178, 0x1ca]);
+        let (_, rig) = changes.own.iter().find(|(w, _)| *w == 0x50).unwrap();
+        let parts = ComponentView::parse_delta(0x50, rig)
+            .unwrap()
+            .patch(0, 1)
+            .unwrap();
+        assert_eq!(
+            parts
+                .entries
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert!(parts.removed.is_empty());
+        assert_eq!(
+            patched_in(&changes.own, 0x1ac, 1),
+            [(
+                0,
+                trove_entity::Change::Update(Val::Str("zq_pirate".into()))
+            )]
+        );
+        let (_, attachments) = changes.own.iter().find(|(w, _)| *w == 0x178).unwrap();
+        let attachments = ComponentView::parse(0x178, attachments).unwrap();
+        assert!(attachments.notes().is_empty());
+        assert_eq!(attachments.get(0, 2), Some(Val::F32(0.6)));
+        // The entity: the costume's parts, its name at the class, every skin owned.
+        let blob = players.own(&pirate, &ids, 7).unwrap();
+        assert_eq!(misfits(&blob), []);
+        let entity = EntityView::parse(&blob).unwrap();
+        let Some(Val::List(names)) = entity.component(0x1ac).unwrap().get(0, 1) else {
+            panic!("no costumes");
+        };
+        assert_eq!(names[0], Val::Str("zq_pirate".into()));
+        let Some(Val::Obj(owned)) = entity.component(0x1bc).unwrap().get(0, 4) else {
+            panic!("no costumes owned");
+        };
+        assert!(matches!(owned.get(0, 0), Some(Val::List(names)) if names.len() == 2));
+        assert!(matches!(
+            entity.component(0x1ca).unwrap().get(0, 2),
+            Some(Val::Map(particles)) if particles.len() == 1
+        ));
+        // Another class's costume is not worn; taken off, the level's skin comes back in place.
+        let mut wrong = plain.clone();
+        wrong.costumes.insert(0, "zq_gunner_pirate".into());
+        assert_eq!(
+            players.changes(&plain, &ids, &wrong, &ids).unwrap(),
+            Changes::default()
+        );
+        let back = players.changes(&pirate, &ids, &plain, &ids).unwrap();
+        assert_eq!(wires(&back.own), [0x50, 0x1ac, 0x178, 0x1ca]);
+        // A secondary skin: the class's list and the effect mappings alone.
+        let mut bomb = plain.clone();
+        bomb.secondary.insert(0, vec!["zq_bomb".into()]);
+        let changes = players.changes(&plain, &ids, &bomb, &ids).unwrap();
+        assert_eq!(wires(&changes.own), [0x1ac, 0x1ca]);
+    }
+
+    #[test]
+    fn a_banner_hangs_by_its_own_rig_and_the_others_get_its_entity() {
+        // A banner is not a part of the player's rig: the client hangs the bound banner's own rig
+        // at `AP_flag` (FACT, `FUN_1407c2b70`, `FUN_1407c0df0`). The others' view holds it in the
+        // class inventory, bound by slot type 33, and the rig no `AP_flag` part.
+        let players = dressed();
+        let profile = wearing(
+            &players,
+            &[(slot_type::PVP_BANNER, "equipment/banner/zq_flag", 9_200)],
+        );
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let blob = players.others_entity(&profile, &ids, 7).unwrap();
+        let others = EntityView::parse(&blob).unwrap();
+        let at = class_slot(0, slot_type::PVP_BANNER).unwrap();
+        assert!(matches!(
+            held(&slots_of(&others, 0x1c0)[at]),
+            Some((path, 9_200)) if path == "equipment/banner/zq_flag"
+        ));
+        let Some(Val::List(bindings)) = others.component(0x84).unwrap().get(0, 0) else {
+            panic!("no bindings");
+        };
+        let global = global_slot(ContainerKind::Class, at).unwrap();
+        assert_eq!(bindings[slot_type::PVP_BANNER as usize], Val::Int(global));
+        let Some(Val::Map(parts)) = others.component(0x50).unwrap().get(0, 1) else {
+            panic!("no parts");
+        };
+        assert!(!parts.iter().any(|(_, part)| matches!(part, Val::Obj(part)
+            if part.get(0, 1) == Some(&Val::Str("AP_flag".into())))));
+    }
+
     #[test]
     fn the_player_is_alive_with_full_health_and_energy() {
         // Actions need current health above zero (FACT, FUN_1408cfd90); full means the stats'
@@ -3158,7 +3856,7 @@ mod tests {
         };
         let at = |level: u32| {
             PlayerProfile::new("Zq", 0, [0.0; 3])
-                .with_progress([(0, Progress { level, xp: 0 })].into())
+                .with_progress([(0, Progress::at(level, 0))].into())
         };
         // Every ability is on the bar at every level, at its own slot.
         let paths = |level: u32| -> Vec<String> {
@@ -3207,7 +3905,7 @@ mod tests {
         // class, the start level for one without progress.
         let profile = PlayerProfile::new("Zq", 0, [0.0; 3])
             .with_owned([4])
-            .with_progress([(0, Progress { level: 6, xp: 101 })].into());
+            .with_progress([(0, Progress::at(6, 101))].into());
         let blob = builder.own(&profile, &ids, 7).unwrap();
         let entity = binfab::parse_entity(&blob).unwrap();
         let class = component(&entity, 0x14);
@@ -3223,6 +3921,29 @@ mod tests {
         assert_eq!((levels[0], experience[0]), (6, 101));
         assert_eq!((levels[4], experience[4]), (1, 0));
         assert_eq!((levels[1], experience[1]), (0, 0));
+        assert!(
+            list(9).iter().all(|&p| p == 0),
+            "no Paragon level below the cap"
+        );
+        // At the cap: the Paragon levels in field 9, which the HUD shows there, and the
+        // experience into the next in field 10, not field 1.
+        let capped = profile.with_progress([(0, Progress::stored(30, 1_234, 7))].into());
+        let blob = builder.own(&capped, &ids, 7).unwrap();
+        let entity = binfab::parse_entity(&blob).unwrap();
+        let class = component(&entity, 0x14);
+        let root = class.root().unwrap();
+        let list = |field| -> Vec<i64> {
+            root.items(field)
+                .unwrap()
+                .iter()
+                .map(|v| v.as_zigzag().unwrap())
+                .collect()
+        };
+        assert_eq!(
+            (list(0)[0], list(1)[0], list(9)[0], list(10)[0]),
+            (30, 0, 7, 1_234)
+        );
+        assert_eq!((list(9)[4], list(10)[4]), (0, 0));
     }
 
     /// The wires of `changes` and the entries of the vector field 0 of the delta of `wire`.
@@ -3231,6 +3952,19 @@ mod tests {
         ComponentView::parse_delta(wire, body)
             .unwrap()
             .patch(0, 0)
+            .unwrap()
+            .entries
+    }
+
+    fn patched_in(
+        changes: &[(u64, Vec<u8>)],
+        wire: u64,
+        num: u64,
+    ) -> Vec<(u64, trove_entity::Change)> {
+        let (_, body) = changes.iter().find(|(w, _)| *w == wire).unwrap();
+        ComponentView::parse_delta(wire, body)
+            .unwrap()
+            .patch(0, num)
             .unwrap()
             .entries
     }
@@ -3265,7 +3999,7 @@ mod tests {
         };
         let at = |level: u32| {
             PlayerProfile::new("Zq", 0, [0.0; 3])
-                .with_progress([(0, Progress { level, xp: 0 })].into())
+                .with_progress([(0, Progress::at(level, 0))].into())
         };
         // Every item holds its slot and id at either level, the third ability locked at 4.
         let bar = |level: u32| builder.bar_at(0, at(level).level(), &ids);
@@ -3280,11 +4014,12 @@ mod tests {
         );
         assert_eq!(bar(5), bar(4));
         // From 4 to 5: the class progression, the third ability unlocked in place, its entity
-        // kept (`01 00`, the item core's lock alone), and the rig and head of the new skin; the
-        // others the same but the class progression. Its binding stays.
+        // kept (`01 00`, the item core's lock alone), and the rig, the worn skin's name and the
+        // attachments of the new skin; the others the same but the class progression. Its
+        // binding stays.
         let changes = builder.changes(&at(4), &ids, &at(5), &ids).unwrap();
-        assert_eq!(wires(&changes.own), [0x14, 0x194, 0x50, 0x178]);
-        assert_eq!(wires(&changes.others), [0x194, 0x50, 0x178]);
+        assert_eq!(wires(&changes.own), [0x14, 0x194, 0x50, 0x1ac, 0x178]);
+        assert_eq!(wires(&changes.others), [0x194, 0x50, 0x1ac, 0x178]);
         // The new skin's one new part goes in place, at its key; the other parts stay.
         let (_, rig) = changes.own.iter().find(|(w, _)| *w == 0x50).unwrap();
         let parts = ComponentView::parse_delta(0x50, rig)
@@ -3312,7 +4047,7 @@ mod tests {
         let mut renewed = ids.clone();
         renewed.embedded[2] = 999;
         let changes = builder.changes(&at(4), &ids, &at(5), &renewed).unwrap();
-        assert_eq!(wires(&changes.own), [0x14, 0x194, 0x50, 0x178, 0x84]);
+        assert_eq!(wires(&changes.own), [0x14, 0x194, 0x50, 0x1ac, 0x178, 0x84]);
         let [(2, Change::Update(Val::Obj(held)))] = &patched(&changes.own, 0x194)[..] else {
             panic!("one slot: {:?}", patched(&changes.own, 0x194));
         };
@@ -3326,7 +4061,7 @@ mod tests {
             [(18, Change::Update(Val::Int(402)))]
         );
         // A grant within a level changes the class progression alone.
-        let more = at(5).with_progress([(0, Progress { level: 5, xp: 3 })].into());
+        let more = at(5).with_progress([(0, Progress::at(5, 3))].into());
         let changes = builder.changes(&at(5), &ids, &more, &ids).unwrap();
         assert_eq!(wires(&changes.own), [0x14]);
         assert!(changes.others.is_empty());
@@ -3351,7 +4086,7 @@ mod tests {
         for class in players.classes().collect::<Vec<_>>() {
             let at = |level: u32| {
                 PlayerProfile::new("Zq", class, [0.0; 3])
-                    .with_progress([(class, Progress { level, xp: 0 })].into())
+                    .with_progress([(class, Progress::at(level, 0))].into())
             };
             for level in 2..=30u32 {
                 let held = |level: u32| {
@@ -3449,7 +4184,7 @@ mod tests {
         let classes: Vec<i64> = players.classes().collect();
         let at = |class: i64| {
             PlayerProfile::new("Zq", class, [0.0; 3])
-                .with_progress([(class, Progress { level: 30, xp: 0 })].into())
+                .with_progress([(class, Progress::at(30, 0))].into())
         };
         for from in &classes {
             for to in &classes {
@@ -3578,6 +4313,65 @@ mod tests {
         assert_eq!(chosen, Some(Val::List(vec![Val::Str(mount(1)); 18])));
         assert!(players.collectable(2, &mount(2)).is_some());
         assert!(players.collectable(7, &mount(2)).is_none());
+        // Every kind on the bar has its field (gear plan step 14): the flask 7, the tome 9, the
+        // boat 10, the sail 11, the fishing pole 12 and the emblems 14, each owned whole.
+        let own = players.own(&profile(BTreeMap::new()), &ids, 7).unwrap();
+        let entity = EntityView::parse(&own).unwrap();
+        let body = entity.component(0x1bc).unwrap().body().to_vec();
+        let view = ComponentView::parse(0x1bc, &body).unwrap();
+        for (field, dir, first) in [
+            (7, "collections/flask", "1"),
+            (9, "collections/tome", "1"),
+            (10, "collections/boat", "1"),
+            (11, "collections/sail", "1"),
+            (12, "collections/fishing", "1"),
+            (14, "collections/flask", "effect_1"),
+        ] {
+            let Some(Val::Obj(kind)) = view.get(0, field) else {
+                panic!("field {field}");
+            };
+            let Some(Val::List(owned)) = kind.get(0, 0) else {
+                panic!("field {field}'s owned");
+            };
+            assert_eq!(owned.len(), 2, "field {field}");
+            assert_eq!(
+                owned[0],
+                Val::Str(format!("{dir}/{SYNTHETIC_MARK}_{first}")),
+                "field {field}"
+            );
+        }
+        // What an admin took away is not owned, and stands nowhere: its kind's next takes the
+        // bar; an empty choice leaves the kind's slot empty.
+        let without = profile(BTreeMap::new()).with_unowned([mount(1)].into());
+        let (owned, chosen) = collections(&without);
+        assert_eq!(owned, Some(Val::List(vec![Val::Str(mount(2))])));
+        assert_eq!(chosen, Some(Val::List(vec![Val::Str(mount(2)); 18])));
+        let cleared = profile([(2, String::new())].into());
+        let on_bar = |p: &PlayerProfile| -> Vec<String> {
+            players
+                .chosen_on_bar(p)
+                .into_iter()
+                .map(|(path, _)| path.to_owned())
+                .collect()
+        };
+        assert!(
+            !on_bar(&cleared)
+                .iter()
+                .any(|p| p.starts_with("collections/mount/"))
+        );
+        let defaults = on_bar(&profile(BTreeMap::new()));
+        assert_eq!(
+            defaults.len(),
+            COLLECTION_KINDS.len() - 3,
+            "every kind but the two emblems and the ally"
+        );
+        // The emblems stay off the bar, owned (the owner's decision of 2026-10-27).
+        assert!(
+            !defaults.iter().any(|p| p.contains("_effect_")),
+            "{defaults:?}"
+        );
+        let ally = format!("collections/pet/{SYNTHETIC_MARK}_2");
+        assert!(on_bar(&profile([(ALLY_KIND, ally.clone())].into())).contains(&ally));
     }
 
     /// The components whose bodies differ between `a` and `b`, in `a`'s order.

@@ -27,6 +27,7 @@ use trove_store::{
     AccountId, Actor, ImportKind, ImportState, Store, StoreError, WorldId, WorldKind,
 };
 use trove_world::adventure::Decorations;
+use trove_world::dungeons::Kits;
 use trove_world::{EntityIds, ShellTemplate, WorldContent, WorldError};
 
 use crate::admin::Backend;
@@ -281,6 +282,7 @@ pub struct ServerBuilder {
     product_books: Option<Arc<ProductBooks>>,
     blueprints: Option<Arc<Blueprints>>,
     decorations: Option<Arc<Decorations>>,
+    dungeons: Option<Kits>,
     adventure_stream: MapStreamSettings,
     stream_pacing: StreamPacing,
     player_death: bool,
@@ -349,6 +351,7 @@ impl ServerBuilder {
             product_books: None,
             blueprints: None,
             decorations: None,
+            dungeons: None,
             adventure_stream: MapStreamSettings::default(),
             stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
@@ -558,6 +561,14 @@ impl ServerBuilder {
     #[must_use]
     pub fn decorations(mut self, decorations: Arc<Decorations>) -> Self {
         self.decorations = Some(decorations);
+        self
+    }
+
+    /// The dungeon kits the adventure worlds place (for the binary, `world.dungeons`'s or
+    /// troved's own lairs, `crate::startup::load_dungeons`); none by default.
+    #[must_use]
+    pub fn dungeons(mut self, dungeons: Kits) -> Self {
+        self.dungeons = Some(dungeons);
         self
     }
 
@@ -878,6 +889,36 @@ impl ServerBuilder {
                 }
             }
         };
+        // What each mob kind is beyond its tier (its prefab's attack, body and a boss's moves),
+        // for the mobs trove-world brings into being itself (the dungeons').
+        let content = match self.mobs.as_deref() {
+            Some(mobs) => {
+                let kinds = mobs.kinds(entry.players().attacks());
+                let bosses = kinds.values().filter(|kind| !kind.moves.is_empty()).count();
+                for (name, kind) in kinds.iter().filter(|(name, _)| name.starts_with("boss_")) {
+                    let powers: Vec<String> = kind
+                        .moves
+                        .iter()
+                        .map(|mv| {
+                            format!(
+                                "{}:{}x{:.2}{}",
+                                mv.slot,
+                                mv.weight,
+                                mv.power,
+                                if mv.thrown { "t" } else { "" }
+                            )
+                        })
+                        .collect();
+                    tracing::debug!(boss = %name, moves = %powers.join(" "), "a boss's moves");
+                }
+                info!(
+                    kinds = kinds.len(),
+                    bosses, "the mobs' kinds: their prefabs' attacks, bodies and bosses' moves"
+                );
+                Arc::new((*content).clone().with_mob_kinds(kinds))
+            }
+            None => content,
+        };
         let world_content = Arc::clone(&content);
         // trove-world's one counter of every entity id troved hands out: the players' and their
         // embedded entities' at the world login, from this clone; the placed objects', the mobs'
@@ -916,6 +957,7 @@ impl ServerBuilder {
                 .and_then(|map| map.terrain.set())
                 .map_or_else(ShellTemplate::blank, |set| set.template().clone()),
             decorations: self.decorations.clone().unwrap_or_default(),
+            dungeons: self.dungeons.clone().unwrap_or_default(),
             stream: self.adventure_stream,
         };
         info!("other players see each player's built entity, less what only its owner gets");
@@ -1016,7 +1058,7 @@ impl ServerBuilder {
                 continue;
             };
             let bound = manager.bind(slot).await?;
-            bound_worlds.push((hosted.world, spawn, slot, bound));
+            bound_worlds.push((hosted.world, spawn, hosted.dungeon_map, slot, bound));
         }
 
         let daemon_uid = trove_admin::access::current_euid().unwrap_or(u32::MAX);
@@ -1065,8 +1107,10 @@ impl ServerBuilder {
             as_addrs.push(addr);
             spawn_accept(&shared, listener, "as", crate::auth::serve);
         }
-        for (world, spawn, slot, bound) in bound_worlds {
-            shared.worlds.start(&shared, world, spawn, slot, bound);
+        for (world, spawn, dungeon_map, slot, bound) in bound_worlds {
+            shared
+                .worlds
+                .start(&shared, world, spawn, dungeon_map.as_deref(), slot, bound);
         }
 
         let (admin_path, admin_task) = match (self.admin, admin_listener) {
@@ -1425,7 +1469,7 @@ impl RunningServer {
                 kind: instance.world.kind,
                 port: instance.port,
                 addrs: instance.addrs.clone(),
-                spawn: instance.spawn,
+                spawn: instance.spawn(),
             })
             .collect()
     }

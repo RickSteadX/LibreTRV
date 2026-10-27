@@ -4,15 +4,18 @@
 //!
 //! What asks for one:
 //!
-//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier (its item's level in
-//!   field 3) and `SD_JOIN_WORLD {0: 2}` for the hub ([`atlas_destination`],
-//!   [`join_destination`]);
+//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier (its item's id, which
+//!   names the tier in troved's atlas, in field 0) and `SD_JOIN_WORLD {0: 2}` for the hub
+//!   ([`atlas_destination`], [`join_destination`]);
 //! - in a world other than the hub, the game menu's hub entry (`AssignToHubWorld`) and the
 //!   recall (`ability_homeworld`) once it has channelled, both to the hub;
 //! - an admin's `trovectl world tp`.
 //!
-//! [`change_world`] finds the world, making the adventure world of a tier on its first visit and
-//! serving it at once ([`trove_world::Registry::tier_world`], one world per tier), then: the
+//! [`change_world`] lets the atlas's join of a tier through only when the player's power rank
+//! reaches the tier's, the rule by which the atlas locks it (refused with
+//! [`protocol::WORLD_REQUIREMENTS_NOT_MET`], [`trove_world::Registry::tier_admission`]; an admin's
+//! move is not asked). It finds the world, making the adventure world of a tier on its first visit
+//! and serving it at once ([`trove_world::Registry::tier_world`], one world per tier), then: the
 //! session's next world login goes there, its world connection sends `WORLD_TRANSFER` and closes
 //! with its map data ([`crate::sessions::Registry::change_world`]; the player leaves its world as
 //! at any close), and [`WORLD_INFO_AFTER_TRANSFER`] later its AS connection leaves the old world's
@@ -27,7 +30,7 @@ use tracing::{info, warn};
 use trove_codec::RawField;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_store::WorldId;
-use trove_world::worlds::ZoneLevel;
+use trove_world::worlds::{TierRefusal, ZoneLevel};
 
 use crate::protocol::{self, WORLD_INFO_AFTER_TRANSFER};
 use crate::server::Shared;
@@ -45,13 +48,10 @@ pub(crate) enum Destination {
     World(WorldId),
 }
 
-/// `SD_ATLAS_JOIN` field 3: the chosen item's zone level, its portal data f1 (FACT, the atlas's
-/// builder `FUN_14016c8a0`; left out for level 0, OBSERVED).
-const ATLAS_LEVEL: u32 = 3;
-
-/// `SD_ATLAS_JOIN` field 17: 1 for an item of type 14, the atlas's other worlds (FACT,
-/// `FUN_14016ca90`): the flooded, sky and geode worlds and the like, which troved does not serve.
-const ATLAS_OTHER_WORLD: u32 = 17;
+/// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
+/// `FUN_14016c8a0`, w1 section 3.1), which names a tier in troved's atlas
+/// ([`crate::world::content::item_tier`]).
+const ATLAS_ITEM: u32 = 0;
 
 /// `SD_JOIN_WORLD` field 0: 2 for the atlas's hub items, 5 for its tutorial (FACT, w1 section 3.2).
 const JOIN_KIND: u32 = 0;
@@ -71,14 +71,11 @@ fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
         .and_then(|field| field.value.as_int())
 }
 
-/// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the item's
-/// tier, or `None` for one of the atlas's other worlds or a level past the game's.
+/// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the tier
+/// whose item of troved's atlas it names, or `None` for an id troved's atlas does not hold.
 pub(crate) fn atlas_destination(fields: &[RawField]) -> Option<Destination> {
-    if int_field(fields, ATLAS_OTHER_WORLD).is_some_and(|flag| flag != 0) {
-        return None;
-    }
-    let level = int_field(fields, ATLAS_LEVEL).unwrap_or(0);
-    ZoneLevel::new(u8::try_from(level).ok()?).map(Destination::Tier)
+    let id = i64::try_from(int_field(fields, ATLAS_ITEM)?).ok()?;
+    crate::world::content::item_tier(id).map(Destination::Tier)
 }
 
 /// Where an `SD_JOIN_WORLD` of the inner fields `fields` goes: the hub for the atlas's hub item,
@@ -87,6 +84,28 @@ pub(crate) fn join_destination(fields: &[RawField]) -> Option<Destination> {
     let hub = int_field(fields, JOIN_KIND) == Some(JOIN_HUB)
         && int_field(fields, JOIN_PORTAL).unwrap_or(0) == 0;
     hub.then_some(Destination::Hub)
+}
+
+/// Whether `session`'s player may enter the adventure world of `tier`
+/// ([`trove_world::Registry::tier_admission`]); `Err` holds the refusal's code: the tier's
+/// requirements not met, or access denied when the player is in no world.
+async fn admit(shared: &Shared, session: &Session, tier: ZoneLevel) -> Result<(), i32> {
+    let account = session.account.id;
+    let admission = shared
+        .store
+        .call_world(move |_, host| host.tier_admission(account, tier))
+        .await
+        .map_err(|gone| {
+            warn!(%gone, "the world host is gone");
+            protocol::WORLD_NOT_FOUND
+        })?;
+    admission.map_err(|refusal| {
+        info!(session = session.id, %refusal, "the tier is locked to the player");
+        match refusal {
+            TierRefusal::PowerRank { .. } => protocol::WORLD_REQUIREMENTS_NOT_MET,
+            TierRefusal::NotInWorld => protocol::WORLD_ACCESS_DENIED,
+        }
+    })
 }
 
 /// The served instance of `world`.
@@ -141,7 +160,14 @@ async fn serve_tier(shared: &Arc<Shared>, tier: ZoneLevel) -> Result<Arc<Instanc
         warn!(%tier, "the tier's world was made but cannot be loaded");
         return Err(protocol::WORLD_NOT_FOUND);
     };
-    let instance = worlds.start(shared, hosted.world, spawn, slot, bound);
+    let instance = worlds.start(
+        shared,
+        hosted.world,
+        spawn,
+        hosted.dungeon_map.as_deref(),
+        slot,
+        bound,
+    );
     info!(world = %instance.world.id, %tier, port = instance.port, "the tier's world is served from its first visit");
     Ok(instance)
 }
@@ -175,10 +201,13 @@ pub(crate) fn refuse(session: &Session, code: i32) {
 async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -> Result<(), i32> {
     let target = match to {
         Destination::Hub => shared.worlds.hub(),
-        Destination::Tier(tier) => match served_tier(shared, tier) {
-            Some(instance) => Some(instance),
-            None => Some(serve_tier(shared, tier).await?),
-        },
+        Destination::Tier(tier) => {
+            admit(shared, session, tier).await?;
+            match served_tier(shared, tier) {
+                Some(instance) => Some(instance),
+                None => Some(serve_tier(shared, tier).await?),
+            }
+        }
         Destination::World(world) => served(shared, world),
     }
     .ok_or(protocol::WORLD_NOT_FOUND)?;
@@ -238,20 +267,36 @@ mod tests {
     }
 
     #[test]
-    fn the_atlas_names_a_tier_or_another_world() {
-        // A type-1 item of level 0 leaves field 3 out; one of level 4 names it.
+    fn the_atlas_names_a_tier_by_its_items_id() {
+        use crate::world::content::tier_item_id;
+
+        // The Novice item (level 0, field 3 left out) and Uber 1's, as the client sends them.
+        let novice = tier_item_id(ZoneLevel::NOVICE);
         assert_eq!(
-            atlas_destination(&[int(0, -3), int(8, -1)]),
+            atlas_destination(&[int(0, novice), int(8, -1)]),
             Some(Destination::Tier(ZoneLevel::NOVICE))
         );
+        let uber = ZoneLevel::new(4).unwrap();
         assert_eq!(
-            atlas_destination(&[int(3, 4), int(4, 4)]),
-            Some(Destination::Tier(ZoneLevel::new(4).unwrap()))
+            atlas_destination(&[int(0, tier_item_id(uber)), int(3, 4), int(4, 4)]),
+            Some(Destination::Tier(uber))
         );
-        // A type-14 item, one of the atlas's other worlds, and a level past the game's.
-        assert_eq!(atlas_destination(&[int(3, 6), int(17, 1)]), None);
-        assert_eq!(atlas_destination(&[int(3, 16)]), None);
-        assert_eq!(atlas_destination(&[int(3, -1)]), None);
+        // The id names the tier, whatever the level says.
+        assert_eq!(
+            atlas_destination(&[int(0, novice), int(3, 6)]),
+            Some(Destination::Tier(ZoneLevel::NOVICE))
+        );
+        // An id troved's atlas does not hold (the official atlas's, its hub item's), or none.
+        assert_eq!(atlas_destination(&[int(0, -3)]), None);
+        assert_eq!(
+            atlas_destination(&[int(0, -19), int(3, 6), int(17, 1)]),
+            None
+        );
+        assert_eq!(
+            atlas_destination(&[int(0, crate::world::content::HUB_ITEM_ID)]),
+            None
+        );
+        assert_eq!(atlas_destination(&[int(3, 4)]), None);
     }
 
     #[test]

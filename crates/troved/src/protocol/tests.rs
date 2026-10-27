@@ -2019,3 +2019,98 @@ fn a_world_change_takes_the_official_forms() {
     assert!(info.address.is_empty());
     assert_eq!(info.world_id, None);
 }
+
+#[test]
+fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_its_health() {
+    let spawn = round_trip(&ally_spawn(
+        70_020,
+        41,
+        "collections/pet/zq_npc",
+        [65.0, 85.0, 64.5],
+        0.5,
+    ));
+    assert_eq!(
+        &spawn.field(2).unwrap().value.as_bytes().unwrap()[..],
+        b"collections/pet/zq_npc"
+    );
+    let run = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let overrides = UpdateView::parse(&run).unwrap();
+    let wires: Vec<u64> = overrides.wires().collect();
+    assert_eq!(wires, [0x2e, 0x0c, 0xd4, 0x0e, 0x02]);
+    let component = |wire| overrides.component(wire).unwrap();
+    assert_eq!(component(0x0c).field(0), Some(Val::I64(41)));
+    assert_eq!(
+        component(0x02).field(22),
+        Some(Val::F64(f64::from(ALLY_HEALTH)))
+    );
+}
+
+#[test]
+fn a_dungeons_mobs_are_the_mob_tables_and_its_props_spawn_in_the_official_form() {
+    use trove_world::dungeon_runs::{Prop, kinds};
+    use trove_world::worlds::Biome;
+    for kind in kinds().into_iter().chain(trove_world::spawner::all_kinds()) {
+        assert!(mob(kind).is_some(), "{kind}");
+    }
+    // A completion portal: its transform alone, as S1's (OBSERVED: `2e 0f 0c 34 <x y z> 1e`).
+    let at = [-1752.0f32, 134.0, 341.5];
+    let portal = round_trip(&prop_spawn(90_001, Prop::Completion, at, 0));
+    let shown = parse_object_spawn(&portal).unwrap();
+    assert_eq!(shown.entity, 90_001);
+    assert_eq!(shown.asset_path.as_deref(), Some("portal_questcompleted"));
+    assert_eq!(shown.position, Some(at));
+    assert_eq!(shown.cell, [-1760, 128, 336]);
+    let mut transform = vec![0x2e, 0x0f, 0x0c, 0x34];
+    for value in at {
+        transform.extend(value.to_le_bytes());
+    }
+    transform.push(0x1e);
+    assert_eq!(shown.overrides, transform.len());
+    // The chest: its transform, its biome's tag and its health, 3.0 as S1's (`02 0b e6 02 <f64
+    // 3.0> 1e`; its prefab's own is -1, a dead chest the client does not draw).
+    let chest = round_trip(&prop_spawn(90_002, Prop::Chest(Biome::Highlands), at, 3));
+    let field = chest
+        .fields
+        .iter()
+        .find(|field| field.num == 1)
+        .and_then(|field| field.value.as_bytes())
+        .unwrap()
+        .to_vec();
+    let view = UpdateView::parse(&field).unwrap();
+    let tags = view.component(0xD4).unwrap().field(1);
+    assert_eq!(tags, Some(Val::List(vec![Val::Str("highlands".into())])));
+    assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
+    let mut health = vec![0x02, 0x0b, 0xe6, 0x02];
+    health.extend(3.0f64.to_le_bytes());
+    health.push(0x1e);
+    assert!(field.windows(health.len()).any(|w| w == health.as_slice()));
+    assert_eq!(
+        parse_object_spawn(&chest).unwrap().asset_path.as_deref(),
+        Some("gameplay/chest_quest_standard_small")
+    );
+}
+
+#[test]
+fn the_zone_state_is_the_official_form() {
+    use trove_world::explored::Region;
+    let mut mask = [0u8; 32];
+    mask[30] = 0x81;
+    let message = zone_state(&[Region {
+        origin: [1024, 0],
+        mask,
+    }]);
+    let bytes = message.encode().unwrap();
+    // `1f 01`, a list of one; `17 <0x0A39720B>` the element, `17 <0x07EFB5D8> 03 80 08 0f` its
+    // corner (x 1024, z left out), `0e 20 <32 bytes>` its mask, `0f` its end (OBSERVED form).
+    let mut expected = vec![0x1f, 0x01, 0x17, 0x8b, 0xe4, 0xe5, 0x51];
+    expected.extend([
+        0x17, 0xd8, 0xeb, 0xbe, 0x3f, 0x03, 0x80, 0x08, 0x0f, 0x0e, 0x20,
+    ]);
+    expected.extend(mask);
+    expected.push(0x0f);
+    let at = bytes
+        .windows(4)
+        .position(|w| w == [0xa2, 0x37, 0x78, 0x08])
+        .unwrap();
+    assert_eq!(&bytes[at + 4..at + 4 + expected.len()], expected.as_slice());
+}

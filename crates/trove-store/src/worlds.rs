@@ -58,6 +58,17 @@ pub struct World {
     pub recipe: Option<u32>,
 }
 
+/// A dungeon an admin placed in a world ([`Worlds::place_dungeon`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedDungeonRow {
+    /// The hex's axial q.
+    pub q: i32,
+    /// The hex's axial r.
+    pub r: i32,
+    /// The kit's name.
+    pub kit: String,
+}
+
 /// The highest tier, the zone level of Uber 12 (trove-world's zone levels).
 pub const MAX_TIER: u8 = 15;
 
@@ -376,13 +387,20 @@ impl Worlds<'_> {
             .optional()?)
     }
 
-    /// Discards every block edit of the world (its chunk edits) and every placed object;
-    /// protected areas stay. Returns how many of each went. Audited as `world.reset`.
+    /// Discards every block edit of the world (its chunk edits), every placed object and its
+    /// killed residents ([`Worlds::dead_residents`]); protected areas stay. Returns how many of each went. Audited as `world.reset`.
     pub fn reset(&mut self, actor: Actor, world: WorldId) -> Result<WorldReset> {
         let tx = self.store.conn.transaction()?;
         load_world(&tx, world)?;
         let chunks = tx.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
+        tx.execute(
+            "DELETE FROM chest_items WHERE object_id IN
+                 (SELECT id FROM placed_objects WHERE world_id = ?1)",
+            [world],
+        )?;
         let objects = tx.execute("DELETE FROM placed_objects WHERE world_id = ?1", [world])?;
+        // The world's fresh state: its killed residents live again.
+        tx.execute("DELETE FROM dead_residents WHERE world_id = ?1", [world])?;
         let removed = WorldReset { chunks, objects };
         let note = format!("{chunks} edited chunk(s) and {objects} placed object(s) discarded");
         audit::append(
@@ -400,9 +418,24 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
+    /// Records `profile` as the terrain settings `world`'s stored edits now stand on (the
+    /// generator's profile id, `trove_world::TerrainGenerator::profile_id`), once the world has
+    /// been opened with them. Not audited: troved's own bookkeeping, no admin's change.
+    pub fn set_profile(&mut self, world: WorldId, profile: &str) -> Result<()> {
+        let changed = self.store.conn.execute(
+            "UPDATE worlds SET profile_id = ?1 WHERE id = ?2",
+            params![profile, world],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::WorldNotFound(world));
+        }
+        Ok(())
+    }
+
     /// Makes `world` anew from `seed`, and a world of a tier from the recipe version `recipe` too:
     /// every block edit and placed object goes, as [`Worlds::reset`] discards them, since they
-    /// stood on the ground of the old seed; protected areas stay. Returns what went. Audited as
+    /// stood on the ground of the old seed, and so do its placed dungeons and its killed residents
+    /// ([`Worlds::dead_residents`]); protected areas stay. Returns what went. Audited as
     /// `world.regenerate`. A world of a tier needs a recipe version and no other world takes one.
     pub fn regenerate(
         &mut self,
@@ -424,11 +457,21 @@ impl Worlds<'_> {
             }
         }
         tx.execute(
-            "UPDATE worlds SET seed = ?1, recipe = ?2 WHERE id = ?3",
+            // The old ground's terrain settings go with it: the world's next opening records the
+            // new ones (`Worlds::set_profile`).
+            "UPDATE worlds SET seed = ?1, recipe = ?2, profile_id = NULL WHERE id = ?3",
             params![seed, recipe, world],
         )?;
         let chunks = tx.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
+        tx.execute(
+            "DELETE FROM chest_items WHERE object_id IN
+                 (SELECT id FROM placed_objects WHERE world_id = ?1)",
+            [world],
+        )?;
         let objects = tx.execute("DELETE FROM placed_objects WHERE world_id = ?1", [world])?;
+        tx.execute("DELETE FROM world_dungeons WHERE world_id = ?1", [world])?;
+        // The new ground's columns populate anew.
+        tx.execute("DELETE FROM dead_residents WHERE world_id = ?1", [world])?;
         let note = match recipe {
             Some(version) => format!(
                 "a new seed, recipe {version}; {chunks} edited chunk(s) and {objects} placed object(s) discarded"
@@ -450,6 +493,98 @@ impl Worlds<'_> {
         tx.commit()?;
         info!(world = %world, chunks, objects, %actor, "world regenerated");
         Ok(WorldReset { chunks, objects })
+    }
+
+    /// The home blocks of `world`'s residents that were killed ([`Worlds::bury_residents`]), in
+    /// block order.
+    pub fn dead_residents(&self, world: WorldId) -> Result<Vec<[i32; 3]>> {
+        let mut statement = self.store.conn.prepare_cached(
+            "SELECT x, y, z FROM dead_residents WHERE world_id = ?1 ORDER BY x, y, z",
+        )?;
+        let rows = statement
+            .query_map([world], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Records the residents of `world` whose homes are `homes` as killed, in one transaction; a
+    /// home already recorded stays as it was. Returns how many were new. Not audited: troved's
+    /// own bookkeeping, as the block edits are.
+    pub fn bury_residents(&mut self, world: WorldId, homes: &[[i32; 3]]) -> Result<usize> {
+        let tx = self.store.conn.transaction()?;
+        load_world(&tx, world)?;
+        let at = Ts(ts::now());
+        let mut new = 0;
+        {
+            let mut statement = tx.prepare_cached(
+                "INSERT INTO dead_residents (world_id, x, y, z, killed_at) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (world_id, x, y, z) DO NOTHING",
+            )?;
+            for [x, y, z] in homes {
+                new += statement.execute(params![world, x, y, z, at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(new)
+    }
+
+    /// The dungeons an admin placed in `world` ([`Worlds::place_dungeon`]): each hex (q, r) of its
+    /// layout with its kit's name, in hex order.
+    pub fn placed_dungeons(&self, world: WorldId) -> Result<Vec<PlacedDungeonRow>> {
+        let mut statement = self.store.conn.prepare_cached(
+            "SELECT q, r, kit FROM world_dungeons WHERE world_id = ?1 ORDER BY q, r",
+        )?;
+        let rows = statement
+            .query_map([world], |row| {
+                Ok(PlacedDungeonRow {
+                    q: row.get(0)?,
+                    r: row.get(1)?,
+                    kit: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Places the kit `kit` in the hex (`q`, `r`) of `world`, in place of what stood there or was
+    /// placed before. Audited as `world.dungeon_place`.
+    pub fn place_dungeon(
+        &mut self,
+        actor: Actor,
+        world: WorldId,
+        q: i32,
+        r: i32,
+        kit: &str,
+    ) -> Result<()> {
+        if kit.is_empty() || kit.len() > 64 {
+            return Err(StoreError::InvalidInput(
+                "a kit's name is 1 to 64 bytes".into(),
+            ));
+        }
+        let tx = self.store.conn.transaction()?;
+        load_world(&tx, world)?;
+        tx.execute(
+            "INSERT INTO world_dungeons (world_id, q, r, kit, placed_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (world_id, q, r) DO UPDATE SET kit = excluded.kit, placed_at = excluded.placed_at",
+            params![world, q, r, kit, Ts(ts::now())],
+        )?;
+        // The admin changed the ground on purpose: the world's next opening records its new
+        // terrain settings without a warning (`Worlds::set_profile`).
+        tx.execute("UPDATE worlds SET profile_id = NULL WHERE id = ?1", [world])?;
+        let note = format!("{kit} in hex ({q}, {r})");
+        audit::append(
+            &tx,
+            actor,
+            &AuditRecord {
+                action: "world.dungeon_place",
+                target: Some(&world.audit_target()),
+                note: Some(&note),
+                ..AuditRecord::default()
+            },
+        )?;
+        tx.commit()?;
+        info!(world = %world, q, r, kit, %actor, "dungeon placed");
+        Ok(())
     }
 
     /// Turns PvP on or off for `world`, with `note` in the audit row (who asked, for a chat command
@@ -667,5 +802,90 @@ mod tests {
     fn display_shows_inclusive_range() {
         let aabb = Aabb::new([-1, 0, 1], [2, 3, 4]).unwrap();
         assert_eq!(aabb.to_string(), "(-1,0,1)..=(2,3,4)");
+    }
+}
+
+#[cfg(test)]
+mod placed_dungeon_tests {
+    use crate::{Actor, NewWorld, PlacedDungeonRow, Store, WorldKind};
+
+    #[test]
+    fn a_placed_dungeon_is_kept_replaced_and_gone_with_a_regeneration() {
+        let mut store = Store::open_in_memory().unwrap();
+        let world = store
+            .worlds()
+            .create(
+                Actor::server(),
+                &NewWorld {
+                    seed: Some(5),
+                    ..NewWorld::new("wild", WorldKind::Adventure)
+                },
+            )
+            .unwrap()
+            .id;
+        let mut worlds = store.worlds();
+        worlds
+            .place_dungeon(Actor::server(), world, 2, -3, "lair")
+            .unwrap();
+        worlds
+            .place_dungeon(Actor::server(), world, 2, -3, "catacomb")
+            .unwrap();
+        worlds
+            .place_dungeon(Actor::server(), world, -1, 0, "lair")
+            .unwrap();
+        assert_eq!(
+            worlds.placed_dungeons(world).unwrap(),
+            [
+                PlacedDungeonRow {
+                    q: -1,
+                    r: 0,
+                    kit: "lair".into()
+                },
+                PlacedDungeonRow {
+                    q: 2,
+                    r: -3,
+                    kit: "catacomb".into()
+                },
+            ]
+        );
+        assert!(
+            worlds
+                .place_dungeon(Actor::server(), world, 0, 0, "")
+                .is_err()
+        );
+        worlds.regenerate(Actor::server(), world, 9, None).unwrap();
+        assert!(worlds.placed_dungeons(world).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_regen_or_a_placed_dungeon_drops_the_old_terrain_settings() {
+        let mut store = Store::open_in_memory().unwrap();
+        let world = store
+            .worlds()
+            .create(
+                Actor::server(),
+                &NewWorld {
+                    seed: Some(5),
+                    profile_id: Some("adventure/5 old".into()),
+                    ..NewWorld::new("wild", WorldKind::Adventure)
+                },
+            )
+            .unwrap()
+            .id;
+        let mut worlds = store.worlds();
+        let profile = |worlds: &super::Worlds<'_>| worlds.get(world).unwrap().unwrap().profile_id;
+        worlds.set_profile(world, "adventure/7 now").unwrap();
+        assert_eq!(profile(&worlds).as_deref(), Some("adventure/7 now"));
+        worlds.regenerate(Actor::server(), world, 9, None).unwrap();
+        assert_eq!(profile(&worlds), None);
+        worlds.set_profile(world, "adventure/7 seed 9").unwrap();
+        worlds
+            .place_dungeon(Actor::server(), world, 2, -3, "lair")
+            .unwrap();
+        assert_eq!(profile(&worlds), None);
+        assert!(matches!(
+            worlds.set_profile(crate::WorldId(404), "x"),
+            Err(crate::StoreError::WorldNotFound(_))
+        ));
     }
 }

@@ -46,7 +46,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -105,6 +105,8 @@ pub(crate) struct Session {
     travel: Travel,
     /// Where an admin's `world.tp` puts the player once it enters its next world.
     arrival: Mutex<Option<[f32; 3]>>,
+    /// Whether its client has loaded its world ([`Session::set_loaded`]).
+    loaded: AtomicBool,
     /// The global chat channels its client joined, at most [`MAX_CHANNELS`] (their names hold
     /// the player's name: never logged).
     channels: Mutex<Vec<String>>,
@@ -242,6 +244,19 @@ impl Session {
     /// Takes the position [`Session::set_arrival`] left, once.
     pub(crate) fn take_arrival(&self) -> Option<[f32; 3]> {
         lock(&self.arrival).take()
+    }
+
+    /// Whether its client has loaded the world it is in: set at its first `MovementUpdate` after
+    /// it entered (the loading screen is over), cleared at each world login and world change. A
+    /// world change while the client loads made it quit (OBSERVED on rig 2, 2026-10-27), so an
+    /// admin's `world.tp` waits for it (`crate::admin`).
+    pub(crate) fn set_loaded(&self, loaded: bool) {
+        self.loaded.store(loaded, Ordering::Release);
+    }
+
+    /// Whether its client has loaded its world ([`Session::set_loaded`]).
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::Acquire)
     }
 
     /// The masked Glyph account id, for logs.
@@ -546,6 +561,7 @@ impl Registry {
             lines: Lines::new(),
             travel: Travel::new(),
             arrival: Mutex::new(None),
+            loaded: AtomicBool::new(false),
             channels: Mutex::new(Vec::new()),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
@@ -634,6 +650,7 @@ impl Registry {
                 return Err(WorldRefusal::Mismatch);
             }
             state.phase = Phase::InWorld;
+            session.set_loaded(false);
             let game = session.cancel.child_token();
             let replaced = state
                 .world
@@ -764,6 +781,7 @@ impl Registry {
             Arc::clone(&world.departure)
         };
         let from = std::mem::replace(&mut *lock(&session.assignment), to);
+        session.set_loaded(false);
         departure.leave(transfer);
         info!(
             session = session.id,

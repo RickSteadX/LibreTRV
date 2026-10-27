@@ -1,0 +1,58 @@
+# Admin GUI
+
+`trove-admin-gui` is a local web page for every admin method of troved (ours, 2026-10-27). It talks to troved
+only through the admin socket, as trovectl does, so every change is checked, refused or audited by troved in the same
+way. It never opens the database or speaks the game protocol.
+
+## Start it
+
+On the host where troved runs, as a user who may use the admin socket (root, troved's user or the `troved-admin`
+group):
+
+```
+trove-admin-gui --socket /run/troved/admin.sock
+```
+
+It prints a link, `http://127.0.0.1:8790/?token=...`. Open that link in a browser on the same host. Ctrl-C stops it.
+
+- `--socket PATH`: troved's admin socket (also `TROVED_ADMIN_SOCK`; default `/run/troved/admin.sock`).
+- `--listen ADDR`: where the page is served, `127.0.0.1:8790` by default. A non-loopback address is refused.
+- `--allow-remote`: take a non-loopback address. The page is plain HTTP, so the token can be seen on the network.
+  An SSH tunnel to the loopback address is the safer way to reach it from another machine.
+
+## What it covers
+
+One tab per area; each card is one admin method, and every call's JSON result goes to the log on the right.
+
+| Tab | Methods |
+|---|---|
+| Server | `status`, `audit.tail` |
+| Accounts | `account.list`, `import.status`, `account.privilege`, `account.reset_profile`, `account.allow`, `account.deny`, `account.pending`, `account.allow_pending`, `import.arm`, `import.cancel`, `import.apply`, `import.skip` |
+| Players | who is online and where (`status` with `player.where`), `xp.grant`, `level.set`, `mastery.grant`, `mastery.set` |
+| Items | `item.search` with a pick list, `inventory.grant`, `gear.grant` (a piece named or random, every value optional, force), `gem.grant` (by element and size, or named), `inventory.list`, `inventory.remove` |
+| Collections | `collection.list`, `collection.grant`, `collection.remove` |
+| Worlds | `world.list`, `world.tp`, `world.assign`, `world.create`, `world.pvp`, `world.protection`, `world.zone`, `world.dungeons`, `world.dungeon_place`, `world.place_object`, `world.areas`, `world.protect`, `world.unprotect`, `world.reset`, `world.regen` |
+| Mobs | `mob.list`, `mob.spawn`, `mob.despawn` |
+| Puppets | `puppet.list`, `puppet.add`, `puppet.status`, `puppet.remove`, `puppet.act` (every action), chat lines |
+
+The bar at the top holds the current account, world and puppet; clicking a row of a list sets them, and new cards
+start with them filled in.
+
+The admin methods `mob.list`, `mob.spawn`, `mob.despawn` and `player.where` came with the GUI. They do for an
+account's player what that player's own `!spawn`, `!despawn` and `!where` do, and the two changes are audited.
+
+Still only chat commands, with no admin method: `!drop` (loot on the ground), `!probe`, `!stamp`, `!unstamp`,
+`!pickup` and `!blueprints`. `troved check-config` is a troved command, not an admin method.
+
+## Safety
+
+- Every request needs the token printed at start. The link sets it as an `HttpOnly`, `SameSite=Strict` cookie for the
+  page, and every API call also carries it in a header that another site's page cannot send, so no other web page can
+  drive the GUI (CSRF). A `Host` header that does not name the loopback address and the GUI's port is refused (DNS
+  rebinding), and so is an `Origin` that is not the page's own.
+- The page loads nothing from elsewhere; its script and style are built into the binary and run under a strict
+  content security policy.
+- Destructive calls (regenerate, reset, reset profile, remove, deny, unprotect, despawn, an import that is not a dry
+  run) ask first, and the GUI refuses them unless the page says the admin agreed.
+- Results are troved's admin results: a player's health only as a percentage, Glyph ids masked. The log hides the
+  Glyph id of `account.allow` and the text of a puppet's chat line. The GUI logs no request, parameter or result.

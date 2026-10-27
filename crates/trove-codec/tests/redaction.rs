@@ -1198,3 +1198,52 @@ fn the_ticket_only_scope_removes_the_ticket_and_nothing_else() {
     assert_eq!(identity.email.expose(), "player@example.invalid");
     assert_eq!(login.account_id, ACCOUNT_ID);
 }
+
+/// The ticket-and-account-ids scope (trove-contrib's policy of 2026-10-27) takes the ticket away as
+/// the ticket-only scope does, and replaces the account id with its pseudonym wherever it travels:
+/// the marked fields, the placeholder ticket and its decimal text (padded to the same length, so it
+/// reads as the pseudonym). The email, session tokens and other secrets stay.
+#[test]
+fn the_ticket_and_account_ids_scope_replaces_the_account_id() {
+    let set = p1();
+    let messages = session();
+    let mut pseudonyms = Pseudonyms::with_scope(Scope::TicketAndAccountIds);
+    for raw in &messages {
+        Redactor::learn(set, raw, &mut pseudonyms);
+    }
+    let redacted: Vec<RawMessage> = messages
+        .iter()
+        .map(|raw| Redactor::apply(set, raw, &mut pseudonyms))
+        .collect();
+    let all = all_bytes(&redacted);
+    for (what, needle) in [
+        ("signature", SIGNATURE.as_bytes().to_vec()),
+        ("ticket token", TICKET_TOKEN.as_bytes().to_vec()),
+        ("ticket xml", ticket_xml().into_bytes()),
+        ("account id digits", ACCOUNT_ID.to_string().into_bytes()),
+        ("account id varint", varint(ACCOUNT_ID)),
+    ] {
+        assert!(!contains(&all, &needle), "the {what} survived");
+    }
+    for (what, needle) in [
+        ("email", EMAIL.as_bytes().to_vec()),
+        ("resp1 token varint", varint(RESP1_TOKEN as u64)),
+        ("finished token varint", varint(FINISHED_TOKEN as u64)),
+    ] {
+        assert!(contains(&all, &needle), "the {what} was removed");
+    }
+    let login = AuthLogin::from_raw(&redacted[1]).unwrap();
+    let identity = GlyphTicket::parse(login.ticket_xml.expose()).unwrap();
+    assert_eq!(identity.account_id, 10_000_001);
+    assert_eq!(identity.email.expose(), "player@example.invalid");
+    assert_eq!(login.account_id, 10_000_001);
+    assert_eq!(pseudonyms.counts(), (1, 0, 0, 0));
+}
+
+#[test]
+fn padded_digits_read_as_the_pseudonym() {
+    use trove_codec::redact::padded_digits;
+    assert_eq!(padded_digits(10_000_001, 15), b"000000010000001");
+    assert_eq!(padded_digits(10_000_001, 8), b"10000001");
+    assert_eq!(padded_digits(10_000_001, 6), b"000000");
+}

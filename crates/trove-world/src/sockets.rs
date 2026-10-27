@@ -1,0 +1,372 @@
+//! Socketing gems (docs/gear-plan.md step 11; docs/research/gear-items.md sections 5.1 to 5.4).
+//!
+//! The gem inventory holds each class's twelve gem slots ([`crate::inventory::gem_slot`]); the
+//! slots' definitions are `prefabs/gems/meta/gem_gemuserinfo`'s (`trove_content::tables::GemSlots`).
+//! The gem window asks with two events on the gems component 0x2D6 (FACT, `FUN_140691dc0`,
+//! `FUN_140692aa0`):
+//!
+//! - `Equip (gem slot, source slot, source container)`: the authority checks the gem as the client
+//!   does ([`check`], `FUN_140691180`), moves it from the source into the active class's gem slot,
+//!   what the slot held going back to the source (`FUN_14074b710`, the inventory's move), and
+//!   recomputes the gem stats (`FUN_140690ef0`) ([`crate::Registry::socket_gem`]).
+//! - `Unequip (gem slot, gem entity, keep, target slot)`: with `keep` the authority charges the
+//!   gem's removal cost and moves it to the bag's target slot; without it the gem is destroyed
+//!   (FACT, `FUN_140692aa0`: the gem inventory's remove of the slot). troved charges nothing, the
+//!   owner's decision 5 ([`crate::Registry::unsocket_gem`]).
+//!
+//! The gem stats are [`crate::stats::Source::Gems`]: each socketed gem's 0x82 field 1 and one power
+//! rank modifier of the sum of their gem power ranks ([`gem_power_rank`]).
+
+use trove_content::tables::{Gem, GemSlot, GemTier, PowerRankTable};
+
+use crate::WorldContent;
+use crate::events::{Outgoing, SessionId, WorldEvent};
+use crate::inventory::{
+    ContainerKind, GEM_SLOTS, Inventory, InventoryRefusal, InventoryUpdate, Item, ItemData,
+    gem_slot,
+};
+use crate::moves::inventory_events;
+use crate::registry::Registry;
+use crate::stats::Restat;
+
+/// Why a gem was not socketed or removed. The client's own codes, which its window shows
+/// (FACT, `FUN_140691180`, `FUN_140312120`), come first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SocketRefusal {
+    /// 1, `$GemDialog_WrongClass`: the gem is bound to another class.
+    #[error("the gem is bound to another class")]
+    WrongClass,
+    /// 2, `$GemDialog_WrongColor`: the slot's colour is not among the gem's.
+    #[error("the slot takes another colour")]
+    WrongColour,
+    /// 3, `$GemDialog_SlotLocked`: the active class's level is below the slot's.
+    #[error("the slot is locked")]
+    SlotLocked,
+    /// 4, `$GemDialog_DuplicatePower`: another socketed gem gives the gem's ability augment.
+    #[error("another gem gives the same power")]
+    DuplicatePower,
+    /// 5, `$GemDialog_RequiresEmpoweredSlot`: the gem's tier is above the slot's range.
+    #[error("the gem needs an empowered slot")]
+    NeedsEmpoweredSlot,
+    /// 6, `$GemDialog_RequiresNormalSlot`: the gem's tier is below the slot's range.
+    #[error("the gem needs a normal slot")]
+    NeedsNormalSlot,
+    /// No gem slot of that index.
+    #[error("no such gem slot")]
+    NoSlot,
+    /// No gem where the request names one, or not the entity it names.
+    #[error("no such gem there")]
+    NoGem,
+    /// The player is in no world.
+    #[error("the player is in no world")]
+    NotInWorld,
+    /// The inventory refused the move.
+    #[error("the inventory refused: {0}")]
+    Inventory(#[from] InventoryRefusal),
+}
+
+/// The client's check of a gem `gem` of tier `tier` for gem slot `slot` (FACT, `FUN_140691180`,
+/// `FUN_140692580`, `FUN_1406923f0`, `FUN_140692490`), in its order: the slot locked below the
+/// active class's level `level` (a slot with field 3 also needs a condition, UNKNOWN, taken as
+/// met: no 103-457 slot sets it, the install), a gem bound to a class other than `class`, a colour
+/// the gem lacks, a power (ability augment) the player already has from `held` (the augments of
+/// the gems socketed in the active class's slots) unless the gem in the slot, `replaced`, gives
+/// every one of the gem's, then the tier below or above the slot's range.
+///
+/// # Errors
+///
+/// The [`SocketRefusal`] the client would show.
+pub fn check(
+    slot: &GemSlot,
+    gem: &Gem,
+    tier: i64,
+    class: i64,
+    level: i64,
+    held: &[&String],
+    replaced: &[String],
+) -> Result<(), SocketRefusal> {
+    if level < slot.unlock_level {
+        return Err(SocketRefusal::SlotLocked);
+    }
+    if gem.class != -1 && gem.class != class {
+        return Err(SocketRefusal::WrongClass);
+    }
+    if slot.colour != -1 && !gem.colours.contains(&slot.colour) {
+        return Err(SocketRefusal::WrongColour);
+    }
+    let duplicate = gem.augments.iter().any(|augment| held.contains(&augment));
+    let same = !replaced.is_empty() && gem.augments.iter().all(|a| replaced.contains(a));
+    if duplicate && !same {
+        return Err(SocketRefusal::DuplicatePower);
+    }
+    if tier < slot.min_tier {
+        return Err(SocketRefusal::NeedsNormalSlot);
+    }
+    if tier > slot.max_tier {
+        return Err(SocketRefusal::NeedsEmpoweredSlot);
+    }
+    Ok(())
+}
+
+/// A gem's power rank (FACT, `FUN_140682b00` through `FUN_140682bd0`, with `FUN_1407ddde0`, in
+/// the client's arithmetic): with `PR[n]` the power rank of the tier record's field 4, field `n`
+/// ([`GemTier::power_rank_keys`]: 0 `Stat`, 1 `StatUpgradeMin`, 2 `StatUpgradeMax`, 3
+/// `StatUpgradeFixed`, 4 the tier's own key), `PR[4]`, plus per stat roll (0x2D2 field 5's
+/// entries, one per modifier) `PR[0]` and per float of its list, each 1.0 for a level step troved
+/// gives it, `PR[1] + (PR[2] − PR[1]) × the float` (a negative float `PR[3]` instead), the running
+/// sum truncated after each roll; the whole times 0x2D2 field 10 + 1, which troved leaves at 0.
+/// `steps` holds each roll's number of level steps. OBSERVED on the rig (2026-10-27, gdb at
+/// `FUN_1407ddde0`): the record's keys sit at +0x68, +0x98, +0xC8, +0xF8 and +0x128 as fields 4,
+/// 0, 1, 2 and 3, and a tier-3 gem of three rolls and one step counted 21, `PR[1] + (PR[2] −
+/// PR[1])`, as the gem window showed.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, steps: &[i64]) -> i64 {
+    let pr = |n: usize| ranks.get(tier.power_rank_keys[n]) as i32;
+    let mut rolls: i32 = 0;
+    for &count in steps {
+        rolls = rolls.wrapping_add(pr(0));
+        let mut part = 0.0_f32;
+        for _ in 0..count.max(0) {
+            let x = 1.0_f32;
+            part += (pr(2) - pr(1)) as f32 * x + pr(1) as f32;
+        }
+        rolls = (rolls as f32 + part) as i32;
+    }
+    let total = pr(4).wrapping_add(rolls);
+    i64::from((total as f32 * 1.0) as i32)
+}
+
+/// The power rank of the socketed gem `item` ([`gem_power_rank`]): its own tier and rolls, else
+/// its prefab's tier without rolls; 0 for a tier the game lacks.
+#[must_use]
+pub fn item_power_rank(item: &Item, content: &WorldContent) -> i64 {
+    let (tier, steps) = match &item.data {
+        ItemData::Gem(gem) => {
+            let steps: Vec<i64> = (0..gem.stats.len())
+                .map(|i| gem.steps.get(i).copied().unwrap_or_default())
+                .collect();
+            (gem.tier, steps)
+        }
+        _ => (
+            content
+                .items
+                .get(&item.prefab)
+                .and_then(|def| def.gem.as_ref())
+                .map_or(0, |gem| gem.tier),
+            Vec::new(),
+        ),
+    };
+    content.gem_tiers.get(tier).map_or(0, |record| {
+        gem_power_rank(record, &content.power_ranks, &steps)
+    })
+}
+
+/// The gems socketed in the slots of class block `block` (the class's number), by slot index.
+pub fn socketed(inventory: &Inventory, block: usize) -> impl Iterator<Item = (usize, &Item)> {
+    let container = inventory.container(ContainerKind::Gems);
+    (0..GEM_SLOTS).filter_map(move |index| {
+        let at = gem_slot(block, index)?;
+        Some((index, &container?.get(at)?.item))
+    })
+}
+
+/// The ability augments of the gem `item`.
+fn augments<'a>(item: &Item, content: &'a WorldContent) -> &'a [String] {
+    content
+        .items
+        .get(&item.prefab)
+        .and_then(|def| def.gem.as_ref())
+        .map_or(&[], |gem| gem.augments.as_slice())
+}
+
+impl Registry {
+    /// `Equip (gem slot, source slot, source container)` on the gems component (module docs): the
+    /// gem in `source_slot` of the container of registry index `source` goes, checked as the
+    /// client checks it ([`check`]), into the active class's gem slot `index`, what that held
+    /// going back to the source; every player present is told the change and the stats it made
+    /// ([`WorldEvent::EquipmentChanged`]), the player its power rank when it changed.
+    ///
+    /// # Errors
+    ///
+    /// The [`SocketRefusal`] why nothing changed.
+    pub fn socket_gem(
+        &mut self,
+        session: SessionId,
+        index: i64,
+        source_slot: i64,
+        source: i64,
+    ) -> Result<Vec<Outgoing>, SocketRefusal> {
+        let player = self.player(session).ok_or(SocketRefusal::NotInWorld)?;
+        let content = self.content().clone();
+        let index = usize::try_from(index).map_err(|_| SocketRefusal::NoSlot)?;
+        let slot = content.gem_slots.get(index).ok_or(SocketRefusal::NoSlot)?;
+        let kind = u32::try_from(source)
+            .ok()
+            .and_then(ContainerKind::from_index)
+            .filter(|kind| *kind != ContainerKind::Gems)
+            .ok_or(SocketRefusal::NoGem)?;
+        let from = usize::try_from(source_slot).map_err(|_| SocketRefusal::NoGem)?;
+        let held = player
+            .inventory
+            .container(kind)
+            .and_then(|container| container.get(from))
+            .ok_or(SocketRefusal::NoGem)?;
+        let gem = content
+            .items
+            .get(&held.item.prefab)
+            .and_then(|def| def.gem.as_ref())
+            .ok_or(SocketRefusal::NoGem)?;
+        let tier = match &held.item.data {
+            ItemData::Gem(data) => data.tier,
+            _ => gem.tier,
+        };
+        let block = self.class_block(player.class);
+        let class = i64::try_from(block).unwrap_or(-1);
+        let level = i64::from(
+            player
+                .progress
+                .get(&player.class)
+                .copied()
+                .unwrap_or_default()
+                .level,
+        );
+        let replaced: Vec<String> = socketed(&player.inventory, block)
+            .find(|(at, _)| *at == index)
+            .map(|(_, item)| augments(item, &content).to_vec())
+            .unwrap_or_default();
+        let held_augments: Vec<&String> = socketed(&player.inventory, block)
+            .flat_map(|(_, item)| augments(item, &content))
+            .collect();
+        check(slot, gem, tier, class, level, &held_augments, &replaced)?;
+        let target = gem_slot(block, index).ok_or(SocketRefusal::NoSlot)?;
+        let account = player.account;
+        let ids = self.entity_ids().clone();
+        let player = self.player_mut(session).ok_or(SocketRefusal::NotInWorld)?;
+        let update =
+            player
+                .inventory
+                .move_across((kind, from), (ContainerKind::Gems, target), 1, &ids)?;
+        let quick = self.quick_slots_of(session, &update);
+        self.note_inventory(account, &update, quick);
+        Ok(self.gem_outcome(session, update))
+    }
+
+    /// `Unequip (gem slot, gem entity, keep, target slot)` on the gems component (module docs):
+    /// the gem `gem` in the active class's gem slot `index` goes to the bag, into `target` when
+    /// that slot is free, else anywhere the bag has room, free of cost (the owner's decision 5),
+    /// or, without `keep`, is destroyed, as officially. Every player present is told, as for
+    /// [`Registry::socket_gem`].
+    ///
+    /// # Errors
+    ///
+    /// The [`SocketRefusal`] why nothing changed.
+    pub fn unsocket_gem(
+        &mut self,
+        session: SessionId,
+        index: i64,
+        gem: i64,
+        keep: bool,
+        target: i64,
+    ) -> Result<Vec<Outgoing>, SocketRefusal> {
+        let player = self.player(session).ok_or(SocketRefusal::NotInWorld)?;
+        let index = usize::try_from(index)
+            .ok()
+            .filter(|&index| index < GEM_SLOTS)
+            .ok_or(SocketRefusal::NoSlot)?;
+        let block = self.class_block(player.class);
+        let at = gem_slot(block, index).ok_or(SocketRefusal::NoSlot)?;
+        let held = player
+            .inventory
+            .container(ContainerKind::Gems)
+            .and_then(|container| container.get(at))
+            .filter(|held| i64::try_from(held.item.id.0).ok() == Some(gem))
+            .ok_or(SocketRefusal::NoGem)?;
+        let free = usize::try_from(target).ok().filter(|&slot| {
+            player
+                .inventory
+                .container(ContainerKind::Adventure)
+                .is_some_and(|bag| bag.valid(slot) && bag.get(slot).is_none())
+        });
+        let count = held.count;
+        let account = player.account;
+        let items = self.content().items.clone();
+        let ids = self.entity_ids().clone();
+        let player = self.player_mut(session).ok_or(SocketRefusal::NotInWorld)?;
+        let update = match (keep, free) {
+            (false, _) => player.inventory.take(ContainerKind::Gems, at, count)?,
+            (true, Some(slot)) => player.inventory.move_across(
+                (ContainerKind::Gems, at),
+                (ContainerKind::Adventure, slot),
+                count,
+                &ids,
+            )?,
+            (true, None) => {
+                player
+                    .inventory
+                    .return_to_bag(ContainerKind::Gems, at, &items, &ids)?
+            }
+        };
+        let quick = self.quick_slots_of(session, &update);
+        self.note_inventory(account, &update, quick);
+        Ok(self.gem_outcome(session, update))
+    }
+
+    /// What a change of `session`'s player's gems, `update`, tells the players present: one
+    /// [`WorldEvent::EquipmentChanged`] each, without bindings, with the gems' stats
+    /// ([`crate::stats::Source::Gems`]), then the player's power rank when it changed; a change
+    /// of nothing tells nothing.
+    fn gem_outcome(&mut self, session: SessionId, update: InventoryUpdate) -> Vec<Outgoing> {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let Some(entity) = instance.player_state(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let others: Vec<SessionId> = instance.sessions().filter(|&to| to != session).collect();
+        let (stats, power_rank) = self.restat_change(
+            session,
+            Restat {
+                class: false,
+                equipment: true,
+            },
+        );
+        if stats.is_empty() {
+            return inventory_events(session, entity, update, others);
+        }
+        let shown = update.for_others();
+        let mut events = vec![Outgoing::new(
+            session,
+            WorldEvent::EquipmentChanged {
+                player: entity,
+                update,
+                bindings: Vec::new(),
+                stats: stats.clone(),
+            },
+        )];
+        events.extend(others.into_iter().map(|to| {
+            Outgoing::new(
+                to,
+                WorldEvent::EquipmentChanged {
+                    player: entity,
+                    update: shown.clone(),
+                    bindings: Vec::new(),
+                    stats: stats.clone(),
+                },
+            )
+        }));
+        if let Some(power_rank) = power_rank {
+            events.push(Outgoing::new(
+                session,
+                WorldEvent::PowerRankChanged {
+                    player: entity,
+                    power_rank,
+                },
+            ));
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests;

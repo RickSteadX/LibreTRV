@@ -108,7 +108,7 @@ pub(super) async fn serve(
         () = shared.shutdown.cancelled() => return,
     }
     let entry = instance.entry(&grant.session, grant.entity);
-    let mut map_data = instance.entry.map_data_messages(&entry);
+    let mut map_data = instance.current_entry().map_data_messages(&entry);
     // The hub's columns go out in the variant its protection switch puts in force, which the
     // world host knows and records for the player's join; an adventure world's are its model's
     // (module docs).
@@ -119,7 +119,7 @@ pub(super) async fn serve(
             EntityId(grant.entity),
             map_data,
             ENTRY_MAP_DATA_WAIT,
-            || instance.entry.map_data_messages(&entry),
+            || instance.current_entry().map_data_messages(&entry),
         );
         map_data = tokio::select! {
             made = made => match made {

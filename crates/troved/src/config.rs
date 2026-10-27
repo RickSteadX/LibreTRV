@@ -141,6 +141,13 @@ pub struct WorldConfig {
     /// shown themselves on the real client.
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
+    /// A folder of dungeon kits (docs/research/w11-dungeons.md): its subfolders, each a
+    /// `.dungeon` file with its piece blueprints. The adventure worlds place the kits of their
+    /// biomes. The folder is read as untrusted data, within limits, and nothing in it runs.
+    /// Absent (the default), the worlds hold troved's own lairs, made from the install's
+    /// blueprints.
+    #[serde(default)]
+    pub dungeons: Option<PathBuf>,
     /// A product-book file written by `trovecap product-books`
     /// ([`crate::world::content::ProductBooks`]): read and checked, but no longer used for
     /// answers. The store sells the class page troved builds from its class table, with or without
@@ -856,6 +863,16 @@ impl Config {
             );
         }
         if world
+            .dungeons
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.dungeons",
+                "must name a folder of dungeon kits, or be left out",
+            );
+        }
+        if world
             .product_books
             .as_ref()
             .is_some_and(|path| path.as_os_str().is_empty())
@@ -1431,6 +1448,18 @@ admin:
         assert!(parse(&lan).is_ok());
         let text = MINIMAL.replace("world:\n", "world:\n  spawn_templates: ''\n");
         assert_eq!(issue_keys(&text), ["world.spawn_templates"]);
+    }
+
+    #[test]
+    fn dungeons_name_a_folder() {
+        assert_eq!(parse(MINIMAL).unwrap().world.dungeons, None);
+        let text = MINIMAL.replace("world:\n", "world:\n  dungeons: /srv/troveps/dungeons\n");
+        assert_eq!(
+            parse(&text).unwrap().world.dungeons,
+            Some(PathBuf::from("/srv/troveps/dungeons"))
+        );
+        let text = MINIMAL.replace("world:\n", "world:\n  dungeons: ''\n");
+        assert_eq!(issue_keys(&text), ["world.dungeons"]);
     }
 
     #[test]

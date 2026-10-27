@@ -82,8 +82,10 @@ fn check_birth(birth: &Birth, mob: &protocol::Mob) {
         .and_then(|c| c.patch(0, 0))
         .expect("a delta of the slots");
     assert_eq!(slots.count, 16);
-    let [(0, Change::Update(Val::Obj(slot)))] = &slots.entries[..] else {
-        panic!("slot 0 alone: {:?}", slots.entries);
+    // Slot 0 its attack; a mob of several ability sequences has its others after it
+    // (trove_world::BossMove).
+    let Some((0, Change::Update(Val::Obj(slot)))) = slots.entries.first() else {
+        panic!("slot 0 first: {:?}", slots.entries);
     };
     let ability = i64::try_from(birth.entity + 1).unwrap();
     let Some(Val::Prefab { path, id, .. }) = slot.get(0, 0) else {
@@ -136,8 +138,14 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         help,
         "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
-         !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count]. !spawn takes fae, \
-         spider, tortoise, tortoise_small, hoppet, howlug, trex, firefly."
+         !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], !drop <prefab> [count]. \
+         !spawn takes fae, \
+         spider, tortoise, tortoise_small, hoppet, howlug, trex, firefly, boss_highlands, \
+         boss_peaceful, boss_undead, boss_fae, boss_frontier, boss_tundra, boss_candy, \
+         boss_dragon, boss_radiant, boss_dino, boss_giantlands, mushroom, skeleton, ladybug, bee, \
+         skeleton_knight, skeleton_noble, wildfae, wildfae_fighter, fae_spider, scarab, frostfae, \
+         icebeetle, tundra_bee, candy_beetle, candy_bee, lava_skeleton, firebug, radiant_fae, \
+         crystal_spider, trog, jade_beetle, viking_skeleton."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -227,7 +235,12 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         (
             "!spawn nobody",
             "Nothing is called nobody; !spawn takes fae, spider, tortoise, tortoise_small, \
-             hoppet, howlug, trex, firefly.",
+             hoppet, howlug, trex, firefly, boss_highlands, boss_peaceful, boss_undead, \
+             boss_fae, boss_frontier, boss_tundra, boss_candy, boss_dragon, boss_radiant, \
+             boss_dino, boss_giantlands, mushroom, skeleton, ladybug, bee, skeleton_knight, \
+             skeleton_noble, wildfae, wildfae_fighter, fae_spider, scarab, frostfae, icebeetle, \
+             tundra_bee, candy_beetle, candy_bee, lava_skeleton, firebug, radiant_fae, \
+             crystal_spider, trog, jade_beetle, viking_skeleton.",
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),
@@ -549,6 +562,12 @@ async fn the_installs_mobs_are_born_well_formed() {
             mob.name
         );
         spawned += 1;
+        // Gone again before the next kind: the world keeps at most 64 mobs, and a shooter's
+        // bullets would come between the next births.
+        command(&mut admin.as_conn, "!despawn").await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        watcher.world.drain().await;
+        admin.world.drain().await;
     }
     assert_eq!(spawned, protocol::mobs().len(), "every mob is born");
     let removed = command(&mut admin.as_conn, "!despawn").await;
@@ -712,6 +731,13 @@ async fn kill_a_fae(
     use trove_codec::Blob;
     use troved::world::net_event::{self, Param};
 
+    // The client has loaded the world (its first MovementUpdate): the fae may fight it, and
+    // so stays beside it.
+    admin
+        .world
+        .send(&movement_update(admin.entity, [63.5, 85.0, 64.5], 1.0))
+        .await;
+    expect_confirm(&mut admin.world, admin.entity).await;
     assert!(
         command(&mut admin.as_conn, "!spawn fae")
             .await
@@ -776,4 +802,129 @@ async fn a_kill_grants_experience_that_the_next_entry_keeps() {
     let mut again = enter(&harness, ADMIN, EMAIL_A, 2).await;
     let (_, update) = kill_a_fae(&mut again).await;
     assert_eq!(class_xp(&update), Some(12));
+}
+
+/// `!drop` and the pick-up (docs/gear-plan.md step 13): a made-up sword drops as a cube that
+/// waits; the admin's `Loot (cube)` makes it fly to the admin, the bag gets the sword and the
+/// "+n" notice follows; a potion's cube collects itself at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_sword_waits_for_its_loot_and_a_potion_collects_itself() {
+    use trove_content::tables::{Gear, ItemCatalog, ItemDef};
+    use trove_world::WorldContent;
+
+    const SWORD: &str = "equipment/zq_sword";
+    const POTION: &str = "item/zq_potion";
+    let items = ItemCatalog::from_items(vec![
+        ItemDef {
+            category: "Equipment".into(),
+            name_key: "$zq_sword_name".into(),
+            gear: Some(Gear {
+                level_requirement: 0,
+                upgrades: 0,
+                level: 0,
+                rolls: Vec::new(),
+                effects: String::new(),
+            }),
+            ..ItemDef::new(SWORD)
+        },
+        ItemDef {
+            category: "Items".into(),
+            stackable: true,
+            name_key: "$zq_potion_name".into(),
+            ..ItemDef::new(POTION)
+        },
+    ]);
+    let content: Arc<WorldContent> =
+        Arc::new(Arc::unwrap_or_clone(troved::world::tables::placeholder()).with_items(items));
+    let harness = Harness::start_with(Options {
+        chat_accounts: vec![ADMIN_ACCOUNT],
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    let own = admin.entity;
+
+    // The cube of a loot spawn: its entity and its own section's field 7 (collects itself).
+    let cube_spawn = |message: &trove_codec::RawMessage| -> Option<(u64, bool)> {
+        (message.type_id == wire::WorldSpawnEntity::TYPE_ID).then_some(())?;
+        let blob = message.field(1)?.value.as_bytes()?;
+        (blob.first() == Some(&protocol::LOOT_KIND_BYTE)).then_some(())?;
+        let entity = trove_content::binfab::parse_entity(blob).ok()?;
+        let section = trove_content::binfab::parse_sections(entity.component(0x00)?);
+        let collects =
+            section.sections.get(1)?.get(7) == Some(&trove_content::binfab::Value::Varint(2));
+        Some((u64::try_from(entity.id).ok()?, collects))
+    };
+
+    assert_eq!(
+        command(&mut admin.as_conn, &format!("!drop {SWORD}")).await,
+        format!("Dropped 1 of {SWORD}; loot it to pick it up.")
+    );
+    let (cube, collects) = loop {
+        let message = admin.world.next().await;
+        if let Some(found) = cube_spawn(&message) {
+            break found;
+        }
+    };
+    assert!(!collects, "a sword waits for its owner's loot");
+    // Loot (cube): the cube's collection by the admin, then its bag's change and the notice.
+    let loot = wire::WorldNetEvent {
+        entity_id: own,
+        params: trove_codec::Blob::new(
+            "NetEventParams",
+            troved::world::net_event::encode_params(&[troved::world::net_event::Param::Int64(
+                i64::try_from(cube).unwrap(),
+            )]),
+        ),
+        event_name: "Loot".to_owned(),
+        ..Default::default()
+    }
+    .to_raw();
+    admin.world.send(&loot).await;
+    let mut collected = false;
+    let mut bag = false;
+    let mut noticed = false;
+    while !(collected && bag && noticed) {
+        let message = admin.world.next().await;
+        let entity = message.field(0).and_then(|f| f.value.as_int());
+        if message.type_id == wire::WorldEntityUpdate::TYPE_ID {
+            let Some(run) = message.field(1).and_then(|f| f.value.as_bytes()) else {
+                continue;
+            };
+            let Ok(update) = UpdateView::parse_lenient(run) else {
+                continue;
+            };
+            if entity == Some(i128::from(cube)) && update.component(0x00).is_some() {
+                collected = true;
+            }
+            if entity == Some(i128::from(own)) && update.component(0x196).is_some() {
+                assert!(collected, "the bag's change after the cube's collection");
+                bag = true;
+            }
+        } else if message.type_id == wire::WorldNetEvent::TYPE_ID {
+            let event = wire::WorldNetEvent::from_raw(&message).unwrap();
+            if event.event_name == protocol::QUEUED_TEXT {
+                noticed = true;
+            }
+        }
+    }
+    // A potion collects itself: its cube flies at once.
+    assert_eq!(
+        command(&mut admin.as_conn, &format!("!drop {POTION} 3")).await,
+        format!("Dropped 3 of {POTION}.")
+    );
+    let (_, collects) = loop {
+        let message = admin.world.next().await;
+        if let Some(found) = cube_spawn(&message) {
+            break found;
+        }
+    };
+    assert!(collects);
+    // Nothing is left to loot: a Loot (0) changes nothing and the world stays quiet of cubes.
+    assert_eq!(
+        command(&mut admin.as_conn, "!drop item/zq_nothing").await,
+        "The game has no item item/zq_nothing."
+    );
 }

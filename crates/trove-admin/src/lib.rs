@@ -22,6 +22,7 @@
 
 pub mod access;
 pub mod client;
+pub mod grants;
 pub mod request;
 pub mod results;
 pub mod server;
@@ -30,24 +31,33 @@ pub mod wire;
 
 pub use access::{Access, AccessPolicy};
 pub use client::{AdminClient, ClientError};
+pub use grants::{
+    GearType, GemAbility, GemElement, GemShorthand, GemSize, MAX_GEM_ABILITY_CHARS, RARITY_NAMES,
+    StatGiven, StatName, parse_rarity,
+};
 pub use request::{
-    AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AccountResetProfileParams,
-    AllowPendingParams, AuditTailParams, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX,
-    GearGrantParams, GemGrantParams, ImportApplyParams, ImportSkipParams, InventoryGrantParams,
-    InventoryRemoveParams, METHODS, PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS,
-    PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX, PUPPET_WANDER_MAX, PuppetActParams, PuppetAction,
+    AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AccountPrivilegeParams,
+    AccountResetProfileParams, AllowPendingParams, AuditTailParams, CLASS_LEVEL_MAX,
+    CollectionListParams, CollectionParams, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX,
+    GIVEN_STATS_MAX, GRANT_MAX, GearGrantParams, GemGrantParams, ITEM_SEARCH_MAX,
+    ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams,
+    ItemSearchKind, ItemSearchParams, KIT_NAME_MAX, LevelSetParams, MASTERY_GRANT_MAX,
+    MASTERY_LEVEL_MAX, METHODS, MOB_SPAWN_MAX, MasteryGrantParams, MasterySetParams,
+    MobSpawnParams, PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX,
+    PUPPET_SPAWN_MAX, PUPPET_WANDER_MAX, PrivilegeName, PuppetActParams, PuppetAction,
     PuppetAddParams, PuppetParams, RARITY_MAX, Request, WORLD_TIER_MAX, WorldAssignParams,
-    WorldCreateParams, WorldParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
-    WorldResetParams, WorldTpParams, WorldUnprotectParams,
+    WorldCreateParams, WorldDungeonPlaceParams, WorldParams, WorldPlaceObjectParams,
+    WorldProtectParams, WorldProtectionParams, WorldPvpParams, WorldRegenParams, WorldResetParams,
+    WorldTpParams, WorldUnprotectParams, WorldZoneParams, XP_GRANT_MAX, XpGrantParams,
 };
 pub use server::{
     Actor, AdminBackend, DEFAULT_SOCKET_PATH, SOCKET_MODE, bind_admin_socket, serve, to_result,
 };
 pub use types::{
-    Aabb, AccountId, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName,
-    DisplayName, Emote, EntityRef, GlyphAccountId, ImportState, InvalidValue, MAX_CHAT_CHARS,
-    MAX_CLASS_NAME_CHARS, MAX_MOB_NAME_CHARS, MAX_PREFAB_CHARS, MAX_STYLE_CHARS, MergeMode,
-    MobName, PendingToken, PrefabPath, StyleName, Timestamp, WorldId, WorldKind, WorldName,
-    WorldRef,
+    Aabb, AccountId, AccountRef, AreaId, ChatChannel, ChatText, ClassName, CollectionKindName,
+    ContainerName, DisplayName, Emote, EntityRef, GlyphAccountId, ImportState, InvalidValue,
+    ItemQuery, MAX_CHAT_CHARS, MAX_CLASS_NAME_CHARS, MAX_ITEM_QUERY_CHARS, MAX_MOB_NAME_CHARS,
+    MAX_PREFAB_CHARS, MAX_STYLE_CHARS, MergeMode, MobName, PendingToken, PrefabPath, StyleName,
+    Timestamp, WorldId, WorldKind, WorldName, WorldRef,
 };
 pub use wire::{AdminError, MAX_LINE_BYTES, Response};

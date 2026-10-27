@@ -9,21 +9,71 @@ use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use trove_admin::{
-    AUDIT_TAIL_MAX, AccountRef, AreaId, ChatChannel, ChatText, ClassName, ContainerName,
-    DEFAULT_SOCKET_PATH, DisplayName, Emote, EntityRef, GEAR_LEVEL_MAX, GEM_LEVEL_MAX,
-    GEM_TIER_MAX, GRANT_MAX, GlyphAccountId, InvalidValue, MergeMode, MobName, PUPPET_SPAWN_MAX,
-    PendingToken, PrefabPath, PuppetAction, RARITY_MAX, StyleName, WorldKind, WorldName, WorldRef,
+    AUDIT_TAIL_MAX, AccountRef, AreaId, CLASS_LEVEL_MAX, ChatChannel, ChatText, ClassName,
+    CollectionKindName, ContainerName, DEFAULT_SOCKET_PATH, DisplayName, Emote, EntityRef,
+    GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType, GlyphAccountId,
+    ITEM_SEARCH_MAX, InvalidValue, ItemQuery, ItemSearchKind, MASTERY_GRANT_MAX, MASTERY_LEVEL_MAX,
+    MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PrefabPath, PuppetAction, StatGiven,
+    StyleName, WorldKind, WorldName, WorldRef, XP_GRANT_MAX, parse_rarity,
 };
 
-const AFTER_HELP: &str = "\
+/// The help's word on ITEM, for the top level and each command that takes an item.
+macro_rules! item_help {
+    () => {
+        "\
+ITEM is an item's prefab path below prefabs/ without the extension (placeable/block/primal/yellow),
+taken as it is, or else words of its name or prefab, quoted if more than one ('party hat',
+hat_party), matched without regard to case: one match is taken at once, as is the one exact match
+(the whole name or prefab); several exact matches, or else up to 30 matches, give a numbered list
+to choose from on a terminal, and are an error that lists them otherwise. `item find` shows what
+words match."
+    };
+}
+
+/// The help's word on the gear and gem grants.
+macro_rules! grants_help {
+    () => {
+        "\
+GRANTS of gear and gems take what is given and roll the rest by the game's rules, which troved
+checks what is given against, saying why when it refuses. A piece: its rarity (a loot piece's;
+any other piece exists at its own), its level 0 to 5, its stats and, for a random piece, its style
+(from the loot pool of its type; a piece named keeps its own look unless --style). Its stats: the
+primary first, light second from Crystal on, then the secondary stats, as many as the rarity
+drops with (0 Common, 1 Uncommon and Rare, 2 Epic to Crystal, 3 Mystic; 1 a ring) or up to 3 when
+more are given, each from its type's groups. A gem: its element, size, ability and tier, its
+level, and its tier's number of stats, drawn by weight from those its prefab names. STAT is NAME
+or NAME=AMOUNT, the amount within the stat's range at that rarity and level (troved's ranges for
+gear, the install's for gems): physical_damage, magic_damage, maximum_health,
+maximum_health_percent (0.2 is 20 %), health_regen, energy_regen, stability, critical_hit,
+movement_speed, jump, magic_find, lasermancy, attack_speed, critical_damage, light; also
+physical, magic, health, health_percent, crit, crit_damage."
+    };
+}
+
+const AFTER_HELP: &str = concat!(
+    "\
 ACCOUNT is a local account id (3, or '#3' quoted for the shell) or, failing that, the account's
 display name (matched without regard to case; quote it if it has spaces), WORLD a world id or name,
-PUPPET a puppet id from `puppet add` or `puppet list`, PREFAB an item's prefab path below prefabs/
-without the extension (placeable/block/primal/yellow), CONTAINER one of bag, build, class, currency,
+PUPPET a puppet id from `puppet add` or `puppet list`, CONTAINER one of bag, build, class, currency,
 geode, discovery, modules, gems, chest1 to chest6, deleted, overflow.
 
+",
+    item_help!(),
+    "
+
+",
+    grants_help!(),
+    "
+
 Exit codes: 0 success, 1 RPC error or import apply not confirmed, 2 usage error,
-3 cannot connect to troved.";
+3 cannot connect to troved."
+);
+
+/// The help of the commands that take an item.
+const ITEM_HELP: &str = item_help!();
+
+/// The help of the gear and gem grants.
+const GRANT_HELP: &str = concat!(item_help!(), "\n\n", grants_help!());
 
 /// Admin CLI for troved: account allow-list, profile re-import, worlds, protected areas, test
 /// puppets and the audit log.
@@ -75,6 +125,22 @@ pub enum Command {
     /// Give a player gems.
     #[command(subcommand)]
     Gem(GemCommand),
+    /// Give a player's class experience (a player in a world sees it as a kill's).
+    #[command(subcommand)]
+    Xp(XpCommand),
+    /// Set a player's class level (a player in a world sees it as a level up, or the level go
+    /// down).
+    #[command(subcommand)]
+    Level(LevelCommand),
+    /// Give a player Trove mastery experience or set its mastery level (a player in a world sees
+    /// it at once, its power rank with it).
+    #[command(subcommand)]
+    Mastery(MasteryCommand),
+    /// Give back or take away a player's collectables (mounts, wings, flasks, ...; every player
+    /// owns all of them until taken away), or list what it owns; a player in a world sees its
+    /// collections, bar and power rank change at once.
+    #[command(subcommand)]
+    Collection(CollectionCommand),
     /// Read the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -84,13 +150,14 @@ pub enum Command {
 #[derive(Debug, Subcommand)]
 pub enum ItemCommand {
     /// Give a player items, into the container their category names, all or nothing.
+    #[command(after_help = ITEM_HELP)]
     Grant {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The item's prefab.
-        #[arg(value_parser = quiet::<PrefabPath>())]
-        prefab: PrefabPath,
+        /// The item: its prefab, or words of its name (see ITEM below).
+        #[arg(value_name = "ITEM", value_parser = quiet::<ItemQuery>())]
+        item: ItemQuery,
         /// How many.
         #[arg(
             default_value_t = 1,
@@ -118,51 +185,241 @@ pub enum ItemCommand {
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
     },
+    /// List the items words of a name or prefab match, exact ones first.
+    #[command(after_help = ITEM_HELP)]
+    Find {
+        /// The words, quoted if more than one.
+        #[arg(value_name = "WORDS", value_parser = quiet::<ItemQuery>())]
+        query: ItemQuery,
+        /// Only items of this kind.
+        #[arg(long, value_enum, default_value_t = ItemKindArg::Any)]
+        kind: ItemKindArg,
+        /// At most this many.
+        #[arg(
+            long,
+            value_name = "N",
+            default_value_t = 50,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(ITEM_SEARCH_MAX))
+        )]
+        limit: u32,
+    },
+}
+
+/// The kinds of items `item find` looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ItemKindArg {
+    /// Every item.
+    Any,
+    /// Gear `gear grant` rolls.
+    Gear,
+    /// Gems.
+    Gem,
+    /// What a player equips.
+    Equipment,
+    /// What a player's bags hold, which `item grant` gives.
+    Holdable,
+}
+
+impl From<ItemKindArg> for ItemSearchKind {
+    fn from(kind: ItemKindArg) -> Self {
+        match kind {
+            ItemKindArg::Any => Self::Any,
+            ItemKindArg::Gear => Self::Gear,
+            ItemKindArg::Gem => Self::Gem,
+            ItemKindArg::Equipment => Self::Equipment,
+            ItemKindArg::Holdable => Self::Holdable,
+        }
+    }
+}
+
+/// `xp` verbs.
+#[derive(Debug, Subcommand)]
+pub enum XpCommand {
+    /// Give a class experience, its levels gained as a kill's are, none kept past level 30.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// How much experience.
+        #[arg(value_parser = clap::value_parser!(u32).range(1..=i64::from(XP_GRANT_MAX)))]
+        amount: u32,
+        /// The class, by its file stem (knight, gunslinger, ...); the active class without it.
+        #[arg(long, value_name = "NAME", value_parser = quiet::<ClassName>())]
+        class: Option<ClassName>,
+    },
+}
+
+/// `level` verbs.
+#[derive(Debug, Subcommand)]
+pub enum LevelCommand {
+    /// Set a class to a level, up or down, with no experience into it.
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The level, 1 to 30.
+        #[arg(value_parser = clap::value_parser!(u32).range(1..=i64::from(CLASS_LEVEL_MAX)))]
+        level: u32,
+        /// The class, by its file stem (knight, gunslinger, ...); the active class without it.
+        #[arg(long, value_name = "NAME", value_parser = quiet::<ClassName>())]
+        class: Option<ClassName>,
+    },
+}
+
+/// `collection` verbs. KIND is one of mount, magrider, flask, wings, tome, boat, sail,
+/// fishing_pole, emblem, badge, aura.
+#[derive(Debug, Subcommand)]
+pub enum CollectionCommand {
+    /// Give back a collectable taken away, or with --kind alone every one of the kind.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The collectable, by its prefab path below prefabs/ (collections/mount/...).
+        #[arg(value_parser = quiet::<PrefabPath>())]
+        prefab: Option<PrefabPath>,
+        /// The kind: every collectable of it without PREFAB.
+        #[arg(long, value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
+        kind: Option<CollectionKindName>,
+    },
+    /// Take a collectable away, or with --kind alone every one of the kind; one on the bar leaves
+    /// its slot empty.
+    Remove {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The collectable, by its prefab path below prefabs/ (collections/mount/...).
+        #[arg(value_parser = quiet::<PrefabPath>())]
+        prefab: Option<PrefabPath>,
+        /// The kind: every collectable of it without PREFAB.
+        #[arg(long, value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
+        kind: Option<CollectionKindName>,
+    },
+    /// What the player owns of each kind, or of one.
+    List {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// One kind.
+        #[arg(long, value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
+        kind: Option<CollectionKindName>,
+    },
+}
+
+/// `mastery` verbs.
+#[derive(Debug, Subcommand)]
+pub enum MasteryCommand {
+    /// Give Trove mastery experience, its levels gained in turn by the game's mastery track.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// How much experience.
+        #[arg(value_parser = clap::value_parser!(u32).range(1..=i64::from(MASTERY_GRANT_MAX)))]
+        amount: u32,
+    },
+    /// Set the Trove mastery level, up or down, with no experience into it (0: no mastery).
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The level, 0 to 1000.
+        #[arg(value_parser = clap::value_parser!(u32).range(0..=i64::from(MASTERY_LEVEL_MAX)))]
+        level: u32,
+    },
 }
 
 /// `gear` verbs.
 #[derive(Debug, Subcommand)]
 pub enum GearCommand {
-    /// Give a player a piece of gear rolled at a rarity and a level (troved's ranges).
+    /// Give a player a piece of gear, the one named or a random loot piece; what is left out is
+    /// rolled by the game's rules (see GRANTS below).
+    #[command(after_help = GRANT_HELP)]
     Grant {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The equipment prefab.
-        #[arg(value_parser = quiet::<PrefabPath>())]
-        prefab: PrefabPath,
-        /// The rarity: 0 Common, 1 Uncommon, 2 Rare, 3 Epic, 4 Legendary, 5 Relic, 6
-        /// Resplendent, 7 to 11 Shadow1 to 5, 12 to 21 Radiant and Stellar, 22 to 26 Crystal,
-        /// 27 to 31 Mystic.
+        /// The piece: its prefab, or words of its name (see ITEM below); left out with --random.
         #[arg(
-            long,
-            value_name = "R",
-            value_parser = clap::value_parser!(u32).range(0..=i64::from(RARITY_MAX))
+            value_name = "ITEM",
+            value_parser = quiet::<ItemQuery>(),
+            required_unless_present = "random",
+            conflicts_with = "random"
         )]
-        rarity: u32,
-        /// The level.
+        item: Option<ItemQuery>,
+        /// A random loot piece instead, of --type when given.
+        #[arg(long)]
+        random: bool,
+        /// The random piece's type: hat, face, melee (sword), pistol (gun), staff, bow, spear or
+        /// fist.
+        #[arg(
+            long = "type",
+            value_name = "TYPE",
+            conflicts_with = "item",
+            value_parser = quiet::<GearType>()
+        )]
+        item_type: Option<GearType>,
+        /// The rarity, 0 to 31 or its name (common, uncommon, rare, epic, legendary, relic,
+        /// resplendent, shadow1 to 5, radiant1 to 5, stellar1 to 5, crystal1 to 5, mystic1 to 5).
+        #[arg(long, value_name = "R", value_parser = quiet::<Rarity>())]
+        rarity: Option<Rarity>,
+        /// The level, 0 to 5.
         #[arg(
             long,
             value_name = "L",
-            default_value_t = 0,
             value_parser = clap::value_parser!(u32).range(0..=i64::from(GEAR_LEVEL_MAX))
         )]
-        level: u32,
+        level: Option<u32>,
+        /// A stat, NAME or NAME=AMOUNT (see GRANTS below); once for each.
+        #[arg(long = "stat", value_name = "STAT", value_parser = quiet::<StatGiven>())]
+        stats: Vec<StatGiven>,
+        /// The style, a look of the loot pool of the piece's type, by its blueprint (as `puppet
+        /// act style` takes it).
+        #[arg(long, value_name = "STYLE", value_parser = quiet::<StyleName>())]
+        style: Option<StyleName>,
+        /// Skip the game's rules (an admin's override): a stat the piece does not roll, an amount
+        /// outside its range, a fixed piece's rarity, light below Crystal, another type's style,
+        /// more stats than it holds. Only what is given skips them; what is rolled still follows
+        /// them.
+        #[arg(long)]
+        force: bool,
     },
+}
+
+/// A rarity on the command line: its number or its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rarity(pub u32);
+
+impl FromStr for Rarity {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        parse_rarity(text).map(Self)
+    }
 }
 
 /// `gem` verbs.
 #[derive(Debug, Subcommand)]
 pub enum GemCommand {
-    /// Give a player a gem of a tier and a level (its stats come with gear step 11).
+    /// Give a player a gem, of the element and size given or the one named; what is left out is
+    /// rolled by the game's rules (see GRANTS below).
+    #[command(after_help = GRANT_HELP)]
     Grant {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The gem prefab.
-        #[arg(value_parser = quiet::<PrefabPath>())]
-        prefab: PrefabPath,
-        /// The tier; the prefab's when left out.
+        /// The gem: ELEMENT or ELEMENT_SIZE (fire, water, air or cosmic; small, or big for an
+        /// empowered gem: water, fire_small, air_big), its prefab, or words of its name (see
+        /// ITEM below); any gem when left out.
+        #[arg(value_name = "GEM", value_parser = quiet::<ItemQuery>())]
+        gem: Option<ItemQuery>,
+        /// An empowered gem's ability, by words of its name (stunburst) or of its prefabs'
+        /// (nova_stun); with ELEMENT or no GEM.
+        #[arg(long, value_name = "WORDS", value_parser = quiet::<ItemQuery>())]
+        ability: Option<ItemQuery>,
+        /// The tier: with ELEMENT or no GEM, the gem's (1 to 12 for plain gems, 109 to 112 for
+        /// empowered ones; a cosmic gem's tier 11 is also its 53); else the tier the gem gets
+        /// instead of its own.
         #[arg(
             long,
             value_name = "T",
@@ -173,10 +430,17 @@ pub enum GemCommand {
         #[arg(
             long,
             value_name = "L",
-            default_value_t = 1,
             value_parser = clap::value_parser!(u32).range(1..=i64::from(GEM_LEVEL_MAX))
         )]
-        level: u32,
+        level: Option<u32>,
+        /// A stat, NAME or NAME=AMOUNT (see GRANTS below); once for each.
+        #[arg(long = "stat", value_name = "STAT", value_parser = quiet::<StatGiven>())]
+        stats: Vec<StatGiven>,
+        /// Skip the game's rules (an admin's override): a stat the gem does not roll, an amount
+        /// outside its range, a level past the tier's highest, both damages, more stats than it
+        /// holds. Only what is given skips them; what is rolled still follows them.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -210,6 +474,16 @@ pub enum AccountCommand {
         /// Display name for tables and logs (never an email).
         #[arg(long, value_name = "N", value_parser = quiet::<DisplayName>())]
         name: Option<DisplayName>,
+    },
+    /// Make an account's player staff (privilege 400, which the client needs to open a community
+    /// chest) or a player again (100); audited, and seen at once by a player in a world.
+    Privilege {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Staff or player.
+        #[arg(value_enum)]
+        level: Privilege,
     },
     /// Wipe an account's profile (characters, inventory, collections and owned classes,
     /// profile metadata, held items) after snapshotting it; its next login starts from the
@@ -304,6 +578,31 @@ pub enum IncludeArg {
     Cornerstone,
 }
 
+/// `world dungeon`.
+#[derive(Debug, Subcommand)]
+pub enum DungeonCommand {
+    /// List an adventure world's dungeons.
+    List {
+        /// World id or name.
+        world: WorldRef,
+    },
+    /// Place a dungeon kit in an adventure world at a column, or near its spawn; the ground is
+    /// cut around it and the players there get its columns again.
+    Place {
+        /// World id or name.
+        world: WorldRef,
+        /// A kit's name (as `world dungeon list` shows), or `lair` or `dungeon` for one of that
+        /// kind fit for the biome.
+        kit: String,
+        /// East-west coordinate (with Z).
+        #[arg(allow_negative_numbers = true, requires = "z")]
+        x: Option<i32>,
+        /// North-south coordinate.
+        #[arg(allow_negative_numbers = true, requires = "x")]
+        z: Option<i32>,
+    },
+}
+
 /// `world` verbs.
 #[derive(Debug, Subcommand)]
 pub enum WorldCommand {
@@ -352,6 +651,59 @@ pub enum WorldCommand {
         /// North-south coordinate.
         #[arg(allow_negative_numbers = true, requires_all = ["x", "y"])]
         z: Option<f32>,
+    },
+    /// The zone, biome and level of an adventure world's column, its ground's height and the
+    /// dungeon standing there.
+    Zone {
+        /// World id or name.
+        world: WorldRef,
+        /// East-west coordinate.
+        #[arg(allow_negative_numbers = true)]
+        x: i32,
+        /// North-south coordinate.
+        #[arg(allow_negative_numbers = true)]
+        z: i32,
+    },
+    /// An adventure world's dungeons: list them, or place one.
+    Dungeon {
+        /// What to do with them.
+        #[command(subcommand)]
+        command: DungeonCommand,
+    },
+    /// Place an object as the server's, at a block cell of a loaded world: a placeable item's
+    /// object (placeable/chest_community) or the object itself, through the protection checks a
+    /// stamp passes, audited. For what the game refuses a player there (a community chest on a
+    /// public world).
+    Place {
+        /// World id or name.
+        world: WorldRef,
+        /// The placeable item or its object, as a prefab path below prefabs/.
+        prefab: String,
+        /// East-west coordinate.
+        #[arg(allow_negative_numbers = true)]
+        x: i32,
+        /// Height.
+        #[arg(allow_negative_numbers = true)]
+        y: i32,
+        /// North-south coordinate.
+        #[arg(allow_negative_numbers = true)]
+        z: i32,
+        /// Quarter turns, 0 to 3.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=3))]
+        rotation: u8,
+    },
+    /// Make an adventure world's ground anew from its recipe with another seed: its block edits
+    /// and placed dungeons go. The world must be empty: troved refuses while a player is in it.
+    /// Requires --yes.
+    Regen {
+        /// World id or name.
+        world: WorldRef,
+        /// The new seed; drawn by troved when omitted.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Confirm the regeneration.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Discard every block edit of a world. Requires --yes.
     Reset {
@@ -404,6 +756,15 @@ pub enum WorldCommand {
         /// World id or name.
         world: WorldRef,
     },
+}
+
+/// A privilege an admin gives an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Privilege {
+    /// A player's (100).
+    Player,
+    /// Staff (400).
+    Staff,
 }
 
 /// A switch's state.
@@ -573,11 +934,12 @@ pub enum ActionArg {
         #[arg(value_name = "BLOCKS", default_value_t = 6.0)]
         radius: f32,
     },
-    /// Equip the first piece of a prefab it holds, as a player's equip.
+    /// Equip the first piece of an item it holds, as a player's equip.
+    #[command(after_help = ITEM_HELP)]
     Equip {
-        /// The piece's prefab.
-        #[arg(value_name = "PREFAB", value_parser = quiet::<PrefabPath>())]
-        prefab: PrefabPath,
+        /// The piece: its prefab, or words of its name (see ITEM below).
+        #[arg(value_name = "ITEM", value_parser = quiet::<ItemQuery>())]
+        item: ItemQuery,
     },
     /// Go to another world, as a world change takes a player there, keeping its id.
     World {
@@ -596,25 +958,57 @@ pub enum ActionArg {
         #[arg(value_name = "STYLE", value_parser = quiet::<StyleName>())]
         style: StyleName,
     },
+    /// Put a costume of its class or a secondary skin on.
+    Costume {
+        /// The skin's name (its prefab's stem, as `knight_lvl3`).
+        #[arg(value_name = "SKIN", value_parser = quiet::<StyleName>())]
+        costume: StyleName,
+    },
+    /// Take a costume or a secondary skin off.
+    Uncostume {
+        /// The skin's name.
+        #[arg(value_name = "SKIN", value_parser = quiet::<StyleName>())]
+        costume: StyleName,
+    },
+    /// Choose a collectable for its bar: an ally (KIND ally), a mount, a flask, ...
+    Choose {
+        /// The kind: ally, mount, magrider, flask, wings, tome, boat, sail, fishing_pole.
+        #[arg(value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
+        collection: CollectionKindName,
+        /// The collectable, by its prefab path below prefabs/ (collections/pet/...).
+        #[arg(value_name = "PREFAB", value_parser = quiet::<PrefabPath>())]
+        prefab: PrefabPath,
+    },
+    /// Take a collectable off its bar.
+    Unchoose {
+        /// The kind.
+        #[arg(value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
+        collection: CollectionKindName,
+        /// The collectable, by its prefab path below prefabs/.
+        #[arg(value_name = "PREFAB", value_parser = quiet::<PrefabPath>())]
+        prefab: PrefabPath,
+    },
 }
 
-impl From<ActionArg> for PuppetAction {
-    fn from(action: ActionArg) -> Self {
-        match action {
-            ActionArg::Goto { x, y, z } => Self::Goto { x, y, z },
-            ActionArg::Teleport { x, y, z } => Self::Teleport { x, y, z },
-            ActionArg::Face { degrees } => Self::Face {
+impl ActionArg {
+    /// The action, or for `equip` the item it names, which the caller resolves to a prefab
+    /// first.
+    pub fn into_action(self) -> Result<PuppetAction, ItemQuery> {
+        Ok(match self {
+            ActionArg::Goto { x, y, z } => PuppetAction::Goto { x, y, z },
+            ActionArg::Teleport { x, y, z } => PuppetAction::Teleport { x, y, z },
+            ActionArg::Face { degrees } => PuppetAction::Face {
                 yaw_degrees: degrees,
             },
-            ActionArg::Stop => Self::Stop,
-            ActionArg::Attack { seconds } => Self::Attack { seconds },
-            ActionArg::Ability => Self::Ability,
-            ActionArg::Shoot => Self::Shoot,
-            ActionArg::Fight => Self::Fight,
-            ActionArg::Follow { entity } => Self::Follow { entity },
-            ActionArg::Spawn { mob, count } => Self::Spawn { mob, count },
-            ActionArg::Despawn => Self::Despawn,
-            ActionArg::Say { text, world } => Self::Say {
+            ActionArg::Stop => PuppetAction::Stop,
+            ActionArg::Attack { seconds } => PuppetAction::Attack { seconds },
+            ActionArg::Ability => PuppetAction::Ability,
+            ActionArg::Shoot => PuppetAction::Shoot,
+            ActionArg::Fight => PuppetAction::Fight,
+            ActionArg::Follow { entity } => PuppetAction::Follow { entity },
+            ActionArg::Spawn { mob, count } => PuppetAction::Spawn { mob, count },
+            ActionArg::Despawn => PuppetAction::Despawn,
+            ActionArg::Say { text, world } => PuppetAction::Say {
                 text,
                 channel: if world {
                     ChatChannel::World
@@ -622,15 +1016,21 @@ impl From<ActionArg> for PuppetAction {
                     ChatChannel::Say
                 },
             },
-            ActionArg::Jump => Self::Jump,
-            ActionArg::Emote { emote } => Self::Emote { emote },
-            ActionArg::Class { class } => Self::Class { class },
-            ActionArg::Wander { radius } => Self::Wander { radius },
-            ActionArg::Equip { prefab } => Self::Equip { prefab },
-            ActionArg::World { world } => Self::World { world },
-            ActionArg::Style { style } => Self::Style { style },
-            ActionArg::Unstyle { style } => Self::Unstyle { style },
-        }
+            ActionArg::Jump => PuppetAction::Jump,
+            ActionArg::Emote { emote } => PuppetAction::Emote { emote },
+            ActionArg::Class { class } => PuppetAction::Class { class },
+            ActionArg::Wander { radius } => PuppetAction::Wander { radius },
+            ActionArg::Equip { item } => return Err(item),
+            ActionArg::World { world } => PuppetAction::World { world },
+            ActionArg::Style { style } => PuppetAction::Style { style },
+            ActionArg::Unstyle { style } => PuppetAction::Unstyle { style },
+            ActionArg::Costume { costume } => PuppetAction::Costume { costume },
+            ActionArg::Uncostume { costume } => PuppetAction::Uncostume { costume },
+            ActionArg::Choose { collection, prefab } => PuppetAction::Choose { collection, prefab },
+            ActionArg::Unchoose { collection, prefab } => {
+                PuppetAction::Unchoose { collection, prefab }
+            }
+        })
     }
 }
 
@@ -723,6 +1123,20 @@ mod tests {
     }
 
     #[test]
+    fn an_accounts_privilege_is_staff_or_player() {
+        let parsed =
+            Cli::try_parse_from(["trovectl", "account", "privilege", "3", "staff"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Account(AccountCommand::Privilege {
+                level: Privilege::Staff,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["trovectl", "account", "privilege", "3", "god"]).is_err());
+    }
+
+    #[test]
     fn coordinates_parse() {
         assert_eq!(parse_xyz("-10,0,10").unwrap(), [-10, 0, 10]);
         assert_eq!(parse_xyz(" 1, 2 ,3").unwrap(), [1, 2, 3]);
@@ -774,6 +1188,153 @@ mod tests {
             cli.command,
             Command::Import(ImportCommand::Arm { account }) if account.id().unwrap().0 == 3
         ));
+    }
+
+    fn parsed(args: &[&str]) -> Result<Command, clap::Error> {
+        let argv = std::iter::once("trovectl").chain(args.iter().copied());
+        Cli::try_parse_from(argv).map(|cli| cli.command)
+    }
+
+    #[test]
+    fn gear_grants_take_an_item_or_random_and_the_values_given() {
+        let Command::Gear(GearCommand::Grant {
+            item,
+            random,
+            item_type,
+            rarity,
+            level,
+            stats,
+            style,
+            ..
+        }) = parsed(&[
+            "gear",
+            "grant",
+            "3",
+            "pirate hat",
+            "--rarity",
+            "crystal2",
+            "--level",
+            "4",
+            "--stat",
+            "crit_damage=21",
+            "--stat",
+            "magic_find",
+            "--style",
+            "zq_hat_b.blueprint",
+        ])
+        .unwrap()
+        else {
+            panic!("not a gear grant");
+        };
+        assert_eq!(item, Some(ItemQuery::new("pirate hat").unwrap()));
+        assert!(!random && item_type.is_none());
+        assert_eq!((rarity, level), (Some(Rarity(23)), Some(4)));
+        assert_eq!(
+            stats.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["critical_damage=21", "magic_find"]
+        );
+        assert_eq!(style, Some(StyleName::new("zq_hat_b.blueprint").unwrap()));
+        // A random piece, of a type; numbers for the rarity too.
+        let Command::Gear(GearCommand::Grant {
+            item,
+            random,
+            item_type,
+            rarity,
+            ..
+        }) = parsed(&[
+            "gear", "grant", "3", "--random", "--type", "sword", "--rarity", "7",
+        ])
+        .unwrap()
+        else {
+            panic!("not a gear grant");
+        };
+        assert_eq!((item, random), (None, true));
+        assert_eq!(
+            (item_type, rarity),
+            (Some(GearType::Melee), Some(Rarity(7)))
+        );
+        // Refused: neither or both of an item and --random, --type without --random, a rarity or
+        // a level out of range, a stat troved does not know or an amount that is no number.
+        for args in [
+            &["gear", "grant", "3"][..],
+            &["gear", "grant", "3", "hat", "--random"],
+            &["gear", "grant", "3", "hat", "--type", "hat"],
+            &["gear", "grant", "3", "hat", "--rarity", "mystic6"],
+            &["gear", "grant", "3", "hat", "--rarity", "32"],
+            &["gear", "grant", "3", "hat", "--level", "6"],
+            &["gear", "grant", "3", "hat", "--stat", "zq_power"],
+            &["gear", "grant", "3", "hat", "--stat", "light=bright"],
+            &["gear", "grant", "3", "--random", "--type", "ring"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn gem_grants_take_a_shorthand_or_an_item_and_the_values_given() {
+        let Command::Gem(GemCommand::Grant {
+            gem,
+            ability,
+            tier,
+            level,
+            stats,
+            ..
+        }) = parsed(&[
+            "gem",
+            "grant",
+            "3",
+            "water_big",
+            "--ability",
+            "stunburst",
+            "--tier",
+            "110",
+            "--level",
+            "5",
+            "--stat",
+            "light",
+        ])
+        .unwrap()
+        else {
+            panic!("not a gem grant");
+        };
+        assert_eq!(gem, Some(ItemQuery::new("water_big").unwrap()));
+        assert_eq!(ability, Some(ItemQuery::new("stunburst").unwrap()));
+        assert_eq!((tier, level), (Some(110), Some(5)));
+        assert_eq!(stats.len(), 1);
+        // Nothing but the account: any gem.
+        let Command::Gem(GemCommand::Grant { gem, level, .. }) =
+            parsed(&["gem", "grant", "3"]).unwrap()
+        else {
+            panic!("not a gem grant");
+        };
+        assert_eq!((gem, level), (None, None));
+        for args in [
+            &["gem", "grant", "3", "fire", "--level", "0"][..],
+            &["gem", "grant", "3", "fire", "--tier", "1000"],
+            &["gem", "grant", "3", "fire", "--stat", "x=1"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn item_find_takes_words_a_kind_and_a_limit() {
+        let Command::Item(ItemCommand::Find { query, kind, limit }) = parsed(&[
+            "item",
+            "find",
+            "party hat",
+            "--kind",
+            "gear",
+            "--limit",
+            "5",
+        ])
+        .unwrap() else {
+            panic!("not an item find");
+        };
+        assert_eq!(query.as_str(), "party hat");
+        assert_eq!((kind, limit), (ItemKindArg::Gear, 5));
+        assert!(parsed(&["item", "find", "hat", "--limit", "0"]).is_err());
+        assert!(parsed(&["item", "find", "  "]).is_err());
     }
 
     fn puppet(args: &[&str]) -> Result<PuppetCommand, clap::Error> {
@@ -946,7 +1507,13 @@ mod tests {
         assert_eq!(
             action(&["equip", "equipment/zq_hat"]).unwrap(),
             ActionArg::Equip {
-                prefab: PrefabPath::new("equipment/zq_hat").unwrap()
+                item: ItemQuery::new("equipment/zq_hat").unwrap()
+            }
+        );
+        assert_eq!(
+            action(&["equip", "zq party hat"]).unwrap(),
+            ActionArg::Equip {
+                item: ItemQuery::new("zq party hat").unwrap()
             }
         );
         assert_eq!(
@@ -967,6 +1534,26 @@ mod tests {
                 style: StyleName::new("zq_hat_style.blueprint").unwrap()
             }
         );
+        assert_eq!(
+            action(&["costume", "zq_pirate"]).unwrap(),
+            ActionArg::Costume {
+                costume: StyleName::new("zq_pirate").unwrap()
+            }
+        );
+        assert_eq!(
+            action(&["uncostume", "zq_pirate"]).unwrap(),
+            ActionArg::Uncostume {
+                costume: StyleName::new("zq_pirate").unwrap()
+            }
+        );
+        assert_eq!(
+            action(&["choose", "ally", "collections/pet/zq"]).unwrap(),
+            ActionArg::Choose {
+                collection: CollectionKindName::Ally,
+                prefab: PrefabPath::new("collections/pet/zq").unwrap()
+            }
+        );
+        assert!(action(&["choose", "pets", "collections/pet/zq"]).is_err());
         // A refused line or emote is not echoed back.
         for bad in [
             &["say", "   "][..],
@@ -1017,6 +1604,79 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["trovectl", "world", "pvp", "hub"]).is_err());
         assert!(Cli::try_parse_from(["trovectl", "world", "pvp", "hub", "maybe"]).is_err());
+    }
+
+    #[test]
+    fn the_w13_world_verbs_parse() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["trovectl", "world"];
+            all.extend(args);
+            Cli::try_parse_from(all).map(|cli| cli.command)
+        };
+        match parse(&["zone", "novice", "-300", "45"]).unwrap() {
+            Command::World(WorldCommand::Zone { world, x, z }) => {
+                assert_eq!((world.to_string().as_str(), x, z), ("novice", -300, 45));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            parse(&["dungeon", "list", "2"]).unwrap(),
+            Command::World(WorldCommand::Dungeon {
+                command: DungeonCommand::List { .. }
+            })
+        ));
+        match parse(&["dungeon", "place", "2", "lair", "100", "-40"]).unwrap() {
+            Command::World(WorldCommand::Dungeon {
+                command: DungeonCommand::Place { kit, x, z, .. },
+            }) => assert_eq!((kit.as_str(), x, z), ("lair", Some(100), Some(-40))),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            parse(&["dungeon", "place", "2", "lair", "100"]).is_err(),
+            "x needs z"
+        );
+        match parse(&[
+            "place",
+            "hub",
+            "placeable/chest_community",
+            "10",
+            "40",
+            "-3",
+        ])
+        .unwrap()
+        {
+            Command::World(WorldCommand::Place {
+                prefab,
+                x,
+                y,
+                z,
+                rotation,
+                ..
+            }) => assert_eq!(
+                (prefab.as_str(), x, y, z, rotation),
+                ("placeable/chest_community", 10, 40, -3, 0)
+            ),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            parse(&[
+                "place",
+                "hub",
+                "placeable/chest_community",
+                "1",
+                "2",
+                "3",
+                "--rotation",
+                "4"
+            ])
+            .is_err()
+        );
+        match parse(&["regen", "adept", "--seed", "7", "--yes"]).unwrap() {
+            Command::World(WorldCommand::Regen { seed, yes, .. }) => {
+                assert_eq!((seed, yes), (Some(7), true));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

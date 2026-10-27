@@ -916,7 +916,7 @@ async fn entry_content_is_pluggable() {
     })
     .await;
     let glyph = 900_000_000_000_208;
-    harness.allow_and_skip(glyph, "Content").await;
+    let account = harness.allow_and_skip(glyph, "Content").await;
     let session = as_login(&harness, glyph, EMAIL_A).await.ok().unwrap();
     let addr = SocketAddr::from(([127, 0, 0, 1], session.assignment.port));
     let world = world_login_flow(addr, glyph, EMAIL_A, session.resp1, 9)
@@ -948,15 +948,15 @@ async fn entry_content_is_pluggable() {
         map.field(0).unwrap().value.as_bytes().unwrap().as_ref(),
         b"map"
     );
-    // The own entity troved built goes into the entry's own line, and the line after it names
-    // the player's account.
+    // The own entity troved built goes into the entry's own line, and the line after it is keyed
+    // by the player's social id, its local account id.
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     assert_eq!(trove_entity::rules::check_own_player(own), []);
     let permission = conn.expect(wire::WorldPermissionState::TYPE_ID).await;
     assert_eq!(
         permission.field(0).unwrap().value.as_int(),
-        Some(i128::from(glyph))
+        Some(i128::from(account))
     );
     drop(session);
 }

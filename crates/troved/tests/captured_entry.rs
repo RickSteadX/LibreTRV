@@ -157,7 +157,7 @@ async fn captured_content_reaches_the_client_with_troveds_ids() {
     })
     .await;
     let glyph = 900_000_000_000_301;
-    harness.allow_and_skip(glyph, "Captured").await;
+    let account = harness.allow_and_skip(glyph, "Captured").await;
     let session = as_login(&harness, glyph, EMAIL).await.ok().unwrap();
     let world_id = session.assignment.world_id;
     let addr = SocketAddr::from(([127, 0, 0, 1], session.assignment.port));
@@ -196,15 +196,16 @@ async fn captured_content_reaches_the_client_with_troveds_ids() {
     let column = mapdata.expect(wire::WorldMapData::TYPE_ID).await;
     assert_eq!(column.field(0).unwrap().value.as_int(), Some(16));
 
-    // After WORLD_READY: the service, the permission state naming the player's own Glyph
-    // account, and the own entity troved built, under its id, which lies above every captured id.
+    // After WORLD_READY: the service, the permission state keyed by the own entity's social id
+    // (the local account id, which the client XORs its access levels with), and the own entity
+    // troved built, under its id, which lies above every captured id.
     conn.send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     let service = conn.expect(wire::WorldServiceState::TYPE_ID).await;
     let permission = conn.expect(wire::WorldPermissionState::TYPE_ID).await;
     assert_eq!(
         permission.field(0).unwrap().value.as_int(),
-        Some(i128::from(glyph))
+        Some(i128::from(account))
     );
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = reading::parse_local_player_loaded(&loaded).unwrap();

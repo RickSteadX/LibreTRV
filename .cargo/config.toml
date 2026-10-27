@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# lld links the workspace's many test binaries much faster than the default linker (owner's choice,
+# 2026-10-27). The same flags as RUSTFLAGS="-C link-arg=-fuse-ld=lld", so either way keeps the build.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

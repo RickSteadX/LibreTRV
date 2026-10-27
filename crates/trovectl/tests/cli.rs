@@ -11,14 +11,16 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use trove_admin::results::{
-    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ImportStatus, MessageCount,
-    PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus,
-    TableChanges, WorldResetReport, WorldSummary,
+    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
+    Given, HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MadeStat,
+    MasteryProgress, MasteryReport, MessageCount, PendingLogin, ProfileResetReport, ProtectedArea,
+    PuppetStatus, SeenMob, ServerStatus, TableChanges, WorldResetReport, WorldSummary,
 };
 use trove_admin::{
-    AccessPolicy, AccountId, Actor, AdminBackend, AdminError, AreaId, ImportApplyParams,
-    ImportState, MergeMode, MobName, PuppetAction, Request, Timestamp, WorldId, WorldKind,
-    WorldRef, bind_admin_socket, serve, to_result,
+    AccessPolicy, AccountId, Actor, AdminBackend, AdminError, AreaId, ContainerName,
+    GearGrantParams, GemGrantParams, ImportApplyParams, ImportState, InventoryGrantParams,
+    MergeMode, MobName, PuppetAction, Request, Timestamp, WorldId, WorldKind, WorldRef,
+    bind_admin_socket, serve, to_result,
 };
 use trovectl::{EXIT_CONNECT, EXIT_ERROR, EXIT_OK, EXIT_USAGE, Io, run};
 
@@ -230,11 +232,186 @@ impl AdminBackend for Fake {
                 after_hash: None,
                 note: Some("evil \u{1b}[31m note".to_owned()),
             }]),
+            Request::ItemSearch(params) => to_result(&search(params.query.as_str())),
+            Request::InventoryGrant(params) => {
+                to_result(&granted(&params.prefab.to_string(), None))
+            }
+            Request::GearGrant(params) => {
+                let prefab = params.prefab.map(|prefab| prefab.to_string());
+                let prefab = prefab.unwrap_or_else(|| "equipment/zq_hat_party".to_owned());
+                let made = MadeItem {
+                    prefab: prefab.clone(),
+                    name: Some("Zq Party Hat".to_owned()),
+                    rarity: Some("Crystal1".to_owned()),
+                    tier: None,
+                    level: 2,
+                    style: Some("zq_hat_b.blueprint".to_owned()),
+                    stats: vec![
+                        MadeStat {
+                            stat: "maximum_health".to_owned(),
+                            amount: 2_400.0,
+                            given: Given::Rolled,
+                        },
+                        MadeStat {
+                            stat: "critical_damage".to_owned(),
+                            amount: 22.5,
+                            given: Given::Amount,
+                        },
+                    ],
+                    rolled: vec!["level".to_owned(), "style".to_owned()],
+                };
+                to_result(&granted(&prefab, Some(made)))
+            }
+            Request::GemGrant(_) => to_result(&granted("item/gem/large/opal_zq_frenzy_t110", None)),
+            Request::CollectionGrant(_) | Request::CollectionRemove(_) => {
+                to_result(&trove_admin::results::CollectionReport {
+                    account: AccountLabel {
+                        id: AccountId(3),
+                        label: Some("Rick".to_owned()),
+                    },
+                    online: true,
+                    changed: vec!["collections/mount/dragon_zq".to_owned()],
+                    power_rank: Some(1_966),
+                })
+            }
+            Request::CollectionList(_) => to_result(&trove_admin::results::CollectionListReport {
+                account: AccountLabel {
+                    id: AccountId(3),
+                    label: Some("Rick".to_owned()),
+                },
+                online: false,
+                power_rank: None,
+                kinds: vec![trove_admin::results::CollectionKindHeld {
+                    kind: trove_admin::CollectionKindName::Mount,
+                    owned: 1_199,
+                    total: 1_200,
+                    missing: vec!["collections/mount/dragon_zq".to_owned()],
+                }],
+            }),
+            Request::MasteryGrant(_) | Request::MasterySet(_) => to_result(&MasteryReport {
+                account: AccountLabel {
+                    id: AccountId(3),
+                    label: Some("Rick".to_owned()),
+                },
+                online: false,
+                before: MasteryProgress {
+                    level: 0,
+                    xp: 0,
+                    needed: Some(0),
+                },
+                after: MasteryProgress {
+                    level: 12,
+                    xp: 30,
+                    needed: Some(50),
+                },
+                gained: 580,
+                power_rank: 48,
+                max_level: 1_000,
+            }),
+            Request::XpGrant(_) | Request::LevelSet(_) => to_result(&ClassProgressReport {
+                account: AccountLabel {
+                    id: AccountId(3),
+                    label: Some("Rick".to_owned()),
+                },
+                online: true,
+                class: "knight".to_owned(),
+                active: true,
+                before: ClassProgress {
+                    level: 1,
+                    xp: 0,
+                    needed: Some(20),
+                    paragon: 0,
+                    paragon_needed: None,
+                },
+                after: ClassProgress {
+                    level: 30,
+                    xp: 7,
+                    needed: None,
+                    paragon: 2,
+                    paragon_needed: Some(2_907_000),
+                },
+                gained: 12_119_650,
+            }),
             other => Err(AdminError::internal(format!(
                 "fake backend does not handle {}",
                 other.method()
             ))),
         }
+    }
+}
+
+/// The made-up items the fake backend finds: prefab, name, rarity, item type.
+const ITEMS: [(&str, &str, &str, &str); 8] = [
+    ("equipment/zq_hat_party", "Zq Party Hat", "Common", "Hat"),
+    (
+        "equipment/zq_hat_party_deluxe",
+        "Zq Party Hat Deluxe",
+        "Rare",
+        "Hat",
+    ),
+    ("equipment/zq_hat_pirate", "Zq Pirate Hat", "Epic", "Hat"),
+    ("equipment/zq_sword", "Zq Sword", "Common", "Weapon_Melee"),
+    ("item/zq_potion", "Zq Potion", "Common", ""),
+    (
+        "item/gem/large/opal_zq_frenzy_t109",
+        "Zq Frenzy",
+        "Radiant1",
+        "Gem",
+    ),
+    (
+        "item/gem/large/opal_zq_frenzy_t110",
+        "Zq Frenzy",
+        "Stellar1",
+        "Gem",
+    ),
+    (
+        "item/gem/large/red_zq_frenzy_t110",
+        "Zq Frenzy",
+        "Stellar1",
+        "Gem",
+    ),
+];
+
+/// The made-up items every word of `query` is in, as troved's search finds them.
+fn search(query: &str) -> ItemMatches {
+    let query = query.to_lowercase();
+    let matches: Vec<ItemMatch> = ITEMS
+        .iter()
+        .filter(|(prefab, name, _, _)| {
+            let haystack = format!("{} {prefab}", name.to_lowercase());
+            query.split_whitespace().all(|word| haystack.contains(word))
+        })
+        .map(|(prefab, name, rarity, kind)| ItemMatch {
+            prefab: (*prefab).to_owned(),
+            name: Some((*name).to_owned()),
+            rarity: 0,
+            rarity_name: (*rarity).to_owned(),
+            item_type: (*kind).to_owned(),
+            category: "Items".to_owned(),
+            exact: name.to_lowercase() == query,
+        })
+        .collect();
+    ItemMatches {
+        total: u32::try_from(matches.len()).unwrap(),
+        matches,
+    }
+}
+
+/// A grant's report of one bag slot.
+fn granted(prefab: &str, made: Option<MadeItem>) -> InventoryReport {
+    InventoryReport {
+        account: AccountLabel {
+            id: AccountId(3),
+            label: Some("Tester".to_owned()),
+        },
+        online: true,
+        slots: vec![HeldItem {
+            container: ContainerName::Bag,
+            slot: 4,
+            prefab: Some(prefab.to_owned()),
+            count: 1,
+        }],
+        made,
     }
 }
 
@@ -920,5 +1097,262 @@ async fn binary_uses_the_environment_socket_and_its_exit_codes() {
             Request::Status,
         ]
     );
+    h.stop().await;
+}
+
+/// The requests a run sent after its searches.
+fn granted_requests(seen: &[Request]) -> Vec<&Request> {
+    seen.iter()
+        .filter(|request| !matches!(request, Request::ItemSearch(_)))
+        .collect()
+}
+
+#[tokio::test]
+async fn several_matches_are_chosen_from_on_a_terminal_and_refused_otherwise() {
+    let h = Harness::start().await;
+    // One match is taken at once, as an exact one among several is.
+    for (words, prefab) in [
+        ("zq potion", "item/zq_potion"),
+        ("zq party hat", "equipment/zq_hat_party"),
+    ] {
+        let result = h.run(&["item", "grant", "3", words]).await;
+        assert_eq!(result.code, EXIT_OK, "{}", result.err);
+        assert!(
+            result.err.contains(&format!("({prefab})")),
+            "{}",
+            result.err
+        );
+        assert!(result.out.contains(prefab), "{}", result.out);
+    }
+    // Several on a terminal: a numbered list; the answer picks one.
+    let result = h
+        .run_with(&["item", "grant", "3", "hat", "2"], "3\n", true)
+        .await;
+    assert_eq!(result.code, EXIT_OK, "{}", result.err);
+    for row in [
+        "1  Zq Party Hat         Common  Hat   equipment/zq_hat_party",
+        "3  Zq Pirate Hat        Epic    Hat   equipment/zq_hat_pirate",
+        "choose 1 to 3 (Enter to cancel): ",
+        "item: Zq Pirate Hat (equipment/zq_hat_pirate)",
+    ] {
+        assert!(result.err.contains(row), "{row:?} in {}", result.err);
+    }
+    // An empty answer, or one that is no choice, grants nothing.
+    for (answer, code, said) in [
+        ("\n", EXIT_ERROR, "no item chosen"),
+        ("9\n", EXIT_USAGE, "not one of the choices"),
+    ] {
+        let result = h
+            .run_with(&["item", "grant", "3", "hat"], answer, true)
+            .await;
+        assert_eq!(result.code, code, "{}", result.err);
+        assert!(result.err.contains(said), "{}", result.err);
+    }
+    // Without a terminal the list is the error, and nothing waits.
+    let result = h.run(&["item", "grant", "3", "hat"]).await;
+    assert_eq!(result.code, EXIT_USAGE, "{}", result.err);
+    assert!(
+        result.err.contains("several items match hat"),
+        "{}",
+        result.err
+    );
+    assert!(
+        result.err.contains("equipment/zq_hat_pirate"),
+        "{}",
+        result.err
+    );
+    // No match.
+    let result = h.run(&["item", "grant", "3", "zq nothing"]).await;
+    assert_eq!(result.code, EXIT_ERROR, "{}", result.err);
+    assert!(
+        result.err.contains("no item matches zq nothing"),
+        "{}",
+        result.err
+    );
+    let seen = h.seen();
+    let prefabs: Vec<String> = granted_requests(&seen)
+        .into_iter()
+        .map(|request| match request {
+            Request::InventoryGrant(InventoryGrantParams { prefab, count, .. }) => {
+                format!("{prefab} {count}")
+            }
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        prefabs,
+        [
+            "item/zq_potion 1",
+            "equipment/zq_hat_party 1",
+            "equipment/zq_hat_pirate 2"
+        ]
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn gear_gems_and_equips_match_as_items_do() {
+    let h = Harness::start().await;
+    // A piece by words, its values given; the report says what it got.
+    let result = h
+        .run(&[
+            "gear",
+            "grant",
+            "3",
+            "zq sword",
+            "--stat",
+            "crit_damage=22.5",
+        ])
+        .await;
+    assert_eq!(result.code, EXIT_OK, "{}", result.err);
+    for line in [
+        "made Zq Party Hat (equipment/zq_sword): Crystal1, level 2, style zq_hat_b.blueprint",
+        "maximum_health     2400  rolled",
+        "critical_damage    22.5  amount",
+        "rolled: level, style",
+    ] {
+        assert!(result.out.contains(line), "{line:?} in {}", result.out);
+    }
+    // An ability by words: one of each ability, the element's.
+    let result = h
+        .run(&["gem", "grant", "3", "cosmic", "--ability", "frenzy"])
+        .await;
+    assert_eq!(result.code, EXIT_OK, "{}", result.err);
+    // A puppet equips by words too.
+    let result = h.run(&["puppet", "act", "1", "equip", "zq sword"]).await;
+    assert_eq!(result.code, EXIT_OK, "{}", result.err);
+    let seen = h.seen();
+    let sent = granted_requests(&seen);
+    assert!(matches!(
+        sent[0],
+        Request::GearGrant(GearGrantParams { prefab: Some(prefab), stats, .. })
+            if prefab.as_str() == "equipment/zq_sword" && stats.len() == 1
+    ));
+    assert!(matches!(
+        sent[1],
+        Request::GemGrant(GemGrantParams { prefab: None, ability: Some(ability), .. })
+            if ability.as_str() == "zq_frenzy"
+    ));
+    assert!(matches!(
+        sent[2],
+        Request::PuppetAct(trove_admin::PuppetActParams {
+            action: PuppetAction::Equip { prefab },
+            ..
+        }) if prefab.as_str() == "equipment/zq_sword"
+    ));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn xp_grant_and_level_set_name_the_class_and_show_the_progress() {
+    let h = Harness::start().await;
+    let granted = h.run(&["xp", "grant", "Rick", "500"]).await;
+    assert_eq!(granted.code, EXIT_OK, "{}", granted.err);
+    assert_eq!(
+        granted.out,
+        "account #3 (Rick), class knight (active): level 1 (0 / 20 xp) -> level 30 (the \
+         highest), Paragon 2 (7 / 2907000 xp), 12119650 xp gained; its player sees it now\n"
+    );
+    let set = h
+        .run(&["level", "set", "3", "30", "--class", "knight"])
+        .await;
+    assert_eq!(set.code, EXIT_OK, "{}", set.err);
+    for refused in [
+        &["xp", "grant", "3", "0"][..],
+        &["level", "set", "3", "31"],
+        &["level", "set", "3", "0"],
+        &["xp", "grant", "3", "5", "--class", "Knight!"],
+    ] {
+        assert_eq!(h.run(refused).await.code, EXIT_USAGE, "{refused:?}");
+    }
+    let seen = h.seen();
+    let [Request::XpGrant(xp), Request::LevelSet(level)] = seen.as_slice() else {
+        panic!("unexpected requests {seen:?}");
+    };
+    assert_eq!((xp.amount, xp.class.as_ref()), (500, None));
+    assert_eq!(
+        xp.account,
+        trove_admin::AccountRef::Name(trove_admin::DisplayName::new("Rick").unwrap())
+    );
+    assert_eq!(level.level, 30);
+    assert_eq!(
+        level.class.as_ref().map(|class| class.as_str()),
+        Some("knight")
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn mastery_grant_and_set_send_the_amount_and_level_and_show_the_power_rank() {
+    let h = Harness::start().await;
+    let granted = h.run(&["mastery", "grant", "3", "580"]).await;
+    assert_eq!(granted.code, EXIT_OK, "{}", granted.err);
+    assert_eq!(
+        granted.out,
+        "account #3 (Rick), Trove mastery: level 0 (0 / 0 xp) -> level 12 (30 / 50 xp), 580 xp \
+         gained, power rank 48; stored for its next login\n"
+    );
+    let set = h.run(&["mastery", "set", "Rick", "0"]).await;
+    assert_eq!(set.code, EXIT_OK, "{}", set.err);
+    for refused in [
+        &["mastery", "grant", "3", "0"][..],
+        &["mastery", "set", "3", "1001"],
+    ] {
+        assert_eq!(h.run(refused).await.code, EXIT_USAGE, "{refused:?}");
+    }
+    let seen = h.seen();
+    let [Request::MasteryGrant(grant), Request::MasterySet(set)] = seen.as_slice() else {
+        panic!("unexpected requests {seen:?}");
+    };
+    assert_eq!(grant.amount, 580);
+    assert_eq!(set.level, 0);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn collection_grant_remove_and_list_name_a_prefab_or_a_kind() {
+    let h = Harness::start().await;
+    let removed = h
+        .run(&["collection", "remove", "3", "collections/mount/dragon_zq"])
+        .await;
+    assert_eq!(removed.code, EXIT_OK, "{}", removed.err);
+    assert_eq!(
+        removed.out,
+        "account #3 (Rick): 1 collectable(s) changed, power rank 1966; its player sees it now\n  \
+         collections/mount/dragon_zq\n"
+    );
+    let granted = h
+        .run(&["collection", "grant", "Rick", "--kind", "fishing_pole"])
+        .await;
+    assert_eq!(granted.code, EXIT_OK, "{}", granted.err);
+    let listed = h.run(&["collection", "list", "3", "--kind", "mount"]).await;
+    assert_eq!(
+        listed.out,
+        "account #3 (Rick)\n  mount         1199 of 1200\n    missing collections/mount/dragon_zq\n"
+    );
+    for refused in [
+        &["collection", "grant", "3", "--kind", "pets"][..],
+        &["collection", "list"],
+    ] {
+        assert_eq!(h.run(refused).await.code, EXIT_USAGE, "{refused:?}");
+    }
+    let seen = h.seen();
+    let [
+        Request::CollectionRemove(removed),
+        Request::CollectionGrant(granted),
+        Request::CollectionList(listed),
+    ] = seen.as_slice()
+    else {
+        panic!("unexpected requests {seen:?}");
+    };
+    assert_eq!(
+        removed.prefab.as_ref().map(|p| p.as_str()),
+        Some("collections/mount/dragon_zq")
+    );
+    assert_eq!(
+        granted.kind,
+        Some(trove_admin::CollectionKindName::FishingPole)
+    );
+    assert_eq!(listed.kind, Some(trove_admin::CollectionKindName::Mount));
     h.stop().await;
 }

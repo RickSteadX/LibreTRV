@@ -194,8 +194,13 @@ pub(super) const PLAYER_LOADED: usize = 2;
 ///   own entity. Ids the capture holds elsewhere stay as they are; troved's other players should
 ///   get ids above [`CapturedEntryContent::max_entity_id`].
 /// - **The world id**, as troved puts it on the wire ([`EntryContext::wire_world_id`]).
-/// - **Account ids** (`WORLD_PERMISSION_STATE` field 0 in S1) become the player's Glyph account
-///   id, which the official server sent the player there.
+/// - **Account ids** (`WORLD_PERMISSION_STATE` field 0) become the social id troved gives the
+///   player's own entity (its local account id, type 0 section 1 field 3). The client XORs each
+///   access level of that message with field 0 and again with that social id, and opens the
+///   marketplace, trading and club and community chests at 1 to 3 (FACT, `FUN_1404ec930`,
+///   `FUN_140935800`, `FUN_140935760`); the official server sent the same id in both (OBSERVED,
+///   the two newest goldens, 8 of 8, every level open). The Glyph account id there left them
+///   closed.
 ///
 /// A `/1` file holds the owner's whole profile (`WORLD_LOCAL_PLAYER_LOADED` field 2), and troved
 /// refuses to serve it. A `/2` file (`troveps-world-entry/2`, `trovecap world-entry
@@ -745,7 +750,7 @@ impl Ids {
             own: entry.entity_id,
             swap: entities.contains(&entry.entity_id),
             world: entry.wire_world_id,
-            account: entry.glyph_account_id,
+            account: u64::try_from(entry.account_id).unwrap_or(0),
         }
     }
 
@@ -766,7 +771,7 @@ impl Ids {
         self.world
     }
 
-    /// The player's Glyph account id.
+    /// The player's social id, its local account id (module docs, account ids).
     pub(super) fn account(&self) -> u64 {
         self.account
     }
@@ -1248,9 +1253,10 @@ mod tests {
                 wire::WorldLocalPlayerLoaded::TYPE_ID
             ]
         );
-        // The permission message names the player's own Glyph account, in the captured wire.
+        // The permission message is keyed by the own entity's social id, the local account id
+        // (module docs), in the captured wire.
         let account = loaded[1].field(0).unwrap();
-        assert_eq!(account.value, RawValue::Varint(GLYPH));
+        assert_eq!(account.value, RawValue::Varint(7));
         assert_eq!(loaded[1].field(1).unwrap().value.as_int(), Some(3));
         assert_eq!(loaded_entity(&loaded[2]), Some(500));
         assert_eq!(loaded[2].field(0).unwrap().wire, 3);

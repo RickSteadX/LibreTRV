@@ -226,6 +226,74 @@ fn objects_survive_a_reopen() {
             .unwrap();
     }
     let mut store = trove_store::Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 6);
+    assert_eq!(store.schema_version().unwrap(), 9);
     assert_eq!(store.objects().list(hub).unwrap(), [placed]);
+}
+
+/// What a community chest holds (docs/gear-plan.md step 16): written and read back by slot, a
+/// chest that holds items is not removed, an emptied one is, and a world's reset discards both.
+#[test]
+fn a_chests_items_are_kept_and_a_chest_that_holds_any_stays() {
+    use trove_store::ChestRow;
+
+    let (mut store, alice) = store_with_account();
+    let hub = store
+        .worlds()
+        .create(admin(), &NewWorld::new("hub", WorldKind::Hub))
+        .unwrap()
+        .id;
+    let chest = store
+        .objects()
+        .place(
+            hub,
+            &object("placeable/chest_zq", [1, 85, 1], 0, Some(alice)),
+        )
+        .unwrap()
+        .id;
+    let row = |slot, count| ChestRow {
+        slot,
+        prefab: "item/zq_potion".into(),
+        count,
+        data: None,
+    };
+    store
+        .chest_items()
+        .write(chest, &[row(3, 5), row(0, 1)], &[])
+        .unwrap();
+    assert_eq!(
+        store.chest_items().load(chest).unwrap(),
+        [row(0, 1), row(3, 5)]
+    );
+    // A bad row writes nothing; an unknown object is refused.
+    let bad = ChestRow {
+        count: 0,
+        ..row(4, 1)
+    };
+    assert!(
+        store
+            .chest_items()
+            .write(chest, &[row(5, 1), bad], &[])
+            .is_err()
+    );
+    assert_eq!(store.chest_items().load(chest).unwrap().len(), 2);
+    assert!(matches!(
+        store.chest_items().load(ObjectId(9999)),
+        Err(StoreError::ObjectNotFound(_))
+    ));
+    // Holding items, it stays; emptied, it goes.
+    assert!(matches!(
+        store.objects().remove(chest),
+        Err(StoreError::ObjectHoldsItems(id)) if id == chest
+    ));
+    store.chest_items().write(chest, &[], &[0, 3]).unwrap();
+    store.objects().remove(chest).unwrap();
+    // A reset discards a chest with what it holds.
+    let full = store
+        .objects()
+        .place(hub, &object("placeable/chest_zq", [2, 85, 1], 0, None))
+        .unwrap()
+        .id;
+    store.chest_items().write(full, &[row(0, 2)], &[]).unwrap();
+    store.worlds().reset(admin(), hub).unwrap();
+    assert!(store.objects().get(full).unwrap().is_none());
 }

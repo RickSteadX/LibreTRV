@@ -204,6 +204,39 @@ pub fn column_manifest(columns: &[(i32, i32)]) -> RawMessage {
     .to_raw()
 }
 
+/// `WORLD_ZONE_STATE {0: [{0: MAPDATA_COLUMN_REF {0: x, 2: z}, 1: the region's 32 bytes}]}` on
+/// the world connection: what the player has seen of its adventure world, the regions given whole
+/// (`trove_world::explored`; FACT the client's reading, OBSERVED the form: each corner coordinate
+/// left out when 0, the hub's entry holding the message empty).
+#[must_use]
+pub fn zone_state(regions: &[trove_world::explored::Region]) -> RawMessage {
+    wire::WorldZoneState {
+        unknown_0: Some(
+            regions
+                .iter()
+                .map(|region| {
+                    wire::Exe0a39720b {
+                        unknown_0: Some(
+                            wire::MapdataColumnRef {
+                                x: unless_zero(region.origin[0]),
+                                unknown_1: None,
+                                z: unless_zero(region.origin[1]),
+                                unknown_fields: Vec::new(),
+                            }
+                            .to_raw(),
+                        ),
+                        unknown_1: Some(Bytes::copy_from_slice(&region.mask)),
+                        unknown_fields: Vec::new(),
+                    }
+                    .to_raw()
+                })
+                .collect(),
+        ),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
 /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z, 2: owner}`: the column at (`x`, `z`) that the client holds
 /// takes `owner`, 0 when it is `None` or 0 (field 2 left out then), as `WORLD_MAP_DATA` fields 4 and
 /// 5 set it (FACT, the client's handler, docs/research/protocol-map/world.md section 2.4); it

@@ -498,7 +498,8 @@ async fn session_data(
         Some(wire::SdLoginFollowup::TYPE_ID) => debug!("another login follow-up; ignored"),
         Some(inner @ (wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID)) => {
             // The atlas's join: a world change (crate::travel). Its fields are read raw, and only
-            // the item's kind and level; the account and location fields are not looked at.
+            // the item's id (SD_ATLAS_JOIN) or kind (SD_JOIN_WORLD); the account and location
+            // fields are not looked at.
             let fields = travel::request_fields(envelope).unwrap_or_default();
             let to = if inner == wire::SdAtlasJoin::TYPE_ID {
                 travel::atlas_destination(&fields)

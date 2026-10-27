@@ -1195,12 +1195,43 @@ fn the_item_catalog_reads_every_item_prefab() {
         .filter_map(|g| g.gem.as_ref())
         .map(|gem| (gem.tier, ()))
         .collect();
-    assert!(carried.keys().eq(tiers.highest_level.keys()));
+    assert!(carried.keys().eq(tiers.tiers.keys()));
     assert_eq!(tiers.len(), 27);
     assert_eq!(
         [3, 12, 110, 150].map(|tier| tiers.highest_level(tier)),
         [Some(8), Some(35), Some(25), Some(25)]
     );
+    // Every tier but 150 rolls three stats and lists health regeneration among them, 150 two
+    // stats of two; every stat a gem may roll with a weight has a range at the gem's tier
+    // (gear-items.md section 5.2).
+    for (tier, record) in &tiers.tiers {
+        let prismatic = *tier == 150;
+        assert_eq!(record.stat_count, if prismatic { 2 } else { 3 }, "{tier}");
+        assert_eq!(record.range(4, 1).is_none(), prismatic, "{tier}");
+        assert!(record.ranges.iter().all(|range| range.low <= range.high));
+    }
+    for gem in gems.iter().filter_map(|g| g.gem.as_ref()) {
+        let record = tiers.get(gem.tier).expect("its tier");
+        assert!(!gem.pool.is_empty());
+        assert!(
+            gem.pool
+                .iter()
+                .filter(|entry| entry.weight > 0.0)
+                .all(|entry| record.range(entry.stat, entry.op).is_some()),
+            "tier {}",
+            gem.tier
+        );
+    }
+    // The roll definitions add, but for one test hat's percent of health, its third roll, as
+    // the official pieces' second group has it (gear-items.md section 2.5).
+    let percents: Vec<(&str, i64)> = equipment
+        .iter()
+        .filter_map(|i| Some((i.path.as_str(), i.gear.as_ref()?)))
+        .flat_map(|(path, gear)| gear.rolls.iter().map(move |roll| (path, roll)))
+        .filter(|(_, roll)| roll.op != 1)
+        .map(|(path, roll)| (path, roll.stat))
+        .collect();
+    assert_eq!(percents, [("equipment/pts/hat_radiant", 2)]);
     let banners = catalog
         .items
         .iter()
@@ -1548,4 +1579,229 @@ fn every_class_hangs_its_gear_on_its_attach_points() {
     );
     assert_eq!(classes["adventurer"].item_types, [WEAPON_BOW, WEAPON_MELEE]);
     assert!(classes.values().all(|g| g.level_stats.len() >= 29));
+}
+
+/// The abilities' block attacks (docs/research/protocol-map/mining.md section 3): the knight's
+/// basic attack as the rig's client hit blocks with it, a shooter through its projectile.
+#[test]
+fn abilities_hit_blocks_mobs_and_players_with_their_damage_parameters() {
+    let install = require_install!();
+    if !gear_pinned(install) {
+        return;
+    }
+    let attacks = tables::BlockAttacks::load(install).expect("attacks");
+    let attack = |path: &str| {
+        attacks
+            .get(path)
+            .map(|a| (a.power, a.damage, a.mining_factor))
+    };
+    assert_eq!(
+        attack("abilities/knight/basic_melee"),
+        Some((100, 12, None))
+    );
+    assert_eq!(attack("abilities/knight/smash"), Some((200, 10, None)));
+    assert_eq!(attack("abilities/icemage/iceshards"), Some((200, 20, None)));
+    assert_eq!(
+        attack("abilities/gunslinger/revamp/basic_shoot"),
+        Some((200, 4, None))
+    );
+    assert!(attacks.len() > 100, "{} abilities", attacks.len());
+    // What they do to mobs and players (docs/research/gear-items.md section 9).
+    let hit = |path: &str| {
+        attacks
+            .damage(path)
+            .map(|d| (d.flat, d.damage_type, d.factor, d.critical, d.health_share))
+    };
+    assert_eq!(
+        hit("abilities/knight/basic_melee"),
+        Some((150, 0, 4.55, 1.0, 0.0))
+    );
+    assert_eq!(
+        hit("abilities/icemage/iceshards"),
+        Some((350, 1, 2.25, 1.0, 0.0))
+    );
+    // The knight's charge hurts through its dash's field 1 (FACT, the exe: 0x78 `+0xE0`).
+    assert_eq!(hit("abilities/knight/charge"), Some((50, 0, 6.5, 1.0, 0.0)));
+    // A heal hurts nothing; an attack does.
+    assert!(attacks.is_harmless("abilities/knight/shield_heal"));
+    assert!(!attacks.is_harmless("abilities/knight/basic_melee"));
+    assert!(!attacks.is_harmless("abilities/knight/charge"));
+    // Most abilities hurt through what they spawn, shoot or pick (module docs of
+    // `tables::attacks`); heals and shields reach nothing that does.
+    for path in [
+        "abilities/icemage/freezeblast",
+        "abilities/icemage/icicledrop",
+        "abilities/solarion/basic_attack",
+        "abilities/neonninja/basic_attack",
+        "abilities/gunslinger/revamp/charge_shot",
+        "abilities/piratelord/cannon",
+    ] {
+        assert!(!attacks.is_harmless(path), "{path}");
+        assert!(
+            attacks.damage(path).is_some_and(|d| d.deals_damage()),
+            "{path}"
+        );
+    }
+    for path in [
+        "abilities/bard/peaceful_song",
+        "abilities/icemage/iceward",
+        "abilities/solarion/guiding_light",
+    ] {
+        assert!(attacks.is_harmless(path), "{path}");
+    }
+}
+
+/// The gem power rank's keys of each tier (`GemTier<n>Stat` and its upgrade keys) and the ability
+/// augments of the empowered gems (docs/research/gear-items.md section 5.4).
+#[test]
+fn gem_tiers_name_their_power_rank_keys_and_empowered_gems_their_augments() {
+    let install = require_install!();
+    if !gear_pinned(install) {
+        return;
+    }
+    let tiers = tables::GemTiers::load(install).expect("tiers");
+    assert_eq!(
+        tiers.get(1).unwrap().power_rank_keys,
+        [600, 601, 602, 603, 600]
+    );
+    assert!(
+        tiers
+            .tiers
+            .values()
+            .all(|tier| tier.power_rank_keys[0] >= 600)
+    );
+    let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    let gems: Vec<_> = catalog
+        .items
+        .iter()
+        .filter_map(|item| Some((item.path.as_str(), item.gem.as_ref()?)))
+        .collect();
+    let (empowered, plain): (Vec<_>, Vec<_>) = gems
+        .iter()
+        .partition(|(path, _)| path.starts_with("item/gem/large/"));
+    assert!(!empowered.is_empty() && !plain.is_empty());
+    let with = empowered
+        .iter()
+        .filter(|(_, gem)| !gem.augments.is_empty())
+        .count();
+    eprintln!(
+        "{with} of {} empowered gems name an augment",
+        empowered.len()
+    );
+    assert!(with * 2 > empowered.len());
+    let swap = catalog
+        .get("item/gem/large/blue_adventurer_swap_t110")
+        .and_then(|item| item.gem.as_ref())
+        .expect("a gem");
+    assert_eq!(
+        swap.augments,
+        ["abilities/gems/adventurer_swap_bomb_to_bawk_bomb"]
+    );
+    assert!(
+        plain
+            .iter()
+            .filter(|(path, _)| path.starts_with("item/gem/small/"))
+            .all(|(_, gem)| gem.augments.is_empty())
+    );
+}
+
+/// Each melee class's basic attack, and the abilities that swing a shape, hit the volume of
+/// their melee component 0x6C (FACT, `tables::melee` module docs; the values read on
+/// 2026-10-27 from STABLE-103-457-A-339204).
+#[test]
+fn every_melee_class_swings_its_own_volume() {
+    use tables::MeleeShape::{Lengthwise, Wedge};
+    let install = require_install!();
+    if !gear_pinned(install) {
+        return;
+    }
+    let attacks = tables::BlockAttacks::load(install).expect("attacks");
+    let volume = |path: &str| {
+        let volume = attacks.melee(path).unwrap_or_else(|| panic!("{path}"));
+        (volume.shape, volume.bone.clone())
+    };
+    let capsule =
+        |radius, length, bone: &str| (Lengthwise { radius, length }, Some(bone.to_owned()));
+    let wedge = |near, far, length, height| {
+        (
+            Wedge {
+                near,
+                far,
+                length,
+                height,
+            },
+            None,
+        )
+    };
+    // A capsule forward from the weapon's bone, per class.
+    for (path, expected) in [
+        (
+            "abilities/knight/basic_melee",
+            capsule(0.4, 2.45, "AP_r_prop"),
+        ),
+        (
+            "abilities/neonninja/basic_attack",
+            capsule(0.2, 3.25, "AP_r_prop"),
+        ),
+        (
+            "abilities/candybarbarian/basic_melee",
+            capsule(0.2, 3.0, "active_sword"),
+        ),
+        (
+            "abilities/crimefighter/basic_attack",
+            capsule(1.0, 1.75, "AP_damage"),
+        ),
+        (
+            "abilities/adventurer/revamp/basic_attack",
+            capsule(0.2, 2.45, "prop_r_JNT"),
+        ),
+        // The lancer's delegate picks its basic melee (INFERRED, module docs of attacks).
+        (
+            "abilities/lunarlancer/revamp/basic_melee_delegate",
+            capsule(0.8, 2.45, "prop_r_JNT"),
+        ),
+        (
+            "abilities/lunarlancer/revamp/basic_melee",
+            capsule(0.8, 2.45, "prop_r_JNT"),
+        ),
+    ] {
+        assert_eq!(volume(path), expected, "{path}");
+    }
+    // The revenant's wedge hangs on its weapon's bone.
+    assert_eq!(
+        volume("abilities/spirittank/basic_melee"),
+        (
+            Wedge {
+                near: 0.25,
+                far: 0.75,
+                length: 2.25,
+                height: 0.45
+            },
+            Some("prop_r_JNT".to_owned())
+        )
+    );
+    // Wedges on the attacker itself: the bard's swing, the pirate's shotgun, the knight's smash.
+    for (path, expected) in [
+        ("abilities/bard/basic_attack", wedge(0.5, 1.4, 2.0, 1.9)),
+        (
+            "abilities/piratelord/basic_melee",
+            wedge(0.5, 1.4, 6.0, 1.9),
+        ),
+        ("abilities/knight/smash", wedge(0.5, 4.0, 4.0, 1.9)),
+        (
+            "abilities/spirittank/active_smash",
+            wedge(0.5, 3.5, 4.5, 1.9),
+        ),
+    ] {
+        assert_eq!(volume(path), expected, "{path}");
+    }
+    // The classes that shoot have none.
+    for path in [
+        "abilities/icemage/basic_attack",
+        "abilities/gunslinger/revamp/basic_shoot",
+        "abilities/shadowhunter/revamp/basic_attack",
+        "abilities/dracolyte/basic_attack",
+    ] {
+        assert!(attacks.melee(path).is_none(), "{path}");
+    }
 }

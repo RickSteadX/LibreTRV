@@ -18,8 +18,8 @@
 //! | `PlayerDespawned` | `WORLD_PLAYER_REMOVED` 0x0AA401B5 ([`protocol::player_removed`]) | world, reliable | OBSERVED |
 //! | `PlayerMoved` | `WORLD_ENTITY_UPDATE` with the transform component ([`protocol::transform_update`]) of a player another has just come into range of: where it stands and faces. The mover's own update is its tick's (the host's module docs) | world, lossy | OBSERVED |
 //! | `ClassChanged` | nothing here: the host sends a switch's changes itself to the players the event names ([`WorldHost::switch_class`], [`WorldHost::purchase_class`]): a `WORLD_ENTITY_UPDATE` ([`protocol::entity_update`]) of what the switch changed in place ([`HubEntry::changes`]: the bar's delta of the class's items, each new one with a fresh id, every other item kept with its slot and id, the bindings' delta, the animation set, the rig, the head's scale and their view of the class progression), in the order of the official update ([`class_switch_update`], [`CLASS_CHANGE_ORDER`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] and its own update ([`ClassSwitch::own`]) from its connection (`crate::world::game`) | world, reliable | OBSERVED messages, order and which items stay (every switch of the goldens); the rest of the update's content INFERRED |
-//! | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk ([`build::block_changes`]), the cells as the world shows them ([`WorldHost::cells_at`]), several in a frame of up to [`build::MAP_FRAME_BYTES`] | map data, reliable | OBSERVED message; the lists INFERRED (H-A) |
-//! | `BlockDamaged` | `MAPDATA_BLOCK_DAMAGE` with the amount, the tool's power ([`build::BLOCK_TOOL_POWER`]) and the hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED form (s1-gameplay-messages section 6; mining.md section 1.5) |
+//! | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk ([`crate::world::build::block_changes`]), the cells as the world shows them ([`WorldHost::cells_at`]), several in a frame of up to [`crate::world::build::MAP_FRAME_BYTES`] | map data, reliable | OBSERVED message; the lists INFERRED (H-A) |
+//! | `BlockDamaged` | `MAPDATA_BLOCK_DAMAGE` with the amount, the power of what hit (the block tool's [`crate::world::build::BLOCK_TOOL_POWER`], an attack's, a mount's) and the hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED form (s1-gameplay-messages section 6; mining.md section 1.5) |
 //! | `BlockRegrown` | `MAPDATA_BLOCK_DAMAGE` with the negative damage, without power or hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED (s1-gameplay-messages section 6.2) |
 //! | `CornerstonePlaced`, `CornerstoneRemoved` | nothing yet | | S7c |
 //! | `ObjectPlaced` | the form-A `WORLD_SPAWN_ENTITY` of a placed object, its transform alone ([`protocol::placed_object_spawn`]), with the entity id trove-world gave it the first time it showed it ([`trove_world::ObjectView::entity`]); trove-world sends it to the players who hold its map column ([`trove_world::Instance::has_column`]) | world, reliable | OBSERVED form (one placement in S1); the prefab rule, docs/research/s9-map-columns.md section 14 |
@@ -54,6 +54,12 @@
 //! | `InventoryChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container that changed, its size and the slots trove-world named, then the quick slots that followed ([`protocol::inventory_update`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED forms (docs/research/gear-inventory.md sections 2.6 and 3.1) |
 //! | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
 //! | `LootCollected` | in one frame, the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 at where the loot fell ([`protocol::loot_cube_spawn`]), its toss `SetVelocity` ([`protocol::set_velocity`]) and its collection by its owner, a `WORLD_ENTITY_UPDATE` of its own section's collector and flight time ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED forms (every cube of a mined ore in the capture of 2026-10-26; docs/research/gear-inventory.md section 5.5); one toss where the official server streamed a few, ours |
+//! | `ChestChanged` | `WORLD_ENTITY_UPDATE` of the chest with its FlatInventory's (0x16) changed slots ([`protocol::chest_update`]) | world, reliable | ours (no golden holds a community chest; the slot form is a player container's, OBSERVED) |
+//! | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C and the ally tag ([`protocol::ally_spawn`]) | world, reliable | OBSERVED form (S1's 94 form-A ally spawns; the tag STUB) |
+//! | `AllyMoved` | as a mob's start or stop ([`protocol::mob_motion`]) | world, reliable | OBSERVED (S1's allies moved as mobs) |
+//! | `AllyGone` | `WORLD_ENTITY_POSITION` with its cell ([`protocol::object_despawn`]) | world, reliable | INFERRED (a mob's removal) |
+//! | `LootSpawned` | the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 with its own section's field 7 false and its item's own values ([`protocol::loot_cube_spawn`]) and its toss `SetVelocity` | world, reliable | OBSERVED forms (S1's 57 cubes that did not collect themselves; gear-inventory.md section 5.2) |
+//! | `LootPickedUp` | the cube's collection by its looter, as for `LootCollected` ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED (S1: 1.75 to 11.75 s after the spawn, once the player looted) |
 //! | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
 //! | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys and counts ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
 //!
@@ -81,7 +87,6 @@ use super::{Delivery, Member, WorldHost};
 pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
 use crate::protocol;
-use crate::world::build;
 use crate::world::content::{HUB_TAG, MobCatalog, OwnIds, PlayerProfile};
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], the module docs' Delivery
@@ -163,6 +168,28 @@ fn mob_hit_frame(
         frame.push(protocol::on_damage_dealt(attacker, mob, amount));
     }
     frame.extend(updates);
+    frame
+}
+
+/// The frame of a player's hit on a dungeon's chest ([`WorldEvent::PropHit`]): to every player
+/// `SetHealthLocal` and `DamageReceived` on the chest, then its health bar, or at 0
+/// `PlayDyingEffects` (OBSERVED, S1's chest: these forms at each of its three hits, its health
+/// bar 0.24 s after the second; no combat text).
+fn prop_hit_frame(
+    chest: u64,
+    attacker: u64,
+    kind: trove_world::HitKind,
+    health_after: u8,
+) -> Vec<RawMessage> {
+    let mut frame = vec![
+        protocol::set_health_local(chest, i64::from(health_after)),
+        protocol::damage_received(chest, attacker, wire_kind(kind)),
+    ];
+    if health_after == 0 {
+        frame.push(protocol::play_dying_effects(chest, 0.0));
+    } else {
+        frame.push(protocol::health_update(chest, f64::from(health_after)));
+    }
     frame
 }
 
@@ -299,7 +326,7 @@ impl WorldHost {
             // The host sends a switch's changes itself, to the players this event names
             // ([`WorldHost::switch_to`]): only it knows the player before the switch.
             WorldEvent::ClassChanged { .. } => Vec::new(),
-            // Block changes travel on the map-data connection ([`build`]).
+            // Block changes travel on the map-data connection ([`crate::world::build`]).
             WorldEvent::BlocksChanged(changes) => {
                 let positions: Vec<[i32; 3]> =
                     changes.iter().map(|change| change.pos.to_array()).collect();
@@ -309,7 +336,49 @@ impl WorldHost {
             // players who hold their column (trove-world sends the others theirs as the column
             // streams in).
             WorldEvent::ObjectPlaced(object) => {
-                object_spawn(object).map_or_else(Vec::new, |spawn| one(spawn, world))
+                // A community chest shows what it holds (trove_world::chests).
+                let chest = object.entity.zip(self.registry.chest_of(object.id));
+                match chest {
+                    Some((entity, held)) => match protocol::chest_spawn(
+                        entity.0,
+                        &object.path,
+                        object.cell.to_array(),
+                        object.rotation,
+                        held,
+                    ) {
+                        Ok(spawn) => one(spawn, world),
+                        Err(error) => {
+                            error!(%error, "a chest's spawn could not be built");
+                            Vec::new()
+                        }
+                    },
+                    None => object_spawn(object).map_or_else(Vec::new, |spawn| one(spawn, world)),
+                }
+            }
+            // On the chest service's entity, to the players who have the chest open; on the
+            // chest's own entity where the entry has no chest service.
+            WorldEvent::ChestChanged { chest, change } => {
+                let target = match self.chest_service() {
+                    Some(service) => {
+                        let open = self
+                            .members
+                            .get(&to)
+                            .is_some_and(|member| member.open_chest == Some(*chest));
+                        if !open {
+                            return Vec::new();
+                        }
+                        service
+                    }
+                    None => chest.0,
+                };
+                match protocol::chest_update(target, change) {
+                    Ok(Some(update)) => one(update, world),
+                    Ok(None) => Vec::new(),
+                    Err(error) => {
+                        error!(%error, "a chest's change could not be built");
+                        Vec::new()
+                    }
+                }
             }
             WorldEvent::ObjectRemoved { cell, entity, .. } => {
                 // The cell as the world holds it, air, for a client that drew the item's block
@@ -339,25 +408,22 @@ impl WorldHost {
                         .collect()
                 })
                 .unwrap_or_default(),
-            // The block tool's hit, with its power and the hitter, which a client may miss
-            // ([`build`]).
+            // A hit of the block tool, an attack or a trampling mount, with its power and the
+            // hitter, which a client may miss ([`crate::world::build`]).
             WorldEvent::BlockDamaged {
                 pos,
                 amount,
+                power,
                 hitter,
             } => match i32::try_from(*amount) {
                 Ok(amount) => one(
-                    protocol::block_damage(
-                        pos.to_array(),
-                        amount,
-                        Some((build::BLOCK_TOOL_POWER, hitter.0)),
-                    ),
+                    protocol::block_damage(pos.to_array(), amount, Some((*power, hitter.0))),
                     Via::Map(Delivery::Lossy),
                 ),
                 Err(_) => Vec::new(),
             },
             // A worn block's regrowth: the negative damage alone, without power or hitter, which a
-            // client may miss ([`build`]).
+            // client may miss ([`crate::world::build`]).
             WorldEvent::BlockRegrown { pos, damage } => match i32::try_from(*damage) {
                 Ok(amount) => one(
                     protocol::block_damage(pos.to_array(), -amount, None),
@@ -442,7 +508,9 @@ impl WorldHost {
             WorldEvent::MobState { mob, state } => {
                 one(protocol::mob_state(mob.0, wire_state(*state)), world)
             }
-            WorldEvent::MobAttack { mob, .. } => one(protocol::mob_attack(mob.0, 0), world),
+            WorldEvent::MobAttack { mob, slot, .. } => {
+                one(protocol::mob_attack(mob.0, u64::from(*slot)), world)
+            }
             WorldEvent::MobHealed { mob, health } | WorldEvent::MobHealth { mob, health } => {
                 one(protocol::health_update(mob.0, *health), world)
             }
@@ -475,6 +543,32 @@ impl WorldHost {
             )],
             WorldEvent::MobRemoved { mob, position } => {
                 one(protocol::object_despawn(mob.0, *position), world)
+            }
+            WorldEvent::PropSpawned {
+                entity,
+                prop,
+                position,
+                health,
+            } => one(
+                protocol::prop_spawn(entity.0, *prop, *position, *health),
+                world,
+            ),
+            WorldEvent::Explored { regions } => one(protocol::zone_state(regions), world),
+            WorldEvent::PropHit {
+                entity,
+                attacker,
+                kind,
+                health_after,
+            } => vec![(
+                prop_hit_frame(entity.0, attacker.0, *kind, *health_after),
+                world,
+            )],
+            WorldEvent::DungeonsCleared => self
+                .dungeon_marks(to)
+                .map(|message| one(message, world))
+                .unwrap_or_default(),
+            WorldEvent::PropRemoved { entity, position } => {
+                one(protocol::object_despawn(entity.0, *position), world)
             }
             WorldEvent::PlayerHurt {
                 victim,
@@ -588,25 +682,58 @@ impl WorldHost {
             // those of the containers they are shown.
             // A cube of loot appears thrown up and flies to its owner, all in one frame; its
             // removal follows its flight; the owner's notice a second after its first item.
-            WorldEvent::LootCollected(cube) => {
-                let at = [cube.at.x, cube.at.y, cube.at.z];
-                vec![(
-                    vec![
-                        protocol::loot_cube_spawn(
-                            cube.cube.0,
-                            cube.item.0,
-                            cube.owner.0,
-                            &cube.prefab,
-                            cube.count,
-                            at,
-                            cube.toss,
-                        ),
-                        protocol::set_velocity(cube.cube.0, cube.toss),
-                        protocol::loot_cube_collected(cube.cube.0, cube.owner.0, cube.flight),
-                    ],
-                    world,
-                )]
+            WorldEvent::LootCollected(cube) | WorldEvent::LootSpawned(cube) => {
+                let spawn = match protocol::loot_cube_spawn(cube) {
+                    Ok(spawn) => spawn,
+                    Err(error) => {
+                        // The overrides are checked by the protocol's tests; this is a bug.
+                        error!(%error, "a loot cube could not be built");
+                        return Vec::new();
+                    }
+                };
+                let mut frame = vec![spawn, protocol::set_velocity(cube.cube.0, cube.toss)];
+                if cube.collects_itself {
+                    frame.push(protocol::loot_cube_collected(
+                        cube.cube.0,
+                        cube.owner.0,
+                        cube.flight,
+                    ));
+                }
+                vec![(frame, world)]
             }
+            // An ally comes from its NPC prefab beside its player, moves as mobs move and goes
+            // from where it is.
+            WorldEvent::AllySpawned(ally) => one(
+                protocol::ally_spawn(
+                    ally.ally.0,
+                    ally.owner.0,
+                    &ally.npc,
+                    ally.position,
+                    ally.yaw,
+                ),
+                world,
+            ),
+            WorldEvent::AllyMoved {
+                ally,
+                position,
+                velocity,
+                yaw,
+            } => vec![(
+                protocol::mob_motion(ally.0, *position, *yaw, *yaw, *velocity),
+                world,
+            )],
+            WorldEvent::AllyGone { ally, position } => {
+                one(protocol::object_despawn(ally.0, *position), world)
+            }
+            // A waiting cube looted flies to its collector.
+            WorldEvent::LootPickedUp {
+                cube,
+                collector,
+                flight,
+            } => one(
+                protocol::loot_cube_collected(cube.0, collector.0, *flight),
+                world,
+            ),
             WorldEvent::LootGone { cube, at } => {
                 one(protocol::object_despawn(cube.0, [at.x, at.y, at.z]), world)
             }
@@ -680,13 +807,16 @@ impl WorldHost {
             );
             return None;
         };
-        match mobs.birth(
+        let slots: Vec<(u8, u64)> = view.slots.iter().map(|(slot, id)| (*slot, id.0)).collect();
+        match mobs.birth_with_slots(
             mob,
             view.ability.0,
             view.position,
             view.home,
             view.yaw,
             HUB_TAG,
+            view.max_health,
+            &slots,
         ) {
             Ok(overrides) => Some(protocol::object_spawn(
                 view.entity.0,
@@ -699,6 +829,34 @@ impl WorldHost {
                 None
             }
         }
+    }
+
+    /// The world map's dungeons of `to`'s world with its cleared ones marked
+    /// ([`WorldEvent::DungeonsCleared`]): `WORLD_ENTITY_UPDATE {0: the service entity that holds
+    /// worldmapdungeon, 1: its whole body}`, as S1's update of that service when its lair was
+    /// cleared (OBSERVED; troved sends the whole map where S1 patched one record). `None` outside
+    /// an adventure world or without that service.
+    fn dungeon_marks(&self, to: SessionId) -> Option<RawMessage> {
+        let world = self.registry.world_of(to)?;
+        let instance = self.registry.instance(world)?;
+        let ground = instance.adventure_ground()?;
+        let service = self
+            .entry
+            .service_holding(crate::world::content::DUNGEON_MAP)?;
+        let mapped: Vec<_> = ground
+            .mapped_dungeons()
+            .into_iter()
+            .map(|(hex, dungeon)| (hex, dungeon.kind(), dungeon.origin))
+            .collect();
+        let cleared: Vec<[i32; 3]> = mapped
+            .iter()
+            .map(|&(_, _, origin)| origin)
+            .filter(|&origin| instance.dungeon_cleared(origin))
+            .collect();
+        let body = crate::world::content::dungeon_map_body_with(&mapped, &cleared);
+        let mut run = trove_entity::UpdateBuilder::new();
+        run.push_raw(crate::world::content::DUNGEON_MAP, body);
+        Some(protocol::entity_update(service, &[run.bytes()]))
     }
 
     /// The member whose player is `entity`.
@@ -766,6 +924,11 @@ impl WorldHost {
                     .map(|member| member.selected.clone())
                     .unwrap_or_default(),
             )
+            .with_unowned(
+                member
+                    .map(|member| member.unowned.clone())
+                    .unwrap_or_default(),
+            )
             .with_inventory(inventory)
             .with_unbound(
                 session
@@ -779,6 +942,15 @@ impl WorldHost {
                     .unwrap_or_default(),
             )
             .with_weapon_hidden(member.map_or(0, |member| member.weapon_hidden))
+            .with_costumes(
+                member
+                    .map(|member| member.costumes.clone())
+                    .unwrap_or_default(),
+                member
+                    .map(|member| member.secondary.clone())
+                    .unwrap_or_default(),
+            )
+            .with_mastery(member.and_then(|member| self.shown_mastery(member.mastery)))
     }
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the

@@ -216,8 +216,10 @@ mod tests {
         ItemData::Gear(GearData {
             rarity: 13,
             level: 2,
+            secondaries: 0,
             rolls: vec![StatRoll {
                 stat: 22,
+                op: 1,
                 boosts: 1,
                 value: 31.5,
                 top: 40.0,

@@ -219,6 +219,22 @@ pub const EQUIP_APPEARANCE_SERVER: &str = "EquipAppearanceServer";
 /// A style taken off, `(string name)`, on 0x1B6 (FACT, `FUN_1406ce460`: the client sends it for
 /// the collections window's removal of a style).
 pub const UNEQUIP_APPEARANCE_SERVER: &str = "UnequipAppearanceServer";
+/// A costume or a secondary skin put on, `(string name)`, on the costume component 0x1AC (FACT,
+/// `FUN_140728aa0` sends it from the client).
+pub const EQUIP_SKIN: &str = "EquipSkin";
+/// A costume or a secondary skin taken off, `(string name)`, on 0x1AC (FACT, the component's net
+/// events).
+pub const UNEQUIP_SKIN: &str = "UnequipSkin";
+
+// ----- loot (trove_world::loot) -----------------------------------------------------------------
+
+/// The client loots, `(i64 cube)`, without field 4: the cube of that entity, or with 0 every cube
+/// within reach (FACT, `FUN_1408ce690`; OBSERVED in S1, docs/research/gear-inventory.md section
+/// 5.3).
+pub const LOOT: &str = "Loot";
+/// The client's loot-all rarity, `(int rarity)`: `Loot (0)` takes gear only from it up, and the
+/// player's own section field 28 keeps it (FACT, `FUN_1408d0b30`).
+pub const SET_MIN_LOOT_ALL_RARITY: &str = "SetMinLootAllRarity";
 
 // ----- class levels and experience (trove_world::progress) -------------------------------------
 
@@ -232,6 +248,12 @@ pub const GRANT_EXPERIENCE: &str = "GrantExperience";
 pub const APPLY_LEVEL_UP_EFFECTS: &str = "ApplyLevelUpEffects";
 /// Field 4 of both: 10, the class progression 0x14, the set's component of them.
 pub const CLASS_PROGRESS_COMPONENT: u32 = component(GRANT_EXPERIENCE);
+/// Field 4 of the Trove mastery's `GrantExperience (int points, int source, int detail, string
+/// name)` and `ApplyLevelUpEffects (int level, uint 0)`: 226, the registry index of the mastery
+/// 0x1C4 (FACT: its client class takes both, `FUN_14025f9a0`, the four parameters read by
+/// `FUN_14013e2d0`; OBSERVED: the official server's mastery grants and level ups carried 226, the
+/// geode track's 432, in the goldens of 2026-10). Docs/gear-plan.md step 9c.
+pub const MASTERY_COMPONENT: u32 = 226;
 
 // ----- a player's death and respawn (docs/research/ps4-stub.md section 4) ----------------------
 

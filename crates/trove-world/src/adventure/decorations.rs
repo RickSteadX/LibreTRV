@@ -61,7 +61,14 @@ pub struct Decoration {
     /// Per block column offset `(x, z)`, its cells by `y` offset, rising.
     columns: BTreeMap<(i32, i32), Vec<(i32, Cell)>>,
     cells: usize,
+    /// The block column offsets of its lowest layer, at most [`BASE_PROBES`] of them spread
+    /// over it.
+    base: Vec<(i32, i32)>,
 }
+
+/// The most block columns of a decoration's lowest layer its placing reads the ground under
+/// (ours): the ground under a wide base is read at that many columns spread over it.
+pub const BASE_PROBES: usize = 16;
 
 impl fmt::Debug for Decoration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -89,10 +96,23 @@ impl Decoration {
         for column in columns.values_mut() {
             column.sort_unstable_by_key(|&(y, _)| y);
         }
+        let lowest = columns
+            .values()
+            .filter_map(|cells| cells.first().map(|&(y, _)| y))
+            .min()
+            .unwrap_or(0);
+        let layer: Vec<(i32, i32)> = columns
+            .iter()
+            .filter(|(_, cells)| cells.first().is_some_and(|&(y, _)| y == lowest))
+            .map(|(&at, _)| at)
+            .collect();
+        let every = layer.len().div_ceil(BASE_PROBES).max(1);
+        let base = layer.into_iter().step_by(every).collect();
         Self {
             name: name.into(),
             columns,
             cells: count,
+            base,
         }
     }
 
@@ -131,6 +151,13 @@ impl Decoration {
     #[must_use]
     pub fn column(&self, x: i32, z: i32) -> &[(i32, Cell)] {
         self.columns.get(&(x, z)).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The block column offsets of its lowest layer that its placing reads the ground under, at
+    /// most [`BASE_PROBES`].
+    #[must_use]
+    pub fn base(&self) -> &[(i32, i32)] {
+        &self.base
     }
 
     /// The block column offsets it fills.

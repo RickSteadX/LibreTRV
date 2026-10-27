@@ -32,6 +32,9 @@ const MIGRATIONS: &[Migration] = &[
     migration!(4, "0004_world_protection.sql"),
     migration!(5, "0005_items.sql"),
     migration!(6, "0006_world_tiers.sql"),
+    migration!(7, "0007_chest_items.sql"),
+    migration!(8, "0008_world_dungeons.sql"),
+    migration!(9, "0009_dead_residents.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -129,9 +132,11 @@ mod tests {
                 "accounts",
                 "audit_log",
                 "characters",
+                "chest_items",
                 "chunk_edits",
                 "collections",
                 "cornerstones",
+                "dead_residents",
                 "import_staging",
                 "inventory",
                 "items",
@@ -139,6 +144,7 @@ mod tests {
                 "profile_meta",
                 "profile_snapshots",
                 "protected_areas",
+                "world_dungeons",
                 "worlds",
             ]
         );

@@ -59,6 +59,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -306,13 +307,18 @@ async fn in_game(
             }
             transfer = grant.departure.wait() => {
                 // A world change: the transfer goes out, then the map data and this connection
-                // close (crate::travel).
-                if let Some(transfer) = transfer
-                    && let Err(error) = conn.send(&transfer).await
-                {
-                    log_end(&error);
+                // close, after the client has had the time to take the transfer
+                // (crate::travel, [`after_transfer`]).
+                match transfer {
+                    Some(transfer) => match conn.send(&transfer).await {
+                        Ok(()) => {
+                            info!("world change: the transfer went out");
+                            after_transfer(&mut conn, &grant.game).await;
+                        }
+                        Err(error) => log_end(&error),
+                    },
+                    None => info!("world change: closing the world connection"),
                 }
-                info!("world change: the transfer went out; closing the world connection");
                 break;
             }
             () = shared.shutdown.cancelled() => break,
@@ -360,6 +366,42 @@ async fn in_game(
     drop(inbox);
     // The map-data connection follows this one.
     grant.game.cancel();
+}
+
+/// After `WORLD_TRANSFER`, how long the map-data connection stays open: the official server
+/// closed it 0.29 s after the transfer (OBSERVED, S1; docs/research/w1-world-change-and-atlas.md
+/// section 1).
+const MAP_DATA_OPEN_AFTER_TRANSFER: Duration = Duration::from_millis(290);
+
+/// After `WORLD_TRANSFER`, how long the world connection waits at most for the client to close it.
+const WORLD_OPEN_AFTER_TRANSFER: Duration = Duration::from_millis(3000);
+
+/// Keeps the world connection open after `WORLD_TRANSFER` while the client takes it: the map-data
+/// connection closes after [`MAP_DATA_OPEN_AFTER_TRANSFER`], this one when the client closes it
+/// or after [`WORLD_OPEN_AFTER_TRANSFER`]; what the client sends meanwhile is read and dropped.
+async fn after_transfer(conn: &mut Conn, game: &CancellationToken) {
+    let start = Instant::now();
+    let map_data = tokio::time::sleep_until(start + MAP_DATA_OPEN_AFTER_TRANSFER);
+    let world = tokio::time::sleep_until(start + WORLD_OPEN_AFTER_TRANSFER);
+    tokio::pin!(map_data, world);
+    let mut map_data_open = true;
+    loop {
+        tokio::select! {
+            () = &mut map_data, if map_data_open => {
+                game.cancel();
+                map_data_open = false;
+            }
+            () = &mut world => {
+                info!(waited_ms = start.elapsed().as_millis(), "world change: the client kept the world connection; closing it");
+                break;
+            }
+            received = conn.recv() => if received.is_err() {
+                info!(waited_ms = start.elapsed().as_millis(), "world change: the client closed the world connection");
+                break;
+            },
+        }
+    }
+    game.cancel();
 }
 
 async fn handle(
@@ -463,8 +505,13 @@ async fn enter(
     entry.class = profile.as_ref().map(|p| p.active_class);
     context.profile = profile;
     context.embedded_ids = embedded;
-    conn.send_all(&player.instance.entry.player_loaded_messages(&context))
-        .await?;
+    conn.send_all(
+        &player
+            .instance
+            .current_entry()
+            .player_loaded_messages(&context),
+    )
+    .await?;
     conn.send_all(&present).await?;
     // An admin's world.tp to a place in this world.
     if let Some(at) = player.login.take_arrival() {
@@ -523,6 +570,15 @@ async fn net_event(
         }
         net_event::EQUIP => equip(player, entry, &event, &name).await,
         net_event::UNEQUIP => unequip(player, entry, &event, &name).await,
+        net_event::EQUIP_SKIN | net_event::UNEQUIP_SKIN => {
+            let on = event.event_name == net_event::EQUIP_SKIN;
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            match params.first().and_then(text_param) {
+                Some(skin) => put_costume(player, entry, skin, on).await,
+                None => note_event(entry, &name, "a skin event without a name; ignored"),
+            }
+            Ok(())
+        }
         net_event::EQUIP_APPEARANCE_SERVER | net_event::UNEQUIP_APPEARANCE_SERVER => {
             let on = event.event_name == net_event::EQUIP_APPEARANCE_SERVER;
             let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
@@ -530,6 +586,10 @@ async fn net_event(
                 Some(style) => put_style(player, entry, style, on).await,
                 None => note_event(entry, &name, "a style event without a name; ignored"),
             }
+            Ok(())
+        }
+        net_event::LOOT | net_event::SET_MIN_LOOT_ALL_RARITY => {
+            loot_event(player, entry, &event, &name);
             Ok(())
         }
         held if inventory::INVENTORY_EVENTS.contains(&held) => {
@@ -580,6 +640,20 @@ async fn game_action(
         note_event(entry, name, "game action in another layout; ignored");
         return Ok(());
     };
+    if let Some((counter, path)) = answer.swing_begin.clone() {
+        // How its swings fall: the world host knows the ability's swings and the player's attack
+        // speed (actions::SwingPlan); until it answers, nothing swings.
+        let session = player.session;
+        let now = context.now.into_std();
+        let plan = player
+            .shared
+            .store
+            .call_world(move |_, world| world.swing_plan(session, &path, now))
+            .await
+            .ok()
+            .flatten();
+        entry.actions.set_plan(counter, plan);
+    }
     entry
         .actions
         .post(player.shared, player.session, answer.others, answer.facing);
@@ -591,6 +665,11 @@ async fn game_action(
         .post_builds(player.shared, player.session, answer.builds);
     if answer.respawn {
         entry.actions.post_respawn(player.shared, player.session);
+    }
+    if let Some(interaction) = answer.interactive {
+        entry
+            .actions
+            .post_interactive(player.shared, player.session, interaction);
     }
     if let Some(mask) = answer.weapon_hidden {
         entry
@@ -637,7 +716,7 @@ async fn actions_due(
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
     let now = Instant::now();
-    let strikes = entry.actions.strikes(now);
+    let strikes = entry.actions.attacks(now);
     entry
         .actions
         .post_strikes(player.shared, player.session, strikes);
@@ -718,6 +797,18 @@ async fn movement(
     };
     // The client's clock is the world clock its entry gave it (super::actions, module docs).
     player.instance.clock.observe(update.time);
+    if !player.login.is_loaded() {
+        player.login.set_loaded(true);
+        debug!(account = %player.account, "the client loaded its world");
+        let session = player.session;
+        if !player
+            .shared
+            .store
+            .post_world(move |_, world| world.client_loaded(session))
+        {
+            trace!("the world host is gone; the load not told");
+        }
+    }
     match player.gate.tick(player.session, &update) {
         Some(tick) => {
             if !player.shared.store.post_tick(tick) {
@@ -735,7 +826,7 @@ async fn movement(
 /// (FACT: the client only asks, the authority writes 0x84; `FUN_1407c13f0`,
 /// docs/research/protocol-map/player-build.md section 2.5), as the world host holds the player's
 /// items ([`host::WorldHost::holds_block`]). Any other item is an equip of gear
-/// ([`equip_request`]).
+/// ([`equip_request`]), answered no sooner than [`super::EQUIP_ANSWER_DELAY`] after the request.
 async fn equip_item(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -759,6 +850,7 @@ async fn equip_item(
         return Ok(());
     };
     let session = player.session;
+    let received = Instant::now();
     let answer = player
         .shared
         .store
@@ -771,6 +863,8 @@ async fn equip_item(
     let body = match answer {
         Ok(Some(Some(body))) => body,
         Ok(None) => {
+            // Not before the frame of the client's tooltip is over (`EQUIP_ANSWER_DELAY`).
+            tokio::time::sleep_until(received + super::EQUIP_ANSWER_DELAY).await;
             equip_request(player, entry, event, name, EquipRequest::Equip).await;
             return Ok(());
         }
@@ -830,6 +924,33 @@ async fn equip_request(
     }
 }
 
+/// `Loot (i64 cube)` or `SetMinLootAllRarity (int)` (`trove_world::loot`): posted to the world
+/// host, which loots or keeps the rarity ([`host::WorldHost::loot`],
+/// [`host::WorldHost::set_loot_all_rarity`]). One in another layout is noted and ignored.
+fn loot_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "loot event before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(value) = params.first().and_then(net_event::Param::as_i64) else {
+        note_event(entry, name, "loot event in another layout; ignored");
+        return;
+    };
+    let session = player.session;
+    let looting = event.event_name == net_event::LOOT;
+    let posted = player.shared.store.post_world(move |store, world| {
+        if looting {
+            world.loot(session, value, std::time::Instant::now());
+        } else if let Err(error) = world.set_loot_all_rarity(store, session, value) {
+            tracing::warn!(%error, "the loot-all rarity was not stored");
+        }
+    });
+    if !posted {
+        trace!("the world host is gone; loot event dropped");
+    }
+}
+
 /// An inventory request ([`inventory`]): the world host applies it, and its answer goes to the
 /// player and the others as the encode table sends `InventoryChanged`
 /// ([`host::WorldHost::inventory_request`]). One troved does not read, or the rules refuse, changes
@@ -865,6 +986,24 @@ async fn inventory_event(
         Ok(inventory::Asked::Request(request)) => request,
         Ok(inventory::Asked::Nothing) => {
             trace!(event = %name, "an inventory panel shown or hidden; nothing answers it");
+            return;
+        }
+        Ok(inventory::Asked::Chest { chest, request }) => {
+            let session = player.session;
+            let done = player
+                .shared
+                .store
+                .call_world(move |store, world| {
+                    world.chest_move(store, session, chest, request, std::time::Instant::now())
+                })
+                .await;
+            match done {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    debug!(event = %name, %error, "chest move refused; nothing changed");
+                }
+                Err(gone) => debug!(%gone, "the world host is gone"),
+            }
             return;
         }
         Ok(inventory::Asked::Expansion) => {
@@ -915,6 +1054,23 @@ async fn equip(
         return Ok(());
     }
     let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    if event.event_constant == Some(GEMS_COMPONENT) {
+        let int = |n: usize| params.get(n).and_then(net_event::Param::as_i64);
+        let (Some(index), Some(slot), Some(container)) = (int(0), int(1), int(2)) else {
+            note_event(entry, name, "gem Equip in another layout; ignored");
+            return Ok(());
+        };
+        gem_request(
+            player,
+            host::GemRequest::Socket {
+                index,
+                slot,
+                container,
+            },
+        )
+        .await;
+        return Ok(());
+    }
     let (Some(kind), Some(net_event::Param::Text(key))) = (
         params.first().and_then(net_event::Param::as_i64),
         params.get(1),
@@ -928,6 +1084,10 @@ async fn equip(
     };
     if kind == STYLE_KIND {
         put_style(player, entry, key, true).await;
+        return Ok(());
+    }
+    if COSTUME_KINDS.contains(&kind) {
+        put_costume(player, entry, key, true).await;
         return Ok(());
     }
     let session = player.session;
@@ -944,8 +1104,32 @@ async fn equip(
     Ok(())
 }
 
+/// The handling component of the gem window's `Equip` and `Unequip`: 0x2D6's index, 363
+/// (FACT, net-event field 4, docs/research/gear-items.md section 5.3).
+const GEMS_COMPONENT: u32 = 363;
+
+/// A gem socketed or removed through the world host ([`super::host::WorldHost::gem_request`]),
+/// which answers the player and the others; a refusal changes nothing and is logged.
+async fn gem_request(player: &Player<'_>, request: host::GemRequest) {
+    let session = player.session;
+    match player
+        .shared
+        .store
+        .call_world(move |_, world| world.gem_request(session, request))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => debug!(%refusal, "a gem request refused"),
+        Err(gone) => debug!(%gone, "a gem request not done"),
+    }
+}
+
 /// The collection kind of the styles (`KCollectionType` 0, `EquipmentAppearance`).
 const STYLE_KIND: i64 = 0;
+
+/// The collection kinds of the costumes and the secondary skins (`KCollectionType` 4, `Skin`, and
+/// 17, `SecondarySkin`).
+const COSTUME_KINDS: [i64; 2] = [4, 17];
 
 /// A text parameter, as UTF-8.
 fn text_param(param: &net_event::Param) -> Option<String> {
@@ -955,8 +1139,9 @@ fn text_param(param: &net_event::Param) -> Option<String> {
     }
 }
 
-/// `Unequip (int kind, string key)` on the collections: a style taken off for kind 0; troved's
-/// other kinds always hold one, so nothing else is taken off.
+/// `Unequip (int kind, string key)` on the collections: a style taken off for kind 0, a costume
+/// or a secondary skin for kinds 4 and 17; troved's other kinds always hold one, so nothing else
+/// is taken off.
 async fn unequip(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -964,11 +1149,50 @@ async fn unequip(
     name: &str,
 ) -> Result<(), ConnError> {
     let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    if event.event_constant == Some(GEMS_COMPONENT) {
+        if !entry.joined {
+            debug!("gem Unequip before the player entered its world; ignored");
+            return Ok(());
+        }
+        let int = |n: usize| params.get(n).and_then(net_event::Param::as_i64);
+        let (Some(index), Some(gem), Some(keep), Some(target)) = (int(0), int(1), int(2), int(3))
+        else {
+            note_event(entry, name, "gem Unequip in another layout; ignored");
+            return Ok(());
+        };
+        gem_request(
+            player,
+            host::GemRequest::Remove {
+                index,
+                gem,
+                keep: keep != 0,
+                target,
+            },
+        )
+        .await;
+        return Ok(());
+    }
     match (
         params.first().and_then(net_event::Param::as_i64),
         params.get(1).and_then(text_param),
     ) {
         (Some(STYLE_KIND), Some(style)) => put_style(player, entry, style, false).await,
+        (Some(kind), Some(skin)) if COSTUME_KINDS.contains(&kind) => {
+            put_costume(player, entry, skin, false).await;
+        }
+        (Some(kind), Some(key)) if entry.joined => {
+            let (session, key) = (player.session, key.to_owned());
+            let done = player
+                .shared
+                .store
+                .call_world(move |store, world| {
+                    world.unequip_collectable(store, session, kind, &key)
+                })
+                .await;
+            if let Ok(Err(refusal)) = done {
+                debug!(%refusal, "Unequip of a collectable refused; nothing changed");
+            }
+        }
         _ => note_event(entry, name, "Unequip of a kind troved keeps; ignored"),
     }
     Ok(())
@@ -991,6 +1215,27 @@ async fn put_style(player: &Player<'_>, entry: &Entry, style: String, on: bool) 
         Ok(Ok(())) => {}
         Ok(Err(refusal)) => debug!(%refusal, on, "a style refused"),
         Err(gone) => debug!(%gone, "a style not put on"),
+    }
+}
+
+/// A costume or a secondary skin put on (`on`) or taken off through the world host
+/// ([`super::host::WorldHost::costume`]), which answers the player and the others; a refusal
+/// changes nothing and is logged.
+async fn put_costume(player: &Player<'_>, entry: &Entry, skin: String, on: bool) {
+    if !entry.joined {
+        debug!("a costume before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    match player
+        .shared
+        .store
+        .call_world(move |store, world| world.costume(store, session, &skin, on))
+        .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => debug!(%refusal, on, "a costume refused"),
+        Err(gone) => debug!(%gone, "a costume not put on"),
     }
 }
 
@@ -1210,8 +1455,13 @@ async fn send_world_data(
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
     if !entry.world_data_sent {
-        conn.send_all(&player.instance.entry.world_data_messages(&player.context))
-            .await?;
+        conn.send_all(
+            &player
+                .instance
+                .current_entry()
+                .world_data_messages(&player.context),
+        )
+        .await?;
         entry.world_data_sent = true;
         player.world_data_sent.cancel();
         debug!("world data sent");

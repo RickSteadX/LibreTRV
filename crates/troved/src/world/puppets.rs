@@ -209,6 +209,11 @@ pub(crate) enum PuppetAction {
     Equip { prefab: String },
     /// Put the style `style` on (`on`) or take it off, as the collections window asks.
     Style { style: String, on: bool },
+    /// Put the costume or secondary skin `skin` on (`on`) or take it off, as `EquipSkin` asks.
+    Costume { skin: String, on: bool },
+    /// Choose the collectable `key` of the `KCollectionType` `kind` for its bar (`on`), or take
+    /// it off, as the collections window's `Equip` and `Unequip` ask.
+    Choose { kind: i64, key: String, on: bool },
 }
 
 /// Whom a following puppet walks after.
@@ -300,6 +305,10 @@ impl fmt::Display for PuppetAction {
             Self::Equip { .. } => "equip",
             Self::Style { on: true, .. } => "style",
             Self::Style { on: false, .. } => "unstyle",
+            Self::Costume { on: true, .. } => "costume",
+            Self::Costume { on: false, .. } => "uncostume",
+            Self::Choose { on: true, .. } => "choose",
+            Self::Choose { on: false, .. } => "unchoose",
         })
     }
 }
@@ -1251,6 +1260,34 @@ impl Puppet {
                     .map(|()| Some(if on { "style on" } else { "style off" }.to_owned()))
                     .map_err(|refusal| refusal.to_string());
             }
+            PuppetAction::Costume { skin, on } => {
+                let session = self.session;
+                return self
+                    .shared
+                    .store
+                    .call_world(move |store, world| world.costume(store, session, &skin, on))
+                    .await
+                    .map_err(|_| "troved is shutting down".to_owned())?
+                    .map(|()| Some(if on { "costume on" } else { "costume off" }.to_owned()))
+                    .map_err(|refusal| refusal.to_string());
+            }
+            PuppetAction::Choose { kind, key, on } => {
+                let session = self.session;
+                return self
+                    .shared
+                    .store
+                    .call_world(move |store, world| {
+                        if on {
+                            world.equip(store, session, kind, &key)
+                        } else {
+                            world.unequip_collectable(store, session, kind, &key)
+                        }
+                    })
+                    .await
+                    .map_err(|_| "troved is shutting down".to_owned())?
+                    .map(|()| Some(if on { "chosen" } else { "taken off" }.to_owned()))
+                    .map_err(|refusal| refusal.to_string());
+            }
         }
         Ok(None)
     }
@@ -1678,7 +1715,7 @@ impl Puppet {
         self.shared
             .store
             .call_world(move |store, world| {
-                world.strike(store, session, strike, std::time::Instant::now())
+                world.strike(store, session, strike, None, std::time::Instant::now())
             })
             .await
             .unwrap_or(0)

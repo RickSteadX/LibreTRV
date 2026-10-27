@@ -41,6 +41,21 @@ fn zone_levels_follow_the_exe_tables() {
 }
 
 #[test]
+fn a_level_admits_the_power_rank_it_asks_for_and_more() {
+    // The atlas's comparison is Min: the level's power rank or more passes.
+    for level in ZoneLevel::all() {
+        let needs = level.power_rank();
+        assert!(level.admits(needs), "{level}");
+        assert!(level.admits(needs + 1), "{level}");
+        assert!(!level.admits(needs - 1), "{level}");
+    }
+    assert!(ZoneLevel::NOVICE.admits(0));
+    assert!(!ZoneLevel::new(1).unwrap().admits(59));
+    assert!(ZoneLevel::MAX.admits(42_500));
+    assert!(!ZoneLevel::MAX.admits(42_499));
+}
+
+#[test]
 fn every_built_in_recipe_makes_a_world() {
     for tier in ZoneLevel::all() {
         let recipe = Recipe::newest(tier);
@@ -62,15 +77,17 @@ fn every_built_in_recipe_makes_a_world() {
             version: RECIPE_VERSION + 1
         })
     );
-    // Every land biome is in some tier, and the tiers after Master hold all but the peaceful
-    // hills, whose ground the starting region keeps.
+    // Every land biome but the radiant ruins, the Radiant Ruins world's alone, is in some tier,
+    // and the tiers after Master hold all but those and the peaceful hills, whose ground the
+    // starting region keeps.
     let used: BTreeSet<Biome> = ZoneLevel::all()
         .flat_map(|tier| biomes_of(tier).to_vec())
         .collect();
-    assert_eq!(used.len(), Biome::ALL.len() - 1);
+    assert_eq!(used.len(), Biome::ALL.len() - 2);
     assert!(!used.contains(&Biome::Sea));
+    assert!(!used.contains(&Biome::Radiant));
     let uber: BTreeSet<Biome> = biomes_of(ZoneLevel::MAX).iter().copied().collect();
-    assert_eq!(uber.len(), Biome::ALL.len() - 2);
+    assert_eq!(uber.len(), Biome::ALL.len() - 3);
     assert!(!uber.contains(&Biome::Peaceful));
 }
 
@@ -92,7 +109,7 @@ fn a_world_keeps_the_recipe_of_its_version() {
         // Version 2 makes the same zones but for the weights and, from Uber 9, the two-level
         // biome last.
         let new = Recipe::of(tier, 2).unwrap();
-        assert_eq!(new, Recipe::newest(tier));
+        assert_eq!(new.validate(), Ok(()), "{tier}");
         let added = usize::from(tier.get() >= 12);
         assert_eq!(new.zones.len(), old.zones.len() + added, "{tier}");
         for (a, b) in old.zones.iter().zip(&new.zones) {
@@ -120,6 +137,20 @@ fn a_world_keeps_the_recipe_of_its_version() {
             .map(|zone| zone.biome)
             .collect();
         assert_eq!(two_levels, vec![Biome::Giantlands; added], "{tier}");
+        // Version 3 makes version 2's biomes but the radiant ruins, in their order.
+        let newest = Recipe::of(tier, 3).unwrap();
+        assert_eq!(newest, Recipe::newest(tier));
+        let biomes = |recipe: &Recipe| -> Vec<Biome> {
+            recipe
+                .zones
+                .iter()
+                .filter(|zone| zone.role == ZoneRole::Biome)
+                .map(|zone| zone.biome)
+                .collect()
+        };
+        let mut kept = biomes(&new);
+        kept.retain(|&biome| biome != Biome::Radiant);
+        assert_eq!(biomes(&newest), kept, "{tier}");
     }
     assert_eq!(Biome::Giantlands.objective(), "$Objective_Giantlands");
     assert_eq!(

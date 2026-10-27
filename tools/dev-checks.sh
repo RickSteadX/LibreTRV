@@ -38,7 +38,7 @@ if ((quick)); then
 	exit 0
 fi
 step release
-cargo build --quiet --release -p trove-tools -p troved -p trovectl -p trove-hc
+cargo build --quiet --release -p trove-tools -p troved -p trovectl -p trove-hc -p trove-admin-gui
 step ops-selftest
 tools/ops-selftest.sh
 step 'all checks passed'

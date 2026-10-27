@@ -30,6 +30,7 @@
 //! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since, and its objects still there; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
 //! | `!pickup` | takes the placed object nearest the admin within reach away, whoever placed it; audited as the server, naming the account; the inventory is not credited ([`crate::world::host::WorldHost::pickup`]) |
 //! | `!blueprints <prefix>` | lists at most [`MAX_LISTED`] blueprint names that start with `prefix` |
+//! | `!drop <prefab> [count]` | drops 1 to [`trove_admin::GRANT_MAX`] of the item `prefab` as loot 3 blocks ahead of the admin's player, for it alone: a cube that collects itself, or for gear, gems and what finds no room one that waits for the player's `Loot`; audited as the server, naming the account ([`crate::world::host::WorldHost::drop_items`]) |
 //! | `!give <prefab> [count]` | gives the admin's player 1 to [`trove_admin::GRANT_MAX`] (1 without a count) of the item `prefab`, into the container its category names, all of it or nothing; audited as the server, naming the account ([`crate::world::host::WorldHost::grant_items`]) |
 //!
 //! Blueprint names are ASCII letters, digits, `_`, `-` and `.`, at most [`MAX_BLUEPRINT_NAME`]
@@ -167,6 +168,11 @@ pub(crate) enum Command {
         prefab: PrefabPath,
         count: u32,
     },
+    /// `!drop`: `count` of the item `prefab` dropped as loot for the admin's player.
+    Drop {
+        prefab: PrefabPath,
+        count: u32,
+    },
 }
 
 impl Command {
@@ -185,6 +191,7 @@ impl Command {
             Self::Pickup => "pickup",
             Self::Blueprints { .. } => "blueprints",
             Self::Give { .. } => "give",
+            Self::Drop { .. } => "drop",
         }
     }
 }
@@ -266,6 +273,9 @@ fn parse(text: &str) -> Option<Result<Command, CommandError>> {
         parse_blueprints(&args)
     } else if is("give") {
         parse_give(&args)
+    } else if is("drop") {
+        parse_items(&args, "drop", DROP_USAGE)
+            .map(|(prefab, count)| Command::Drop { prefab, count })
     } else {
         Err(CommandError::Unknown)
     })
@@ -273,11 +283,19 @@ fn parse(text: &str) -> Option<Result<Command, CommandError>> {
 
 const GIVE_USAGE: &str = "Usage: !give <prefab> [count]";
 
+const DROP_USAGE: &str = "Usage: !drop <prefab> [count]";
+
 fn parse_give(args: &[&str]) -> Result<Command, CommandError> {
-    let usage = || CommandError::Usage {
-        command: "give",
-        usage: GIVE_USAGE,
-    };
+    parse_items(args, "give", GIVE_USAGE).map(|(prefab, count)| Command::Give { prefab, count })
+}
+
+/// `<prefab> [count]`, the count 1 to [`trove_admin::GRANT_MAX`], 1 when left out.
+fn parse_items(
+    args: &[&str],
+    command: &'static str,
+    usage: &'static str,
+) -> Result<(PrefabPath, u32), CommandError> {
+    let usage = || CommandError::Usage { command, usage };
     let (prefab, count) = match args {
         [prefab] => (*prefab, 1),
         [prefab, count] => (*prefab, count.parse::<u32>().map_err(|_| usage())?),
@@ -287,7 +305,7 @@ fn parse_give(args: &[&str]) -> Result<Command, CommandError> {
         return Err(usage());
     }
     let prefab = PrefabPath::new(prefab).map_err(|_| usage())?;
-    Ok(Command::Give { prefab, count })
+    Ok((prefab, count))
 }
 
 /// Whether `name` may name a blueprint, or start one's name (module docs).
@@ -430,7 +448,7 @@ fn help_text() -> String {
         "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn, \
          !pvp [on|off], !protection [on|off], !probe <kind> <hi> <light>, \
          !stamp <blueprint> [0|90|180|270], !unstamp, !blueprints <prefix>, !pickup, \
-         !give <prefab> [count]. {}",
+         !give <prefab> [count], !drop <prefab> [count]. {}",
         names_line()
     )
 }
@@ -468,6 +486,7 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
         Command::Pickup => pickup(shared, account).await,
         Command::Blueprints { prefix } => list_blueprints(shared, prefix).await,
         Command::Give { prefab, count } => give(shared, account, prefab, count).await,
+        Command::Drop { prefab, count } => drop_loot(shared, account, prefab, count).await,
         Command::Despawn => {
             let removed = shared
                 .store
@@ -811,6 +830,40 @@ async fn give(shared: &Shared, account: AccountId, prefab: PrefabPath, count: u3
     }
 }
 
+/// `!drop`: `count` of the item `prefab` as loot ahead of the admin's player.
+async fn drop_loot(shared: &Shared, account: AccountId, prefab: PrefabPath, count: u32) -> Reply {
+    let stack = ItemStack::new(prefab.as_str(), count);
+    let note = format!(
+        "dropped in chat by account:{}: {count} of {prefab}",
+        account.0
+    );
+    let dropped = shared
+        .store
+        .call_world(move |store, world| {
+            world.drop_items(
+                store,
+                Actor::server(),
+                account,
+                vec![stack],
+                &note,
+                std::time::Instant::now(),
+            )
+        })
+        .await;
+    match dropped {
+        Ok(Ok(outcome)) if !outcome.waiting.is_empty() => Reply::new(
+            "dropped",
+            format!("Dropped {count} of {prefab}; loot it to pick it up."),
+        ),
+        Ok(Ok(outcome)) if !outcome.cubes.is_empty() => {
+            Reply::new("dropped", format!("Dropped {count} of {prefab}."))
+        }
+        Ok(Ok(_)) => Reply::new("unknown item", format!("The game has no item {prefab}.")),
+        Ok(Err(_)) => Reply::new("not in a world", NOT_IN_WORLD),
+        Err(_) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
 /// `!blueprints`: at most [`MAX_LISTED`] names starting with `prefix`.
 async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
     let Some(blueprints) = shared.blueprints.clone() else {
@@ -846,44 +899,84 @@ async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
 /// host builds each birth with the same catalog), then the activations
 /// [`protocol::ACTIVATION_DELAY`] later to the same players (module docs).
 async fn spawn(shared: &Shared, account: AccountId, mob: &'static Mob, count: usize) -> Reply {
-    let Some(mobs) = shared.mobs.as_deref() else {
-        return Reply::new("no prefabs", NO_PREFABS);
-    };
-    if let Err(refusal) = mobs.prefab(mob) {
-        return Reply::new(
+    match spawn_mobs(shared, account, mob, count).await {
+        Ok(spawned) => Reply::new(
+            "spawned",
+            format!(
+                "Spawned {} {} beside you, shown to {} player(s) here.",
+                spawned.placed, mob.name, spawned.told
+            ),
+        ),
+        Err(SpawnFailure::NoPrefabs) => Reply::new("no prefabs", NO_PREFABS),
+        Err(SpawnFailure::Unusable(refusal)) => Reply::new(
             "unusable prefab",
             format!("{} cannot be spawned: {refusal}.", mob.name),
-        );
+        ),
+        Err(SpawnFailure::Refused(refusal)) => refused(&refusal),
+        Err(SpawnFailure::ShuttingDown) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
+/// What a spawn of [`spawn_mobs`] brought.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MobsSpawned {
+    /// The world they were born in.
+    pub(crate) world: trove_store::WorldId,
+    /// How many were born.
+    pub(crate) placed: usize,
+    /// How many players were shown them.
+    pub(crate) told: usize,
+}
+
+/// Why [`spawn_mobs`] brought none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SpawnFailure {
+    /// troved runs without the install's mob prefabs.
+    NoPrefabs,
+    /// The mob's prefab cannot be used; the catalog's reason.
+    Unusable(String),
+    /// The world host refused.
+    Refused(ObjectRefusal),
+    /// The store thread is gone.
+    ShuttingDown,
+}
+
+/// `count` mobs of `mob` beside `account`'s player, as `!spawn` and the admin's `mob.spawn` bring
+/// them: the births, then the activations [`protocol::ACTIVATION_DELAY`] later to the same players
+/// (module docs).
+pub(crate) async fn spawn_mobs(
+    shared: &Shared,
+    account: AccountId,
+    mob: &'static Mob,
+    count: usize,
+) -> Result<MobsSpawned, SpawnFailure> {
+    let Some(mobs) = shared.mobs.as_deref() else {
+        return Err(SpawnFailure::NoPrefabs);
+    };
+    if let Err(refusal) = mobs.prefab(mob) {
+        return Err(SpawnFailure::Unusable(refusal.to_string()));
     }
     let spawned = shared
         .store
         .call_world(move |_, world| world.spawn_objects(account, mob, count))
-        .await;
-    let spawned = match spawned {
-        Ok(Ok(spawned)) => spawned,
-        Ok(Err(refusal)) => return refused(&refusal),
-        Err(_) => return Reply::new("shutting down", SHUTTING_DOWN),
-    };
+        .await
+        .map_err(|_| SpawnFailure::ShuttingDown)?
+        .map_err(SpawnFailure::Refused)?;
     let placed = spawned.entities.len();
     let told = spawned.told.len();
     tokio::time::sleep(protocol::ACTIVATION_DELAY).await;
     let entities: Vec<u64> = spawned.entities.iter().map(|(entity, _)| *entity).collect();
     let (world, sessions) = (spawned.world, spawned.told);
-    if shared
+    shared
         .store
         .call_world(move |_, host| host.activate_objects(world, &entities, &sessions))
         .await
-        .is_err()
-    {
-        return Reply::new("shutting down", SHUTTING_DOWN);
-    }
-    Reply::new(
-        "spawned",
-        format!(
-            "Spawned {placed} {} beside you, shown to {told} player(s) here.",
-            mob.name
-        ),
-    )
+        .map_err(|_| SpawnFailure::ShuttingDown)?;
+    Ok(MobsSpawned {
+        world,
+        placed,
+        told,
+    })
 }
 
 fn refused(refusal: &ObjectRefusal) -> Reply {
@@ -1079,6 +1172,7 @@ mod tests {
             "unstamp" => "Usage: !unstamp",
             "pickup" => "Usage: !pickup",
             "give" => GIVE_USAGE,
+            "drop" => DROP_USAGE,
             "help" => "Usage: !help",
             "where" => "Usage: !where",
             _ => "Usage: !despawn",
@@ -1113,6 +1207,32 @@ mod tests {
             "!give item/zq 1 2",
         ] {
             assert_eq!(parse(line), usage("give"), "{line}");
+        }
+    }
+
+    #[test]
+    fn drop_takes_a_prefab_and_a_count() {
+        assert_eq!(
+            parse("!drop equipment/zq_hat 2"),
+            Some(Ok(Command::Drop {
+                prefab: PrefabPath::new("equipment/zq_hat").unwrap(),
+                count: 2,
+            }))
+        );
+        assert_eq!(
+            parse("!Drop item/zq"),
+            Some(Ok(Command::Drop {
+                prefab: PrefabPath::new("item/zq").unwrap(),
+                count: 1,
+            }))
+        );
+        for line in [
+            "!drop",
+            "!drop item/zq 0",
+            "!drop ../item",
+            "!drop item/zq 1 2",
+        ] {
+            assert_eq!(parse(line), usage("drop"), "{line}");
         }
     }
 

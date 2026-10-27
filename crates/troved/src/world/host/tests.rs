@@ -99,8 +99,18 @@ impl Fixture {
         starter: Option<i64>,
         first: u64,
     ) -> Self {
+        Self::start_with_content(map, entry, starter, first, tables::placeholder())
+    }
+
+    /// [`Fixture::start_with`] over `world_content`.
+    fn start_with_content(
+        map: Option<MapStream>,
+        entry: Arc<HubEntry>,
+        starter: Option<i64>,
+        first: u64,
+        world_content: Arc<trove_world::WorldContent>,
+    ) -> Self {
         let mut store = Store::open_in_memory().unwrap();
-        let world_content = tables::placeholder();
         let classes = ClassNumbering::observed(&world_content.classes);
         let radius = Some(trove_world::provisional::DEFAULT_INTEREST_RADIUS);
         let starter = starter.map(|wire| classes.class(wire).unwrap());
@@ -190,6 +200,9 @@ impl Fixture {
                 },
             )
             .unwrap();
+        // Its client has loaded the world, as `game.rs` tells the host at its first
+        // `MovementUpdate`; until then no mob fights it.
+        self.host.client_loaded(SessionId(session));
         (reader, direct)
     }
 
@@ -998,8 +1011,13 @@ fn players_see_each_others_built_entity() {
         .set_pvp(&mut f.store, Actor::server(), hub, true, None)
         .unwrap();
     assert_eq!(
-        f.host
-            .strike(&mut f.store, SessionId(2), Strike::Ability, Instant::now()),
+        f.host.strike(
+            &mut f.store,
+            SessionId(2),
+            Strike::Ability,
+            None,
+            Instant::now()
+        ),
         1
     );
     let hurt = f.host.registry().player_health(SessionId(1)).unwrap().now;
@@ -1059,6 +1077,8 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         owner: EntityId(41),
         prefab: "item/crafting/ore_zq".into(),
         count: 2,
+        data: trove_world::ItemData::Plain,
+        collects_itself: true,
         at: Position::new(20.5, 33.5, -4.5),
         toss: [7.0, 7.0, 0.0],
         flight: 0.25,
@@ -1076,10 +1096,41 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
     assert_eq!(
         messages,
         &[
-            protocol::loot_cube_spawn(70_000, 70_001, 41, "item/crafting/ore_zq", 2, at, cube.toss),
+            protocol::loot_cube_spawn(&cube).unwrap(),
             protocol::set_velocity(70_000, cube.toss),
             protocol::loot_cube_collected(70_000, 41, 0.25),
         ]
+    );
+    // A cube that waits: its spawn and toss alone; its looting later, the collection alone.
+    let waiting = LootCube {
+        collects_itself: false,
+        flight: 0.0,
+        ..cube.clone()
+    };
+    let spawned = f.host.encode(
+        &WorldEvent::LootSpawned(waiting.clone()),
+        SessionId(1),
+        &Default::default(),
+    );
+    assert_eq!(
+        spawned[0].0,
+        [
+            protocol::loot_cube_spawn(&waiting).unwrap(),
+            protocol::set_velocity(70_000, cube.toss),
+        ]
+    );
+    let picked = f.host.encode(
+        &WorldEvent::LootPickedUp {
+            cube: EntityId(70_000),
+            collector: EntityId(41),
+            flight: 0.25,
+        },
+        SessionId(1),
+        &Default::default(),
+    );
+    assert_eq!(
+        picked[0].0,
+        [protocol::loot_cube_collected(70_000, 41, 0.25)]
     );
     // The cube goes from its cell; the notice goes to the player's own entity.
     let gone = f.host.encode(
@@ -1717,6 +1768,252 @@ fn a_chosen_collectable_takes_its_slot_alone_and_is_stored() {
     assert_eq!(profile.selected.get(&2), Some(&mount));
 }
 
+/// An admin's removal of the collectable on the bar empties its slot in place, every id kept, and
+/// is stored; the player cannot choose what it does not own; a grant gives it back, and an
+/// account in no world has its change stored (docs/gear-plan.md step 14).
+#[test]
+fn a_collectable_taken_away_empties_its_bar_slot_in_place_and_is_stored() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_entity::{Change, ComponentView, Val};
+
+    let mut f = Fixture::new();
+    let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let first = format!("collections/mount/{SYNTHETIC_MARK}_1");
+    let second = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    // Unknown names, and both of a kind.
+    assert_eq!(
+        f.host
+            .collectables_named(Some("collections/mount/nope"), None),
+        None
+    );
+    assert_eq!(f.host.collectables_named(Some(&first), Some(5)), None);
+    assert_eq!(
+        f.host.collectables_named(None, Some(2)),
+        Some(vec![first.clone(), second.clone()])
+    );
+    let before = f.host.own_ids(EntityId(41)).embedded;
+    let made = f
+        .host
+        .change_collections(
+            &mut f.store,
+            Actor::server(),
+            alice,
+            std::slice::from_ref(&first),
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        (made.changed.clone(), made.online),
+        (vec![first.clone()], true)
+    );
+    // No id changes; the mount's slot empties and its slot type is unbound, for both players;
+    // Alice's collections no longer list it.
+    assert_eq!(f.host.own_ids(EntityId(41)).embedded, before);
+    let own = drain_frames(&mut to_alice);
+    let components = update_components(&own[0][0]);
+    let wires: Vec<u64> = components.iter().map(|(wire, _)| *wire).collect();
+    assert_eq!(wires, [0x194, 0x84, 0x1bc]);
+    let bar = ComponentView::parse_delta(0x194, &components[0].1).unwrap();
+    let [(_, Change::Update(emptied))] = &bar.patch(0, 0).unwrap().entries[..] else {
+        panic!("one slot: {:?}", bar.patch(0, 0));
+    };
+    assert_eq!(emptied, &protocol::empty_slot());
+    let equipment = ComponentView::parse_delta(0x84, &components[1].1).unwrap();
+    assert_eq!(
+        equipment.patch(0, 0).unwrap().entries,
+        [(12, Change::Update(Val::Int(-1)))]
+    );
+    let seen = drain_frames(&mut to_bob);
+    assert_eq!(update_components(&seen[0][0]), components[..2]);
+    // Taking it away again changes nothing; choosing it is refused; the other mount is chosen.
+    let again = f
+        .host
+        .change_collections(
+            &mut f.store,
+            Actor::server(),
+            alice,
+            std::slice::from_ref(&first),
+            false,
+        )
+        .unwrap();
+    assert!(again.changed.is_empty());
+    assert!(matches!(
+        f.host.equip(&mut f.store, SessionId(1), 2, &first),
+        Err(EquipRefusal::Unknown)
+    ));
+    f.host
+        .equip(&mut f.store, SessionId(1), 2, &second)
+        .unwrap();
+    // A grant gives it back to her collections.
+    drain(&mut to_alice);
+    let back = f
+        .host
+        .change_collections(
+            &mut f.store,
+            Actor::server(),
+            alice,
+            std::slice::from_ref(&first),
+            true,
+        )
+        .unwrap();
+    assert_eq!(back.changed, std::slice::from_ref(&first));
+    let held = f.host.collections_of(&mut f.store, alice, Some(2)).unwrap();
+    assert_eq!(
+        held.kinds,
+        [(2, vec![(first.clone(), true), (second.clone(), true)])]
+    );
+    // An account in no world: stored, and its player joins without it.
+    let offline = f
+        .host
+        .change_collections(
+            &mut f.store,
+            Actor::server(),
+            carol,
+            std::slice::from_ref(&second),
+            false,
+        )
+        .unwrap();
+    assert!(!offline.online);
+    let held = f.host.collections_of(&mut f.store, carol, Some(2)).unwrap();
+    assert_eq!(
+        held.kinds,
+        [(2, vec![(first.clone(), true), (second.clone(), false)])]
+    );
+    f.join(3, carol, 43);
+    let profile = f.host.player_profile(&mut f.store, SessionId(3)).unwrap();
+    assert!(profile.unowned.contains(&second));
+}
+
+/// An ally chosen comes beside its player for everyone, follows it, adds its power rank under
+/// `Pet`, is shown to a newcomer, is replaced by another and goes when taken off or when its
+/// player leaves (docs/gear-plan.md step 15). The two made-up allies' NPC prefabs and power rank
+/// key are made up.
+#[test]
+fn an_ally_follows_its_player_for_everyone_and_goes_when_taken_off() {
+    use crate::world::content::{ALLY_KIND, SYNTHETIC_MARK};
+    use trove_content::tables::{Equip, ItemCatalog, ItemDef, PowerRankTable};
+
+    let pet = |n: u32| format!("collections/pet/{SYNTHETIC_MARK}_{n}");
+    let npc = |n: u32| format!("collections/pet/{SYNTHETIC_MARK}_{n}_npc");
+    let items = ItemCatalog::from_items(
+        (1..=2)
+            .map(|n| ItemDef {
+                category: "Collections".into(),
+                equip: Some(Equip {
+                    slot_type: 11,
+                    modifiers: Vec::new(),
+                    power_rank_key: 401,
+                    class: -1,
+                }),
+                ally_npc: Some(format!("{}.prefab", npc(n))),
+                ..ItemDef::new(&pet(n))
+            })
+            .collect(),
+    );
+    let content = Arc::new(
+        Arc::unwrap_or_clone(tables::placeholder())
+            .with_items(items)
+            .with_power_ranks(PowerRankTable {
+                rows: [(401, 20)].into(),
+            }),
+    );
+    let entry = Arc::new(HubEntry::synthetic(None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
+    let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let spawned_npc = |frames: &[Vec<RawMessage>]| -> Vec<(u64, String)> {
+        frames
+            .iter()
+            .flatten()
+            .filter(|m| m.type_id == wire::WorldSpawnEntity::TYPE_ID)
+            .filter_map(|m| {
+                let entity = u64::try_from(m.field(0)?.value.as_int()?).ok()?;
+                let path = m.field(2)?.value.as_bytes()?;
+                Some((entity, String::from_utf8_lossy(path).into_owned()))
+            })
+            .collect()
+    };
+    let gone = |frames: &[Vec<RawMessage>]| -> Vec<u64> {
+        frames
+            .iter()
+            .flatten()
+            .filter(|m| m.type_id == wire::WorldEntityPosition::TYPE_ID)
+            .filter_map(|m| u64::try_from(m.field(0)?.value.as_int()?).ok())
+            .collect()
+    };
+    let before = f.host.registry().power_rank(SessionId(1)).unwrap();
+    // No ally until one is chosen.
+    assert!(
+        f.host
+            .registry()
+            .ally_of(SessionId(1), Instant::now())
+            .is_none()
+    );
+    f.host
+        .equip(&mut f.store, SessionId(1), ALLY_KIND, &pet(1))
+        .unwrap();
+    let seen = spawned_npc(&drain_frames(&mut to_bob));
+    let [(ally, path)] = &seen[..] else {
+        panic!("one ally spawn: {seen:?}");
+    };
+    assert_eq!(path, &npc(1));
+    assert_eq!(spawned_npc(&drain_frames(&mut to_alice)), seen);
+    assert_eq!(
+        f.host.registry().power_rank(SessionId(1)),
+        Some(before + 20),
+        "its power rank under Pet"
+    );
+    // Alice walks off: Bob sees her ally set off after her.
+    let spawn = f.spawn;
+    f.moved(1, [spawn[0], spawn[1], spawn[2] + 10.0]);
+    drain(&mut to_bob);
+    f.host.think(Instant::now());
+    let moving = drain_frames(&mut to_bob)
+        .iter()
+        .flatten()
+        .filter(|m| m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(*ally)))
+        .count();
+    assert!(moving > 0, "the ally's motion");
+    // A newcomer is shown it at its join.
+    let (_, direct) = f.join(3, carol, 43);
+    assert!(spawned_npc(&[direct]).iter().any(|(id, _)| id == ally));
+    // Another ally replaces it; taking that one off leaves none.
+    drain(&mut to_bob);
+    f.host
+        .equip(&mut f.store, SessionId(1), ALLY_KIND, &pet(2))
+        .unwrap();
+    let frames = drain_frames(&mut to_bob);
+    assert_eq!(gone(&frames), [*ally]);
+    let next = spawned_npc(&frames);
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].1, npc(2));
+    f.host
+        .unequip_collectable(&mut f.store, SessionId(1), ALLY_KIND, &pet(2))
+        .unwrap();
+    assert_eq!(gone(&drain_frames(&mut to_bob)), [next[0].0]);
+    assert!(
+        f.host
+            .registry()
+            .ally_of(SessionId(1), Instant::now())
+            .is_none()
+    );
+    assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(before));
+    // Chosen again, it goes when Alice leaves.
+    f.host
+        .equip(&mut f.store, SessionId(1), ALLY_KIND, &pet(1))
+        .unwrap();
+    let again = spawned_npc(&drain_frames(&mut to_bob));
+    f.host.leave(&mut f.store, SessionId(1));
+    assert_eq!(gone(&drain_frames(&mut to_bob)), [again[0].0]);
+}
+
 #[test]
 fn a_style_and_a_ride_change_the_rig_in_place_for_everyone() {
     use crate::world::content::SYNTHETIC_MARK;
@@ -1807,6 +2104,80 @@ fn a_style_and_a_ride_change_the_rig_in_place_for_everyone() {
 }
 
 #[test]
+fn a_costume_changes_the_skin_in_place_for_everyone_and_is_stored() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_entity::{Change, ComponentView, Val};
+
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let wires = |message: &RawMessage| -> Vec<u64> {
+        update_components(message)
+            .iter()
+            .map(|(wire, _)| *wire)
+            .collect()
+    };
+    let class = f
+        .host
+        .player_profile(&mut f.store, SessionId(1))
+        .unwrap()
+        .active_class;
+    let stem = |class: i64| {
+        CLASS_NUMBERS
+            .iter()
+            .find(|(number, _)| *number == class)
+            .map(|(_, stem)| *stem)
+            .unwrap()
+    };
+    let costume = format!("{SYNTHETIC_MARK}_{}_costume", stem(class));
+    let other = format!("{SYNTHETIC_MARK}_{}_costume", stem((class + 1) % 18));
+    // An unknown skin and another class's costume are refused, nothing sent.
+    assert!(matches!(
+        f.host.costume(&mut f.store, SessionId(1), "zq_nope", true),
+        Err(CostumeRefusal::Unknown)
+    ));
+    assert!(matches!(
+        f.host.costume(&mut f.store, SessionId(1), &other, true),
+        Err(CostumeRefusal::NotForClass)
+    ));
+    assert!(drain(&mut to_alice).is_empty());
+    // On: the skin's parts replaced at their keys, the class's costume and the attachments, to
+    // both, every id kept.
+    let ids = f.host.own_ids(EntityId(41)).embedded;
+    f.host
+        .costume(&mut f.store, SessionId(1), &costume, true)
+        .unwrap();
+    assert_eq!(f.host.own_ids(EntityId(41)).embedded, ids);
+    let (mine, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(wires(&mine[0]), [0x50, 0x1ac, 0x178]);
+    assert_eq!(wires(&seen[0]), [0x50, 0x1ac, 0x178]);
+    let components = update_components(&mine[0]);
+    let rig = ComponentView::parse_delta(0x50, &components[0].1).unwrap();
+    let parts = rig.patch(0, 1).unwrap();
+    assert!(parts.removed.is_empty());
+    assert!(parts.entries.iter().all(|(_, change)| matches!(change,
+        Change::Replace(Val::Obj(part))
+            if matches!(part.get(0, 0), Some(Val::Str(model)) if model.ends_with("_costume")))));
+    // Stored; the same again changes nothing; off, the level's skin again.
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert_eq!(profile.costumes.get(&class), Some(&costume));
+    f.host
+        .costume(&mut f.store, SessionId(1), &costume, true)
+        .unwrap();
+    assert!(drain(&mut to_alice).is_empty());
+    f.host
+        .costume(&mut f.store, SessionId(1), &costume, false)
+        .unwrap();
+    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x50, 0x1ac, 0x178]);
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert!(profile.costumes.is_empty());
+}
+
+#[test]
 fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
     use trove_store::Character;
 
@@ -1839,10 +2210,7 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
     // The entry read it.
     assert_eq!(f.host.level(SessionId(1)), 3);
     let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
-    assert_eq!(
-        profile.progress_of(wire),
-        trove_world::Progress { level: 3, xp: 118 }
-    );
+    assert_eq!(profile.progress_of(wire), trove_world::Progress::at(3, 118));
     let mob = fae_beside(&mut f, alice);
     f.moved(1, [mob[0] - 1.0, mob[1], mob[2]]);
     drain(&mut to_alice);
@@ -1852,7 +2220,7 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
     let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
     for _ in 0..10 {
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now);
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
         let own = drain_frames(&mut to_alice);
         let seen = drain_frames(&mut to_bob);
         if own.len() < 2 {
@@ -1989,8 +2357,13 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
             .collect()
     };
     for _ in 0..10 {
-        f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, Instant::now());
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            Strike::Ability,
+            None,
+            Instant::now(),
+        );
         let own = drain_frames(&mut to_alice);
         let seen = drain_frames(&mut to_bob);
         if own.len() < 2 {
@@ -2042,6 +2415,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             &mut f.store,
             SessionId(1),
             Strike::Swing { yaw: Some(west) },
+            None,
             now
         ),
         0
@@ -2058,11 +2432,17 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             },
             _ => Strike::Swing { yaw: Some(east) },
         };
-        assert_eq!(f.host.strike(&mut f.store, SessionId(1), strike, now), 1);
+        assert_eq!(
+            f.host
+                .strike(&mut f.store, SessionId(1), strike.clone(), None, now),
+            1
+        );
         hits += 1;
+        // An attack troved knows no damage of: its flat amount and troved's base physical
+        // damage of 100, twice both for an ability; the base has no critical chance.
         damage += match strike {
-            Strike::Ability => PLAYER_DAMAGE * ABILITY_FACTOR,
-            _ => PLAYER_DAMAGE,
+            Strike::Ability => (PLAYER_DAMAGE + 100.0) * ABILITY_FACTOR,
+            _ => PLAYER_DAMAGE + 100.0,
         };
         let (own_frames, seen) = (drain_frames(&mut to_alice), drain_frames(&mut to_bob));
         assert_eq!(seen.len(), 1);
@@ -2095,11 +2475,11 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         }
         assert!(hits < 10, "{damage} damage and still alive");
     }
-    assert!(damage >= MOB_HEALTH - PLAYER_DAMAGE * 1.5, "{damage}");
+    assert!(damage >= MOB_HEALTH, "{damage}");
     // A dead mob takes no more hits and goes away REMOVE_AFTER_DEATH after the blow.
     assert_eq!(
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         0
     );
     f.host.think(now + REMOVE_AFTER_DEATH / 2);
@@ -2134,7 +2514,7 @@ fn with_player_death_off_a_hit_to_0_is_a_knockout() {
     let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
     for _ in 0..12 {
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now);
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
         let frames = drain_frames(&mut to_bob);
         if frames.len() == 2 {
             // Bob's health shows 1, then comes back in full, and he is sent to the spawn.
@@ -2148,6 +2528,72 @@ fn with_player_death_off_a_hit_to_0_is_a_knockout() {
         }
     }
     panic!("no knockout within twelve hits");
+}
+
+/// A strike hits with its ability's damage and the striker's stats (docs/gear-plan.md step 12):
+/// the knight's basic attack, 150 and 4.55 × troved's base physical damage of 100, costs Bob 605;
+/// an ability whose attack deals nothing troved reads hits as one troved knows no damage of.
+#[test]
+fn a_strike_hits_with_its_abilitys_damage_and_the_strikers_stats() {
+    use trove_content::tables::{BlockAttacks, DamageInfo};
+    let knight = DamageInfo {
+        flat: 150,
+        damage_type: 0,
+        factor: 4.55,
+        critical: 1.0,
+        ..DamageInfo::DEFAULT
+    };
+    let players = crate::world::content::PlayerBuilder::synthetic().with_attacks(
+        BlockAttacks::default()
+            .with_damage([
+                ("abilities/zq/swing", knight),
+                ("abilities/zq/icicle", DamageInfo::DEFAULT),
+            ])
+            .with_harmless(["abilities/zq/heal"]),
+    );
+    let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let mut f = Fixture::start_with(None, entry, None, FIRST_ID);
+    f.host.set_player_health(1000.0);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let hub = f.hub;
+    f.host
+        .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let now = Instant::now();
+    let mut bobs_health = |f: &mut Fixture, ability: &[u8]| {
+        let hits = f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            Strike::Ability,
+            Some(ability),
+            now,
+        );
+        assert_eq!(hits, 1);
+        drain_frames(&mut to_bob)
+            .iter()
+            .flatten()
+            .find_map(set_health)
+            .map(|(_, health)| health)
+    };
+    assert_eq!(bobs_health(&mut f, b"Abilities/ZQ/Swing"), Some(1000 - 605));
+    // A heal hurts nobody: no strike at all.
+    assert_eq!(
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            Strike::Ability,
+            Some(b"abilities/zq/heal"),
+            now
+        ),
+        0
+    );
+    // An attack of nothing troved reads: twice PLAYER_DAMAGE and the base's 100, the 395 Bob has
+    // left at most.
+    assert_eq!(bobs_health(&mut f, b"abilities/zq/icicle"), Some(0));
 }
 
 #[test]
@@ -2168,12 +2614,13 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     // PvE: an ability within reach of Bob does nothing to him.
     assert_eq!(
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         0
     );
     assert!(drain(&mut to_bob).is_empty());
 
-    // PvP on: the ability costs Bob twice PVP_HIT_SHARE, half again on a critical hit.
+    // PvP on: the ability, which troved knows no damage of, costs Bob twice its flat amount and
+    // troved's base physical damage of 100, through his incoming factor of 1: 660.
     let hub = f.hub;
     assert!(
         f.host
@@ -2182,7 +2629,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     );
     assert_eq!(
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         1
     );
     let hit = drain_frames(&mut to_bob).remove(0);
@@ -2192,7 +2639,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     );
     let (entity, health) = set_health(&hit[0]).unwrap();
     assert_eq!(entity, 42);
-    assert!(health == 840 || health == 760, "{health}");
+    assert_eq!(health, 340);
     assert_eq!(
         names(&drain_frames(&mut to_alice).remove(0)),
         [
@@ -2219,7 +2666,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     let mut died = false;
     for _ in 0..10 {
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now);
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
         let frames = drain_frames(&mut to_bob);
         if frames.len() == 2 {
             assert_eq!(
@@ -2256,7 +2703,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     // Dead, Bob takes no more hits, and his respawn waits for its gate.
     assert_eq!(
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         0
     );
     f.host.respawn(SessionId(2));
@@ -2296,7 +2743,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     // Alive again, he is a target again.
     assert_eq!(
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         1
     );
     drain(&mut to_alice);
@@ -2326,7 +2773,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     drain(&mut to_bob);
     assert_eq!(
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, now),
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         0
     );
     assert!(drain(&mut to_bob).is_empty());
@@ -3951,4 +4398,1032 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
         added >= 1 && (0..=1).contains(&(added - removed)),
         "{slowed:?}"
     );
+}
+
+/// An attack's strikes hit blocks with the power and damage of its ability's prefab, every
+/// player is shown each hit, and a block an attack wears out goes for both; an ability with no
+/// attack, or one too weak for the block, hits nothing (`WorldHost::attack_blocks`).
+#[test]
+fn attacks_wear_blocks_with_their_abilitys_power_and_damage() {
+    use trove_content::tables::{BlockAttack, BlockAttacks};
+    let attack = |power, damage| BlockAttack {
+        power,
+        damage,
+        mining_factor: None,
+    };
+    let players = crate::world::content::PlayerBuilder::synthetic().with_attacks(
+        BlockAttacks::from_entries([
+            ("abilities/zq/shot", attack(200, 20)),
+            ("abilities/zq/swing", attack(100, 12)),
+        ]),
+    );
+    let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let blocks = tables::placeholder();
+    let model = columns::HubModel::from_entry(&plaza_entry()).unwrap();
+    let map = MapStream {
+        block_entities: model.block_entities(),
+        terrain: model.terrain(&blocks.blocks).unwrap(),
+        settings: None,
+    };
+    let mut f = Fixture::start_with(Some(map), entry, None, FIRST_ID);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    // Alice stands on the grass (50 to wear) and shoots it from her hand.
+    let grass = [104, 40, 64];
+    f.moved(1, [104.5, 41.0, 64.5]);
+    wear_and_changes(&mut f, 1);
+    wear_and_changes(&mut f, 2);
+    let now = Instant::now();
+    let shot = Strike::Shot {
+        origin: [104.5, 42.5, 64.5],
+        direction: [0.0, -1.0, 0.0],
+    };
+    // A swing of power 100 leaves grass alone, and an ability troved knows no attack of hits
+    // nothing.
+    f.host.attack_blocks(
+        SessionId(1),
+        Strike::Swing { yaw: Some(0.0) },
+        Some(b"abilities/zq/swing"),
+        now,
+    );
+    f.host
+        .attack_blocks(SessionId(1), shot.clone(), Some(b"abilities/zq/other"), now);
+    f.host.attack_blocks(SessionId(1), shot.clone(), None, now);
+    for session in [1, 2] {
+        assert_eq!(wear_and_changes(&mut f, session), (vec![], vec![]));
+    }
+    for (amount, gone) in [(20, false), (20, false), (10, true)] {
+        f.host
+            .attack_blocks(SessionId(1), shot.clone(), Some(b"abilities/zq/shot"), now);
+        for session in [1, 2] {
+            let changes = if gone { vec![grass] } else { vec![] };
+            assert_eq!(
+                wear_and_changes(&mut f, session),
+                (vec![(grass, amount, Some(200), Some(41))], changes),
+                "session {session}"
+            );
+        }
+    }
+}
+
+/// The fixture of `a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id`: every
+/// class the fixture's knight with a fourth ability (slot type 18) from level 4.
+fn fourth_ability_fixture() -> Fixture {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::PlayerBuilder;
+    use crate::world::content::testing::{built, entry};
+
+    let mut knight = built::knight();
+    knight
+        .abilities
+        .push((4, built::item("abilities/zq/fourth", Some(18))));
+    let classes = CLASS_NUMBERS
+        .iter()
+        .map(|(number, _)| (*number, knight.clone()))
+        .collect();
+    let players = PlayerBuilder::from_parts(
+        classes,
+        vec![built::item("ability_dodge", Some(20))],
+        Vec::new(),
+        BaseStats::troved(),
+    );
+    Fixture::with_hub_entry(Arc::new(entry::hub(players)), None, 500)
+}
+
+#[test]
+fn an_admins_level_set_is_shown_as_a_level_up_and_back_down_in_place() {
+    use trove_world::progress::ProgressChange;
+
+    let mut f = fourth_ability_fixture();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    let wires = |message: &RawMessage| -> Vec<u64> {
+        update_components(message)
+            .iter()
+            .map(|(wire, _)| *wire)
+            .collect()
+    };
+    let before = f.host.own_ids(EntityId(41)).embedded;
+    // Up to level 4: the experience it takes, the level up, the fourth ability unlocked under a
+    // fresh id, then the stats; Bob sees the level up and the ability.
+    let made = f
+        .host
+        .change_progress(
+            &mut f.store,
+            admin,
+            "level.set",
+            alice,
+            None,
+            ProgressChange::SetLevel(4),
+        )
+        .unwrap();
+    assert!(made.online && made.active);
+    assert_eq!(
+        (made.before.level, made.after.level, made.gained),
+        (1, 4, 180)
+    );
+    let own = drain_frames(&mut to_alice);
+    let seen = drain_frames(&mut to_bob);
+    assert_eq!(
+        names(&own[0]),
+        ["GrantExperience", "ApplyLevelUpEffects", update.as_str()]
+    );
+    assert_eq!(wires(&own[0][2]), [0x194, 0x84, 0x14]);
+    assert_eq!(names(&seen[0]), ["ApplyLevelUpEffects", update.as_str()]);
+    assert_eq!(wires(&seen[0][1]), [0x194, 0x84]);
+    for frames in [&own, &seen] {
+        assert_eq!(frames.len(), 2);
+        assert_eq!(wires(&frames[1][0]), [0x0e]);
+    }
+    let after = f.host.own_ids(EntityId(41)).embedded;
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|&r| before[r] != after[r])
+        .collect();
+    assert_eq!(changed, [2]);
+    assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(60));
+    // Back down to 2: no experience, no level up, the ability locked again under a fresh id.
+    let made = f
+        .host
+        .change_progress(
+            &mut f.store,
+            admin,
+            "level.set",
+            alice,
+            None,
+            ProgressChange::SetLevel(2),
+        )
+        .unwrap();
+    assert_eq!((made.after.level, made.gained), (2, 0));
+    let own = drain_frames(&mut to_alice);
+    let seen = drain_frames(&mut to_bob);
+    assert_eq!(names(&own[0]), [update.as_str()]);
+    assert_eq!(wires(&own[0][0]), [0x194, 0x84, 0x14]);
+    assert_eq!(names(&seen[0]), [update.as_str()]);
+    assert_eq!(wires(&seen[0][0]), [0x194, 0x84]);
+    let again = f.host.own_ids(EntityId(41)).embedded;
+    assert_ne!(again[2], after[2]);
+    assert_eq!(again[..2], after[..2]);
+    assert_eq!(again[3..], after[3..]);
+    assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(30));
+    let stored: Vec<(u32, i64)> = f
+        .store
+        .profile()
+        .load(alice)
+        .unwrap()
+        .characters
+        .into_iter()
+        .map(|row| (row.value.level, row.value.xp))
+        .collect();
+    assert_eq!(stored, [(2, 0)]);
+    let audit = f.store.audit().tail(2, Some("level.")).unwrap();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(
+        audit[1].target.as_deref(),
+        Some(format!("account:{}", alice.0).as_str())
+    );
+}
+
+#[test]
+fn an_admins_experience_reaches_a_named_class_and_an_account_in_no_world() {
+    use trove_world::progress::ProgressChange;
+
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let catalog = f.host.registry().content().classes.clone();
+    let active = f
+        .host
+        .registry()
+        .world_of(SessionId(1))
+        .and_then(|world| f.host.registry().instance(world)?.player(SessionId(1)))
+        .unwrap()
+        .class;
+    let other = catalog
+        .iter()
+        .find(|entry| entry.id != active && f.host.classes().wire(entry.id).is_some())
+        .unwrap()
+        .key
+        .clone();
+    // Another class than the active one: its progress shows in the class progression alone.
+    let made = f
+        .host
+        .change_progress(
+            &mut f.store,
+            admin,
+            "xp.grant",
+            alice,
+            Some(&other),
+            ProgressChange::Gain(65),
+        )
+        .unwrap();
+    assert!(!made.active);
+    assert_eq!((made.after.level, made.after.xp, made.gained), (3, 5, 65));
+    let own = drain_frames(&mut to_alice);
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    assert_eq!(own.len(), 1);
+    assert_eq!(names(&own[0]), [update.as_str()]);
+    // The active class: GrantExperience and its progression, no level up below 20.
+    f.host
+        .change_progress(
+            &mut f.store,
+            admin,
+            "xp.grant",
+            alice,
+            None,
+            ProgressChange::Gain(7),
+        )
+        .unwrap();
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(names(&own[0]), ["GrantExperience", update.as_str()]);
+    // An unknown class is refused; an account in no world has its progress stored.
+    assert!(matches!(
+        f.host.change_progress(
+            &mut f.store,
+            admin,
+            "xp.grant",
+            alice,
+            Some("nosuchclass"),
+            ProgressChange::Gain(1),
+        ),
+        Err(ProgressRefusal::UnknownClass(_))
+    ));
+    f.host.leave(&mut f.store, SessionId(1));
+    let made = f
+        .host
+        .change_progress(
+            &mut f.store,
+            admin,
+            "xp.grant",
+            alice,
+            Some(&other),
+            ProgressChange::Gain(120),
+        )
+        .unwrap();
+    assert!(!made.online);
+    assert_eq!((made.before.level, made.before.xp), (3, 5));
+    assert_eq!((made.after.level, made.after.xp), (4, 5));
+    let (_, _) = f.join(1, alice, 41);
+    let wire_other = f
+        .host
+        .classes()
+        .wire(catalog.by_key(&other).unwrap().id)
+        .unwrap();
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    assert_eq!(
+        profile.progress_of(wire_other),
+        trove_world::Progress::at(4, 5)
+    );
+}
+
+/// A community chest (docs/gear-plan.md step 16): Alice puts potions in, both see the chest's
+/// slot change, Bob takes one out into his bag, a newcomer is shown the chest with what it holds,
+/// and a refused move tells nobody.
+#[test]
+fn a_community_chest_is_shared_and_shown_with_what_it_holds() {
+    use trove_content::tables::{ItemCatalog, ItemDef};
+    use trove_world::chests::ChestMove;
+    use trove_world::inventory::ContainerKind;
+
+    const POTION: &str = "item/zq_potion";
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(POTION)
+    }]);
+    let content = Arc::new(Arc::unwrap_or_clone(tables::placeholder()).with_items(items));
+    let entry = Arc::new(HubEntry::synthetic(None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
+    let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(1, [40.0, 0.0, 0.0]);
+    f.step(2, [40.0, 0.0, 2.0]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let now = Instant::now();
+    let chest_item = tables::PLACEHOLDER_OBJECTS[2].0;
+    let cell = [f.spawn[0] as i32 + 41, 85, f.spawn[2] as i32];
+    f.host.build(
+        &mut f.store,
+        SessionId(1),
+        place_object(chest_item, cell, 0),
+        now,
+    );
+    let (spawns, _) = objects_in(&drain(&mut to_alice));
+    let chest = EntityId(spawns[0].entity);
+    drain(&mut to_bob);
+    f.host
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "inventory.grant",
+            alice,
+            &[trove_world::ItemStack::new(POTION, 5)],
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_alice);
+    let chest_updates = |frames: &[Vec<RawMessage>]| -> usize {
+        frames
+            .iter()
+            .flatten()
+            .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+            .filter(|m| m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(chest.0)))
+            .count()
+    };
+    f.host
+        .chest_move(
+            &mut f.store,
+            SessionId(1),
+            chest,
+            ChestMove::Deposit {
+                from: ContainerKind::Adventure,
+                at: 0,
+                count: 3,
+                target: None,
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(chest_updates(&drain_frames(&mut to_alice)), 1);
+    assert_eq!(chest_updates(&drain_frames(&mut to_bob)), 1);
+    f.host
+        .chest_move(
+            &mut f.store,
+            SessionId(2),
+            chest,
+            ChestMove::Withdraw {
+                at: 0,
+                count: 1,
+                to: ContainerKind::Adventure,
+                target: None,
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        f.host
+            .registry()
+            .inventory(SessionId(2))
+            .unwrap()
+            .count_of(POTION),
+        1
+    );
+    drain(&mut to_alice);
+    // A refused move changes nothing and tells nobody.
+    assert!(
+        f.host
+            .chest_move(
+                &mut f.store,
+                SessionId(2),
+                chest,
+                ChestMove::Withdraw {
+                    at: 5,
+                    count: 1,
+                    to: ContainerKind::Adventure,
+                    target: None,
+                },
+                now,
+            )
+            .is_err()
+    );
+    assert!(drain(&mut to_alice).is_empty());
+    // Carol is shown the chest holding its two potions: its ServiceInventory (0x822).
+    let (_, direct) = f.join(3, carol, 43);
+    let shown = direct
+        .iter()
+        .find(|m| {
+            m.type_id == wire::WorldSpawnEntity::TYPE_ID
+                && m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(chest.0))
+        })
+        .expect("the chest's spawn");
+    let run = shown.field(1).unwrap().value.as_bytes().unwrap();
+    let held = trove_entity::UpdateView::parse(run)
+        .unwrap()
+        .component(0x822)
+        .map(|c| c.body().to_vec())
+        .expect("its ServiceInventory");
+    let held = trove_entity::ComponentView::parse(0x822, &held).unwrap();
+    let Some(trove_entity::Val::List(slots)) = held.get(0, 0) else {
+        panic!("its slots");
+    };
+    assert_eq!(slots.len(), trove_world::chests::CHEST_SLOTS);
+    // Its interaction stands; another world entity's is cancelled for the player and the others.
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    f.host.world_interaction(
+        &mut f.store,
+        SessionId(1),
+        i64::try_from(chest.0).unwrap(),
+        7,
+    );
+    assert!(drain(&mut to_alice).is_empty());
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), 99_999, 8);
+    let cancel = protocol::cancel_interaction(41, 8);
+    assert_eq!(drain(&mut to_alice), std::slice::from_ref(&cancel));
+    assert_eq!(drain(&mut to_bob), [cancel]);
+}
+
+/// A one-room lair kit for every biome: a 9 × 9 floor, its boss in the middle (W13's tests).
+fn one_room_kits() -> trove_world::dungeons::Kits {
+    use std::path::PathBuf;
+    use trove_content::blueprint::BoundingBox;
+    use trove_content::dungeon::{
+        Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape,
+    };
+    use trove_world::dungeons::MemoryPieces;
+    use trove_world::worlds::Biome;
+    let path = PathBuf::from("room.blueprint");
+    let cells = (0..9)
+        .flat_map(|x| (0..9).map(move |z| (x, z)))
+        .filter(|&(x, z)| (x, z) != (0, 0))
+        .map(|(x, z)| PieceCell {
+            pos: [x, 0, z],
+            kind: 21,
+            data: 0x30_4050,
+        })
+        .collect();
+    let mut source = MemoryPieces::new();
+    source.insert(
+        path.clone(),
+        PieceCells {
+            cells,
+            carves: Vec::new(),
+        },
+    );
+    let tag = |number, pos| Joint {
+        number,
+        turns: 0,
+        pos,
+    };
+    let shape = PieceShape {
+        name: "room".into(),
+        path,
+        plug: tag(0, [0, 0, 0]),
+        sockets: Vec::new(),
+        tags: vec![tag(4, [4, 1, 4]), tag(8, [4, 1, 7])],
+        bounds: BoundingBox {
+            min: [0, 0, 0],
+            max: [8, 1, 8],
+        },
+        collisions: Vec::new(),
+        cells: 80,
+    };
+    let kit = Kit {
+        name: "room".into(),
+        kind: KitKind::Lair,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        skipped: Vec::new(),
+    };
+    trove_world::dungeons::Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
+}
+
+#[test]
+fn an_admin_places_a_dungeon_and_makes_a_world_anew() {
+    use trove_world::worlds::ZoneLevel;
+    let mut store = Store::open_in_memory().unwrap();
+    let content = tables::placeholder();
+    let classes = ClassNumbering::observed(&content.classes);
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let (mut host, _) = WorldHost::start(
+        &mut store,
+        content,
+        synthetic(),
+        classes,
+        None,
+        None,
+        grounds,
+        None,
+        EntityIds::new(FIRST_ID),
+    )
+    .unwrap();
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = ZoneLevel::new(1).unwrap();
+    let hosted = host
+        .create_tier_world(&mut store, admin, adept, Some(42))
+        .unwrap();
+    let world = hosted.world.id;
+    assert!(hosted.dungeon_map.is_some());
+    // An unknown kit is refused; the lair placed near the spawn stands, stored and on the map.
+    assert!(matches!(
+        host.place_dungeon(&mut store, admin, world, "nothing", None),
+        Err(WorldError::InvalidConfig(_))
+    ));
+    let (placed, dungeon, ground) = host
+        .place_dungeon(&mut store, admin, world, "lair", None)
+        .unwrap();
+    assert_eq!(dungeon.kit.name, "room");
+    assert_eq!(ground.placed_kits().len(), 1);
+    assert!(placed.dungeon_map.is_some());
+    assert!(
+        ground
+            .mapped_dungeons()
+            .iter()
+            .any(|(_, mapped)| mapped.origin == dungeon.origin)
+    );
+    assert_eq!(store.worlds().placed_dungeons(world).unwrap().len(), 1);
+    // Made anew: its seed changes and the placed lair goes.
+    let (anew, discarded) = host.regen_world(&mut store, admin, world, 7).unwrap();
+    assert_eq!(anew.world.seed, Some(7));
+    assert_eq!(discarded, 0);
+    assert!(store.worlds().placed_dungeons(world).unwrap().is_empty());
+    assert!(anew.spawn.is_some());
+}
+
+/// `world.place_object`: an admin places a community chest, by its item or its object, as the
+/// server's, shown to the player and audited; an occupied cell and an unknown prefab are refused.
+#[test]
+fn an_admin_places_an_object_the_game_refuses_a_player_there() {
+    let entry = Arc::new(HubEntry::synthetic(None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, tables::placeholder());
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.step(1, [40.0, 0.0, 0.0]);
+    drain(&mut to_alice);
+    let (item, object) = tables::PLACEHOLDER_OBJECTS[2];
+    let cell = [f.spawn[0] as i32 + 41, 85, f.spawn[2] as i32];
+    let hub = f.hub;
+    let placed = f
+        .host
+        .place_object_for_admin(&mut f.store, Actor::server(), hub, item, cell, 1)
+        .unwrap();
+    assert_eq!(
+        (placed.path.as_str(), placed.cell.to_array()),
+        (object, cell)
+    );
+    let (spawns, _) = objects_in(&drain(&mut to_alice));
+    assert_eq!(spawns.len(), 1, "the player sees it");
+    // The object itself names it too, on another cell; the same cell is taken.
+    let next = [cell[0] + 2, cell[1], cell[2]];
+    assert!(
+        f.host
+            .place_object_for_admin(&mut f.store, Actor::server(), hub, object, next, 0)
+            .is_ok()
+    );
+    assert!(matches!(
+        f.host
+            .place_object_for_admin(&mut f.store, Actor::server(), hub, item, cell, 0),
+        Err(super::admin::PlaceRefusal::Refused)
+    ));
+    assert!(matches!(
+        f.host.place_object_for_admin(
+            &mut f.store,
+            Actor::server(),
+            hub,
+            "placeable/zq_nothing",
+            next,
+            0
+        ),
+        Err(super::admin::PlaceRefusal::UnknownObject)
+    ));
+    let audit = world_audit(&mut f.store);
+    let placements: Vec<_> = audit
+        .iter()
+        .filter(|(action, _)| action == "world.place_objects")
+        .collect();
+    assert_eq!(placements.len(), 3, "{audit:?}");
+    assert!(placements[0].1.contains(object), "{:?}", placements[0]);
+}
+
+/// The client's chest window works on the world's `gmworldinventory` service (OBSERVED on the
+/// rig): opening a community chest shows its slots in that service's `ServiceInventory`; moves
+/// naming the service go to the chest the player has open, and its changes reach the players who
+/// have it open, on the service's entity; a move naming the service with no chest open is
+/// refused.
+#[test]
+fn a_community_chest_is_used_through_the_chest_service() {
+    use trove_content::tables::{ItemCatalog, ItemDef};
+    use trove_world::chests::ChestMove;
+    use trove_world::inventory::ContainerKind;
+
+    const POTION: &str = "item/zq_potion";
+    const SERVICE: u64 = 35;
+    let items = ItemCatalog::from_items(vec![ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(POTION)
+    }]);
+    let content = Arc::new(Arc::unwrap_or_clone(tables::placeholder()).with_items(items));
+    let entry = Arc::new(
+        HubEntry::synthetic(None)
+            .unwrap()
+            .with_service(SERVICE, "gmworldinventory"),
+    );
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(1, [40.0, 0.0, 0.0]);
+    f.step(2, [40.0, 0.0, 2.0]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let now = Instant::now();
+    let cell = [f.spawn[0] as i32 + 41, 85, f.spawn[2] as i32];
+    f.host.build(
+        &mut f.store,
+        SessionId(1),
+        place_object(tables::PLACEHOLDER_OBJECTS[2].0, cell, 0),
+        now,
+    );
+    let (spawns, _) = objects_in(&drain(&mut to_alice));
+    let chest = spawns[0].entity;
+    drain(&mut to_bob);
+    f.host
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "inventory.grant",
+            alice,
+            &[trove_world::ItemStack::new(POTION, 5)],
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_alice);
+    let service_slots = |frames: &[RawMessage]| -> Vec<usize> {
+        frames
+            .iter()
+            .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+            .filter(|m| m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(SERVICE)))
+            .filter_map(|m| {
+                let run = m.field(1)?.value.as_bytes()?;
+                let update = trove_entity::UpdateView::parse(run).ok()?;
+                let body = update.component(0x822)?.body().to_vec();
+                Some(body.len())
+            })
+            .collect()
+    };
+    let deposit = ChestMove::Deposit {
+        from: ContainerKind::Adventure,
+        at: 0,
+        count: 3,
+        target: None,
+    };
+    // Nothing open: a move naming the service is refused.
+    assert!(
+        f.host
+            .chest_move(&mut f.store, SessionId(1), EntityId(SERVICE), deposit, now)
+            .is_err()
+    );
+    // Opening the chest shows its slots in the service's ServiceInventory.
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), i64::try_from(chest).unwrap(), 7);
+    assert_eq!(service_slots(&drain(&mut to_alice)).len(), 1);
+    // A deposit naming the service goes to the open chest; only Alice, who has it open, is told.
+    f.host
+        .chest_move(&mut f.store, SessionId(1), EntityId(SERVICE), deposit, now)
+        .unwrap();
+    assert_eq!(service_slots(&drain(&mut to_alice)).len(), 1);
+    assert!(service_slots(&drain(&mut to_bob)).is_empty());
+    // Bob opens it, sees it, and takes one out through the service.
+    f.host
+        .world_interaction(&mut f.store, SessionId(2), i64::try_from(chest).unwrap(), 9);
+    assert_eq!(service_slots(&drain(&mut to_bob)).len(), 1);
+    let held = f
+        .host
+        .registry
+        .chest(&mut f.store, SessionId(2), EntityId(chest))
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.get(0).map(|slot| slot.count), Some(3));
+    f.host
+        .chest_move(
+            &mut f.store,
+            SessionId(2),
+            EntityId(SERVICE),
+            ChestMove::Withdraw {
+                at: 0,
+                count: 1,
+                to: ContainerKind::Adventure,
+                target: None,
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(service_slots(&drain(&mut to_alice)).len(), 1);
+    assert_eq!(service_slots(&drain(&mut to_bob)).len(), 1);
+}
+
+/// `account.privilege`: staff for a player in a world is told at once with
+/// `SetEffectivePrivilegeLevel (400)`, stored and audited; its next profile carries it, and a
+/// player again goes back to 100.
+#[test]
+fn an_admin_makes_a_player_staff_at_once_and_for_its_next_entry() {
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let online = f
+        .host
+        .change_privilege(&mut f.store, Actor::server(), alice, STAFF_PRIVILEGE)
+        .unwrap();
+    assert!(online);
+    let told: Vec<(u64, Vec<Param>)> = drain(&mut to_alice)
+        .iter()
+        .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok())
+        .filter(|event| event.event_name == "SetEffectivePrivilegeLevel")
+        .map(|event| {
+            (
+                event.entity_id,
+                net_event::parse_params(&event.params.bytes).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(told, [(41, vec![Param::Int(400)])]);
+    let stored: i64 = f
+        .host
+        .stored_extra(&mut f.store, alice, super::progress::PRIVILEGE_KEY);
+    assert_eq!(stored, 400);
+    assert_eq!(
+        f.host
+            .player_profile(&mut f.store, SessionId(1))
+            .map(|profile| profile.privilege),
+        Some(400)
+    );
+    let audit = f.store.audit().tail(1, Some("account.privilege")).unwrap();
+    assert_eq!(audit.len(), 1);
+    f.host
+        .change_privilege(&mut f.store, Actor::server(), alice, PLAYER_PRIVILEGE)
+        .unwrap();
+    let stored: i64 = f
+        .host
+        .stored_extra(&mut f.store, alice, super::progress::PRIVILEGE_KEY);
+    assert_eq!(stored, 100);
+}
+
+/// A swing whose ability has a melee volume in the install reaches as far as that volume
+/// (`trove_world::combat::MeleeReach`): a ninja's blade reaches a fae 3.8 blocks ahead, which
+/// S1's rule (3 blocks) and a bard's short wedge do not. A class ability with a shape on its
+/// user (the knight's smash) hits only ahead.
+#[test]
+fn a_swing_reaches_as_far_as_its_abilitys_melee_volume() {
+    use trove_content::tables::{BlockAttacks, MeleeShape, MeleeVolume};
+    let blade = MeleeVolume {
+        shape: MeleeShape::Lengthwise {
+            radius: 0.2,
+            length: 3.25,
+        },
+        bone: Some("AP_r_prop".to_owned()),
+    };
+    let wedge = |length| MeleeVolume {
+        shape: MeleeShape::Wedge {
+            near: 0.5,
+            far: 1.4,
+            length,
+            height: 1.9,
+        },
+        bone: None,
+    };
+    let players = crate::world::content::PlayerBuilder::synthetic().with_attacks(
+        BlockAttacks::default().with_melee([
+            ("abilities/zq/blade", blade),
+            ("abilities/zq/lute", wedge(2.0)),
+            ("abilities/zq/smash", wedge(4.0)),
+        ]),
+    );
+    let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let mut f = Fixture::start_with(None, entry, None, FIRST_ID);
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let mob = fae_beside(&mut f, alice);
+    f.moved(1, [mob[0] - 3.8, mob[1], mob[2]]);
+    drain(&mut to_alice);
+    let now = Instant::now();
+    let (east, west) = (std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2);
+    let strike = |f: &mut Fixture, strike: Strike, ability: &[u8], yaw| {
+        let strike = f
+            .host
+            .melee_of(SessionId(1), strike, Some(ability), yaw, now, None);
+        f.host
+            .strike(&mut f.store, SessionId(1), strike, Some(ability), now)
+    };
+    let swing = |yaw| Strike::Swing { yaw: Some(yaw) };
+    assert_eq!(strike(&mut f, swing(east), b"abilities/zq/none", None), 0);
+    assert_eq!(strike(&mut f, swing(east), b"abilities/zq/lute", None), 0);
+    assert_eq!(strike(&mut f, swing(west), b"abilities/zq/blade", None), 0);
+    assert_eq!(strike(&mut f, swing(east), b"abilities/zq/blade", None), 1);
+    // The smash ahead reaches it, behind it does not; without a facing, only what is close.
+    assert_eq!(
+        strike(&mut f, Strike::Ability, b"abilities/zq/smash", Some(west)),
+        0
+    );
+    assert_eq!(
+        strike(&mut f, Strike::Ability, b"abilities/zq/smash", None),
+        0
+    );
+    assert_eq!(
+        strike(&mut f, Strike::Ability, b"abilities/zq/smash", Some(east)),
+        1
+    );
+    drain(&mut to_alice);
+}
+
+/// A swing of an ability whose shape hangs on a bone sweeps where the install's animation takes
+/// the bone, through the variant the client plays
+/// ([`crate::world::content::PlayerBuilder::swing_set`], `trove_world::combat::Sweep`): here a
+/// blade held out to the left in the first variant and to the right in the second. The first
+/// swing plays the first variant and hits a fae 3 blocks to the left, where S1's arc misses;
+/// the next, while the first still plays, the second, which misses it; then the first again.
+/// After a pause longer than the swing, or another ability between, the cycle starts again.
+#[test]
+fn a_swing_on_a_bone_sweeps_the_variant_the_client_plays() {
+    use trove_content::tables::{
+        BlockAttacks, MeleeShape, MeleeVolume, SwingCycle, SwingPath, SwingSample, Swings,
+    };
+    let blade = MeleeVolume {
+        shape: MeleeShape::Lengthwise {
+            radius: 0.2,
+            length: 3.25,
+        },
+        bone: Some("AP_r_prop".to_owned()),
+    };
+    // The bone a block up, turned so its +z (the blade) points to the attacker's left (+x of
+    // its frame), or its right.
+    let half = std::f32::consts::FRAC_PI_4;
+    let held = |side: f32, time| SwingSample {
+        time,
+        position: [0.3 * side, 1.0, 0.0],
+        orientation: [0.0, side * half.sin(), 0.0, half.cos()],
+    };
+    let path = |variant: &str, side: f32| SwingPath {
+        ability: "abilities/zq/swing".to_owned(),
+        state: "melee_swing".to_owned(),
+        variant: variant.to_owned(),
+        animation: format!("models/zq@{variant}.gr2"),
+        bone: "AP_r_prop".to_owned(),
+        duration: 0.8,
+        at_attack_speed: true,
+        events: vec![(0.1, "hit_begin".to_owned()), (0.3, "hit_end".to_owned())],
+        samples: (0..=8).map(|k| held(side, k as f32 * 0.1)).collect(),
+    };
+    let swings = Swings::from_paths([path("melee_swing", 1.0), path("melee_swing_1", -1.0)])
+        .with_cycle(
+            "abilities/zq/swing",
+            SwingCycle {
+                start: 0,
+                next: vec![1, 0],
+                exit_on_end: vec![true, true],
+            },
+        );
+    let attacks = BlockAttacks::default().with_melee([
+        ("abilities/zq/swing", blade.clone()),
+        ("abilities/zq/arc", blade),
+    ]);
+    let players = crate::world::content::PlayerBuilder::synthetic()
+        .with_attacks(attacks)
+        .with_swings(&swings);
+    let (_, set) = players.swing_set("abilities/zq/swing").unwrap();
+    let [left, right] = [0, 1].map(|k| set.variants[k].sweep.clone().unwrap());
+    assert_ne!(left, right);
+    assert!(players.swing_set("abilities/zq/arc").is_none());
+    let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let mut f = Fixture::start_with(None, entry, None, FIRST_ID);
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let mob = fae_beside(&mut f, alice);
+    // Facing east (+x), the attacker's left is -z: the fae stands 3 to its left.
+    let east = std::f32::consts::FRAC_PI_2;
+    f.moved(1, [mob[0], mob[1], mob[2] + 3.0]);
+    drain(&mut to_alice);
+    let start = Instant::now();
+    let melee = |f: &mut Fixture, ability: &[u8], at: Duration| {
+        f.host.melee_of(
+            SessionId(1),
+            Strike::Swing { yaw: Some(east) },
+            Some(ability),
+            None,
+            start + at,
+            None,
+        )
+    };
+    let swept = |strike: &Strike| match strike {
+        Strike::Melee { reach, .. } => reach.sweep.clone(),
+        _ => None,
+    };
+    let ms = Duration::from_millis;
+    // S1's arc misses the fae at its side.
+    let arc = melee(&mut f, b"abilities/zq/arc", ms(0));
+    assert_eq!(swept(&arc), None);
+    assert_eq!(
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            arc,
+            Some(b"abilities/zq/arc"),
+            start
+        ),
+        0
+    );
+    // A held attack: left, right, left, each 0.4 s after the last.
+    let first = melee(&mut f, b"abilities/zq/swing", ms(100));
+    assert_eq!(swept(&first), Some(left.clone()));
+    assert_eq!(
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            first,
+            Some(b"abilities/zq/swing"),
+            start
+        ),
+        1
+    );
+    let second = melee(&mut f, b"abilities/zq/swing", ms(500));
+    assert_eq!(swept(&second), Some(right.clone()));
+    assert_eq!(
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            second,
+            Some(b"abilities/zq/swing"),
+            start
+        ),
+        0
+    );
+    assert_eq!(
+        swept(&melee(&mut f, b"abilities/zq/swing", ms(900))),
+        Some(left.clone())
+    );
+    assert_eq!(
+        swept(&melee(&mut f, b"abilities/zq/swing", ms(1300))),
+        Some(right.clone())
+    );
+    // A pause past the right swing's 0.8 s: the cycle starts again on the left.
+    assert_eq!(
+        swept(&melee(&mut f, b"abilities/zq/swing", ms(2200))),
+        Some(left.clone())
+    );
+    // Another ability between: so does it.
+    melee(&mut f, b"abilities/zq/arc", ms(2400));
+    assert_eq!(
+        swept(&melee(&mut f, b"abilities/zq/swing", ms(2600))),
+        Some(left.clone())
+    );
+    // A held attack's plan: the client's swings at its attack speed (troved's players' 100: at
+    // speed 1), each variant's hit at its window's end, the next swing at its end (no
+    // `interruptible` here) with the other variant; it starts after the last swing.
+    let plan = |f: &mut Fixture, at: Duration| {
+        f.host
+            .swing_plan(SessionId(1), b"abilities/zq/swing", start + at)
+            .unwrap()
+    };
+    let first = plan(&mut f, ms(2700));
+    assert_eq!(first.start, 1, "the left swing at 2.6 s still plays");
+    let planned = |after| crate::world::actions::PlannedSwing {
+        hits: vec![0.3],
+        next_at: 0.8,
+        after,
+        rate: 1.0,
+    };
+    assert_eq!(first.variants, [planned(1), planned(0)]);
+    assert_eq!(plan(&mut f, ms(4000)).start, 0);
+    assert!(
+        f.host
+            .swing_plan(SessionId(1), b"abilities/zq/arc", start)
+            .is_none()
+    );
+    // A timed hit sweeps its own swing's window, whatever came before.
+    let timed = |variant| SwingHit {
+        variant,
+        hit: 0,
+        began: start + ms(5000),
+        rate: 1.0,
+    };
+    let hit = f.host.melee_of(
+        SessionId(1),
+        Strike::Swing { yaw: Some(east) },
+        Some(b"abilities/zq/swing"),
+        None,
+        start + ms(5300),
+        Some(timed(1)),
+    );
+    assert_eq!(swept(&hit).map(|sweep| sweep.anchors().len()), Some(3));
+    assert_eq!(
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            hit,
+            Some(b"abilities/zq/swing"),
+            start
+        ),
+        0,
+        "the right swing misses the fae on the left"
+    );
+    // And the next plan goes on from it.
+    assert_eq!(plan(&mut f, ms(5500)).start, 0);
+    drain(&mut to_alice);
 }

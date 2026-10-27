@@ -406,3 +406,38 @@ fn unloading_writes_edits_and_waits_for_players_to_leave() {
     t.join(1, alice);
     assert_eq!(t.hub().block_at(BlockPos::new(30, SURFACE + 1, 30)), RED);
 }
+
+#[test]
+fn a_world_opened_with_other_terrain_settings_keeps_the_new_ones() {
+    // A hub whose stored settings an older build wrote (another ground version, say).
+    let mut store = trove_store::Store::open_in_memory().unwrap();
+    let hub = store
+        .worlds()
+        .create(
+            Actor::Server { pid: 1 },
+            &trove_store::NewWorld {
+                profile_id: Some("flat/0 older".into()),
+                ..trove_store::NewWorld::new("hub", WorldKind::Hub)
+            },
+        )
+        .unwrap()
+        .id;
+    let mut registry = fresh_registry();
+    assert_eq!(registry.ensure_hub(&mut store).unwrap(), hub);
+    // Opened once, it is said once: the generator's settings are the stored ones now, so the
+    // next start is quiet.
+    let stored = store
+        .worlds()
+        .get(hub)
+        .unwrap()
+        .unwrap()
+        .profile_id
+        .unwrap();
+    assert!(stored.starts_with("flat/1 "), "{stored}");
+    let mut again = fresh_registry();
+    again.ensure_hub(&mut store).unwrap();
+    assert_eq!(
+        store.worlds().get(hub).unwrap().unwrap().profile_id,
+        Some(stored)
+    );
+}

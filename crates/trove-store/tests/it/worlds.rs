@@ -559,3 +559,69 @@ fn a_world_of_a_tier_survives_a_reopen() {
     let mut store = trove_store::Store::open(&path).unwrap();
     assert_eq!(store.worlds().by_tier(7).unwrap(), Some(made));
 }
+
+#[test]
+fn killed_residents_survive_a_reopen_and_go_with_a_reset_or_a_regeneration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let (world, other) = {
+        let mut store = trove_store::Store::open(&path).unwrap();
+        let mut adventure = |name: &str| {
+            store
+                .worlds()
+                .create(
+                    server(),
+                    &NewWorld {
+                        seed: Some(5),
+                        ..NewWorld::new(name, WorldKind::Adventure)
+                    },
+                )
+                .unwrap()
+                .id
+        };
+        let (world, other) = (adventure("adventure-1"), adventure("adventure-2"));
+        let worlds = &mut store.worlds();
+        assert_eq!(
+            worlds
+                .bury_residents(world, &[[3, 40, -9], [-20, 41, 7]])
+                .unwrap(),
+            2
+        );
+        // Again, and one new: only the new one counts.
+        assert_eq!(
+            worlds
+                .bury_residents(world, &[[3, 40, -9], [100, 12, 100]])
+                .unwrap(),
+            1
+        );
+        assert_eq!(worlds.bury_residents(other, &[[1, 2, 3]]).unwrap(), 1);
+        assert_eq!(worlds.bury_residents(world, &[]).unwrap(), 0);
+        assert!(matches!(
+            worlds.bury_residents(WorldId(999), &[[0, 0, 0]]),
+            Err(StoreError::WorldNotFound(_))
+        ));
+        (world, other)
+    };
+    let mut store = trove_store::Store::open(&path).unwrap();
+    assert_eq!(
+        store.worlds().dead_residents(world).unwrap(),
+        [[-20, 41, 7], [3, 40, -9], [100, 12, 100]]
+    );
+    // A reset restores the world's fresh state: they go; so does a regeneration.
+    store.worlds().reset(admin(), world).unwrap();
+    assert!(store.worlds().dead_residents(world).unwrap().is_empty());
+    store
+        .worlds()
+        .bury_residents(world, &[[3, 40, -9]])
+        .unwrap();
+    store.worlds().regenerate(admin(), world, 6, None).unwrap();
+    assert!(store.worlds().dead_residents(world).unwrap().is_empty());
+    assert_eq!(store.worlds().dead_residents(other).unwrap(), [[1, 2, 3]]);
+    assert!(
+        store
+            .worlds()
+            .dead_residents(WorldId(999))
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -48,6 +48,39 @@ pub struct PlayerProfile {
     /// (riding, gliding, building; `crate::world::actions`): while any is set its weapon is off
     /// its model.
     pub weapon_hidden: i64,
+    /// The costume it chose for each class, by wire number: a skin's stem (0x1AC field 1,
+    /// `super::costume`).
+    pub costumes: BTreeMap<i64, String>,
+    /// The secondary skins it put on each class, by wire number (0x1AC field 2).
+    pub secondary: BTreeMap<i64, Vec<String>>,
+    /// Its Trove mastery as 0x1C4 shows it (docs/gear-plan.md step 9c); `None`, a player without
+    /// mastery, leaves 0x1C4 at the client's defaults.
+    pub mastery: Option<MasteryShown>,
+    /// The collectables an admin took away from its account (`collection.remove`): every other one
+    /// of [`super::COLLECTION_KINDS`] and [`super::OWNED_KINDS`] it owns (decision 3).
+    pub unowned: BTreeSet<String>,
+    /// Its loot-all rarity, the own section's field 28 (`SetMinLootAllRarity`; 0 the client's
+    /// default, every rarity).
+    pub loot_all_rarity: i64,
+    /// Its privilege level, the own section's field 4 and the entry's `SetEffectivePrivilegeLevel`
+    /// (docs/research/protocol-map/player-build.md section 1: 400 or more is staff); 0 leaves
+    /// both as the entry has them, a player's (OBSERVED: 100).
+    pub privilege: i64,
+}
+
+/// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
+/// level, the experience into it and in all (`trove_world::progress::Mastery`), and the reward
+/// ids of every level from 1 to it (the install's mastery track).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MasteryShown {
+    /// The level, 1 or more.
+    pub level: u32,
+    /// The experience into it.
+    pub xp: u32,
+    /// The experience gathered in all.
+    pub total: u64,
+    /// The reward ids of the levels 1 to [`MasteryShown::level`], in order.
+    pub rewards: Vec<u64>,
 }
 
 impl PlayerProfile {
@@ -70,7 +103,53 @@ impl PlayerProfile {
             unbound: BTreeSet::new(),
             styles: BTreeMap::new(),
             weapon_hidden: 0,
+            costumes: BTreeMap::new(),
+            secondary: BTreeMap::new(),
+            mastery: None,
+            loot_all_rarity: 0,
+            unowned: BTreeSet::new(),
+            privilege: 0,
         }
+    }
+
+    /// This profile without the collectables `unowned` (see [`PlayerProfile::unowned`]).
+    #[must_use]
+    pub fn with_unowned(mut self, unowned: BTreeSet<String>) -> Self {
+        self.unowned = unowned;
+        self
+    }
+
+    /// This profile with `rarity` as its loot-all rarity (see [`PlayerProfile::loot_all_rarity`]).
+    #[must_use]
+    pub fn with_loot_all_rarity(mut self, rarity: i64) -> Self {
+        self.loot_all_rarity = rarity;
+        self
+    }
+
+    /// This profile with `privilege` as its privilege level (see [`PlayerProfile::privilege`]).
+    #[must_use]
+    pub fn with_privilege(mut self, privilege: i64) -> Self {
+        self.privilege = privilege;
+        self
+    }
+
+    /// This profile with `mastery` (see [`PlayerProfile::mastery`]).
+    #[must_use]
+    pub fn with_mastery(mut self, mastery: Option<MasteryShown>) -> Self {
+        self.mastery = mastery;
+        self
+    }
+
+    /// This profile with its costumes and secondary skins (see [`PlayerProfile::costumes`]).
+    #[must_use]
+    pub fn with_costumes(
+        mut self,
+        costumes: BTreeMap<i64, String>,
+        secondary: BTreeMap<i64, Vec<String>>,
+    ) -> Self {
+        self.costumes = costumes;
+        self.secondary = secondary;
+        self
     }
 
     /// This profile with `styles` (see [`PlayerProfile::styles`]).
@@ -176,6 +255,12 @@ impl fmt::Debug for PlayerProfile {
                 &self.styles.values().map(BTreeMap::len).sum::<usize>(),
             )
             .field("weapon_hidden", &self.weapon_hidden)
+            .field("costumes", &self.costumes.len())
+            .field(
+                "secondary",
+                &self.secondary.values().map(Vec::len).sum::<usize>(),
+            )
+            .field("mastery", &self.mastery.as_ref().map(|_| "given"))
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",

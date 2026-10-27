@@ -131,7 +131,7 @@ pub struct HeldItem {
 
 /// Result of `inventory.grant`, `inventory.remove`, `gear.grant` and `gem.grant` (the slots that
 /// changed, as they hold now) and of `inventory.list` (every slot that holds an item).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InventoryReport {
     /// The account.
     pub account: AccountLabel,
@@ -140,6 +140,198 @@ pub struct InventoryReport {
     pub online: bool,
     /// The slots, in container and slot order.
     pub slots: Vec<HeldItem>,
+    /// What `gear.grant` or `gem.grant` made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<MadeItem>,
+}
+
+/// A piece of gear or a gem `gear.grant` or `gem.grant` made: every value it got.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MadeItem {
+    /// Its prefab.
+    pub prefab: String,
+    /// Its display name: its style's for a piece with a look of its own.
+    pub name: Option<String>,
+    /// A piece's rarity, the game's name of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rarity: Option<String>,
+    /// A gem's tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<i64>,
+    /// Its level.
+    pub level: i64,
+    /// A piece's style, when it has a look of its own: the look's blueprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// Its stats in order, the primary first.
+    pub stats: Vec<MadeStat>,
+    /// What was rolled of what a grant may give: `piece`, `gem`, `rarity`, `level`, `style`.
+    pub rolled: Vec<String>,
+}
+
+/// One stat of a [`MadeItem`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MadeStat {
+    /// troved's name of the stat.
+    pub stat: String,
+    /// Its amount.
+    pub amount: f32,
+    /// Whether the admin gave its amount, or else only the stat, or neither.
+    pub given: Given,
+}
+
+/// How much of a [`MadeStat`] the admin gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Given {
+    /// The stat and its amount.
+    Amount,
+    /// The stat; its amount rolled.
+    Stat,
+    /// Neither: rolled.
+    Rolled,
+}
+
+/// Result of `xp.grant` and `level.set`: a class's progress before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassProgressReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it saw the change at once; else it finds the
+    /// change at its next login.
+    pub online: bool,
+    /// The class, by its file stem.
+    pub class: String,
+    /// Whether it is the player's active class.
+    pub active: bool,
+    /// Its progress before.
+    pub before: ClassProgress,
+    /// Its progress now.
+    pub after: ClassProgress,
+    /// The experience that took it there, 0 when it went down.
+    pub gained: u32,
+}
+
+/// A class's level and the experience into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassProgress {
+    /// 1 to the game's highest, 30.
+    pub level: u32,
+    /// The experience into the level.
+    pub xp: u32,
+    /// The experience the level takes in all to the next; `None` at the highest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed: Option<u32>,
+    /// At the highest level, the Paragon levels gathered (the HUD's number there); the
+    /// experience is then into the next Paragon level.
+    #[serde(default)]
+    pub paragon: u32,
+    /// At the highest level, the experience a Paragon level takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragon_needed: Option<u32>,
+}
+
+/// Result of `mastery.grant` and `mastery.set`: a player's Trove mastery before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MasteryReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it saw the change at once; else it finds the
+    /// change at its next login.
+    pub online: bool,
+    /// Its mastery before.
+    pub before: MasteryProgress,
+    /// Its mastery now.
+    pub after: MasteryProgress,
+    /// The experience that took it there, 0 when it went down.
+    pub gained: u32,
+    /// The power rank its mastery gives now.
+    pub power_rank: i64,
+    /// The game's highest mastery level.
+    pub max_level: u32,
+}
+
+/// Result of `collection.grant` and `collection.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it saw the change at once; else it finds the
+    /// change at its next login.
+    pub online: bool,
+    /// The collectables whose ownership changed, by prefab; none when the account already
+    /// owned (or lacked) every one named.
+    pub changed: Vec<String>,
+    /// Its power rank now, for a player in a world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_rank: Option<i64>,
+}
+
+/// Result of `collection.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionListReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player is in a world.
+    pub online: bool,
+    /// Its power rank, for a player in a world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_rank: Option<i64>,
+    /// Each kind listed, in order.
+    pub kinds: Vec<CollectionKindHeld>,
+}
+
+/// What an account owns of one collection kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionKindHeld {
+    /// The kind.
+    pub kind: crate::types::CollectionKindName,
+    /// How many of the kind it owns.
+    pub owned: usize,
+    /// How many the kind has.
+    pub total: usize,
+    /// Those of the kind it does not own, by prefab.
+    pub missing: Vec<String>,
+}
+
+/// A mastery level and the experience into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MasteryProgress {
+    /// 0 (no mastery) to the game's highest.
+    pub level: u32,
+    /// The experience into the level.
+    pub xp: u32,
+    /// The experience the level takes in all to the next; `None` at the highest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed: Option<u32>,
+}
+
+/// Result of `item.search`: the items found, exact matches first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemMatches {
+    /// The matches, at most the limit asked.
+    pub matches: Vec<ItemMatch>,
+    /// How many items match in all.
+    pub total: u32,
+}
+
+/// One item `item.search` found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemMatch {
+    /// Its prefab path, as the grants take it.
+    pub prefab: String,
+    /// Its display name, when the game has one.
+    pub name: Option<String>,
+    /// Its rarity, 0 (Common) to 31 (Mystic5).
+    pub rarity: i64,
+    /// The game's name of its rarity.
+    pub rarity_name: String,
+    /// The game's name of its item type, empty for none.
+    pub item_type: String,
+    /// Its category.
+    pub category: String,
+    /// Whether the query is its whole name, prefab stem or path.
+    pub exact: bool,
 }
 
 /// Result of `import.status`, `import.arm`, `import.cancel` and `import.skip`.
@@ -243,9 +435,168 @@ pub struct WorldTravel {
     pub changed: bool,
 }
 
+/// A dungeon placed in an adventure world (`world.dungeons`, `world.zone`,
+/// `world.dungeon_place`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DungeonSummary {
+    /// Its kit's name.
+    pub kit: String,
+    /// `lair` or `dungeon`.
+    pub kind: String,
+    /// The biome it stands in.
+    pub biome: String,
+    /// Where its root's plug sits.
+    pub origin: [i32; 3],
+    /// Where its exit portals take a player: its start.
+    pub start: [f32; 3],
+    /// Its boss's spot, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boss: Option<[i32; 3]>,
+    /// The x and z its pieces span, low corner then high.
+    pub span: [i32; 4],
+    /// Whether an admin placed it (`world.dungeon_place`) rather than the world's recipe.
+    #[serde(default)]
+    pub placed_by_admin: bool,
+}
+
+/// Result of `world.dungeons`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DungeonList {
+    /// The world.
+    pub world: WorldSummary,
+    /// Its dungeons, by origin.
+    pub dungeons: Vec<DungeonSummary>,
+}
+
+/// Result of `world.zone`: what an adventure world holds at a column.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ZoneReport {
+    /// The world.
+    pub world: WorldSummary,
+    /// The column.
+    pub at: [i32; 2],
+    /// The zone's index in the world's recipe; absent outside every zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<u32>,
+    /// The zone's biome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biome: Option<String>,
+    /// The world's zone level.
+    pub level: u8,
+    /// The ground's top block's height there, as generated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i32>,
+    /// The dungeon whose pieces cover the column, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dungeon: Option<DungeonSummary>,
+}
+
+/// Result of `world.dungeon_place`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DungeonPlaced {
+    /// The world.
+    pub world: WorldSummary,
+    /// The dungeon placed.
+    pub dungeon: DungeonSummary,
+    /// Players there whose columns went again.
+    pub players: u32,
+}
+
+/// Result of `world.regen`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldRegenReport {
+    /// The world with its new seed.
+    pub world: WorldSummary,
+    /// Its seed before.
+    pub old_seed: u64,
+    /// Block edits discarded.
+    pub edits_discarded: u64,
+    /// Players there sent to load it again.
+    pub players: u32,
+}
+
 /// [`WorldSummary::protection`] when absent: on, the official state.
 fn protection_default() -> bool {
     true
+}
+
+/// Result of `account.privilege`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivilegeReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it was told at once; else at its next entry.
+    pub online: bool,
+    /// The privilege level now.
+    pub privilege: i64,
+}
+
+/// Result of `mob.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MobList {
+    /// Every mob `mob.spawn` takes, by name, in the order `!help` lists them.
+    pub mobs: Vec<String>,
+    /// Whether troved has the prefabs to spawn them (from the install); without, every
+    /// `mob.spawn` is refused.
+    pub available: bool,
+    /// Most mobs one `mob.spawn` brings.
+    pub spawn_max: u32,
+}
+
+/// Result of `mob.spawn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MobSpawnReport {
+    /// The account the mobs stand beside.
+    pub account: AccountLabel,
+    /// The world they were born in.
+    pub world: WorldId,
+    /// The mob.
+    pub mob: String,
+    /// How many were born.
+    pub spawned: u32,
+    /// How many players of the world were shown them.
+    pub shown_to: u32,
+}
+
+/// Result of `mob.despawn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MobDespawnReport {
+    /// The account whose world it was.
+    pub account: AccountLabel,
+    /// How many spawned mobs went.
+    pub removed: u32,
+}
+
+/// Result of `player.where`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerWhereabouts {
+    /// The account.
+    pub account: AccountLabel,
+    /// The world its player is in.
+    pub world: WorldId,
+    /// The world's name.
+    pub world_name: String,
+    /// The point it stands at, in blocks.
+    pub position: [f32; 3],
+    /// Players in the world, this one included.
+    pub players: u32,
+    /// Spawned mobs the world keeps.
+    pub mobs: u32,
+}
+
+/// Result of `world.place_object`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectPlaced {
+    /// The world.
+    pub world: WorldSummary,
+    /// The object prefab placed.
+    pub object: String,
+    /// The block cell.
+    pub at: [i32; 3],
+    /// Quarter turns.
+    pub rotation: u8,
+    /// The placed object's id in the store.
+    pub id: i64,
 }
 
 /// Result of `world.pvp`.

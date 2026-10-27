@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use trove_content::Install;
 use trove_store::{Store, WorldKind};
-use trove_world::worlds::{Biome, RECIPE_VERSION, Recipe, START_OBJECTIVE, TierWorld, ZoneLevel};
+use trove_world::worlds::{
+    Biome, RECIPE_VERSION, Recipe, START_OBJECTIVE, TierRefusal, TierWorld, ZoneLevel,
+};
 use trove_world::{PlayerSeed, RegistryOptions, SessionId, WorldError, WorldFactory, WorldSpec};
 
 use crate::common::*;
@@ -86,6 +88,52 @@ fn the_world_of_a_tier_is_made_once_and_kept() {
 }
 
 #[test]
+fn a_tier_admits_a_player_whose_power_rank_reaches_its_own() {
+    let (mut t, _) = recording(Store::open_in_memory().unwrap(), options());
+    let adept = ZoneLevel::new(1).unwrap();
+    let elite = ZoneLevel::new(2).unwrap();
+    // In no world, the power rank is not known.
+    assert_eq!(
+        t.registry.tier_admission(SessionId(1), ZoneLevel::NOVICE),
+        Err(TierRefusal::NotInWorld)
+    );
+    // A new player's base is 0, its power rank its class's: Novice alone.
+    let bob = t.account("Bob");
+    t.registry
+        .join_hub(&mut t.store, SessionId(2), PlayerSeed::new(bob))
+        .unwrap();
+    let class_rank = t.registry.power_rank(SessionId(2)).unwrap();
+    assert!(class_rank < adept.power_rank());
+    assert_eq!(
+        t.registry.tier_admission(SessionId(2), ZoneLevel::NOVICE),
+        Ok(())
+    );
+    assert!(t.registry.tier_admission(SessionId(2), adept).is_err());
+    // A player of power rank 60: Novice and Adept (60) open, Elite (100) locked.
+    let alice = t.account("Alice");
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_base_power_rank(60 - class_rank),
+        )
+        .unwrap();
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(60));
+    assert_eq!(
+        t.registry.tier_admission(SessionId(1), ZoneLevel::NOVICE),
+        Ok(())
+    );
+    assert_eq!(t.registry.tier_admission(SessionId(1), adept), Ok(()));
+    assert_eq!(
+        t.registry.tier_admission(SessionId(1), elite),
+        Err(TierRefusal::PowerRank {
+            tier: elite,
+            needs: 100
+        })
+    );
+}
+
+#[test]
 fn only_an_admin_makes_a_world_of_a_tier_anew_and_not_with_players_in_it() {
     let (mut t, seen) = recording(Store::open_in_memory().unwrap(), options());
     let tier = ZoneLevel::new(2).unwrap();
@@ -116,8 +164,19 @@ fn only_an_admin_makes_a_world_of_a_tier_anew_and_not_with_players_in_it() {
     assert!(t.registry.instance(world).is_none(), "unloaded");
     let row = t.store.worlds().get(world).unwrap().unwrap();
     assert_eq!(TierWorld::of_row(&row), Some(TierWorld::new(tier, 9)));
-    // The next need loads it from the new seed.
+    // The old ground's terrain settings went with it.
+    assert_eq!(row.profile_id, None);
+    // The next need loads it from the new seed, and its settings are stored: the start after
+    // finds them as they are and says nothing.
     assert_eq!(t.registry.tier_world(&mut t.store, tier).unwrap(), world);
+    let profile = t.store.worlds().get(world).unwrap().unwrap().profile_id;
+    assert!(profile.is_some());
+    t.registry.unload(&mut t.store, world).unwrap();
+    t.registry.tier_world(&mut t.store, tier).unwrap();
+    assert_eq!(
+        t.store.worlds().get(world).unwrap().unwrap().profile_id,
+        profile
+    );
     assert_eq!(
         seen.lock().unwrap().last(),
         Some(&Some(TierWorld::new(tier, 9)))
@@ -231,7 +290,7 @@ fn every_biome_grows_the_installs_blueprints() {
 }
 
 /// Fixed parts from a synthetic column: chunks with cells below y 48, without above.
-fn template() -> trove_world::ShellTemplate {
+pub(crate) fn template() -> trove_world::ShellTemplate {
     use trove_content::kiwi::{self, Cell, ChunkCells, KiwiChunk, KiwiColumn};
     let chunks = (0..kiwi::COLUMN_CHUNKS)
         .map(|k| {

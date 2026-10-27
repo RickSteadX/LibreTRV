@@ -301,6 +301,7 @@ fn modifiers_alike_are_merged_as_the_authority_s_adder_merges_them() {
 fn gear_power_rank_follows_the_rarity_its_boosts_and_its_level() {
     let roll = |boosts| StatRoll {
         stat: 0,
+        op: 1,
         boosts,
         value: 0.0,
         top: 0.0,
@@ -355,6 +356,7 @@ fn an_equipped_item_adds_its_stats_and_power_rank_under_its_slot_s_name() {
     let rolled = ItemData::Gear(GearData {
         rarity: item_rarity::SHADOW1,
         level: 2,
+        secondaries: 0,
         rolls: Vec::new(),
         stats: vec![modifier(2, op::ADD, 300.0, "", 3)],
         look: None,
@@ -403,4 +405,28 @@ fn a_collection_bonus_needs_an_owned_class() {
     assert_eq!((sheet.max_health(), sheet.power_rank()), (1000.0, 0));
     sheet.set_context(context(true));
     assert_eq!((sheet.max_health(), sheet.power_rank()), (1500.0, 30));
+}
+
+#[test]
+fn a_chosen_collectable_adds_its_power_rank_under_its_bar_slot_types_name() {
+    // A flask of the key FlaskVialGood's (300) and an emblem of FlaskEmblemGood's (310), each 50.
+    let ranks = PowerRankTable {
+        rows: BTreeMap::from([(300, 50), (310, 50)]),
+    };
+    let collectable = |key| ItemDef {
+        equip: Some(Equip {
+            slot_type: 7,
+            modifiers: Vec::new(),
+            power_rank_key: key,
+            class: -1,
+        }),
+        ..ItemDef::new("collections/flask/zq")
+    };
+    let flask = chosen_modifiers(&collectable(300), &ranks, slot_type::FLASK);
+    assert_eq!(flask, [power_rank_modifier(50, "Flask")]);
+    // The second emblem binds slot type 31; one without a key adds nothing.
+    let emblem = chosen_modifiers(&collectable(310), &ranks, 31);
+    assert_eq!(emblem.len(), 1);
+    assert_eq!(emblem[0].amount, 50.0);
+    assert!(chosen_modifiers(&collectable(0), &ranks, slot_type::FLASK).is_empty());
 }

@@ -192,18 +192,26 @@
 #![warn(missing_docs)]
 
 pub mod adventure;
+pub mod allies;
+pub mod attack;
 mod block;
 pub mod block_kinds;
+pub mod chests;
 mod class;
 mod columns;
 pub mod combat;
 mod content;
 mod cornerstone;
 pub mod drops;
+pub mod dungeon_runs;
+pub mod dungeons;
 mod edits;
 mod error;
 mod events;
+pub mod explored;
+pub mod finder;
 pub mod gear;
+pub mod gems;
 mod geom;
 mod grants;
 mod guard;
@@ -217,6 +225,8 @@ mod objects;
 pub mod progress;
 pub mod provisional;
 mod registry;
+pub mod sockets;
+pub mod spawner;
 pub mod stats;
 pub mod stream;
 mod terrain;
@@ -251,14 +261,15 @@ pub use geom::{
 pub use grants::{GrantError, HeldChange};
 pub use guard::{EditTarget, Protection};
 pub use instance::{
-    EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
+    BrokenChest, EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup,
+    StampedCell,
 };
 pub use inventory::{
     ContainerKind, Inventory, InventoryChange, InventoryRefusal, InventoryUpdate, Item, ItemData,
     Slot,
 };
-pub use loot::{ItemStack, LootCube, LootDrop, LootOutcome};
-pub use mobs::{MobAttack, MobSeed, MobState, MobView, Ranged};
+pub use loot::{ItemStack, LootCube, LootDrop, LootOutcome, LootPick};
+pub use mobs::{BossMove, MobAttack, MobKind, MobSeed, MobState, MobView, Ranged};
 pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use progress::Progress;

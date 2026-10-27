@@ -2,6 +2,7 @@
 //! and, when present, the user's install (read-only).
 
 mod admin;
+mod attacks;
 mod block_tool;
 mod blueprint_colours;
 mod classes;
@@ -9,16 +10,20 @@ mod columns;
 mod combat;
 mod common;
 mod cornerstones;
+mod dungeon_runs;
+mod dungeons;
 mod edits;
 mod gear;
 mod hub_layout;
 mod inventory;
+mod map_parity;
 mod mobs;
 mod model;
 mod objects;
 mod persistence;
 mod presence;
 mod props;
+mod sockets;
 mod stamps;
 mod stats;
 mod streaming;

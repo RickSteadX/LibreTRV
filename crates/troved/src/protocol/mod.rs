@@ -102,34 +102,36 @@ pub use auth::{
     world_channel_name, world_info, world_kind_number,
 };
 pub use entities::{
-    ACTIVATION_DELAY, BASIC_ATTACK, CLASS_COMPONENT, COLLISION_MASK, CONVEYANCE_COMPONENT,
-    CONVEYANCE_HIDE_REASON, DEAD_COLLISION_MASK, DEAD_HIDE_MASK, EQUIPMENT_COMPONENT, FAE,
-    FIREFLY_SHOT, HEALTH_COMPONENT, MELEE_STATE, MOB_HEALTH, MOB_MOTION_COMPONENT, MOB_TEAM, Mob,
-    MobState, ON_FOOT, QUICK_SLOT_COMPONENT, RESPAWN_GROUND_KIND, SPIDER, Shot,
-    TRANSFORM_COMPONENT, WALK_SLOW, WINGS_KIND, WINGS_SLOT, alive_update, build_mode_update,
-    bullet_spawn, cell_origin, conveyance_component, conveyance_kind, conveyance_update,
-    death_update, entity_update, ground_update, health_component, health_update,
-    hide_mask_component, hide_mask_update, input_update, locomotion_state, mob, mob_cast,
-    mob_locomotion, mob_motion_component, mob_pace, mob_position, mob_state,
-    mob_transform_component, mobs, object_activation, object_despawn, object_spawn,
+    ACTIVATION_DELAY, ALLY_HEALTH, ALLY_TAG, BASIC_ATTACK, CLASS_COMPONENT, COLLISION_MASK,
+    CONVEYANCE_COMPONENT, CONVEYANCE_HIDE_REASON, DEAD_COLLISION_MASK, DEAD_HIDE_MASK,
+    EQUIPMENT_COMPONENT, FAE, FIREFLY_SHOT, HEALTH_COMPONENT, MELEE_STATE, MOB_HEALTH,
+    MOB_MOTION_COMPONENT, MOB_TEAM, Mob, MobState, ON_FOOT, QUICK_SLOT_COMPONENT,
+    RESPAWN_GROUND_KIND, SPIDER, Shot, TRANSFORM_COMPONENT, WALK_SLOW, WINGS_KIND, WINGS_SLOT,
+    alive_update, ally_spawn, build_mode_update, bullet_spawn, cell_origin, conveyance_component,
+    conveyance_kind, conveyance_update, death_update, entity_update, ground_update,
+    health_component, health_update, hide_mask_component, hide_mask_update, input_update,
+    locomotion_state, mob, mob_cast, mob_locomotion, mob_motion_component, mob_pace, mob_position,
+    mob_state, mob_transform_component, mobs, object_activation, object_despawn, object_spawn,
     placed_object_position, placed_object_spawn, placed_object_yaw, player_full_data_of,
-    player_removed, respawn_gate_closed, respawn_gate_open, transform_component, transform_update,
-    yaw_quaternion, zlib_unfinished,
+    player_removed, prop_asset, prop_spawn, respawn_gate_closed, respawn_gate_open,
+    slot_hide_component, slot_hide_update, transform_component, transform_update, yaw_quaternion,
+    zlib_unfinished,
 };
 pub use events::{
     COMBAT_TEXT_COMPONENT_ID, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
-    HEALTH_COMPONENT_ID, HitKind, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
+    HEALTH_COMPONENT_ID, HitKind, MASTERY_NO_SOURCE, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
     apply_level_up_effects, begin_interaction, cancel_fishing, cancel_interaction,
     class_switch_reply, confirm_event, cooldown_complete, damage_received, end_interaction,
-    grant_experience, jump_begin_relay, jump_end_relay, mob_attack, mob_motion, net_event_message,
-    on_damage_dealt, on_death_save, on_player_death, on_player_resurrect, ping_answer,
-    play_dying_effects, player_dying_effects, queue_combat_text, rotation_local, set_health_local,
-    set_velocity, show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
+    grant_experience, jump_begin_relay, jump_end_relay, mastery_experience, mastery_level_up,
+    mob_attack, mob_motion, net_event_message, on_damage_dealt, on_death_save, on_player_death,
+    on_player_resurrect, ping_answer, play_dying_effects, player_dying_effects, privilege_event,
+    queue_combat_text, rotation_local, set_health_local, set_velocity, show_death_ui, start_emote,
+    teleport_to, wings_movement, world_time_sync,
 };
 pub use inventory::{
-    LookDelta, SlotOverrides, container_body, container_body_with, container_delta,
-    container_delta_with, container_wire, empty_slot, equipment_change, inventory_update,
-    quick_slots_body, slot_value,
+    LookDelta, SlotOverrides, chest_spawn, chest_update, container_body, container_body_with,
+    container_delta, container_delta_with, container_wire, empty_slot, equipment_change,
+    inventory_update, quick_slots_body, service_inventory, slot_value,
 };
 pub use loot::{
     LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,
@@ -139,6 +141,7 @@ pub use mapdata::{
     CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,
     MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_damage, column_manifest,
     column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping, override_lists,
+    zone_state,
 };
 pub use stats::{STATS_WIRE, map_entry, modifier_obj, stats_body, stats_delta, stats_update};
 pub use store::{
@@ -148,7 +151,8 @@ pub use store::{
 };
 pub use travel::{
     TRANSFER_KIND, WORLD_ACCESS_DENIED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,
-    channel_left, world_change_notices, world_change_refused, world_transfer,
+    WORLD_REQUIREMENTS_NOT_MET, channel_left, world_change_notices, world_change_refused,
+    world_transfer,
 };
 pub use world_data::{
     ADVENTURE_DISPLAY, ADVENTURE_MODE, HUB_MODE, NO_ZONE_LEVEL, SCENARIO_CLASS, Scenario,

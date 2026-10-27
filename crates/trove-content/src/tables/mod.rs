@@ -7,6 +7,7 @@
 //! §4.4-§6 and docs/research/s6-content-census.md §4-§5), checked against build 103-455 by the
 //! install tests.
 
+mod attacks;
 mod catalog;
 mod class;
 mod class_gear;
@@ -16,28 +17,44 @@ mod items;
 mod language;
 mod look;
 mod loot;
+mod mastery;
+mod melee;
 mod palette;
 mod power_rank;
+mod swing;
 
+pub use attacks::{
+    ABILITY_PREFABS, BlockAttack, BlockAttacks, DAMAGE_PARAMETERS, DASH_COMPONENT, DamageInfo,
+    EXPLOSION_COMPONENT, MELEE_COMPONENT, MINING_DAMAGE_TYPE, PROJECTILE_COMPONENT,
+    SHOOTER_COMPONENT,
+};
 pub use catalog::{
     Appearance, CollectionBonus, Equip, Gear, Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef,
-    Modifier, StatRoll, item_def,
+    Modifier, StatRoll, WeightedStat, item_def,
 };
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, item_rarity, item_type, slot_type,
 };
-pub use gems::{GEM_SLOTS_PATH, GEM_TIERS_PATH, GemSlot, GemSlots, GemTiers};
+pub use gems::{
+    GEM_SLOTS_PATH, GEM_TIERS_PATH, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers,
+};
 pub use items::{
     ANCHOR_TYPES, PLACEABLE_PREFABS, PLACEMENT_COMPONENT, PlaceableItem, PlaceableItems,
     PlacementMaterial, load_placeable_items, placement, placement_material,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
-pub use look::{ClassLook, SKIN_DIR, Skin, SkinPart, class_look, skin};
+pub use look::{
+    ClassLook, EffectMappings, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR, SecondarySkin, Skin,
+    SkinPart, Skins, SoundMapping, class_effects, class_look, load_skins, secondary_skin, skin,
+};
 pub use loot::{AppearanceGroup, AppearancePool, AppearancePools, LOOT_DIR, appearance_pool};
+pub use mastery::{MASTERY_PATH, MasteryReward, MasteryTable, reward_kind};
+pub use melee::{MELEE_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape, MeleeVolume, melee_volume};
 pub use palette::{
     BLOCK_MAPPING_PATH, BlockPalette, GENERIC_COLOUR_DIRS, GENERIC_MATERIAL_DIR,
     GENERIC_MATERIAL_PREFIXES, PaletteEntry, generic_blocks, load_block_palette,
 };
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
+pub use swing::{MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle, SwingPath, SwingSample, Swings};

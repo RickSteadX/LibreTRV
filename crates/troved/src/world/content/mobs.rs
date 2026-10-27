@@ -47,6 +47,8 @@
 //! writes the two section-0 fields (flag 0x1) and reads them in a mob's spawn and its updates
 //! (FACT, encoding.md section 3), so they go through [`Delta::set_observed`].
 
+use std::time::Duration;
+
 use trove_content::{Install, binfab};
 use trove_entity::{Body, BuildError, ComponentView, Delta, Obj, UpdateBuilder, Val, wires};
 
@@ -213,7 +215,7 @@ const BOUNDS: u64 = 0x2A;
 
 /// A mob whose birth can be built over its prefab: the counts of the vectors the birth changes in
 /// part, as the prefab holds them, and the body it moves with ([`MobCatalog::load`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MobPrefab {
     /// The ability slots of 0x16 f0.
     pub slots: u64,
@@ -228,6 +230,60 @@ pub struct MobPrefab {
     /// The numbers of its `shooterBasic` behaviour (0xDE f0), for a mob that shoots; `None` for
     /// any other behaviour.
     pub shooter: Option<Shooter>,
+    /// Its ability sequences, 0x56 f19 (FACT: the install's boss prefabs hold several, the other
+    /// mobs one, the basic melee attack; `trove_world::mobs::BossMove`), in order.
+    pub sequences: Vec<Sequence>,
+}
+
+/// One ability sequence of a mob prefab's brain (0x56 f19): its abilities (f0), its int (f2,
+/// default 1), and how its first ability reaches its target, from that ability's prefab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sequence {
+    /// Field 0: the ability prefabs, below `prefabs/`.
+    pub abilities: Vec<String>,
+    /// Field 2.
+    pub weight: u32,
+    /// Whether its first ability throws or shoots (its prefab holds a thrower 0x72, a shooter
+    /// 0xBA or a projectile 0xAE) rather than strikes in melee.
+    pub thrown: bool,
+}
+
+/// The most sequences a mob prefab's brain is read for (ours).
+pub const MAX_SEQUENCES: usize = 8;
+
+/// The ability sequences of a brain body's f19 ([`Sequence`]), their `thrown` still false.
+fn sequences(field: Option<Val>) -> Vec<Sequence> {
+    let Some(Val::List(items)) = field else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .take(MAX_SEQUENCES)
+        .filter_map(|item| {
+            let Val::Obj(sequence) = item else {
+                return None;
+            };
+            let abilities: Vec<String> = match sequence.get(0, 0) {
+                Some(Val::List(paths)) => paths
+                    .iter()
+                    .filter_map(|path| match path {
+                        Val::Str(path) if path.len() <= 128 => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let weight = match sequence.get(0, 2) {
+                Some(Val::Int(weight)) => u32::try_from(*weight).unwrap_or(0),
+                _ => 1,
+            };
+            (!abilities.is_empty()).then_some(Sequence {
+                abilities,
+                weight,
+                thrown: false,
+            })
+        })
+        .collect()
 }
 
 /// The numbers of a `shooterBasic` behaviour, 0xDE f0's f1, as the client's `shootattack` state
@@ -263,6 +319,7 @@ impl MobPrefab {
         bounds: trove_world::mobs::MOB_BOUNDS,
         gravity: trove_world::mobs::MOB_GRAVITY,
         shooter: None,
+        sequences: Vec::new(),
     };
 
     /// [`MobPrefab::OBSERVED`] for `mob`: a shooting mob's with the firefly's `shooterBasic`.
@@ -340,11 +397,13 @@ impl MobPrefab {
             bounds: bounds.unwrap_or(trove_world::mobs::MOB_BOUNDS),
             gravity: gravity.unwrap_or(trove_world::mobs::MOB_GRAVITY),
             shooter: field(wires::BEHAVIOUR_HOST, 0).and_then(|behaviour| shooter(&behaviour)),
+            sequences: sequences(field(wires::AI, 19)),
         })
     }
 
     /// The override list of `mob` born at `position` on the home block `home`, facing `yaw`, its
     /// ability entity of id `ability`, with the biome tag `tag` (module docs).
+    #[allow(clippy::too_many_arguments)]
     fn birth(
         &self,
         mob: &Mob,
@@ -353,11 +412,14 @@ impl MobPrefab {
         home: [i32; 3],
         yaw: f32,
         tag: &str,
+        health: f64,
+        slots: &[(u8, u64)],
     ) -> Vec<u8> {
-        self.build_birth(mob, ability, position, home, yaw, tag)
+        self.build_birth(mob, ability, position, home, yaw, tag, health, slots)
             .expect(FORMS)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_birth(
         &self,
         mob: &Mob,
@@ -366,6 +428,8 @@ impl MobPrefab {
         home: [i32; 3],
         yaw: f32,
         tag: &str,
+        health: f64,
+        slots: &[(u8, u64)],
     ) -> Result<Vec<u8>, BuildError> {
         let mut transform = Body::new(wires::TRANSFORM)?;
         transform.set(0, Val::Floats(position.to_vec()))?;
@@ -379,15 +443,38 @@ impl MobPrefab {
                 Val::prefab_with(mob.ability, id, vec![(ABILITY_COMPONENT, over.encode())]),
             )
             .with(1, Val::Int(SLOT_F1));
-        let mut slots = Delta::new(wires::ABILITY_SLOTS)?;
-        slots.set_index(0, self.slots, 0, Val::Obj(slot))?;
+        let mut abilities = Delta::new(wires::ABILITY_SLOTS)?;
+        abilities.set_index(0, self.slots, 0, Val::Obj(slot))?;
+        // A boss's other moves, each its sequence's first ability in the slot of its index, under
+        // an id of its own (`trove_world::BossMove`; ours, module docs of `boss_moves`).
+        for &(index, id) in slots {
+            let Some(path) = self
+                .sequences
+                .get(usize::from(index))
+                .map(|sequence| sequence.abilities[0].as_str())
+            else {
+                continue;
+            };
+            if u64::from(index) >= self.slots || index == 0 {
+                continue;
+            }
+            let id = i64::try_from(id).unwrap_or(i64::MAX);
+            let other = Obj::new()
+                .with(
+                    0,
+                    Val::prefab_with(path, id, vec![(ABILITY_COMPONENT, over.encode())]),
+                )
+                .with(1, Val::Int(SLOT_F1));
+            abilities.set_index(0, self.slots, u64::from(index), Val::Obj(other))?;
+        }
+        let slots = abilities;
         let mut ai = Body::new(wires::AI)?;
         ai.set(15, Val::Ints(home.map(i64::from).to_vec()))?
             .set(26, Val::F32(yaw))?;
         let mut tags = Body::new(wires::TAGS)?;
         tags.set(1, Val::List(vec![Val::Str(tag.to_owned())]))?;
         let mut stats = Delta::new(wires::STATS)?;
-        let most = f64::from(mob.health);
+        let most = health;
         #[allow(clippy::cast_possible_truncation)]
         let most_stat = (MAX_HEALTH_STAT, most as f32);
         let mut base = BASE_STATS.to_vec();
@@ -422,6 +509,95 @@ impl MobPrefab {
             .push_delta(&states);
         Ok(run.bytes())
     }
+}
+
+/// A boss's basic attack as a move (ours, docs/worlds-plan.md step W12): the reach and area of
+/// trove-world's melee swing, its hit's delay.
+pub const BASIC_MOVE: (f32, f32, Duration) = (
+    trove_world::mobs::ATTACK_REACH,
+    trove_world::mobs::HIT_REACH,
+    trove_world::mobs::HIT_DELAY,
+);
+
+/// A boss's other melee move (a slam, a wind-up punch) as a move (ours): a little farther, a
+/// wider area round the boss, a longer wind-up that a player sees coming and may step out of.
+pub const STRONG_MOVE: (f32, f32, Duration) = (3.5, 4.5, Duration::from_millis(900));
+
+/// A boss's thrown move (a spike bomb) as a move (ours): from afar, landing where the target
+/// stood when it was thrown.
+pub const THROWN_MOVE: (f32, f32, Duration) = (14.0, 3.0, Duration::from_millis(1200));
+
+/// What a move's hit takes against the basic attack's when the install's damage of either is
+/// unknown (ours): a strong move 2, a thrown one 1.5.
+pub const STRONG_POWER: f32 = 2.0;
+pub const THROWN_POWER: f32 = 1.5;
+
+/// How a mob of the table attacks, by its shot and its prefab's behaviour: a mob that shoots takes
+/// its range, keep-away, back-away chance and give-up from its prefab's behaviour and the rest from
+/// its shot (`!spawn` and the dungeons alike).
+#[must_use]
+pub fn attack_of(mob: &Mob, prefab: &MobPrefab) -> trove_world::MobAttack {
+    match (mob.shot, prefab.shooter) {
+        (Some(shot), Some(shooter)) => trove_world::MobAttack::Ranged(trove_world::Ranged {
+            range: shooter.range,
+            keep_away: shooter.keep_away,
+            back_away: shooter.back_away,
+            give_up: Duration::from_secs_f64(shooter.give_up.max(0.0)),
+            period: shot.period,
+            wind_up: shot.wind_up,
+            speed: f32::from(shot.speed),
+            flight: shot.lifetime + Duration::from_secs(1),
+            walk_slow: shot.walk_slow,
+            cast: shot.cast,
+            cast_slow: shot.cast_slow,
+        }),
+        _ => trove_world::MobAttack::Melee,
+    }
+}
+
+/// A boss's moves from its prefab's ability sequences (`trove_world::mobs::BossMove`): sequence
+/// `i` in slot `i`, its int its weight, the first its basic attack; the others strong moves or
+/// thrown ones; each move's power its ability's damage against the basic attack's, where the
+/// install's ability prefabs give both (`attacks`), else ours, within 0.5 to 4.
+#[must_use]
+pub fn boss_moves(
+    sequences: &[Sequence],
+    attacks: &trove_content::tables::BlockAttacks,
+) -> Vec<trove_world::BossMove> {
+    let share = |path: &str| {
+        attacks
+            .damage(path)
+            .map(|info| info.health_share)
+            .filter(|share| share.is_finite() && *share > 0.0)
+    };
+    let base = sequences
+        .first()
+        .and_then(|first| share(&first.abilities[0]));
+    sequences
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, sequence)| {
+            let slot = u8::try_from(slot).ok()?;
+            let ((reach, area, delay), fallback) = match (slot, sequence.thrown) {
+                (_, true) => (THROWN_MOVE, THROWN_POWER),
+                (0, false) => (BASIC_MOVE, 1.0),
+                (_, false) => (STRONG_MOVE, STRONG_POWER),
+            };
+            let power = match (base, share(&sequence.abilities[0])) {
+                (Some(base), Some(own)) if slot > 0 => (own / base).clamp(0.5, 4.0),
+                _ => fallback,
+            };
+            Some(trove_world::BossMove {
+                slot,
+                weight: sequence.weight,
+                reach,
+                area,
+                delay,
+                thrown: sequence.thrown,
+                power,
+            })
+        })
+        .collect()
 }
 
 /// The numbers of a behaviour definition (0xDE f0) that is `shooterBasic`; `None` for any other.
@@ -468,7 +644,12 @@ impl MobCatalog {
             .map(|mob| {
                 let path = prefab_path(mob);
                 let prefab = match install.read(&path) {
-                    Ok(data) => MobPrefab::read(&path, &data),
+                    Ok(data) => MobPrefab::read(&path, &data).map(|mut prefab| {
+                        for sequence in &mut prefab.sequences {
+                            sequence.thrown = throws(install, &sequence.abilities[0]);
+                        }
+                        prefab
+                    }),
                     Err(trove_content::Error::NotFound(_)) => Err(MobRefusal::Missing { path }),
                     Err(error) => Err(MobRefusal::Unreadable {
                         path,
@@ -479,6 +660,46 @@ impl MobCatalog {
             })
             .collect();
         Self { mobs }
+    }
+
+    /// What each mob that can be born is beyond its tier, by its name
+    /// (`trove_world::WorldContent::mob_kinds`): its attack ([`attack_of`]), its body and, for a
+    /// prefab with more than one ability sequence, a boss's moves ([`boss_moves`]).
+    #[must_use]
+    pub fn kinds(
+        &self,
+        attacks: &trove_content::tables::BlockAttacks,
+    ) -> std::collections::BTreeMap<String, trove_world::MobKind> {
+        self.mobs
+            .iter()
+            .filter_map(|(mob, prefab)| {
+                let prefab = prefab.as_ref().ok()?;
+                let moves = if prefab.sequences.len() > 1 {
+                    boss_moves(&prefab.sequences, attacks)
+                } else {
+                    Vec::new()
+                };
+                Some((
+                    mob.name.to_owned(),
+                    trove_world::MobKind {
+                        attack: attack_of(mob, prefab),
+                        bounds: prefab.bounds,
+                        gravity: prefab.gravity,
+                        moves,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The ability of slot `slot` of `mob`'s prefab: its sequence's first (`trove_world::BossMove`).
+    #[must_use]
+    pub fn slot_ability(&self, mob: &Mob, slot: u8) -> Option<String> {
+        let prefab = self.prefab(mob).ok()?;
+        prefab
+            .sequences
+            .get(usize::from(slot))
+            .map(|sequence| sequence.abilities[0].clone())
     }
 
     /// Every mob of the mob table with the counts of the births S1 showed
@@ -538,9 +759,58 @@ impl MobCatalog {
         yaw: f32,
         tag: &str,
     ) -> Result<Vec<u8>, MobRefusal> {
+        self.birth_with_health(
+            mob,
+            ability,
+            position,
+            home,
+            yaw,
+            tag,
+            f64::from(mob.health),
+        )
+    }
+
+    /// [`MobCatalog::birth`] with `health` its most and its health at birth in place of the mob
+    /// table's (a dungeon's mob of a tier, `trove_world::mobs::TierStats`).
+    ///
+    /// # Errors
+    ///
+    /// As [`MobCatalog::birth`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn birth_with_health(
+        &self,
+        mob: &Mob,
+        ability: u64,
+        position: [f32; 3],
+        home: [i32; 3],
+        yaw: f32,
+        tag: &str,
+        health: f64,
+    ) -> Result<Vec<u8>, MobRefusal> {
+        self.birth_with_slots(mob, ability, position, home, yaw, tag, health, &[])
+    }
+
+    /// [`MobCatalog::birth_with_health`] with a boss's other abilities in their slots (`slots`,
+    /// each its index and its entity id; `trove_world::MobView::slots`).
+    ///
+    /// # Errors
+    ///
+    /// As [`MobCatalog::birth`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn birth_with_slots(
+        &self,
+        mob: &Mob,
+        ability: u64,
+        position: [f32; 3],
+        home: [i32; 3],
+        yaw: f32,
+        tag: &str,
+        health: f64,
+        slots: &[(u8, u64)],
+    ) -> Result<Vec<u8>, MobRefusal> {
         Ok(self
             .prefab(mob)?
-            .birth(mob, ability, position, home, yaw, tag))
+            .birth(mob, ability, position, home, yaw, tag, health, slots))
     }
 
     /// The activation update's field 1, the same for every mob: the components of
@@ -549,6 +819,23 @@ impl MobCatalog {
     pub fn activation() -> Vec<u8> {
         build_activation().expect(FORMS)
     }
+}
+
+/// Whether the ability prefab `ability` (below `prefabs/`) throws or shoots: it holds a thrower
+/// (0x72), a shooter (0xBA) or a projectile (0xAE) (FACT, the install: `abilities/NPC/spike_bomb`
+/// holds 0x72, the melee abilities 0x6C).
+fn throws(install: &Install, ability: &str) -> bool {
+    install
+        .read(&format!("prefabs/{ability}.binfab"))
+        .ok()
+        .and_then(|data| {
+            binfab::parse_entity(&data).ok().map(|entity| {
+                [0x72, 0xBA, 0xAE]
+                    .iter()
+                    .any(|&wire| entity.component(wire).is_some())
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// A mob's prefab in the install: `prefabs/<asset path>.binfab` (OBSERVED for every asset path of
@@ -1087,9 +1374,18 @@ mod tests {
         // slots {f0 a null pointer, f1 an int}, 47 floats, a name and an attack list, and no state
         // machine. Counts only.
         for mob in protocol::mobs() {
+            // Its ability sequences aside (`boss_tests`).
             assert_eq!(
-                catalog.prefab(mob),
+                catalog.prefab(mob).map(|prefab| MobPrefab {
+                    sequences: Vec::new(),
+                    ..prefab
+                }),
                 Ok(MobPrefab::observed(mob)),
+                "{}",
+                mob.name
+            );
+            assert!(
+                !catalog.prefab(mob).unwrap().sequences.is_empty(),
                 "{}",
                 mob.name
             );
@@ -1451,5 +1747,84 @@ mod tests {
             only,
             [(0xd4, Compared::Identical), (0x02, Compared::OnlyBuilt)]
         );
+    }
+}
+
+#[cfg(test)]
+mod boss_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn install() -> Option<Install> {
+        let root = PathBuf::from(std::env::var_os("TROVE_INSTALL")?);
+        root.join("manifest.txt")
+            .is_file()
+            .then(|| Install::open(root).expect("the install opens"))
+    }
+
+    #[test]
+    fn a_boss_prefab_gives_its_sequences_as_moves_and_its_birth_holds_them() {
+        let Some(install) = install() else {
+            eprintln!("TROVE_INSTALL is not set or not an install: skipped");
+            return;
+        };
+        let catalog = MobCatalog::load(&install, protocol::mobs());
+        let attacks = trove_content::tables::BlockAttacks::load(&install).unwrap();
+        let kinds = catalog.kinds(&attacks);
+        // The Death Knight (FACT, its prefab): the basic attack (5), slam, wind-up punch and spike
+        // bomb (1 each); the last one thrown.
+        let knight = &kinds["boss_highlands"];
+        assert_eq!(knight.moves.len(), 4, "{:?}", knight.moves);
+        let weights: Vec<u32> = knight.moves.iter().map(|mv| mv.weight).collect();
+        assert_eq!(weights, [5, 1, 1, 1]);
+        let thrown: Vec<bool> = knight.moves.iter().map(|mv| mv.thrown).collect();
+        assert_eq!(thrown, [false, false, false, true]);
+        assert!(
+            knight
+                .moves
+                .iter()
+                .all(|mv| (0.5..=4.0).contains(&mv.power))
+        );
+        // An ordinary mob has one sequence and no moves.
+        assert!(kinds["spider"].moves.is_empty());
+        // Every kind of the spawner and every boss can be born from its prefab.
+        for kind in trove_world::spawner::all_kinds()
+            .into_iter()
+            .chain(trove_world::dungeon_runs::kinds())
+        {
+            let mob = protocol::mob(kind).unwrap();
+            assert!(
+                catalog.prefab(mob).is_ok(),
+                "{kind}: {:?}",
+                catalog.prefab(mob)
+            );
+        }
+        let mob = protocol::mob("boss_highlands").unwrap();
+        assert_eq!(
+            catalog.slot_ability(mob, 3).as_deref(),
+            Some("abilities/NPC/spike_bomb")
+        );
+        let birth = catalog
+            .birth_with_slots(
+                mob,
+                900_001,
+                [0.5, 85.0, 0.5],
+                [0, 85, 0],
+                0.0,
+                HUB_TAG,
+                5_000.0,
+                &[(1, 900_002), (2, 900_003), (3, 900_004)],
+            )
+            .unwrap();
+        for path in [
+            "abilities/NPC/slam",
+            "abilities/NPC/winduppunch",
+            "abilities/NPC/spike_bomb",
+        ] {
+            assert!(
+                birth.windows(path.len()).any(|w| w == path.as_bytes()),
+                "{path} in its slots"
+            );
+        }
     }
 }

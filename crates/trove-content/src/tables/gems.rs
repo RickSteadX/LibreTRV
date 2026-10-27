@@ -17,14 +17,27 @@
 //! gem's tier (0x2D2 field 0) to its record, 27 tiers in 103-457, the same 27 the gem prefabs
 //! carry. A record's field 2 is a map keyed by level, from 1; the client keeps its highest key
 //! (`FUN_1407e1f10`) and shows it as the gem's highest level, "Level 3 / 8" (`FUN_1407e1700` in the
-//! inventory's details, `FUN_140327a50`). The records' other fields (upgrade costs and stat
-//! steps, INFERRED) are left out, as are `gem_upgradematerialslist` and `gem_insurancedata`.
+//! inventory's details, `FUN_140327a50`).
+//!
+//! FACT, the install: a record's field 0 lists the stats of the tier, each `{0: stat, 1: the
+//! operation of its modifier, 2: 0, 3: {0: low, 1: high, 2: step}}`, every stat a gem's pool names
+//! (`super::Gem::pool`) with health regeneration, and light and dark for the cosmic tiers; its
+//! field 5 is 3 for every tier but 150's 2, which lists two stats. INFERRED: a gem rolls field 5's
+//! number of stats, each from low to high, and a level up adds a step to one of them.
+//!
+//! FACT, the install and the gem power rank (`FUN_140682b00`, `FUN_1407ddde0`, which read the
+//! record's field 4 at `FUN_1407e1720`'s +0x3A0): field 4's fields 0 to 4 are power rank keys,
+//! a `GemTier<n>Stat`, `…StatUpgradeMin`, `…StatUpgradeMax`, `…StatUpgradeFixed` and the tier's
+//! own key (tier 1: 600, 601, 602, 603, 600; tier 3: 604, 609, 610, 611, 604)
+//! ([`GemTier::power_rank_keys`]). The
+//! records' other fields (upgrade costs, field 4's fields 5 to 9) are left out, as are
+//! `gem_upgradematerialslist` and `gem_insurancedata`.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::catalog::{int, objects};
+use super::catalog::{float, int, objects};
 use crate::binfab;
 use crate::{Error, Install};
 
@@ -112,27 +125,119 @@ impl GemSlots {
     }
 }
 
-/// The gem tiers and the highest level of each (module docs).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// The range of one stat of a gem tier (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GemStatRange {
+    /// Field 0: the stat.
+    pub stat: i64,
+    /// Field 1: the operation of its modifier.
+    pub op: i64,
+    /// Field 3, field 0: the lowest roll.
+    pub low: f32,
+    /// Field 3, field 1: the highest roll.
+    pub high: f32,
+    /// Field 3, field 2: what a level up adds (INFERRED).
+    pub step: f32,
+}
+
+/// One gem tier's record (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GemTier {
+    /// Field 2's highest key: the highest level.
+    pub highest_level: i64,
+    /// Field 5: how many stats a gem of the tier rolls (INFERRED).
+    pub stat_count: i64,
+    /// Field 0: the stats' ranges.
+    pub ranges: Vec<GemStatRange>,
+    /// Field 4's fields 0 to 4: the power rank keys of the gem power rank (module docs).
+    pub power_rank_keys: [i64; 5],
+}
+
+impl GemTier {
+    /// The range of `stat` with the operation `op`.
+    #[must_use]
+    pub fn range(&self, stat: i64, op: i64) -> Option<&GemStatRange> {
+        self.ranges
+            .iter()
+            .find(|range| range.stat == stat && range.op == op)
+    }
+}
+
+/// The gem tiers (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GemTiers {
-    /// Each tier's highest level, by tier.
-    pub highest_level: BTreeMap<i64, i64>,
+    /// Each tier's record, by tier.
+    pub tiers: BTreeMap<i64, GemTier>,
 }
 
 impl GemTiers {
-    /// Parses the upgrade table; `None` when its root has no tier map.
+    /// Parses the upgrade table; `None` when its root has no tier map. A record without levels is
+    /// left out.
     #[must_use]
     pub fn parse(data: &[u8]) -> Option<Self> {
         let doc = binfab::parse_sections(data);
-        let highest_level = int_map(doc.root()?.get(0)?)?
+        let tiers = int_map(doc.root()?.get(0)?)?
             .iter()
             .filter_map(|(tier, record)| {
-                let levels = int_map(record.as_object()?.get(2)?)?;
+                let record = record.as_object()?;
+                let levels = int_map(record.get(2)?)?;
                 let highest = levels.iter().map(|&(level, _)| level).max()?;
-                Some((i64::try_from(*tier).ok()?, i64::try_from(highest).ok()?))
+                let ranges = objects(record, 0)
+                    .map(|entry| {
+                        let range = entry.get(3).and_then(binfab::Value::as_object);
+                        let bound = |number| range.and_then(|range| float(range, number));
+                        GemStatRange {
+                            stat: int(entry, 0).unwrap_or_default(),
+                            op: int(entry, 1).unwrap_or(1),
+                            low: bound(0).unwrap_or_default(),
+                            high: bound(1).unwrap_or_default(),
+                            step: bound(2).unwrap_or_default(),
+                        }
+                    })
+                    .collect();
+                Some((
+                    i64::try_from(*tier).ok()?,
+                    GemTier {
+                        highest_level: i64::try_from(highest).ok()?,
+                        stat_count: int(record, 5).unwrap_or_default(),
+                        ranges,
+                        power_rank_keys: record
+                            .get(4)
+                            .and_then(binfab::Value::as_object)
+                            .map(|keys| {
+                                std::array::from_fn(|n| int(keys, n as u64).unwrap_or_default())
+                            })
+                            .unwrap_or_default(),
+                    },
+                ))
             })
             .collect();
-        Some(Self { highest_level })
+        Some(Self { tiers })
+    }
+
+    /// Tiers of the given highest levels, without stats: for tests.
+    #[must_use]
+    pub fn from_levels(levels: impl IntoIterator<Item = (i64, i64)>) -> Self {
+        Self {
+            tiers: levels
+                .into_iter()
+                .map(|(tier, highest_level)| {
+                    (
+                        tier,
+                        GemTier {
+                            highest_level,
+                            ..GemTier::default()
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// The record of `tier`; `None` for a tier the game lacks.
+    #[must_use]
+    pub fn get(&self, tier: i64) -> Option<&GemTier> {
+        self.tiers.get(&tier)
     }
 
     /// Reads [`GEM_TIERS_PATH`]; no tiers when the file does not parse.
@@ -147,19 +252,19 @@ impl GemTiers {
     /// The highest level of a gem of `tier`; `None` for a tier the game lacks.
     #[must_use]
     pub fn highest_level(&self, tier: i64) -> Option<i64> {
-        self.highest_level.get(&tier).copied()
+        self.get(tier).map(|record| record.highest_level)
     }
 
     /// Number of tiers.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.highest_level.len()
+        self.tiers.len()
     }
 
     /// Whether there are none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.highest_level.is_empty()
+        self.tiers.is_empty()
     }
 }
 
@@ -257,6 +362,34 @@ mod tests {
                 }],
             })
         };
+        let float = |number, value: f32| Field {
+            number,
+            value: Value::Fixed32(value.to_bits()),
+        };
+        let int = |number, value| Field {
+            number,
+            value: Value::Varint(zigzag(value)),
+        };
+        let mut with_stats = record(&[1, 2]);
+        if let Value::Object(object) = &mut with_stats {
+            object.fields.push(Field {
+                number: 0,
+                value: objects_of(vec![Value::Object(Object {
+                    fields: vec![
+                        int(0, 22),
+                        int(1, 1),
+                        float(2, 0.0),
+                        Field {
+                            number: 3,
+                            value: Value::Object(Object {
+                                fields: vec![float(0, 3.0), float(1, 4.0), float(2, 0.5)],
+                            }),
+                        },
+                    ],
+                })]),
+            });
+            object.fields.push(int(5, 3));
+        }
         let file = encode_sections(&[Object {
             fields: vec![Field {
                 number: 0,
@@ -264,14 +397,31 @@ mod tests {
                     (3, record(&[1, 2, 7])),
                     (104, record(&[2, 1, 12])),
                     (5, Value::Object(Object::default())),
+                    (9, with_stats),
                 ]),
             }],
         }]);
         let tiers = GemTiers::parse(&file).expect("tiers");
-        assert_eq!(tiers.len(), 2);
+        assert_eq!(tiers.len(), 3);
         assert_eq!(tiers.highest_level(3), Some(7));
         assert_eq!(tiers.highest_level(104), Some(12));
         assert_eq!(tiers.highest_level(5), None);
+        // A record's stats and how many a gem rolls.
+        let nine = tiers.get(9).expect("tier 9");
+        assert_eq!((nine.highest_level, nine.stat_count), (2, 3));
+        assert_eq!(
+            nine.range(22, 1),
+            Some(&GemStatRange {
+                stat: 22,
+                op: 1,
+                low: 3.0,
+                high: 4.0,
+                step: 0.5
+            })
+        );
+        assert_eq!(nine.range(22, 0), None);
+        assert_eq!(tiers.get(3).map(|record| record.stat_count), Some(0));
+        assert_eq!(GemTiers::from_levels([(3, 7)]).highest_level(3), Some(7));
         assert_eq!(
             GemTiers::parse(&encode_sections(&[Object::default()])),
             None

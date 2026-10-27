@@ -14,11 +14,14 @@
 //! | `SetUIShownSlots` | 8, the player inventory | (int 0, int 55 or −1, int container index) | none: the official server never answered it (OBSERVED, section 3.7) |
 //! | `Expand` | 8 | (int) | none: bag expansions are not served, every bag being at its largest |
 //!
-//! troved serves the moves between the player's own containers: a request naming another entity
-//! (a placed chest's, another player's) is not read. The list of pairs of `ReorderAndCleanUp`
+//! troved serves the moves between the player's own containers, and `GiveTo` and `TakeFrom` naming
+//! a community chest's entity and its ServiceInventory (index 1041, [`Asked::Chest`]; OBSERVED on
+//! the rig, `GiveTo (chest, slot, count, 1041, 845, target)`); a request naming
+//! any other entity (another player's) is not read. The list of pairs of `ReorderAndCleanUp`
 //! counts its pairs (FACT, net-events.md), so the codec reads half of it as the list and the rest
 //! as the parameters after it; the reader joins them again.
 
+use trove_world::chests::ChestMove;
 use trove_world::inventory::{ContainerKind, QuickSlotMode};
 use trove_world::{EntityId, InventoryRequest};
 
@@ -62,6 +65,14 @@ pub enum Asked {
     Nothing,
     /// A bag expansion (`Expand`), which troved does not serve.
     Expansion,
+    /// A move into or out of the community chest shown as `chest` (`GiveTo` or `TakeFrom`
+    /// naming its entity and its ServiceInventory, index 1041).
+    Chest {
+        /// The chest's entity.
+        chest: EntityId,
+        /// The move.
+        request: ChestMove,
+    },
 }
 
 /// Why an inventory event was not read; no value of it.
@@ -121,6 +132,30 @@ pub fn read(
                 to: slot(3)?,
                 count: count(4)?,
             }
+        }
+        // Into a community chest: the chest's entity and its ServiceInventory (trove_world::chests).
+        GIVE_TO if int(3)? == i64::from(ContainerKind::Service.index()) && entity(0).is_err() => {
+            return Ok(Asked::Chest {
+                chest: EntityId(u64::try_from(int(0)?).map_err(|_| Unread::Layout)?),
+                request: ChestMove::Deposit {
+                    from: field_4()?,
+                    at: slot(1)?,
+                    count: count(2)?,
+                    target: target(5)?,
+                },
+            });
+        }
+        // Out of one.
+        TAKE_FROM if int(3)? == i64::from(ContainerKind::Service.index()) && entity(0).is_err() => {
+            return Ok(Asked::Chest {
+                chest: EntityId(u64::try_from(int(0)?).map_err(|_| Unread::Layout)?),
+                request: ChestMove::Withdraw {
+                    at: slot(1)?,
+                    count: count(2)?,
+                    to: field_4()?,
+                    target: target(5)?,
+                },
+            });
         }
         GIVE_TO => {
             entity(0)?;
@@ -190,6 +225,7 @@ fn order(params: &[Param]) -> Result<Vec<(usize, EntityId)>, Unread> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trove_world::chests::ChestMove;
 
     const OWN: u64 = 41;
 
@@ -289,6 +325,48 @@ mod tests {
         assert_eq!(
             read(REORDER_AND_CLEAN_UP, Some(203), &odd, OWN),
             Err(Unread::Layout)
+        );
+    }
+
+    #[test]
+    fn give_to_and_take_from_a_chests_entity_are_chest_moves() {
+        // GiveTo (chest 700, slot 4, 3 of it, the ServiceInventory 1041, the window 845, anywhere)
+        // from the bag, as the client sent it on the rig.
+        let mut give = vec![Param::Int64(700)];
+        give.extend(ints(&[4, 3, 1041, 845, -1]));
+        assert_eq!(
+            read(GIVE_TO, Some(203), &give, OWN),
+            Ok(Asked::Chest {
+                chest: EntityId(700),
+                request: ChestMove::Deposit {
+                    from: ContainerKind::Adventure,
+                    at: 4,
+                    count: 3,
+                    target: None,
+                },
+            })
+        );
+        // TakeFrom (chest 700, its slot 2, 1, 1041, the window 845, the bag's slot 9) into the bag.
+        let mut take = vec![Param::Int64(700)];
+        take.extend(ints(&[2, 1, 1041, 845, 9]));
+        assert_eq!(
+            read(TAKE_FROM, Some(203), &take, OWN),
+            Ok(Asked::Chest {
+                chest: EntityId(700),
+                request: ChestMove::Withdraw {
+                    at: 2,
+                    count: 1,
+                    to: ContainerKind::Adventure,
+                    target: Some(9),
+                },
+            })
+        );
+        // Another entity's other container is still not read.
+        let mut other = vec![Param::Int64(700)];
+        other.extend(ints(&[4, 3, 203, 0, -1]));
+        assert_eq!(
+            read(GIVE_TO, Some(203), &other, OWN),
+            Err(Unread::OtherEntity)
         );
     }
 

@@ -10,8 +10,8 @@ use trove_store::{Store, WorldId, WorldKind};
 use trove_world::inventory::{QuickSlotMode, Trashed};
 use trove_world::{
     ContainerKind, EntityId, GrantError, Inventory, InventoryError, InventoryRefusal,
-    InventoryRequest, ItemStack, LootDrop, PlayerSeed, Position, Registry, SessionId, WorldContent,
-    WorldError, WorldEvent, WorldTarget,
+    InventoryRequest, ItemStack, LootDrop, LootPick, PlayerSeed, Position, Registry, SessionId,
+    WorldContent, WorldError, WorldEvent, WorldTarget,
 };
 
 use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
@@ -20,6 +20,9 @@ const POTION: &str = "item/zq_potion";
 const BLOCK: &str = "placeable/zq_block";
 /// A Shadow hat: equipment above Resplendent, which a trash keeps in the Deleted list.
 const HAT: &str = "equipment/zq_hat";
+/// Gear that waits for its owner's `Loot`: a common ring and an epic one.
+const RING: &str = "equipment/zq_ring";
+const EPIC_RING: &str = "equipment/zq_epic_ring";
 
 fn items() -> ItemCatalog {
     let item = |path: &str, category: &str| ItemDef {
@@ -40,7 +43,27 @@ fn items() -> ItemCatalog {
         }),
         ..ItemDef::new(HAT)
     };
-    ItemCatalog::from_items(vec![item(POTION, "Items"), item(BLOCK, "Blocks"), hat])
+    let gear = |path: &str, rarity| ItemDef {
+        category: "Equipment".into(),
+        rarity,
+        item_type: item_type::RING_MAX_HEALTH,
+        gear: Some(trove_content::tables::Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+        }),
+        name_key: format!("{}_name", path.rsplit('/').next().unwrap_or(path)),
+        ..ItemDef::new(path)
+    };
+    ItemCatalog::from_items(vec![
+        item(POTION, "Items"),
+        item(BLOCK, "Blocks"),
+        hat,
+        gear(RING, item_rarity::COMMON),
+        gear(EPIC_RING, item_rarity::EPIC),
+    ])
 }
 
 /// A harness whose content has [`items`].
@@ -234,7 +257,7 @@ fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
 }
 
 #[test]
-fn loot_without_room_is_left_and_nobody_is_told() {
+fn loot_without_room_waits_as_a_cube_until_there_is_room() {
     let mut t = harness();
     let alice = t.account("Alice");
     let full = Inventory::empty().with(trove_world::inventory::Container::new(
@@ -249,18 +272,236 @@ fn loot_without_room_is_left_and_nobody_is_told() {
         )
         .unwrap();
     let world = hub(&t.registry);
+    let at = standing(&t, 1);
+    let now = Instant::now();
     let outcome = t
         .registry
         .drop_loot(
             world,
-            drop_for(1, vec![ItemStack::new(POTION, 1)]),
-            Instant::now(),
+            LootDrop {
+                owner: SessionId(1),
+                at,
+                items: vec![ItemStack::new(POTION, 1)],
+            },
+            now,
         )
         .unwrap();
-    assert!(outcome.events.is_empty());
     assert!(outcome.given.is_empty());
     assert_eq!(outcome.left[0].1, InventoryRefusal::NoRoom);
+    assert_eq!(outcome.waiting.len(), 1);
+    assert!(!outcome.waiting[0].collects_itself);
+    assert_eq!(
+        to(&outcome.events, 1),
+        [WorldEvent::LootSpawned(outcome.waiting[0].clone())]
+    );
     assert_eq!(t.registry.inventory(SessionId(1)), Some(&full));
+    // Looting it without room leaves it there, unanswered.
+    let tried = t
+        .registry
+        .loot(SessionId(1), LootPick::All { min_rarity: 0 }, now)
+        .unwrap();
+    assert!(tried.events.is_empty() && tried.cubes.is_empty());
+    assert_eq!(t.registry.waiting_loot(world).len(), 1);
+}
+
+/// Where the player of `session` stands.
+fn standing(t: &Harness, session: u64) -> Position {
+    t.registry
+        .instance(hub(&t.registry))
+        .unwrap()
+        .player(SessionId(session))
+        .unwrap()
+        .position
+}
+
+#[test]
+fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    let alice_entity = joined_entity(&t.join(1, alice), 1);
+    t.join(2, bob);
+    let world = hub(&t.registry);
+    let here = standing(&t, 1);
+    // Ten blocks away: out of reach.
+    let at = Position::new(here.x + 10.0, here.y, here.z);
+    let now = Instant::now();
+    let outcome = t
+        .registry
+        .drop_loot(
+            world,
+            LootDrop {
+                owner: SessionId(1),
+                at,
+                items: vec![ItemStack::new(RING, 1), ItemStack::new(POTION, 2)],
+            },
+            now,
+        )
+        .unwrap();
+    // The potion collects itself; the ring waits, which both players see.
+    assert_eq!(outcome.given, [ItemStack::new(POTION, 2)]);
+    let [ring] = &outcome.waiting[..] else {
+        panic!("one waiting cube: {outcome:?}");
+    };
+    assert_eq!(
+        (ring.owner, ring.prefab.as_str(), ring.flight),
+        (alice_entity, RING, 0.0)
+    );
+    for session in [1, 2] {
+        assert!(to(&outcome.events, session).contains(&WorldEvent::LootSpawned(ring.clone())));
+    }
+    assert_eq!(
+        t.registry.inventory(SessionId(1)).unwrap().count_of(RING),
+        0
+    );
+    // Bob cannot loot Alice's cube, and Alice cannot from ten blocks.
+    let none = |o: &trove_world::loot::LootOutcome| o.events.is_empty() && o.cubes.is_empty();
+    assert!(none(
+        &t.registry
+            .loot(SessionId(2), LootPick::One(ring.cube), now)
+            .unwrap()
+    ));
+    assert!(none(
+        &t.registry
+            .loot(SessionId(1), LootPick::One(ring.cube), now)
+            .unwrap()
+    ));
+    // Within seven blocks she loots it: it flies to her, both see it, her bag holds it.
+    t.registry
+        .move_player(
+            SessionId(1),
+            Position::new(here.x + 4.0, here.y, here.z),
+            trove_world::Rotation::default(),
+        )
+        .unwrap();
+    let looted = t
+        .registry
+        .loot(SessionId(1), LootPick::One(ring.cube), now)
+        .unwrap();
+    let flight = 6.0 / trove_world::loot::CUBE_FLIGHT_SPEED;
+    for session in [1, 2] {
+        let told = to(&looted.events, session);
+        let WorldEvent::LootPickedUp {
+            cube,
+            collector,
+            flight: flew,
+        } = told[0]
+        else {
+            panic!("no pick-up: {told:?}");
+        };
+        assert_eq!((cube, collector), (ring.cube, alice_entity));
+        assert!((flew - flight).abs() < 1e-4);
+    }
+    assert!(matches!(
+        to(&looted.events, 1)[1],
+        WorldEvent::InventoryChanged { .. }
+    ));
+    assert_eq!(
+        t.registry.inventory(SessionId(1)).unwrap().count_of(RING),
+        1
+    );
+    assert!(t.registry.waiting_loot(world).is_empty());
+    // It goes after its flight, and the notice names it.
+    let later = t
+        .registry
+        .tick(now + Duration::from_secs_f32(flight + 0.01));
+    assert!(
+        later
+            .iter()
+            .any(|out| matches!(out.event, WorldEvent::LootGone { cube, .. } if cube == ring.cube))
+    );
+    let noticed: Vec<Vec<(String, u32)>> = t
+        .registry
+        .tick(now + Duration::from_secs(2))
+        .into_iter()
+        .filter_map(|out| match out.event {
+            WorldEvent::LootNoticed { items } => Some(items),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        noticed,
+        [vec![
+            ("zq_potion_name".to_owned(), 2),
+            ("zq_ring_name".to_owned(), 1)
+        ]]
+    );
+}
+
+#[test]
+fn loot_all_takes_gear_from_the_loot_all_rarity_up_and_waiting_cubes_go_in_time() {
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let world = hub(&t.registry);
+    let at = standing(&t, 1);
+    let now = Instant::now();
+    let drop = |owner, items| LootDrop {
+        owner: SessionId(owner),
+        at,
+        items,
+    };
+    t.registry
+        .drop_loot(
+            world,
+            drop(
+                1,
+                vec![ItemStack::new(RING, 1), ItemStack::new(EPIC_RING, 1)],
+            ),
+            now,
+        )
+        .unwrap();
+    let bobs = t
+        .registry
+        .drop_loot(world, drop(2, vec![ItemStack::new(RING, 1)]), now)
+        .unwrap()
+        .waiting[0]
+        .clone();
+    // From Epic up: the epic ring alone; the common one stays.
+    let looted = t
+        .registry
+        .loot(
+            SessionId(1),
+            LootPick::All {
+                min_rarity: item_rarity::EPIC,
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(looted.given, [ItemStack::new(EPIC_RING, 1)]);
+    let all = t
+        .registry
+        .loot(SessionId(1), LootPick::All { min_rarity: 0 }, now)
+        .unwrap();
+    assert_eq!(all.given, [ItemStack::new(RING, 1)]);
+    assert_eq!(t.registry.waiting_loot(world), std::slice::from_ref(&bobs));
+    // Bob's goes when he leaves; one dropped for Alice goes after its lifetime.
+    t.registry.leave(&mut t.store, SessionId(2)).unwrap();
+    let left = t.registry.tick(now);
+    assert!(
+        left.iter()
+            .any(|out| matches!(out.event, WorldEvent::LootGone { cube, .. } if cube == bobs.cube))
+    );
+    let late = t
+        .registry
+        .drop_loot(world, drop(1, vec![ItemStack::new(RING, 1)]), now)
+        .unwrap()
+        .waiting[0]
+        .cube;
+    let lifetime = trove_world::loot::LOOT_LIFETIME;
+    assert!(
+        !t.registry
+            .tick(now + lifetime / 2)
+            .iter()
+            .any(|out| matches!(out.event, WorldEvent::LootGone { cube, .. } if cube == late))
+    );
+    assert!(
+        t.registry
+            .tick(now + lifetime)
+            .iter()
+            .any(|out| matches!(out.event, WorldEvent::LootGone { cube, .. } if cube == late))
+    );
+    assert!(t.registry.waiting_loot(world).is_empty());
 }
 
 #[test]
@@ -961,4 +1202,117 @@ fn a_grant_to_an_account_in_no_world_is_stored_beside_its_starter_items() {
         .unwrap();
     let held = t.registry.inventory(SessionId(1)).unwrap();
     assert_eq!((held.count_of(POTION), held.count_of(BLOCK)), (3, 100));
+}
+
+/// A community chest (docs/gear-plan.md step 16): one player puts potions in, another takes some
+/// out, both told the chest's slots; out of reach or no chest is refused; it is stored at the
+/// flush, and a chest that holds items is not taken away.
+#[test]
+fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
+    use trove_world::chests::{COMMUNITY_CHESTS, ChestError, ChestMove};
+    use trove_world::{BlockPos, Rotation};
+
+    let mut t = harness();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let surface = trove_world::provisional::FLAT_SURFACE_Y;
+    let near = Position::new(40.5, surface as f32 + 1.0, 42.5);
+    for session in [1, 2] {
+        t.registry
+            .move_player(SessionId(session), near, Rotation::default())
+            .unwrap();
+    }
+    let cell = BlockPos::new(40, surface + 1, 40);
+    let placed = t
+        .registry
+        .place_object(&mut t.store, SessionId(1), COMMUNITY_CHESTS[0], cell, 0)
+        .unwrap();
+    let chest = placed.object.entity.unwrap();
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(POTION, 5)], &[])
+        .unwrap();
+    let now = Instant::now();
+    let deposit = ChestMove::Deposit {
+        from: ContainerKind::Adventure,
+        at: 0,
+        count: 3,
+        target: None,
+    };
+    let events = t
+        .registry
+        .chest_move(&mut t.store, SessionId(1), chest, deposit, now)
+        .unwrap();
+    for session in [1, 2] {
+        assert!(to(&events, session).iter().any(|event| matches!(
+            event,
+            WorldEvent::ChestChanged { chest: c, change }
+                if *c == chest && change.slots[0].1.as_ref().map(|s| s.count) == Some(3)
+        )));
+    }
+    assert_eq!(
+        t.registry.inventory(SessionId(1)).unwrap().count_of(POTION),
+        2
+    );
+    // Bob takes two of them into his bag.
+    let withdraw = |count| ChestMove::Withdraw {
+        at: 0,
+        count,
+        to: ContainerKind::Adventure,
+        target: None,
+    };
+    t.registry
+        .chest_move(&mut t.store, SessionId(2), chest, withdraw(2), now)
+        .unwrap();
+    assert_eq!(
+        t.registry.inventory(SessionId(2)).unwrap().count_of(POTION),
+        2
+    );
+    // Too many, no chest, or out of reach: refused.
+    assert!(matches!(
+        t.registry
+            .chest_move(&mut t.store, SessionId(2), chest, withdraw(5), now),
+        Err(ChestError::Refused(InventoryRefusal::BadCount))
+    ));
+    assert!(matches!(
+        t.registry.chest_move(
+            &mut t.store,
+            SessionId(2),
+            EntityId(99_999),
+            withdraw(1),
+            now
+        ),
+        Err(ChestError::Refused(InventoryRefusal::NoAccess))
+    ));
+    t.registry
+        .move_player(
+            SessionId(2),
+            Position::new(90.5, surface as f32 + 1.0, 90.5),
+            Rotation::default(),
+        )
+        .unwrap();
+    assert!(matches!(
+        t.registry
+            .chest_move(&mut t.store, SessionId(2), chest, withdraw(1), now),
+        Err(ChestError::Refused(InventoryRefusal::NoAccess))
+    ));
+    // Stored at the flush: one potion in slot 0.
+    t.registry.flush_due(&mut t.store, now).unwrap();
+    let rows = t.store.chest_items().load(placed.object.id).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| (r.slot, r.count)).collect::<Vec<_>>(),
+        [(0, 1)]
+    );
+    // Holding it, the chest stays; emptied, its owner takes it away.
+    assert!(
+        t.registry
+            .remove_object(&mut t.store, SessionId(1), cell)
+            .is_err()
+    );
+    t.registry
+        .chest_move(&mut t.store, SessionId(1), chest, withdraw(1), now)
+        .unwrap();
+    t.registry
+        .remove_object(&mut t.store, SessionId(1), cell)
+        .unwrap();
 }

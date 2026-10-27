@@ -145,7 +145,7 @@ fn a_joining_player_s_stats_hold_its_class_its_gear_and_its_bonuses() {
     assert!(labels.contains(&"zq_dragon_powerrank"));
     // A class's records apply up to its level: 40 more health at level 2.
     let bob = t.account("Bob");
-    let progress = [(first_class(), trove_world::Progress { level: 2, xp: 0 })];
+    let progress = [(first_class(), trove_world::Progress::at(2, 0))];
     t.registry
         .join_hub(
             &mut t.store,
@@ -293,4 +293,127 @@ fn a_class_s_gear_is_found_in_the_block_of_its_number() {
     let stats = t.registry.stats(SessionId(1)).unwrap();
     assert_eq!(stats.base().len(), STAT_COUNT);
     assert_eq!(stats.base()[0], 0.0);
+}
+
+#[test]
+fn a_mastery_level_adds_its_power_rank_at_the_join_and_when_set() {
+    use trove_content::tables::{MasteryReward, MasteryTable, reward_kind};
+    use trove_world::stats::MASTERY_LABEL;
+
+    // Every level up to 2 gives key 200's power rank, 4; each above, key 202's, 1.
+    let rank = |key| MasteryReward {
+        kind: reward_kind::POWER_RANK,
+        power_rank_key: key,
+    };
+    let mastery = MasteryTable {
+        deltas: vec![0, 0, 25, 25, 50],
+        level_rewards: vec![Vec::new(); 5],
+        recurring: vec![rank(200)],
+        after_cap: vec![rank(202)],
+        cap: 2,
+        ..MasteryTable::default()
+    };
+    let base = content();
+    let content = Arc::new(
+        Arc::unwrap_or_clone(base)
+            .with_power_ranks(PowerRankTable {
+                rows: BTreeMap::from([(200, 4), (202, 1)]),
+            })
+            .with_mastery(mastery),
+    );
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_mastery(2),
+        )
+        .unwrap();
+    t.registry
+        .join_hub(&mut t.store, SessionId(2), PlayerSeed::new(bob))
+        .unwrap();
+    // 15 for class level 1, 8 for mastery 2; Bob, without mastery, the class's alone.
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(23));
+    assert_eq!(t.registry.power_rank(SessionId(2)), Some(15));
+    let labels: Vec<&str> = t
+        .registry
+        .stats(SessionId(1))
+        .unwrap()
+        .modifiers()
+        .values()
+        .map(|modifier| modifier.label.as_str())
+        .collect();
+    assert!(labels.contains(&MASTERY_LABEL), "{labels:?}");
+    // Mastery 4: 8 and 1 for each of 3 and 4. Both players see the change, Alice her power rank.
+    let events = t.registry.set_mastery(SessionId(1), 4).unwrap();
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(25));
+    assert!(matches!(
+        &to(&events, 1)[..],
+        [
+            WorldEvent::StatsChanged { .. },
+            WorldEvent::PowerRankChanged { power_rank: 25, .. }
+        ]
+    ));
+    assert!(matches!(
+        &to(&events, 2)[..],
+        [WorldEvent::StatsChanged { .. }]
+    ));
+    // The same level again changes nothing; 0 takes it away.
+    assert!(t.registry.set_mastery(SessionId(1), 4).unwrap().is_empty());
+    t.registry.set_mastery(SessionId(1), 0).unwrap();
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(15));
+}
+
+/// The host's sources (docs/gear-plan.md step 14): the collectables a player chose and the
+/// collection bonuses of what it owns change its stats and power rank, every player told.
+#[test]
+fn the_hosts_chosen_collectables_and_bonuses_change_the_power_rank() {
+    use trove_world::stats::{Granted, power_rank_modifier};
+
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    let alice_entity = joined_entity(&t.join(1, alice), 1);
+    t.join(2, bob);
+    let before = t.registry.power_rank(SessionId(1)).unwrap();
+    let events = t
+        .registry
+        .set_granted(
+            SessionId(1),
+            Granted::Chosen,
+            vec![power_rank_modifier(50, "Flask")],
+        )
+        .unwrap();
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(before + 50));
+    assert_eq!(recipients(&events), [1, 2].into());
+    assert!(to(&events, 1).contains(&WorldEvent::PowerRankChanged {
+        player: alice_entity,
+        power_rank: before + 50
+    }));
+    // The bonuses apart from the choices: taking the bonus away keeps the flask's 50.
+    t.registry
+        .set_granted(
+            SessionId(1),
+            Granted::Bonuses,
+            vec![power_rank_modifier(30, "dragon_zq_powerrank")],
+        )
+        .unwrap();
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(before + 80));
+    t.registry
+        .set_granted(SessionId(1), Granted::Bonuses, Vec::new())
+        .unwrap();
+    assert_eq!(t.registry.power_rank(SessionId(1)), Some(before + 50));
+    // The same again tells nobody; a player in no world is refused.
+    assert!(
+        t.registry
+            .set_granted(SessionId(1), Granted::Bonuses, Vec::new())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        t.registry
+            .set_granted(SessionId(9), Granted::Chosen, Vec::new())
+            .is_err()
+    );
 }

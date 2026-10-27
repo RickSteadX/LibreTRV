@@ -58,6 +58,29 @@ pub fn net_event_message(actor: u64, name: &str, params: &[Param], constant: u32
     message
 }
 
+/// `SetEffectivePrivilegeLevel (int)` on the player `entity`, without field 4 (OBSERVED: the
+/// official entry's, s7-net-events.md); the client sets the effective privilege level from it.
+#[must_use]
+pub fn privilege_event(entity: u64, privilege: i64) -> RawMessage {
+    let event = wire::WorldNetEvent {
+        entity_id: entity,
+        params: Blob::new(
+            "NetEventParams",
+            net_event::encode_params(&[Param::Int(privilege)]),
+        ),
+        event_name: "SetEffectivePrivilegeLevel".to_owned(),
+        event_constant: None,
+        ..wire::WorldNetEvent::default()
+    };
+    let mut message = event.to_raw();
+    for field in &mut message.fields {
+        if field.num == 0 {
+            *field = RawField::new(0, RawValue::Varint(entity));
+        }
+    }
+    message
+}
+
 /// `Confirm`, the server's answer to each `MovementUpdate`, to the mover only:
 /// `WORLD_NET_EVENT {0: mover, 1: (f64 time), 2: "Confirm", 4: 28}`, repeating the
 /// `MovementUpdate`'s time (OBSERVED: all 11,561 of S1, 35 bytes each; s1-gameplay-messages
@@ -449,6 +472,43 @@ pub fn apply_level_up_effects(player: u64, level: u32) -> RawMessage {
         net_event::APPLY_LEVEL_UP_EFFECTS,
         &[Param::Int(i64::from(level)), Param::Uint(0)],
         net_event::CLASS_PROGRESS_COMPONENT,
+    )
+}
+
+/// The source of an admin's mastery grant (ours): none the client names, so that it shows the
+/// mastery gain without a source's message (FACT: the client's handler `FUN_14025efa0` shows one
+/// for the sources 0 to 5, 7 to 19, 21, 22 and 29, nothing for any other).
+pub const MASTERY_NO_SOURCE: i64 = -1;
+
+/// `GrantExperience {0: own, 1: (int points, int source, int 0, string ""), 4: 226}`: Trove
+/// mastery experience the player gained, to its own client (the form OBSERVED in the goldens'
+/// mastery grants, a class level's with source 8 and an empty name; FACT the client's reading,
+/// `FUN_14013e2d0`). Docs/gear-plan.md step 9c.
+#[must_use]
+pub fn mastery_experience(own: u64, points: u32, source: i64) -> RawMessage {
+    action_event(
+        own,
+        net_event::GRANT_EXPERIENCE,
+        &[
+            Param::Int(i64::from(points)),
+            Param::Int(source),
+            Param::Int(0),
+            Param::Text(trove_codec::Secret::new(Vec::new())),
+        ],
+        net_event::MASTERY_COMPONENT,
+    )
+}
+
+/// `ApplyLevelUpEffects {0: player, 1: (int level, uint 0), 4: 226}`: the player's Trove mastery
+/// reached `level`; every client that sees the player plays the mastery's level-up (OBSERVED form
+/// on other players in the goldens; FACT the client's handler, `FUN_14025f9a0`).
+#[must_use]
+pub fn mastery_level_up(player: u64, level: u32) -> RawMessage {
+    action_event(
+        player,
+        net_event::APPLY_LEVEL_UP_EFFECTS,
+        &[Param::Int(i64::from(level)), Param::Uint(0)],
+        net_event::MASTERY_COMPONENT,
     )
 }
 
