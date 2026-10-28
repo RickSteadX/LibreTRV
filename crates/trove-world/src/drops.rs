@@ -58,6 +58,7 @@ pub fn of_chest(content: &crate::content::WorldContent, level: u8, seed: u64) ->
         content.data.chest_rarity(level),
         0,
         seed.rotate_left(17),
+        &content.data.tuning().gear,
     ) else {
         return Vec::new();
     };

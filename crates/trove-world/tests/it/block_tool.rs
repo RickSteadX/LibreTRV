@@ -12,7 +12,7 @@ use trove_content::kiwi::Cell;
 use trove_content::tables::{ItemCatalog, ItemDef};
 
 use trove_store::{Aabb, Store, WorldKind};
-use trove_world::wear::{BlockTool, OBJECT_MAX_HEALTH, REGROW_AFTER};
+use trove_world::wear::BlockTool;
 use trove_world::{
     Block, BlockChange, BlockPos, EntityId, Outgoing, Position, SessionId, ToolHits, WorldError,
     WorldEvent, WorldFactory, WorldSpec,
@@ -171,7 +171,7 @@ fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_max
     assert_eq!((none.change, none.events), (None, Vec::new()));
 
     // The deeper stone, hit and still standing, regrows; the blocks that went do not.
-    let regrown = t.registry.tick(now + REGROW_AFTER);
+    let regrown = t.registry.tick(now + tuning().wear.regrow_after);
     for session in [1, 2] {
         assert_eq!(
             to(&regrown, session),
@@ -281,7 +281,7 @@ fn placed_objects_wear_for_their_owner_or_an_admin_and_wear_out() {
         .unwrap();
     assert_eq!(objects.events, damaged(&[(cell, 100)], alice));
     assert_eq!(objects.worn_out, [cell]);
-    assert_eq!(t.hub().block_wear(cell), OBJECT_MAX_HEALTH);
+    assert_eq!(t.hub().block_wear(cell), tuning().wear.object_max_health);
     // Still standing, it is worn out still, though a hit does nothing more.
     let hits = t
         .registry

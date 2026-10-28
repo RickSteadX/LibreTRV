@@ -27,7 +27,7 @@
 //! block's rotation, docs/research/protocol-map/world.md section 2.1;
 //! docs/research/s9-map-columns.md section 14). Until capture D5 shows
 //! the official pick-up request, the block tool picks an object up: `DamageBlocks` on its cell
-//! wears it like a block and takes it at [`trove_world::wear::OBJECT_MAX_HEALTH`],
+//! wears it like a block and takes it at tuning.yaml's `wear.object_max_health`,
 //! `ConfirmBlockDestruction` at once, for its owner or an admin only. No inventory delta follows
 //! either way (D5).
 //!
@@ -71,7 +71,7 @@
 //! tick ([`trove_world::wear`]; `Registry::hit_blocks`, `Registry::hit_objects`,
 //! `Registry::break_block`, docs/refactor.md steps 5.2 and 5.4): troved gives it the tool,
 //! [`BLOCK_TOOL_POWER`] and [`hit_damage`], keeps the reach and sends its events
-//! (`crate::world::host`). [`trove_world::wear::REGROW_AFTER`] after its last hit, a block that
+//! (`crate::world::host`). tuning.yaml's `wear.regrow_after_ms` after its last hit, a block that
 //! still stands regrows, one damage message with the negative amount, without power or hitter
 //! (OBSERVED form and delay, docs/research/s1-gameplay-messages.md section 6.2; the official server
 //! sometimes split it in steps).
@@ -118,7 +118,7 @@ const BLOCK_TOOL_DAMAGE: f32 = 0.0;
 /// What one hit of the block tool does to a block for a player whose stat 14 is `stat14`: the
 /// client's own amount, `trunc((float)(stat14 × f12) × 0.1 + f31)`, 0 when that is not above 0
 /// (FACT, `FUN_140765c00`, mining.md section 1.1). Stat 14 at 1,000, troved's
-/// (`crate::world::content::BaseStats::troved`), does 100 a hit.
+/// (`crate::world::content::BaseStats::of`), does 100 a hit.
 pub(crate) fn hit_damage(stat14: f32) -> u32 {
     // The client multiplies in single precision, by the double 0.1, and goes back to a float.
     let damage =
@@ -480,9 +480,7 @@ mod tests {
         assert_eq!(hit_damage(0.0), 0);
         assert_eq!(hit_damage(-50.0), 0);
         assert_eq!(hit_damage(f32::NAN), 0);
-        assert_eq!(
-            hit_damage(crate::world::content::BaseStats::troved().0[MINING_STAT]),
-            100
-        );
+        let base = crate::world::content::BaseStats::of(trove_world::data::Data::builtin());
+        assert_eq!(hit_damage(base.0[MINING_STAT]), 100);
     }
 }

@@ -3,6 +3,7 @@
 //! players, a root, the damage over time's start hit, ticks and end hit, damage type 4, the hits
 //! that take nothing, and the shield on every hit path. Every number is made up.
 
+use crate::data::Data;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ use crate::effects::dot::DotPart;
 use crate::effects::{Application, EffectMap, EffectStore, Outcome, SpawnRequest, Via, apply};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
-use crate::mobs::{CHASE_SPEED, MobAttack, MobSeed, firefly_attack};
+use crate::mobs::{MobAttack, MobSeed, firefly_attack};
 use crate::progress::Progress;
 use crate::registry::Registry;
 use crate::stats::{MAX_HEALTH, op};
@@ -27,6 +28,11 @@ use crate::{
     BlockCatalog, ClassCatalog, FlatWorlds, PlayerSeed, Position, RegistryOptions, Rotation,
     Strike, WorldContent,
 };
+
+/// The built-in data's chase speed (data/mobs.yaml's stat 8 x 0.1).
+fn chase_speed() -> f32 {
+    Data::builtin().tuning().ai.chase_speed()
+}
 
 // ----- made-up prefabs -----
 
@@ -318,12 +324,13 @@ impl Rig {
 
     /// One melee mob of `health` beside `session`'s player.
     fn mob(&mut self, session: u64, health: f64) -> EntityId {
-        self.mobs(session, MobSeed::new("testmob", health), 1)[0]
+        self.mobs(session, MobSeed::new("testmob", Data::builtin(), health), 1)[0]
     }
 
     /// One shooting mob beside `session`'s player.
     fn fly(&mut self, session: u64) -> EntityId {
-        let seed = MobSeed::new("testfly", 1e9).with_attack(MobAttack::Ranged(firefly_attack()));
+        let seed = MobSeed::new("testfly", Data::builtin(), 1e9)
+            .with_attack(MobAttack::Ranged(firefly_attack()));
         self.mobs(session, seed, 1)[0]
     }
 
@@ -601,7 +608,7 @@ fn a_stunned_mob_neither_moves_nor_swings_for_its_duration_and_then_does_again()
     assert!(
         running
             .iter()
-            .any(|velocity| (velocity[0].hypot(velocity[2]) - CHASE_SPEED).abs() < 1e-3),
+            .any(|velocity| (velocity[0].hypot(velocity[2]) - chase_speed()).abs() < 1e-3),
         "{running:?}"
     );
     assert!(swings(&after, mob) > 0);
@@ -731,7 +738,7 @@ fn a_rooted_mob_sends_no_mob_moved_while_rooted_and_walks_its_course_after() {
     // Alice stands 11 blocks off: the mob wakes and runs after her, along −x.
     rig.step(1, -8.0, 0.0);
     let running = |velocity: &[f32; 3]| {
-        velocity[0] < 0.0 && (velocity[0].hypot(velocity[2]) - CHASE_SPEED).abs() < 1e-3
+        velocity[0] < 0.0 && (velocity[0].hypot(velocity[2]) - chase_speed()).abs() < 1e-3
     };
     let chase = rig.run(0, 400);
     assert!(
@@ -1233,7 +1240,7 @@ fn todays_type_4_strikes_and_mob_swings_keep_their_type_as_it_is() {
     let typed = |rig: &mut Rig, damage_type| {
         let seed = MobSeed {
             swing: swing(damage_type),
-            ..MobSeed::new("testmob", 1e9)
+            ..MobSeed::new("testmob", Data::builtin(), 1e9)
         };
         rig.mobs(1, seed, 1)[0]
     };

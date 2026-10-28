@@ -21,7 +21,7 @@
 //! |---|---|
 //! | `!help` | lists the commands and the names `!spawn` takes |
 //! | `!where` | the admin's world and position |
-//! | `!spawn <name> [count]` | brings 1 to [`MAX_SPAWN_COUNT`] mobs `name` of the data's roster (data/mobs.yaml) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
+//! | `!spawn <name> [count]` | brings 1 to [`max_spawn_count`] mobs `name` of the data's roster (data/mobs.yaml) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
 //! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
 //! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
 //! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::protection_command`]) |
@@ -69,9 +69,10 @@ use crate::world::host::{
 };
 use crate::world::stamp::{BlueprintError, MAX_STAMP_VOXELS, QuarterTurn};
 
-/// Most mobs one `!spawn` places: one per offset of trove-world's
-/// [`trove_world::mobs::MOB_OFFSETS`].
-pub(crate) const MAX_SPAWN_COUNT: usize = trove_world::mobs::MOB_OFFSETS.len();
+/// Most mobs one `!spawn` places: one per offset of the data's `admin_spawn` (data/tuning.yaml).
+pub(crate) fn max_spawn_count(data: &Data) -> usize {
+    data.tuning().admin_spawn.offsets.len()
+}
 
 /// Longest mob name `!spawn` takes; ours.
 const MAX_NAME: usize = 32;
@@ -408,7 +409,7 @@ fn parse_spawn(args: &[&str], data: &Data) -> Result<Command, CommandError> {
             let count = count
                 .parse::<usize>()
                 .ok()
-                .filter(|count| (1..=MAX_SPAWN_COUNT).contains(count))
+                .filter(|count| (1..=max_spawn_count(data)).contains(count))
                 .ok_or_else(usage)?;
             (name, count)
         }
@@ -449,10 +450,11 @@ fn names_line(data: &Data) -> String {
 
 fn help_text(data: &Data) -> String {
     format!(
-        "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn, \
+        "Commands: !help, !where, !spawn <name> [count 1-{}], !despawn, \
          !pvp [on|off], !protection [on|off], !probe <kind> <hi> <light>, \
          !stamp <blueprint> [0|90|180|270], !unstamp, !blueprints <prefix>, !pickup, \
          !give <prefab> [count], !drop <prefab> [count]. {}",
+        max_spawn_count(data),
         names_line(data)
     )
 }
@@ -1538,6 +1540,5 @@ mod tests {
         for (_, mob) in Data::builtin().roster() {
             assert!(help.contains(&mob.name), "{help}");
         }
-        assert_eq!(MAX_SPAWN_COUNT, 5);
     }
 }

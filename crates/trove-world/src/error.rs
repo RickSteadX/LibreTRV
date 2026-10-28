@@ -162,7 +162,7 @@ pub enum WorldError {
     /// is not repeated.
     #[error("a maximum health must be finite and above 0")]
     InvalidMaxHealth,
-    /// A spawn would leave the world with more than [`crate::mobs::MAX_WORLD_MOBS`] mobs; none
+    /// A spawn would leave the world with more than tuning.yaml's `world.max_mobs` mobs; none
     /// was spawned.
     #[error("world {world} keeps {held} spawned mobs, the most it keeps")]
     TooManyMobs {

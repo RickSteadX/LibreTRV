@@ -6,8 +6,8 @@
 //!
 //! | Entries | Keys | Form | Who changes them |
 //! |---|---|---|---|
-//! | the walking slow, `npcmovement` | `WALK_SLOW_KEY` | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×`NPC_WALK_SLOW`), its chase (off), its give-up (×`NPC_WALK_SLOW`), a shooter's pace (its own factor or off), a provoking hit (off) |
-//! | a shot's slow | `CAST_SLOW_KEY` | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
+//! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a provoking hit (off) |
+//! | a shot's slow | [`CAST_SLOW_KEY`] | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
 //! | an effect's mods | from `FIRST_EFFECT_KEY` up, fresh for each | the effect's 0x110 or 0x106 mods as its prefab has them, f4 the effect, or the holder when the effect's s1.f9 says so | the effect's add and its end ([`crate::effects`]) |
 //!
 //! The slows are written exactly as troved's `protocol::mob_pace`, `mob_cast` and `mob_state` write
@@ -31,10 +31,10 @@
 //!
 //! # The mob's speed
 //!
-//! A mob's speed is its kind's, stat 8 `MOB_MOVEMENT_SPEED` × 0.1 = [`super::CHASE_SPEED`], times
+//! A mob's speed is its kind's, stat 8 (its AI's `speed`) × 0.1 = its chase speed, times
 //! the MovementSpeed multipliers of its sheet (INFERRED: the client moves a creature at the speed
 //! its stats and modifiers give it, docs/research/s8-mob-attacks.md section 8.2). The mob's mind
-//! already moves at its kind's speed times its own slows ([`super::WALK_SPEED`] is 6.8 × 0.3, a
+//! already moves at its kind's speed times its own slows (its walking speed is 6.8 × 0.3, a
 //! shooter's walk 6.8 × its factor, a shot's slow on top), so it takes the effects' part alone,
 //! [`MobSheet::movement_factor`]: the client's recompute of stat 8 (FACT `FUN_1408f35b0`,
 //! [`crate::stats::StatSheet::value`]) over the effects' entries, over the kind's speed. For the
@@ -49,24 +49,22 @@ use std::collections::BTreeMap;
 
 use trove_content::tables::Modifier;
 
+use crate::data::Ai;
 use crate::events::{EntityId, WorldEvent};
 use crate::stats::{STAT_COUNT, Source, StatSheet};
 
-/// The walking slow's key in the map: 0, the activation's (OBSERVED, troved's
-/// `protocol::entities`); a shooter's pace takes it too (ours, as troved writes it).
-pub(crate) const WALK_SLOW_KEY: u64 = 0;
+/// The walking slow's key in the map: 0, the activation's (OBSERVED); a shooter's pace takes it
+/// too (ours: the official server put a shooter's ×0.4 under a new key at its first shot, and a
+/// key names the entry, s8-mob-attacks section 8.2).
+pub const WALK_SLOW_KEY: u64 = 0;
 
 /// A shot's slow's key: 1, the one the official server gave a firefly's first shot (OBSERVED);
-/// later shots take it again (ours, as troved writes it).
-pub(crate) const CAST_SLOW_KEY: u64 = 1;
+/// later shots take it again (ours: the official server's took fresh keys).
+pub const CAST_SLOW_KEY: u64 = 1;
 
 /// The first key an effect's mod takes; each takes a fresh one above it (ours: the keys name the
 /// entries, and the slows hold theirs).
 pub(crate) const FIRST_EFFECT_KEY: u64 = 2;
-
-/// The walking slow of a mob's activation and give-up: ×0.3 on its movement speed (OBSERVED,
-/// s8-mob-motion section 3.3; [`super::WALK_SPEED`] is [`super::CHASE_SPEED`] × it).
-pub(crate) const NPC_WALK_SLOW: f32 = 0.3;
 
 /// The walking slow's label (OBSERVED).
 pub(crate) const WALK_SLOW_LABEL: &str = "npcmovement";
@@ -80,10 +78,6 @@ pub(crate) const NO_SOURCE: i64 = -1;
 /// The stat the slows act on: 8, `MovementSpeed` (OBSERVED in every slow; FACT, the stat names of
 /// `FUN_140873600`).
 pub(crate) const MOVEMENT_SPEED: usize = 8;
-
-/// A mob's stat 8 without modifiers: 68, its chase's 6.8 blocks a second over 0.1 (OBSERVED for
-/// every kind, s8-mob-motion; [`super::CHASE_SPEED`]).
-pub(crate) const MOB_MOVEMENT_SPEED: f32 = 68.0;
 
 /// One entry of a mob's sheet: the modifier and its source entity, f4 (module docs).
 #[derive(Debug, Clone, PartialEq)]
@@ -121,12 +115,9 @@ pub struct MobSheet {
     /// The keys each effect's mods hold.
     effects: BTreeMap<EntityId, Vec<u64>>,
     next_key: u64,
-}
-
-impl Default for MobSheet {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// The mob's walking slow and its stat 8 without modifiers ([`Ai`]).
+    walk_slow: f32,
+    speed: f32,
 }
 
 /// A slow of `factor` on stat 8: op 4, Multiply, as every slow is written (OBSERVED).
@@ -144,16 +135,18 @@ fn slow(factor: f32, label: &str, flags: i64) -> Modifier {
 }
 
 impl MobSheet {
-    /// A newborn mob's sheet: its activation's walking slow, ×`NPC_WALK_SLOW` (OBSERVED: the
+    /// A newborn mob's sheet: its activation's walking slow, ×`ai.walk_slow` (OBSERVED: the
     /// activation troved sends holds it, module docs).
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(ai: &Ai) -> Self {
         let mut sheet = Self {
             entries: BTreeMap::new(),
             effects: BTreeMap::new(),
             next_key: FIRST_EFFECT_KEY,
+            walk_slow: ai.walk_slow,
+            speed: ai.speed,
         };
-        sheet.walk(Some(NPC_WALK_SLOW));
+        sheet.walk(Some(ai.walk_slow));
         sheet
     }
 
@@ -230,14 +223,14 @@ impl MobSheet {
 
     /// Follows `event`, one the players are told about this mob, for the slows it changes (module
     /// docs): a chase's state and a provoking hit take the walking slow off, a give-up's puts it
-    /// on at `NPC_WALK_SLOW`, a shooter's pace and shot set theirs, and these two take the sheet's
+    /// on at its walking slow, a shooter's pace and shot set theirs, and these two take the sheet's
     /// size after them into their `size`. Any other event changes nothing, and nothing is told:
     /// the event itself carries the change to the players.
     pub(crate) fn follow(&mut self, event: &mut WorldEvent) {
         match event {
             WorldEvent::MobState { state, .. } => match state {
                 crate::mobs::MobState::Chase { .. } => self.walk(None),
-                crate::mobs::MobState::GiveUp => self.walk(Some(NPC_WALK_SLOW)),
+                crate::mobs::MobState::GiveUp => self.walk(Some(self.walk_slow)),
                 crate::mobs::MobState::Idle | crate::mobs::MobState::Dead => {}
             },
             WorldEvent::MobHit { provoked: true, .. } => self.walk(None),
@@ -284,15 +277,15 @@ impl MobSheet {
     }
 
     /// The factor the effects' mods put on the mob's speed (module docs): stat 8 as the client
-    /// recomputes it over `MOB_MOVEMENT_SPEED` with the effects' entries alone, over
-    /// `MOB_MOVEMENT_SPEED`; 1 with none, never below 0.
+    /// recomputes it over the mob's stat 8 with the effects' entries alone, over that stat; 1 with
+    /// none, never below 0.
     #[must_use]
     pub fn movement_factor(&self) -> f32 {
         if self.effects.is_empty() {
             return 1.0;
         }
         let mut base = [0.0; STAT_COUNT];
-        base[MOVEMENT_SPEED] = MOB_MOVEMENT_SPEED;
+        base[MOVEMENT_SPEED] = self.speed;
         let mut stats = StatSheet::new(base);
         for (effect, keys) in &self.effects {
             let mods = keys
@@ -302,7 +295,7 @@ impl MobSheet {
                 .collect();
             stats.set(Source::Effect(effect.0), mods);
         }
-        let factor = stats.value(MOVEMENT_SPEED) / MOB_MOVEMENT_SPEED;
+        let factor = stats.value(MOVEMENT_SPEED) / self.speed;
         if factor.is_finite() {
             factor.max(0.0)
         } else {
@@ -316,6 +309,10 @@ mod tests {
     use super::*;
     use crate::combat::HitKind;
     use crate::mobs::MobState;
+
+    fn ai() -> &'static Ai {
+        &crate::data::Data::builtin().tuning().ai
+    }
 
     const MOB: EntityId = EntityId(7_001);
     const ABILITY: EntityId = EntityId(7_002);
@@ -374,10 +371,10 @@ mod tests {
 
     #[test]
     fn a_newborn_sheet_holds_the_activations_walking_slow_under_key_0() {
-        let sheet = MobSheet::new();
+        let sheet = MobSheet::new(ai());
         assert_eq!(sheet.len(), 1);
         let walk = &sheet.entries()[&WALK_SLOW_KEY];
-        assert_eq!(walk.modifier.amount, NPC_WALK_SLOW);
+        assert_eq!(walk.modifier.amount, ai().walk_slow);
         assert_eq!(walk.modifier.label, WALK_SLOW_LABEL);
         assert_eq!(walk.modifier.flags, WALK_SLOW_FLAGS);
         assert_eq!(walk.source, NO_SOURCE);
@@ -386,7 +383,7 @@ mod tests {
 
     #[test]
     fn the_sheet_follows_the_slows_the_players_are_told() {
-        let mut sheet = MobSheet::new();
+        let mut sheet = MobSheet::new(ai());
         sheet.follow(&mut WorldEvent::MobState {
             mob: MOB,
             state: MobState::Chase {
@@ -415,7 +412,7 @@ mod tests {
         assert_eq!(sheet.len(), 1);
         assert_eq!(
             sheet.entries()[&WALK_SLOW_KEY].modifier.amount,
-            NPC_WALK_SLOW
+            ai().walk_slow
         );
         // The slows are no effect's: the speed's factor stays 1.
         assert_eq!(sheet.movement_factor(), 1.0);
@@ -423,7 +420,7 @@ mod tests {
 
     #[test]
     fn a_provoking_hit_takes_the_walking_slow_off_and_another_hit_leaves_it() {
-        let mut sheet = MobSheet::new();
+        let mut sheet = MobSheet::new(ai());
         sheet.follow(&mut hit(false));
         assert!(sheet.entries().contains_key(&WALK_SLOW_KEY));
         sheet.follow(&mut hit(true));
@@ -433,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_slows_size_counts_the_effects_mods_on_the_sheet_then() {
-        let mut sheet = MobSheet::new();
+        let mut sheet = MobSheet::new(ai());
         sheet.set_effect(EntityId(50), vec![snare(0.5), snare(0.9)]);
         let mut shot = cast(Some(0.6), true);
         sheet.follow(&mut shot);
@@ -450,7 +447,7 @@ mod tests {
 
     #[test]
     fn an_effects_mods_take_fresh_keys_above_the_slows_and_count_with_them() {
-        let mut sheet = MobSheet::new();
+        let mut sheet = MobSheet::new(ai());
         sheet.follow(&mut cast(Some(0.6), true));
         let added = sheet.set_effect(EntityId(50), vec![snare(0.5)]);
         assert_eq!(added.added.len(), 1);

@@ -316,55 +316,18 @@ pub struct Equippable {
 /// A player's base stats: the 47 values of 0x0E field 0. The official array is one constant for
 /// every player (OBSERVED: every own entity and stranger of the goldens, 259 players, counts only)
 /// that no install file holds (FACT: no prefab's 0x0E has it), so troved reads it from a private
-/// file cut from a capture ([`BaseStats::load`], `world.base_stats`), else uses its own
-/// ([`BaseStats::troved`]), which differs from the official one in 18 stats (docs/gear-plan.md
-/// step 8a).
+/// file cut from a capture ([`BaseStats::load`], `world.base_stats`), else uses its own, the
+/// data's ([`trove_world::data::Data::player_base_stats`]; data/tuning.yaml's `player`, after
+/// docs/research/protocol-map/player-build.md section 3), which differs from the official one in
+/// 18 stats (docs/gear-plan.md step 8a).
 #[derive(Clone, PartialEq)]
 pub struct BaseStats(pub [f32; STAT_COUNT]);
 
 impl BaseStats {
-    /// The client constructor's array (stats 11, 12, 24, 45 and 46 at 1, FACT `FUN_1408f5610`)
-    /// with `max_health` and `max_energy`.
+    /// troved's own, `data`'s player base stats (type docs).
     #[must_use]
-    pub fn new(max_health: f32, max_energy: f32) -> Self {
-        let mut stats = [0.0; STAT_COUNT];
-        for multiplier in [11, 12, 24, 45, 46] {
-            stats[multiplier] = 1.0;
-        }
-        stats[MAX_HEALTH] = max_health;
-        stats[MAX_ENERGY] = max_energy;
-        Self(stats)
-    }
-
-    /// troved's choice, docs/research/protocol-map/player-build.md section 3: every stat the client
-    /// reads for itself at a working value, the rest 0. Damage 100 each, MaxHealth 1,000,
-    /// MaxEnergy 100, HealthRegen 10, EnergyRegen 50, MovementSpeed 80 (mobs use 68), one air
-    /// jump, Lasermancy (stat 14, the exe's "Mining") 1,000, AttackSpeed and CooldownSpeed 100,
-    /// Glide 100, and the multipliers (11, 12, 24, 27, 37, 45, 46) at 1. At Lasermancy 0 the
-    /// block tool only damaged blocks and never broke one (the owner's check of 2026-10-22);
-    /// 1,000 is ours, until docs/research/protocol-map/mining.md gives the formula. PowerRank
-    /// (stat 25) is 0, as officially: the power rank is the sum of the power rank modifiers of
-    /// what the player has (`trove_world::stats`, docs/gear-plan.md step 7; it was 100 before).
-    #[must_use]
-    pub fn troved() -> Self {
-        let mut stats = Self::new(1000.0, 100.0);
-        for (stat, value) in [
-            (0, 100.0),
-            (1, 100.0),
-            (4, 10.0),
-            (5, 50.0),
-            (8, 80.0),
-            (9, 1.0),
-            (14, 1000.0),
-            (15, 100.0),
-            (18, 100.0),
-            (26, 100.0),
-            (27, 1.0),
-            (37, 1.0),
-        ] {
-            stats.0[stat] = value;
-        }
-        stats
+    pub fn of(data: &trove_world::data::Data) -> Self {
+        Self(data.player_base_stats())
     }
 
     /// The maximum health.
@@ -992,7 +955,8 @@ impl PlayerBuilder {
                     .collect()
             })
             .collect();
-        Self::from_parts(classes, generic, blocks, BaseStats::troved())
+        let base = BaseStats::of(trove_world::data::Data::builtin());
+        Self::from_parts(classes, generic, blocks, base)
             .with_collections(collections)
             .with_looks(synthetic_looks())
             .with_costumes(synthetic_costumes())
@@ -2595,7 +2559,7 @@ pub(crate) mod testing {
                 item("placeable/block/textured/stone_01", Some(9)),
                 item("placeable/block/color/blue_01", Some(9)),
             ],
-            BaseStats::troved(),
+            BaseStats::of(trove_world::data::Data::builtin()),
         )
     }
 
@@ -2613,6 +2577,7 @@ mod tests {
     use super::testing::*;
     use super::*;
     use trove_world::Progress;
+    use trove_world::data::Data;
 
     #[test]
     fn the_own_section_carries_a_privilege_only_when_one_is_set() {
@@ -2713,7 +2678,7 @@ mod tests {
     #[test]
     fn every_class_builds_from_the_install() {
         let Some(install) = install() else { return };
-        let players = PlayerBuilder::load(&install, BaseStats::troved()).expect("loads");
+        let players = PlayerBuilder::load(&install, BaseStats::of(Data::builtin())).expect("loads");
         // The starter blocks are the install's whole Primal set, placeable blocks, in path order.
         let blocks: Vec<(String, u32)> = players
             .starter_items()
@@ -3743,7 +3708,7 @@ mod tests {
             )]),
             ..trove_content::tables::ClassGear::default()
         };
-        let mut sheet = StatSheet::new(BaseStats::troved().0);
+        let mut sheet = StatSheet::new(BaseStats::of(Data::builtin()).0);
         sheet.set(Source::Class, class_modifiers(Some(&levels), 1));
         sheet.set_context(context(true));
         let profile = PlayerProfile::new("Zq", 0, [0.0, 0.0, 0.0]).with_stats(Some(sheet.clone()));
@@ -3883,7 +3848,7 @@ mod tests {
             [(0, knight)].into(),
             vec![item("ability_dodge", Some(20))],
             Vec::new(),
-            BaseStats::troved(),
+            BaseStats::of(Data::builtin()),
         );
         let ids = OwnIds {
             entity: 5,
@@ -4026,7 +3991,7 @@ mod tests {
             [(0, knight)].into(),
             vec![item("ability_dodge", Some(20))],
             Vec::new(),
-            BaseStats::troved(),
+            BaseStats::of(Data::builtin()),
         );
         let ids = OwnIds {
             entity: 5,
@@ -4112,7 +4077,7 @@ mod tests {
         // The install's classes when there is one, else the synthetic ones: from each level to
         // the next every item held stays at its slot with its id, and the changes build.
         let players = install().map_or_else(PlayerBuilder::synthetic, |install| {
-            PlayerBuilder::load(&install, BaseStats::troved()).unwrap()
+            PlayerBuilder::load(&install, BaseStats::of(Data::builtin())).unwrap()
         });
         let ids = OwnIds {
             entity: 5,
@@ -4210,7 +4175,7 @@ mod tests {
         // every other, the roles renewed are the class abilities', and the bar's delta touches
         // their slots alone.
         let players = install().map_or_else(PlayerBuilder::synthetic, |install| {
-            PlayerBuilder::load(&install, BaseStats::troved()).unwrap()
+            PlayerBuilder::load(&install, BaseStats::of(Data::builtin())).unwrap()
         });
         let ids = OwnIds {
             entity: 5,
@@ -4602,7 +4567,7 @@ mod tests {
         // The install's classes: the others' entity of every one reads whole, differs from the
         // own one in what only the owner gets, and holds the class change's components.
         let Some(install) = install() else { return };
-        let players = PlayerBuilder::load(&install, BaseStats::troved()).expect("loads");
+        let players = PlayerBuilder::load(&install, BaseStats::of(Data::builtin())).expect("loads");
         for (number, stem) in CLASS_NUMBERS {
             let profile = PlayerProfile::new("Zq", number, [63.5, 91.0, 64.5])
                 .facing(2.0)

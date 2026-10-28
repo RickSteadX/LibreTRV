@@ -565,7 +565,7 @@ pub fn load_hub_entry(
     let install = Install::open(&config.install.path).map_err(|error| unreadable(&error))?;
     let base = match &config.world.base_stats {
         Some(path) => BaseStats::load(path).map_err(StartupError::BaseStats)?,
-        None => BaseStats::troved(),
+        None => BaseStats::of(Data::builtin()),
     };
     let players = PlayerBuilder::load(&install, base).map_err(|error| unreadable(&error))?;
     HubEntry::new(shared, Arc::new(players), Some(starter))

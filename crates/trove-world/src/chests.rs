@@ -54,9 +54,6 @@ pub const COMMUNITY_CHESTS: [&str; 1] = ["placeable/chest_community_interactive"
 /// install; the ServiceInventory it uses has no size of its own in the install).
 pub const CHEST_SLOTS: usize = 16;
 
-/// How near a player must stand to a chest to use it, in blocks; ours.
-pub const CHEST_REACH: f32 = 12.0;
-
 /// Whether the placed object of prefab `path` is a community chest.
 #[must_use]
 pub fn is_community_chest(path: &str) -> bool {
@@ -207,10 +204,11 @@ impl Chests {
 impl Registry {
     /// `session`'s player moves items into or out of the community chest shown as `chest`
     /// (module docs), at `now`: refused when the entity is no community chest of its world, when
-    /// the player stands farther than [`CHEST_REACH`] from it, or by the rules of the move (the
-    /// item, the count, room, a container it lacks). The player is told its containers' change
-    /// as any inventory change, and every player of the world who is shown the chest the chest's
-    /// slots ([`WorldEvent::ChestChanged`]). The chest is written at the next flush.
+    /// the player stands farther than tuning.yaml's loot `chest_reach` from it, or by the rules of
+    /// the move (the item, the count, room, a container it lacks). The player is told its
+    /// containers' change as any inventory change, and every player of the world who is shown the
+    /// chest the chest's slots ([`WorldEvent::ChestChanged`]). The chest is written at the next
+    /// flush.
     ///
     /// # Errors
     ///
@@ -238,7 +236,9 @@ impl Registry {
             .ok_or(ChestError::NotInWorld)?
             .position;
         let centre = crate::geom::Position::centre_of(cell);
-        if standing.distance_squared(centre).sqrt() > f64::from(CHEST_REACH) {
+        if standing.distance_squared(centre).sqrt()
+            > f64::from(content.data.tuning().loot.chest_reach)
+        {
             return Err(InventoryRefusal::NoAccess.into());
         }
         let sessions: Vec<SessionId> = instance

@@ -684,8 +684,9 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
         ["PlayDyingEffects", "ShowDeathUI", "OnPlayerDeath"]
     );
 
-    // The respawn gate opens RESPAWN_DELAY later; B's client then asks, as its death screen's key
+    // The respawn gate opens respawn_delay later; B's client then asks, as its death screen's key
     // does, and comes back at the spawn with its health whole; A sees it live again.
+    let combat = trove_world::data::Data::builtin().tuning().combat;
     let gate = loop {
         let message = b.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
         if reading::parse_respawn_gate(&message) == Some(true) {
@@ -693,7 +694,7 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
         }
     };
     assert!(
-        gate - died >= trove_world::combat::RESPAWN_DELAY - Duration::from_millis(100),
+        gate - died >= combat.respawn_delay - Duration::from_millis(100),
         "{:?}",
         gate - died
     );

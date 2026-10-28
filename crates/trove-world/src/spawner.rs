@@ -21,11 +21,12 @@
 //!   world and discards the dead, so its columns populate anew. A wounded resident's health is not kept: a
 //!   resident wakes whole (ours, the owner's choice of 2026-10-27).
 //! - **Awake and asleep.** A resident is a mob of the world ([`crate::mobs`]) only while a living
-//!   player is within [`WAKE_RADIUS`] of its home: it is born then, and goes back to sleep at its
+//!   player is within `wake_radius` of its home: it is born then, and goes back to sleep at its
 //!   home ([`crate::WorldEvent::MobRemoved`], not a death) once no living player has been within
-//!   [`SLEEP_RADIUS`] for [`SLEEP_AFTER`]. A sleeping resident wakes again as itself, so the
+//!   `sleep_radius` for `sleep_after`. A sleeping resident wakes again as itself, so the
 //!   world's far mobs cost nothing and the rule holds: what leaves is what comes back. At most
-//!   [`AWAKE_CAP`] are awake, within [`crate::mobs::MAX_WORLD_MOBS`].
+//!   `awake_cap` are awake, within the world's `max_mobs` (data/tuning.yaml's `spawner` and
+//!   `world`).
 //!
 //! The official worlds (counts of six adventure connections of three goldens, OBSERVED): spawner
 //! entities (kind 0x50 with the server's component 0x8C naming the mob, docs/research/
@@ -41,15 +42,12 @@
 //! official density; the kinds per biome are ours.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::columns::COLUMN_EDGE;
 use crate::data::{Data, MobId};
 use crate::events::EntityId;
 use crate::worlds::Biome;
-
-/// How often the players are looked at (ours).
-pub const SPAWN_CHECK: Duration = Duration::from_secs(2);
 
 /// The share of a world's land columns that hold a group of mobs. Ours, from the official worlds:
 /// spawners stood in 2 to 6 % of their columns, one or two to a column, and about as many mobs
@@ -60,24 +58,8 @@ pub const GROUP_SHARE: f32 = 0.06;
 /// The most mobs of one group (OBSERVED: one or two spawners to a column, one mob to a spawner).
 pub const GROUP_MAX: u32 = 2;
 
-/// A sleeping resident wakes when a living player comes this near its home on the ground plane,
-/// in blocks (OBSERVED: the official worlds' new mobs were born 48 to 64 blocks from the player,
-/// median 54 to 57).
-pub const WAKE_RADIUS: f32 = 56.0;
-
-/// An awake resident with no living player this near on the ground plane goes back to sleep
-/// after [`SLEEP_AFTER`], in blocks (OBSERVED: the official server took a living mob out of view
-/// at a median 80 to 93 blocks, and kept it: the same mob came back into view later).
-pub const SLEEP_RADIUS: f32 = 88.0;
-
-/// See [`SLEEP_RADIUS`] (ours).
-pub const SLEEP_AFTER: Duration = Duration::from_secs(15);
-
-/// The most residents awake in one world (ours), within [`crate::mobs::MAX_WORLD_MOBS`].
-pub const AWAKE_CAP: usize = 40;
-
 /// No mob lives this near the world's spawn point on the ground plane, in blocks (ours:
-/// [`crate::mobs::AGGRO_RADIUS`] and a margin, so that a player who arrives or respawns there
+/// the AI's `aggro_radius` and a margin, so that a player who arrives or respawns there
 /// is out of a mob's aggro; the owner's rule of 2026-10-27).
 pub const SPAWN_CLEAR: f32 = 20.0;
 
@@ -186,7 +168,7 @@ pub(crate) struct Spawner {
     /// column that holds none).
     pub(crate) columns: HashMap<[i32; 2], Vec<(Resident, State)>>,
     /// The awake residents' mobs: their column, their index there, and since when no living
-    /// player has been within [`SLEEP_RADIUS`].
+    /// player has been within tuning.yaml's `spawner.sleep_radius`.
     pub(crate) awake: BTreeMap<EntityId, ([i32; 2], usize, Option<Instant>)>,
     /// The homes of every resident killed, the stored ones (trove-store's `dead_residents`)
     /// and those since: a column populated after a restart has them dead from the start.

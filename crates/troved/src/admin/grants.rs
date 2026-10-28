@@ -71,7 +71,8 @@ pub(super) fn piece(
         look,
         unchecked: params.unchecked,
     };
-    let data = gear::make(def, &spec, &styles, seed.rotate_left(17))
+    let tuning = &content.data.tuning().gear;
+    let data = gear::make(def, &spec, &styles, seed.rotate_left(17), tuning)
         .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
     let mut rolled = Vec::new();
     if params.prefab.is_none() {

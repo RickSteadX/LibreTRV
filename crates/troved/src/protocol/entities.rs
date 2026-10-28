@@ -15,6 +15,7 @@ use std::time::Duration;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage, RawValue};
 use trove_entity::{Body, Delta, Obj, UpdateBuilder, Val, wires};
+use trove_world::mobs::sheet::{CAST_SLOW_KEY, WALK_SLOW_KEY};
 
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the body's fields are in the component schema, of their types";
@@ -264,12 +265,6 @@ pub fn object_despawn(entity: u64, position: [f32; 3]) -> RawMessage {
 /// it, docs/research/protocol-map/components.md 0xD4).
 pub const ALLY_TAG: &str = "playerally";
 
-/// An ally's health, its maximum health (stat 2) and current health (0x02 field 22); ours, as a
-/// mob birth gives its health in both (OBSERVED, s7-spawn-and-chat section 3.2): an NPC whose
-/// prefab leaves them at the constructor's is not alive to the client (FACT, the alive rule of
-/// docs/research/protocol-map/alive-and-stats.md section 4).
-pub const ALLY_HEALTH: f32 = 1000.0;
-
 /// The stats of 0x0E f0 (FACT, 47).
 const STAT_COUNT: u64 = 47;
 
@@ -278,9 +273,19 @@ const STAT_COUNT: u64 = 47;
 /// (OBSERVED, docs/research/gear-items.md section 6.3). The overrides over its prefab, in their
 /// order: the transform 0x2E {0: position, 6: rotation}; the team 0x0C {0: its player} (OBSERVED
 /// in 205 of 263: a player of the world); the tags 0xD4 {1: [[`ALLY_TAG`]]} (STUB); its stats 0x0E
-/// f0's stat 2 and its health 0x02 f22 at [`ALLY_HEALTH`], as a mob's birth sets them.
+/// f0's stat 2 and its health 0x02 f22 at `health`, as a mob's birth gives its health in both
+/// (OBSERVED, s7-spawn-and-chat section 3.2): an NPC whose prefab leaves them at the constructor's
+/// is not alive to the client (FACT, the alive rule of
+/// docs/research/protocol-map/alive-and-stats.md section 4).
 #[must_use]
-pub fn ally_spawn(ally: u64, owner: u64, npc: &str, position: [f32; 3], yaw: f32) -> RawMessage {
+pub fn ally_spawn(
+    ally: u64,
+    owner: u64,
+    npc: &str,
+    position: [f32; 3],
+    yaw: f32,
+    health: f32,
+) -> RawMessage {
     let mut moved = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
     moved
         .set(0, Val::Floats(position.to_vec()))
@@ -294,18 +299,18 @@ pub fn ally_spawn(ally: u64, owner: u64, npc: &str, position: [f32; 3], yaw: f32
         .expect(IN_SCHEMA);
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
     stats
-        .set_index(0, STAT_COUNT, 2, Val::F32(ALLY_HEALTH))
+        .set_index(0, STAT_COUNT, 2, Val::F32(health))
         .expect(IN_SCHEMA);
-    let mut health = Body::new(wires::HEALTH).expect(IN_SCHEMA);
-    health
-        .set(22, Val::F64(f64::from(ALLY_HEALTH)))
+    let mut current = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+    current
+        .set(22, Val::F64(f64::from(health)))
         .expect(IN_SCHEMA);
     let mut run = UpdateBuilder::new();
     run.push_delta(&moved)
         .push_delta(&team)
         .push_delta(&tags)
         .push_delta(&stats)
-        .push(&health);
+        .push(&current);
     object_spawn(ally, npc, run.bytes(), position)
 }
 
@@ -623,7 +628,7 @@ pub fn death_update(player: u64, own: bool) -> RawMessage {
 /// dead player's own client. Its death screen's key asks to respawn once f1 is true and the world
 /// clock is past f2 (FACT, `FUN_140741390`, `FUN_140241930`), so 0.0 opens it at once. The PS4 stub
 /// never set them (its client's gate is UNKNOWN); troved sends this a while after the death
-/// (`trove_world::combat::RESPAWN_DELAY`).
+/// (tuning.yaml's `combat.respawn_delay_ms`).
 #[must_use]
 pub fn respawn_gate_open(own: u64) -> RawMessage {
     entity_update(
@@ -822,7 +827,7 @@ pub fn mob_position(entity: u64, position: [f32; 3], velocity: [f32; 3], yaw: f3
 }
 
 /// A mob's AI state as its 0x56, 0x0E and 0x76 deltas show it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MobState {
     /// Idle or wandering, back home.
     Idle,
@@ -831,8 +836,11 @@ pub enum MobState {
         /// The target.
         target: u64,
     },
-    /// It gave up and walks home.
-    GiveUp,
+    /// It gave up and walks home, its walking slow on at `slow`.
+    GiveUp {
+        /// The slow (the data's `walk_slow`).
+        slow: f32,
+    },
     /// It died.
     Dead,
 }
@@ -858,23 +866,11 @@ fn brain(target: u64, targeting: Option<bool>) -> Body {
 /// The stat the slows act on: 8, `MovementSpeed` (OBSERVED in every slow).
 const MOVEMENT_SPEED: i64 = 8;
 
-/// The `npcmovement` slow of a mob's activation and give-up: ×0.3 on its movement speed, its
-/// walking pace (OBSERVED, s8-mob-motion section 3.3).
-pub const WALK_SLOW: f32 = 0.3;
-
-/// The key of the walking slow in the stats' modifier map (0x0E f1): 0, the activation's
-/// (OBSERVED). The official server put a shooter's ×0.4 under a new key at its first shot; troved
-/// keeps it under 0 (ours: a key names the entry, s8-mob-attacks section 8.2).
-const WALK_SLOW_KEY: u64 = 0;
-
-/// The key of a shot's slow in the modifier map: 1, the one the official server gave a firefly's
-/// first (OBSERVED); later ones took fresh keys, troved's take 1 again (ours).
-const CAST_SLOW_KEY: u64 = 1;
-
-/// The `npcmovement` slow (×`factor` on stat 8, `MovementSpeed`) as modifier 0 of the stats map
-/// (0x0E f1), added, or removed for `None`: the activation adds it, a chase removes it so that the
-/// mob runs at its full speed, and a give-up adds it again (OBSERVED, s8-mob-motion section 3.3).
-fn walk_slow(factor: Option<f32>) -> Delta {
+/// The `npcmovement` slow (×`factor` on stat 8, `MovementSpeed`) as modifier
+/// [`WALK_SLOW_KEY`] of the stats map (0x0E f1), added, or removed for `None`: the activation adds
+/// it, a chase removes it so that the mob runs at its full speed, and a give-up adds it again
+/// (OBSERVED, s8-mob-motion section 3.3).
+pub(crate) fn walk_slow(factor: Option<f32>) -> Delta {
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
     if let Some(factor) = factor {
         // A `ModData`: f0 the stat, f1 4, f2 the factor, f3 the slow's name, f4 -1 and f5 51, as
@@ -958,9 +954,9 @@ pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
             .push(&brain(target, Some(true)))
             .push_delta(&walk_slow(None))
             .push_delta(&behaviour(2, &[2])),
-        MobState::GiveUp => run
+        MobState::GiveUp { slow } => run
             .push(&brain(0, Some(false)))
-            .push_delta(&walk_slow(Some(WALK_SLOW)))
+            .push_delta(&walk_slow(Some(slow)))
             .push_delta(&behaviour(6, &[2, 6])),
         MobState::Dead => run.push(&brain(0, None)).push_delta(&behaviour(4, &[2])),
     };

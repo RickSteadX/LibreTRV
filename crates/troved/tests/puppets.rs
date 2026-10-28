@@ -389,10 +389,11 @@ async fn a_puppet_killed_in_pvp_respawns_by_itself() {
     }
     assert!(dead, "the puppet still lives after twelve abilities");
     until_event(&mut player.world, puppet.entity, "OnPlayerDeath").await;
-    // RESPAWN_DELAY later it asks to respawn, as a client does, and the player sees it live again.
+    // respawn_delay later it asks to respawn, as a client does, and the player sees it live again.
+    let combat = trove_world::data::Data::builtin().tuning().combat;
     let died = std::time::Instant::now();
     until_event(&mut player.world, puppet.entity, "OnPlayerResurrect").await;
-    assert!(died.elapsed() >= trove_world::combat::RESPAWN_DELAY - Duration::from_millis(200));
+    assert!(died.elapsed() >= combat.respawn_delay - Duration::from_millis(200));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

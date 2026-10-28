@@ -1,6 +1,7 @@
 //! What a later arrival is shown of the effects held (module docs), on made-up prefabs in a hub
 //! of the registry with made-up players and a made-up mob.
 
+use crate::data::Data;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -156,9 +157,10 @@ impl Rig {
         rig.join(2);
         rig.alice = rig.registry.player(SessionId(1)).unwrap().entity;
         rig.bob = rig.registry.player(SessionId(2)).unwrap().entity;
+        let seed = MobSeed::new("testmob", Data::builtin(), 1000.0);
         rig.mob = rig
             .registry
-            .spawn_mobs(SessionId(1), MobSeed::new("testmob", 1000.0), 1, t0)
+            .spawn_mobs(SessionId(1), seed, 1, t0)
             .unwrap()
             .mobs[0]
             .entity;
@@ -287,7 +289,8 @@ fn a_later_arrival_is_shown_each_mobs_effects_and_their_entries_after_its_activa
 fn a_fighting_shooters_effects_come_before_its_slows_whose_counts_take_them() {
     let mut rig = Rig::new();
     let alice = rig.alice;
-    let seed = MobSeed::new("testfly", 1000.0).with_attack(MobAttack::Ranged(firefly_attack()));
+    let seed = MobSeed::new("testfly", Data::builtin(), 1000.0)
+        .with_attack(MobAttack::Ranged(firefly_attack()));
     let fly = rig
         .registry
         .spawn_mobs(SessionId(1), seed, 1, rig.t0)

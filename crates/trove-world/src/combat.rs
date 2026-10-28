@@ -4,14 +4,14 @@
 //! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s. The registry decides every
 //! hit itself, as the official server did: no client message names the mob. A hit takes what the
 //! formula gives, makes the mob chase the attacker and kills it at 0; the mob goes away
-//! [`REMOVE_AFTER_DEATH`] later. With PvP on ([`crate::Registry::set_pvp`]) the other players the
-//! attacker sees are hit too, with the victim's stats. A mob's swing costs a player
-//! [`MOB_HIT_SHARE`] of its maximum, and a hurt player gets [`REGEN_SHARE`] back every
-//! [`REGEN_PERIOD`].
+//! `remove_after_death` later (data/tuning.yaml's `combat`). With PvP on
+//! ([`crate::Registry::set_pvp`]) the other players the attacker sees are hit too, with the
+//! victim's stats. A mob's swing costs a player `mob_hit_share` of its maximum, and a hurt player
+//! gets `regen_share` back every `regen_period`.
 //!
 //! A hit that would leave a player below 1 kills it ([`crate::WorldEvent::PlayerDied`] after its
 //! [`crate::WorldEvent::PlayerHurt`]). A dead player is out of the fight: nothing sees, hits or
-//! heals it, and it strikes nothing. [`RESPAWN_DELAY`] later it may respawn
+//! heals it, and it strikes nothing. `respawn_delay` later it may respawn
 //! ([`crate::WorldEvent::RespawnAllowed`], to it alone), and [`crate::Registry::respawn`] brings it
 //! back at the world's spawn with full health. The order follows the PS4 server stub's death
 //! capture (docs/research/ps4-stub.md section 4). With deaths off
@@ -37,10 +37,9 @@
 //!
 //! Research: docs/research/s8-combat.md.
 
-use std::time::Duration;
-
 use trove_content::tables::DamageInfo;
 
+use crate::data::Combat;
 use crate::events::{EntityId, Outgoing};
 use crate::mobs;
 
@@ -56,33 +55,22 @@ pub use hit::{
 pub use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
 pub use melee::{Anchor, HAND_REACH, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
 
-/// The flat damage of a swing or shot whose ability troved knows no damage of
-/// ([`unknown_attack`]). Ours: it took five hits from a 1,100-health mob when every hit was it.
-pub const PLAYER_DAMAGE: f64 = 230.0;
-
-/// A class ability troved knows no damage of hits this many times as hard as a swing; ours.
-pub const ABILITY_FACTOR: f64 = 2.0;
-
 /// The attack of a strike of `kind` whose ability troved knows no damage of (a puppet's, or an
-/// ability whose attack hurts through a part troved does not read): [`PLAYER_DAMAGE`] flat plus
-/// the attacker's physical damage, [`ABILITY_FACTOR`] times both for a class ability, critical at
-/// the attacker's chance with the knight's multiplier 1. Ours.
+/// ability whose attack hurts through a part troved does not read): `combat`'s `player_damage`
+/// flat plus the attacker's physical damage, its `ability_factor` times both for a class ability,
+/// critical at the attacker's chance with the knight's multiplier 1. Ours.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
-pub fn unknown_attack(kind: HitKind) -> DamageInfo {
-    let factor = kind.factor();
+pub fn unknown_attack(kind: HitKind, combat: &Combat) -> DamageInfo {
+    let factor = kind.factor(combat);
     DamageInfo {
-        flat: (PLAYER_DAMAGE * factor) as i64,
+        flat: (combat.player_damage * factor) as i64,
         damage_type: 0,
         factor: factor as f32,
         critical: 1.0,
         ..DamageInfo::DEFAULT
     }
 }
-
-/// A dead mob goes away this long after its killing blow (OBSERVED median 77 ms, s8-combat
-/// section 5).
-pub const REMOVE_AFTER_DEATH: Duration = Duration::from_millis(80);
 
 /// A player's swing hits targets this near on the ground plane, this far above or below, and
 /// within this angle of its facing or this near at any angle (INFERRED from the hits of S1,
@@ -112,20 +100,6 @@ pub const MOB_HEIGHT: f32 = 2.5;
 /// in blocks; ours (the client sends the origin, a hand's height above its feet).
 pub const SHOT_ORIGIN_SLACK: f32 = 4.0;
 
-/// What a mob's hit costs a player, as a share of its maximum health. Ours: the official level-6
-/// mobs took under 0.02 %, which would not show (s8-mob-attacks section 6).
-pub const MOB_HIT_SHARE: f64 = 0.03;
-
-/// A hurt player's health comes back by this share of its maximum every [`REGEN_PERIOD`]
-/// (OBSERVED 0.5 to 1 % every 1.054 s, s8-mob-attacks section 5).
-pub const REGEN_SHARE: f64 = 0.01;
-/// See [`REGEN_SHARE`].
-pub const REGEN_PERIOD: Duration = Duration::from_millis(1054);
-
-/// How long after its death a dead player's respawn is allowed; ours (the client's death screen
-/// waits for the server's word, FACT, docs/research/ps4-stub.md section 4).
-pub const RESPAWN_DELAY: Duration = Duration::from_secs(3);
-
 /// Why a respawn was refused ([`crate::Registry::respawn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RespawnRefusal {
@@ -135,7 +109,8 @@ pub enum RespawnRefusal {
     /// The player is alive.
     #[error("the player is alive")]
     Alive,
-    /// The player died less than [`RESPAWN_DELAY`] ago.
+    /// The player died less than its `respawn_delay` ago (the client's death screen waits for
+    /// the server's word, FACT, docs/research/ps4-stub.md section 4).
     #[error("the player died too recently to respawn")]
     TooSoon,
 }
@@ -197,10 +172,10 @@ impl HitKind {
         }
     }
 
-    /// How much harder than a swing it hits ([`ABILITY_FACTOR`] for an ability).
-    pub fn factor(self) -> f64 {
+    /// How much harder than a swing it hits (`combat`'s `ability_factor` for an ability).
+    pub fn factor(self, combat: &Combat) -> f64 {
         match self {
-            Self::Ability => ABILITY_FACTOR,
+            Self::Ability => combat.ability_factor,
             Self::Mob | Self::Swing | Self::Shot => 1.0,
         }
     }

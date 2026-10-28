@@ -4,22 +4,19 @@
 
 use std::time::{Duration, Instant};
 
-use trove_world::combat::{ABILITY_FACTOR, PLAYER_DAMAGE};
-use trove_world::mobs::{
-    ATTACK_REACH, CHASE_SPEED, MAX_WORLD_MOBS, MOB_OFFSETS, TICK, WAKE, distance, mob_place,
-};
+use trove_world::mobs::{ATTACK_REACH, TICK, distance, mob_place};
 use trove_world::{
     EntityId, MobSeed, MobState, MobView, Position, Rotation, SessionId, Strike, WorldError,
     WorldEvent,
 };
 
-use crate::common::{Harness, firefly_attack, recipients, to};
+use crate::common::{Harness, firefly_attack, mob, recipients, to, tuning};
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
 const HEALTH: f64 = 1100.0;
 
 fn fae() -> MobSeed {
-    MobSeed::new("fae", HEALTH)
+    mob("fae", HEALTH)
 }
 
 /// The kinds of `events`, for a player's view of a newcomer's mobs.
@@ -39,6 +36,7 @@ fn kinds(events: &[WorldEvent]) -> Vec<&'static str> {
 
 #[test]
 fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
+    let (offsets, combat, ai) = (&tuning().admin_spawn.offsets, tuning().combat, tuning().ai);
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let (carol, dave) = (t.account("Carol"), t.account("Dave"));
@@ -65,7 +63,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     let spawned = t.registry.spawn_mobs(SessionId(1), fae(), 2, now).unwrap();
     assert_eq!(spawned.world, t.hub);
     assert_eq!(spawned.told, [SessionId(1), SessionId(2)]);
-    let expected: Vec<MobView> = [(3, MOB_OFFSETS[0]), (5, MOB_OFFSETS[1])]
+    let expected: Vec<MobView> = [(3, offsets[0]), (5, offsets[1])]
         .into_iter()
         .map(|(id, offset)| {
             let (mut position, mut home, yaw) = mob_place(at, offset);
@@ -143,11 +141,11 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
         .collect();
     assert!(
         left.iter()
-            .all(|health| *health <= HEALTH - PLAYER_DAMAGE * ABILITY_FACTOR)
+            .all(|health| *health <= HEALTH - combat.player_damage * combat.ability_factor)
     );
-    t.registry.tick(now + WAKE);
+    t.registry.tick(now + ai.wake);
     t.join(4, dave);
-    let later = now + WAKE + Duration::from_millis(100);
+    let later = now + ai.wake + Duration::from_millis(100);
     let shown = to(&t.registry.show_mobs(SessionId(4), later).unwrap(), 4);
     assert_eq!(
         kinds(&shown),
@@ -175,7 +173,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     }
     for event in &shown {
         if let WorldEvent::MobMoved { velocity, .. } = event {
-            assert!((velocity[0].hypot(velocity[2]) - CHASE_SPEED).abs() < 1e-3);
+            assert!((velocity[0].hypot(velocity[2]) - ai.chase_speed()).abs() < 1e-3);
         }
     }
 
@@ -220,20 +218,21 @@ fn a_world_keeps_a_bounded_number_of_mobs() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let now = Instant::now();
-    let spider = || MobSeed::new("spider", HEALTH);
+    let spider = || mob("spider", HEALTH);
+    let (offsets, max) = (tuning().admin_spawn.offsets.len(), tuning().world.max_mobs);
     // One spawn places at most one mob per offset.
     let spawned = t
         .registry
         .spawn_mobs(SessionId(1), spider(), 10, now)
         .unwrap();
-    assert_eq!(spawned.mobs.len(), MOB_OFFSETS.len());
-    while t.hub().mob_count() + MOB_OFFSETS.len() <= MAX_WORLD_MOBS {
+    assert_eq!(spawned.mobs.len(), offsets);
+    while t.hub().mob_count() + offsets <= max {
         t.registry
             .spawn_mobs(SessionId(1), spider(), 5, now)
             .unwrap();
     }
     let held = t.hub().mob_count();
-    assert!(held <= MAX_WORLD_MOBS);
+    assert!(held <= max);
     let next = t.registry.next_entity_id();
     assert!(matches!(
         t.registry.spawn_mobs(SessionId(1), spider(), 5, now),
@@ -246,7 +245,7 @@ fn a_world_keeps_a_bounded_number_of_mobs() {
     for health in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
         assert!(matches!(
             t.registry
-                .spawn_mobs(SessionId(1), MobSeed::new("spider", health), 1, now),
+                .spawn_mobs(SessionId(1), mob("spider", health), 1, now),
             Err(WorldError::InvalidMaxHealth)
         ));
     }
@@ -308,7 +307,7 @@ fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
+    let firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
     let mob = t
         .registry
         .spawn_mobs(SessionId(1), firefly, 1, start)

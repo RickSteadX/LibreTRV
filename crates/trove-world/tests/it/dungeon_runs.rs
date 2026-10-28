@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use trove_content::blueprint::BoundingBox;
 use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape};
 use trove_store::{Store, WorldId, WorldKind};
-use trove_world::dungeon_runs::{BREAK_REMOVAL, CHEST_HEALTH, Prop, SLEEP_AFTER, stand, start_of};
+use trove_world::dungeon_runs::{CHEST_HEALTH, Prop, stand, start_of};
 use trove_world::dungeons::{Kits, MemoryPieces, Spot};
 use trove_world::worlds::{Biome, TierWorld, ZoneLevel};
 use trove_world::{
@@ -138,6 +138,10 @@ fn everyone(_: trove_world::EntityId) -> bool {
 
 #[test]
 fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
+    let (removal, sleep_after) = (
+        tuning().dungeons.break_removal,
+        tuning().dungeons.sleep_after,
+    );
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();
@@ -215,10 +219,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
                     _ => None,
                 })
                 .sum();
-            assert!(
-                gained >= trove_world::progress::KILL_XP * 10 * 2,
-                "{gained}"
-            );
+            assert!(gained >= tuning().xp.kill * 10 * 2, "{gained}");
         }
         if fell {
             break;
@@ -326,7 +327,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     }
     assert_eq!(left, [2, 1, 0], "the fourth strike finds no chest");
     let broke = now + Duration::from_millis(2_100);
-    let gone = to(&t.registry.tick(broke + BREAK_REMOVAL), 1);
+    let gone = to(&t.registry.tick(broke + removal), 1);
     assert!(
         gone.iter()
             .any(|event| matches!(event, WorldEvent::PropRemoved { .. }))
@@ -346,7 +347,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     let away = now + Duration::from_secs(2);
     t.registry.tick(away);
     let slept = to(
-        &t.registry.tick(away + SLEEP_AFTER + Duration::from_secs(1)),
+        &t.registry.tick(away + sleep_after + Duration::from_secs(1)),
         1,
     );
     let removed = slept
@@ -357,7 +358,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     // Back again: its mobs, not its boss.
     step(&mut t, [here[0] + 1.5, here[1], here[2]]);
     let again = to(
-        &t.registry.tick(away + SLEEP_AFTER + Duration::from_secs(3)),
+        &t.registry.tick(away + sleep_after + Duration::from_secs(3)),
         1,
     );
     let kinds: Vec<String> = again
@@ -486,11 +487,11 @@ fn residents_over(
     checks: u32,
     watched: &[MobView],
 ) -> (Vec<MobView>, usize) {
-    use trove_world::spawner::SPAWN_CHECK;
+    let spawn_check = tuning().spawner.check;
     let mut born = Vec::new();
     let mut slept = 0;
     for check in 0..checks {
-        for event in to(&t.registry.tick(start + SPAWN_CHECK * check), 1) {
+        for event in to(&t.registry.tick(start + spawn_check * check), 1) {
             match event {
                 WorldEvent::MobSpawned(view) if all_kinds().contains(view.kind.as_str()) => {
                     born.push(view);
@@ -509,7 +510,9 @@ fn residents_over(
 
 #[test]
 fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
-    use trove_world::spawner::{SLEEP_AFTER, SPAWN_CHECK, SPAWN_CLEAR, WAKE_RADIUS};
+    use trove_world::spawner::SPAWN_CLEAR;
+    let spawner = tuning().spawner;
+    let (spawn_check, sleep_after) = (spawner.check, spawner.sleep_after);
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();
@@ -530,30 +533,30 @@ fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
     for view in &born {
         let [dx, dz] = [view.position[0] - spawn.x, view.position[2] - spawn.z];
         let away = (dx * dx + dz * dz).sqrt();
-        assert!(away <= WAKE_RADIUS + 1.0, "{view:?}");
+        assert!(away <= spawner.wake_radius + 1.0, "{view:?}");
         assert!(
             away >= SPAWN_CLEAR - 1.0,
             "the spawn's ring stays clear: {view:?}"
         );
     }
     // Standing still, nothing new comes: the columns are populated and their residents awake.
-    let (again, _) = residents_over(&mut t, start + SPAWN_CHECK * 2, 5, &[]);
+    let (again, _) = residents_over(&mut t, start + spawn_check * 2, 5, &[]);
     assert!(again.is_empty(), "{again:?}");
     // Far away, those left behind go to sleep, and the residents there wake.
     let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
     t.registry
         .move_player(SessionId(1), far, Rotation::default())
         .unwrap();
-    let later = start + SPAWN_CHECK * 7;
+    let later = start + spawn_check * 7;
     let (_, slept) = residents_over(&mut t, later, 2, &born);
-    assert_eq!(slept, 0, "not before SLEEP_AFTER");
-    let (_, slept) = residents_over(&mut t, later + SLEEP_AFTER + SPAWN_CHECK, 2, &born);
+    assert_eq!(slept, 0, "not before sleep_after");
+    let (_, slept) = residents_over(&mut t, later + sleep_after + spawn_check, 2, &born);
     assert_eq!(slept, born.len());
     // Back at the spawn, the same residents wake at their homes, and no others.
     t.registry
         .move_player(SessionId(1), spawn, Rotation::default())
         .unwrap();
-    let back = later + SLEEP_AFTER * 3;
+    let back = later + sleep_after * 3;
     let (woke, _) = residents_over(&mut t, back, 3, &[]);
     assert_eq!(homes(&woke), homes(&born));
     assert!(
@@ -597,7 +600,7 @@ fn homes(views: &[MobView]) -> Vec<([i32; 3], String)> {
 
 #[test]
 fn a_killed_resident_never_comes_back() {
-    use trove_world::spawner::{SLEEP_AFTER, SPAWN_CHECK};
+    let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();
@@ -615,19 +618,19 @@ fn a_killed_resident_never_comes_back() {
     let start = Instant::now();
     let (born, _) = residents_over(&mut t, start, 2, &[]);
     let victim = born.first().expect("a resident").clone();
-    let now = kill(&mut t, world, &victim, start + SPAWN_CHECK * 2);
+    let now = kill(&mut t, world, &victim, start + spawn_check * 2);
     // Away until the others sleep, then back: the others wake, the killed one does not.
     let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
     t.registry
         .move_player(SessionId(1), far, Rotation::default())
         .unwrap();
-    let later = now + SPAWN_CHECK;
+    let later = now + spawn_check;
     residents_over(&mut t, later, 2, &[]);
-    residents_over(&mut t, later + SLEEP_AFTER + SPAWN_CHECK, 2, &[]);
+    residents_over(&mut t, later + sleep_after + spawn_check, 2, &[]);
     t.registry
         .move_player(SessionId(1), spawn, Rotation::default())
         .unwrap();
-    let (woke, _) = residents_over(&mut t, later + SLEEP_AFTER * 3, 3, &[]);
+    let (woke, _) = residents_over(&mut t, later + sleep_after * 3, 3, &[]);
     assert_eq!(woke.len(), born.len() - 1, "{woke:?}");
     assert!(
         !woke
@@ -638,7 +641,7 @@ fn a_killed_resident_never_comes_back() {
 
 #[test]
 fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() {
-    use trove_world::spawner::SPAWN_CHECK;
+    let spawn_check = tuning().spawner.check;
     let adept = ZoneLevel::new(1).unwrap();
     let mut t = harness();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();
@@ -652,7 +655,7 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
     let start = Instant::now();
     let (born, _) = residents_over(&mut t, start, 2, &[]);
     let victim = born.first().expect("a resident").clone();
-    let now = kill(&mut t, world, &victim, start + SPAWN_CHECK * 2);
+    let now = kill(&mut t, world, &victim, start + spawn_check * 2);
     // troved's timer writes the kill; then troved stops.
     t.registry.flush_due(&mut t.store, now).unwrap();
     assert_eq!(
@@ -687,7 +690,7 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
 
 #[test]
 fn a_world_reset_brings_the_killed_residents_back() {
-    use trove_world::spawner::{SLEEP_AFTER, SPAWN_CHECK};
+    let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();
@@ -705,7 +708,7 @@ fn a_world_reset_brings_the_killed_residents_back() {
     let start = Instant::now();
     let (born, _) = residents_over(&mut t, start, 2, &[]);
     let first = born.first().expect("a resident").clone();
-    let now = kill(&mut t, world, &first, start + SPAWN_CHECK * 2);
+    let now = kill(&mut t, world, &first, start + spawn_check * 2);
     t.registry.flush_due(&mut t.store, now).unwrap();
     // A second kill, not yet written when the reset comes.
     let second = born.get(1).expect("two residents").clone();
@@ -720,19 +723,19 @@ fn a_world_reset_brings_the_killed_residents_back() {
     t.registry
         .move_player(SessionId(1), far, Rotation::default())
         .unwrap();
-    let later = now + SPAWN_CHECK;
+    let later = now + spawn_check;
     residents_over(&mut t, later, 2, &[]);
-    residents_over(&mut t, later + SLEEP_AFTER + SPAWN_CHECK, 2, &[]);
+    residents_over(&mut t, later + sleep_after + spawn_check, 2, &[]);
     t.registry
         .move_player(SessionId(1), spawn, Rotation::default())
         .unwrap();
-    let (woke, _) = residents_over(&mut t, later + SLEEP_AFTER * 3, 3, &[]);
+    let (woke, _) = residents_over(&mut t, later + sleep_after * 3, 3, &[]);
     assert_eq!(homes(&woke), homes(&born));
 }
 
 #[test]
 fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_the_cave() {
-    use trove_world::spawner::SPAWN_CHECK;
+    let spawn_check = tuning().spawner.check;
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();
@@ -772,7 +775,7 @@ fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_
     let start = Instant::now();
     let mut born = Vec::new();
     for check in 0..20 {
-        let now = start + SPAWN_CHECK * check;
+        let now = start + spawn_check * check;
         born.extend(
             to(&t.registry.tick(now), 1)
                 .into_iter()

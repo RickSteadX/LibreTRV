@@ -181,8 +181,8 @@ fn private_projection_matches_the_census() {
         CapturedEntryContent::load(&PathBuf::from(shared_path)).unwrap_or_else(|e| panic!("{e}"));
     println!("shared entry: {}", shared.summary());
     assert!(shared.is_shared(), "the entry file is not a shared /2 file");
-    let players =
-        PlayerBuilder::load(&install, BaseStats::troved()).unwrap_or_else(|e| panic!("{e}"));
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base).unwrap_or_else(|e| panic!("{e}"));
     let content =
         HubEntry::new(&shared, Arc::new(players), Some(KNIGHT)).unwrap_or_else(|e| panic!("{e}"));
 

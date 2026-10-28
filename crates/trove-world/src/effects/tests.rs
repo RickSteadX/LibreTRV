@@ -2,6 +2,7 @@
 //! docs), in a hub of the registry with made-up players and mobs. The chain test mirrors the ice
 //! mage's iceshards chain (the note's sections 2.1 and 4.1) under made-up paths and numbers.
 
+use crate::data::Data;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,11 @@ use crate::{
     BlockCatalog, ClassCatalog, FlatWorlds, PlayerSeed, Position, RegistryOptions, Rotation,
     Strike, WorldTarget,
 };
+
+/// The built-in data's chase speed (data/mobs.yaml's stat 8 x 0.1).
+fn chase_speed() -> f32 {
+    Data::builtin().tuning().ai.chase_speed()
+}
 
 // ----- made-up prefabs -----
 
@@ -280,7 +286,7 @@ impl Rig {
     }
 
     fn mob(&mut self, session: u64) -> EntityId {
-        self.mobs(session, MobSeed::new("testmob", 1000.0), 1)[0]
+        self.mobs(session, MobSeed::new("testmob", Data::builtin(), 1000.0), 1)[0]
     }
 
     fn at(&self, ms: u64) -> Instant {
@@ -376,7 +382,7 @@ fn an_immunity_tag_among_the_holders_effects_refuses_an_effect() {
     let calm = immune(bare("abilities/test/calm", 5.0), &["transient"]);
     let mut rig = Rig::new([ward, warded, calm]);
     let alice = rig.join(1);
-    let mobs = rig.mobs(1, MobSeed::new("testmob", 1000.0), 2);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.0), 2);
     rig.apply(mobs[0], alice, None, "abilities/test/ward", Via::Hit, 0);
     let refused = rig.apply(mobs[0], alice, None, "abilities/test/warded", Via::Hit, 10);
     assert_eq!(
@@ -1126,7 +1132,8 @@ fn a_snare_on_a_shooting_mob_keeps_the_sheets_count_right() {
     let alice = rig.join(1);
     let fly = rig.mobs(
         1,
-        MobSeed::new("testfly", 1000.0).with_attack(MobAttack::Ranged(firefly_attack())),
+        MobSeed::new("testfly", Data::builtin(), 1000.0)
+            .with_attack(MobAttack::Ranged(firefly_attack())),
         1,
     )[0];
     // The slows as the player is told them: the activation's walking slow, then each change;
@@ -1320,7 +1327,7 @@ fn a_snared_mob_walks_slower_by_its_multiplier_and_at_full_speed_after_the_snare
     assert!(
         before
             .iter()
-            .any(|speed| (speed - crate::mobs::CHASE_SPEED).abs() < 1e-3),
+            .any(|speed| (speed - chase_speed()).abs() < 1e-3),
         "{before:?}"
     );
     rig.apply(mob, alice, None, SNARE, Via::Hit, 500);
@@ -1330,15 +1337,12 @@ fn a_snared_mob_walks_slower_by_its_multiplier_and_at_full_speed_after_the_snare
     }
     assert!(!snared.is_empty());
     for speed in &snared {
-        assert!(
-            (speed - crate::mobs::CHASE_SPEED * 0.5).abs() < 1e-3,
-            "{snared:?}"
-        );
+        assert!((speed - chase_speed() * 0.5).abs() < 1e-3, "{snared:?}");
     }
     // The snare ends at 1.5 s: the tick past it ends it, and the mob runs on at its full speed.
     let after = speeds(&rig.registry.tick(rig.at(1_520)));
     assert_eq!(after.len(), 1, "{after:?}");
-    assert!((after[0] - crate::mobs::CHASE_SPEED).abs() < 1e-3);
+    assert!((after[0] - chase_speed()).abs() < 1e-3);
 }
 
 #[test]

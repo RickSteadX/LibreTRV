@@ -29,7 +29,7 @@
 //! | the tick: ability entities, after the mobs and before health and wear ([`crate::ability_entities`]) | the births of the spawns the damage over time's hits asked for, then each entity's part in id order, an entity born at this tick doing nothing until the next (the rows on ability entities below) | as below |
 //! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
 //! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
-//! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose [`crate::combat::RESPAWN_DELAY`] ran out | that player |
+//! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose tuning.yaml's `combat.respawn_delay_ms` ran out | that player |
 //! | the tick, last: the players' interactions ([`crate::abilities`]), player by player | the queue's and the cooldowns' events, as the rows on ability input below say | as below |
 //! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`] | every player present, the respawned one included |
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
@@ -43,7 +43,7 @@
 //! | an ally follows its player (the tick) | [`WorldEvent::AllyMoved`] at each start, turn and stop | every player present |
 //! | a player's `Loot` ([`crate::Registry::loot`]) | [`WorldEvent::LootPickedUp`] per cube looted, then [`WorldEvent::InventoryChanged`] as for loot given | every player present; the change as for loot given |
 //! | a loot cube's flight is over, or a waiting cube's lifetime or its owner's presence (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
-//! | a player's collected loot, [`crate::loot::NOTICE_AFTER`] after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
+//! | a player's collected loot, tuning.yaml's `loot.notice_after_ms` after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
 //! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
 //! | a player's inventory request | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
 //! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
@@ -292,7 +292,7 @@ pub enum WorldEvent {
         health: u8,
     },
     /// A player's strike reached a dungeon's chest: it lost one hit, and at 0 it broke
-    /// ([`crate::dungeon_runs`]); it goes [`crate::dungeon_runs::BREAK_REMOVAL`] later.
+    /// ([`crate::dungeon_runs`]); it goes tuning.yaml's `dungeons.break_removal_ms` later.
     PropHit {
         /// The chest.
         entity: EntityId,
@@ -465,7 +465,7 @@ pub enum WorldEvent {
         /// Its health after the hit, 0 when it died.
         health_after: f64,
         /// Whether the hit killed it; it goes away after
-        /// [`crate::combat::REMOVE_AFTER_DEATH`] ([`WorldEvent::MobRemoved`]).
+        /// tuning.yaml's `combat.remove_after_death_ms` ([`WorldEvent::MobRemoved`]).
         died: bool,
         /// Whether the hit made it chase the attacker (it was not chasing before).
         provoked: bool,
@@ -509,7 +509,7 @@ pub enum WorldEvent {
         /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
         form: crate::combat::HitForm,
     },
-    /// A hurt player's health came back by [`crate::combat::REGEN_SHARE`] of its maximum.
+    /// A hurt player's health came back by tuning.yaml's `combat.regen_share` of its maximum.
     HealthRegenerated {
         /// The player entity.
         entity: EntityId,
@@ -554,8 +554,8 @@ pub enum WorldEvent {
         /// How many levels the experience took it up.
         levels: u32,
     },
-    /// A dead player's respawn is allowed, [`crate::combat::RESPAWN_DELAY`] after its death; to
-    /// that player alone.
+    /// A dead player's respawn is allowed, tuning.yaml's `combat.respawn_delay_ms` after its death;
+    /// to that player alone.
     RespawnAllowed {
         /// The player entity.
         entity: EntityId,
@@ -586,7 +586,7 @@ pub enum WorldEvent {
         hitter: EntityId,
     },
     /// A worn block that still stands regrew: the damage it had is gone
-    /// ([`crate::wear::REGROW_AFTER`] after its last hit).
+    /// (tuning.yaml's `wear.regrow_after_ms` after its last hit).
     BlockRegrown {
         /// The block.
         pos: BlockPos,
@@ -666,7 +666,7 @@ pub enum WorldEvent {
         at: Position,
     },
     /// What the player collected lately, for its "+n" notice: each item's name key and how many,
-    /// at most [`crate::loot::NOTICE_ITEMS`].
+    /// at most tuning.yaml's `loot.notice_items`.
     LootNoticed {
         /// Name key and count, in the order they came.
         items: Vec<(String, u32)>,

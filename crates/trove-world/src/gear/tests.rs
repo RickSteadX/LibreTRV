@@ -8,6 +8,10 @@ use crate::inventory::GearData;
 
 use super::*;
 
+fn gear() -> &'static crate::data::Gear {
+    &crate::data::Data::builtin().tuning().gear
+}
+
 fn hat(rarity: i64) -> ItemDef {
     ItemDef {
         rarity,
@@ -81,7 +85,7 @@ fn a_rarity_asks_for_its_class_level() {
     let mut def = hat(item_rarity::RARE);
     def.gear.as_mut().unwrap().level_requirement = 3;
     assert_eq!(required_level(&def, &ItemData::Plain), 7);
-    let rolled = ItemData::Gear(roll(&def, item_rarity::EPIC, 0, 1).unwrap());
+    let rolled = ItemData::Gear(roll(&def, item_rarity::EPIC, 0, 1, gear()).unwrap());
     assert_eq!(required_level(&def, &rolled), 9);
     def.rarity_override = item_rarity::LEGENDARY;
     assert_eq!(effective_rarity(&def, &rolled), item_rarity::LEGENDARY);
@@ -141,7 +145,7 @@ fn the_check_follows_the_type_the_class_the_binding_and_the_level() {
 fn a_roll_values_the_stats_by_rarity_and_level() {
     // Maximum health: 100 a tier; a Shadow1 piece (tier 8) at level 2 tops at 960.
     let def = hat(0);
-    let rolled = roll(&def, item_rarity::SHADOW1, 2, 7).unwrap();
+    let rolled = roll(&def, item_rarity::SHADOW1, 2, 7, gear()).unwrap();
     assert_eq!((rolled.rarity, rolled.level), (item_rarity::SHADOW1, 2));
     // The primary and the two secondaries a Shadow piece drops with, 0x100 field 3 counting them.
     assert_eq!((rolled.rolls.len(), rolled.secondaries), (3, 2));
@@ -164,11 +168,14 @@ fn a_roll_values_the_stats_by_rarity_and_level() {
         );
     }
     // The same seed rolls the same piece; another seed another; a level past 5 is 5.
-    assert_eq!(roll(&def, item_rarity::SHADOW1, 2, 7), Some(rolled.clone()));
-    assert_ne!(roll(&def, item_rarity::SHADOW1, 2, 8), Some(rolled));
-    assert_eq!(roll(&def, 0, 9, 1).unwrap().level, 5);
+    assert_eq!(
+        roll(&def, item_rarity::SHADOW1, 2, 7, gear()),
+        Some(rolled.clone())
+    );
+    assert_ne!(roll(&def, item_rarity::SHADOW1, 2, 8, gear()), Some(rolled));
+    assert_eq!(roll(&def, 0, 9, 1, gear()).unwrap().level, 5);
     // An item that is no gear has nothing to roll.
-    assert_eq!(roll(&ItemDef::new("item/zq_potion"), 0, 0, 1), None);
+    assert_eq!(roll(&ItemDef::new("item/zq_potion"), 0, 0, 1, gear()), None);
 }
 
 /// The kinds of a piece's rolls.
@@ -196,7 +203,7 @@ fn every_rolled_piece_keeps_the_rules() {
         let mut def = def;
         def.gear.as_mut().unwrap().rolls.clear();
         for seed in 0..200 {
-            let piece = make(&def, &PieceSpec::default(), &[], seed).unwrap();
+            let piece = make(&def, &PieceSpec::default(), &[], seed, gear()).unwrap();
             let kinds = kinds(&piece);
             // The primary first, light second from Crystal on, then the dropped secondaries
             // alternating between the groups, none twice.
@@ -220,7 +227,7 @@ fn every_rolled_piece_keeps_the_rules() {
                     stat: roll.stat,
                     op: roll.op,
                 };
-                let (low, high) = range(kind, piece.rarity, piece.level);
+                let (low, high) = range(kind, piece.rarity, piece.level, gear());
                 assert!((low..=high).contains(&roll.value) && roll.top == high);
             }
             assert!((0..=LEVEL_MAX).contains(&piece.level));
@@ -258,6 +265,7 @@ fn what_the_admin_gives_is_taken_and_checked() {
         ),
         &[],
         3,
+        gear(),
     )
     .unwrap();
     let rolled = kinds(&piece);
@@ -281,6 +289,7 @@ fn what_the_admin_gives_is_taken_and_checked() {
         ),
         &[],
         1,
+        gear(),
     )
     .unwrap();
     assert_eq!(
@@ -289,7 +298,8 @@ fn what_the_admin_gives_is_taken_and_checked() {
     );
     assert_eq!(three.secondaries, 3);
     // The refusals.
-    let refused = |rarity, stats| make(&hat(0), &spec(rarity, 0, stats), &[], 1).unwrap_err();
+    let refused =
+        |rarity, stats| make(&hat(0), &spec(rarity, 0, stats), &[], 1, gear()).unwrap_err();
     assert!(matches!(
         refused(
             item_rarity::EPIC,
@@ -341,11 +351,17 @@ fn what_the_admin_gives_is_taken_and_checked() {
         Some("an Epic hat does not roll magic_damage")
     );
     assert_eq!(
-        make(&hat(0), &spec(item_rarity::COMMON, 6, Vec::new()), &[], 1),
+        make(
+            &hat(0),
+            &spec(item_rarity::COMMON, 6, Vec::new()),
+            &[],
+            1,
+            gear()
+        ),
         Err(PieceRefusal::Level)
     );
     assert_eq!(
-        make(&hat(0), &spec(32, 0, Vec::new()), &[], 1),
+        make(&hat(0), &spec(32, 0, Vec::new()), &[], 1, gear()),
         Err(PieceRefusal::Rarity)
     );
     // The percent of health is a stat of its own.
@@ -360,21 +376,21 @@ fn a_piece_that_is_not_loot_keeps_its_rarity_and_its_own_stats() {
     let mut unique = hat(item_rarity::EPIC);
     unique.name_key = "$prefabs_equipment_zq_crown_name".into();
     assert!(!is_loot(&unique));
-    let piece = make(&unique, &PieceSpec::default(), &[], 4).unwrap();
+    let piece = make(&unique, &PieceSpec::default(), &[], 4, gear()).unwrap();
     assert_eq!(piece.rarity, item_rarity::EPIC);
     let spec = PieceSpec {
         rarity: Some(item_rarity::RARE),
         ..PieceSpec::default()
     };
     assert_eq!(
-        make(&unique, &spec, &[], 4),
+        make(&unique, &spec, &[], 4, gear()),
         Err(PieceRefusal::FixedRarity("Epic".into()))
     );
     // A prefab override wins over everything.
     let mut overridden = hat(0);
     overridden.rarity_override = item_rarity::RARE;
     assert_eq!(
-        make(&overridden, &PieceSpec::default(), &[], 4)
+        make(&overridden, &PieceSpec::default(), &[], 4, gear())
             .unwrap()
             .rarity,
         item_rarity::RARE
@@ -388,7 +404,7 @@ fn a_piece_that_is_not_loot_keeps_its_rarity_and_its_own_stats() {
         top: 0.0,
     };
     unique.gear.as_mut().unwrap().rolls = vec![roll(7), roll(6)];
-    let piece = make(&unique, &PieceSpec::default(), &[], 4).unwrap();
+    let piece = make(&unique, &PieceSpec::default(), &[], 4, gear()).unwrap();
     assert_eq!(kinds(&piece), [MAXIMUM_HEALTH, CRITICAL_HIT, STABILITY]);
     let spec = PieceSpec {
         stats: vec![GivenStat {
@@ -398,7 +414,7 @@ fn a_piece_that_is_not_loot_keeps_its_rarity_and_its_own_stats() {
         ..PieceSpec::default()
     };
     assert!(matches!(
-        make(&unique, &spec, &[], 4),
+        make(&unique, &spec, &[], 4, gear()),
         Err(PieceRefusal::Fixed(_))
     ));
 }
@@ -414,21 +430,24 @@ fn a_loot_piece_takes_a_look_of_its_type_or_the_one_given() {
         prefab: String::new(),
     };
     let looks = [look("zq_hat_a.blueprint"), look("zq_hat_b.blueprint")];
-    let piece = make(&hat(0), &PieceSpec::default(), &looks, 9).unwrap();
+    let piece = make(&hat(0), &PieceSpec::default(), &looks, 9, gear()).unwrap();
     assert!(looks.contains(piece.look.as_ref().unwrap()));
     let spec = PieceSpec {
         look: Some(looks[1].clone()),
         ..PieceSpec::default()
     };
     assert_eq!(
-        make(&hat(0), &spec, &looks, 9).unwrap().look.as_ref(),
+        make(&hat(0), &spec, &looks, 9, gear())
+            .unwrap()
+            .look
+            .as_ref(),
         Some(&looks[1])
     );
     // A piece that is not loot keeps its own look.
     let mut unique = hat(0);
     unique.name_key = "$prefabs_equipment_zq_crown_name".into();
     assert_eq!(
-        make(&unique, &PieceSpec::default(), &looks, 9)
+        make(&unique, &PieceSpec::default(), &looks, 9, gear())
             .unwrap()
             .look,
         None
@@ -455,8 +474,8 @@ fn the_override_takes_what_the_rules_refuse() {
         unchecked,
     };
     // A hat rolls no magic damage, and the health is far past its range.
-    assert!(make(&hat(0), &spec(false), &[], 3).is_err());
-    let piece = make(&hat(0), &spec(true), &[], 3).unwrap();
+    assert!(make(&hat(0), &spec(false), &[], 3, gear()).is_err());
+    let piece = make(&hat(0), &spec(true), &[], 3, gear()).unwrap();
     let amount = |kind: StatKind| {
         piece
             .rolls

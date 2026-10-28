@@ -16,7 +16,7 @@ use trove_world::{
     SessionId, WorldEvent,
 };
 
-use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
+use crate::common::{Harness, content, flat_worlds, joined_entity, mob, recipients, to, tuning};
 
 const HAT: &str = "equipment/zq_hat";
 const SHADOW_HAT: &str = "equipment/zq_shadow_hat";
@@ -154,7 +154,7 @@ fn alice_and_bob(t: &mut Harness) -> (trove_world::EntityId, trove_store::Accoun
     );
     t.join(2, bob);
     let def = t.registry.content().items.get(HAT).unwrap().clone();
-    let hat = roll(&def, item_rarity::COMMON, 0, 5).unwrap();
+    let hat = roll(&def, item_rarity::COMMON, 0, 5, &tuning().gear).unwrap();
     t.registry
         .grant_items(
             &mut t.store,
@@ -398,8 +398,8 @@ fn a_full_bag_keeps_the_piece_worn() {
 #[test]
 fn better_gear_deals_more_damage() {
     use trove_content::tables::DamageInfo;
+    use trove_world::Strike;
     use trove_world::combat::{PHYSICAL_DAMAGE, damage_dealt, damage_taken};
-    use trove_world::{MobSeed, Strike};
 
     let mut t = harness();
     let (_, alice) = alice_and_bob(&mut t);
@@ -413,7 +413,7 @@ fn better_gear_deals_more_damage() {
     let now = std::time::Instant::now();
     let dealt = |t: &mut Harness| -> f64 {
         t.registry
-            .spawn_mobs(SessionId(1), MobSeed::new("fae", 100_000.0), 1, now)
+            .spawn_mobs(SessionId(1), mob("fae", 100_000.0), 1, now)
             .unwrap();
         let outcome = t
             .registry
@@ -432,7 +432,7 @@ fn better_gear_deals_more_damage() {
     // No physical damage, no critical chance: the flat 150.
     assert_eq!(dealt(&mut t), 150.0);
     let def = t.registry.content().items.get(AXE).unwrap().clone();
-    let axe = roll(&def, item_rarity::COMMON, 0, 5).unwrap();
+    let axe = roll(&def, item_rarity::COMMON, 0, 5, &tuning().gear).unwrap();
     t.registry
         .grant_items(
             &mut t.store,

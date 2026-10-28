@@ -1107,8 +1107,8 @@ impl Puppet {
     }
 
     /// A drive while it is dead (it died at `at`): it does nothing, as a dead player cannot, and
-    /// once [`trove_world::combat::RESPAWN_DELAY`] has passed it asks to respawn every
-    /// [`RESPAWN_RETRY`], as a client's death screen does when its key is pressed.
+    /// once the data's `respawn_delay` (data/tuning.yaml's `combat`) has passed it asks to respawn
+    /// every [`RESPAWN_RETRY`], as a client's death screen does when its key is pressed.
     async fn dead(&mut self, at: Instant, now: Instant) {
         if !matches!(self.mode, Mode::Idle) {
             self.set_mode(Mode::Idle);
@@ -1116,7 +1116,8 @@ impl Puppet {
             let inputs = self.pilot.halt();
             self.send_inputs(inputs);
         }
-        let due = now.saturating_duration_since(at) >= trove_world::combat::RESPAWN_DELAY;
+        let delay = self.shared.world_content.data.tuning().combat.respawn_delay;
+        let due = now.saturating_duration_since(at) >= delay;
         if !due
             || self
                 .respawn_asked
@@ -1776,13 +1777,14 @@ mod tests {
 
     #[test]
     fn a_puppet_reads_a_mobs_ai_state_as_trove_world_names_it() {
+        let data = trove_world::data::Data::builtin();
         let now = Instant::now();
         let mut view = View::new([0.0; 3], 1000.0);
         shown_mob(&mut view, now);
         let state = |view: &View| view.mobs[&70_000].state;
         assert_eq!(state(&view), None, "a birth names no state");
         // The activation leaves it idle; a chase names its target, the puppet's own entity.
-        let activation = protocol::object_activation(70_000, MobCatalog::activation());
+        let activation = protocol::object_activation(70_000, MobCatalog::activation(data));
         view.perceive(&activation, 41, now);
         assert_eq!(state(&view), Some(MobState::Idle));
         let shown = [
@@ -1792,7 +1794,12 @@ mod tests {
                     target: EntityId(41),
                 },
             ),
-            (protocol::MobState::GiveUp, MobState::GiveUp),
+            (
+                protocol::MobState::GiveUp {
+                    slow: data.tuning().ai.walk_slow,
+                },
+                MobState::GiveUp,
+            ),
             (protocol::MobState::Idle, MobState::Idle),
         ];
         for (sent, read) in shown {

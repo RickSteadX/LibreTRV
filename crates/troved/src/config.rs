@@ -132,7 +132,7 @@ pub struct WorldConfig {
     /// The base stats every player gets (0x0E field 0): a `troveps-base-stats/1` file that
     /// `trovecap base-stats` cut from a redacted capture, the one base array the official server
     /// gave every player ([`crate::world::content::BaseStats::load`], docs/gear-plan.md step 8a).
-    /// Without it, troved's own ([`crate::world::content::BaseStats::troved`]).
+    /// Without it, troved's own ([`crate::world::content::BaseStats::of`]).
     #[serde(default)]
     pub base_stats: Option<PathBuf>,
     /// A spawn template file written by `trovecap spawn-templates` ([`crate::SpawnTemplates`]):

@@ -274,6 +274,16 @@ pub fn install_root() -> Option<PathBuf> {
     }
 }
 
+/// The built-in data's tuning (data/tuning.yaml).
+pub fn tuning() -> &'static trove_world::data::Tuning {
+    trove_world::data::Data::builtin().tuning()
+}
+
+/// A mob of `kind` born with `health`, of the built-in data.
+pub fn mob(kind: &str, health: f64) -> trove_world::MobSeed {
+    trove_world::MobSeed::new(kind, trove_world::data::Data::builtin(), health)
+}
+
 /// The firefly's attack: its shot from the data, its prefab's numbers.
 pub fn firefly_attack() -> trove_world::Ranged {
     let firefly = trove_world::data::Data::builtin().named("firefly").unwrap();

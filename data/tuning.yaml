@@ -1,11 +1,148 @@
-# How strong things are (docs/ecs-plan.md, "Data files"). A tier's mob has mobs.yaml's health
-# x (1 + level)^2 x its rank's, a swing x (1 + level / swing_step) x its rank's, and physical damage
-# physical x (1 + level). Each value's source is the comment beside it: OBSERVED, FACT or ours.
+# How strong and how quick things are (docs/ecs-plan.md, "Data files"). The comment beside a value
+# says what it does where its key does not, then its source: OBSERVED (the captures), INFERRED, STUB
+# (the PS4 server stub), FACT or ours. Durations are in milliseconds, distances in blocks.
+
+# A tier's mob: health x (1 + level)^2 x its rank's, swing x (1 + level / swing_step) x its rank's.
 tiers:
   top_level: 15                     # ours: a higher zone level's mobs are level 15's
-  physical: 50.0                    # ours
+  physical: 50.0                    # ours: physical damage, x (1 + level)
   swing_step: 5.0                   # ours
   normal: {health: 1.0, swing: 1.0} # ours
   elite: {health: 4.0, swing: 1.5}  # ours
   boss: {health: 12.0, swing: 2.0}  # ours
 chest_rarity: [Uncommon, Uncommon, Uncommon, Rare, Rare, Epic, Epic, Legendary, Legendary, Relic]  # ours: by zone level, the last above
+
+# A mob's mind (trove_world::mobs), copied into each mob at its birth. Its chase speed is
+# mobs.yaml's birth stat 8, MovementSpeed, x 0.1 (68: 6.8 blocks a second).
+ai:
+  wake_ms: 250                # does nothing this long after its birth; ours: its activation goes at 40
+  wander_think_ms: 1335       # a wanderer decides anew this often; OBSERVED, s8-mob-motion 4.2
+  p_start: 0.2                # a think's chance that an idle mob sets off; OBSERVED 0.2
+  p_turn: 0.1                 # that it only turns; OBSERVED 0.103
+  p_continue: 0.2             # that a walking mob goes on; OBSERVED 0.18
+  walk_speed: 2.04            # wandering, going home; OBSERVED; the chase speed x walk_slow, in step
+  walk_slow: 0.3              # the npcmovement slow of its activation and a give-up; OBSERVED
+  wander_tether: 8.0          # a wanderer this far from home heads back; ours
+  aggro_radius: 13.5          # a player this near draws it; OBSERVED: up to 13.6, none at 13.9
+  give_up_ms: 5000            # a chase ends this after the aggro; OBSERVED 5.03 to 5.36 s; from a swing ours
+  leash_radius: 30.0          # a chase also ends this far from home; ours
+  close_in: 1.4               # a lone chaser stops this near; ours, past the official swings' 0.6 to 1.3
+  attack_period_ms: 1330      # between two swings; OBSERVED 1.29 to 1.42 s
+  hit_reach: 3.0              # a swing hits a target still this near when it lands; ours
+  hit_height: 3.0             # most a target stands above or below to be swung at or hit; ours
+  transform_period_ms: 1050   # a moving mob's position goes out this often; OBSERVED, s8-mob-motion 9
+  steer_period_ms: 120        # a chase is steered at most this often; ours: the official one every tick
+  steer_angle: 0.15           # and only when off by more, in radians; ours
+  surround_radius: 1.3        # how far from a player its chasers stand round it; ours
+  place_reached: 0.3          # a chaser this near its place there stops; ours
+  muzzle_height: 0.669        # a bullet leaves this far above the shooter's feet; OBSERVED, s8-mob-attacks 3
+  aim_height: 0.55            # and is aimed this far above the target's; ours: about a player's middle
+  bullet_reach: 0.8           # a bullet's path this near the target's middle hits it; ours
+  engage_ms: 250              # a shooter holds its course this long into a chase; ours: the official 81
+  birth_rise: 64.0            # most a birth is lifted out of the blocks; ours: Coliseum spots lay 53 under
+  birth_drop: 16.0            # most a birth is set down onto the ground under it; ours
+  boss_recovery_ms: 900       # a boss rests this long after a move's hit; ours
+
+# An admin's !spawn: where its mobs stand beside the player, one to an offset.
+admin_spawn:
+  offsets: [[3.0, 0.0, 0.0], [3.0, 0.0, 2.0], [3.0, 0.0, -2.0], [5.0, 0.0, 1.0], [5.0, 0.0, -1.0]]  # ours
+
+# Every world's mobs: the spawner's, the dungeons' and !spawn's together.
+world:
+  max_mobs: 64                # the most one world keeps; ours
+
+# The columns' residents (trove_world::spawner); where they live stays in Rust beside RECIPE_VERSION.
+spawner:
+  check_ms: 2000              # the players are looked at this often; ours
+  wake_radius: 56.0           # a resident wakes with a player this near its home; OBSERVED: 48 to 64
+  sleep_radius: 88.0          # and sleeps with none this near; OBSERVED: mobs left view at 80 to 93
+  sleep_after_ms: 15000       # for this long; ours
+  awake_cap: 40               # the most awake in one world; ours
+
+# The dungeons' runs (trove_world::dungeon_runs).
+dungeons:
+  wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours
+  sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
+  check_ms: 500               # the dungeons are looked at this often; ours
+  enemies: 8                  # the most mobs at its enemy spots; ours
+  elites: 2                   # the most elites at its other quest spots; ours
+  portals: 2                  # the most completion portals; ours; S1's lair showed 2
+  break_removal_ms: 80        # a broken chest goes this long after its last hit; OBSERVED: 74 ms in S1
+  portal_reach: 6.0           # a player this near a portal uses it; ours: about a loot cube's 7 (the Loot key)
+  teleporters: 4              # the most teleporter pairs; ours
+
+# Hits and health (trove_world::combat).
+combat:
+  player_damage: 230.0        # the flat damage of an attack troved knows none of; ours: 5 hits for 1,100
+  ability_factor: 2.0         # a class ability's such attack hits this many times as hard; ours
+  remove_after_death_ms: 80   # a dead mob goes this long after its killing blow; OBSERVED median 77
+  mob_hit_share: 0.03         # of a player's maximum, an untiered mob's swing; ours: official under 0.02 %
+  regen_share: 0.01           # of its maximum a hurt player gets back; OBSERVED 0.5 to 1 %
+  regen_period_ms: 1054       # every this long; OBSERVED
+  respawn_delay_ms: 3000      # a dead player may respawn this long after its death; ours
+
+# troved's base stats of a player without a base-stats file (the file wins), by stat index; the
+# stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at 1, the rest 0; FACT).
+player:
+  base_stats:
+    0: 100.0                  # PhysicalDamage; ours, player-build.md section 3
+    1: 100.0                  # SpellDamage; ours
+    2: 1000.0                 # MaxHealth; ours, also trove-world's player when its host names none
+    3: 100.0                  # MaxEnergy; ours
+    4: 10.0                   # HealthRegen; ours
+    5: 50.0                   # EnergyRegen; ours
+    8: 80.0                   # MovementSpeed; ours
+    9: 1.0                    # one air jump; ours
+    14: 1000.0                # Lasermancy; ours: at 0 the block tool broke no block
+    15: 100.0                 # AttackSpeed; ours
+    18: 100.0                 # CooldownSpeed; ours
+    26: 100.0                 # Glide; ours
+    27: 1.0                   # ShootProjectileSpeedMultiplier; ours
+    37: 1.0                   # a multiplier; ours
+
+# A player's allies (trove_world::allies).
+allies:
+  health: 1000.0              # their stat 2 and health at the spawn; ours
+  follow_speed: 9.5           # blocks a second; STUB, gear-items.md section 6.3
+  keep_near: 2.0              # one this near its player stops; STUB: 1 to 4 away
+  start_after: 4.0            # one farther than this sets off; STUB
+  catch_up: 24.0              # one farther than this is put back beside it; ours
+  beside: [1.5, 0.0]          # where it is put, off its player on the ground plane; ours
+  turn: 0.35                  # a smaller turn keeps its heading, in radians; ours
+
+# Loot cubes and the community chests (trove_world::loot, trove_world::chests).
+loot:
+  notice_after_ms: 1000       # the "+n" notice goes this after the first item; OBSERVED 0.2 to 2 s; ours
+  notice_items: 5             # the most items a notice names; OBSERVED: 1 to 5 entries
+  lifetime_ms: 300000         # a cube waits this long for its owner; ours: the official one is UNKNOWN
+  chest_reach: 12.0           # a player this near a chest uses it; ours
+
+# Experience (trove_world::progress).
+xp:
+  kill: 6                     # a kill's experience; OBSERVED
+  boss_kill_share: 10         # a boss's kill counts as this many kills; ours
+
+# A rolled stat's value at its rarity's tier 1, by troved's stat name, and where a roll lands.
+gear:
+  ranges:
+    physical_damage: 20.0           # ours
+    magic_damage: 20.0              # ours
+    maximum_health: 100.0           # ours
+    maximum_health_percent: 0.01    # ours
+    health_regen: 5.0               # ours
+    energy_regen: 1.0               # ours
+    stability: 2.0                  # ours
+    critical_hit: 0.2               # ours
+    movement_speed: 0.5             # ours
+    jump: 0.2                       # ours
+    magic_find: 5.0                 # ours
+    lasermancy: 1.0                 # ours
+    attack_speed: 1.0               # ours
+    critical_damage: 1.0            # ours
+    light: 5.0                      # ours
+  roll_floor: 0.9                   # ours: the top tenth of the range
+
+# Worn blocks and placed objects (trove_world::wear).
+wear:
+  regrow_after_ms: 5000       # a worn block regrows this long after its last hit; OBSERVED about 5 s
+  object_max_health: 200      # a placed object's health against the block tool; ours, until capture D5

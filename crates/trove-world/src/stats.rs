@@ -50,6 +50,17 @@ use crate::registry::Registry;
 /// The stats of the base array, 0x0E field 0 (FACT, `FUN_1408f5c90` resizes it to 47).
 pub const STAT_COUNT: usize = 47;
 
+/// The client's constructor array of base stats: stats 11, 12, 24, 45 and 46 at 1, the rest 0
+/// (FACT `FUN_1408f5610`).
+#[must_use]
+pub fn client_base_stats() -> [f32; STAT_COUNT] {
+    let mut base = [0.0; STAT_COUNT];
+    for multiplier in [11, 12, 24, 45, 46] {
+        base[multiplier] = 1.0;
+    }
+    base
+}
+
 /// The power rank's stat (FACT, `FUN_1408146d0`).
 pub const POWER_RANK: usize = 25;
 

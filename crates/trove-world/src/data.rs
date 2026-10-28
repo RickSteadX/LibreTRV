@@ -1,6 +1,6 @@
 //! The game data that is ours or seen on the wire, read from the repository's `data/` files
 //! (docs/ecs-plan.md, "Data files"): mobs.yaml (who), biomes.yaml (where) and tuning.yaml (how
-//! strong). Each value's source is the comment beside it there, not here.
+//! strong and how quick). Each value's source is the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
@@ -8,12 +8,17 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use trove_content::tables::item_rarity;
 
 use crate::dungeon_runs::Prop;
+use crate::gear::{STAT_NAMES, StatKind};
+use crate::mobs::sheet::MOVEMENT_SPEED;
+use crate::spawner::SPAWN_CLEAR;
+use crate::stats::STAT_COUNT;
 use crate::worlds::Biome;
 
 /// A mob of the roster, by its place there.
@@ -76,6 +81,263 @@ pub(crate) struct Scale {
     pub(crate) swing: f64,
 }
 
+/// A boss's move beside its basic attack (mobs.yaml's `boss_moves`).
+#[allow(missing_docs)] // mobs.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveTuning {
+    pub reach: f32,
+    pub area: f32,
+    #[serde(rename = "delay_ms", deserialize_with = "millis")]
+    pub delay: Duration,
+    pub power: f32,
+}
+
+/// A boss's moves beside its basic attack (mobs.yaml's `boss_moves`).
+#[allow(missing_docs)] // mobs.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BossMoves {
+    pub strong: MoveTuning,
+    pub thrown: MoveTuning,
+}
+
+/// A mob's mind (tuning.yaml's `ai`), which each mob's seed carries ([`crate::mobs::MobSeed`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ai {
+    #[serde(rename = "wake_ms", deserialize_with = "millis")]
+    pub wake: Duration,
+    #[serde(rename = "wander_think_ms", deserialize_with = "millis")]
+    pub wander_think: Duration,
+    pub p_start: f32,
+    pub p_turn: f32,
+    pub p_continue: f32,
+    pub walk_speed: f32,
+    pub walk_slow: f32,
+    pub wander_tether: f32,
+    pub aggro_radius: f32,
+    #[serde(rename = "give_up_ms", deserialize_with = "millis")]
+    pub give_up: Duration,
+    pub leash_radius: f32,
+    pub close_in: f32,
+    #[serde(rename = "attack_period_ms", deserialize_with = "millis")]
+    pub attack_period: Duration,
+    pub hit_reach: f32,
+    pub hit_height: f32,
+    #[serde(rename = "transform_period_ms", deserialize_with = "millis")]
+    pub transform_period: Duration,
+    #[serde(rename = "steer_period_ms", deserialize_with = "millis")]
+    pub steer_period: Duration,
+    pub steer_angle: f32,
+    pub surround_radius: f32,
+    pub place_reached: f32,
+    pub muzzle_height: f32,
+    pub aim_height: f32,
+    pub bullet_reach: f32,
+    #[serde(rename = "engage_ms", deserialize_with = "millis")]
+    pub engage: Duration,
+    pub birth_rise: f32,
+    pub birth_drop: f32,
+    #[serde(rename = "boss_recovery_ms", deserialize_with = "millis")]
+    pub boss_recovery: Duration,
+    /// A mob's MovementSpeed: stat 8 of mobs.yaml's birth stats.
+    #[serde(skip)]
+    pub speed: f32,
+}
+
+impl Ai {
+    /// A mob's running speed in a chase, in blocks a second: its MovementSpeed times 0.1, the
+    /// client's blocks a second for one point of it (INFERRED, mobs/sheet.rs's module docs).
+    #[must_use]
+    pub fn chase_speed(&self) -> f32 {
+        self.speed * 0.1
+    }
+}
+
+/// An admin's `!spawn` (tuning.yaml's `admin_spawn`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminSpawn {
+    pub offsets: Vec<[f32; 3]>,
+}
+
+/// Every world's mobs (tuning.yaml's `world`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldMobs {
+    pub max_mobs: usize,
+}
+
+/// The columns' residents (tuning.yaml's `spawner`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spawner {
+    #[serde(rename = "check_ms", deserialize_with = "millis")]
+    pub check: Duration,
+    pub wake_radius: f32,
+    pub sleep_radius: f32,
+    #[serde(rename = "sleep_after_ms", deserialize_with = "millis")]
+    pub sleep_after: Duration,
+    pub awake_cap: usize,
+}
+
+/// The dungeons' runs (tuning.yaml's `dungeons`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dungeons {
+    pub wake_reach: i32,
+    #[serde(rename = "sleep_after_ms", deserialize_with = "millis")]
+    pub sleep_after: Duration,
+    #[serde(rename = "check_ms", deserialize_with = "millis")]
+    pub check: Duration,
+    pub enemies: usize,
+    pub elites: usize,
+    pub portals: usize,
+    #[serde(rename = "break_removal_ms", deserialize_with = "millis")]
+    pub break_removal: Duration,
+    pub portal_reach: f32,
+    pub teleporters: usize,
+}
+
+/// Hits and health (tuning.yaml's `combat`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Combat {
+    pub player_damage: f64,
+    pub ability_factor: f64,
+    #[serde(rename = "remove_after_death_ms", deserialize_with = "millis")]
+    pub remove_after_death: Duration,
+    pub mob_hit_share: f64,
+    pub regen_share: f64,
+    #[serde(rename = "regen_period_ms", deserialize_with = "millis")]
+    pub regen_period: Duration,
+    #[serde(rename = "respawn_delay_ms", deserialize_with = "millis")]
+    pub respawn_delay: Duration,
+}
+
+/// A player's allies (tuning.yaml's `allies`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Allies {
+    pub health: f32,
+    pub follow_speed: f32,
+    pub keep_near: f32,
+    pub start_after: f32,
+    pub catch_up: f32,
+    pub beside: [f32; 2],
+    pub turn: f32,
+}
+
+/// Loot cubes and the community chests (tuning.yaml's `loot`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loot {
+    #[serde(rename = "notice_after_ms", deserialize_with = "millis")]
+    pub notice_after: Duration,
+    pub notice_items: usize,
+    #[serde(rename = "lifetime_ms", deserialize_with = "millis")]
+    pub lifetime: Duration,
+    pub chest_reach: f32,
+}
+
+/// Experience (tuning.yaml's `xp`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Xp {
+    pub kill: u32,
+    pub boss_kill_share: u32,
+}
+
+/// troved's player base stats (tuning.yaml's `player`, [`Data::player_base_stats`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Player {
+    #[serde(deserialize_with = "unique")]
+    base_stats: BTreeMap<u64, f32>,
+}
+
+/// Rolled gear (tuning.yaml's `gear`): each stat's value at its rarity's tier 1, in the order of
+/// [`STAT_NAMES`], and where a roll lands in its range.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "GearFile")]
+pub struct Gear {
+    pub(crate) ranges: Vec<(StatKind, f32)>,
+    pub(crate) roll_floor: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GearFile {
+    #[serde(deserialize_with = "unique")]
+    ranges: BTreeMap<String, f32>,
+    roll_floor: f32,
+}
+
+impl TryFrom<GearFile> for Gear {
+    type Error = String;
+
+    /// Each of [`STAT_NAMES`] takes its range; a name missing or of no stat is refused.
+    fn try_from(file: GearFile) -> Result<Self, String> {
+        let mut ranges = file.ranges;
+        let resolved = STAT_NAMES
+            .iter()
+            .map(|(kind, name)| match ranges.remove(*name) {
+                Some(unit) => Ok((*kind, unit)),
+                None => Err(format!("gear.ranges lacks {name}")),
+            })
+            .collect::<Result<_, _>>()?;
+        if let Some(name) = ranges.keys().next() {
+            return Err(format!("gear.ranges.{name} is not a stat of gear"));
+        }
+        Ok(Self {
+            ranges: resolved,
+            roll_floor: file.roll_floor,
+        })
+    }
+}
+
+/// Worn blocks and placed objects (tuning.yaml's `wear`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wear {
+    #[serde(rename = "regrow_after_ms", deserialize_with = "millis")]
+    pub regrow_after: Duration,
+    pub object_max_health: u32,
+}
+
+/// tuning.yaml, read and checked ([`Data::tuning`]).
+#[allow(missing_docs)] // tuning.yaml's sections
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tuning {
+    pub(crate) tiers: Tiers,
+    #[serde(deserialize_with = "rarities")]
+    chest_rarity: Vec<i64>,
+    pub ai: Ai,
+    pub admin_spawn: AdminSpawn,
+    pub world: WorldMobs,
+    pub spawner: Spawner,
+    pub dungeons: Dungeons,
+    pub combat: Combat,
+    pub player: Player,
+    pub allies: Allies,
+    pub loot: Loot,
+    pub xp: Xp,
+    pub gear: Gear,
+    pub wear: Wear,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Props {
@@ -93,8 +355,8 @@ pub struct Data {
     birth_stats: BTreeMap<u64, f32>,
     biomes: BTreeMap<Biome, BiomeMobs>,
     props: Props,
-    pub(crate) tiers: Tiers,
-    chest_rarity: Vec<i64>,
+    boss_moves: BossMoves,
+    tuning: Tuning,
 }
 
 /// Why data files were refused: the file, and what is wrong (serde gives the line and column).
@@ -106,6 +368,7 @@ pub struct DataError(String);
 #[serde(deny_unknown_fields)]
 struct MobsFile {
     defaults: Defaults,
+    boss_moves: BossMoves,
     roster: Vec<Row>,
 }
 
@@ -146,13 +409,6 @@ struct BiomeRow {
     dungeon_mob: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TuningFile {
-    tiers: Tiers,
-    chest_rarity: Vec<String>,
-}
-
 const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
 const BIOMES_YAML: &str = include_str!("../../../data/biomes.yaml");
 const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
@@ -177,9 +433,13 @@ impl Data {
     /// A [`DataError`] naming the file: a text that does not parse, a name that resolves to
     /// nothing, or a number that is not above 0.
     pub fn parse(mobs: &str, biomes: &str, tuning: &str) -> Result<Self, DataError> {
+        let (mobs_text, tuning_text) = (mobs, tuning);
         let mobs: MobsFile = read("mobs.yaml", mobs)?;
         let biomes: BiomesFile = read("biomes.yaml", biomes)?;
-        let tuning: TuningFile = read("tuning.yaml", tuning)?;
+        let mut tuning: Tuning = read("tuning.yaml", tuning)?;
+        let moves: serde_norway::Value = read("mobs.yaml", mobs_text)?;
+        above_zero_all("mobs.yaml", "boss_moves", &moves["boss_moves"])?;
+        above_zero_all("tuning.yaml", "", &read("tuning.yaml", tuning_text)?)?;
         let defaults = mobs.defaults;
         let roster: Vec<Mob> = mobs
             .roster
@@ -217,31 +477,27 @@ impl Data {
         if let Some(name) = rows.keys().next() {
             return Err(DataError(format!("biomes.yaml: {name} is not a biome")));
         }
-        let chest_rarity = tuning
-            .chest_rarity
-            .iter()
-            .map(|name| {
-                let found = item_rarity::ALL.iter().find(|(_, known)| known == name);
-                found
-                    .map(|(value, _)| *value)
-                    .ok_or_else(|| DataError(format!("tuning.yaml: {name} is not a rarity")))
-            })
-            .collect::<Result<_, _>>()?;
+        let speed = defaults.birth_stats.get(&(MOVEMENT_SPEED as u64));
+        tuning.ai.speed = *speed.ok_or_else(|| {
+            DataError("mobs.yaml: defaults.birth_stats.8 (MovementSpeed) is missing".to_owned())
+        })?;
         let data = Self {
             mobs: roster,
             mob_health: defaults.health,
             birth_stats: defaults.birth_stats,
             biomes: by_biome,
             props: biomes.props,
-            tiers: tuning.tiers,
-            chest_rarity,
+            boss_moves: mobs.boss_moves,
+            tuning,
         };
         data.check()?;
         Ok(data)
     }
 
     /// The first problem: a mob name `!spawn` could not take or that comes twice, a number not
-    /// above 0, a birth stat the client lacks or that is the health, or no chest rarity.
+    /// above 0, a birth stat the client lacks or that is the health, a player's base stat the
+    /// client lacks, an aggro that reaches past the spawn's clear ground, no `!spawn` offset, or no
+    /// chest rarity.
     fn check(&self) -> Result<(), DataError> {
         let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         for (index, mob) in self.mobs.iter().enumerate() {
@@ -276,24 +532,25 @@ impl Data {
             }
             above_zero("mobs.yaml", &key, f64::from(value))?;
         }
+        let tuning = &self.tuning;
+        let stats = &tuning.player.base_stats;
+        if let Some(stat) = stats.keys().find(|&&stat| stat >= STAT_COUNT as u64) {
+            let what = format!("tuning.yaml: player.base_stats.{stat} is not a stat");
+            return Err(DataError(what));
+        }
+        if tuning.ai.aggro_radius >= SPAWN_CLEAR {
+            let what =
+                format!("tuning.yaml: ai.aggro_radius is not below SPAWN_CLEAR ({SPAWN_CLEAR})");
+            return Err(DataError(what));
+        }
         let chest_per_hit = f64::from(self.props.chest_per_hit);
         above_zero("biomes.yaml", "props.chest_per_hit", chest_per_hit)?;
-        let tiers = &self.tiers;
-        for (key, value) in [
-            ("tiers.top_level", f64::from(tiers.top_level)),
-            ("tiers.physical", tiers.physical),
-            ("tiers.swing_step", tiers.swing_step),
-            ("tiers.normal.health", tiers.normal.health),
-            ("tiers.normal.swing", tiers.normal.swing),
-            ("tiers.elite.health", tiers.elite.health),
-            ("tiers.elite.swing", tiers.elite.swing),
-            ("tiers.boss.health", tiers.boss.health),
-            ("tiers.boss.swing", tiers.boss.swing),
-        ] {
-            above_zero("tuning.yaml", key, value)?;
-        }
-        if self.chest_rarity.is_empty() {
-            return Err(DataError("tuning.yaml: chest_rarity is empty".to_owned()));
+        let empty = [
+            ("admin_spawn.offsets", tuning.admin_spawn.offsets.is_empty()),
+            ("chest_rarity", tuning.chest_rarity.is_empty()),
+        ];
+        if let Some((key, _)) = empty.iter().find(|(_, empty)| *empty) {
+            return Err(DataError(format!("tuning.yaml: {key} is empty")));
         }
         Ok(())
     }
@@ -350,6 +607,30 @@ impl Data {
         }
     }
 
+    /// A boss's moves beside its basic attack.
+    #[must_use]
+    pub fn boss_moves(&self) -> &BossMoves {
+        &self.boss_moves
+    }
+
+    /// How strong and how quick things are (tuning.yaml).
+    #[must_use]
+    pub fn tuning(&self) -> &Tuning {
+        &self.tuning
+    }
+
+    /// troved's base stats of a player when no base-stats file is given: the client's constructor
+    /// array ([`crate::stats::client_base_stats`]) with tuning.yaml's player base stats over it.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // below STAT_COUNT, checked at the load
+    pub fn player_base_stats(&self) -> [f32; STAT_COUNT] {
+        let mut base = crate::stats::client_base_stats();
+        for (&stat, &value) in &self.tuning.player.base_stats {
+            base[stat as usize] = value;
+        }
+        base
+    }
+
     /// What one hit takes from a dungeon's chest.
     #[must_use]
     pub fn chest_per_hit(&self) -> u8 {
@@ -360,8 +641,40 @@ impl Data {
     /// ([`item_rarity`]).
     #[must_use]
     pub fn chest_rarity(&self, level: u8) -> i64 {
-        let last = self.chest_rarity.len() - 1;
-        self.chest_rarity[usize::from(level).min(last)]
+        let rarity = &self.tuning.chest_rarity;
+        rarity[usize::from(level).min(rarity.len() - 1)]
+    }
+}
+
+/// The first number of a file's `value`, at `key`, that is not above 0, but for the places
+/// (tuning.yaml's `admin_spawn.offsets` and `allies.beside`), which may be any, and the player's
+/// base stats, which may be 0 as the client's constructor array's are.
+fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<(), DataError> {
+    use serde_norway::Value;
+    match value {
+        Value::Number(number) => above_zero(file, key, number.as_f64().unwrap_or(0.0)),
+        Value::Sequence(items) => items
+            .iter()
+            .try_for_each(|item| above_zero_all(file, key, item)),
+        Value::Mapping(map) => map.iter().try_for_each(|(name, item)| {
+            let name = match name {
+                Value::String(name) => name.clone(),
+                Value::Number(number) => number.to_string(),
+                _ => String::new(),
+            };
+            let key = if key.is_empty() {
+                name
+            } else {
+                format!("{key}.{name}")
+            };
+            if ["admin_spawn.offsets", "allies.beside", "player.base_stats"].contains(&key.as_str())
+            {
+                Ok(())
+            } else {
+                above_zero_all(file, &key, item)
+            }
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -375,6 +688,22 @@ fn above_zero(file: &str, key: &str, value: f64) -> Result<(), DataError> {
 
 fn read<T: DeserializeOwned>(file: &str, text: &str) -> Result<T, DataError> {
     serde_norway::from_str(text).map_err(|error| DataError(format!("{file}: {error}")))
+}
+
+/// Rarity names, each resolved to its value ([`item_rarity`]).
+fn rarities<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<i64>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    let value = |name: &String| {
+        let found = item_rarity::ALL.iter().find(|(_, known)| known == name);
+        let refused = || serde::de::Error::custom(format!("{name} is not a rarity"));
+        found.map(|(value, _)| *value).ok_or_else(refused)
+    };
+    names.iter().map(value).collect()
+}
+
+/// A duration written as whole milliseconds, a `*_ms` key.
+fn millis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    u64::deserialize(deserializer).map(Duration::from_millis)
 }
 
 /// A map that refuses a key written twice; serde would keep the last one without a word.
@@ -434,5 +763,8 @@ mod tests {
         let twice = MOBS_YAML.replacen("    6: 5.0", "    8: 5.0", 1);
         let refused = Data::parse(&twice, BIOMES_YAML, TUNING_YAML).unwrap_err();
         assert!(refused.0.contains("8 comes twice"), "{refused}");
+        let none = TUNING_YAML.replacen("awake_cap: 40", "awake_cap: 0", 1);
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &none).unwrap_err();
+        assert_eq!(refused.0, "tuning.yaml: spawner.awake_cap is not above 0");
     }
 }

@@ -15,7 +15,7 @@ use trove_content::tables::{
 use trove_store::{Store, WorldKind};
 use trove_world::attack::{AttackReach, TRAMPLE};
 use trove_world::inventory::ContainerKind;
-use trove_world::wear::{BlockTool, REGROW_AFTER};
+use trove_world::wear::BlockTool;
 use trove_world::{
     Block, BlockCatalog, BlockPos, EntityId, Position, Rotation, SessionId, WorldContent,
     WorldEvent, WorldFactory, WorldSpec,
@@ -236,7 +236,7 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
         .attack_blocks(SessionId(1), stone, SHOT, now)
         .unwrap();
     assert_eq!(hits(&hit.events), [(BlockPos::new(44, 20, 44), 20, 200)]);
-    let regrown = t.registry.tick(now + REGROW_AFTER);
+    let regrown = t.registry.tick(now + tuning().wear.regrow_after);
     assert!(to(&regrown, 1).contains(&WorldEvent::BlockRegrown {
         pos: BlockPos::new(44, 20, 44),
         damage: 20

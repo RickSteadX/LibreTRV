@@ -9,10 +9,14 @@ defaults:
     0: 6.0                                    # PhysicalDamage; OBSERVED: S1's births
     1: 6.0                                    # SpellDamage; OBSERVED
     6: 5.0                                    # Stability; OBSERVED
-    8: 68.0                                   # MovementSpeed; OBSERVED
+    8: 68.0                                   # MovementSpeed; OBSERVED; x 0.1 the chase speed, blocks a second
     12: 0.95                                  # a damage modifier; OBSERVED
     18: 100.0                                 # CooldownSpeed; OBSERVED
     27: 1.0                                   # ShootProjectileSpeedMultiplier; OBSERVED
+# A boss's moves beside its basic attack: reach, area, delay and, where the install gives no damage, power.
+boss_moves:
+  strong: {reach: 3.5, area: 4.5, delay_ms: 900, power: 2.0}    # ours: a slam, a wind-up punch
+  thrown: {reach: 14.0, area: 3.0, delay_ms: 1200, power: 1.5}  # ours: a spike bomb, where the target stood
 roster:
   - {name: fae, prefab: npc/fae_shadow_mwarrior}               # OBSERVED: the hub's fae
   - {name: spider, prefab: npc/spider_brown}                   # OBSERVED: S1's cave spider

@@ -618,7 +618,8 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
     // Made-up maxima: the default seed's, and one the host names.
     t.join(1, alice);
-    let full = Health::full(trove_world::provisional::DEFAULT_MAX_HEALTH);
+    let base = trove_world::data::Data::builtin().player_base_stats();
+    let full = Health::full(f64::from(base[trove_world::stats::MAX_HEALTH]));
     assert_eq!(t.registry.player_health(SessionId(1)), Some(full));
     t.registry
         .join_hub(
@@ -667,7 +668,7 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
     let hurt = Health {
         now: after,
         max: 250.0,
-        regen_at: Some(at + trove_world::combat::REGEN_PERIOD),
+        regen_at: Some(at + crate::common::tuning().combat.regen_period),
     };
     assert_eq!(after, 200.0);
     assert_eq!(t.registry.player_health(SessionId(2)), Some(hurt));

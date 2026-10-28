@@ -2,75 +2,48 @@
 //! its boss, and the chest and completion portal its boss leaves. All of it is ours until a
 //! capture shows a dungeon's run (docs/worlds-plan.md section 4, steps 3 and 4).
 //!
-//! - A dungeon wakes when a living player comes within [`WAKE_REACH`] blocks of its pieces
+//! - A dungeon wakes when a living player comes within `wake_reach` blocks of its pieces
 //!   ([`crate::AdventureGround::dungeons_covering`]): its boss stands at its boss spot (the first
-//!   [`Spot::Boss`], or a lair's first [`Spot::Quest`]), up to [`RUN_ELITES`] elites at its other
-//!   quest spots and up to [`RUN_ENEMIES`] mobs spread over its enemy spots, of its biome's kinds
+//!   [`Spot::Boss`], or a lair's first [`Spot::Quest`]), up to `elites` elites at its other
+//!   quest spots and up to `enemies` mobs spread over its enemy spots, of its biome's kinds
 //!   (data/biomes.yaml) with the world's tier's stats ([`crate::mobs::TierStats::of`]). A
 //!   cleared dungeon wakes without its boss.
 //! - When its boss dies the dungeon is cleared: a chest ([`Prop::Chest`]) appears where the boss
 //!   fell and a completion portal ([`Prop::Completion`]) at each completion spot, at most
-//!   [`RUN_PORTALS`], or beside the chest when it has none. It stays cleared while the world is
+//!   `portals`, or beside the chest when it has none. It stays cleared while the world is
 //!   loaded.
 //! - The chest breaks: each strike that reaches it takes biomes.yaml's `chest_per_hit` (1) of its
 //!   [`CHEST_HEALTH`], whatever its damage, and at 0 it plays its death and goes
-//!   [`BREAK_REMOVAL`] later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits, its
+//!   `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits, its
 //!   removal 74 ms after the last). Its loot falls for the player who broke it
 //!   ([`crate::drops::of_chest`]).
 //! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) stand while it is awake. Its tag-7
 //!   spots pair in order of height, the highest two, then the next two; each end of a pair takes
-//!   a player within [`PORTAL_REACH`] who uses it to the other (ours: 100 of the owner's 172
+//!   a player within `portal_reach` who uses it to the other (ours: 100 of the owner's 172
 //!   assembled layouts hold exactly two tag-7 spots, most one above the other, OBSERVED; that
 //!   they pair so is INFERRED, the PS4 stub's "teleporter pair").
 //! - A completion portal is the "Dungeon Exit Portal": "Press `[HK:Loot]` to teleport to the start
 //!   of this dungeon" (FACT, the install's text for its sign). Its use takes the player to the
 //!   dungeon's start ([`start_of`]).
-//! - When no living player has been within [`WAKE_REACH`] of it for [`SLEEP_AFTER`], it sleeps:
+//! - When no living player has been within `wake_reach` of it for `sleep_after`, it sleeps:
 //!   its mobs and props go.
 //!
-//! The dungeons are looked at every [`CHECK_EVERY`], not every tick.
+//! The dungeons are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::data::Dungeons;
 use crate::dungeons::{PlacedDungeon, Spot};
 use crate::events::EntityId;
 use crate::worlds::Biome;
-
-/// How near a dungeon's pieces a player wakes it, in blocks (ours).
-pub const WAKE_REACH: i32 = 32;
-
-/// How long a dungeon no player is near stays awake (ours).
-pub const SLEEP_AFTER: Duration = Duration::from_secs(60);
-
-/// How often the dungeons are looked at (ours).
-pub const CHECK_EVERY: Duration = Duration::from_millis(500);
-
-/// The most mobs at a dungeon's enemy spots (ours; a world keeps [`crate::mobs::MAX_WORLD_MOBS`]).
-pub const RUN_ENEMIES: usize = 8;
-
-/// The most elites at a dungeon's other quest spots (ours).
-pub const RUN_ELITES: usize = 2;
-
-/// The most completion portals a cleared dungeon shows (ours; S1's lair showed 2, OBSERVED).
-pub const RUN_PORTALS: usize = 2;
 
 /// A chest's health: the hits it takes (FACT, its prefab's stat 2 is 3; OBSERVED, S1's chest
 /// spawned with health 3 and broke at the third hit). Its prefab's own current health is -1, so a
 /// spawn without one shows a dead chest, which the client does not draw (FACT, the prefab's 0x02
 /// field 22; OBSERVED on rig 2, 2026-10-27).
 pub const CHEST_HEALTH: u8 = 3;
-
-/// How long after its last hit a broken chest goes (OBSERVED: 74 ms in S1).
-pub const BREAK_REMOVAL: Duration = Duration::from_millis(80);
-
-/// How near a completion portal a player uses it, in blocks (ours: the reach of a loot cube,
-/// [`crate::loot::LOOT_REACH`], as both answer the Loot key).
-pub const PORTAL_REACH: f32 = 6.0;
-
-/// The most teleporter pairs a dungeon shows (ours).
-pub const MAX_TELEPORTERS: usize = 4;
 
 /// How long after their births a dungeon's mobs are activated (OBSERVED: 40 ms after `!spawn`'s
 /// official births, docs/flows.md section 4).
@@ -121,9 +94,9 @@ pub struct Roster {
 }
 
 impl Roster {
-    /// The roster of `dungeon` (module docs).
+    /// The roster of `dungeon` within the caps of `dungeons` (module docs).
     #[must_use]
-    pub fn of(dungeon: &PlacedDungeon) -> Self {
+    pub fn of(dungeon: &PlacedDungeon, dungeons: &Dungeons) -> Self {
         let spots = dungeon.spots();
         let of = |spot: Spot| -> Vec<[i32; 3]> {
             spots
@@ -138,20 +111,20 @@ impl Roster {
             None if quests.is_empty() => None,
             None => Some(quests.remove(0)),
         };
-        quests.truncate(RUN_ELITES);
+        quests.truncate(dungeons.elites);
         let all = of(Spot::Enemy);
         // Spread over the dungeon's spots in their order.
-        let n = all.len().min(RUN_ENEMIES);
+        let n = all.len().min(dungeons.enemies);
         let enemies = (0..n).map(|i| all[i * all.len() / n]).collect();
         let mut completions = of(Spot::Completion);
-        completions.truncate(RUN_PORTALS);
+        completions.truncate(dungeons.portals);
         let mut ends = of(Spot::Teleporter);
         ends.sort_by_key(|at| (std::cmp::Reverse(at[1]), at[0], at[2]));
         let teleporters = ends
             .as_chunks::<2>()
             .0
             .iter()
-            .take(MAX_TELEPORTERS)
+            .take(dungeons.teleporters)
             .map(|&[a, b]| (a, b))
             .collect();
         Self {
@@ -292,6 +265,10 @@ mod tests {
         PlacedDungeon::new(Arc::new(kit), layout, [100, 70, -50])
     }
 
+    fn caps() -> &'static Dungeons {
+        &crate::data::Data::builtin().tuning().dungeons
+    }
+
     #[test]
     fn a_roster_takes_the_boss_elites_and_spread_enemies() {
         let mut tags = vec![
@@ -302,20 +279,23 @@ mod tests {
             (8, [5, 1, 0]),
         ];
         tags.extend((0..20).map(|i| (1, [i - 10, 1, 7])));
-        let roster = Roster::of(&dungeon(&tags));
+        let roster = Roster::of(&dungeon(&tags), caps());
         assert_eq!(roster.boss, Some([100, 71, -50]));
         assert_eq!(roster.elites, [[101, 71, -50], [102, 71, -50]]);
-        assert_eq!(roster.enemies.len(), RUN_ENEMIES);
+        assert_eq!(roster.enemies.len(), caps().enemies);
         assert_eq!(roster.enemies[0], [90, 71, -43]);
         assert_eq!(roster.enemies[1], [92, 71, -43]);
         assert_eq!(roster.completions, [[105, 71, -50]]);
         // A lair's boss is its first quest spot.
-        let roster = Roster::of(&dungeon(&[(3, [1, 1, 1]), (3, [2, 1, 1]), (1, [0, 1, 4])]));
+        let roster = Roster::of(
+            &dungeon(&[(3, [1, 1, 1]), (3, [2, 1, 1]), (1, [0, 1, 4])]),
+            caps(),
+        );
         assert_eq!(roster.boss, Some([101, 71, -49]));
         assert_eq!(roster.elites, [[102, 71, -49]]);
         assert_eq!(roster.enemies, [[100, 71, -46]]);
         // None: no boss.
-        assert_eq!(Roster::of(&dungeon(&[(1, [0, 1, 0])])).boss, None);
+        assert_eq!(Roster::of(&dungeon(&[(1, [0, 1, 0])]), caps()).boss, None);
     }
 
     #[test]
@@ -327,7 +307,7 @@ mod tests {
             (7, [1, 20, 0]),
             (7, [2, 0, 0]),
         ];
-        let roster = Roster::of(&dungeon(&tags));
+        let roster = Roster::of(&dungeon(&tags), caps());
         assert_eq!(
             roster.teleporters,
             [

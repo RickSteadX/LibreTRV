@@ -902,11 +902,12 @@ fn adventure_of(
     Ok((ground, cleared))
 }
 
-/// A placed dungeon as `world.dungeons` and `world.zone` show it.
+/// A placed dungeon as `world.dungeons` and `world.zone` show it, its boss by `tuning`.
 fn dungeon_summary(
     ground: &trove_world::AdventureGround,
     dungeon: &trove_world::dungeons::PlacedDungeon,
     cleared: &[[i32; 3]],
+    tuning: &trove_world::data::Dungeons,
 ) -> trove_admin::results::DungeonSummary {
     use trove_world::dungeon_runs::{Roster, start_of};
     let origin = dungeon.origin;
@@ -929,7 +930,7 @@ fn dungeon_summary(
         biome: biome.to_owned(),
         origin,
         start: start_of(dungeon),
-        boss: Roster::of(dungeon).boss,
+        boss: Roster::of(dungeon, tuning).boss,
         span: [low[0], low[1], high[0], high[1]],
         placed_by_admin: ground.placed_kits().keys().any(|hex| {
             ground
@@ -1140,6 +1141,7 @@ impl Backend {
                     .world(move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let (ground, cleared) = adventure_of(host, world.id)?;
+                        let tuning = host.registry().content().data.tuning().dungeons;
                         let summary = summary_on_host(store, host, &world)?
                             .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
                         let (x, z) = (params.x, params.z);
@@ -1147,7 +1149,7 @@ impl Backend {
                         let dungeon = ground
                             .dungeons_covering(x, z, 0)
                             .first()
-                            .map(|dungeon| dungeon_summary(&ground, dungeon, &cleared));
+                            .map(|dungeon| dungeon_summary(&ground, dungeon, &cleared, &tuning));
                         Ok(trove_admin::results::ZoneReport {
                             world: summary,
                             at: [x, z],
@@ -1167,12 +1169,15 @@ impl Backend {
                     .world(move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let (ground, cleared) = adventure_of(host, world.id)?;
+                        let tuning = host.registry().content().data.tuning().dungeons;
                         let summary = summary_on_host(store, host, &world)?
                             .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
                         let mut dungeons: Vec<_> = ground
                             .mapped_dungeons()
                             .iter()
-                            .map(|(_, dungeon)| dungeon_summary(&ground, dungeon, &cleared))
+                            .map(|(_, dungeon)| {
+                                dungeon_summary(&ground, dungeon, &cleared, &tuning)
+                            })
                             .collect();
                         dungeons.sort_by_key(|dungeon| dungeon.origin);
                         Ok(trove_admin::results::DungeonList {
@@ -1191,7 +1196,8 @@ impl Backend {
                             host.place_dungeon(store, actor, world.id, &params.kit, params.at)?;
                         let summary = summary_on_host(store, host, &hosted.world)?
                             .ok_or_else(|| JobError::Refused("not a listed world".into()))?;
-                        let mut placed = dungeon_summary(&ground, &dungeon, &[]);
+                        let tuning = host.registry().content().data.tuning().dungeons;
+                        let mut placed = dungeon_summary(&ground, &dungeon, &[], &tuning);
                         placed.placed_by_admin = true;
                         Ok((hosted, summary, placed))
                     })
@@ -1617,9 +1623,11 @@ impl Backend {
                     .map(|(_, mob)| mob.name.clone())
                     .collect(),
                 available: self.shared.mobs.is_some(),
-                spawn_max: u32::try_from(crate::chat::MAX_SPAWN_COUNT)
-                    .unwrap_or(trove_admin::MOB_SPAWN_MAX)
-                    .min(trove_admin::MOB_SPAWN_MAX),
+                spawn_max: u32::try_from(crate::chat::max_spawn_count(
+                    &self.shared.world_content.data,
+                ))
+                .unwrap_or(trove_admin::MOB_SPAWN_MAX)
+                .min(trove_admin::MOB_SPAWN_MAX),
             }),
             Request::MobSpawn(params) => self.mob_spawn(actor, params).await,
             Request::MobDespawn(params) => self.mob_despawn(actor, params.account).await,

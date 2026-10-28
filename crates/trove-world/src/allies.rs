@@ -10,36 +10,19 @@
 //! OBSERVED in S1 (147 ally NPCs): the official server moved allies as it moved mobs, with
 //! `SetVelocity`, `SetRotationLocal` and transform updates, and their team 0x0C named their
 //! player. How it moved them is not in a capture: the follow here is ours with the PS4 stub's
-//! numbers (STUB: about [`FOLLOW_SPEED`] blocks a second, keeping 1 to 4 blocks away). At each
-//! tick ([`crate::Registry::tick`]) an ally farther than [`START_AFTER`] from its player sets off
-//! towards it at [`FOLLOW_SPEED`] on the ground plane at its player's height, turns when its
-//! player moved off its line, stops within [`KEEP_NEAR`], and one farther than [`CATCH_UP`] (a
-//! teleport, a fast mount) is put back beside it at once; each start, turn and stop is a
-//! [`WorldEvent::AllyMoved`] to every player present. Allies do not fight yet; the hit formula
-//! takes the owner's stats for one (`crate::combat`, FACT `FUN_140765e60`).
+//! numbers (STUB: about `follow_speed` blocks a second, keeping 1 to 4 blocks away;
+//! data/tuning.yaml's `allies`). At each tick ([`crate::Registry::tick`]) an ally farther than
+//! `start_after` from its player sets off towards it at `follow_speed` on the ground plane at its
+//! player's height, turns when its player moved off its line, stops within `keep_near`, and one
+//! farther than `catch_up` (a teleport, a fast mount) is put back beside it at once; each start,
+//! turn and stop is a [`WorldEvent::AllyMoved`] to every player present. Allies do not fight yet;
+//! the hit formula takes the owner's stats for one (`crate::combat`, FACT `FUN_140765e60`).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use crate::data;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
-
-/// How fast an ally follows, in blocks a second (STUB, docs/research/gear-items.md section 6.3).
-pub const FOLLOW_SPEED: f32 = 9.5;
-
-/// An ally this near its player stops, in blocks on the ground plane (STUB: 1 to 4 away).
-pub const KEEP_NEAR: f32 = 2.0;
-
-/// An ally farther than this from its player sets off after it, in blocks (STUB).
-pub const START_AFTER: f32 = 4.0;
-
-/// An ally farther than this from its player is put back beside it at once, in blocks; ours.
-pub const CATCH_UP: f32 = 24.0;
-
-/// Where an ally is put beside its player, on the ground plane; ours.
-pub const BESIDE: [f32; 2] = [1.5, 0.0];
-
-/// A turn smaller than this, in radians, keeps an ally's heading; ours.
-const TURN: f32 = 0.35;
 
 /// An ally as the players see it.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,17 +78,26 @@ impl Ally {
 }
 
 /// The allies of one world, by their players' sessions (crate::instance keeps them).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Allies {
     by_owner: BTreeMap<SessionId, Ally>,
+    tuning: data::Allies,
 }
 
-/// Where an ally stands beside a player at `at`.
-fn beside(at: [f32; 3]) -> [f32; 3] {
-    [at[0] + BESIDE[0], at[1], at[2] + BESIDE[1]]
+/// Where an ally stands beside a player at `at`, `by` off it on the ground plane.
+fn beside(at: [f32; 3], by: [f32; 2]) -> [f32; 3] {
+    [at[0] + by[0], at[1], at[2] + by[1]]
 }
 
 impl Allies {
+    /// No allies yet, following by `tuning`.
+    pub(crate) fn new(tuning: data::Allies) -> Self {
+        Self {
+            by_owner: BTreeMap::new(),
+            tuning,
+        }
+    }
+
     /// `session`'s ally becomes `ally` (`None`: none) at `now`, its player at `at`: the old one's
     /// [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`] beside it.
     pub(crate) fn set(
@@ -121,7 +113,7 @@ impl Allies {
                 ally: entity,
                 owner,
                 npc,
-                position: beside(at),
+                position: beside(at, self.tuning.beside),
                 velocity: [0.0; 3],
                 yaw: 0.0,
             };
@@ -168,6 +160,7 @@ impl Allies {
         present: &[SessionId],
     ) -> Vec<Outgoing> {
         let mut changed = Vec::new();
+        let tuning = self.tuning;
         for (session, ally) in &mut self.by_owner {
             let Some(target) = players(*session) else {
                 continue;
@@ -178,16 +171,17 @@ impl Allies {
             if !away.is_finite() {
                 continue;
             }
-            if away > CATCH_UP {
-                changed.push(ally.go(now, Some(beside(target)), [0.0; 3]));
-            } else if away > START_AFTER || (ally.moving() && away > KEEP_NEAR) {
-                let velocity = [dx / away * FOLLOW_SPEED, 0.0, dz / away * FOLLOW_SPEED];
+            if away > tuning.catch_up {
+                changed.push(ally.go(now, Some(beside(target, tuning.beside)), [0.0; 3]));
+            } else if away > tuning.start_after || (ally.moving() && away > tuning.keep_near) {
+                let speed = tuning.follow_speed;
+                let velocity = [dx / away * speed, 0.0, dz / away * speed];
                 let heading = velocity[0].atan2(velocity[2]);
                 let turned = (heading - ally.view.yaw + std::f32::consts::PI)
                     .rem_euclid(std::f32::consts::TAU)
                     - std::f32::consts::PI;
                 let off_height = (here[1] - target[1]).abs() > 0.5;
-                if !ally.moving() || turned.abs() > TURN || off_height {
+                if !ally.moving() || turned.abs() > tuning.turn || off_height {
                     let from = [here[0], target[1], here[2]];
                     changed.push(ally.go(now, Some(from), velocity));
                 }
@@ -260,7 +254,8 @@ mod tests {
 
     #[test]
     fn an_ally_comes_beside_its_player_follows_it_stops_and_catches_up() {
-        let mut allies = Allies::default();
+        let tuning = data::Data::builtin().tuning().allies;
+        let mut allies = Allies::new(tuning);
         let now = Instant::now();
         let alice = SessionId(1);
         let spawned = allies.set(
@@ -276,7 +271,7 @@ mod tests {
         // Standing near: nothing to do.
         let still = |_: SessionId| Some([10.0, 40.0, 10.0]);
         assert!(allies.tick(now, &still, &[alice]).is_empty());
-        // The player walks ten blocks along +z: the ally sets off towards it at FOLLOW_SPEED.
+        // The player walks ten blocks along +z: the ally sets off towards it at its follow speed.
         let walked = |_: SessionId| Some([10.0, 40.0, 20.0]);
         let set_off = allies.tick(now, &walked, &[alice, SessionId(2)]);
         assert_eq!(set_off.len(), 2, "both players told");
@@ -284,8 +279,8 @@ mod tests {
             panic!("a move");
         };
         let speed = velocity[0].hypot(velocity[2]);
-        assert!((speed - FOLLOW_SPEED).abs() < 1e-3, "{speed}");
-        // On its way the same heading is not told again; within KEEP_NEAR it stops.
+        assert!((speed - tuning.follow_speed).abs() < 1e-3, "{speed}");
+        // On its way the same heading is not told again; within its keep-near it stops.
         assert!(
             allies
                 .tick(now + Duration::from_millis(300), &walked, &[alice])

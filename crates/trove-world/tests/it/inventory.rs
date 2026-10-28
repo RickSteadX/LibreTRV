@@ -488,7 +488,7 @@ fn loot_all_takes_gear_from_the_loot_all_rarity_up_and_waiting_cubes_go_in_time(
         .unwrap()
         .waiting[0]
         .cube;
-    let lifetime = trove_world::loot::LOOT_LIFETIME;
+    let lifetime = crate::common::tuning().loot.lifetime;
     assert!(
         !t.registry
             .tick(now + lifetime / 2)

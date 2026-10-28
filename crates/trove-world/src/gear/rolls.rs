@@ -15,17 +15,18 @@
 //! | The level | 0 to 5 at every rarity |
 //! | The look | a dropped piece's from the loot pool of its item type, every official piece carrying it in 0x1BA; troved draws one for a loot piece when it is given the pool's looks (`gear grant --random`), and a piece the admin names keeps its own |
 //!
-//! The values are troved's (the owner's decision 4, [`RANGES`]): a stat's tier-1 value, raised by
-//! each tier (the rarity + 1) and each level (10 % a level), the top of its range; a roll lands in
-//! the top tenth. Within a group the stats are drawn alike (INFERRED: the counts were uneven, and
-//! the official weights are on the official server). What the admin gives is taken, checked
-//! against these rules ([`PieceRefusal`]); the rest is rolled.
+//! The values are troved's (the owner's decision 4, data/tuning.yaml's `gear`): a stat's tier-1
+//! value, raised by each tier (the rarity + 1) and each level (10 % a level), the top of its range;
+//! a roll lands in the top tenth. Within a group the stats are drawn alike (INFERRED: the counts
+//! were uneven, and the official weights are on the official server). What the admin gives is
+//! taken, checked against these rules ([`PieceRefusal`]); the rest is rolled.
 
 use std::fmt;
 
 use trove_content::tables::{Appearance, ItemDef, Modifier, StatRoll, item_rarity, item_type};
 
 use crate::WorldContent;
+use crate::data::Gear;
 use crate::inventory::GearData;
 use crate::stats::op;
 
@@ -145,32 +146,8 @@ pub const STAT_NAMES: [(StatKind, &str); 15] = [
     (LIGHT, "light"),
 ];
 
-/// troved's range of a rolled stat (module docs): its value at the rarity's tier 1, which each
-/// tier (the rarity + 1) and each level (10 % a level) raise. Ours; the official values are on
-/// the official server.
-pub const RANGES: [(StatKind, f32); 15] = [
-    (PHYSICAL_DAMAGE, 20.0),
-    (MAGIC_DAMAGE, 20.0),
-    (MAXIMUM_HEALTH, 100.0),
-    (MAXIMUM_HEALTH_PERCENT, 0.01),
-    (HEALTH_REGEN, 5.0),
-    (ENERGY_REGEN, 1.0),
-    (STABILITY, 2.0),
-    (CRITICAL_HIT, 0.2),
-    (MOVEMENT_SPEED, 0.5),
-    (JUMP, 0.2),
-    (MAGIC_FIND, 5.0),
-    (LASERMANCY, 1.0),
-    (ATTACK_SPEED, 1.0),
-    (CRITICAL_DAMAGE, 1.0),
-    (LIGHT, 5.0),
-];
-
-/// The tier-1 value of a stat without a range of its own ([`RANGES`]).
+/// The tier-1 value of a stat without a range of its own (tuning.yaml's gear `ranges`).
 const DEFAULT_UNIT: f32 = 1.0;
-
-/// Where a roll lands in its range: its top tenth (module docs).
-const ROLL_FLOOR: f32 = 0.9;
 
 /// The most secondary stats a piece holds (FACT, `FUN_14078a5e0` case 0).
 pub const SECONDARIES_MAX: usize = 3;
@@ -358,11 +335,12 @@ impl WorldContent {
     }
 }
 
-/// troved's range of `kind` at `rarity` and `level` (module docs): where a roll lands, the top
-/// tenth up to the top.
+/// troved's range of `kind` at `rarity` and `level` (module docs) by `tuning`'s ranges: where a
+/// roll lands, from its roll floor (the top tenth) up to the top.
 #[must_use]
-pub fn range(kind: StatKind, rarity: i64, level: i64) -> (f32, f32) {
-    let unit = RANGES
+pub fn range(kind: StatKind, rarity: i64, level: i64, tuning: &Gear) -> (f32, f32) {
+    let unit = tuning
+        .ranges
         .iter()
         .find(|(known, _)| *known == kind)
         .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
@@ -370,7 +348,7 @@ pub fn range(kind: StatKind, rarity: i64, level: i64) -> (f32, f32) {
     #[allow(clippy::cast_precision_loss)]
     let scale = ((rarity.max(0) + 1) * (10 + level.clamp(0, LEVEL_MAX))) as f32;
     let top = unit * scale / 10.0;
-    (top * ROLL_FLOOR, top)
+    (top * tuning.roll_floor, top)
 }
 
 /// A stat the admin gives: its kind and, when given, its amount.
@@ -462,6 +440,7 @@ pub enum PieceRefusal {
 
 /// A piece of `def` made by `spec`, what it leaves out rolled from `seed` by the rules (module
 /// docs); a loot piece without a look given takes one of `looks`, the styles of its item type.
+/// Its stats' ranges are `tuning`'s.
 ///
 /// # Errors
 ///
@@ -471,6 +450,7 @@ pub fn make(
     spec: &PieceSpec,
     looks: &[Appearance],
     seed: u64,
+    tuning: &Gear,
 ) -> Result<GearData, PieceRefusal> {
     let gear = def.gear.as_ref().ok_or(PieceRefusal::NotGear)?;
     let mut dice = Dice(seed);
@@ -491,7 +471,7 @@ pub fn make(
     let kinds = kinds_of(def, gear, rarity, spec, &mut dice)?;
     let mut rolls = Vec::with_capacity(kinds.len());
     for kind in &kinds {
-        let (low, high) = range(*kind, rarity, level);
+        let (low, high) = range(*kind, rarity, level, tuning);
         let value = match spec.stats.iter().find(|given| given.kind == *kind) {
             Some(GivenStat {
                 amount: Some(amount),
@@ -542,13 +522,13 @@ pub fn make(
 /// A rolled piece of `def` at `rarity` and `level`, the rest rolled from `seed` (as [`make`]);
 /// `None` for an item that is no gear or values the rules refuse.
 #[must_use]
-pub fn roll(def: &ItemDef, rarity: i64, level: i64, seed: u64) -> Option<GearData> {
+pub fn roll(def: &ItemDef, rarity: i64, level: i64, seed: u64, tuning: &Gear) -> Option<GearData> {
     let spec = PieceSpec {
         rarity: Some(rarity),
         level: Some(level.clamp(0, LEVEL_MAX)),
         ..PieceSpec::default()
     };
-    make(def, &spec, &[], seed).ok()
+    make(def, &spec, &[], seed, tuning).ok()
 }
 
 /// The modifier a roll gives: its value added to its stat, or its percent, with the `ModData`

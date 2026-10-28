@@ -62,10 +62,6 @@ pub const DEFAULT_CHUNK_EDGE: u32 = 16;
 /// `WORLD_LOCAL_PLAYER_LOADED` (docs/research/p1-message-layer.md, that message), so ids start at 1.
 pub const FIRST_ENTITY_ID: u64 = 1;
 
-/// A player's base maximum health when its host names none ([`crate::PlayerSeed::base_stats`]).
-/// Ours: troved names one for every player, the maximum its hub entry's players have.
-pub const DEFAULT_MAX_HEALTH: f64 = 1000.0;
-
 /// Radius, in blocks, within which a player's movement reaches other players of the same
 /// instance. Ours: the official server replicates players at any distance (S1, module docs).
 pub const DEFAULT_INTEREST_RADIUS: f32 = 128.0;

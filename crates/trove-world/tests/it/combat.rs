@@ -8,18 +8,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_store::WorldId;
-use trove_world::combat::{
-    ABILITY_FACTOR, MOB_HIT_SHARE, PLAYER_DAMAGE, REGEN_PERIOD, REMOVE_AFTER_DEATH, RESPAWN_DELAY,
-};
 use trove_world::mobs::TICK;
-use trove_world::progress::{KILL_XP, Progress};
-use trove_world::wear::REGROW_AFTER;
+use trove_world::progress::Progress;
 use trove_world::{
-    BlockPos, EntityId, HitKind, MobSeed, Position, RespawnRefusal, Rotation, SessionId, Strike,
-    WorldEvent,
+    BlockPos, EntityId, HitKind, Position, RespawnRefusal, Rotation, SessionId, Strike, WorldEvent,
 };
 
-use crate::common::{Harness, SURFACE, firefly_attack, install_root, recipients, server, to};
+use crate::common::{
+    Harness, SURFACE, firefly_attack, install_root, mob, recipients, server, to, tuning,
+};
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
 const HEALTH: f64 = 1100.0;
@@ -29,7 +26,7 @@ const HEALTH: f64 = 1100.0;
 fn fae_beside(t: &mut Harness, now: Instant) -> (EntityId, [f32; 3]) {
     let spawned = t
         .registry
-        .spawn_mobs(SessionId(1), MobSeed::new("fae", HEALTH), 1, now)
+        .spawn_mobs(SessionId(1), mob("fae", HEALTH), 1, now)
         .unwrap();
     (spawned.mobs[0].entity, spawned.mobs[0].position)
 }
@@ -51,6 +48,7 @@ fn everyone(_: EntityId) -> bool {
 
 #[test]
 fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
+    let (combat, kill) = (tuning().combat, tuning().xp.kill);
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -120,8 +118,8 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
                 [WorldEvent::ExperienceGained {
                     player: EntityId(1),
                     class: t.hub().player(SessionId(1)).unwrap().class,
-                    amount: KILL_XP,
-                    progress: Progress::at(1, KILL_XP),
+                    amount: kill,
+                    progress: Progress::at(1, kill),
                     levels: 0,
                 }]
             );
@@ -131,17 +129,17 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
                     .unwrap()
                     .into_values()
                     .collect::<Vec<_>>(),
-                [Progress::at(1, KILL_XP)]
+                [Progress::at(1, kill)]
             );
         } else {
             assert_eq!(told.len(), 1);
         }
         let factor = if kind == HitKind::Ability {
-            ABILITY_FACTOR
+            combat.ability_factor
         } else {
             1.0
         };
-        let base = PLAYER_DAMAGE * factor;
+        let base = combat.player_damage * factor;
         assert_eq!(amount, if critical { base * 1.5 } else { base });
         assert_eq!(health_after, (health - amount).max(0.0));
         // The first hit provokes it; it stood still, so it stops nowhere.
@@ -154,15 +152,16 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         }
         assert!(hits < 10, "{health} health left and still alive");
     }
-    // A dead mob takes no more hits and goes away REMOVE_AFTER_DEATH after the blow.
+    // A dead mob takes no more hits and goes away remove_after_death after the blow.
     let after = t
         .registry
         .strike(SessionId(1), Strike::Ability, None, now, &everyone)
         .unwrap();
     assert_eq!(after.hits, 0);
-    assert!(t.registry.tick(now + REMOVE_AFTER_DEATH / 2).is_empty());
+    let removal = combat.remove_after_death;
+    assert!(t.registry.tick(now + removal / 2).is_empty());
     assert_eq!(t.hub().mob_count(), 1, "dead, not yet gone");
-    let gone = t.registry.tick(now + REMOVE_AFTER_DEATH);
+    let gone = t.registry.tick(now + removal);
     for session in [1, 2] {
         assert_eq!(
             to(&gone, session),
@@ -191,6 +190,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
 
 #[test]
 fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
+    let combat = tuning().combat;
     let mut t = Harness::new();
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
     // Entities 1, 2 and 3, each with the default maximum of 1,000.
@@ -210,8 +210,8 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         .unwrap();
     assert_eq!((pve.hits, pve.events.len()), (0, 0));
 
-    // PvP on: the ability, which troved knows no damage of, costs Bob ABILITY_FACTOR times
-    // PLAYER_DAMAGE (Alice's base stats add no physical damage, nor a chance of a critical or a
+    // PvP on: the ability, which troved knows no damage of, costs Bob ability_factor times
+    // player_damage (Alice's base stats add no physical damage, nor a chance of a critical or a
     // double hit), and every player of the world is told.
     let hub = t.hub;
     t.registry
@@ -245,11 +245,11 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         (victim, attacker, kind, killed, critical),
         (EntityId(2), EntityId(1), HitKind::Ability, false, false)
     );
-    assert_eq!(amount, PLAYER_DAMAGE * ABILITY_FACTOR);
+    assert_eq!(amount, combat.player_damage * combat.ability_factor);
     assert_eq!(health_after, 1000.0 - amount);
     let bob_health = t.registry.player_health(SessionId(2)).unwrap();
     assert_eq!(bob_health.now, health_after);
-    assert_eq!(bob_health.regen_at, Some(now + REGEN_PERIOD));
+    assert_eq!(bob_health.regen_at, Some(now + combat.regen_period));
     // Carol stood within reach, unseen, and took nothing.
     let carol_health = t.registry.player_health(SessionId(3)).unwrap();
     assert_eq!(carol_health.now, carol_health.max);
@@ -310,15 +310,16 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         t.registry.respawn(SessionId(9)),
         Err(RespawnRefusal::NotInWorld)
     );
-    // RESPAWN_DELAY after his death the tick tells him alone that he may respawn, once.
-    let early = t.registry.tick(died_at + RESPAWN_DELAY - TICK);
+    // The respawn delay after his death the tick tells him alone that he may respawn, once.
+    let delay = combat.respawn_delay;
+    let early = t.registry.tick(died_at + delay - TICK);
     assert!(
         !early
             .iter()
             .any(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
     );
     assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
-    let allowed = t.registry.tick(died_at + RESPAWN_DELAY);
+    let allowed = t.registry.tick(died_at + delay);
     let allowed: Vec<_> = allowed
         .iter()
         .filter(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
@@ -333,7 +334,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     );
     assert!(
         !t.registry
-            .tick(died_at + RESPAWN_DELAY + TICK)
+            .tick(died_at + delay + TICK)
             .iter()
             .any(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
     );
@@ -392,7 +393,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
             {
                 assert_eq!((victim, attacker, kind), (EntityId(1), mob, HitKind::Mob));
                 assert_eq!((critical, killed), (false, false));
-                assert!((amount - 1000.0 * MOB_HIT_SHARE).abs() < 1e-9);
+                assert!((amount - 1000.0 * tuning().combat.mob_hit_share).abs() < 1e-9);
                 healths.push(health_after);
             }
         }
@@ -400,10 +401,10 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     assert!(healths.len() >= 2, "{healths:?}");
     assert_eq!(healths[0], 970.0);
     assert!(healths.windows(2).all(|pair| pair[1] < pair[0]));
-    // Far away, health comes back by 1 % every REGEN_PERIOD up to the maximum, then rests.
+    // Far away, health comes back by 1 % every regen_period up to the maximum, then rests.
     step(&mut t, 1, [at[0] + 200.0, at[1], at[2]]);
     let mut regen = Vec::new();
-    let until = now + REGEN_PERIOD * 20;
+    let until = now + tuning().combat.regen_period * 20;
     while now < until {
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
@@ -427,6 +428,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
 
 #[test]
 fn damaged_blocks_regrow_unless_they_go() {
+    let regrow = tuning().wear.regrow_after;
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -441,10 +443,10 @@ fn damaged_blocks_regrow_unless_they_go() {
     assert_eq!(t.registry.wear_block(hub, stone, 1200, 100, later), 100);
     assert_eq!(t.hub().block_wear(stone), 200);
     assert!(
-        t.registry.tick(start + REGROW_AFTER).is_empty(),
+        t.registry.tick(start + regrow).is_empty(),
         "five seconds after the first hit is not five after the last"
     );
-    let regrown = t.registry.tick(later + REGROW_AFTER);
+    let regrown = t.registry.tick(later + regrow);
     for session in [1, 2] {
         assert_eq!(
             to(&regrown, session),
@@ -458,7 +460,7 @@ fn damaged_blocks_regrow_unless_they_go() {
     // A block hit and then taken away does not regrow.
     t.registry.wear_block(hub, stone, 1200, 100, later);
     t.registry.forget_wear(hub, stone);
-    assert!(t.registry.tick(later + REGROW_AFTER * 2).is_empty());
+    assert!(t.registry.tick(later + regrow * 2).is_empty());
     // The hit is at most what the block has left, and a world not loaded wears nothing.
     let grass = BlockPos::new(41, SURFACE, 40);
     assert_eq!(t.registry.wear_block(hub, grass, 50, 100, later), 50);
@@ -477,7 +479,7 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
     let start = Instant::now();
     let spawned = t
         .registry
-        .spawn_mobs(SessionId(1), MobSeed::new("fae", HEALTH), 5, start)
+        .spawn_mobs(SessionId(1), mob("fae", HEALTH), 5, start)
         .unwrap();
     let mobs: Vec<EntityId> = spawned.mobs.iter().map(|mob| mob.entity).collect();
     // Five fae around her swing until she dies: the last hit shows 0 and her death follows it.
@@ -505,10 +507,10 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
     let died = death.expect("no death within a minute");
     assert!(t.registry.is_dead(SessionId(1)));
     // Dead, she is out of their sight: every chase ends, no swing lands, nothing heals her, and
-    // RESPAWN_DELAY after her death she may respawn.
+    // the respawn delay after her death she may respawn.
     let mut gave_up = std::collections::BTreeSet::new();
     let mut allowed = false;
-    while now < died + RESPAWN_DELAY + TICK {
+    while now < died + tuning().combat.respawn_delay + TICK {
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
             match event {
@@ -611,8 +613,8 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
                 WorldEvent::ExperienceGained {
                     player: EntityId(1),
                     class,
-                    amount: KILL_XP,
-                    progress: Progress::at(4, KILL_XP - 2),
+                    amount: tuning().xp.kill,
+                    progress: Progress::at(4, tuning().xp.kill - 2),
                     levels: 1,
                 }
             );
@@ -640,13 +642,12 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
 #[test]
 fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
     use trove_world::MobAttack;
-    use trove_world::mobs::{AIM_HEIGHT, BULLET_REACH};
 
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
+    let firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
     let mob = t
         .registry
         .spawn_mobs(SessionId(1), firefly, 1, start)
@@ -729,12 +730,13 @@ fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
     let end: Vec<f32> = (0..3)
         .map(|i| from[i] + velocity[i] * flown + last[i] * tick)
         .collect();
-    let middle = [her.x, her.y + AIM_HEIGHT, her.z];
+    let ai = tuning().ai;
+    let middle = [her.x, her.y + ai.aim_height, her.z];
     let off = (0..3)
         .map(|i| (end[i] - middle[i]).powi(2))
         .sum::<f32>()
         .sqrt();
-    assert!(off <= BULLET_REACH + 1e-3, "{off} from her middle");
+    assert!(off <= ai.bullet_reach + 1e-3, "{off} from her middle");
     assert!(
         bullet.0 > mob.0 + 1,
         "after the mob's own and its ability's ids"
@@ -749,7 +751,7 @@ fn a_bullet_that_misses_flies_its_time_out() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
+    let firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
     t.registry
         .spawn_mobs(SessionId(1), firefly, 1, start)
         .unwrap();
@@ -800,7 +802,7 @@ fn a_bullet_flies_on_after_its_mob_is_gone() {
     t.join(1, alice);
     let start = Instant::now();
     // A firefly one blow kills.
-    let firefly = MobSeed::new("firefly", 1.0).with_attack(MobAttack::Ranged(firefly_attack()));
+    let firefly = mob("firefly", 1.0).with_attack(MobAttack::Ranged(firefly_attack()));
     t.registry
         .spawn_mobs(SessionId(1), firefly, 1, start)
         .unwrap();

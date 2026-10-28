@@ -203,10 +203,15 @@ pub struct PlayerSeed {
     /// they make its stats, its maximum health and its health on arrival
     /// ([`Registry::player_health`]), which must come out finite and above 0
     /// ([`WorldError::InvalidMaxHealth`]), and its power rank ([`Registry::power_rank`]).
-    /// [`PlayerSeed::new`] gives the client's constructor array (stats 11, 12, 24, 45 and 46 at 1,
-    /// FACT `FUN_1408f5610`) with [`provisional::DEFAULT_MAX_HEALTH`]; troved gives its base stats
-    /// with the maximum its hub entry's players have.
+    /// [`PlayerSeed::new`] gives the client's constructor array
+    /// ([`crate::stats::client_base_stats`]); troved gives its base stats.
     pub base_stats: [f32; STAT_COUNT],
+    /// The base maximum health the host named: by [`PlayerSeed::with_max_health`] or as stat 2 of
+    /// [`PlayerSeed::with_base_stats`]'s array, the later one winning (troved names the maximum
+    /// its hub entry's players have). With none, stat 2 of [`PlayerSeed::base_stats`] is the
+    /// maximum, and the 0 there of [`PlayerSeed::new`] the data's player's
+    /// ([`crate::data::Data::player_base_stats`]).
+    pub max_health: Option<f64>,
     /// Modifiers the host grants for what the account has beyond the world's knowledge, each
     /// under its own label ([`crate::stats::Source::Bonuses`]; troved: the collection bonuses of
     /// the collectables its players own, [`crate::stats::collection_modifiers`]). None by
@@ -242,18 +247,6 @@ pub struct PlayerSeed {
     pub loading: bool,
 }
 
-/// The client's constructor array of base stats (stats 11, 12, 24, 45 and 46 at 1, FACT
-/// `FUN_1408f5610`) with [`provisional::DEFAULT_MAX_HEALTH`].
-#[allow(clippy::cast_possible_truncation)]
-fn client_base_stats() -> [f32; STAT_COUNT] {
-    let mut base = [0.0; STAT_COUNT];
-    for multiplier in [11, 12, 24, 45, 46] {
-        base[multiplier] = 1.0;
-    }
-    base[crate::stats::MAX_HEALTH] = provisional::DEFAULT_MAX_HEALTH as f32;
-    base
-}
-
 /// Checks an in-game name; the error does not repeat it, since a name that fails may be an email.
 fn check_name(name: &str) -> Result<(), WorldError> {
     let valid = !name.trim().is_empty()
@@ -268,14 +261,15 @@ fn check_name(name: &str) -> Result<(), WorldError> {
 }
 
 impl PlayerSeed {
-    /// A seed with the account's display name, the registry's next entity id and
-    /// [`provisional::DEFAULT_MAX_HEALTH`], receiving map columns.
+    /// A seed with the account's display name, the registry's next entity id and the data's
+    /// player's maximum health, receiving map columns.
     pub fn new(account: AccountId) -> Self {
         Self {
             account,
             name: None,
             entity: None,
-            base_stats: client_base_stats(),
+            base_stats: crate::stats::client_base_stats(),
+            max_health: None,
             bonuses: Vec::new(),
             chosen: Vec::new(),
             mastery: 0,
@@ -315,18 +309,19 @@ impl PlayerSeed {
         self
     }
 
-    /// This seed with a base maximum health of `max`, stat 2 of [`PlayerSeed::base_stats`].
+    /// This seed with a base maximum health of `max` (see [`PlayerSeed::max_health`]).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn with_max_health(mut self, max: f64) -> Self {
-        self.base_stats[crate::stats::MAX_HEALTH] = max as f32;
+        self.max_health = Some(max);
         self
     }
 
-    /// This seed with `base` as its base stats (see [`PlayerSeed::base_stats`]).
+    /// This seed with `base` as its base stats, its stat 2 the maximum health (see
+    /// [`PlayerSeed::base_stats`], [`PlayerSeed::max_health`]).
     #[must_use]
     pub fn with_base_stats(mut self, base: [f32; STAT_COUNT]) -> Self {
         self.base_stats = base;
+        self.max_health = Some(f64::from(base[crate::stats::MAX_HEALTH]));
         self
     }
 
@@ -1481,9 +1476,20 @@ impl Registry {
         let class = self.owned_class(store, seed.account, class)?;
         let inventory =
             self.stored_inventory(store, seed.account, seed.inventory, &seed.starter_items)?;
-        let base_health = seed.base_stats[crate::stats::MAX_HEALTH];
+        let mut base = seed.base_stats;
+        let health = &mut base[crate::stats::MAX_HEALTH];
+        #[allow(clippy::cast_possible_truncation)]
+        let named = seed.max_health.map(|max| max as f32);
+        match named {
+            Some(max) => *health = max,
+            None if *health == 0.0 => {
+                *health = self.content.data.player_base_stats()[crate::stats::MAX_HEALTH];
+            }
+            None => {}
+        }
+        let base_health = *health;
         let mut stats = self.joining_stats(
-            &seed.base_stats,
+            &base,
             (seed.bonuses, seed.chosen),
             class,
             &seed.progress,
@@ -1918,7 +1924,7 @@ impl Registry {
     // ----- spawned mobs (crate::mobs) -----
 
     /// Brings `count` mobs of `seed`'s kind into being at `now` beside the player of `session`
-    /// (troved: an admin's `!spawn`): at most one per offset of [`crate::mobs::MOB_OFFSETS`], each
+    /// (troved: an admin's `!spawn`): at most one per offset of tuning.yaml's `admin_spawn`, each
     /// on its block centre facing the player ([`crate::mobs::mob_place`]), with an entity id from
     /// the registry's counter and the next one for its ability. Every player of the world is told
     /// ([`crate::WorldEvent::MobSpawned`]); the mobs live in memory with the instance.
@@ -1927,7 +1933,7 @@ impl Registry {
     ///
     /// [`WorldError::InvalidMaxHealth`] for a seed whose health is not finite and above 0,
     /// [`WorldError::UnknownSession`] for a player in no world, [`WorldError::TooManyMobs`] when
-    /// the world would keep more than [`crate::mobs::MAX_WORLD_MOBS`]; no id is drawn then.
+    /// the world would keep more than its `world.max_mobs`; no id is drawn then.
     pub fn spawn_mobs(
         &mut self,
         session: SessionId,
@@ -2013,9 +2019,10 @@ impl Registry {
         now: Instant,
         sees: &dyn Fn(EntityId) -> bool,
     ) -> Result<StrikeOutcome, WorldError> {
-        let damage = damage
-            .copied()
-            .unwrap_or_else(|| crate::combat::unknown_attack(HitKind::of(&strike)));
+        let damage = damage.copied().unwrap_or_else(|| {
+            let combat = &self.content.data.tuning().combat;
+            crate::combat::unknown_attack(HitKind::of(&strike), combat)
+        });
         let world = self
             .world_of(session)
             .ok_or(WorldError::UnknownSession(session))?;
@@ -2048,7 +2055,7 @@ impl Registry {
 
     /// Where a dungeon's completion portal takes the player of `session` (the "Dungeon Exit
     /// Portal" of [`crate::dungeon_runs`]): the portal `named`, or without one the nearest, within
-    /// [`crate::dungeon_runs::PORTAL_REACH`]; `None` when no portal is in reach (or the player is
+    /// tuning.yaml's `dungeons.portal_reach`; `None` when no portal is in reach (or the player is
     /// in no world, or dead).
     #[must_use]
     pub fn portal_use(&self, session: SessionId, named: Option<EntityId>) -> Option<[f32; 3]> {
@@ -2176,7 +2183,8 @@ impl Registry {
     /// A hit of the block tool at `now` on the block at `pos` of `world`, of `damage`, against the
     /// block's maximum health `max`, both as troved works them out: the damage it does, at most
     /// what the block has left (0 when it is worn out, `damage` is 0 or the world is not loaded).
-    /// The block regrows [`crate::wear::REGROW_AFTER`] after its last hit unless it goes first.
+    /// The block regrows tuning.yaml's `wear.regrow_after_ms` after its last hit unless it goes
+    /// first.
     pub fn wear_block(
         &mut self,
         world: WorldId,
@@ -2207,7 +2215,7 @@ impl Registry {
     /// column owned by no entity or by the player's. A hit does at most what the block has left of
     /// its kind's maximum health ([`crate::block_kinds::max_health`]), a hit of nothing is no
     /// event, and a block that reaches its maximum is worn out ([`ToolHits`]). Each regrows
-    /// [`crate::wear::REGROW_AFTER`] after its last hit unless it goes first. The world's
+    /// tuning.yaml's `wear.regrow_after_ms` after its last hit unless it goes first. The world's
     /// protected areas and cornerstones are no gate of the client's: they refuse the block's
     /// removal ([`Registry::break_block`]), not its hits.
     ///
@@ -2249,8 +2257,8 @@ impl Registry {
     /// standing on `positions` (troved: the cells of a `DamageBlocks` that hold one, after their
     /// blocks' part, [`Registry::hit_blocks`]): each the player may take, its own or any when
     /// `takes_any` (troved: an admin's), wears down as a block does against
-    /// [`crate::wear::OBJECT_MAX_HEALTH`], until capture D5 shows the official pick-up. Whatever
-    /// reaches the maximum is worn out ([`ToolHits`]).
+    /// tuning.yaml's `wear.object_max_health`, until capture D5 shows the official pick-up.
+    /// Whatever reaches the maximum is worn out ([`ToolHits`]).
     ///
     /// # Errors
     ///
@@ -3198,10 +3206,10 @@ mod tests {
 
     /// A seed with made-up energy stats: a maximum of 80 and 4 a second.
     fn energetic(account: AccountId) -> PlayerSeed {
-        let mut base = PlayerSeed::new(account).base_stats;
-        base[crate::stats::MAX_ENERGY] = 80.0;
-        base[crate::stats::ENERGY_REGEN] = 40.0;
-        PlayerSeed::new(account).with_base_stats(base)
+        let mut seed = PlayerSeed::new(account);
+        seed.base_stats[crate::stats::MAX_ENERGY] = 80.0;
+        seed.base_stats[crate::stats::ENERGY_REGEN] = 40.0;
+        seed
     }
 
     /// `seed`'s base stats with stat 5 EnergyRegen at `regen`.

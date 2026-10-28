@@ -3,9 +3,10 @@
 //! without a plaza, tops out at y 32, its spawn at (0.5, 32, 0.5), and the mobs of a spawn stand
 //! at (3.5, 32, 0.5), (3.5, 32, 2.5), (3.5, 32, −1.5), (5.5, 32, 1.5) and (5.5, 32, −0.5) beside
 //! the player at the spawn; a newborn mob does nothing for its first 250 ms
-//! ([`crate::mobs::WAKE`]), within which the tests that need mobs run, but for those that need
+//! (tuning.yaml's `ai.wake_ms`), within which the tests that need mobs run, but for those that need
 //! it awake or gone.
 
+use crate::data::Data;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +25,7 @@ use crate::abilities::{AbilityInput, Prediction};
 use crate::combat::{DOUBLE_HIT_CHANCE, Dice, PHYSICAL_DAMAGE, SPELL_DAMAGE};
 use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
 use crate::mobs::{MobSeed, TICK};
-use crate::progress::{KILL_XP, Progress};
+use crate::progress::Progress;
 use crate::registry::Registry;
 use crate::{
     Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed,
@@ -417,7 +418,7 @@ impl Rig {
     }
 
     fn mob(&mut self, session: u64) -> EntityId {
-        self.mobs(session, MobSeed::new("testmob", 1000.0), 1)[0]
+        self.mobs(session, MobSeed::new("testmob", Data::builtin(), 1000.0), 1)[0]
     }
 
     /// A stone block in each of `cells`.
@@ -573,7 +574,7 @@ fn near(a: f32, b: f32) -> bool {
 fn a_bullet_hits_a_mob_in_its_path_at_the_right_tick_and_misses_one_behind_a_wall() {
     let mut rig = Rig::new(vec![shooter(30.0, 1.0)], vec![bullet(0.25, "")]);
     let (alice, bob) = (rig.join(1), rig.join(2));
-    let mobs = rig.mobs(1, MobSeed::new("testmob", 1000.0), 2);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.0), 2);
     rig.wall(&[[2, 33, 2]]);
     let shot = rig.fire(alice, [0.5, 33.2, 0.5], [2.0, 0.0, 0.0], 7, 0);
     // Its spawn alone: its birth sweeps the steps that begin within a tick, to x 2.5, and meets
@@ -767,7 +768,7 @@ fn a_bullets_kill_near_the_next_level_takes_the_class_up() {
         .switch_class(&mut rig.store, SessionId(1), class)
         .unwrap();
     let before = rig.registry.power_rank(SessionId(1)).unwrap();
-    rig.mobs(1, MobSeed::new("testmob", 50.0), 1);
+    rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 50.0), 1);
     fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 0));
     let kill = rig.tick(40);
     let told = to(&kill, 1);
@@ -778,8 +779,8 @@ fn a_bullets_kill_near_the_next_level_takes_the_class_up() {
                 == WorldEvent::ExperienceGained {
                     player: alice,
                     class,
-                    amount: KILL_XP,
-                    progress: Progress::at(4, KILL_XP - 2),
+                    amount: Data::builtin().tuning().xp.kill,
+                    progress: Progress::at(4, Data::builtin().tuning().xp.kill - 2),
                     levels: 1,
                 }
         })
@@ -951,7 +952,7 @@ fn an_explosion_hits_the_3_of_4_mobs_within_3_2_from_the_tick_after_its_birth_an
     let mut rig = Rig::new(vec![], vec![blast(BLAST, 3.2, 100)]);
     let alice = rig.join(1);
     rig.join(2);
-    let mobs = rig.mobs(1, MobSeed::new("testmob", 1000.0), 4);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.0), 4);
     rig.place(2, 2.5, 0.5);
     // 2.0, 2.83, 2.83 and 4.12 blocks from the mobs; its caster and bob, on its side outside PvP,
     // stand 1 away. Born at a tick's instant, as what the tick's effects spawn is, it waits for
@@ -976,7 +977,7 @@ fn an_explosion_hits_the_3_of_4_mobs_within_3_2_from_the_tick_after_its_birth_an
 fn an_explosion_hits_at_most_f5_targets_the_nearest_first() {
     let mut rig = Rig::new(vec![], vec![blast(SMALL_BLAST, 3.2, 2)]);
     let alice = rig.join(1);
-    let mobs = rig.mobs(1, MobSeed::new("testmob", 1000.0), 5);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.0), 5);
     // 2, 2.83, 2.83, 1 and 1 blocks away: the last two spawned.
     rig.spawn(EntitySpawn::new(SMALL_BLAST, [5.5, GROUND, 0.5], alice), 0);
     assert_eq!(mobs_hit(&rig.tick(40)), [mobs[3], mobs[4]]);
@@ -989,7 +990,7 @@ fn an_explosions_effect_lands_on_each_mob_it_hits_in_map_f0_with_no_source() {
         vec![blast_with(BLAST, 3.2, 100, CHILL), bare(CHILL, 2.0)],
     );
     let alice = rig.join(1);
-    let mobs = rig.mobs(1, MobSeed::new("testmob", 1000.0), 4);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.0), 4);
     // The 3 mobs within reach, the nearest first (the explosions test above).
     rig.spawn(EntitySpawn::new(BLAST, [1.5, GROUND, 0.5], alice), 0);
     let hit = rig.tick(40);
@@ -1139,7 +1140,7 @@ fn a_holder_tagged_pinata_abuse_prevention_gets_no_explosion_spawner() {
     let mob = rig.mob(1);
     let pinata = rig.mobs(
         1,
-        MobSeed::new("testpinata", 1000.0).with_tags(["pinata_abuse_prevention"]),
+        MobSeed::new("testpinata", Data::builtin(), 1000.0).with_tags(["pinata_abuse_prevention"]),
         1,
     )[0];
     let now = rig.at(0);
@@ -1193,7 +1194,7 @@ fn an_entity_that_never_goes_goes_with_its_mob_caster_and_stays_with_a_player() 
         vec![bullet(0.25, ""), ward(), impact(9.0, None)],
     );
     let alice = rig.join(1);
-    let mob = rig.mobs(1, MobSeed::new("testmob", 50.0), 1)[0];
+    let mob = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 50.0), 1)[0];
     let place = [0.5, GROUND, 3.5];
     let spawn = |prefab: &str, caster: EntityId| EntitySpawn::new(prefab, place, caster);
     let mobs = born(&rig.spawn(spawn(WARD, mob), 0))[0].entity;
@@ -1230,7 +1231,7 @@ fn the_finder_cuts_to_5_at_random_and_takes_hostile_entities_only_or_friendly_on
  {
     let mut rig = Rig::new(vec![], vec![]);
     let (alice, bob) = (rig.join(1), rig.join(2));
-    let seed = MobSeed::new("testmob", 1000.0);
+    let seed = MobSeed::new("testmob", Data::builtin(), 1000.0);
     let mut near_mobs = rig.mobs(1, seed.clone(), 5);
     near_mobs.extend(rig.mobs(1, seed.clone(), 5));
     // One mob beyond the finder's radius, and bob beside alice.
@@ -1606,7 +1607,7 @@ fn an_effects_kill_and_a_bullets_kill_in_one_tick_restat_their_caster_once_after
     rig.registry
         .switch_class(&mut rig.store, SessionId(1), class)
         .unwrap();
-    let mobs = rig.mobs(1, MobSeed::new("testmob", 50.0), 2);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 50.0), 2);
     // The burn's first point at 20 ms on the second mob, the bullet on the first's line.
     rig.outside(0, |instance, now| {
         instance.apply_effect((mobs[1], alice, None), BURN, Via::Applier, now)
@@ -1774,9 +1775,9 @@ fn a_damage_over_times_spawn_at_the_tick_is_born_after_the_mobs_part_of_that_tic
     let alice = rig.join(1);
     let mob = rig.mob(1);
     // A bullet provokes it at the tick at 40 ms; it sets off at the tick at 280 ms, the first it
-    // is awake at (crate::mobs::WAKE). The burn put on at 200 lands its first point, at 250, at
-    // that same tick: its hit, then the mobs' part, where the mob moves, and only then the birth
-    // of the dart its f16 asks for (crate::ability_entities).
+    // is awake at (tuning.yaml's `ai.wake_ms`). The burn put on at 200 lands its first point, at
+    // 250, at that same tick: its hit, then the mobs' part, where the mob moves, and only then the
+    // birth of the dart its f16 asks for (crate::ability_entities).
     fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 0));
     assert_eq!(mobs_hit(&rig.tick(40)), [mob]);
     rig.tick(80);
@@ -1919,7 +1920,7 @@ fn a_bullets_kill_at_its_birth_through_the_registry_restats_its_shooter_after_th
     rig.registry
         .switch_class(&mut rig.store, SessionId(1), class)
         .unwrap();
-    rig.mobs(1, MobSeed::new("testmob", 50.0), 1);
+    rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 50.0), 1);
     let begin = AbilityInput::Begin {
         item: 77,
         counter: 1,
@@ -1940,8 +1941,8 @@ fn a_bullets_kill_at_its_birth_through_the_registry_restats_its_shooter_after_th
             == WorldEvent::ExperienceGained {
                 player: alice,
                 class,
-                amount: KILL_XP,
-                progress: Progress::at(4, KILL_XP - 2),
+                amount: Data::builtin().tuning().xp.kill,
+                progress: Progress::at(4, Data::builtin().tuning().xp.kill - 2),
                 levels: 1,
             }
     });

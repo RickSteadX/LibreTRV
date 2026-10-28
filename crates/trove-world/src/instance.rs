@@ -37,8 +37,8 @@ use crate::columns::{
     column_origin, open_cell,
 };
 use crate::combat::{
-    CombatStats, Dice, HitForm, HitKind, PreferredType, REGEN_PERIOD, REGEN_SHARE, RESPAWN_DELAY,
-    RespawnRefusal, SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, shot_hits, strike_reaches,
+    CombatStats, Dice, HitForm, HitKind, PreferredType, RespawnRefusal, SHOT_ORIGIN_SLACK, Strike,
+    StrikeOutcome, shot_hits, strike_reaches,
 };
 use crate::content::WorldContent;
 use crate::cooldowns::Cooldowns;
@@ -53,10 +53,7 @@ use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
 use crate::inventory::Inventory;
 use crate::loot::LootClock;
-use crate::mobs::{
-    AIM_HEIGHT, Act, BULLET_REACH, Brain, MAX_WORLD_MOBS, MOB_OFFSETS, Mob, MobAttack, MobSeed,
-    MobView, mob_place, settle,
-};
+use crate::mobs::{Act, Brain, Mob, MobAttack, MobSeed, MobView, mob_place, settle};
 use crate::motion::{Blocks, Terrain};
 use crate::objects::{self, MAX_WORLD_OBJECTS, ObjectSpec, ObjectView};
 use crate::progress::Progress;
@@ -65,7 +62,7 @@ use crate::registry::{MobsSpawned, ToolHits};
 use crate::stats::StatSheet;
 use crate::stream::{ColumnViews, MAX_STREAM_RADIUS, StreamSettings};
 use crate::terrain::TerrainGenerator;
-use crate::wear::{BlockTool, BlockWear, OBJECT_MAX_HEALTH};
+use crate::wear::{BlockTool, BlockWear};
 
 // docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
 mod hits;
@@ -304,9 +301,6 @@ pub(crate) struct Death {
 /// ([`crate::combat::StrikeOutcome::broken_chests`]).
 pub type BrokenChest = ([f32; 3], crate::worlds::Biome, u8);
 
-/// A boss's kill counts as this many kills' experience (ours).
-pub const BOSS_KILL_SHARE: u32 = 10;
-
 /// What a hit did to a player ([`wound`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wounded {
@@ -321,8 +315,14 @@ enum Wounded {
 /// Takes `amount` of `player`'s health from it at `now` ([`crate::combat`]): its health before and
 /// after as the hit shows it, and what the hit did. A hit that would leave it below 1 kills it
 /// (its health is 0, its regeneration stops and its death begins), or with `deaths` off knocks it
-/// out (the hit shows 1 and it is whole again).
-fn wound(player: &mut Player, amount: f64, now: Instant, deaths: bool) -> (f64, f64, Wounded) {
+/// out (the hit shows 1 and it is whole again). Its regeneration starts `regen` after a hit.
+fn wound(
+    player: &mut Player,
+    amount: f64,
+    now: Instant,
+    deaths: bool,
+    regen: std::time::Duration,
+) -> (f64, f64, Wounded) {
     let before = player.health.now;
     let after = before - amount;
     if after < 1.0 && !deaths {
@@ -340,7 +340,7 @@ fn wound(player: &mut Player, amount: f64, now: Instant, deaths: bool) -> (f64, 
     }
     player.health.now = after;
     if player.health.regen_at.is_none_or(|at| at <= now) {
-        player.health.regen_at = Some(now + REGEN_PERIOD);
+        player.health.regen_at = Some(now + regen);
     }
     (before, after, Wounded::Hurt)
 }
@@ -671,6 +671,7 @@ impl Instance {
         let views = ColumnViews::new(config.stream);
         let spawner =
             crate::spawner::Spawner::with_buried(store.worlds().dead_residents(world.id)?);
+        let allies = crate::allies::Allies::new(content.data.tuning().allies);
         Ok(Self {
             world,
             config,
@@ -689,7 +690,7 @@ impl Instance {
             wear: BlockWear::default(),
             views,
             loot: LootClock::default(),
-            allies: crate::allies::Allies::default(),
+            allies,
             runs: crate::dungeon_runs::Runs::default(),
             explored: BTreeMap::new(),
             spawner,
@@ -843,7 +844,7 @@ impl Instance {
     }
 
     /// The spawned mobs as they were born, in spawn order; a dead one counts until it goes
-    /// ([`crate::combat::REMOVE_AFTER_DEATH`]).
+    /// (tuning.yaml's `combat.remove_after_death_ms`).
     pub fn mobs(&self) -> impl Iterator<Item = &MobView> + '_ {
         self.mobs.iter().map(|mob| &mob.view)
     }
@@ -1908,9 +1909,9 @@ impl Instance {
     // ----- spawned mobs (crate::mobs) -----
 
     /// Brings `count` mobs of `seed` into being beside the player of `session`: at most one per
-    /// offset of [`MOB_OFFSETS`], each on its block centre ([`mob_place`]) facing the player, with
-    /// an entity id and the next one for its ability, and shown to every player present. Refused,
-    /// drawing no id, when the world would keep more than [`MAX_WORLD_MOBS`].
+    /// offset of tuning.yaml's `admin_spawn`, each on its block centre ([`mob_place`]) facing the
+    /// player, with an entity id and the next one for its ability, and shown to every player
+    /// present. Refused, drawing no id, when the world would keep more than its `world.max_mobs`.
     pub(crate) fn spawn_mobs(
         &mut self,
         session: SessionId,
@@ -1924,15 +1925,17 @@ impl Instance {
             .map(|player| player.position)
             .ok_or(WorldError::UnknownSession(session))?;
         let held = self.mobs.len();
-        let count = count.min(MOB_OFFSETS.len());
-        if held + count > MAX_WORLD_MOBS {
+        let data = Arc::clone(&self.content.data);
+        let offsets = &data.tuning().admin_spawn.offsets;
+        let count = count.min(offsets.len());
+        if held + count > data.tuning().world.max_mobs {
             return Err(WorldError::TooManyMobs {
                 world: self.world.id,
                 held,
             });
         }
         let mut born = Vec::with_capacity(count);
-        for offset in MOB_OFFSETS.into_iter().take(count) {
+        for &offset in offsets.iter().take(count) {
             let (position, home, yaw) = mob_place(at, offset);
             born.push(self.born(seed, position, home, yaw, now));
         }
@@ -1970,7 +1973,7 @@ impl Instance {
             }
         }
         slots.sort_unstable_by_key(|(slot, _)| *slot);
-        let position = settle(position, seed.bounds, &self.blocks());
+        let position = settle(position, seed.bounds, &seed.ai, &self.blocks());
         #[allow(clippy::cast_possible_truncation)]
         {
             home[1] = position[1].floor() as i32;
@@ -1991,7 +1994,7 @@ impl Instance {
             stats: seed.stats,
             swing: seed.swing,
             remove_at: None,
-            sheet: crate::mobs::sheet::MobSheet::new(),
+            sheet: crate::mobs::sheet::MobSheet::new(&seed.ai),
             tags: seed.tags.clone(),
         });
         view
@@ -2012,13 +2015,13 @@ impl Instance {
     /// those whose boss died are cleared, those nobody is near sleep. Every player present is
     /// told what appears and goes.
     fn tick_dungeons(&mut self, now: Instant) -> Vec<Outgoing> {
-        use crate::dungeon_runs::{CHECK_EVERY, SLEEP_AFTER, WAKE_REACH};
+        let tuning = self.content.data.tuning().dungeons;
         let mut events = self.activate_due(now);
         events.extend(self.remove_broken(now));
         if self.runs.next_check.is_some_and(|next| now < next) {
             return events;
         }
-        self.runs.next_check = Some(now + CHECK_EVERY);
+        self.runs.next_check = Some(now + tuning.check);
         let Some(ground) = self.adventure_ground() else {
             self.runs.fallen.clear();
             return events;
@@ -2033,7 +2036,7 @@ impl Instance {
         for at in &near {
             #[allow(clippy::cast_possible_truncation)]
             let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
-            for dungeon in ground.dungeons_covering(x, z, WAKE_REACH) {
+            for dungeon in ground.dungeons_covering(x, z, tuning.wake_reach) {
                 if !self.runs.runs.contains_key(&dungeon.origin) {
                     events.extend(self.wake(&ground, dungeon, now));
                 }
@@ -2051,8 +2054,11 @@ impl Instance {
             };
             #[allow(clippy::cast_possible_truncation)]
             let watched = near.iter().any(|at| {
-                run.dungeon
-                    .covers(at[0].floor() as i32, at[2].floor() as i32, WAKE_REACH)
+                run.dungeon.covers(
+                    at[0].floor() as i32,
+                    at[2].floor() as i32,
+                    tuning.wake_reach,
+                )
             });
             if watched {
                 run.quiet_since = None;
@@ -2061,7 +2067,7 @@ impl Instance {
             }
             if run
                 .quiet_since
-                .is_some_and(|since| now.saturating_duration_since(since) >= SLEEP_AFTER)
+                .is_some_and(|since| now.saturating_duration_since(since) >= tuning.sleep_after)
             {
                 events.extend(self.sleep(origin, now));
             }
@@ -2086,7 +2092,7 @@ impl Instance {
             });
         let level = ground.world().tier.get();
         let kinds = self.content.data.biome(biome);
-        let roster = Roster::of(&dungeon);
+        let roster = Roster::of(&dungeon, &self.content.data.tuning().dungeons);
         let cleared = self.runs.cleared.contains(&origin);
         let mut wanted: Vec<(MobSeed, [i32; 3], bool)> = Vec::new();
         if let Some(at) = roster.boss.filter(|_| !cleared) {
@@ -2112,7 +2118,8 @@ impl Instance {
                 false,
             ));
         }
-        let room = MAX_WORLD_MOBS.saturating_sub(self.mobs.len());
+        let max = self.content.data.tuning().world.max_mobs;
+        let room = max.saturating_sub(self.mobs.len());
         wanted.truncate(room);
         let mut boss = None;
         let mut mobs = Vec::new();
@@ -2169,14 +2176,15 @@ impl Instance {
 
     /// Where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]): for a
     /// completion portal the start of its dungeon, for a teleporter its partner; the portal
-    /// `named` within [`crate::dungeon_runs::PORTAL_REACH`], or without one the nearest within that
+    /// `named` within tuning.yaml's `dungeons.portal_reach`, or without one the nearest within that
     /// reach; `None` when there is none.
     pub(crate) fn portal_use(
         &self,
         session: SessionId,
         named: Option<EntityId>,
     ) -> Option<[f32; 3]> {
-        use crate::dungeon_runs::{PORTAL_REACH, Prop, start_of};
+        use crate::dungeon_runs::{Prop, start_of};
+        let reach = self.content.data.tuning().dungeons.portal_reach;
         let player = self.players.get(&session)?;
         if player.death.is_some() {
             return None;
@@ -2189,7 +2197,7 @@ impl Instance {
             .filter(|(_, prop)| matches!(prop.prop, Prop::Completion | Prop::Teleporter))
             .filter(|(_, prop)| named.is_none_or(|entity| entity == prop.entity))
             .map(|(run, prop)| (crate::mobs::distance(at, prop.position), run, prop))
-            .filter(|(away, _, _)| *away <= PORTAL_REACH)
+            .filter(|(away, _, _)| *away <= reach)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, run, prop)| match prop.prop {
                 Prop::Teleporter => prop.partner.unwrap_or(prop.position),
@@ -2198,13 +2206,13 @@ impl Instance {
     }
 
     /// The spawner's part of the tick ([`crate::spawner`]): the residents killed are gone for
-    /// good; every [`crate::spawner::SPAWN_CHECK`] the columns new to a living player's stream
+    /// good; every spawner `check` (tuning.yaml) the columns new to a living player's stream
     /// circle are populated, the awake residents no living player has been near for long enough
     /// go back to sleep, and the sleeping ones a living player came near wake.
     fn tick_spawner(&mut self, now: Instant) -> Vec<Outgoing> {
-        use crate::spawner::{
-            AWAKE_CAP, SLEEP_AFTER, SLEEP_RADIUS, SPAWN_CHECK, State, WAKE_RADIUS, populate,
-        };
+        use crate::spawner::{State, populate};
+        let tuning = self.content.data.tuning().spawner;
+        let max_mobs = self.content.data.tuning().world.max_mobs;
         // A resident whose mob is gone, not put to sleep, was killed (or taken away).
         let alive: BTreeMap<EntityId, [f32; 3]> = self
             .mobs
@@ -2225,7 +2233,7 @@ impl Instance {
         if self.spawner.next_check.is_some_and(|at| now < at) {
             return Vec::new();
         }
-        self.spawner.next_check = Some(now + SPAWN_CHECK);
+        self.spawner.next_check = Some(now + tuning.check);
         let Some(ground) = self.adventure_ground() else {
             return Vec::new();
         };
@@ -2271,11 +2279,12 @@ impl Instance {
             let Some(&at) = alive.get(mob) else {
                 continue;
             };
-            if near.iter().any(|p| flat(*p, at) <= SLEEP_RADIUS) {
+            if near.iter().any(|p| flat(*p, at) <= tuning.sleep_radius) {
                 *since = None;
             } else if since.is_none() {
                 *since = Some(now);
-            } else if since.is_some_and(|since| now.saturating_duration_since(since) >= SLEEP_AFTER)
+            } else if since
+                .is_some_and(|since| now.saturating_duration_since(since) >= tuning.sleep_after)
             {
                 asleep.push((*mob, at));
             }
@@ -2289,7 +2298,7 @@ impl Instance {
         // The sleeping ones a player came near wake, the nearest columns first.
         let level = ground.world().tier.get();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let reach = (WAKE_RADIUS / COLUMN_EDGE as f32).ceil() as i32 + 1;
+        let reach = (tuning.wake_radius / COLUMN_EDGE as f32).ceil() as i32 + 1;
         let mut waking: Vec<([i32; 2], usize)> = Vec::new();
         for at in &near {
             #[allow(clippy::cast_possible_truncation)]
@@ -2305,7 +2314,7 @@ impl Instance {
                         let home = resident.home.map(|v| v as f32);
                         let home = [home[0] + 0.5, home[1], home[2] + 0.5];
                         if *state == State::Asleep
-                            && flat(*at, home) <= WAKE_RADIUS
+                            && flat(*at, home) <= tuning.wake_radius
                             && !waking.contains(&(origin, index))
                         {
                             waking.push((origin, index));
@@ -2316,7 +2325,7 @@ impl Instance {
         }
         let mut born = Vec::new();
         for (origin, index) in waking {
-            if self.spawner.awake.len() >= AWAKE_CAP || self.mobs.len() >= MAX_WORLD_MOBS {
+            if self.spawner.awake.len() >= tuning.awake_cap || self.mobs.len() >= max_mobs {
                 break;
             }
             let Some((resident, _)) = self
@@ -2398,7 +2407,8 @@ impl Instance {
         shot: Option<([f32; 3], [f32; 3])>,
         now: Instant,
     ) -> (Vec<Outgoing>, Vec<BrokenChest>) {
-        use crate::dungeon_runs::{BREAK_REMOVAL, Prop};
+        use crate::dungeon_runs::Prop;
+        let removal = self.content.data.tuning().dungeons.break_removal;
         let level = self
             .adventure_ground()
             .map_or(1, |ground| ground.world().tier.get());
@@ -2447,7 +2457,7 @@ impl Instance {
                     }
                     self.runs
                         .broken
-                        .push((now + BREAK_REMOVAL, gone.entity, gone.position));
+                        .push((now + removal, gone.entity, gone.position));
                 }
             }
         }
@@ -2487,7 +2497,7 @@ impl Instance {
             },
         };
         let biome = run.biome;
-        let roster = Roster::of(&run.dungeon);
+        let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
         let mut props = vec![RunProp::new(self.ids.next(), Prop::Chest(biome), fell)];
         if roster.completions.is_empty() {
             props.push(RunProp::new(
@@ -2899,7 +2909,10 @@ impl Instance {
         events.extend(self.regrow(now));
         events.extend(self.allow_respawns(now));
         let present: Vec<SessionId> = self.players.keys().copied().collect();
-        events.extend(self.loot.due(now, &present));
+        events.extend(
+            self.loot
+                .due(now, &present, &self.content.data.tuning().loot),
+        );
         let players = &self.players;
         let standing = |session: SessionId| players.get(&session).map(|p| p.position.to_array());
         events.extend(self.allies.tick(now, &standing, &present));
@@ -2908,14 +2921,15 @@ impl Instance {
         events
     }
 
-    /// The dead players whose [`RESPAWN_DELAY`] ran out by `now` may respawn; each is told alone
-    /// (crate::combat).
+    /// The dead players whose tuning.yaml's `combat.respawn_delay_ms` ran out by `now` may respawn;
+    /// each is told alone (crate::combat).
     fn allow_respawns(&mut self, now: Instant) -> Vec<Outgoing> {
+        let delay = self.content.data.tuning().combat.respawn_delay;
         let mut told = Vec::new();
         for (&session, player) in &mut self.players {
             if let Some(death) = &mut player.death
                 && !death.allowed
-                && now.saturating_duration_since(death.at) >= RESPAWN_DELAY
+                && now.saturating_duration_since(death.at) >= delay
             {
                 death.allowed = true;
                 told.push(Outgoing::new(
@@ -2990,12 +3004,13 @@ impl Instance {
         // The mobs move over the world's blocks, which they are not part of.
         let mut mobs = std::mem::take(&mut self.mobs);
         let blocks = self.blocks();
+        let surround = self.content.data.tuning().ai.surround_radius;
         for mob in &mut mobs {
             let entity = mob.view.entity;
             let place = mob.brain.target().and_then(|target| {
                 let together = chasers.get(&target)?;
                 let index = together.iter().position(|&other| other == entity)?;
-                crate::mobs::surround_offset(index, together.len())
+                crate::mobs::surround_offset(index, together.len(), surround)
             });
             mob.brain.surround(place);
             for act in mob.brain.think(now, &players, &blocks) {
@@ -3154,9 +3169,9 @@ impl Instance {
     }
 
     /// The bullets' part of the tick (crate::mobs). Each one's way is checked a tick ahead, from
-    /// where the last check ended: one whose path passes within [`BULLET_REACH`] of its target's
-    /// middle hits it now (`hits`, landing as a swing does), and one that meets a block stops
-    /// there; either is told the velocity that takes it to that point in a tick (`stops`,
+    /// where the last check ended: one whose path passes within the AI's `bullet_reach` of its
+    /// target's middle hits it now (`hits`, landing as a swing does), and one that meets a block
+    /// stops there; either is told the velocity that takes it to that point in a tick (`stops`,
     /// [`WorldEvent::BulletStopped`]), and one that flew its time out stops where it is. A bullet
     /// that stopped last tick is gone now. So the official server did it: the hit's frame held the
     /// bullet's `SetVelocity` along its way, scaled down to the impact (5 of 5 of the firefly's
@@ -3179,6 +3194,7 @@ impl Instance {
             .collect();
         let mut bullets = std::mem::take(&mut self.bullets);
         let blocks = self.blocks();
+        let ai = self.content.data.tuning().ai;
         let mut told = Vec::new();
         bullets.retain_mut(|bullet| {
             if let Some(position) = bullet.gone {
@@ -3199,9 +3215,9 @@ impl Instance {
                 });
             };
             if let Some(feet) = targets.get(&bullet.target) {
-                let middle = [feet[0], feet[1] + AIM_HEIGHT, feet[2]];
+                let middle = [feet[0], feet[1] + ai.aim_height, feet[2]];
                 let (near, nearest) = nearest_on(from, to, middle);
-                if near <= BULLET_REACH {
+                if near <= ai.bullet_reach {
                     hits.push((bullet.mob, bullet.target, 1.0));
                     stop(bullet, nearest);
                     return true;
@@ -3219,10 +3235,11 @@ impl Instance {
     }
 
     /// The swing of the mob `mob` lands on the player entity `target` (crate::combat): it costs
-    /// what its swing deals ([`crate::mobs::MobSeed::swing`], by default [`crate::combat::MOB_HIT_SHARE`] of the player's maximum health) times its incoming factor, and a hit that would leave it below 1
-    /// kills it (or with the deaths switch off knocks it out); every player present is told. A
-    /// player already dead takes no hit. Its shields act on it first, and a hit they took to
-    /// nothing tells nobody (docs/abilities-plan.md step 5; crate::combat).
+    /// what its swing deals ([`crate::mobs::MobSeed::swing`], by default tuning.yaml's
+    /// `combat.mob_hit_share` of the player's maximum health) times its incoming factor, and a hit
+    /// that would leave it below 1 kills it (or with the deaths switch off knocks it out); every
+    /// player present is told. A player already dead takes no hit. Its shields act on it first, and
+    /// a hit they took to nothing tells nobody (docs/abilities-plan.md step 5; crate::combat).
     fn mob_hits(
         &mut self,
         sessions: &[SessionId],
@@ -3244,7 +3261,10 @@ impl Instance {
             });
         let from = attacker.map(|(at, _, _)| at);
         let (mob_stats, mut swing) = attacker.map_or(
-            (crate::mobs::base_stats(), crate::mobs::MOB_SWING),
+            (
+                crate::mobs::base_stats(),
+                crate::mobs::mob_swing(&self.content.data),
+            ),
             |(_, stats, swing)| (stats, swing),
         );
         // A boss's move hits with its share of the boss's swing (crate::mobs::BossMove).
@@ -3281,11 +3301,13 @@ impl Instance {
             .unwrap_or_default()
     }
 
-    /// Hurt players heal by [`REGEN_SHARE`] of their maximum every [`REGEN_PERIOD`] up to it, and
-    /// every player present is told, in session order (OBSERVED cadence, s8-mob-attacks section 5).
-    /// Every player's energy regenerates, telling nobody ([`crate::energy`]; at each tick, ours,
-    /// so that a change of its stats counts from the tick it falls in).
+    /// Hurt players heal by tuning.yaml's `combat.regen_share` of their maximum every tuning.yaml's
+    /// `combat.regen_period` up to it, and every player present is told, in session order (OBSERVED
+    /// cadence, s8-mob-attacks section 5). Every player's energy regenerates, telling nobody
+    /// ([`crate::energy`]; at each tick, ours, so that a change of its stats counts from the tick
+    /// it falls in).
     fn regenerate(&mut self, now: Instant) -> Vec<Outgoing> {
+        let combat = self.content.data.tuning().combat;
         let mut healed = Vec::new();
         for player in self.players.values_mut() {
             player.energy(now);
@@ -3296,8 +3318,8 @@ impl Instance {
             if health.now >= health.max || health.regen_at.is_some_and(|at| at > now) {
                 continue;
             }
-            health.now = (health.now + health.max * REGEN_SHARE).min(health.max);
-            health.regen_at = Some(now + REGEN_PERIOD);
+            health.now = (health.now + health.max * combat.regen_share).min(health.max);
+            health.regen_at = Some(now + combat.regen_period);
             healed.push(WorldEvent::HealthRegenerated {
                 entity: player.entity,
                 health: health.now,
@@ -3314,10 +3336,12 @@ impl Instance {
             .collect()
     }
 
-    /// Worn blocks not hit for [`crate::wear::REGROW_AFTER`] regrow, in position order, and every
-    /// player present is told.
+    /// Worn blocks not hit for tuning.yaml's `wear.regrow_after_ms` regrow, in position order, and
+    /// every player present is told.
     fn regrow(&mut self, now: Instant) -> Vec<Outgoing> {
-        let due = self.wear.regrown(now);
+        let due = self
+            .wear
+            .regrown(now, self.content.data.tuning().wear.regrow_after);
         self.players
             .keys()
             .flat_map(|&to| {
@@ -3482,7 +3506,7 @@ impl Instance {
 
     /// One hit of the block tool `tool` at `now` by the player of `session` on the placed objects
     /// standing on `positions` that it may take (its own, or any when `takes_any`): each wears
-    /// down against [`OBJECT_MAX_HEALTH`] (crate::wear).
+    /// down against tuning.yaml's `wear.object_max_health` (crate::wear).
     pub(crate) fn hit_objects(
         &mut self,
         session: SessionId,
@@ -3501,8 +3525,9 @@ impl Instance {
             if !takes {
                 continue;
             }
-            let amount = self.wear.hit(pos, OBJECT_MAX_HEALTH, tool.damage, now);
-            if self.wear.damage(pos) >= OBJECT_MAX_HEALTH {
+            let max = self.content.data.tuning().wear.object_max_health;
+            let amount = self.wear.hit(pos, max, tool.damage, now);
+            if self.wear.damage(pos) >= max {
                 worn_out.push(pos);
             }
             if amount > 0 {

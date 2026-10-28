@@ -97,9 +97,9 @@
 //! trove-world's tick ([`Registry::tick`]): each mob decides what it does (wander, chase, swing,
 //! give up, walk home), its swings land on players, dead mobs go away, hurt players heal and worn
 //! blocks regrow, and the host sends the events as the encode table says (the `encode` module's
-//! docs). A mob's swing that lands costs [`trove_world::combat::MOB_HIT_SHARE`] of the player's
-//! health, never below 1, and the health comes back by [`trove_world::combat::REGEN_SHARE`] every
-//! [`trove_world::combat::REGEN_PERIOD`]. Every player has health from its entry on, kept by
+//! docs). A mob's swing that lands costs tuning.yaml's `combat.mob_hit_share` of the player's
+//! health, never below 1, and the health comes back by tuning.yaml's `combat.regen_share` every
+//! tuning.yaml's `combat.regen_period_ms`. Every player has health from its entry on, kept by
 //! trove-world with the player ([`Registry::player_health`]): full at the entry, of the maximum
 //! the hub entry's players have, from their base stats, which the host gives each player's seed
 //! ([`WorldHost::set_player_health`]).
@@ -572,7 +572,7 @@ pub(crate) struct WorldHost {
     /// The block tool of every player, as trove-world decides its hits with it
     /// ([`Registry::hit_blocks`]): its power ([`build::BLOCK_TOOL_POWER`]) and what one hit does
     /// ([`build::hit_damage`]), the same for all, since every player troved builds has troved's
-    /// base stats, stat 14 among them ([`BaseStats::troved`]).
+    /// base stats, stat 14 among them ([`BaseStats::of`]).
     tool: BlockTool,
     /// The hub entry: how the players see each other and each other's class switches
     /// ([`WorldHost::arrival`], [`WorldHost::class_change`]).
@@ -935,7 +935,7 @@ impl WorldHost {
     /// Gives players `max` health from their entry on, the maximum the hub entry's players have
     /// (module docs): each player's seed names it, and trove-world keeps the player's health from
     /// then on ([`Registry::player_health`]). Until then they have troved's base stats' maximum
-    /// ([`BaseStats::troved`]). A value that is not finite and positive leaves the maximum as it
+    /// ([`BaseStats::of`]). A value that is not finite and positive leaves the maximum as it
     /// is.
     pub(crate) fn set_player_health(&mut self, max: f64) {
         if max.is_finite() && max > 0.0 {
@@ -2924,7 +2924,7 @@ impl WorldHost {
     /// What `session`'s player's attack does to blocks (`trove_world::attack`): the strike's
     /// blocks take a hit of the power and damage of the ability's prefab
     /// ([`crate::world::content::PlayerBuilder::attacks`], its mining part from troved's stat 14,
-    /// [`BaseStats::troved`]): a swing the blocks before the player, a class ability those
+    /// [`BaseStats::of`]): a swing the blocks before the player, a class ability those
     /// around it, a shot the first block on its line. Every player of the world is shown the
     /// hits, and what they wear out goes as the block tool takes a block away
     /// ([`WorldHost::take_block`]), its block item to the player. An ability troved knows no

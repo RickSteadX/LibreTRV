@@ -18,6 +18,7 @@ use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_entity::{ComponentView, EntityView, UpdateView, Val};
 use trove_store::{Actor, ProfileMeta, Store};
+use trove_world::data::Data;
 use troved::ClassNumbering;
 use troved::world::content::{BaseStats, OWN_COMPONENTS};
 use troved::world::tables;
@@ -207,7 +208,7 @@ async fn two_built_players_receive_each_others_projected_entity() {
     assert!((shown.yaw.unwrap() - 1.0).abs() < 1e-5, "{shown:?}");
     assert_eq!(
         shown.health,
-        Some(f64::from(BaseStats::troved().max_health())),
+        Some(f64::from(BaseStats::of(Data::builtin()).max_health())),
         "full health"
     );
     // trove-client reads the position from it too.

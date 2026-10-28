@@ -4,7 +4,7 @@
 //! A made piece ([`make`], module `rolls`) is its equipment prefab with a rarity, a level, a look
 //! and rolled stats (0x100 field 8), each also a modifier of its 0x82 field 1, by the rules the
 //! official pieces showed; the official ranges live on the official server only, troved's are its
-//! own (the owner's decision 4, [`RANGES`]).
+//! own (the owner's decision 4, tuning.yaml's `gear.ranges`).
 //!
 //! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`):
 //!
@@ -487,7 +487,7 @@ mod rolls;
 
 pub(crate) use rolls::Dice;
 pub use rolls::{
-    GearKind, GivenStat, LEVEL_MAX, PieceRefusal, PieceSpec, RANGES, RARITY_MAX, SECONDARIES_MAX,
+    GearKind, GivenStat, LEVEL_MAX, PieceRefusal, PieceSpec, RARITY_MAX, SECONDARIES_MAX,
     STAT_NAMES, StatKind, dropped_secondaries, has_light, is_loot, make, primary, range, roll,
     secondary_groups, stat_kind,
 };

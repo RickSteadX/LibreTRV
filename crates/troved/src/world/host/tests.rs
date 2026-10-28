@@ -3,10 +3,8 @@ use std::time::Duration;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_store::Store;
-use trove_world::combat::{
-    ABILITY_FACTOR, PLAYER_DAMAGE, REGEN_PERIOD, REMOVE_AFTER_DEATH, RESPAWN_DELAY,
-};
-use trove_world::mobs::{self, MAX_WORLD_MOBS, MOB_OFFSETS, mob_place};
+use trove_world::data::{Data, Tuning};
+use trove_world::mobs::{self, mob_place};
 
 use trove_content::blueprint::Blueprint;
 use trove_content::kiwi::Cell;
@@ -21,6 +19,11 @@ use crate::world::content::{BaseStats, HUB_TAG, MobRefusal, OWN_COMPONENTS};
 use crate::world::net_event::{self, Param};
 use crate::world::stamp::QuarterTurn;
 use crate::world::tables;
+
+/// The built-in data's tuning (data/tuning.yaml).
+fn tuning() -> &'static Tuning {
+    Data::builtin().tuning()
+}
 
 /// The data's mob `name`.
 fn mob(name: &str) -> trove_world::data::MobId {
@@ -1559,7 +1562,8 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     let spawned = f.host.spawn_objects(alice, tortoise, 2).unwrap();
     assert_eq!(spawned.told, [SessionId(1), SessionId(2)]);
     let at = Position::new(at[0], at[1], at[2]);
-    let expected: Vec<(u64, [f32; 3])> = [(first, MOB_OFFSETS[0]), (first + 2, MOB_OFFSETS[1])]
+    let offsets = &tuning().admin_spawn.offsets;
+    let expected: Vec<(u64, [f32; 3])> = [(first, offsets[0]), (first + 2, offsets[1])]
         .into_iter()
         .map(|(entity, offset)| (entity, mob_place(at, offset).0))
         .collect();
@@ -1580,7 +1584,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     }
     // The override list is the catalog's birth with this mob's place and ids and the hub's
     // tag, and the activation the catalog's.
-    let (position, home, yaw) = mob_place(at, MOB_OFFSETS[0]);
+    let (position, home, yaw) = mob_place(at, offsets[0]);
     let birth = mobs
         .birth(tortoise, first + 1, position, home, yaw, HUB_TAG)
         .unwrap();
@@ -1615,7 +1619,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
         .unwrap();
     assert_eq!(
         activation.field(1).unwrap().value.as_bytes().unwrap(),
-        &MobCatalog::activation()
+        &MobCatalog::activation(Data::builtin())
     );
     assert!(drain(&mut to_bob).is_empty());
     let (mut to_bob, _) = f.join(5, bob, 45);
@@ -1666,15 +1670,16 @@ fn a_world_keeps_a_bounded_number_of_mobs() {
     let alice = f.account("Alice");
     let (mut to_alice, _) = f.join(1, alice, 41);
     let spider = mob("spider");
+    let (offsets, max) = (tuning().admin_spawn.offsets.len(), tuning().world.max_mobs);
     // One spawn places at most one mob per offset.
     let spawned = f.host.spawn_objects(alice, spider, 10).unwrap();
-    assert_eq!(spawned.entities.len(), MOB_OFFSETS.len());
-    while f.host.whereabouts(alice).unwrap().objects + MOB_OFFSETS.len() <= MAX_WORLD_MOBS {
+    assert_eq!(spawned.entities.len(), offsets);
+    while f.host.whereabouts(alice).unwrap().objects + offsets <= max {
         f.host.spawn_objects(alice, spider, 5).unwrap();
         drain(&mut to_alice);
     }
     let held = f.host.whereabouts(alice).unwrap().objects;
-    assert!(held <= MAX_WORLD_MOBS);
+    assert!(held <= max);
     assert_eq!(
         f.host.spawn_objects(alice, spider, 5),
         Err(ObjectRefusal::Full { held })
@@ -2315,7 +2320,7 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
         classes,
         vec![built::item("ability_dodge", Some(20))],
         Vec::new(),
-        BaseStats::troved(),
+        BaseStats::of(Data::builtin()),
     );
     let mut f = Fixture::with_hub_entry(Arc::new(entry::hub(players)), None, 500);
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
@@ -2415,6 +2420,7 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
 
 #[test]
 fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
+    let combat = tuning().combat;
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -2458,8 +2464,8 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         // An attack troved knows no damage of: its flat amount and troved's base physical
         // damage of 100, twice both for an ability; the base has no critical chance.
         damage += match strike {
-            Strike::Ability => (PLAYER_DAMAGE + 100.0) * ABILITY_FACTOR,
-            _ => PLAYER_DAMAGE + 100.0,
+            Strike::Ability => (combat.player_damage + 100.0) * combat.ability_factor,
+            _ => combat.player_damage + 100.0,
         };
         let (own_frames, seen) = (drain_frames(&mut to_alice), drain_frames(&mut to_bob));
         assert_eq!(seen.len(), 1);
@@ -2493,15 +2499,15 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         assert!(hits < 10, "{damage} damage and still alive");
     }
     assert!(damage >= mob_health(), "{damage}");
-    // A dead mob takes no more hits and goes away REMOVE_AFTER_DEATH after the blow.
+    // A dead mob takes no more hits and goes away remove_after_death after the blow.
     assert_eq!(
         f.host
             .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         0
     );
-    f.host.think(now + REMOVE_AFTER_DEATH / 2);
+    f.host.think(now + combat.remove_after_death / 2);
     assert!(drain(&mut to_alice).is_empty());
-    f.host.think(now + REMOVE_AFTER_DEATH);
+    f.host.think(now + combat.remove_after_death);
     for reader in [&mut to_alice, &mut to_bob] {
         let gone: Vec<u64> = drain(reader)
             .iter()
@@ -2608,7 +2614,7 @@ fn a_strike_hits_with_its_abilitys_damage_and_the_strikers_stats() {
         ),
         0
     );
-    // An attack of nothing troved reads: twice PLAYER_DAMAGE and the base's 100, the 395 Bob has
+    // An attack of nothing troved reads: twice player_damage and the base's 100, the 395 Bob has
     // left at most.
     assert_eq!(bobs_health(&mut f, b"abilities/zq/icicle"), Some(0));
 }
@@ -2725,7 +2731,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     );
     f.host.respawn(SessionId(2));
     assert!(drain(&mut to_bob).is_empty());
-    f.host.think(now + RESPAWN_DELAY);
+    f.host.think(now + tuning().combat.respawn_delay);
     let opened = drain_frames(&mut to_bob);
     assert_eq!(opened.len(), 1);
     assert_eq!(names(&opened[0]), [update.as_str()]);
@@ -2800,7 +2806,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
 fn every_player_has_health_from_its_entry_on() {
     // Before the server sets the entry content's maximum: troved's base stats' maximum.
     let mut f = Fixture::new();
-    let base = f64::from(BaseStats::troved().max_health());
+    let base = f64::from(BaseStats::of(Data::builtin()).max_health());
     assert_eq!(f.host.player_health(), base);
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     f.join(1, alice, 41);
@@ -2829,7 +2835,8 @@ fn every_player_has_the_power_rank_of_its_class_level() {
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     f.join(1, alice, 41);
-    assert_eq!(BaseStats::troved().0[trove_world::stats::POWER_RANK], 0.0);
+    let base = BaseStats::of(Data::builtin());
+    assert_eq!(base.0[trove_world::stats::POWER_RANK], 0.0);
     assert_eq!(f.host.registry().power_rank(SessionId(1)), Some(15));
 }
 
@@ -2868,10 +2875,10 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     assert!(healths.len() >= 2, "{healths:?}");
     assert_eq!(healths[0], 970);
     assert!(healths.windows(2).all(|pair| pair[1] < pair[0]));
-    // Far away, health comes back by 1 % every REGEN_PERIOD up to the maximum, then rests.
+    // Far away, health comes back by 1 % every regen_period up to the maximum, then rests.
     f.moved(1, [mob[0] + 200.0, mob[1], mob[2]]);
     let mut regen = Vec::new();
-    let until = now + REGEN_PERIOD * 20;
+    let until = now + tuning().combat.regen_period * 20;
     while now < until {
         now += mobs::TICK;
         f.host.think(now);
@@ -3172,7 +3179,8 @@ fn placed_and_broken_blocks_reach_every_player_and_refusals_only_the_editor() {
 
 /// What one hit of the block tool does for the players troved builds: 100 at stat 14 of 1,000.
 fn tool_damage() -> i32 {
-    i32::try_from(build::hit_damage(BaseStats::troved().0[build::MINING_STAT])).unwrap()
+    let base = BaseStats::of(Data::builtin());
+    i32::try_from(build::hit_damage(base.0[build::MINING_STAT])).unwrap()
 }
 
 #[test]
@@ -3218,12 +3226,12 @@ fn damaged_blocks_regrow_unless_they_go() {
     for session in [1, 2] {
         assert_eq!(damaged(&mut f, session).len(), 1);
     }
-    f.host.think(start + trove_world::wear::REGROW_AFTER);
+    f.host.think(start + tuning().wear.regrow_after);
     assert!(
         damaged(&mut f, 1).is_empty(),
         "five seconds after the last hit"
     );
-    f.host.think(later + trove_world::wear::REGROW_AFTER);
+    f.host.think(later + tuning().wear.regrow_after);
     let regrowth = (stone, -2 * tool_damage(), None, None);
     for session in [1, 2] {
         assert_eq!(damaged(&mut f, session), [regrowth]);
@@ -3244,7 +3252,7 @@ fn damaged_blocks_regrow_unless_they_go() {
         later,
     );
     damaged(&mut f, 1);
-    f.host.think(later + 2 * trove_world::wear::REGROW_AFTER);
+    f.host.think(later + 2 * tuning().wear.regrow_after);
     assert!(damaged(&mut f, 1).is_empty());
     assert_eq!(changed(&mut f, 2).len(), 1, "Bob saw it go");
 }
@@ -3613,7 +3621,7 @@ fn placed_objects_reach_every_player_and_their_owner_breaks_them() {
     // Alice wears it down with the block tool, both see the hits, and it goes when worn out
     // (200 of the tool's 100 a hit): a despawn on the world connections, air on the map-data
     // ones.
-    let hits = trove_world::wear::OBJECT_MAX_HEALTH / tool_damage().unsigned_abs();
+    let hits = tuning().wear.object_max_health / tool_damage().unsigned_abs();
     for _ in 1..hits {
         f.host.build(
             &mut f.store,
@@ -4505,7 +4513,7 @@ fn fourth_ability_fixture() -> Fixture {
         classes,
         vec![built::item("ability_dodge", Some(20))],
         Vec::new(),
-        BaseStats::troved(),
+        BaseStats::of(Data::builtin()),
     );
     Fixture::with_hub_entry(Arc::new(entry::hub(players)), None, 500)
 }

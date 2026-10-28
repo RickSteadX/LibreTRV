@@ -17,7 +17,7 @@
 //!   to it ([`WorldEvent::LootPickedUp`]). Which official cubes waited is OBSERVED only in count
 //!   (57 of S1's 667, 11 of them the own player's, looted 1.75 to 11.75 s after their spawn);
 //!   that gear and gems wait is INFERRED, and so ours. A waiting cube goes after
-//!   [`LOOT_LIFETIME`] (ours) or when its owner leaves the world.
+//!   `lifetime` (tuning.yaml's `loot`, ours) or when its owner leaves the world.
 //!
 //! A cube goes when its flight is over ([`WorldEvent::LootGone`]), and the owner gets a "+n"
 //! notice of what it gained ([`WorldEvent::LootNoticed`]).
@@ -30,6 +30,7 @@ use tracing::warn;
 use trove_content::tables::{ItemCatalog, ItemDef};
 use trove_store::WorldId;
 
+use crate::data::Loot;
 use crate::error::WorldError;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
@@ -86,20 +87,9 @@ pub struct LootDrop {
 /// `FUN_14076b410` divides the distance by).
 pub const CUBE_FLIGHT_SPEED: f32 = 20.0;
 
-/// How long after the first item a player collects its "+n" notice goes, naming everything it
-/// collected by then: the official notices came 0.2 to 2 s after a collection, one for several
-/// (OBSERVED, gear-inventory.md section 5.5; the second is ours).
-pub const NOTICE_AFTER: Duration = Duration::from_secs(1);
-
-/// The most items one notice names (OBSERVED: 1 to 5 entries).
-pub const NOTICE_ITEMS: usize = 5;
-
 /// How near a cube must be to the player for `Loot` to collect it, in blocks (FACT: the radius
 /// `0x40E00000` of `FUN_1408ce690`).
 pub const LOOT_REACH: f32 = 7.0;
-
-/// How long a cube waits for its owner before it goes; ours (the official lifetime is UNKNOWN).
-pub const LOOT_LIFETIME: Duration = Duration::from_secs(300);
 
 /// The most cubes one world keeps waiting; the oldest goes first beyond it (ours, a bound on what
 /// a drop table or an admin can leave lying).
@@ -253,10 +243,16 @@ impl LootClock {
 
     /// What is due by `now` for the players `present`: each cube whose flight is over goes, to
     /// every player present ([`WorldEvent::LootGone`]), and so does each waiting cube whose
-    /// [`LOOT_LIFETIME`] ran out or whose owner is not present; each player's notice once
-    /// [`NOTICE_AFTER`] has passed since its first item, [`NOTICE_ITEMS`] items a notice
-    /// ([`WorldEvent::LootNoticed`]). A player no longer present loses its notice.
-    pub(crate) fn due(&mut self, now: Instant, present: &[SessionId]) -> Vec<Outgoing> {
+    /// lifetime ran out or whose owner is not present; each player's notice once `notice_after`
+    /// has passed since its first item, `notice_items` items a notice
+    /// ([`WorldEvent::LootNoticed`], each of `loot`). A player no longer present loses its
+    /// notice.
+    pub(crate) fn due(
+        &mut self,
+        now: Instant,
+        present: &[SessionId],
+        loot: &Loot,
+    ) -> Vec<Outgoing> {
         let mut events = Vec::new();
         let (mut gone, flying): (Vec<_>, Vec<_>) = self
             .flying
@@ -282,12 +278,12 @@ impl LootClock {
         let ready: Vec<SessionId> = self
             .unnoticed
             .iter()
-            .filter(|(_, (since, _))| now.saturating_duration_since(*since) >= NOTICE_AFTER)
+            .filter(|(_, (since, _))| now.saturating_duration_since(*since) >= loot.notice_after)
             .map(|(session, _)| *session)
             .collect();
         for session in ready {
             if let Some((_, items)) = self.unnoticed.remove(&session) {
-                for chunk in items.chunks(NOTICE_ITEMS) {
+                for chunk in items.chunks(loot.notice_items) {
                     let event = WorldEvent::LootNoticed {
                         items: chunk.to_vec(),
                     };
@@ -398,7 +394,7 @@ impl Registry {
     ///
     /// Each cube that flies goes when its flight is over and the owner's notice follows, which
     /// the world's tick sends ([`Registry::tick`]), `now` timing both; a waiting cube goes after
-    /// [`LOOT_LIFETIME`] or when its owner leaves the world.
+    /// its lifetime (tuning.yaml's `loot`) or when its owner leaves the world.
     ///
     /// The contract for worlds' drop tables: call it when the source gives its loot (a mob or a
     /// boss at its death, a chest or an ore when it breaks), with stacks of prefabs the item
@@ -484,10 +480,12 @@ impl Registry {
                 let told = instance.to_all(&WorldEvent::LootSpawned(cube.clone()));
                 outcome.events.extend(told);
                 outcome.waiting.push(cube.clone());
-                let pushed_out =
-                    instance
-                        .loot_clock()
-                        .wait(cube, drop.owner, stack, now + LOOT_LIFETIME);
+                let pushed_out = instance.loot_clock().wait(
+                    cube,
+                    drop.owner,
+                    stack,
+                    now + content.data.tuning().loot.lifetime,
+                );
                 if let Some((gone, at)) = pushed_out {
                     let told = instance.to_all(&WorldEvent::LootGone { cube: gone, at });
                     outcome.events.extend(told);
@@ -570,7 +568,7 @@ impl Registry {
                 let until = instance
                     .loot_clock()
                     .waiting_until(cube.cube)
-                    .unwrap_or(now + LOOT_LIFETIME);
+                    .unwrap_or(now + content.data.tuning().loot.lifetime);
                 instance.loot_clock().rewait(cube, session, stack, until);
             }
             for cube in &outcome.cubes {

@@ -45,18 +45,16 @@ use std::time::Instant;
 use tracing::debug;
 use trove_content::tables::DamageInfo;
 
-use super::{BOSS_KILL_SHARE, Instance, Wounded, after_hurt, tell, wound};
+use super::{Instance, Wounded, after_hurt, tell, wound};
 use crate::class::ClassId;
 use crate::combat::{
-    CombatStats, Dice, HitForm, HitKind, PreferredType, REMOVE_AFTER_DEATH, class_preferred,
-    damage_dealt, damage_taken,
+    CombatStats, Dice, HitForm, HitKind, PreferredType, class_preferred, damage_dealt, damage_taken,
 };
 use crate::content::WorldContent;
 use crate::effects::{
     EFFECT_HIT_FLAG, EffectHit, Incoming, MAX_EFFECT_HITS, SpawnRequest, Via, apply_queued,
 };
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
-use crate::progress::KILL_XP;
 
 /// The preferred damage type of `class`, its class prefab's f18 ([`class_preferred`]):
 /// [`PreferredType::Unknown`] where the content holds no gear table for it, or the table no f18.
@@ -153,7 +151,7 @@ impl Landed {
 pub(crate) struct MobLanding {
     /// What every player present, and the attacker's player for what took nothing, is told.
     pub(crate) events: Vec<Outgoing>,
-    /// The kills it made, a boss's [`BOSS_KILL_SHARE`] times.
+    /// The kills it made, a boss's counting as tuning.yaml's `xp.boss_kill_share`.
     pub(crate) kills: u32,
 }
 
@@ -259,9 +257,9 @@ impl Instance {
             // A mob that dies stops where it fell rather than slide on until its removal.
             let stopped = (hurt.died && was_moving).then(|| mob.brain.position(now));
             if hurt.died {
-                mob.remove_at = Some(now + REMOVE_AFTER_DEATH);
+                mob.remove_at = Some(now + self.content.data.tuning().combat.remove_after_death);
                 landing.kills += if mob.brain.is_boss() {
-                    BOSS_KILL_SHARE
+                    self.content.data.tuning().xp.boss_kill_share
                 } else {
                     1
                 };
@@ -318,6 +316,7 @@ impl Instance {
         let target_stats = CombatStats::of(&player.stats);
         let (entity, at, max) = (player.entity, player.position.to_array(), player.health.max);
         let sessions: Vec<SessionId> = self.players.keys().copied().collect();
+        let regen = self.content.data.tuning().combat.regen_period;
         #[allow(clippy::cast_possible_truncation)]
         let dealt = damage_dealt(Some(&dealer.stats), damage, max as i64, roll);
         let amount = damage_taken(&dealt, Some(&dealer.stats), Some(&target_stats));
@@ -339,7 +338,8 @@ impl Instance {
                 break;
             };
             #[allow(clippy::cast_precision_loss)]
-            let (before, after, wounded) = wound(player, shielded.amount as f64, now, deaths);
+            let (before, after, wounded) =
+                wound(player, shielded.amount as f64, now, deaths, regen);
             if wounded != Wounded::Hurt && dealer.kind != HitKind::Mob {
                 debug!(attacker = %dealer.entity, victim = %entity, ?wounded, "a player's hit to 0");
             }
@@ -378,9 +378,10 @@ impl Instance {
         let level = self
             .adventure_ground()
             .map_or(0, |ground| u32::from(ground.world().tier.get()));
+        let kill = self.content.data.tuning().xp.kill;
         let Some(gained) = self.grant(
             session,
-            KILL_XP.saturating_mul(kills).saturating_mul(1 + level),
+            kill.saturating_mul(kills).saturating_mul(1 + level),
         ) else {
             return Vec::new();
         };

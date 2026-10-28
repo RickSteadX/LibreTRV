@@ -441,14 +441,12 @@ impl Rig {
         let hub = registry.ensure_hub(&mut store).unwrap();
         let owner = allowed(&mut store, "test-glyph-0101", "Alice");
         let viewer = allowed(&mut store, "test-glyph-0102", "Bob");
-        let mut base = PlayerSeed::new(owner).base_stats;
+        let mut seed = PlayerSeed::new(owner).with_entity(OWNER_ENTITY);
+        let base = &mut seed.base_stats;
         base[MAX_ENERGY] = 100.0;
         base[ENERGY_REGEN] = 0.0;
         base[COOLDOWN_SPEED] = cooldown_speed;
         base[PROJECTILE_SPEED] = 1.0;
-        let seed = PlayerSeed::new(owner)
-            .with_base_stats(base)
-            .with_entity(OWNER_ENTITY);
         registry.join_hub(&mut store, OWNER, seed).unwrap();
         registry
             .join_hub(&mut store, VIEWER, PlayerSeed::new(viewer))

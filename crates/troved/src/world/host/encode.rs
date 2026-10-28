@@ -103,12 +103,13 @@ pub(super) enum Via {
     Map(Delivery),
 }
 
-/// A mob's AI state as its wire form names it ([`protocol::mob_state`]).
-fn wire_state(state: trove_world::MobState) -> protocol::MobState {
+/// A mob's AI state as its wire form names it ([`protocol::mob_state`]), a give-up's slow
+/// `walk_slow`.
+fn wire_state(state: trove_world::MobState, walk_slow: f32) -> protocol::MobState {
     match state {
         trove_world::MobState::Idle => protocol::MobState::Idle,
         trove_world::MobState::Chase { target } => protocol::MobState::Chase { target: target.0 },
-        trove_world::MobState::GiveUp => protocol::MobState::GiveUp,
+        trove_world::MobState::GiveUp => protocol::MobState::GiveUp { slow: walk_slow },
         trove_world::MobState::Dead => protocol::MobState::Dead,
     }
 }
@@ -439,7 +440,7 @@ impl WorldHost {
                 .mob_birth(view)
                 .map_or_else(Vec::new, |birth| one(birth, world)),
             WorldEvent::MobActivated { mob } => one(
-                protocol::object_activation(mob.0, MobCatalog::activation()),
+                protocol::object_activation(mob.0, MobCatalog::activation(data)),
                 world,
             ),
             WorldEvent::MobMoved {
@@ -513,7 +514,8 @@ impl WorldHost {
                 Via::World(Delivery::Lossy),
             ),
             WorldEvent::MobState { mob, state } => {
-                one(protocol::mob_state(mob.0, wire_state(*state)), world)
+                let state = wire_state(*state, data.tuning().ai.walk_slow);
+                one(protocol::mob_state(mob.0, state), world)
             }
             WorldEvent::MobAttack { mob, slot, .. } => {
                 one(protocol::mob_attack(mob.0, u64::from(*slot)), world)
@@ -719,6 +721,7 @@ impl WorldHost {
                     &ally.npc,
                     ally.position,
                     ally.yaw,
+                    data.tuning().allies.health,
                 ),
                 world,
             ),

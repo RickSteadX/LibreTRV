@@ -50,12 +50,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use trove_content::{Install, binfab};
 use trove_entity::{Body, BuildError, ComponentView, Delta, Obj, UpdateBuilder, Val, wires};
 use trove_world::ShooterBasic;
-use trove_world::data::{Data, Mob, MobId};
+use trove_world::data::{Data, Mob, MobId, MoveTuning};
 
 use super::built::STAT_COUNT;
 use crate::protocol;
@@ -480,27 +479,6 @@ impl MobPrefab {
     }
 }
 
-/// A boss's basic attack as a move (ours, docs/worlds-plan.md step W12): the reach and area of
-/// trove-world's melee swing, its hit's delay.
-pub const BASIC_MOVE: (f32, f32, Duration) = (
-    trove_world::mobs::ATTACK_REACH,
-    trove_world::mobs::HIT_REACH,
-    trove_world::mobs::HIT_DELAY,
-);
-
-/// A boss's other melee move (a slam, a wind-up punch) as a move (ours): a little farther, a
-/// wider area round the boss, a longer wind-up that a player sees coming and may step out of.
-pub const STRONG_MOVE: (f32, f32, Duration) = (3.5, 4.5, Duration::from_millis(900));
-
-/// A boss's thrown move (a spike bomb) as a move (ours): from afar, landing where the target
-/// stood when it was thrown.
-pub const THROWN_MOVE: (f32, f32, Duration) = (14.0, 3.0, Duration::from_millis(1200));
-
-/// What a move's hit takes against the basic attack's when the install's damage of either is
-/// unknown (ours): a strong move 2, a thrown one 1.5.
-pub const STRONG_POWER: f32 = 2.0;
-pub const THROWN_POWER: f32 = 1.5;
-
 /// How a mob of the roster attacks, by its shot and its prefab's behaviour: a mob that shoots takes
 /// its range, keep-away, back-away chance and give-up from its prefab's behaviour and the rest from
 /// its shot (`!spawn` and the dungeons alike).
@@ -515,14 +493,24 @@ pub fn attack_of(mob: &Mob, prefab: &MobPrefab) -> trove_world::MobAttack {
 }
 
 /// A boss's moves from its prefab's ability sequences (`trove_world::mobs::BossMove`): sequence
-/// `i` in slot `i`, its int its weight, the first its basic attack; the others strong moves or
-/// thrown ones; each move's power its ability's damage against the basic attack's, where the
-/// install's ability prefabs give both (`attacks`), else ours, within 0.5 to 4.
+/// `i` in slot `i`, its int its weight, the first its basic attack (the reach of trove-world's
+/// melee swing, the area and delay of its hit, docs/worlds-plan.md step W12); the others strong
+/// moves or thrown ones (`data`'s boss moves); each move's power its ability's damage against the
+/// basic attack's, where the install's ability prefabs give both (`attacks`), else the data's,
+/// within 0.5 to 4.
 #[must_use]
 pub fn boss_moves(
     sequences: &[Sequence],
     attacks: &trove_content::tables::BlockAttacks,
+    data: &Data,
 ) -> Vec<trove_world::BossMove> {
+    let basic = MoveTuning {
+        reach: trove_world::mobs::ATTACK_REACH,
+        area: data.tuning().ai.hit_reach,
+        delay: trove_world::mobs::HIT_DELAY,
+        power: 1.0,
+    };
+    let moves = data.boss_moves();
     let share = |path: &str| {
         attacks
             .damage(path)
@@ -537,21 +525,21 @@ pub fn boss_moves(
         .enumerate()
         .filter_map(|(slot, sequence)| {
             let slot = u8::try_from(slot).ok()?;
-            let ((reach, area, delay), fallback) = match (slot, sequence.thrown) {
-                (_, true) => (THROWN_MOVE, THROWN_POWER),
-                (0, false) => (BASIC_MOVE, 1.0),
-                (_, false) => (STRONG_MOVE, STRONG_POWER),
+            let tuning = match (slot, sequence.thrown) {
+                (_, true) => moves.thrown,
+                (0, false) => basic,
+                (_, false) => moves.strong,
             };
             let power = match (base, share(&sequence.abilities[0])) {
                 (Some(base), Some(own)) if slot > 0 => (own / base).clamp(0.5, 4.0),
-                _ => fallback,
+                _ => tuning.power,
             };
             Some(trove_world::BossMove {
                 slot,
                 weight: sequence.weight,
-                reach,
-                area,
-                delay,
+                reach: tuning.reach,
+                area: tuning.area,
+                delay: tuning.delay,
                 thrown: sequence.thrown,
                 power,
             })
@@ -638,7 +626,7 @@ impl MobCatalog {
             .filter_map(|(id, prefab)| {
                 let (mob, prefab) = (self.data.mob(*id), prefab.as_ref().ok()?);
                 let moves = if prefab.sequences.len() > 1 {
-                    boss_moves(&prefab.sequences, attacks)
+                    boss_moves(&prefab.sequences, attacks, &self.data)
                 } else {
                     Vec::new()
                 };
@@ -772,10 +760,10 @@ impl MobCatalog {
     }
 
     /// The activation update's field 1, the same for every mob: the components of
-    /// [`ACTIVATION_COMPONENTS`], built as the module docs say.
+    /// [`ACTIVATION_COMPONENTS`], built as the module docs say, its walking slow `data`'s.
     #[must_use]
-    pub fn activation() -> Vec<u8> {
-        build_activation().expect(FORMS)
+    pub fn activation(data: &Data) -> Vec<u8> {
+        build_activation(data.tuning().ai.walk_slow).expect(FORMS)
     }
 }
 
@@ -802,15 +790,16 @@ fn prefab_path(mob: &Mob) -> String {
     format!("prefabs/{}.binfab", mob.prefab)
 }
 
-fn build_activation() -> Result<Vec<u8>, BuildError> {
+fn build_activation(walk_slow: f32) -> Result<Vec<u8>, BuildError> {
     let mut locomotion = Delta::new(wires::LOCOMOTION)?;
     // Never written by the client (flag 0x1); the official server sent it here and at every stop
     // of a mob, and the client reads it in a mob's updates (FACT, module docs).
     locomotion.set_observed(0, 0, Val::Int(STANDING))?;
     let mut ground = Body::new(wires::GROUND)?;
     ground.set(1, Val::Int(GROUND_F1))?;
-    let mut stats = Delta::new(wires::STATS)?;
-    stats.insert_entry(1, 0, Val::Obj(movement_slow()))?;
+    // The `npcmovement` slow, f2 the factor (OBSERVED, s7-spawn-and-chat.md section 4.1): a
+    // chase removes it and a give-up adds it again (`protocol::mob_state`).
+    let stats = protocol::walk_slow(Some(walk_slow));
     let mut behaviour = Delta::new(wires::BEHAVIOUR)?;
     // As the locomotion state: the state's key, in every state change of a mob too.
     behaviour.set_observed(0, 0, Val::Int(IDLE))?;
@@ -820,21 +809,6 @@ fn build_activation() -> Result<Vec<u8>, BuildError> {
         .push_delta(&stats)
         .push_delta(&behaviour);
     Ok(run.bytes())
-}
-
-/// The `npcmovement` slow, a `ModData` the activation adds as entry 0 of 0x0E's modifiers: f0 the
-/// stat (8, MovementSpeed), f1 4, f2 the factor 0.3, f3 its name, f4 -1, f5 51, as the official
-/// server sent them (OBSERVED, s7-spawn-and-chat.md section 4.1, s8-mob-motion.md section 3.3; the
-/// meanings of f1, f4 and f5 UNKNOWN). A chase removes it and a give-up adds it again
-/// (`protocol::mob_state`).
-fn movement_slow() -> Obj {
-    Obj::new()
-        .with(0, Val::Int(8))
-        .with(1, Val::Int(4))
-        .with(2, Val::F32(0.3))
-        .with(3, Val::Str("npcmovement".to_owned()))
-        .with(4, Val::I64(-1))
-        .with(5, Val::Int(51))
 }
 
 #[cfg(test)]
@@ -1150,7 +1124,7 @@ mod tests {
             &[0x76, 0x04, 0x00, 0x02, 0x1e, 0x1e],
         ]
         .concat();
-        let activation = MobCatalog::activation();
+        let activation = MobCatalog::activation(Data::builtin());
         assert_eq!(activation, expected);
         assert_eq!(activation.len(), 60);
         let view = UpdateView::parse(&activation).unwrap();
@@ -1166,11 +1140,6 @@ mod tests {
         assert_eq!(
             view.component(wires::GROUND).unwrap().get(0, 1),
             Some(Val::Int(0))
-        );
-        let slow = view.component(wires::STATS).unwrap().patch(0, 1).unwrap();
-        assert_eq!(
-            slow.entries,
-            [(0, Change::Replace(Val::Obj(movement_slow())))]
         );
         // The message troved's test clients read as an activation.
         let message = protocol::object_activation(70_000, activation);
@@ -1626,7 +1595,7 @@ mod tests {
                     matched = false;
                 }
                 Some(activation) => {
-                    let ours = MobCatalog::activation();
+                    let ours = MobCatalog::activation(Data::builtin());
                     let identical = activation == ours.as_slice();
                     lines.push(format!(
                         "  activation: {} ({} bytes captured, {} built)",
@@ -1737,7 +1706,7 @@ mod tests {
             )
             .unwrap();
         // 0x76's state key, the third byte from the end: 1 becomes 0.
-        let mut slower = MobCatalog::activation();
+        let mut slower = MobCatalog::activation(Data::builtin());
         let at = slower.len() - 3;
         slower[at] ^= 0x02;
         let (_dir, file) = spawns::testing::write(&spawns::testing::file(&[
@@ -1745,7 +1714,7 @@ mod tests {
                 &entry("fae").prefab,
                 &fae,
                 9001,
-                &MobCatalog::activation(),
+                &MobCatalog::activation(Data::builtin()),
                 10,
             ),
             template_line(&entry("spider").prefab, &spider, 9003, &slower, 11),

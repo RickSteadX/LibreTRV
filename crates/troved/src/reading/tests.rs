@@ -374,11 +374,12 @@ fn parsers_accept_the_official_delta_forms() {
 
     // None reads another's form: not the activation, a motion flip, the AI state changes,
     // nor a transform as an activation.
+    let slow = trove_world::data::Data::builtin().tuning().ai.walk_slow;
     let others = [
         activated,
         entity_update(70_000, &[mob_motion_component(2)]),
         mob_state(70_000, MobState::Chase { target: 4242 }),
-        mob_state(70_000, MobState::GiveUp),
+        mob_state(70_000, MobState::GiveUp { slow }),
         mob_state(70_000, MobState::Dead),
     ];
     for message in &others {

@@ -18,6 +18,11 @@ use crate::reading::{
 };
 use crate::world::net_event::{self, Param};
 
+/// The data's walking slow.
+fn walk_slow() -> f32 {
+    trove_world::data::Data::builtin().tuning().ai.walk_slow
+}
+
 // The byte constants the builders wrote before step 2.3 of docs/refactor.md built their bodies
 // with trove-entity, kept as fixtures: OBSERVED forms of the official server already in the
 // repository (s1-gameplay-messages sections 3.2 and 12.3, s7-net-events section 8,
@@ -347,7 +352,7 @@ fn builders_reproduce_the_observed_bytes() {
     let mut states = vec![
         (MobState::Idle, framed_as_before(0x76, &AI_IDLE)),
         (
-            MobState::GiveUp,
+            MobState::GiveUp { slow: walk_slow() },
             [
                 target(0, Some(0)),
                 framed_as_before(0x0e, &SLOW_ON),
@@ -394,7 +399,7 @@ fn builders_reproduce_the_observed_bytes() {
     for state in [
         MobState::Idle,
         MobState::Chase { target: 4242 },
-        MobState::GiveUp,
+        MobState::GiveUp { slow: walk_slow() },
         MobState::Dead,
     ] {
         let message = round_trip(&mob_state(70_000, state));
@@ -1603,9 +1608,10 @@ fn a_mobs_pace_is_the_slow_of_its_chase_or_its_give_up() {
     }
     // Running and walking at the give-up's slow are the chase's and the give-up's deltas.
     let chase = mob_state(9, MobState::Chase { target: 7 });
-    let give_up = mob_state(9, MobState::GiveUp);
+    let slow = walk_slow();
+    let give_up = mob_state(9, MobState::GiveUp { slow });
     assert_eq!(stats(&mob_pace(9, None, false)), stats(&chase));
-    assert_eq!(stats(&mob_pace(9, Some(WALK_SLOW), false)), stats(&give_up));
+    assert_eq!(stats(&mob_pace(9, Some(slow), false)), stats(&give_up));
     // A shooter's ×0.4 (`cd cc cc 3e`) beside a shot's slow: the map holds two after it, as the
     // official server's did.
     let mut walking = SLOW_ON.to_vec();
@@ -2015,12 +2021,14 @@ fn a_world_change_takes_the_official_forms() {
 
 #[test]
 fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_its_health() {
+    let health = trove_world::data::Data::builtin().tuning().allies.health;
     let spawn = round_trip(&ally_spawn(
         70_020,
         41,
         "collections/pet/zq_npc",
         [65.0, 85.0, 64.5],
         0.5,
+        health,
     ));
     assert_eq!(
         &spawn.field(2).unwrap().value.as_bytes().unwrap()[..],
@@ -2032,10 +2040,7 @@ fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_its_health() {
     assert_eq!(wires, [0x2e, 0x0c, 0xd4, 0x0e, 0x02]);
     let component = |wire| overrides.component(wire).unwrap();
     assert_eq!(component(0x0c).field(0), Some(Val::I64(41)));
-    assert_eq!(
-        component(0x02).field(22),
-        Some(Val::F64(f64::from(ALLY_HEALTH)))
-    );
+    assert_eq!(component(0x02).field(22), Some(Val::F64(f64::from(health))));
 }
 
 #[test]

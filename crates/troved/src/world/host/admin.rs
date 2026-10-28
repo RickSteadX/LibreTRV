@@ -302,7 +302,7 @@ impl WorldHost {
 
     /// `!spawn`: `count` mobs `id` beside `account`'s player, as trove-world brings them into
     /// being ([`Registry::spawn_mobs`]: at most one per offset of
-    /// [`trove_world::mobs::MOB_OFFSETS`], each with an entity id from the one counter and its
+    /// tuning.yaml's `admin_spawn.offsets`, each with an entity id from the one counter and its
     /// ability the next), born from its prefab as the mob catalog builds the birth
     /// ([`WorldHost::set_mobs`], [`MobCatalog::birth`]), sent to every player of its world and
     /// shown to those who enter later (module docs). The prefab is checked before the world's
@@ -338,8 +338,10 @@ impl WorldHost {
         let content = self.registry.content();
         let seed = match (level, content.mob_kinds.get(&mob.name)) {
             (Some(level), _) => content.mob_seed(id, level, trove_world::mobs::MobRank::Normal),
-            (None, Some(kind)) => MobSeed::new(&mob.name, f64::from(mob.health)).with_kind(kind),
-            (None, None) => MobSeed::new(&mob.name, f64::from(mob.health))
+            (None, Some(kind)) => {
+                MobSeed::new(&mob.name, &content.data, f64::from(mob.health)).with_kind(kind)
+            }
+            (None, None) => MobSeed::new(&mob.name, &content.data, f64::from(mob.health))
                 .with_body(prefab.bounds, prefab.gravity)
                 .with_attack(crate::world::content::attack_of(mob, &prefab)),
         };

@@ -8,9 +8,9 @@
 //! class's experience counts up from 0 in each level (0x14 field 1, "experience per class below
 //! the level cap", FACT; the stub's capture: level 6, 101 into it, 1,031 in all).
 //!
-//! A kill of a mob grants the killer's active class [`KILL_XP`] (OBSERVED: `GrantExperience (6)`
-//! on the killer in 6 of 34 of S1's kills, docs/research/s8-combat.md section 4; troved grants it
-//! for every kill).
+//! A kill of a mob grants the killer's active class tuning.yaml's xp `kill` (OBSERVED:
+//! `GrantExperience (6)` on the killer in 6 of 34 of S1's kills, docs/research/s8-combat.md section
+//! 4; troved grants it for every kill).
 //!
 //! At the cap a class gathers Paragon levels (0x14 field 9; the client's own words,
 //! `$PlayerCommand_GetXP_Prestige_Display`: "Level: {0} - Paragon: {1} -- {2} / {3}"): the
@@ -38,9 +38,6 @@ pub const XP_TO_NEXT: [u32; MAX_LEVEL as usize] = [
 
 /// The experience of one Paragon level at the cap: the table's last step (module docs).
 pub const PARAGON_XP: u32 = XP_TO_NEXT[MAX_LEVEL as usize - 1];
-
-/// The experience a mob's kill grants the killer's active class (OBSERVED value, module docs).
-pub const KILL_XP: u32 = 6;
 
 /// A class's progress: its level and the experience gathered in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -277,7 +274,8 @@ mod tests {
     #[test]
     fn experience_fills_levels_in_turn_then_paragon_levels_at_the_cap() {
         let start = Progress::START;
-        assert_eq!(start.gain(KILL_XP), (Progress::at(1, 6), 0));
+        let kill = crate::data::Data::builtin().tuning().xp.kill;
+        assert_eq!(start.gain(kill), (Progress::at(1, 6), 0));
         // 20 takes level 1 to 2, 40 more to 3; 5 is left.
         assert_eq!(start.gain(65), (Progress::at(3, 5), 2));
         assert_eq!(start.gain(20), (Progress::at(2, 0), 1));
