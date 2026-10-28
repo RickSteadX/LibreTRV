@@ -1,0 +1,57 @@
+# Where the mobs live: each biome's open-ground mobs, its dungeons' boss and mobs, and the
+# dungeons' props (docs/ecs-plan.md, "Data files"). Names are mobs.yaml's. Each value's source is
+# the comment beside it: OBSERVED, FACT or ours. Order matters: the spawner draws by index.
+biomes:
+  sea:
+    open_ground: []                                  # ours
+    boss: boss_highlands                             # ours
+    dungeon_mob: spider                              # ours
+  highlands:
+    open_ground: [spider, mushroom, fae, skeleton]   # OBSERVED: S1's Medieval Highlands
+    boss: boss_highlands                             # ours
+    dungeon_mob: spider                              # ours
+  peaceful:
+    open_ground: [ladybug, mushroom, bee]            # ours
+    boss: boss_peaceful                              # ours
+    dungeon_mob: spider                              # ours
+  undead:
+    open_ground: [skeleton, skeleton_knight, skeleton_noble]   # ours
+    boss: boss_undead                                # ours
+    dungeon_mob: spider                              # ours
+  fae:
+    open_ground: [wildfae, wildfae_fighter, fae_spider]        # ours
+    boss: boss_fae                                   # ours
+    dungeon_mob: fae                                 # ours
+  frontier:
+    open_ground: [scarab, spider]                    # ours
+    boss: boss_frontier                              # ours
+    dungeon_mob: spider                              # ours
+  tundra:
+    open_ground: [frostfae, icebeetle, tundra_bee]   # ours
+    boss: boss_tundra                                # ours
+    dungeon_mob: spider                              # ours
+  candy:
+    open_ground: [candy_beetle, candy_bee]           # ours
+    boss: boss_candy                                 # ours
+    dungeon_mob: spider                              # ours
+  dragon:
+    open_ground: [lava_skeleton, firebug]            # ours
+    boss: boss_dragon                                # ours
+    dungeon_mob: spider                              # ours
+  radiant:
+    open_ground: [radiant_fae, crystal_spider]       # ours
+    boss: boss_radiant                               # ours
+    dungeon_mob: spider                              # ours
+  dino:
+    open_ground: [trog, jade_beetle]                 # ours
+    boss: boss_dino                                  # ours
+    dungeon_mob: spider                              # ours
+  giantlands:
+    open_ground: [viking_skeleton, trog]             # ours
+    boss: boss_giantlands                            # ours
+    dungeon_mob: spider                              # ours
+props:
+  chest: gameplay/chest_quest_standard_small         # OBSERVED: the chest S1's cleared lair left
+  chest_per_hit: 1                                   # OBSERVED: S1's chest lost 1 a hit
+  completion: portal_questcompleted                  # OBSERVED: S1's lair
+  teleporter: portal_dungeonbasic                    # FACT: the install's dungeon portal

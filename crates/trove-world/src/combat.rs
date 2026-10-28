@@ -1,39 +1,41 @@
 //! Combat: players' strikes on mobs and, in a PvP world, on each other, mobs' hits on players,
-//! players' deaths and respawns, and the players' health coming back (docs/refactor.md step 5.2
-//! moved it here from troved's world host).
+//! players' deaths and respawns, and the players' health coming back.
 //!
-//! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s (troved: the swings of a held
-//! basic attack, class abilities and shots its game connection reads). The registry decides every
-//! hit itself, as the official server did: no client message names the mob
-//! (docs/research/s8-combat.md section 3). Each mob hit takes what the hit's formula gives (below),
-//! makes the mob chase the attacker, and kills it at 0; it goes away [`REMOVE_AFTER_DEATH`] later
-//! (s8-combat sections 4, 5 and 8). In a world whose PvP switch is on
-//! ([`crate::Registry::set_pvp`]) the other players the attacker sees are hit too, through the
-//! same formula with the victim's stats. A mob's swing that lands on a player
-//! ([`crate::Registry::tick`]) costs [`MOB_HIT_SHARE`] of the player's maximum; a hurt player's
-//! health comes back by [`REGEN_SHARE`] every [`REGEN_PERIOD`].
+//! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s. The registry decides every
+//! hit itself, as the official server did: no client message names the mob. A hit takes what the
+//! formula gives, makes the mob chase the attacker and kills it at 0; the mob goes away
+//! [`REMOVE_AFTER_DEATH`] later. With PvP on ([`crate::Registry::set_pvp`]) the other players the
+//! attacker sees are hit too, with the victim's stats. A mob's swing costs a player
+//! [`MOB_HIT_SHARE`] of its maximum, and a hurt player gets [`REGEN_SHARE`] back every
+//! [`REGEN_PERIOD`].
 //!
 //! A hit that would leave a player below 1 kills it ([`crate::WorldEvent::PlayerDied`] after its
-//! [`crate::WorldEvent::PlayerHurt`]). A dead player is out of the fight: mobs neither see nor hit
-//! it, it strikes nothing, other players' hits pass it and nothing heals it. [`RESPAWN_DELAY`]
-//! after its death its respawn is allowed ([`crate::WorldEvent::RespawnAllowed`], to it alone),
-//! and when it asks ([`crate::Registry::respawn`]) it lives again at the world's spawn with its
-//! most health ([`crate::WorldEvent::PlayerRespawned`]). No PC capture shows a death; the order
-//! comes from the PS4 server stub's death capture and the respawn gate from the client's code
-//! (docs/research/ps4-stub.md section 4). With deaths off ([`crate::Registry::set_player_death`],
-//! troved's `world.player_death: off`) such a hit is a knockout instead, as before deaths: the
-//! hit shows 1, the player is whole again and goes to the world's spawn
-//! ([`crate::WorldEvent::Knockout`]).
+//! [`crate::WorldEvent::PlayerHurt`]). A dead player is out of the fight: nothing sees, hits or
+//! heals it, and it strikes nothing. [`RESPAWN_DELAY`] later it may respawn
+//! ([`crate::WorldEvent::RespawnAllowed`], to it alone), and [`crate::Registry::respawn`] brings it
+//! back at the world's spawn with full health. The order follows the PS4 server stub's death
+//! capture (docs/research/ps4-stub.md section 4). With deaths off
+//! ([`crate::Registry::set_player_death`]) such a hit is a [`crate::WorldEvent::Knockout`] instead.
 //!
-//! What a player's hit does is the client's own formula ([`damage_dealt`], [`damage_taken`],
-//! docs/gear-plan.md step 12): its ability's `DamageInfo` from the install, the attacker's stats
-//! (its gear, gems, class and collections) and the target's. A strike whose ability troved
-//! knows no damage of hits as [`unknown_attack`]. Mobs have no stats yet (the worlds work's,
-//! seam 3): a player's hit on a mob takes the player's outgoing factor alone, and a mob's swing
-//! costs a player [`MOB_HIT_SHARE`] of its maximum, through the player's incoming factor.
+//! A player's hit is the client's own formula ([`damage_dealt`], [`damage_taken`]): the ability's
+//! `DamageInfo` from the install and both sides' stats. A strike whose ability has no known damage
+//! hits as [`unknown_attack`]. A mob's stats are its seed's ([`crate::mobs::MobSeed::stats`]). An
+//! effect's mods count in a player's hits; on a mob they go to its sheet ([`crate::mobs::sheet`])
+//! and change no hit.
 //!
-//! The dice for critical and double hits are one xorshift64 per registry with a fixed seed, so
-//! the same hits roll the same way in every run.
+//! Every hit on a mob or a player then takes the target's side (`instance/hits.rs`): the
+//! modifiers, the target's shields in id order, then its health and events. The engine's hits, an
+//! effect's, a bullet's or an explosion's, differ in three ways: damage type 4 takes the caster's
+//! class's preferred type ([`class_preferred`]), so a mob's type-4 hit lands nothing; a hit that
+//! takes nothing tells only the attacker's player ([`crate::WorldEvent::NothingDealt`]) and
+//! provokes no one; and they roll the instance's dice, not the registry's. Strikes and mobs'
+//! swings and bullets keep today's path: type 4 as it is, and a hit of 0 lands as a hit. A double
+//! hit lands as two hits. Hit invincibility is not modelled.
+//!
+//! The dice for critical and double hits are xorshift64s with a fixed seed, one per registry and
+//! one per instance, so the same hits roll the same way in every run.
+//!
+//! Research: docs/research/s8-combat.md.
 
 use std::time::Duration;
 
@@ -50,6 +52,8 @@ pub use hit::{
     INCOMING_DAMAGE, LIGHT, NO_DAMAGE_FACTORS, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE,
     damage_dealt, damage_taken, light_factor,
 };
+// docs/abilities-plan.md step 5: damage type 4.
+pub use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
 pub use melee::{Anchor, HAND_REACH, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
 
 /// The flat damage of a swing or shot whose ability troved knows no damage of
@@ -200,6 +204,34 @@ impl HitKind {
             Self::Mob | Self::Swing | Self::Shot => 1.0,
         }
     }
+}
+
+// ----- docs/abilities-plan.md step 5: the effect form of a hit -----
+
+/// How a hit's `DamageReceived` names it, beside what hit ([`HitKind`]): what troved needs to
+/// tell an effect's hit from a strike's (docs/research/abilities-icemage.md section 3.8), in
+/// [`crate::WorldEvent::MobHit`] and [`crate::WorldEvent::PlayerHurt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HitForm {
+    /// A strike's, or a mob's swing or bullet: the forms troved writes by the kind, (1, A, A, 0)
+    /// for a swing or an ability and (0, P, P, 0) for a shot or a mob's hit (OBSERVED, s8-combat
+    /// section 4.2; the note's section 3.8).
+    #[default]
+    Direct,
+    /// A damage over time's (0x138) start hit, tick or end hit: `DamageReceived (0, A, +0x38,
+    /// flags)`. FACT, the 0x138 path `FUN_1406699a0` sets the hit's `DamageParameters` f21 to
+    /// "the attacker is the holder" and its f18 (the record's flags, rec+0x80) `|= 1`; f21 puts
+    /// the attacker in the record's +0x38, and with +0x38 at 0 `FUN_1408bfb90` sends the target
+    /// `SetHitInvincibility (uint 2)` (OBSERVED (0, P, 0, 1) 61 times, each with
+    /// `SetHitInvincibility` on its target).
+    Effect {
+        /// Whether +0x38 names the attacker: only on an effect its caster holds itself.
+        names_attacker: bool,
+        /// The 4th parameter, the record's flags: the hit's f18 with the effect path's 1 or'd
+        /// in (OBSERVED 1 in the ice mage's 61, and 3 in the `damage_shield` mob affix's, the
+        /// note's sections 3.8 and 4.4).
+        flags: i64,
+    },
 }
 
 /// What a strike did ([`crate::Registry::strike`]).

@@ -41,6 +41,7 @@ use trove_content::kiwi::Cell;
 use trove_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ProtectedArea, Store, WorldId, WorldKind,
 };
+use trove_world::data::MobId;
 use trove_world::inventory::{ContainerKind, Inventory};
 use trove_world::worlds::{TierRefusal, ZoneLevel};
 use trove_world::{
@@ -50,7 +51,6 @@ use trove_world::{
 };
 
 use super::{Delivery, HostedWorld, WorldHost, block_of};
-use crate::protocol;
 use crate::world::build;
 use crate::world::content::MobCatalog;
 use crate::world::stamp::{self, PlanError, QuarterTurn};
@@ -69,14 +69,14 @@ pub(crate) struct Whereabouts {
 }
 
 /// Why spawned objects were not placed or removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ObjectRefusal {
     #[error("the player is not in a world")]
     NotInWorld,
     #[error("the world keeps {held} spawned objects, the most it keeps")]
     Full { held: usize },
     #[error("{mob} cannot be born from its prefab")]
-    Unspawnable { mob: &'static str },
+    Unspawnable { mob: String },
 }
 
 /// Why `!pvp` or `!protection` did not answer or switch.
@@ -300,7 +300,7 @@ impl WorldHost {
         })
     }
 
-    /// `!spawn`: `count` mobs of `mob` beside `account`'s player, as trove-world brings them into
+    /// `!spawn`: `count` mobs `id` beside `account`'s player, as trove-world brings them into
     /// being ([`Registry::spawn_mobs`]: at most one per offset of
     /// [`trove_world::mobs::MOB_OFFSETS`], each with an entity id from the one counter and its
     /// ability the next), born from its prefab as the mob catalog builds the birth
@@ -311,16 +311,19 @@ impl WorldHost {
     pub(crate) fn spawn_objects(
         &mut self,
         account: AccountId,
-        mob: &'static protocol::Mob,
+        id: MobId,
         count: usize,
     ) -> Result<ObjectsSpawned, ObjectRefusal> {
         let session = self
             .locate(account)
             .and_then(|_| self.session_of_account(account))
             .ok_or(ObjectRefusal::NotInWorld)?;
-        let unspawnable = ObjectRefusal::Unspawnable { mob: mob.name };
-        let Some(prefab) = self.mobs.as_deref().and_then(|mobs| mobs.prefab(mob).ok()) else {
-            return Err(unspawnable);
+        let data = Arc::clone(&self.registry.content().data);
+        let mob = data.mob(id);
+        let Some(prefab) = self.mobs.as_deref().and_then(|mobs| mobs.prefab(id).ok()) else {
+            return Err(ObjectRefusal::Unspawnable {
+                mob: mob.name.clone(),
+            });
         };
         // It moves over the blocks with its prefab's box and gravity, attacks as its prefab says
         // and, a boss, makes its moves (`crate::world::content::mobs::MobCatalog::kinds`).
@@ -333,12 +336,10 @@ impl WorldHost {
             .and_then(trove_world::Instance::adventure_ground)
             .map(|ground| ground.world().tier.get());
         let content = self.registry.content();
-        let seed = match (level, content.mob_kinds.get(mob.name)) {
-            (Some(level), _) => {
-                content.mob_seed(mob.name, level, trove_world::mobs::MobRank::Normal)
-            }
-            (None, Some(kind)) => MobSeed::new(mob.name, f64::from(mob.health)).with_kind(kind),
-            (None, None) => MobSeed::new(mob.name, f64::from(mob.health))
+        let seed = match (level, content.mob_kinds.get(&mob.name)) {
+            (Some(level), _) => content.mob_seed(id, level, trove_world::mobs::MobRank::Normal),
+            (None, Some(kind)) => MobSeed::new(&mob.name, f64::from(mob.health)).with_kind(kind),
+            (None, None) => MobSeed::new(&mob.name, f64::from(mob.health))
                 .with_body(prefab.bounds, prefab.gravity)
                 .with_attack(crate::world::content::attack_of(mob, &prefab)),
         };

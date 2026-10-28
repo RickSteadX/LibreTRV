@@ -53,7 +53,7 @@
 //! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
 //! | Players arrive as [`player_full_data_of`] with the entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]: the player's own entity less what only its owner gets), and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components it builds for them ([`crate::HubEntry::class_change_components`]), never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
 //! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is relayed as a [`player_line`] to the players who hear its channel (its world's say or world channel, or a global channel of the same language) and echoed to the speaker | `auth`, `chat` | the system line's and the player line's forms OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
-//! | `!spawn` brings a mob of the mob table [`mobs`] into being for every player of the admin's world as a form-A [`object_spawn`] whose override list troved builds over the mob's own prefab ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are trove-world's decisions (docs/refactor.md step 5.2), which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, trove-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
+//! | `!spawn` brings a mob of the data's roster (data/mobs.yaml) into being for every player of the admin's world as a form-A [`object_spawn`] whose override list troved builds over the mob's own prefab ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are trove-world's decisions (docs/refactor.md step 5.2), which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, trove-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
 //!
 //! A player's containers go out with its own entity as the model holds them, and each change as a
 //! delta of the slots it changed ([`container_body`], [`inventory_update`]; the `inventory`
@@ -72,14 +72,15 @@
 //!
 //! The builders are grouped by connection phase: the AS (the `auth` module), the world login
 //! (`world_login`), the world data (`world_data`), the map-data connection (`mapdata`), entities
-//! and their updates (`entities`), a player's containers (`inventory`), net events (`events`) and
-//! the store (`store`). Every one of them is
+//! and their updates (`entities`), a player's containers (`inventory`), net events (`events`), the
+//! forms of class abilities (`abilities`) and the store (`store`). Every one of them is
 //! re-exported here. How troved's own clients (the puppets) and its tests read the messages
 //! these builders make is [`crate::reading`], this module's counterpart.
 
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, ParseLimits, RawMessage};
 
+mod abilities;
 mod auth;
 mod entities;
 mod events;
@@ -92,6 +93,14 @@ mod travel;
 mod world_data;
 mod world_login;
 
+pub use abilities::{
+    AbilityEntitySpawn, Allegiance, CooldownChange, CooldownEntry, DEFAULT_MODIFIER_FLAGS,
+    EffectAdd, EffectChange, EffectMap, EffectMapChange, EffectRefresh, InheritedStats, Model,
+    ModifierEntry, PLAYER_TEAM, ability_entity_spawn, cooldowns_delta, cooldowns_update,
+    effect_damage_received, effect_refresh_rpc, effects_delta, effects_update, modifier_entry,
+    modifiers_delta, modifiers_update, nothing_dealt, set_combat_energy_local,
+    set_hit_invincibility,
+};
 pub use auth::{
     AUTH_PING_STEP, CLUSTER_NAME, GLOBAL_CHANNEL, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL,
     LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND, REQUEST_NAME_VALUE, RESP2_TOKEN_MIN,
@@ -102,20 +111,19 @@ pub use auth::{
     world_channel_name, world_info, world_kind_number,
 };
 pub use entities::{
-    ACTIVATION_DELAY, ALLY_HEALTH, ALLY_TAG, BASIC_ATTACK, CLASS_COMPONENT, COLLISION_MASK,
+    ACTIVATION_DELAY, ALLY_HEALTH, ALLY_TAG, BulletSpawn, CLASS_COMPONENT, COLLISION_MASK,
     CONVEYANCE_COMPONENT, CONVEYANCE_HIDE_REASON, DEAD_COLLISION_MASK, DEAD_HIDE_MASK,
-    EQUIPMENT_COMPONENT, FAE, FIREFLY_SHOT, HEALTH_COMPONENT, MELEE_STATE, MOB_HEALTH,
-    MOB_MOTION_COMPONENT, MOB_TEAM, Mob, MobState, ON_FOOT, QUICK_SLOT_COMPONENT,
-    RESPAWN_GROUND_KIND, SPIDER, Shot, TRANSFORM_COMPONENT, WALK_SLOW, WINGS_KIND, WINGS_SLOT,
-    alive_update, ally_spawn, build_mode_update, bullet_spawn, cell_origin, conveyance_component,
-    conveyance_kind, conveyance_update, death_update, entity_update, ground_update,
-    health_component, health_update, hide_mask_component, hide_mask_update, input_update,
-    locomotion_state, mob, mob_cast, mob_locomotion, mob_motion_component, mob_pace, mob_position,
-    mob_state, mob_transform_component, mobs, object_activation, object_despawn, object_spawn,
-    placed_object_position, placed_object_spawn, placed_object_yaw, player_full_data_of,
-    player_removed, prop_asset, prop_spawn, respawn_gate_closed, respawn_gate_open,
-    slot_hide_component, slot_hide_update, transform_component, transform_update, yaw_quaternion,
-    zlib_unfinished,
+    EQUIPMENT_COMPONENT, HEALTH_COMPONENT, MOB_MOTION_COMPONENT, MOB_TEAM, MobState, ON_FOOT,
+    QUICK_SLOT_COMPONENT, RESPAWN_GROUND_KIND, TRANSFORM_COMPONENT, WALK_SLOW, WINGS_KIND,
+    WINGS_SLOT, alive_update, ally_spawn, build_mode_update, bullet_spawn, bullet_spawn_of,
+    cell_origin, conveyance_component, conveyance_kind, conveyance_update, death_update,
+    entity_update, ground_update, health_component, health_update, hide_mask_component,
+    hide_mask_update, input_update, locomotion_state, mob_cast, mob_locomotion,
+    mob_motion_component, mob_pace, mob_position, mob_state, mob_transform_component,
+    object_activation, object_despawn, object_spawn, placed_object_position, placed_object_spawn,
+    placed_object_yaw, player_full_data_of, player_removed, prop_spawn, respawn_gate_closed,
+    respawn_gate_open, slot_hide_component, slot_hide_update, transform_component,
+    transform_update, yaw_quaternion, zlib_unfinished,
 };
 pub use events::{
     COMBAT_TEXT_COMPONENT_ID, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
@@ -143,7 +151,10 @@ pub use mapdata::{
     column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping, override_lists,
     zone_state,
 };
-pub use stats::{STATS_WIRE, map_entry, modifier_obj, stats_body, stats_delta, stats_update};
+pub use stats::{
+    NO_SOURCE, STATS_WIRE, map_entry, modifier_obj, stats_body, stats_delta, stats_delta_sourced,
+    stats_update, stats_update_sourced,
+};
 pub use store::{
     ABILITY_BAR_COMPONENT, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID, STORE_COMPONENT_ID,
     class_grant_reply, grant_complete, payment_methods, product_book_response, purchase_update,

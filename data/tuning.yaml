@@ -1,0 +1,11 @@
+# How strong things are (docs/ecs-plan.md, "Data files"). A tier's mob has mobs.yaml's health
+# x (1 + level)^2 x its rank's, a swing x (1 + level / swing_step) x its rank's, and physical damage
+# physical x (1 + level). Each value's source is the comment beside it: OBSERVED, FACT or ours.
+tiers:
+  top_level: 15                     # ours: a higher zone level's mobs are level 15's
+  physical: 50.0                    # ours
+  swing_step: 5.0                   # ours
+  normal: {health: 1.0, swing: 1.0} # ours
+  elite: {health: 4.0, swing: 1.5}  # ours
+  boss: {health: 12.0, swing: 2.0}  # ours
+chest_rarity: [Uncommon, Uncommon, Uncommon, Rare, Rare, Epic, Epic, Legendary, Legendary, Relic]  # ours: by zone level, the last above

@@ -13,7 +13,7 @@ use trove_world::{
     WorldEvent,
 };
 
-use crate::common::{Harness, recipients, to};
+use crate::common::{Harness, firefly_attack, recipients, to};
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
 const HEALTH: f64 = 1100.0;
@@ -302,13 +302,13 @@ fn mobs_that_chase_one_player_stand_apart_around_it() {
 
 #[test]
 fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
-    use trove_world::{MobAttack, Ranged};
+    use trove_world::MobAttack;
 
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
     let mob = t
         .registry
         .spawn_mobs(SessionId(1), firefly, 1, start)
@@ -340,7 +340,7 @@ fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
         .iter()
         .position(|event| matches!(event, WorldEvent::MobState { .. }))
         .unwrap();
-    let firefly = Ranged::FIREFLY;
+    let firefly = firefly_attack();
     assert_eq!(
         shown[state + 1..state + 3],
         [
@@ -348,12 +348,14 @@ fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
                 mob: mob.entity,
                 slow: Some(firefly.walk_slow),
                 casting: false,
+                size: 1,
             },
             WorldEvent::MobCast {
                 mob: mob.entity,
                 ability: mob.ability,
                 slow: Some(firefly.cast_slow),
                 walking: true,
+                size: 2,
             },
         ]
     );

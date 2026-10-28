@@ -89,8 +89,22 @@
 //!
 //! A player's health lives with the player ([`Registry::player_health`]), full when it joins of
 //! the maximum its stats give, stat 2 of its seed's base stats with the modifiers of what it has
-//! ([`PlayerSeed::base_stats`], [`stats`]). A world's PvP and protection switches are
-//! written to the store and put in force at once ([`Registry::set_pvp`],
+//! ([`PlayerSeed::base_stats`], [`stats`]). Its energy ([`energy`]), its cooldowns
+//! ([`cooldowns`]) and the generator of its predicted shots ([`abilities::Prediction`]) live
+//! with it too: energy full at each join and regenerating at each tick, no cooldown at a join,
+//! and the generator seeded with its entity id. Its interaction ([`abilities::Interaction`],
+//! docs/abilities-plan.md step 3) checks, queues and starts the abilities the engine runs, which
+//! troved hands over in the client's order ([`Registry::ability_input`]): it spends the energy,
+//! starts the cooldowns, draws the predicted shots, fires the bullet of each shot it lets
+//! through, puts a self-cast's effects on its caster, and keeps a summon's release and the casts
+//! of the other self-casts for step 9 ([`abilities::UseOutcomes`]). The effects abilities put on
+//! players, mobs and ability entities are their instance's ([`effects`]): held, refreshed,
+//! intercepted and ended at its tick, their mods on a player's stats or a mob's modifier sheet
+//! ([`mobs::sheet`]). So are its players' bullets and the entities abilities spawn, icicles,
+//! explosions and impact entities ([`ability_entities`]), which fly, hit and go at its tick, a
+//! projectile sweeping its way and hitting at its birth too, and the target finder of the
+//! abilities that pick their targets ([`ability_entities::finder`]). A world's PvP and
+//! protection switches are written to the store and put in force at once ([`Registry::set_pvp`],
 //! [`Registry::set_protection`]).
 //!
 //! # Mobs, combat and the tick
@@ -191,6 +205,8 @@
 
 #![warn(missing_docs)]
 
+pub mod abilities;
+pub mod ability_entities;
 pub mod adventure;
 pub mod allies;
 pub mod attack;
@@ -201,11 +217,15 @@ mod class;
 mod columns;
 pub mod combat;
 mod content;
+pub mod cooldowns;
 mod cornerstone;
+pub mod data;
 pub mod drops;
 pub mod dungeon_runs;
 pub mod dungeons;
 mod edits;
+pub mod effects;
+pub mod energy;
 mod error;
 mod events;
 pub mod explored;
@@ -230,6 +250,7 @@ pub mod spawner;
 pub mod stats;
 pub mod stream;
 mod terrain;
+pub mod tinymt;
 pub mod voxels;
 pub mod wear;
 pub mod worldgen;
@@ -248,7 +269,7 @@ pub use columns::{
     KiwiShell, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, SKY_LIGHT, SOLID_LIGHT, ShellTemplate,
     block_cell, column_index, column_origin, material_cell, open_cell,
 };
-pub use combat::{HitKind, RespawnRefusal, Strike, StrikeOutcome};
+pub use combat::{HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::WorldContent;
 pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE};
 pub use edits::FlushPolicy;
@@ -269,7 +290,7 @@ pub use inventory::{
     Slot,
 };
 pub use loot::{ItemStack, LootCube, LootDrop, LootOutcome, LootPick};
-pub use mobs::{BossMove, MobAttack, MobKind, MobSeed, MobState, MobView, Ranged};
+pub use mobs::{BossMove, MobAttack, MobKind, MobSeed, MobState, MobView, Ranged, ShooterBasic};
 pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use progress::Progress;
@@ -304,5 +325,14 @@ mod tests {
         assert_send::<StrikeOutcome>();
         assert_send::<Inventory>();
         assert_send::<LootOutcome>();
+        assert_send::<energy::Energy>();
+        assert_send::<cooldowns::Cooldowns>();
+        assert_send::<abilities::Prediction>();
+        assert_send::<abilities::Interaction>();
+        assert_send::<abilities::AbilityInput>();
+        assert_send::<abilities::UseOutcomes>();
+        assert_send::<effects::EffectStore>();
+        assert_send::<mobs::sheet::MobSheet>();
+        assert_send::<ability_entities::AbilityEntities>();
     }
 }

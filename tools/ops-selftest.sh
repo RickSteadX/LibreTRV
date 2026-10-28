@@ -981,7 +981,12 @@ test_capture_glue() {
 	pid=$!
 	sleep 0.3
 	expect_rc 0 "start --dry-run while a process names Trove_x64.exe" "$c" start t0 --dry-run
-	expect_out "Glyph or Trove seems to be running \\(.*pid $pid sleep" "the warning names the process by id and name only"
+	# The warning names three at most, so a real Glyph or Trove on this host can crowd ours out.
+	if (($(pgrep -ifc -- 'GlyphClient|Trove_x64\.exe|xldr_Trove') <= 3)); then
+		expect_out "Glyph or Trove seems to be running \\(.*pid $pid sleep" "the warning names the process by id and name only"
+	else
+		skip "the warning names the process by id and name only (Glyph or Trove runs on this host)"
+	fi
 	kill "$pid" 2>/dev/null || true
 	wait "$pid" 2>/dev/null || true
 

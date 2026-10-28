@@ -46,7 +46,8 @@ pub use schema::{
     FieldType, POLYMORPHIC, Schema, SchemaError,
 };
 pub use view::{
-    Change, ComponentView, EntityView, Note, ObjectView, Patch, ReadError, UpdateView, embedded,
+    Change, ComponentView, EntityView, NamedPatch, Note, ObjectView, Patch, ReadError, UpdateView,
+    embedded,
 };
 
 use trove_content::binfab;

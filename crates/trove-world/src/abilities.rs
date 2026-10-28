@@ -1,0 +1,1405 @@
+//! Class abilities on one engine. [`Prediction`] generates a player's predicted shots, and
+//! [`Interaction`] is the authority's interaction, one per player: the current counter, the running
+//! ability and the queue of the client's inputs, with the checks and the starts of the use kinds
+//! the engine runs. A player's energy and cooldowns are [`crate::energy`] and [`crate::cooldowns`].
+//!
+//! troved hands over the client's events as [`AbilityInput`]s in arrival order
+//! ([`crate::Registry::ability_input`]). A begin the engine cannot run in full is an
+//! [`AbilityInput::Other`]: it interrupts the running ability and takes the counter, and is never
+//! queued nor refused, since troved serves it on today's path. Begins are keyed by their ability's
+//! path ([`trove_content::tables::prefab_key`]). Each Shot draws the owner's next [`Prediction`]
+//! value as it arrives, before anything queues or drops it: the client draws one per shot (FACT).
+//!
+//! The queue is the authority's (FACT). A begin starts at once when the queue is empty and its
+//! check passes, is refused past `QUEUE_HELD_LIMIT` entries, and otherwise waits for its check
+//! until `QUEUE_DEADLINE`. An end or an item RPC runs at once for the current counter with nothing
+//! queued; otherwise it queues behind its begin. The queue runs from its head at each tick, before
+//! the cooldowns tick. The check wants the owner alive and not stunned, enough energy, the item's
+//! cooldown ready, and for a 0x10E its effects passing CanApply on the caster. Ours: an Other and
+//! the owner's death clear the queue, each begin cancelled to its owner, since one left there would
+//! start with no end to come.
+//!
+//! The engine begins a 0x16E summon with f13 1, a 0x10E self-cast and a 0xBA shooter. A shooter
+//! fires every Shot of its counter, after its End too (ours: troved runs no animation, so it owes
+//! no shots); the bullets' rate cap bounds what a client can make it fire.
+//!
+//! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
+//! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
+//! the caster, and one copy per prefab is refreshed whatever item cast it ([`crate::effects`]). A
+//! self-cast with a finder or with f9 true, and a summon's release, are [`UseOutcome`]s for step 9;
+//! until then each tick drops them.
+//!
+//! What runs outside the player's part is handed off once the player is released
+//! (`Instance::hand_off`), in the order the inputs and the queue made it. The stun and CanApply
+//! read the whole instance, so they are asked before the player is borrowed. A world change or a
+//! class switch drops the interaction and its cast modifiers, and a class switch ends the effects
+//! of its self-casts' items ([`Interaction::items`]).
+//!
+//! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7.
+//!
+//! No counter, path, position, energy or stat value goes to a log.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tracing::{debug, trace};
+use trove_content::tables::{
+    AbilityUse, AbilityUses, Modifier, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, UseKind,
+};
+
+use crate::effects::{SpawnRequest, Via};
+use crate::energy::{EnergyRule, Spend};
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::instance::{Instance, Player};
+use crate::registry::Registry;
+use crate::stats::{COOLDOWN_SPEED, Source, StatChange};
+
+/// The generator of a player's predicted shots: the exe's TinyMT64 ([`crate::tinymt`]), seeded
+/// with the player's entity id at each world join, and again by the client's
+/// `ResyncRNG (seed)` ([`AbilityInput::Resync`]).
+pub type Prediction = crate::tinymt::TinyMt64;
+
+/// How long a queued begin or item RPC may wait: 0.2 s (FACT, the now + 0.2 of `FUN_1408cd070`
+/// and `FUN_1408cd820`, note section 3.2); each is dropped once it has passed. The exe gives a
+/// queued end the same (`FUN_1408cde30`), which troved does not need: an end at the head never
+/// waits (module docs).
+pub(crate) const QUEUE_DEADLINE: Duration = Duration::from_millis(200);
+
+/// The source, section 0 f1, a 0x10E with f20 false stores on its effects: 0, its caster (0x0C
+/// f0) being the item (FACT `FUN_1407428b0` → `FUN_1406c20d0 (target, effect, item, 0, 0, 0)`,
+/// note section 4.3).
+pub(crate) const ITEM_CAST_SOURCE: i64 = 0;
+
+/// A begin is refused at once when the queue already holds more than this many entries, so the
+/// 10th begin is accepted and the 11th refused (FACT, `FUN_1408cd070`, note section 3.2). Queued
+/// ends and item RPCs count, and are queued with no cap of their own.
+pub(crate) const QUEUE_HELD_LIMIT: usize = 9;
+
+/// The f13 of a 0x16E the engine begins: it summons on release, at its end (FACT, the authority's
+/// OnEnd `FUN_14079ed30` with f13 1, note section 4.2). Where a 0x16E with another f13 summons is
+/// UNKNOWN, so the engine begins none (the plan's rule: the engine runs an ability only when it
+/// can run all of it).
+pub(crate) const RELEASE_ON_END: i64 = 1;
+
+/// The charges of a shooter's f19 cooldown, which has no charges field of its own (ours; no
+/// engine-run shooter has an f19 above 0 yet).
+pub(crate) const SHOOTER_CHARGES: i32 = 1;
+
+/// Whether a cooldown the interaction starts ignores stat 18: the item's tag
+/// `nocooldownreduction` decides (FACT, `FUN_14065ca10`), which the use tables do not read, so
+/// none does (ours).
+pub(crate) const NO_REDUCTION: bool = false;
+
+/// What troved hands the interaction, in the order the client sent it (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AbilityInput {
+    /// `BeginOrQueueInteraction`: the item's entity id, the client's counter and the item's
+    /// prefab path. An item the engine does not run is an [`AbilityInput::Other`].
+    Begin {
+        /// The item's entity id.
+        item: u64,
+        /// The client's interaction counter.
+        counter: i64,
+        /// The item's prefab path, as the client names it; trove-world keys it by its ability's
+        /// path (module docs).
+        path: String,
+    },
+    /// `EndOrQueueInteraction`.
+    End {
+        /// The interaction's counter.
+        counter: i64,
+        /// The item's prefab path (the exe does not compare it).
+        path: String,
+    },
+    /// The item RPC `SetProjectileOrigin` of a shooter: it draws the owner's next [`Prediction`]
+    /// u64 as it arrives, whatever becomes of it (module docs).
+    Shot {
+        /// The RPC's counter.
+        counter: i64,
+        /// Where the shot leaves.
+        origin: [f32; 3],
+        /// Its direction.
+        direction: [f32; 3],
+    },
+    /// The item RPC `SetDirection` of a summon.
+    Aim {
+        /// The RPC's counter.
+        counter: i64,
+        /// The horizontal direction.
+        direction: [f32; 3],
+        /// The target point.
+        target: [f32; 3],
+    },
+    /// `ResyncRNG`: the owner's [`Prediction`] is seeded again with `seed` at once.
+    Resync {
+        /// The client's new seed.
+        seed: u64,
+    },
+    /// A begin troved does not run on the engine: it interrupts the running ability and becomes
+    /// the current counter.
+    Other {
+        /// Its counter.
+        counter: i64,
+    },
+}
+
+/// Who gets a `CancelInteractionRPC (counter)` ([`crate::WorldEvent::InteractionCancelled`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelTo {
+    /// The owner alone, mode 1: a begin refused at once or dropped at its deadline (FACT,
+    /// `FUN_1408cd070`, `FUN_1408cdfe0`), or cleared from the queue (ours, module docs).
+    Owner,
+    /// Every viewer of the owner, the owner included, mode 3: a live interaction a retried begin
+    /// cancels (FACT, `FUN_1408cd4a0`).
+    Viewers,
+}
+
+/// A summon's aim, from its latest `SetDirection` (FACT, `FUN_14079efd0` stores both).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    /// The horizontal direction.
+    pub direction: [f32; 3],
+    /// The target point.
+    pub target: [f32; 3],
+}
+
+/// The ability an interaction runs ([`Interaction::running`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    /// The item's entity id.
+    pub item: u64,
+    /// Its ability's path (module docs).
+    pub path: String,
+    /// Its interaction counter.
+    pub counter: i64,
+    /// When it started.
+    pub start: Instant,
+    /// Whether its end ran (the exe's +0xf1): an ended ability is no longer live, so no begin
+    /// cancels or interrupts it.
+    pub ended: bool,
+    /// Its use kind and that kind's state.
+    pub kind: RunningKind,
+}
+
+impl Running {
+    /// Whether it is live: started and not ended.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        !self.ended
+    }
+}
+
+/// A running ability's use kind and its state (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunningKind {
+    /// A 0xBA's shot loop.
+    ShotLoop {
+        /// Its cost f3, spent at each shot.
+        cost: i64,
+        /// The Shots of its counter it ran so far, fired or not.
+        shots: u32,
+    },
+    /// A 0x16E's cast.
+    Summon {
+        /// Its latest aim, from `SetDirection`.
+        aim: Option<Aim>,
+    },
+    /// A 0x10E's cast; its start (f19, set to now at the begin, FACT `FUN_140742d50`) is
+    /// [`Running::start`].
+    SelfCast,
+}
+
+impl RunningKind {
+    /// Its use component: 0xBA, 0x16E or 0x10E.
+    #[must_use]
+    pub fn component(&self) -> u64 {
+        match self {
+            Self::ShotLoop { .. } => SHOOTER_USE,
+            Self::Summon { .. } => SUMMON_USE,
+            Self::SelfCast => SELF_CAST_USE,
+        }
+    }
+}
+
+/// An item RPC in the queue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ItemRpc {
+    /// `SetProjectileOrigin`, with the draw it took at its arrival (module docs).
+    Shot {
+        /// Where the shot leaves.
+        origin: [f32; 3],
+        /// Its direction.
+        direction: [f32; 3],
+        /// Its draw of the owner's [`Prediction`].
+        draw: u64,
+        /// When it arrived, which the bullets' rate cap measures ([`crate::ability_entities`]).
+        arrived: Instant,
+    },
+    /// `SetDirection`.
+    Aim(Aim),
+}
+
+/// An entry of the queue (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Queued {
+    /// A begin whose check failed, or that came behind another entry.
+    Begin {
+        /// The item's entity id.
+        item: u64,
+        /// Its counter.
+        counter: i64,
+        /// Its ability's path.
+        path: String,
+        /// When it is dropped if it has not started.
+        deadline: Instant,
+    },
+    /// An end behind its begin; at the head it never waits.
+    End {
+        /// Its counter.
+        counter: i64,
+    },
+    /// An item RPC; at the head, one of the current counter with no running ability of that
+    /// counter waits until its deadline has passed (module docs).
+    Rpc {
+        /// Its counter.
+        counter: i64,
+        /// The RPC.
+        rpc: ItemRpc,
+        /// When it is dropped if it has not run.
+        deadline: Instant,
+    },
+}
+
+impl Queued {
+    /// Its counter.
+    #[must_use]
+    pub fn counter(&self) -> i64 {
+        match self {
+            Self::Begin { counter, .. } | Self::End { counter } | Self::Rpc { counter, .. } => {
+                *counter
+            }
+        }
+    }
+}
+
+/// A player's interaction, the authority's (module docs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Interaction {
+    /// The current counter: the last begin's that started, or the last Other's.
+    current: i64,
+    /// The ability it runs, live or ended, until another replaces it or it is cancelled.
+    running: Option<Running>,
+    /// The queue, oldest first.
+    queue: VecDeque<Queued>,
+    /// When the owner's cooldowns last ticked; `None` before the first tick.
+    ticked: Option<Instant>,
+    /// The items of the self-casts the engine began on the owner since its class was set that an
+    /// effect the owner holds comes from, whose effects a class switch ends (module docs).
+    items: BTreeSet<u64>,
+}
+
+impl Interaction {
+    /// The items of the self-casts the engine began on its owner since its class was set that an
+    /// effect the owner held comes from at the last such start, in id order (module docs).
+    pub fn items(&self) -> impl Iterator<Item = u64> + '_ {
+        self.items.iter().copied()
+    }
+
+    /// The current counter.
+    #[must_use]
+    pub fn current(&self) -> i64 {
+        self.current
+    }
+
+    /// The ability it runs, live or ended.
+    #[must_use]
+    pub fn running(&self) -> Option<&Running> {
+        self.running.as_ref()
+    }
+
+    /// The live ability, if any.
+    #[must_use]
+    pub fn live(&self) -> Option<&Running> {
+        self.running.as_ref().filter(|running| running.is_live())
+    }
+
+    /// The queue, oldest first.
+    pub fn queued(&self) -> impl Iterator<Item = &Queued> {
+        self.queue.iter()
+    }
+
+    /// How many entries are queued.
+    #[must_use]
+    pub fn queued_len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// The paths of the queued begins, oldest first.
+    fn queued_begins(&self) -> impl Iterator<Item = &str> {
+        self.queue.iter().filter_map(|queued| match queued {
+            Queued::Begin { path, .. } => Some(path.as_str()),
+            Queued::End { .. } | Queued::Rpc { .. } => None,
+        })
+    }
+
+    /// The begin entry of `begin`, queued now.
+    fn queue_begin(&mut self, begin: Begin, now: Instant) {
+        self.queue.push_back(Queued::Begin {
+            item: begin.item,
+            counter: begin.counter,
+            path: begin.path,
+            deadline: now + QUEUE_DEADLINE,
+        });
+    }
+
+    /// Whether a begin of `counter` is queued, scanning back from the tail (FACT,
+    /// `FUN_1408cde30`).
+    fn begin_queued(&self, counter: i64) -> bool {
+        self.queue
+            .iter()
+            .rev()
+            .any(|queued| matches!(queued, Queued::Begin { counter: c, .. } if *c == counter))
+    }
+
+    /// Queues an RPC of `counter` that arrived at `now` before the end of its counter, or at the
+    /// tail (FACT, `FUN_1408cd820`).
+    fn queue_rpc(&mut self, counter: i64, rpc: ItemRpc, now: Instant) {
+        let entry = Queued::Rpc {
+            counter,
+            rpc,
+            deadline: now + QUEUE_DEADLINE,
+        };
+        let end = self
+            .queue
+            .iter()
+            .position(|queued| matches!(queued, Queued::End { counter: c } if *c == counter));
+        match end {
+            Some(at) => self.queue.insert(at, entry),
+            None => self.queue.push_back(entry),
+        }
+    }
+}
+
+/// A begin of an item the engine runs, keyed by its ability's path (module docs).
+#[derive(Clone, Debug)]
+struct Begin {
+    item: u64,
+    counter: i64,
+    path: String,
+}
+
+/// A shooter's shot the interaction let through, whose bullet the hand-off fires at once
+/// (`Instance::fire`; module docs). It never reaches [`UseOutcomes`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fire {
+    /// The owner's entity.
+    pub(crate) owner: EntityId,
+    /// Its ability's path.
+    pub(crate) path: String,
+    /// The draw its Shot took from the owner's [`Prediction`] at its arrival: the bullet's f7.
+    pub(crate) draw: u64,
+    /// Where the shot leaves, as the client sent it.
+    pub(crate) origin: [f32; 3],
+    /// Its direction.
+    pub(crate) direction: [f32; 3],
+    /// When its Shot arrived: the bullets' rate cap measures the arrivals, so the Shots one queue
+    /// run releases fire as they came ([`crate::ability_entities`]).
+    pub(crate) arrived: Instant,
+}
+
+/// What step 9 runs, recorded by the interactions and kept in the instance's list
+/// ([`UseOutcomes`]; module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub enum UseOutcome {
+    /// A summon's release at its end (step 9 summons).
+    Summon {
+        /// The owner's entity.
+        owner: EntityId,
+        /// The item's entity id.
+        item: u64,
+        /// Its ability's path.
+        path: String,
+        /// Its latest aim, `None` when no `SetDirection` came.
+        aim: Option<Aim>,
+    },
+    /// The begin of a self-cast whose effects the begin does not put on the caster (module docs):
+    /// one with a finder, whose targets are the finder's ([`crate::ability_entities::finder`]) and
+    /// whose cast is step 9's, or one with f9 true.
+    Cast {
+        /// The caster's entity.
+        owner: EntityId,
+        /// The item's entity id.
+        item: u64,
+        /// Its ability's path.
+        path: String,
+        /// The effects of its f2 to apply now: all of them when f9 is false, none when it is true
+        /// (when those apply is UNKNOWN, note section 4.3).
+        effects: Vec<String>,
+        /// Its f9: the effects apply later.
+        deferred: bool,
+        /// Whether it has a finder (0x1B0): the effects go on the finder's targets, not on the
+        /// caster.
+        finder: bool,
+    },
+}
+
+/// The use outcomes an instance's interactions recorded for step 9, a summon's release and a
+/// cast, oldest first (module docs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UseOutcomes(Vec<UseOutcome>);
+
+impl UseOutcomes {
+    /// The outcomes, oldest first.
+    #[must_use]
+    pub fn as_slice(&self) -> &[UseOutcome] {
+        &self.0
+    }
+
+    /// Takes every outcome, oldest first: what step 9 runs in its part of the tick.
+    pub(crate) fn drain(&mut self) -> Vec<UseOutcome> {
+        std::mem::take(&mut self.0)
+    }
+
+    fn extend(&mut self, outcomes: impl IntoIterator<Item = UseOutcome>) {
+        self.0.extend(outcomes);
+    }
+}
+
+/// A self-cast's effects, to put on its caster once the player is released (module docs).
+#[derive(Clone, Debug)]
+struct SelfApply {
+    /// The caster, which holds them.
+    owner: EntityId,
+    /// The item's entity id.
+    item: u64,
+    /// Its f2, in order.
+    effects: Vec<String>,
+    /// Its f20: the caster casts them and the item is their source; else the item casts them.
+    caster_casts: bool,
+}
+
+/// What the player's instance asked before the player was borrowed, for its check (module docs).
+#[derive(Clone, Debug, Default)]
+struct Asked {
+    /// The 0x10E paths whose f2 effects do not all pass CanApply on the owner
+    /// ([`Instance::cannot_apply`]).
+    cannot_apply: BTreeSet<String>,
+    /// Whether the owner holds a stun ([`crate::effects::holds_stun`]).
+    stunned: bool,
+}
+
+/// What one input or one player's tick works with and makes.
+struct Scene<'a> {
+    owner: SessionId,
+    sessions: &'a [SessionId],
+    abilities: &'a AbilityUses,
+    /// What the instance asked before the owner was borrowed.
+    asked: &'a Asked,
+    now: Instant,
+    events: Vec<Outgoing>,
+    /// The shots let through, whose bullets fire once the owner is released.
+    fires: Vec<Fire>,
+    outcomes: Vec<UseOutcome>,
+    /// The self-casts started whose effects go on their caster once the owner is released.
+    applies: Vec<SelfApply>,
+}
+
+impl<'a> Scene<'a> {
+    fn new(
+        owner: SessionId,
+        sessions: &'a [SessionId],
+        abilities: &'a AbilityUses,
+        asked: &'a Asked,
+        now: Instant,
+    ) -> Self {
+        Self {
+            owner,
+            sessions,
+            abilities,
+            asked,
+            now,
+            events: Vec::new(),
+            fires: Vec::new(),
+            outcomes: Vec::new(),
+            applies: Vec::new(),
+        }
+    }
+
+    fn tell_owner(&mut self, event: WorldEvent) {
+        self.events.push(Outgoing::new(self.owner, event));
+    }
+
+    fn tell_others(&mut self, event: &WorldEvent) {
+        let owner = self.owner;
+        self.events.extend(
+            self.sessions
+                .iter()
+                .filter(|&&to| to != owner)
+                .map(|&to| Outgoing::new(to, event.clone())),
+        );
+    }
+
+    fn tell_all(&mut self, event: &WorldEvent) {
+        self.events.extend(
+            self.sessions
+                .iter()
+                .map(|&to| Outgoing::new(to, event.clone())),
+        );
+    }
+
+    fn cancel(&mut self, player: EntityId, counter: i64, to: CancelTo) {
+        let event = WorldEvent::InteractionCancelled {
+            player,
+            counter,
+            to,
+        };
+        match to {
+            CancelTo::Owner => self.tell_owner(event),
+            CancelTo::Viewers => self.tell_all(&event),
+        }
+    }
+}
+
+/// Whether the engine begins `ability`: a use it runs an interaction for (module docs).
+fn engine_begins(ability: &AbilityUse) -> bool {
+    match &ability.kind {
+        UseKind::Shooter(_) | UseKind::SelfCast(_) => true,
+        UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
+        UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
+    }
+}
+
+/// `charges` as a cooldown's.
+fn charges(charges: i64) -> i32 {
+    i32::try_from(charges).unwrap_or(i32::MAX)
+}
+
+/// Whether the effect `effect` passes CanApply on `holder`, which casts it (FACT `FUN_1406bbe00`,
+/// which a 0x10E's check asks of each effect of its f2 with the caster as holder,
+/// `FUN_140742080`): the effect store's answer with the caster as holder and as caster, asked
+/// before the player is borrowed.
+fn can_apply(instance: &Instance, holder: EntityId, effect: &str) -> bool {
+    crate::effects::can_apply(instance, holder, holder, effect)
+}
+
+impl Player {
+    /// One input (module docs).
+    fn ability_input(&mut self, scene: &mut Scene<'_>, input: AbilityInput) {
+        match input {
+            AbilityInput::Begin {
+                item,
+                counter,
+                path,
+            } => {
+                let abilities = scene.abilities;
+                let engine = abilities.get(&path).filter(|ability| {
+                    abilities.engine_ready(&ability.path) && engine_begins(ability)
+                });
+                match engine {
+                    Some(ability) => {
+                        let path = ability.path.clone();
+                        self.begin_arrived(
+                            scene,
+                            Begin {
+                                item,
+                                counter,
+                                path,
+                            },
+                        );
+                    }
+                    None => self.other(scene, counter),
+                }
+            }
+            AbilityInput::End { counter, .. } => self.end_arrived(scene, counter),
+            AbilityInput::Shot {
+                counter,
+                origin,
+                direction,
+            } => {
+                // One draw per Shot received, before anything queues or drops it (module docs).
+                let draw = self.prediction().next_u64();
+                let shot = ItemRpc::Shot {
+                    origin,
+                    direction,
+                    draw,
+                    arrived: scene.now,
+                };
+                self.rpc_arrived(scene, counter, shot);
+            }
+            AbilityInput::Aim {
+                counter,
+                direction,
+                target,
+            } => self.rpc_arrived(scene, counter, ItemRpc::Aim(Aim { direction, target })),
+            AbilityInput::Resync { seed } => {
+                trace!(session = %scene.owner, "the client seeded its prediction anew");
+                self.prediction().reseed(seed);
+            }
+            AbilityInput::Other { counter } => self.other(scene, counter),
+        }
+    }
+
+    /// A begin arrives (FACT `FUN_1408cd070`, module docs).
+    fn begin_arrived(&mut self, scene: &mut Scene<'_>, begin: Begin) {
+        let held = self.interaction().queue.len();
+        if held == 0 {
+            if self.try_start(scene, &begin) {
+                return;
+            }
+        } else if held > QUEUE_HELD_LIMIT {
+            debug!(session = %scene.owner, "a begin to a full queue; refused");
+            scene.cancel(self.entity, begin.counter, CancelTo::Owner);
+            return;
+        }
+        trace!(session = %scene.owner, "a begin queued");
+        self.interaction_mut().queue_begin(begin, scene.now);
+    }
+
+    /// An end arrives (FACT `FUN_1408cde30`).
+    fn end_arrived(&mut self, scene: &mut Scene<'_>, counter: i64) {
+        let interaction = self.interaction_mut();
+        if interaction.queue.is_empty() && counter == interaction.current {
+            self.end_now(scene, counter);
+        } else if interaction.begin_queued(counter) {
+            interaction.queue.push_back(Queued::End { counter });
+        } else {
+            trace!(session = %scene.owner, "an end of no current or queued begin; dropped");
+        }
+    }
+
+    /// An item RPC arrives (FACT `FUN_1408cd820`, module docs).
+    fn rpc_arrived(&mut self, scene: &mut Scene<'_>, counter: i64, rpc: ItemRpc) {
+        if counter <= 0 {
+            trace!(session = %scene.owner, "an item RPC without a counter; dropped");
+            return;
+        }
+        let interaction = self.interaction_mut();
+        if interaction.queue.is_empty() && counter == interaction.current {
+            self.rpc_now(scene, counter, rpc);
+        } else {
+            interaction.queue_rpc(counter, rpc, scene.now);
+        }
+    }
+
+    /// An Other: the queue cleared (ours), the live ability interrupted, and its counter the
+    /// current one (module docs).
+    fn other(&mut self, scene: &mut Scene<'_>, counter: i64) {
+        self.clear_queue(scene);
+        if self.cancel_live(scene).is_some() {
+            trace!(session = %scene.owner, "another begin interrupted the live ability");
+        }
+        let interaction = self.interaction_mut();
+        interaction.running = None;
+        interaction.current = counter;
+    }
+
+    /// Clears the queue, each begin in it getting its `CancelInteractionRPC (counter)` to the
+    /// owner as at its deadline (ours, module docs).
+    fn clear_queue(&mut self, scene: &mut Scene<'_>) {
+        let entity = self.entity;
+        for queued in self.interaction_mut().queue.drain(..) {
+            if let Queued::Begin { counter, .. } = queued {
+                scene.cancel(entity, counter, CancelTo::Owner);
+            }
+        }
+    }
+
+    /// The check, CanBegin as troved keeps it (module docs).
+    fn may_begin(&mut self, scene: &Scene<'_>, ability: &AbilityUse) -> bool {
+        // The stun, asked of the instance before the player was borrowed (module docs).
+        if self.death.is_some() || self.health.now <= 0.0 || scene.asked.stunned {
+            return false;
+        }
+        let now = scene.now;
+        let energy = match &ability.kind {
+            UseKind::Shooter(shooter) => {
+                #[allow(clippy::cast_precision_loss)]
+                let cost = shooter.cost as f32;
+                self.energy(now).may_begin(cost, EnergyRule::AboveZero)
+            }
+            UseKind::Summon(summon) => self
+                .energy(now)
+                .may_begin(summon.cost, EnergyRule::AboveZero),
+            UseKind::SelfCast(cast) => {
+                #[allow(clippy::cast_possible_truncation)]
+                let cost = cast.cost_with(&ability.modifiers) as f32;
+                self.energy(now).may_begin(cost, EnergyRule::NotBelowZero)
+            }
+            UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
+        };
+        // A 0x10E's CanApply, asked of its f2 before the player was borrowed (module docs).
+        let effects = !scene.asked.cannot_apply.contains(&ability.path);
+        energy && effects && self.cooldowns().ready(&ability.path)
+    }
+
+    /// Starts `begin` when its check passes, interrupting the live ability first: whether it
+    /// started.
+    fn try_start(&mut self, scene: &mut Scene<'_>, begin: &Begin) -> bool {
+        let abilities = scene.abilities;
+        let Some(ability) = abilities.get(&begin.path) else {
+            return false;
+        };
+        if !self.may_begin(scene, ability) {
+            return false;
+        }
+        if self.cancel_live(scene).is_some() {
+            trace!(session = %scene.owner, "a begin interrupted the live ability");
+        }
+        self.start(scene, begin, ability);
+        true
+    }
+
+    /// Starts `begin` of `ability`, whose check passed (module docs), under the ability's own path.
+    fn start(&mut self, scene: &mut Scene<'_>, begin: &Begin, ability: &AbilityUse) {
+        if !engine_begins(ability) {
+            return;
+        }
+        let now = scene.now;
+        let path = ability.path.as_str();
+        scene.tell_others(&WorldEvent::InteractionStarted {
+            player: self.entity,
+            item: begin.item,
+        });
+        let kind = match &ability.kind {
+            UseKind::Shooter(shooter) => {
+                self.start_cooldown(scene, path, shooter.cooldown, ("", ""), SHOOTER_CHARGES);
+                RunningKind::ShotLoop {
+                    cost: shooter.cost,
+                    shots: 0,
+                }
+            }
+            UseKind::Summon(summon) => {
+                self.spend(scene, summon.cost, EnergyRule::AboveZero);
+                let strings = ("", "");
+                let max = charges(summon.charges);
+                self.start_cooldown(scene, path, summon.cooldown, strings, max);
+                self.set_cast(scene, begin.item, summon.cast_modifiers.clone());
+                RunningKind::Summon { aim: None }
+            }
+            UseKind::SelfCast(cast) => {
+                #[allow(clippy::cast_possible_truncation)]
+                let cost = cast.cost_with(&ability.modifiers) as f32;
+                self.spend(scene, cost, EnergyRule::NotBelowZero);
+                let strings = (cast.cooldown_vfx.as_str(), cast.cooldown_sound.as_str());
+                let duration = cast.cooldown_with(&ability.modifiers);
+                self.start_cooldown(scene, path, duration, strings, charges(cast.charges));
+                // Its effects on the caster once the player is released, or an outcome for the
+                // finder's targets or for later (module docs).
+                let finder = ability.finder.is_some();
+                if finder || cast.deferred {
+                    scene.outcomes.push(UseOutcome::Cast {
+                        owner: self.entity,
+                        item: begin.item,
+                        path: path.to_owned(),
+                        effects: if cast.deferred {
+                            Vec::new()
+                        } else {
+                            cast.effects.clone()
+                        },
+                        deferred: cast.deferred,
+                        finder,
+                    });
+                } else if !cast.effects.is_empty() {
+                    scene.applies.push(SelfApply {
+                        owner: self.entity,
+                        item: begin.item,
+                        effects: cast.effects.clone(),
+                        caster_casts: cast.field_20,
+                    });
+                    // Its effects come from its item, which a class switch ends them by; the
+                    // record is cut to the effects held once they are on.
+                    self.interaction_mut().items.insert(begin.item);
+                }
+                RunningKind::SelfCast
+            }
+            UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => return,
+        };
+        trace!(session = %scene.owner, "an ability started");
+        let running = Running {
+            item: begin.item,
+            path: path.to_owned(),
+            counter: begin.counter,
+            start: now,
+            ended: false,
+            kind,
+        };
+        let interaction = self.interaction_mut();
+        interaction.current = begin.counter;
+        interaction.running = Some(running);
+    }
+
+    /// Spends `cost` by `rule`, the owner told the new whole number when it changed: whether it
+    /// was paid.
+    fn spend(&mut self, scene: &mut Scene<'_>, cost: f32, rule: EnergyRule) -> bool {
+        let stats = self.energy_stats();
+        let spent = self.energy(scene.now).spend(cost, rule, stats);
+        if let Some(energy) = spent.changed() {
+            scene.tell_owner(WorldEvent::EnergySet {
+                player: self.entity,
+                energy,
+            });
+        }
+        spent != Spend::Refused
+    }
+
+    /// Starts `path`'s cooldown, the owner told the entry when the start made or changed it.
+    fn start_cooldown(
+        &mut self,
+        scene: &mut Scene<'_>,
+        path: &str,
+        duration: f64,
+        (vfx, sound): (&str, &str),
+        max_charges: i32,
+    ) {
+        let started =
+            self.cooldowns_mut()
+                .start(path, duration, vfx, sound, max_charges, NO_REDUCTION);
+        if let Some(started) = started {
+            scene.tell_owner(WorldEvent::CooldownStarted {
+                player: self.entity,
+                started,
+            });
+        }
+    }
+
+    /// Sets the cast modifiers of `item` to `modifiers` ([`Source::Cast`]), every player present
+    /// told of the change.
+    fn set_cast(&mut self, scene: &mut Scene<'_>, item: u64, modifiers: Vec<Modifier>) {
+        let change = self.stats.set(Source::Cast(item), modifiers);
+        if !change.is_empty() {
+            scene.tell_all(&WorldEvent::StatsChanged {
+                player: self.entity,
+                change,
+            });
+        }
+    }
+
+    /// Cancels the live ability through its kind's OnCancel, sending no cancel (module docs):
+    /// its counter when one was live. An ended ability stays.
+    fn cancel_live(&mut self, scene: &mut Scene<'_>) -> Option<i64> {
+        let running = self
+            .interaction_mut()
+            .running
+            .take_if(|running| running.is_live())?;
+        if let RunningKind::Summon { .. } = running.kind {
+            self.set_cast(scene, running.item, Vec::new());
+        }
+        Some(running.counter)
+    }
+
+    /// The end of the live ability of `counter` (module docs); nothing when none is.
+    fn end_now(&mut self, scene: &mut Scene<'_>, counter: i64) {
+        let Some(running) = self
+            .interaction_mut()
+            .running
+            .as_mut()
+            .filter(|running| running.counter == counter && running.is_live())
+        else {
+            return;
+        };
+        running.ended = true;
+        let (item, path) = (running.item, running.path.clone());
+        let aim = match running.kind {
+            RunningKind::Summon { aim } => Some(aim),
+            RunningKind::ShotLoop { .. } | RunningKind::SelfCast => None,
+        };
+        trace!(session = %scene.owner, "an ability ended");
+        scene.tell_others(&WorldEvent::InteractionEnded {
+            player: self.entity,
+        });
+        // A summon the engine runs releases at its end (RELEASE_ON_END).
+        if let Some(aim) = aim {
+            scene.outcomes.push(UseOutcome::Summon {
+                owner: self.entity,
+                item,
+                path,
+                aim,
+            });
+            self.set_cast(scene, item, Vec::new());
+        }
+    }
+
+    /// An item RPC of `counter` for the running ability (module docs); dropped when it runs none of
+    /// that counter or of the RPC's kind.
+    fn rpc_now(&mut self, scene: &mut Scene<'_>, counter: i64, rpc: ItemRpc) {
+        let Some(running) = self
+            .interaction_mut()
+            .running
+            .as_mut()
+            .filter(|running| running.counter == counter)
+        else {
+            trace!(session = %scene.owner, "an item RPC of no running ability; dropped");
+            return;
+        };
+        match (rpc, &mut running.kind) {
+            (ItemRpc::Aim(latest), RunningKind::Summon { aim }) if !running.ended => {
+                *aim = Some(latest);
+            }
+            (
+                ItemRpc::Shot {
+                    origin,
+                    direction,
+                    draw,
+                    arrived,
+                },
+                RunningKind::ShotLoop { cost, shots },
+            ) => {
+                *shots = shots.saturating_add(1);
+                #[allow(clippy::cast_precision_loss)]
+                let cost = *cost as f32;
+                let path = running.path.clone();
+                if self.spend(scene, cost, EnergyRule::AboveZero) {
+                    scene.fires.push(Fire {
+                        owner: self.entity,
+                        path,
+                        draw,
+                        origin,
+                        direction,
+                        arrived,
+                    });
+                } else {
+                    debug!(session = %scene.owner, "a shot the owner's energy cannot pay; not fired");
+                }
+            }
+            _ => trace!(session = %scene.owner, "an item RPC of another kind; dropped"),
+        }
+    }
+
+    /// The interaction's part of the tick: the owner's death, the queue, then the cooldowns (module
+    /// docs). Whether the queue stopped after a self-cast whose effects go on its caster first
+    /// (module docs): the instance puts them on and runs the part again, which goes on with the
+    /// queue and ticks the cooldowns once it runs to its end.
+    fn tick_interaction(&mut self, scene: &mut Scene<'_>) -> bool {
+        if self.death.is_some() || self.health.now <= 0.0 {
+            self.end_by_death(scene);
+        }
+        if self.run_queue(scene) {
+            return true;
+        }
+        self.tick_cooldowns(scene);
+        false
+    }
+
+    /// The owner's death: its live ability cancelled, sending nothing (FACT `FUN_1407647e0`), and
+    /// its queue cleared, each begin in it cancelled to the owner (ours; module docs).
+    fn end_by_death(&mut self, scene: &mut Scene<'_>) {
+        let interaction = self.interaction();
+        let had = interaction.running.is_some() || !interaction.queue.is_empty();
+        self.cancel_live(scene);
+        self.interaction_mut().running = None;
+        self.clear_queue(scene);
+        if had {
+            debug!(session = %scene.owner, "the owner died; its interaction ended");
+        }
+    }
+
+    /// The queue, from its head (FACT `FUN_1408cdfe0`, module docs): whether it stopped after a
+    /// self-cast's start whose effects go on its caster before the entries behind it.
+    fn run_queue(&mut self, scene: &mut Scene<'_>) -> bool {
+        while let Some(head) = self.interaction().queue.front().cloned() {
+            match head {
+                Queued::Begin {
+                    item,
+                    counter,
+                    path,
+                    deadline,
+                } => {
+                    if let Some(old) = self.cancel_live(scene) {
+                        debug!(session = %scene.owner, "a retried begin cancelled the live ability");
+                        scene.cancel(self.entity, old, CancelTo::Viewers);
+                    }
+                    let begin = Begin {
+                        item,
+                        counter,
+                        path,
+                    };
+                    if self.try_start(scene, &begin) {
+                        self.interaction_mut().queue.pop_front();
+                        if !scene.applies.is_empty() {
+                            return true;
+                        }
+                        continue;
+                    }
+                    // It waits until its deadline has passed (FACT `FUN_1408cdfe0`).
+                    if scene.now <= deadline {
+                        break;
+                    }
+                    debug!(session = %scene.owner, "a queued begin dropped past its deadline");
+                    let queue = &mut self.interaction_mut().queue;
+                    queue.pop_front();
+                    // The run of its counter's RPCs directly behind it goes with it (module docs).
+                    while matches!(queue.front(), Some(Queued::Rpc { counter: c, .. }) if *c == counter)
+                    {
+                        queue.pop_front();
+                    }
+                    scene.cancel(self.entity, counter, CancelTo::Owner);
+                }
+                Queued::End { counter } => {
+                    self.interaction_mut().queue.pop_front();
+                    if counter == self.interaction().current {
+                        self.end_now(scene, counter);
+                    } else {
+                        trace!(session = %scene.owner, "a stale end at the head; dropped");
+                    }
+                }
+                Queued::Rpc {
+                    counter,
+                    rpc,
+                    deadline,
+                } => {
+                    let interaction = self.interaction();
+                    let current = counter == interaction.current;
+                    // The combat input on its item, as troved has it (module docs).
+                    let running = interaction
+                        .running
+                        .as_ref()
+                        .is_some_and(|running| running.counter == counter);
+                    if current && !running && scene.now <= deadline {
+                        break;
+                    }
+                    self.interaction_mut().queue.pop_front();
+                    if !current {
+                        trace!(session = %scene.owner, "a stale item RPC at the head; dropped");
+                    } else if running {
+                        self.rpc_now(scene, counter, rpc);
+                    } else {
+                        trace!(session = %scene.owner, "an item RPC of no running ability dropped past its deadline");
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The owner's cooldowns tick by the time since their last tick and its stat 18, each
+    /// completion to the owner (FACT `FUN_14065ce70`, [`crate::cooldowns::Cooldowns::tick`]).
+    fn tick_cooldowns(&mut self, scene: &mut Scene<'_>) {
+        let since = self.interaction().ticked;
+        let dt = since.map_or(Duration::ZERO, |at| scene.now.saturating_duration_since(at));
+        self.interaction_mut().ticked = Some(since.map_or(scene.now, |at| at.max(scene.now)));
+        let speed = self.stats.value(COOLDOWN_SPEED);
+        for completion in self.cooldowns_mut().tick(dt, speed) {
+            scene.tell_owner(WorldEvent::CooldownCompleted {
+                player: self.entity,
+                completion,
+            });
+        }
+    }
+
+    /// Drops the interaction (a class switch, a world change; module docs): the live ability's
+    /// cast modifiers removed, the queue cleared, no cancel sent, and the items it began
+    /// forgotten. What it changed of the stats.
+    pub(crate) fn drop_interaction(&mut self) -> StatChange {
+        let interaction = self.interaction_mut();
+        interaction.queue.clear();
+        interaction.items.clear();
+        let running = interaction.running.take();
+        match running {
+            Some(Running {
+                item,
+                ended: false,
+                kind: RunningKind::Summon { .. },
+                ..
+            }) => self.stats.set(Source::Cast(item), Vec::new()),
+            _ => StatChange {
+                size: self.stats.modifiers().len(),
+                ..StatChange::default()
+            },
+        }
+    }
+}
+
+impl Instance {
+    /// The paths of the 0x10E abilities among `begins` whose f2 effects do not all pass
+    /// CanApply on `holder`, their caster ([`can_apply`]; module docs). Asked before
+    /// the player is borrowed, for what its check reads.
+    fn cannot_apply<'p>(
+        &self,
+        holder: EntityId,
+        begins: impl IntoIterator<Item = &'p str>,
+    ) -> BTreeSet<String> {
+        let abilities = &self.content().abilities;
+        begins
+            .into_iter()
+            .filter_map(|path| abilities.get(path))
+            .filter(|ability| match &ability.kind {
+                UseKind::SelfCast(cast) => !cast
+                    .effects
+                    .iter()
+                    .all(|effect| can_apply(self, holder, effect)),
+                _ => false,
+            })
+            .map(|ability| ability.path.clone())
+            .collect()
+    }
+
+    /// What the check of `holder`, a player of the instance, reads of the instance for `begins`,
+    /// the paths of the begins it may try (module docs): asked before the player is borrowed.
+    fn asked<'p>(&self, holder: EntityId, begins: impl IntoIterator<Item = &'p str>) -> Asked {
+        Asked {
+            cannot_apply: self.cannot_apply(holder, begins),
+            stunned: crate::effects::holds_stun(&self.effect_view(), holder),
+        }
+    }
+
+    /// Puts the effects of the self-casts `applies` of `session`'s player on their casters at `now`
+    /// (module docs), each through the effect store's apply as an applier, or its item cast with
+    /// f20 false, the spawns its 0x11A asked for made right after it (`Instance::run_spawns`): what
+    /// they tell whom, in order. The player's record of the items is then cut to the effects it
+    /// holds ([`Instance::keep_held_items`]).
+    fn apply_casts(
+        &mut self,
+        session: SessionId,
+        applies: Vec<SelfApply>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        if applies.is_empty() {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for cast in applies {
+            for effect in &cast.effects {
+                if cast.caster_casts {
+                    // The id's eight bytes as they are.
+                    let who = (cast.owner, cast.owner, Some(cast.item as i64));
+                    events.extend(self.apply_effect(who, effect, Via::Applier, now));
+                } else {
+                    let item = EntityId(cast.item);
+                    let applied =
+                        crate::effects::apply_item_cast(self, cast.owner, item, effect, now);
+                    events.extend(applied.events);
+                    // What the item hands on is its player's (module docs).
+                    let spawns = applied
+                        .spawns
+                        .into_iter()
+                        .map(|request| SpawnRequest {
+                            caster: if request.caster == item {
+                                cast.owner
+                            } else {
+                                request.caster
+                            },
+                            ..request
+                        })
+                        .collect();
+                    events.extend(self.run_spawns(spawns, now));
+                }
+            }
+            trace!(holder = %cast.owner, "a self-cast's effects applied to its caster");
+        }
+        self.keep_held_items(session);
+        events
+    }
+
+    /// Keeps, of the items `session`'s player's interaction records, those an effect the player
+    /// holds comes from ([`crate::effects::from_item`]; module docs): the record is
+    /// never larger than the effects held, whatever item ids the client sends.
+    fn keep_held_items(&mut self, session: SessionId) {
+        let Some(player) = self.player_state(session) else {
+            return;
+        };
+        let holder = player.entity;
+        let store = self.effects();
+        // The ids' eight bytes as they are, as a self-cast stores its item as the source.
+        let kept: BTreeSet<u64> = player
+            .interaction()
+            .items()
+            .filter(|&item| {
+                store
+                    .on(holder)
+                    .any(|effect| crate::effects::from_item(effect, item as i64))
+            })
+            .collect();
+        if let Some(player) = self.player_mut(session) {
+            let items = &mut player.interaction_mut().items;
+            if kept.len() < items.len() {
+                trace!(%session, "items whose effects are gone dropped from the record");
+            }
+            *items = kept;
+        }
+    }
+
+    /// Hands off what one player's part recorded at `now` (module docs):
+    /// each shot it let through fires its bullet at once, in the order it recorded them
+    /// ([`Instance::fire`], which may fire none), and its summons' releases and casts are kept in
+    /// the list for step 9 ([`Instance::use_outcomes`]). What the bullets tell, in order.
+    fn hand_off(
+        &mut self,
+        fires: Vec<Fire>,
+        outcomes: Vec<UseOutcome>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        self.use_outcomes().extend(outcomes);
+        let mut events = Vec::new();
+        for fire in fires {
+            events.extend(self.fire(fire, now));
+        }
+        events
+    }
+
+    /// `input` of `session`'s player at `now` (module docs): what it makes for whom, the player's
+    /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet),
+    /// then a self-cast's effects' on its caster and their spawns'. Nothing for a player not here.
+    pub(crate) fn ability_input(
+        &mut self,
+        session: SessionId,
+        input: AbilityInput,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(holder) = self.player_state(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let arriving = match &input {
+            AbilityInput::Begin { path, .. } => Some(path.as_str()),
+            _ => None,
+        };
+        let asked = self.asked(holder, arriving);
+        let content = Arc::clone(self.content());
+        let sessions: Vec<SessionId> = self.sessions().collect();
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+        player.ability_input(&mut scene, input);
+        let Scene {
+            mut events,
+            fires,
+            outcomes,
+            applies,
+            ..
+        } = scene;
+        events.extend(self.hand_off(fires, outcomes, now));
+        events.extend(self.apply_casts(session, applies, now));
+        events
+    }
+
+    /// The interactions' part of the tick at `now`, player by player in session order: the
+    /// summons and casts no later step ran dropped, then each player's death, queue and cooldowns,
+    /// what its queue run recorded handed off after it ([`Instance::hand_off`]: a queued shot's
+    /// bullet), then its self-casts' effects (module docs). A player's queue stops after each
+    /// self-cast whose effects go on its caster, and goes on once they are on, its check asked
+    /// again (module docs).
+    pub(crate) fn tick_abilities(&mut self, now: Instant) -> Vec<Outgoing> {
+        let dropped = self.use_outcomes().drain();
+        if !dropped.is_empty() {
+            trace!(
+                count = dropped.len(),
+                "summons and casts no step runs yet; dropped"
+            );
+        }
+        let content = Arc::clone(self.content());
+        let sessions: Vec<SessionId> = self.sessions().collect();
+        let mut events = Vec::new();
+        for &session in &sessions {
+            while let Some(player) = self.player_state(session) {
+                let begins = player.interaction().queued_begins();
+                let asked = self.asked(player.entity, begins);
+                let Some(player) = self.player_mut(session) else {
+                    break;
+                };
+                let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+                let stopped = player.tick_interaction(&mut scene);
+                let Scene {
+                    events: made,
+                    fires,
+                    outcomes,
+                    applies,
+                    ..
+                } = scene;
+                events.extend(made);
+                events.extend(self.hand_off(fires, outcomes, now));
+                events.extend(self.apply_casts(session, applies, now));
+                if !stopped {
+                    break;
+                }
+            }
+        }
+        events
+    }
+
+    /// Drops the interaction of `session`'s player ([`Player::drop_interaction`]): the change of
+    /// its stats to every player present, when there was one.
+    pub(crate) fn drop_interaction(&mut self, session: SessionId) -> Vec<Outgoing> {
+        let sessions: Vec<SessionId> = self.sessions().collect();
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let change = player.drop_interaction();
+        if change.is_empty() {
+            return Vec::new();
+        }
+        let event = WorldEvent::StatsChanged {
+            player: player.entity,
+            change,
+        };
+        sessions
+            .into_iter()
+            .map(|to| Outgoing::new(to, event.clone()))
+            .collect()
+    }
+
+    /// A class switch of `session`'s player (module docs): its interaction dropped
+    /// ([`Instance::drop_interaction`]), then the effects that come from an item of a self-cast the
+    /// engine began on it since its class was set ended, with their removals
+    /// (`Instance::end_item_effects`).
+    pub(crate) fn leave_class(&mut self, session: SessionId) -> Vec<Outgoing> {
+        let Some(player) = self.player_state(session) else {
+            return Vec::new();
+        };
+        let holder = player.entity;
+        // The ids' eight bytes as they are, as a self-cast stores its item as the source.
+        let items: Vec<i64> = player
+            .interaction()
+            .items()
+            .map(|item| item as i64)
+            .collect();
+        let mut events = self.drop_interaction(session);
+        events.extend(self.end_item_effects(holder, &items));
+        events
+    }
+}
+
+impl Registry {
+    /// An ability input of `session`'s player at `now`, in the order the client sent it (module
+    /// docs; troved's inbox, docs/abilities-plan.md step 8): what it makes for whom, a shot's
+    /// bullet among it. The queued inputs are retried at every [`Registry::tick`]. A level up of
+    /// a kill among it, a bullet's at its birth, is restatted after it, as a strike's is
+    /// (`Registry::restat_level_ups`). Nothing for a player in no world.
+    pub fn ability_input(
+        &mut self,
+        session: SessionId,
+        input: AbilityInput,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let mut events = match self.located_mut(session) {
+            Ok(instance) => instance.ability_input(session, input, now),
+            Err(_) => {
+                debug!(%session, "an ability input of a player in no world; dropped");
+                return Vec::new();
+            }
+        };
+        let restat = self.restat_level_ups(&events);
+        events.extend(restat);
+        events
+    }
+
+    /// Drops the interaction of `session`'s player (a class switch, a world change; module docs):
+    /// the change of its stats to every player of its world, when there was one.
+    pub(crate) fn drop_interaction(&mut self, session: SessionId) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.drop_interaction(session))
+            .unwrap_or_default()
+    }
+
+    /// A class switch of `session`'s player ([`Instance::leave_class`]): its interaction dropped
+    /// and the effects of the self-casts' items it began ended, what that tells every player of its
+    /// world.
+    pub(crate) fn leave_class(&mut self, session: SessionId) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.leave_class(session))
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,1835 @@
+//! The prefabs the class abilities reach: the effects they apply and the ability entities they
+//! spawn, with the fields the ability engine runs (docs/abilities-plan.md step 1). The facts come
+//! from docs/research/abilities-icemage.md, "the note" below, sections 2.1, 3.6 to 3.8 and 4;
+//! the field numbers and their constructor defaults from the component schema
+//! (protocol/components/p1-103-457.yaml).
+//!
+//! FACT, the schema: 96 component classes begin with the same 26-field section, the effect base
+//! ([`EFFECT_COMPONENTS`]); a prefab holding one of them is an effect, and the kind's own fields
+//! are its second section (0x106 has a third, the shield). The note's section 3.6 says what the
+//! authority does with the base: CanApply refuses a `unique` effect on a holder that has the
+//! prefab and an effect whose immunity tags the holder carries, and checks f3; the duration is f4
+//! seconds × f25, × f7 on a player, and a negative one never ends (`FUN_1406bbe00`,
+//! `FUN_1406bc110`).
+//!
+//! | Component | Fields read | Where |
+//! |---|---|---|
+//! | effect base (s0 of each of [`EFFECT_COMPONENTS`]) | 3 checked by CanApply, 4 duration, 7 a player's factor, 10 unique, 11 immunity tags, 25 factor | [`EffectBase`] |
+//! | 0x110 stat effect, 0x106 stat effect with a shield | s1: 4 the modifiers (`ModDataGroup` f0), 9 the holder as their source; 0x106 s2 the shield | [`StatEffect`], [`Shield`] |
+//! | 0x1E4 stun | s1: 2 freezes the holder's animation, 3 | [`Stun`] |
+//! | 0x138 damage over time | s1: 1 the start hit, 2 the end hit, 3 the tick, 5 the tick's interval | [`DamageOverTime`] |
+//! | 0x5C apply effects | s1: 0 the effects, 7 a second list | [`ApplyEffects`] |
+//! | 0x1B4 intercept | s1: 2 mode, 3, 6, 8 the entries (`KIntercept`: 0 what it becomes, 1 what it intercepts), 9, 10 | [`Intercept`] |
+//! | 0x11A spawn prefabs | s1: 1 spawn type, 2 rank, 15 the place's class, 16 the prefabs, 17 the stats they inherit, 14 and 18 lists, the bools 3, 9, 12, 13, 19, 20 | [`SpawnPrefabs`] |
+//! | 0x1D2 bare effect | the base alone | [`EffectDetail::Bare`] |
+//! | 0x282 ability swap | s1: 2 the pairs (0 the ability, 1 what replaces it) | [`Swap`] |
+//! | 0x12E slot swap | s1: 8, 9 and 10, slot types | [`EffectDetail::SlotSwap`] |
+//! | 0xAE projectile | 2 life, 3 its hit, 4 and 5 its impact's effect and sound, 6 collision mask, 18 hit shape, 19 | [`Projectile`] |
+//! | 0x2E transform | 3 gravity | [`EffectPrefab::gravity`] |
+//! | 0xB2 explosion | 1 its hit, 2 shape, 5 most targets | [`Explosion`] |
+//! | 0x142 timed removal | 0 seconds | [`EffectPrefab::lifetime`] |
+//! | 0x140 effects at spawn | 0 inline effects, 1 effect prefabs | [`AtSpawn`] |
+//! | 0x146 prefab spawner | 0 prefab, 1 spawn type, 2 rank, 7 inherited stats, 9 | [`Spawner`] |
+//! | 0x1B0 entity finder | s0 f6 `EntityFinder` | [`Finder`] |
+//! | 0x4A model | 0 blueprint, 1 scale | [`Model`] |
+//! | 0xD4 tags | 0 base tags, 1 added tags | [`EffectPrefab::tags`] |
+//!
+//! Every hit's `DamageParameters` ([`super::DAMAGE_PARAMETERS`]) is read whole
+//! ([`super::DamageParameters`]); its f16 is the effect each target gets, its f20 a second one.
+//! A kind this module does not read in detail keeps its component number
+//! ([`EffectDetail::Other`], [`EffectPrefab::components`]), so that
+//! [`super::AbilityUses::engine_ready`] and the census see it.
+//!
+//! Prefab paths are kept as the client names them: relative to `prefabs/`, without the
+//! extension, ASCII case folded ([`prefab_key`]).
+//!
+//! The tree reader reads only the first section of an object written in a plain field (the
+//! binfab module docs), so the further sections of a `polymorphicobject`'s held object land in
+//! the holder, and the holder's own end closes the object above it (FACT, the install: in every
+//! 0x1B0 an `EntityFinder`'s filter and sort, f2 and f3, read as fields of the 0x1B0's section).
+//! The finder's and the inline effects' readers look in both places.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::catalog::{float, objects, strings, text};
+use super::melee::{MeleeShape, shape};
+use super::{DAMAGE_PARAMETERS, DamageParameters, Modifier};
+use crate::binfab::{self, Document, Object, Value};
+
+/// The 96 component classes whose first section is the effect base (FACT, the schema: the same
+/// 26 fields as 0x5C's, f0 and f1 int64 to f25 float), in wire order.
+pub const EFFECT_COMPONENTS: [u64; 96] = [
+    0x5A, 0x5C, 0x80, 0x106, 0x108, 0x110, 0x11A, 0x11C, 0x12C, 0x12E, 0x136, 0x138, 0x13A, 0x13C,
+    0x14A, 0x156, 0x17A, 0x1AA, 0x1B4, 0x1C8, 0x1CE, 0x1D2, 0x1D4, 0x1D6, 0x1E0, 0x1E4, 0x1E6,
+    0x1F4, 0x1F8, 0x20A, 0x20C, 0x226, 0x22C, 0x230, 0x232, 0x234, 0x236, 0x238, 0x23E, 0x240,
+    0x25E, 0x260, 0x26A, 0x276, 0x278, 0x27E, 0x282, 0x288, 0x294, 0x296, 0x298, 0x2A0, 0x2A2,
+    0x2A6, 0x2B0, 0x2BA, 0x2BC, 0x2C4, 0x2DA, 0x2EA, 0x2F6, 0x2FE, 0x300, 0x30A, 0x310, 0x318,
+    0x31A, 0x322, 0x32C, 0x362, 0x37E, 0x384, 0x388, 0x38A, 0x394, 0x39A, 0x3A4, 0x3B2, 0x3B6,
+    0x3C6, 0x3CA, 0x3D0, 0x3D8, 0x3E6, 0x7D8, 0x7DA, 0x7EA, 0x7F0, 0x7F2, 0x7FA, 0x80E, 0x814,
+    0x81A, 0x81C, 0x834, 0x836,
+];
+
+/// The stat effect (index 136; the note's sections 2.1 and 3.6: the snares).
+pub const STAT_EFFECT_COMPONENT: u64 = 0x110;
+/// The stat effect with a shield (index 131; the note's section 4.4: Frozen Ward).
+pub const SHIELD_EFFECT_COMPONENT: u64 = 0x106;
+/// The stun (index 242; FACT `FUN_14079dda0`, the note's section 4.1).
+pub const STUN_COMPONENT: u64 = 0x1E4;
+/// The damage over time (index 156; FACT `FUN_14066a110`, the note's section 4.3).
+pub const DAMAGE_OVER_TIME_COMPONENT: u64 = 0x138;
+/// The effect that applies a list of effects (index 46; the note's section 2.1).
+pub const APPLY_EFFECTS_COMPONENT: u64 = 0x5C;
+/// The intercept (index 218; FACT `FUN_1406e6a70`, `FUN_1406e6670`, the note's section 3.6).
+pub const INTERCEPT_COMPONENT: u64 = 0x1B4;
+/// The effect that spawns prefabs (index 141; the note's section 2.1).
+pub const SPAWN_PREFABS_COMPONENT: u64 = 0x11A;
+/// The bare effect, its base alone (index 233; the note's section 2.1: the ice mage's passive).
+pub const BARE_EFFECT_COMPONENT: u64 = 0x1D2;
+/// The ability swap (index 321; FACT, the install: the class gems' effects, the note's section 2).
+pub const SWAP_COMPONENT: u64 = 0x282;
+/// The slot swap (index 151; FACT, the install: it rebinds slot types, [`EffectDetail::SlotSwap`]).
+pub const SLOT_SWAP_COMPONENT: u64 = 0x12E;
+/// The transform; field 3 is its gravity (INFERRED: −24 on the ice mage's icicle, 0 on its
+/// bullets, the default −10 elsewhere; the note's section 4.2).
+pub const TRANSFORM_COMPONENT: u64 = 0x2E;
+/// The timed removal (index 161; FACT `FUN_1406ed5f0`, the note's section 4.2).
+pub const TIMED_REMOVAL_COMPONENT: u64 = 0x142;
+/// The effects applied at spawn (index 160; FACT `FUN_1406be050`, the note's section 4.2).
+pub const AT_SPAWN_COMPONENT: u64 = 0x140;
+/// The prefab spawner (index 163; FACT `FUN_140784670`: a projectile's impact, the note's section
+/// 3.7).
+pub const SPAWNER_COMPONENT: u64 = 0x146;
+/// The entity finder (index 216; FACT `FUN_1406c6ce0` → `FUN_1406c6350`, the note's section 4.3).
+pub const FINDER_COMPONENT: u64 = 0x1B0;
+/// The blueprint model (index 37).
+pub const MODEL_COMPONENT: u64 = 0x4A;
+/// The tags (index 106; FACT `FUN_1407a2390`).
+pub const TAGS_COMPONENT: u64 = 0xD4;
+
+/// A prefab path as the tables key it: relative to `prefabs/`, without `.binfab` or `.prefab`,
+/// ASCII case folded.
+#[must_use]
+pub fn prefab_key(path: &str) -> String {
+    let path = path.trim().to_ascii_lowercase();
+    let path = path.strip_prefix("prefabs/").unwrap_or(&path);
+    let path = path
+        .strip_suffix(".binfab")
+        .or_else(|| path.strip_suffix(".prefab"))
+        .unwrap_or(path);
+    path.to_owned()
+}
+
+/// The prefabs the class abilities reach (module docs), by [`prefab_key`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Effects {
+    by_path: BTreeMap<String, EffectPrefab>,
+    /// Paths a chain names that the install does not hold.
+    missing: BTreeSet<String>,
+    /// Paths a chain names whose files do not parse as entity prefabs.
+    unreadable: BTreeSet<String>,
+}
+
+impl Effects {
+    /// A table of these prefabs, for tests and fixtures; the first of a path is kept.
+    pub fn from_prefabs(prefabs: impl IntoIterator<Item = EffectPrefab>) -> Self {
+        let mut by_path = BTreeMap::new();
+        for prefab in prefabs {
+            by_path.entry(prefab.path.clone()).or_insert(prefab);
+        }
+        Self {
+            by_path,
+            ..Self::default()
+        }
+    }
+
+    /// The table with `paths` as named by a chain but not in the install, for tests.
+    #[must_use]
+    pub fn with_missing<'a>(mut self, paths: impl IntoIterator<Item = &'a str>) -> Self {
+        self.missing.extend(paths.into_iter().map(prefab_key));
+        self
+    }
+
+    /// The table with `paths` as named by a chain but not parsing as entity prefabs, for tests.
+    #[must_use]
+    pub fn with_unreadable<'a>(mut self, paths: impl IntoIterator<Item = &'a str>) -> Self {
+        self.unreadable.extend(paths.into_iter().map(prefab_key));
+        self
+    }
+
+    /// The prefab at `path` ([`prefab_key`] is applied).
+    #[must_use]
+    pub fn get(&self, path: &str) -> Option<&EffectPrefab> {
+        self.by_path.get(&prefab_key(path))
+    }
+
+    /// Whether a chain names `path` and the install does not hold it.
+    #[must_use]
+    pub fn is_missing(&self, path: &str) -> bool {
+        self.missing.contains(&prefab_key(path))
+    }
+
+    /// The paths a chain names that the install does not hold, in path order.
+    pub fn missing(&self) -> impl Iterator<Item = &str> {
+        self.missing.iter().map(String::as_str)
+    }
+
+    /// The paths a chain names whose files do not parse as entity prefabs, in path order. What
+    /// they would reach is not known, so an ability that reaches one is not engine-ready.
+    pub fn unreadable(&self) -> impl Iterator<Item = &str> {
+        self.unreadable.iter().map(String::as_str)
+    }
+
+    /// Every prefab, in path order.
+    pub fn iter(&self) -> impl Iterator<Item = &EffectPrefab> {
+        self.by_path.values()
+    }
+
+    /// How many prefabs it holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.by_path.len()
+    }
+
+    /// Whether it holds none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_path.is_empty()
+    }
+
+    /// The prefabs reached from `start` (each start included), breadth first through
+    /// [`EffectPrefab::reaches`]; the paths among them that do not parse
+    /// ([`Effects::unreadable`]); and those the table has not otherwise: the ones the install
+    /// lacks and the ones never read.
+    #[must_use]
+    pub fn reach<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
+        let mut reach = Reach::default();
+        let mut seen = BTreeSet::new();
+        let mut queue: std::collections::VecDeque<String> =
+            start.into_iter().map(prefab_key).collect();
+        while let Some(path) = queue.pop_front() {
+            if path.is_empty() || !seen.insert(path.clone()) {
+                continue;
+            }
+            match self.by_path.get(&path) {
+                Some(prefab) => {
+                    queue.extend(prefab.reaches().into_iter().map(prefab_key));
+                    reach.prefabs.push(prefab);
+                }
+                None if self.unreadable.contains(&path) => reach.unreadable.push(path),
+                None => reach.absent.push(path),
+            }
+        }
+        reach
+    }
+
+    /// Reads the prefabs reached from `start` breadth first through [`EffectPrefab::reaches`],
+    /// each from `fetch`. A path the install lacks is noted as missing, one whose file does not
+    /// parse as an entity as unreadable ([`Effects::unreadable`]); neither reaches further.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `fetch`.
+    pub(super) fn load(
+        start: impl IntoIterator<Item = String>,
+        mut fetch: impl FnMut(&str) -> Result<Fetched, crate::Error>,
+    ) -> Result<Self, crate::Error> {
+        let mut table = Self::default();
+        let mut queue: std::collections::VecDeque<String> =
+            start.into_iter().map(|path| prefab_key(&path)).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(path) = queue.pop_front() {
+            if path.is_empty() || !seen.insert(path.clone()) {
+                continue;
+            }
+            match fetch(&path)? {
+                Fetched::Prefab(prefab) => {
+                    queue.extend(prefab.reaches().into_iter().map(prefab_key));
+                    table.by_path.insert(path, *prefab);
+                }
+                Fetched::Unreadable => {
+                    table.unreadable.insert(path);
+                }
+                Fetched::Missing => {
+                    table.missing.insert(path);
+                }
+            }
+        }
+        Ok(table)
+    }
+}
+
+/// What [`Effects::load`]'s source gives for one path.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Fetched {
+    /// The prefab, read (boxed: a prefab is large beside the other two).
+    Prefab(Box<EffectPrefab>),
+    /// A file that does not parse as an entity prefab.
+    Unreadable,
+    /// No file: the install does not hold it.
+    Missing,
+}
+
+impl Fetched {
+    /// What the file `data` (`None` for no file) at `path` gives.
+    pub(super) fn of(path: &str, data: Option<&[u8]>) -> Self {
+        match data.map(|data| EffectPrefab::read(path, data)) {
+            Some(Some(prefab)) => Self::Prefab(Box::new(prefab)),
+            Some(None) => Self::Unreadable,
+            None => Self::Missing,
+        }
+    }
+}
+
+/// What [`Effects::reach`] found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reach<'a> {
+    /// The prefabs reached, breadth first.
+    pub prefabs: Vec<&'a EffectPrefab>,
+    /// The paths reached whose files do not parse as entity prefabs.
+    pub unreadable: Vec<String>,
+    /// The other paths reached that the table has not.
+    pub absent: Vec<String>,
+}
+
+/// One prefab an ability reaches: an effect, an ability entity, or both (module docs).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EffectPrefab {
+    /// Its path ([`prefab_key`]).
+    pub path: String,
+    /// Its components, in file order.
+    pub components: Vec<u64>,
+    /// 0xD4: its base tags (f0), then its added tags (f1).
+    pub tags: Vec<String>,
+    /// Its effect component, the first of [`EFFECT_COMPONENTS`] it has.
+    pub effect: Option<Effect>,
+    /// Every `DamageParameters` it holds ([`DAMAGE_PARAMETERS`], in that list's order), with the
+    /// component and field each sits in.
+    pub hits: Vec<(u64, u64, DamageParameters)>,
+    /// 0xAE.
+    pub projectile: Option<Projectile>,
+    /// 0x2E f3, when it has the transform (default −10).
+    pub gravity: Option<f32>,
+    /// 0xB2.
+    pub explosion: Option<Explosion>,
+    /// 0x142 f0: the seconds after which it removes itself (default −1, never).
+    pub lifetime: Option<f64>,
+    /// 0x140.
+    pub at_spawn: Option<AtSpawn>,
+    /// 0x146: what it spawns; on a projectile, its impact entity, spawned where it hits or lands
+    /// (FACT `FUN_140784670`, on the authority only; the note's sections 3.7 and 4.2).
+    pub spawner: Option<Spawner>,
+    /// 0x1B0.
+    pub finder: Option<Finder>,
+    /// 0x4A.
+    pub model: Option<Model>,
+}
+
+impl EffectPrefab {
+    /// Reads the entity prefab `data` at `path`; `None` when it is not an entity.
+    #[must_use]
+    pub fn read(path: &str, data: &[u8]) -> Option<Self> {
+        let entity = binfab::parse_entity(data).ok()?;
+        let doc = |kind: u64| entity.component(kind).map(binfab::parse_sections);
+        let effect = entity
+            .components
+            .iter()
+            .map(|(kind, _)| *kind)
+            .find(|kind| EFFECT_COMPONENTS.contains(kind))
+            .and_then(|kind| doc(kind).map(|doc| Effect::read(kind, &doc)));
+        let hits = hits_of(&entity);
+        let tags = doc(TAGS_COMPONENT)
+            .map(|doc| {
+                let tags = first(&doc);
+                let mut all = strings(&tags, 0);
+                all.extend(strings(&tags, 1));
+                all
+            })
+            .unwrap_or_default();
+        Some(Self {
+            path: prefab_key(path),
+            components: entity.components.iter().map(|(kind, _)| *kind).collect(),
+            tags,
+            effect,
+            hits,
+            projectile: doc(PROJECTILE).map(|doc| Projectile::read(&first(&doc))),
+            gravity: doc(TRANSFORM_COMPONENT)
+                .map(|doc| float(&first(&doc), 3).unwrap_or(DEFAULT_GRAVITY)),
+            explosion: doc(EXPLOSION).map(|doc| Explosion::read(&first(&doc))),
+            lifetime: doc(TIMED_REMOVAL_COMPONENT)
+                .map(|doc| double(&first(&doc), 0).unwrap_or(-1.0)),
+            at_spawn: doc(AT_SPAWN_COMPONENT).map(|doc| AtSpawn::read(&first(&doc))),
+            spawner: doc(SPAWNER_COMPONENT).map(|doc| Spawner::read(&first(&doc))),
+            finder: doc(FINDER_COMPONENT).map(|doc| Finder::read(&first(&doc))),
+            model: doc(MODEL_COMPONENT).map(|doc| Model::read(&first(&doc))),
+        })
+    }
+
+    /// Whether it carries the component `kind`.
+    #[must_use]
+    pub fn has(&self, kind: u64) -> bool {
+        self.components.contains(&kind)
+    }
+
+    /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
+    /// lists and entries, what it spawns and applies at spawn. Not the abilities a swap puts on
+    /// the bar ([`Swap`]), which are abilities of their own.
+    #[must_use]
+    pub fn reaches(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = self
+            .hits
+            .iter()
+            .flat_map(|(_, _, hit)| [hit.on_hit.as_str(), hit.second_effect.as_str()])
+            .collect();
+        if let Some(effect) = &self.effect {
+            effect.reaches(&mut out);
+        }
+        if let Some(at_spawn) = &self.at_spawn {
+            out.extend(
+                at_spawn
+                    .inline
+                    .iter()
+                    .flat_map(|inline| inline.effects.iter().map(String::as_str)),
+            );
+            out.extend(at_spawn.effects.iter().map(String::as_str));
+        }
+        if let Some(spawner) = &self.spawner {
+            out.push(&spawner.prefab);
+            out.extend(spawner.field_9.iter().map(String::as_str));
+        }
+        out.retain(|path| !path.is_empty());
+        out
+    }
+}
+
+/// The first section of a component body, an empty one when it has none (absent fields take
+/// their defaults).
+fn first<'a>(doc: &Document<'a>) -> Object<'a> {
+    doc.sections.first().cloned().unwrap_or_default()
+}
+
+/// Every `DamageParameters` of an entity's components ([`DAMAGE_PARAMETERS`], in that list's
+/// order: in the component's second section, or its first when it has one), with the component
+/// and field each sits in.
+pub(super) fn hits_of(entity: &binfab::Entity<&[u8]>) -> Vec<(u64, u64, DamageParameters)> {
+    DAMAGE_PARAMETERS
+        .iter()
+        .filter_map(|&(kind, field)| {
+            let doc = binfab::parse_sections(entity.component(kind)?);
+            let section = doc.sections.get(1).or(doc.sections.first())?;
+            let object = section.get(field)?.as_object()?;
+            Some((kind, field, DamageParameters::read(object)))
+        })
+        .collect()
+}
+
+/// The projectile component (FACT `FUN_140787340`, `FUN_140784670`).
+const PROJECTILE: u64 = super::PROJECTILE_COMPONENT;
+/// The explosion component (FACT `FUN_1406d2890`).
+const EXPLOSION: u64 = super::EXPLOSION_COMPONENT;
+/// The transform's gravity when a prefab leaves it out (FACT, the schema's default).
+const DEFAULT_GRAVITY: f32 = -10.0;
+
+/// An effect component: its base and its kind's fields (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effect {
+    /// Its component, one of [`EFFECT_COMPONENTS`].
+    pub component: u64,
+    /// Its first section.
+    pub base: EffectBase,
+    /// Its kind's own fields.
+    pub detail: EffectDetail,
+}
+
+impl Effect {
+    fn read(kind: u64, doc: &Document<'_>) -> Self {
+        let empty = Object::default();
+        let section = |n: usize| doc.sections.get(n).unwrap_or(&empty);
+        let detail = match kind {
+            STAT_EFFECT_COMPONENT => EffectDetail::Stats(StatEffect::read(section(1))),
+            SHIELD_EFFECT_COMPONENT => EffectDetail::Shield {
+                stats: StatEffect::read(section(1)),
+                shield: Shield::read(section(2)),
+            },
+            STUN_COMPONENT => EffectDetail::Stun(Stun {
+                freezes_animation: boolean(section(1), 2, true),
+                field_3: boolean(section(1), 3, false),
+            }),
+            DAMAGE_OVER_TIME_COMPONENT => {
+                let s1 = section(1);
+                let hit = |field| {
+                    s1.get(field)
+                        .and_then(Value::as_object)
+                        .map_or_else(|| DamageParameters::read(&empty), DamageParameters::read)
+                };
+                EffectDetail::Damage(Box::new(DamageOverTime {
+                    start: hit(1),
+                    end: hit(2),
+                    tick: hit(3),
+                    interval: double(s1, 5).unwrap_or(1.0),
+                }))
+            }
+            APPLY_EFFECTS_COMPONENT => EffectDetail::Apply(ApplyEffects {
+                effects: paths(section(1), 0),
+                field_7: paths(section(1), 7),
+            }),
+            INTERCEPT_COMPONENT => EffectDetail::Intercept(Intercept::read(section(1))),
+            SPAWN_PREFABS_COMPONENT => EffectDetail::Spawn(SpawnPrefabs::read(section(1))),
+            BARE_EFFECT_COMPONENT => EffectDetail::Bare,
+            SLOT_SWAP_COMPONENT => EffectDetail::SlotSwap {
+                field_8: whole(section(1), 8).unwrap_or(0),
+                field_9: whole(section(1), 9).unwrap_or(0),
+                field_10: whole(section(1), 10).unwrap_or(-1),
+            },
+            SWAP_COMPONENT => EffectDetail::Swap(
+                objects(section(1), 2)
+                    .map(|pair| Swap {
+                        from: pair.str(0).map(prefab_key).unwrap_or_default(),
+                        to: pair.str(1).map(prefab_key).unwrap_or_default(),
+                    })
+                    .collect(),
+            ),
+            _ => EffectDetail::Other,
+        };
+        Self {
+            component: kind,
+            base: EffectBase::read(section(0)),
+            detail,
+        }
+    }
+
+    fn reaches<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match &self.detail {
+            EffectDetail::Damage(damage) => {
+                for hit in [&damage.start, &damage.end, &damage.tick] {
+                    out.push(&hit.on_hit);
+                    out.push(&hit.second_effect);
+                }
+            }
+            EffectDetail::Apply(apply) => {
+                out.extend(apply.effects.iter().map(String::as_str));
+                out.extend(apply.field_7.iter().map(String::as_str));
+            }
+            EffectDetail::Intercept(intercept) => {
+                for entry in &intercept.entries {
+                    out.push(&entry.into);
+                    out.extend(entry.intercepts.iter().map(String::as_str));
+                }
+            }
+            EffectDetail::Spawn(spawn) => {
+                out.extend(spawn.prefabs.iter().map(String::as_str));
+                out.extend(spawn.field_14.iter().map(String::as_str));
+                out.extend(spawn.field_18.iter().map(String::as_str));
+            }
+            EffectDetail::Stats(_)
+            | EffectDetail::Shield { .. }
+            | EffectDetail::Stun(_)
+            | EffectDetail::Bare
+            | EffectDetail::Swap(_)
+            | EffectDetail::SlotSwap { .. }
+            | EffectDetail::Other => {}
+        }
+    }
+}
+
+/// The effect base, the first section of every effect component (module docs; FACT, the
+/// schema's defaults for the fields a prefab leaves out).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectBase {
+    /// Field 3 (default true): checked by CanApply (FACT `FUN_1406bbe00`, the note's section
+    /// 3.6; against what is UNKNOWN, step 4 of the plan names a world flag).
+    pub world_check: bool,
+    /// Field 4: the duration in seconds; negative never ends (default −3.4 × 10³⁸).
+    pub duration: f32,
+    /// Field 7 (default 1): the duration's factor on a player (FACT `FUN_1406bc110`).
+    pub player_factor: f32,
+    /// Field 10: refused on a holder that holds the same prefab (FACT `FUN_1406bbe00`).
+    pub unique: bool,
+    /// Field 11: refused on a holder carrying any of these tags (FACT `FUN_1407a2200`).
+    pub immunity: Vec<String>,
+    /// Field 25 (default 1): the duration's factor (FACT `FUN_1406bc110`).
+    pub factor: f32,
+}
+
+impl EffectBase {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            world_check: boolean(object, 3, true),
+            duration: float(object, 4).unwrap_or(f32::MIN),
+            player_factor: float(object, 7).unwrap_or(1.0),
+            unique: boolean(object, 10, false),
+            immunity: strings(object, 11),
+            factor: float(object, 25).unwrap_or(1.0),
+        }
+    }
+}
+
+/// An effect kind's own fields (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectDetail {
+    /// 0x110.
+    Stats(StatEffect),
+    /// 0x106: its modifiers and its shield.
+    Shield {
+        /// Its second section, as 0x110's.
+        stats: StatEffect,
+        /// Its third section.
+        shield: Shield,
+    },
+    /// 0x1E4.
+    Stun(Stun),
+    /// 0x138 (boxed: three hits).
+    Damage(Box<DamageOverTime>),
+    /// 0x5C.
+    Apply(ApplyEffects),
+    /// 0x1B4.
+    Intercept(Intercept),
+    /// 0x11A.
+    Spawn(SpawnPrefabs),
+    /// 0x1D2: the base alone.
+    Bare,
+    /// 0x282: the abilities it swaps.
+    Swap(Vec<Swap>),
+    /// 0x12E: a swap of slot types' bindings, which names no prefab and so adds no ability. FACT,
+    /// the install: f8 and f9 are slot types; the four 0x12E the class abilities reach (the
+    /// dracolyte's `dragonman_effect_flamethrower`, the neon ninja's `mark_for_death_effect_swap`
+    /// and `shadow_flip_effect_swap`, the tombraiser's `ghost_form_effect_swap`) write f8 19
+    /// (AbilitySwap2) or 23 (AbilitySwap3) and f9 17 (BasicAbility). INFERRED: while it holds,
+    /// slot type f9 is bound to the item of slot type f8 (plan step 11).
+    SlotSwap {
+        /// s1 field 8 (an enum).
+        field_8: i64,
+        /// s1 field 9 (an enum).
+        field_9: i64,
+        /// s1 field 10 (an enum, default −1).
+        field_10: i64,
+    },
+    /// A kind not read in detail (its number is [`Effect::component`]).
+    Other,
+}
+
+/// The stat modifiers of 0x110 and 0x106 (s1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatEffect {
+    /// Field 4's `ModDataGroup` f0: the modifiers it adds to the holder's stats (OBSERVED, the
+    /// note's section 3.6: in its 0x0E f1, labelled).
+    pub modifiers: Vec<Modifier>,
+    /// Field 9: the modifiers' source is the holder, not the effect (FACT `FUN_1408f1fe0`, the
+    /// note's section 3.6).
+    pub holder_is_source: bool,
+}
+
+impl StatEffect {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            modifiers: object
+                .get(4)
+                .and_then(Value::as_object)
+                .map(|group| Modifier::read_list(group, 0))
+                .unwrap_or_default(),
+            holder_is_source: boolean(object, 9, false),
+        }
+    }
+}
+
+/// The shield of 0x106 (s2; FACT `FUN_14078c120`, `FUN_14078b910`, `FUN_14078bbb0`,
+/// `FUN_14078b690`, the note's section 4.4), each field at the schema's default when left out. It
+/// acts on a hit whose `DamageParameters` f24 is false and whose flags lack bit 2.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shield {
+    /// Field 1 (default −1): the hits it clamps before it stops; negative for no limit (FACT
+    /// `FUN_14078bbb0` returns at once when it is 0 or more and the hits counted have reached it).
+    pub uses: i64,
+    /// Field 3 (default −1): the least share of the holder's maximum health a hit must take to be
+    /// clamped; negative, no hit is clamped (FACT `FUN_14078bbb0` clamps only when it is 0 or
+    /// more).
+    pub threshold: f32,
+    /// Field 6: the tag filter a clamped hit must pass to be counted (FACT `FUN_14078b690`).
+    pub field_6: String,
+    /// Field 7 (default −1): FACT `FUN_14078bd40` sets s2.f9 to now + it at each clamp; INFERRED,
+    /// the spacing of the hit sound (s2.f0).
+    pub field_7: f32,
+    /// Field 8 (default true): it goes after [`Shield::uses`] hits (the note's section 2.1:
+    /// iceward's false, it stays; plan step 5).
+    pub consumed: bool,
+    /// Field 11: a clamped hit's energy damage is zeroed too (FACT `FUN_14078bbb0`, the record's
+    /// `+0x84`).
+    pub field_11: bool,
+    /// Field 12: the least damage a clamped hit keeps (FACT `FUN_14078bbb0`).
+    pub clamp_min: f32,
+    /// Field 13: the most damage a clamped hit keeps (FACT `FUN_14078bbb0`).
+    pub clamp_max: f32,
+    /// Field 14: above 0, the attacker must be farther than it (FACT `FUN_14078b910`).
+    pub min_distance: i64,
+    /// Field 15: above 0, the attacker must be within it (FACT `FUN_14078b910`).
+    pub max_distance: i64,
+}
+
+impl Shield {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            uses: whole(object, 1).unwrap_or(-1),
+            threshold: float(object, 3).unwrap_or(-1.0),
+            field_6: text(object, 6),
+            field_7: float(object, 7).unwrap_or(-1.0),
+            consumed: boolean(object, 8, true),
+            field_11: boolean(object, 11, false),
+            clamp_min: float(object, 12).unwrap_or(0.0),
+            clamp_max: float(object, 13).unwrap_or(0.0),
+            min_distance: whole(object, 14).unwrap_or(0),
+            max_distance: whole(object, 15).unwrap_or(0),
+        }
+    }
+}
+
+/// The stun of 0x1E4 (s1). Whatever its fields, it blocks the holder's new begins (FACT
+/// `FUN_14079dda0`, the combat input's `+0xF4`; the note's section 4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stun {
+    /// Field 2 (default true): it freezes the holder's animation and cancels nothing (FACT
+    /// `FUN_14079dda0` → `FUN_140775ed0`, which has `FUN_1407786d0` set the animation's playback
+    /// rate to 0; the note's sections 1.1 and 4.1).
+    pub freezes_animation: bool,
+    /// Field 3: a bool (UNKNOWN).
+    pub field_3: bool,
+}
+
+/// The damage over time of 0x138 (s1; FACT `FUN_14066a110`, `FUN_140669e20`, `FUN_14066a210`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DamageOverTime {
+    /// Field 1: the hit at the start.
+    pub start: DamageParameters,
+    /// Field 2: the hit at the end.
+    pub end: DamageParameters,
+    /// Field 3: the hit of every tick.
+    pub tick: DamageParameters,
+    /// Field 5 (default 1): seconds between ticks.
+    pub interval: f64,
+}
+
+/// The effects 0x5C applies (s1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ApplyEffects {
+    /// Field 0: the effects it applies, in order.
+    pub effects: Vec<String>,
+    /// Field 7: a second list of prefabs (UNKNOWN; empty in every ice mage effect). The engine
+    /// does not run it, so a chain with one is not engine-ready ([`super::Readiness::unread`]).
+    pub field_7: Vec<String>,
+}
+
+/// The intercept of 0x1B4 (s1). FACT, the install, in the ice mage's (the note's section 2.1):
+/// its two counters (`iceshards_npc_intercept_*`) write f3, f6 and f10 true, its stun immunity
+/// all three false, and all write f9 true and mode 1. INFERRED: the counters fire only on the
+/// same caster's effect and go when they fire, while the immunity never goes and blocks every
+/// caster's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Intercept {
+    /// Field 2: the mode (modes 0, 1 and 5 intercept and only 1 blocks, plan step 4).
+    pub mode: i64,
+    /// Field 3: a bool (UNKNOWN; INFERRED with f6 to be the same-caster flag, see above).
+    pub field_3: bool,
+    /// Field 6: a bool (UNKNOWN; see above).
+    pub field_6: bool,
+    /// Field 8: what it intercepts, and what each becomes.
+    pub entries: Vec<InterceptEntry>,
+    /// Field 9 (default true): a bool (UNKNOWN).
+    pub field_9: bool,
+    /// Field 10: a bool (UNKNOWN; INFERRED with f6 to be the removal on firing, see above).
+    pub field_10: bool,
+}
+
+impl Intercept {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            mode: whole(object, 2).unwrap_or(0),
+            field_3: boolean(object, 3, false),
+            field_6: boolean(object, 6, false),
+            entries: objects(object, 8)
+                .map(|entry| InterceptEntry {
+                    into: entry.str(0).map(prefab_key).unwrap_or_default(),
+                    intercepts: paths(entry, 1),
+                })
+                .collect(),
+            field_9: boolean(object, 9, true),
+            field_10: boolean(object, 10, false),
+        }
+    }
+}
+
+/// One `KIntercept`: an effect an intercept catches, and what it becomes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InterceptEntry {
+    /// Field 0: the effect applied in place of the caught one; empty to block it.
+    pub into: String,
+    /// Field 1: the effects it catches.
+    pub intercepts: Vec<String>,
+}
+
+/// The prefabs 0x11A spawns (s1), each field at the schema's default when left out. FACT, the
+/// install (the note's section 2.1): the ice mage's explosion spawners spawn at the holder
+/// (`Basic`) with the stats of f17, and write f3, f9 and f12 true. INFERRED: they hand on owner
+/// and team (`FUN_1407954b0`'s help texts name both); which bool says which is UNKNOWN.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnPrefabs {
+    /// Field 1: the spawn type (an enum).
+    pub spawn_type: i64,
+    /// Field 2: the rank.
+    pub rank: i64,
+    /// Field 15's class: where it spawns (`Basic` in the ice mage's).
+    pub place: String,
+    /// Field 16: the prefabs it spawns.
+    pub prefabs: Vec<String>,
+    /// Field 17: the stats the spawned prefabs take from the caster.
+    pub stats: Vec<i64>,
+    /// Field 14: a list of prefabs (UNKNOWN).
+    pub field_14: Vec<String>,
+    /// Field 18: a list of prefabs (UNKNOWN).
+    pub field_18: Vec<String>,
+    /// The bools of fields 3, 9 and 12 (default true) and 13, 19 and 20 (default false), in that
+    /// order.
+    pub flags: [bool; 6],
+}
+
+impl SpawnPrefabs {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            spawn_type: whole(object, 1).unwrap_or(0),
+            rank: whole(object, 2).unwrap_or(0),
+            place: object
+                .get(15)
+                .and_then(Value::as_object)
+                .map(|place| text(place, 0))
+                .unwrap_or_default(),
+            prefabs: paths(object, 16),
+            stats: wholes(object, 17),
+            field_14: paths(object, 14),
+            field_18: paths(object, 18),
+            flags: [
+                boolean(object, 3, true),
+                boolean(object, 9, true),
+                boolean(object, 12, true),
+                boolean(object, 13, false),
+                boolean(object, 19, false),
+                boolean(object, 20, false),
+            ],
+        }
+    }
+}
+
+/// One pair of a 0x282 swap (s1.f2): while it holds, `to` takes `from`'s place (FACT, the
+/// install: the ice mage's class gem swaps `basic_attack` for `iceshards`, the note's section
+/// 2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Swap {
+    /// Field 0.
+    pub from: String,
+    /// Field 1.
+    pub to: String,
+}
+
+/// The projectile component 0xAE, each field at the schema's default when left out. What it
+/// spawns where it hits or lands, its impact, is its entity's 0x146 ([`EffectPrefab::spawner`],
+/// FACT `FUN_140784670`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Projectile {
+    /// Field 2 (default 10): its life in seconds (FACT `FUN_140787340`; a shooter's own life,
+    /// 0xBA f1, takes its place for a shot, the note's section 4.1).
+    pub life: f32,
+    /// Field 3: its hit.
+    pub hit: DamageParameters,
+    /// Field 4: its impact's visual effect (FACT, the install: `$VFX_ICEMAGE_FREEZEBLAST_DAMAGE`
+    /// on `iceshards_bullet`, the note's section 2.1; who plays it is UNKNOWN).
+    pub impact_vfx: String,
+    /// Field 5: its impact's sound (as [`Projectile::impact_vfx`]:
+    /// `$SFX_ICEMAGE_GEM_ABLTY_ICICLE_HIT_SNARE` on `iceshards_bullet`).
+    pub impact_sound: String,
+    /// Field 6 (default 0x40F): its collision mask (INFERRED: bit 0 the terrain).
+    pub mask: i64,
+    /// Field 18: its hit shape; `None` for kind 0 (the ice mage's icicle).
+    pub shape: Option<MeleeShape>,
+    /// Field 19 (default −1): an enum (INFERRED: an entity relation the shot ignores; 1 on
+    /// `iceshards_bullet`).
+    pub field_19: i64,
+}
+
+impl Projectile {
+    fn read(object: &Object<'_>) -> Self {
+        let empty = Object::default();
+        Self {
+            life: float(object, 2).unwrap_or(10.0),
+            hit: DamageParameters::read(object.get(3).and_then(Value::as_object).unwrap_or(&empty)),
+            impact_vfx: text(object, 4),
+            impact_sound: text(object, 5),
+            mask: whole(object, 6).unwrap_or(0x40F),
+            shape: object.get(18).and_then(Value::as_object).and_then(shape),
+            field_19: whole(object, 19).unwrap_or(-1),
+        }
+    }
+}
+
+/// The explosion component 0xB2: one area hit (FACT `FUN_1406d2890`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Explosion {
+    /// Field 1: its hit.
+    pub hit: DamageParameters,
+    /// Field 2: its shape about the entity.
+    pub shape: Option<MeleeShape>,
+    /// Field 5 (default 100): the most entities it hits.
+    pub max_targets: i64,
+}
+
+impl Explosion {
+    fn read(object: &Object<'_>) -> Self {
+        let empty = Object::default();
+        Self {
+            hit: DamageParameters::read(object.get(1).and_then(Value::as_object).unwrap_or(&empty)),
+            shape: object.get(2).and_then(Value::as_object).and_then(shape),
+            max_targets: whole(object, 5).unwrap_or(100),
+        }
+    }
+}
+
+/// The effects 0x140 applies when its entity spawns (FACT `FUN_1406be050`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AtSpawn {
+    /// Field 0: effects written inline, each a `polymorphicobject`.
+    pub inline: Vec<InlineEffect>,
+    /// Field 1: effect prefabs.
+    pub effects: Vec<String>,
+}
+
+impl AtSpawn {
+    fn read(object: &Object<'_>) -> Self {
+        let inline = object
+            .items(0)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_sections)
+            .map(|sections| InlineEffect {
+                class: sections
+                    .first()
+                    .map(|first| text(first, 0))
+                    .unwrap_or_default(),
+                // The held effect's own list, f0 of its second section, reads into the holder
+                // (module docs): every string list numbered 0 in the element.
+                effects: sections
+                    .iter()
+                    .flat_map(|section| section.fields.iter())
+                    .filter(|field| field.number == 0)
+                    .filter_map(|field| field.value.as_items())
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(prefab_key)
+                    .collect(),
+            })
+            .collect();
+        Self {
+            inline,
+            effects: paths(object, 1),
+        }
+    }
+}
+
+/// An effect written inline in 0x140 f0.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InlineEffect {
+    /// Its class (`spawneffectseffect` in the ice mage's, which applies a list as 0x5C does).
+    pub class: String,
+    /// The effect prefabs it names.
+    pub effects: Vec<String>,
+}
+
+/// The prefab spawner 0x146, each field at the schema's default when left out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Spawner {
+    /// Field 0: the prefab it spawns.
+    pub prefab: String,
+    /// Field 1: the spawn type (`KSpawnType`; 1, NpcRanked, for the ice mage's icicle, the
+    /// note's section 2.1).
+    pub spawn_type: i64,
+    /// Field 2: the rank (−1 for the icicle).
+    pub rank: i64,
+    /// Field 7: the stats the spawned prefab takes from the caster (INFERRED, as 0x11A f17).
+    pub stats: Vec<i64>,
+    /// Field 9: a list of prefabs (UNKNOWN; empty in the ice mage's).
+    pub field_9: Vec<String>,
+}
+
+impl Spawner {
+    pub(super) fn read(object: &Object<'_>) -> Self {
+        Self {
+            prefab: object.str(0).map(prefab_key).unwrap_or_default(),
+            spawn_type: whole(object, 1).unwrap_or(0),
+            rank: whole(object, 2).unwrap_or(0),
+            stats: wholes(object, 7),
+            field_9: paths(object, 9),
+        }
+    }
+}
+
+/// The entity finder of 0x1B0 (s0 f6, an `EntityFinder`; FACT `FUN_1406c6350`, the note's
+/// section 4.3): candidates from its source in its shape about the caster, filtered, sorted and
+/// cut to its count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finder {
+    /// f0 (default 1): how many it keeps; negative for all (plan step 6).
+    pub count: i64,
+    /// f1's class: where candidates come from (`Chunk`).
+    pub source: String,
+    /// f1's object's f0: the shape about the caster.
+    pub shape: Option<MeleeShape>,
+    /// f2's class (`Hostile`, `Friendly`, `SetAll`, ...).
+    pub filter: String,
+    /// The classes a set filter (`SetAll`) holds, in order (`Hostile`, `Hurtable`); empty for a
+    /// plain one. Each member is an object of its class (f0) and its parameters (f1), which are
+    /// not read: the tombraiser's `primary_frenzy_spawner_1` holds `HasTag` with the tag
+    /// `skellittle` and `preventfiltertag` with `tombraiser_frenzy` (FACT, the install; INFERRED
+    /// a filter class: the exe's strings list `hastag`, `preventfiltertag`, `isowner` and `alive`
+    /// together). A class the engine does not run keeps its ability off the engine.
+    pub filter_set: Vec<String>,
+    /// f3's class (`Random`, `None`, ...).
+    pub sort: String,
+}
+
+impl Finder {
+    pub(super) fn read(section: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let finder = section.get(6).and_then(Value::as_object).unwrap_or(&empty);
+        // The filter and the sort, in the finder or (module docs) in the section above it.
+        let held = |field| {
+            finder
+                .get(field)
+                .or_else(|| section.get(field))
+                .and_then(Value::as_object)
+        };
+        let source = finder.get(1).and_then(Value::as_object);
+        let filter = held(2);
+        Self {
+            count: whole(finder, 0).unwrap_or(1),
+            source: source.map(|source| text(source, 0)).unwrap_or_default(),
+            shape: source
+                .and_then(|source| source.get(1)?.as_object()?.get(0)?.as_object())
+                .and_then(shape),
+            filter: filter.map(|filter| text(filter, 0)).unwrap_or_default(),
+            filter_set: filter
+                .and_then(|filter| filter.get(1)?.as_object())
+                .map(|set| {
+                    set.items(0)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|item| item.as_sections()?.first())
+                        .map(|member| text(member, 0))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            sort: held(3).map(|sort| text(sort, 0)).unwrap_or_default(),
+        }
+    }
+
+    /// Its filter's classes: the set's members, or the plain filter alone.
+    pub fn filters(&self) -> impl Iterator<Item = &str> {
+        let plain = self
+            .filter_set
+            .is_empty()
+            .then_some(self.filter.as_str())
+            .filter(|filter| !filter.is_empty());
+        plain
+            .into_iter()
+            .chain(self.filter_set.iter().map(String::as_str))
+    }
+}
+
+/// The blueprint model 0x4A.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model {
+    /// Field 0: the blueprint.
+    pub blueprint: String,
+    /// Field 1 (default 1/12): the mesh's scale.
+    pub scale: f32,
+}
+
+impl Model {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            blueprint: text(object, 0),
+            scale: float(object, 1).unwrap_or(1.0 / 12.0),
+        }
+    }
+}
+
+/// A bool field (a zigzag varint, 0 or 1), `default` when absent.
+pub(super) fn boolean(object: &Object<'_>, number: u64, default: bool) -> bool {
+    whole(object, number).map_or(default, |v| v != 0)
+}
+
+/// A double field.
+pub(super) fn double(object: &Object<'_>, number: u64) -> Option<f64> {
+    object.get(number).and_then(Value::as_f64)
+}
+
+/// An integer field in any of the forms the install writes them: a zigzag varint, a signed
+/// varint (the `EntityFinder`'s count, FACT the install), four or eight bytes.
+pub(super) fn whole(object: &Object<'_>, number: u64) -> Option<i64> {
+    object.get(number).and_then(whole_value)
+}
+
+fn whole_value(value: &Value<'_>) -> Option<i64> {
+    match value {
+        Value::Varint(_) | Value::Signed(_) => value.as_zigzag(),
+        Value::Fixed32(bits) => Some(i64::from(i32::from_le_bytes(bits.to_le_bytes()))),
+        Value::Fixed64(bits) => Some(i64::from_le_bytes(bits.to_le_bytes())),
+        _ => None,
+    }
+}
+
+/// The integers of a list field.
+fn wholes(object: &Object<'_>, number: u64) -> Vec<i64> {
+    object
+        .items(number)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(whole_value)
+        .collect()
+}
+
+/// The prefab paths of a list field ([`prefab_key`]), empty ones left out.
+pub(super) fn paths(object: &Object<'_>, number: u64) -> Vec<String> {
+    strings(object, number)
+        .iter()
+        .map(|path| prefab_key(path))
+        .filter(|path| !path.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::binfab::{Element, Entity, Field, assemble_entity, encode_sections};
+    use crate::varint::zigzag;
+
+    pub(in crate::tables) fn field(number: u64, value: Value<'static>) -> Field<'static> {
+        Field { number, value }
+    }
+
+    pub(in crate::tables) fn int(number: u64, value: i64) -> Field<'static> {
+        field(number, Value::Varint(zigzag(value)))
+    }
+
+    pub(in crate::tables) fn real(number: u64, value: f32) -> Field<'static> {
+        field(number, Value::Fixed32(value.to_bits()))
+    }
+
+    pub(in crate::tables) fn long(number: u64, value: f64) -> Field<'static> {
+        field(number, Value::Fixed64(value.to_bits()))
+    }
+
+    pub(in crate::tables) fn string(number: u64, value: &'static str) -> Field<'static> {
+        field(number, Value::Bytes(value.as_bytes()))
+    }
+
+    pub(in crate::tables) fn strings_of(number: u64, items: &[&'static str]) -> Field<'static> {
+        field(
+            number,
+            Value::Vector {
+                items: items
+                    .iter()
+                    .map(|item| Value::Bytes(item.as_bytes()))
+                    .collect(),
+                element: Element::Scalar(8),
+                header_extra: 0,
+            },
+        )
+    }
+
+    pub(in crate::tables) fn ints_of(number: u64, items: &[i64]) -> Field<'static> {
+        field(
+            number,
+            Value::Vector {
+                items: items.iter().map(|&n| Value::Varint(zigzag(n))).collect(),
+                element: Element::Scalar(0),
+                header_extra: 0,
+            },
+        )
+    }
+
+    pub(in crate::tables) fn object(fields: Vec<Field<'static>>) -> Value<'static> {
+        Value::Object(Object { fields })
+    }
+
+    pub(in crate::tables) fn objects_of(number: u64, items: Vec<Value<'static>>) -> Field<'static> {
+        field(
+            number,
+            Value::Vector {
+                items,
+                element: Element::Composite(2),
+                header_extra: 0,
+            },
+        )
+    }
+
+    /// A component body of these sections.
+    pub(in crate::tables) fn body(sections: Vec<Vec<Field<'static>>>) -> Vec<u8> {
+        let sections: Vec<Object<'static>> = sections
+            .into_iter()
+            .map(|fields| Object { fields })
+            .collect();
+        encode_sections(&sections)
+    }
+
+    pub(in crate::tables) fn prefab(components: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+        assemble_entity(&Entity {
+            kind: 0x4E,
+            id: 0,
+            components,
+        })
+    }
+
+    /// An effect base of `duration` seconds.
+    pub(in crate::tables) fn base(duration: f32) -> Vec<Field<'static>> {
+        vec![int(3, 1), real(4, duration), real(7, 1.0), real(25, 1.0)]
+    }
+
+    /// A made-up `DamageParameters` of `flat` + `factor` × the spell stat, putting `on_hit` on the
+    /// target.
+    pub(in crate::tables) fn hit(flat: i64, factor: f32, on_hit: &'static str) -> Value<'static> {
+        object(vec![
+            int(2, 150),
+            int(11, 1),
+            real(12, factor),
+            string(16, on_hit),
+            field(32, Value::Fixed64(u64::from_le_bytes(flat.to_le_bytes()))),
+        ])
+    }
+
+    /// A made-up `KShape` sphere.
+    pub(in crate::tables) fn sphere(radius: f32) -> Value<'static> {
+        object(vec![int(0, 1), real(1, radius)])
+    }
+
+    fn read(components: Vec<(u64, Vec<u8>)>) -> EffectPrefab {
+        EffectPrefab::read("Prefabs/Abilities/Zq/Thing.binfab", &prefab(components)).unwrap()
+    }
+
+    #[test]
+    fn prefab_keys_fold_case_and_drop_the_prefix_and_the_extension() {
+        assert_eq!(
+            prefab_key("Prefabs/Abilities/Zq/Snare.binfab"),
+            "abilities/zq/snare"
+        );
+        assert_eq!(
+            prefab_key("equipment/zq_weapon.prefab"),
+            "equipment/zq_weapon"
+        );
+        assert_eq!(prefab_key(" abilities/zq/x "), "abilities/zq/x");
+        assert_eq!(prefab_key(""), "");
+    }
+
+    #[test]
+    fn a_stat_effect_reads_its_base_its_modifiers_and_its_tags() {
+        let modifier = object(vec![
+            int(0, 8),
+            int(1, 4),
+            real(2, 0.25),
+            string(3, "zqslow"),
+        ]);
+        let mut first = base(2.5);
+        first.extend([int(10, 1), strings_of(11, &["zqimmune"])]);
+        let snare = read(vec![
+            (0x2E, body(vec![vec![real(3, -10.0)]])),
+            (
+                STAT_EFFECT_COMPONENT,
+                body(vec![
+                    first,
+                    vec![
+                        field(4, object(vec![objects_of(0, vec![modifier])])),
+                        int(9, 1),
+                    ],
+                ]),
+            ),
+            (0x104, body(vec![vec![]])),
+            (
+                TAGS_COMPONENT,
+                body(vec![vec![
+                    strings_of(0, &["zq_snare"]),
+                    strings_of(1, &["zq_added"]),
+                ]]),
+            ),
+        ]);
+        assert_eq!(snare.path, "abilities/zq/thing");
+        assert_eq!(
+            snare.components,
+            [0x2E, STAT_EFFECT_COMPONENT, 0x104, TAGS_COMPONENT]
+        );
+        assert_eq!(snare.tags, ["zq_snare", "zq_added"]);
+        assert_eq!(snare.gravity, Some(-10.0));
+        let effect = snare.effect.as_ref().unwrap();
+        assert_eq!(effect.component, STAT_EFFECT_COMPONENT);
+        assert_eq!(
+            effect.base,
+            EffectBase {
+                world_check: true,
+                duration: 2.5,
+                player_factor: 1.0,
+                unique: true,
+                immunity: vec!["zqimmune".into()],
+                factor: 1.0,
+            }
+        );
+        let EffectDetail::Stats(stats) = &effect.detail else {
+            panic!("{:?}", effect.detail)
+        };
+        assert!(stats.holder_is_source);
+        assert_eq!(
+            stats
+                .modifiers
+                .iter()
+                .map(|m| (m.stat, m.op, m.amount, m.label.as_str()))
+                .collect::<Vec<_>>(),
+            [(8, 4, 0.25, "zqslow")]
+        );
+        assert!(snare.reaches().is_empty());
+    }
+
+    #[test]
+    fn an_effect_left_empty_takes_the_schemas_defaults() {
+        let bare = read(vec![(BARE_EFFECT_COMPONENT, body(vec![vec![]]))]);
+        let effect = bare.effect.unwrap();
+        assert_eq!(effect.detail, EffectDetail::Bare);
+        assert!(effect.base.world_check);
+        assert!(effect.base.duration < 0.0, "never ends");
+        assert_eq!((effect.base.player_factor, effect.base.factor), (1.0, 1.0));
+        assert!(!effect.base.unique && effect.base.immunity.is_empty());
+        assert_eq!(bare.gravity, None, "no transform");
+    }
+
+    #[test]
+    fn a_shield_effect_reads_its_modifiers_and_its_shield() {
+        let modifier = object(vec![int(0, 11), int(1, 1), real(2, -0.25)]);
+        let ward = read(vec![(
+            SHIELD_EFFECT_COMPONENT,
+            body(vec![
+                base(4.0),
+                vec![field(4, object(vec![objects_of(0, vec![modifier])]))],
+                vec![
+                    int(1, 3),
+                    real(3, 0.1),
+                    string(6, "zq"),
+                    int(8, 0),
+                    real(12, 1.0),
+                    real(13, 2.0),
+                    int(14, 2),
+                    int(15, 9),
+                ],
+            ]),
+        )]);
+        let EffectDetail::Shield { stats, shield } = ward.effect.unwrap().detail else {
+            panic!("not a shield")
+        };
+        assert_eq!(stats.modifiers.len(), 1);
+        assert!(!stats.holder_is_source);
+        assert_eq!(
+            shield,
+            Shield {
+                uses: 3,
+                threshold: 0.1,
+                field_6: "zq".into(),
+                field_7: -1.0,
+                consumed: false,
+                field_11: false,
+                clamp_min: 1.0,
+                clamp_max: 2.0,
+                min_distance: 2,
+                max_distance: 9,
+            }
+        );
+        // Left out: no limit of uses, a threshold of −1, under which the shield clamps no hit
+        // (`FUN_14078bbb0`), and it goes after its uses.
+        let open = read(vec![(
+            SHIELD_EFFECT_COMPONENT,
+            body(vec![base(4.0), vec![], vec![]]),
+        )]);
+        let EffectDetail::Shield { shield, .. } = open.effect.unwrap().detail else {
+            panic!("not a shield")
+        };
+        assert_eq!(
+            (shield.uses, shield.threshold, shield.consumed),
+            (-1, -1.0, true)
+        );
+    }
+
+    #[test]
+    fn a_stun_reads_whether_it_freezes_the_animation() {
+        let stun = read(vec![(
+            STUN_COMPONENT,
+            body(vec![base(1.5), vec![int(2, 0), int(3, 1)]]),
+        )]);
+        assert_eq!(
+            stun.effect.unwrap().detail,
+            EffectDetail::Stun(Stun {
+                freezes_animation: false,
+                field_3: true,
+            })
+        );
+        let plain = read(vec![(STUN_COMPONENT, body(vec![base(1.5)]))]);
+        assert_eq!(
+            plain.effect.unwrap().detail,
+            EffectDetail::Stun(Stun {
+                freezes_animation: true,
+                field_3: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_damage_over_time_reads_its_three_hits_and_its_interval() {
+        let burn = read(vec![(
+            DAMAGE_OVER_TIME_COMPONENT,
+            body(vec![
+                base(3.0),
+                vec![
+                    field(1, hit(10, 1.5, "abilities/zq/Daze")),
+                    field(2, hit(0, 0.0, "")),
+                    field(3, hit(0, 0.25, "")),
+                    long(5, 0.75),
+                ],
+            ]),
+        )]);
+        let EffectDetail::Damage(damage) = &burn.effect.as_ref().unwrap().detail else {
+            panic!("not a damage over time")
+        };
+        assert_eq!((damage.start.hit.flat, damage.start.hit.factor), (10, 1.5));
+        assert_eq!(damage.start.on_hit, "abilities/zq/daze");
+        assert_eq!(damage.tick.hit.factor, 0.25);
+        assert_eq!(damage.end.hit.factor, 0.0);
+        assert_eq!(damage.interval, 0.75);
+        // Its hits are also among the prefab's, where they sit.
+        assert_eq!(
+            burn.hits
+                .iter()
+                .map(|(kind, field, _)| (*kind, *field))
+                .collect::<Vec<_>>(),
+            [(0x138, 1), (0x138, 2), (0x138, 3)]
+        );
+        assert_eq!(
+            burn.reaches(),
+            ["abilities/zq/daze", "abilities/zq/daze"],
+            "through its hit and through its start"
+        );
+    }
+
+    #[test]
+    fn an_applier_an_intercept_and_a_spawner_name_what_they_reach() {
+        let applier = read(vec![(
+            APPLY_EFFECTS_COMPONENT,
+            body(vec![
+                base(-1.0),
+                vec![strings_of(0, &["abilities/zq/a", "abilities/zq/b"])],
+            ]),
+        )]);
+        assert_eq!(applier.reaches(), ["abilities/zq/a", "abilities/zq/b"]);
+        let entry = object(vec![
+            string(0, "abilities/zq/Next"),
+            strings_of(1, &["abilities/zq/a"]),
+        ]);
+        let counter = read(vec![(
+            INTERCEPT_COMPONENT,
+            body(vec![
+                base(4.0),
+                vec![
+                    int(2, 1),
+                    int(3, 1),
+                    objects_of(8, vec![entry]),
+                    int(9, 0),
+                    int(10, 1),
+                ],
+            ]),
+        )]);
+        let EffectDetail::Intercept(intercept) = &counter.effect.as_ref().unwrap().detail else {
+            panic!("not an intercept")
+        };
+        assert_eq!(
+            (
+                intercept.mode,
+                intercept.field_3,
+                intercept.field_6,
+                intercept.field_9,
+                intercept.field_10
+            ),
+            (1, true, false, false, true)
+        );
+        assert_eq!(
+            intercept.entries,
+            [InterceptEntry {
+                into: "abilities/zq/next".into(),
+                intercepts: vec!["abilities/zq/a".into()],
+            }]
+        );
+        assert_eq!(counter.reaches(), ["abilities/zq/next", "abilities/zq/a"]);
+        let spawner = read(vec![(
+            SPAWN_PREFABS_COMPONENT,
+            body(vec![
+                base(-1.0),
+                vec![
+                    int(1, 2),
+                    int(13, 1),
+                    field(15, object(vec![string(0, "Zqplace")])),
+                    strings_of(16, &["abilities/zq/boom"]),
+                    ints_of(17, &[3, 9]),
+                ],
+            ]),
+        )]);
+        let EffectDetail::Spawn(spawn) = &spawner.effect.as_ref().unwrap().detail else {
+            panic!("not a spawner")
+        };
+        assert_eq!(spawn.spawn_type, 2);
+        assert_eq!(spawn.place, "Zqplace");
+        assert_eq!(spawn.prefabs, ["abilities/zq/boom"]);
+        assert_eq!(spawn.stats, [3, 9]);
+        assert_eq!(spawn.flags, [true, true, true, true, false, false]);
+        assert_eq!(spawner.reaches(), ["abilities/zq/boom"]);
+    }
+
+    #[test]
+    fn a_swap_names_its_pairs_and_a_slot_swap_its_slot_types() {
+        let pair = object(vec![
+            string(0, "abilities/zq/Shoot"),
+            string(1, "abilities/zq/Shoot2"),
+        ]);
+        let swap = read(vec![(
+            SWAP_COMPONENT,
+            body(vec![base(-1.0), vec![objects_of(2, vec![pair])]]),
+        )]);
+        assert!(
+            swap.reaches().is_empty(),
+            "what a swap puts on the bar is an ability of its own"
+        );
+        assert_eq!(
+            swap.effect.unwrap().detail,
+            EffectDetail::Swap(vec![Swap {
+                from: "abilities/zq/shoot".into(),
+                to: "abilities/zq/shoot2".into(),
+            }])
+        );
+        let slots = read(vec![(
+            SLOT_SWAP_COMPONENT,
+            body(vec![base(-1.0), vec![int(8, 30), int(9, 17)]]),
+        )]);
+        assert_eq!(
+            slots.effect.unwrap().detail,
+            EffectDetail::SlotSwap {
+                field_8: 30,
+                field_9: 17,
+                field_10: -1,
+            }
+        );
+    }
+
+    #[test]
+    fn an_unknown_effect_kind_keeps_its_number_and_its_base() {
+        let odd = read(vec![(0x7FA, body(vec![base(9.0), vec![int(0, 1)]]))]);
+        let effect = odd.effect.unwrap();
+        assert_eq!(
+            (effect.component, effect.detail),
+            (0x7FA, EffectDetail::Other)
+        );
+        assert_eq!(effect.base.duration, 9.0);
+        // A component that is no effect makes no effect.
+        assert!(read(vec![(0x2E, body(vec![vec![]]))]).effect.is_none());
+    }
+
+    #[test]
+    fn an_ability_entity_reads_its_projectile_gravity_explosion_removal_and_spawns() {
+        let shot = read(vec![
+            (0x2E, body(vec![vec![real(3, -12.0)]])),
+            (
+                PROJECTILE,
+                body(vec![vec![
+                    real(2, 4.0),
+                    field(3, hit(30, 2.0, "abilities/zq/chill")),
+                    string(4, "$ZQ_SPLASH"),
+                    string(5, "$ZQ_THUD"),
+                    int(6, 1),
+                    field(18, sphere(0.25)),
+                    int(19, 1),
+                ]]),
+            ),
+            (
+                SPAWNER_COMPONENT,
+                body(vec![vec![
+                    string(0, "abilities/zq/Impact"),
+                    int(1, 1),
+                    int(2, -1),
+                    ints_of(7, &[1, 7]),
+                ]]),
+            ),
+            (
+                MODEL_COMPONENT,
+                body(vec![vec![string(0, "zq_chunk"), real(1, 0.5)]]),
+            ),
+        ]);
+        let projectile = shot.projectile.as_ref().unwrap();
+        assert_eq!(
+            (projectile.life, projectile.mask, projectile.field_19),
+            (4.0, 1, 1)
+        );
+        assert_eq!(projectile.shape, Some(MeleeShape::Sphere { radius: 0.25 }));
+        assert_eq!(projectile.hit.hit.flat, 30);
+        assert_eq!(
+            (
+                projectile.impact_vfx.as_str(),
+                projectile.impact_sound.as_str()
+            ),
+            ("$ZQ_SPLASH", "$ZQ_THUD")
+        );
+        assert_eq!(shot.gravity, Some(-12.0));
+        assert_eq!(
+            shot.spawner,
+            Some(Spawner {
+                prefab: "abilities/zq/impact".into(),
+                spawn_type: 1,
+                rank: -1,
+                stats: vec![1, 7],
+                field_9: Vec::new(),
+            })
+        );
+        assert_eq!(
+            shot.model,
+            Some(Model {
+                blueprint: "zq_chunk".into(),
+                scale: 0.5,
+            })
+        );
+        assert_eq!(
+            shot.reaches(),
+            ["abilities/zq/chill", "abilities/zq/impact"]
+        );
+        // A projectile left empty: ten seconds, mask 0x40F, a sphere of 1 (the KShape's own
+        // defaults), no relation, no hit.
+        let empty = read(vec![(PROJECTILE, body(vec![vec![]]))]);
+        let projectile = empty.projectile.unwrap();
+        assert_eq!(
+            (projectile.life, projectile.mask, projectile.field_19),
+            (10.0, 0x40F, -1)
+        );
+        assert_eq!(projectile.hit.hit, crate::tables::DamageInfo::DEFAULT);
+        let boom = read(vec![
+            (
+                EXPLOSION,
+                body(vec![vec![
+                    field(1, hit(5, 1.0, "")),
+                    field(2, sphere(2.0)),
+                    int(5, 7),
+                ]]),
+            ),
+            (TIMED_REMOVAL_COMPONENT, body(vec![vec![long(0, 0.5)]])),
+        ]);
+        let explosion = boom.explosion.unwrap();
+        assert_eq!(
+            (
+                explosion.hit.hit.flat,
+                explosion.shape,
+                explosion.max_targets
+            ),
+            (5, Some(MeleeShape::Sphere { radius: 2.0 }), 7)
+        );
+        assert_eq!(boom.lifetime, Some(0.5));
+        let forever = read(vec![
+            (EXPLOSION, body(vec![vec![]])),
+            (TIMED_REMOVAL_COMPONENT, body(vec![vec![]])),
+        ]);
+        assert_eq!(forever.explosion.unwrap().max_targets, 100);
+        assert_eq!(forever.lifetime, Some(-1.0));
+    }
+
+    #[test]
+    fn effects_at_spawn_read_their_list_and_their_inline_effects() {
+        // An inline effect as the tree reads it: its class and base, then its own list, which
+        // lands in the holder's first section (module docs), and an empty last section.
+        let inline = Value::Sections(vec![
+            Object {
+                fields: vec![
+                    string(0, "spawneffectseffect"),
+                    field(1, object(base(1.0))),
+                    strings_of(0, &["abilities/zq/Puddle"]),
+                    int(1, 1),
+                ],
+            },
+            Object::default(),
+        ]);
+        let impact = read(vec![(
+            AT_SPAWN_COMPONENT,
+            body(vec![vec![
+                objects_of(0, vec![inline]),
+                strings_of(1, &["abilities/zq/blast_spawner"]),
+            ]]),
+        )]);
+        let at_spawn = impact.at_spawn.as_ref().unwrap();
+        assert_eq!(
+            at_spawn.inline,
+            [InlineEffect {
+                class: "spawneffectseffect".into(),
+                effects: vec!["abilities/zq/puddle".into()],
+            }]
+        );
+        assert_eq!(at_spawn.effects, ["abilities/zq/blast_spawner"]);
+        assert_eq!(
+            impact.reaches(),
+            ["abilities/zq/puddle", "abilities/zq/blast_spawner"]
+        );
+    }
+
+    /// An `EntityFinder`'s count and its `Chunk` source of a sphere of `radius`.
+    fn finder_source(count: i64, radius: f32) -> Vec<Field<'static>> {
+        vec![
+            field(0, Value::Signed(count)),
+            field(
+                1,
+                object(vec![
+                    string(0, "Chunk"),
+                    field(1, object(vec![field(0, sphere(radius))])),
+                    // The source class's second section, read into the holder.
+                    ints_of(0, &[0, 3]),
+                    int(1, 0),
+                ]),
+            ),
+        ]
+    }
+
+    fn class_object(class: &'static str, held: Vec<Field<'static>>) -> Value<'static> {
+        object(vec![string(0, class), field(1, object(held))])
+    }
+
+    #[test]
+    fn a_finder_reads_its_shape_filter_and_sort_wherever_the_reader_puts_them() {
+        // As the tree reads the install's finders: the filter and the sort beside the finder.
+        let set = class_object(
+            "SetAll",
+            vec![objects_of(
+                0,
+                vec![
+                    class_object("Hostile", vec![]),
+                    class_object("Zqable", vec![]),
+                ],
+            )],
+        );
+        let shifted = read(vec![(
+            FINDER_COMPONENT,
+            body(vec![
+                vec![
+                    field(6, object(finder_source(3, 4.5))),
+                    field(2, set),
+                    field(3, class_object("Random", vec![])),
+                ],
+                vec![],
+            ]),
+        )]);
+        let finder = shifted.finder.unwrap();
+        assert_eq!(
+            finder,
+            Finder {
+                count: 3,
+                source: "Chunk".into(),
+                shape: Some(MeleeShape::Sphere { radius: 4.5 }),
+                filter: "SetAll".into(),
+                filter_set: vec!["Hostile".into(), "Zqable".into()],
+                sort: "Random".into(),
+            }
+        );
+        assert_eq!(finder.filters().collect::<Vec<_>>(), ["Hostile", "Zqable"]);
+        // Inside the finder, as a reader of the whole class would put them; a negative count.
+        let mut whole = finder_source(-2, 7.0);
+        whole.push(field(2, class_object("Friendly", vec![])));
+        whole.push(field(3, class_object("None", vec![])));
+        let nested = read(vec![(
+            FINDER_COMPONENT,
+            body(vec![vec![field(6, object(whole))]]),
+        )]);
+        let finder = nested.finder.unwrap();
+        assert_eq!(
+            (finder.count, finder.filter.as_str(), finder.sort.as_str()),
+            (-2, "Friendly", "None")
+        );
+        assert_eq!(finder.filters().collect::<Vec<_>>(), ["Friendly"]);
+        // Left out: one candidate, no shape, no classes.
+        let empty = read(vec![(FINDER_COMPONENT, body(vec![vec![]]))]);
+        let finder = empty.finder.unwrap();
+        assert_eq!((finder.count, finder.shape), (1, None));
+        assert_eq!(finder.filters().count(), 0);
+    }
+
+    #[test]
+    fn the_table_reads_what_its_starts_reach_breadth_first_and_notes_the_missing() {
+        let applier = prefab(vec![(
+            APPLY_EFFECTS_COMPONENT,
+            body(vec![
+                base(-1.0),
+                vec![strings_of(0, &["abilities/zq/Snare", "abilities/zq/gone"])],
+            ]),
+        )]);
+        let snare = prefab(vec![(STAT_EFFECT_COMPONENT, body(vec![base(2.0)]))]);
+        let files = BTreeMap::from([
+            ("abilities/zq/applier".to_owned(), applier),
+            ("abilities/zq/snare".to_owned(), snare),
+            ("abilities/zq/broken".to_owned(), b"not a prefab".to_vec()),
+        ]);
+        let mut reads = Vec::new();
+        let table = Effects::load(
+            [
+                "abilities/zq/applier".to_owned(),
+                "abilities/zq/broken".to_owned(),
+            ],
+            |path| {
+                reads.push(path.to_owned());
+                Ok(Fetched::of(path, files.get(path).map(Vec::as_slice)))
+            },
+        )
+        .expect("no read fails");
+        assert_eq!(
+            reads,
+            [
+                "abilities/zq/applier",
+                "abilities/zq/broken",
+                "abilities/zq/snare",
+                "abilities/zq/gone"
+            ]
+        );
+        assert_eq!(table.len(), 2);
+        assert!(table.get("Abilities/Zq/Snare").is_some());
+        assert!(table.is_missing("abilities/zq/gone"));
+        assert_eq!(table.missing().collect::<Vec<_>>(), ["abilities/zq/gone"]);
+        // A file that does not parse is noted apart, and a reach that meets it says so.
+        assert!(table.get("abilities/zq/broken").is_none());
+        assert_eq!(
+            table.unreadable().collect::<Vec<_>>(),
+            ["abilities/zq/broken"]
+        );
+        let broken = table.reach(["abilities/zq/broken"]);
+        assert!(broken.prefabs.is_empty() && broken.absent.is_empty());
+        assert_eq!(broken.unreadable, ["abilities/zq/broken"]);
+        let reach = table.reach(["abilities/zq/applier"]);
+        assert_eq!(
+            reach
+                .prefabs
+                .iter()
+                .map(|prefab| prefab.path.as_str())
+                .collect::<Vec<_>>(),
+            ["abilities/zq/applier", "abilities/zq/snare"]
+        );
+        assert_eq!(reach.absent, ["abilities/zq/gone"]);
+        // A loop ends.
+        let looping = prefab(vec![(
+            APPLY_EFFECTS_COMPONENT,
+            body(vec![base(-1.0), vec![strings_of(0, &["abilities/zq/a"])]]),
+        )]);
+        let looped = Effects::load(["abilities/zq/a".to_owned()], |path| {
+            Ok(Fetched::of(path, Some(&looping)))
+        })
+        .expect("no read fails");
+        // A read that fails is an error, not a missing prefab.
+        let failed = Effects::load(["abilities/zq/a".to_owned()], |path| {
+            Err(crate::Error::NotFound(path.to_owned()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(looped.len(), 1);
+        assert_eq!(looped.reach(["abilities/zq/a"]).prefabs.len(), 1);
+    }
+}

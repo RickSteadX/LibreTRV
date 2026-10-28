@@ -17,10 +17,25 @@ use super::outbox::{OUTBOX_BYTES, OUTBOX_MESSAGES, frame_len};
 use super::*;
 use crate::reading;
 use crate::world::columns::MapStreamSettings;
-use crate::world::content::{BaseStats, HUB_TAG, MOB_HEALTH, MobRefusal, OWN_COMPONENTS};
+use crate::world::content::{BaseStats, HUB_TAG, MobRefusal, OWN_COMPONENTS};
 use crate::world::net_event::{self, Param};
 use crate::world::stamp::QuarterTurn;
 use crate::world::tables;
+
+/// The data's mob `name`.
+fn mob(name: &str) -> trove_world::data::MobId {
+    trove_world::data::Data::builtin().find(name).unwrap()
+}
+
+/// The health of a mob of the data's defaults (the fae's).
+fn mob_health() -> f64 {
+    f64::from(
+        trove_world::data::Data::builtin()
+            .named("fae")
+            .unwrap()
+            .health,
+    )
+}
 
 /// Where the fixture's entity ids start, in trove-world's id space ([`Registry::new`]): above
 /// the ids the tests give players, so that the items a new player holds ([`Fixture::starters`]),
@@ -1488,7 +1503,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (carol, dave) = (f.account("Carol"), f.account("Dave"));
     let mobs = MobCatalog::synthetic();
-    let tortoise = protocol::mob("tortoise").unwrap();
+    let tortoise = mob("tortoise");
     // Nobody is in a world yet.
     assert_eq!(f.host.whereabouts(alice), None);
     assert_eq!(
@@ -1520,7 +1535,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     // A mob whose prefab the install lacks is refused, and nobody is told.
     let empty = tempfile::tempdir().unwrap();
     let install = trove_content::Install::open(empty.path()).unwrap();
-    let without = MobCatalog::load(&install, protocol::mobs());
+    let without = MobCatalog::load(&install, trove_world::data::Data::builtin());
     assert!(matches!(
         without.prefab(tortoise),
         Err(MobRefusal::Missing { .. })
@@ -1528,7 +1543,9 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     f.host.set_mobs(Arc::new(without));
     assert_eq!(
         f.host.spawn_objects(alice, tortoise, 1),
-        Err(ObjectRefusal::Unspawnable { mob: "tortoise" })
+        Err(ObjectRefusal::Unspawnable {
+            mob: "tortoise".to_owned()
+        })
     );
     f.host.set_mobs(Arc::new(MobCatalog::synthetic()));
     assert!(drain(&mut to_alice).is_empty() && drain(&mut to_bob).is_empty());
@@ -1576,7 +1593,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
         .instance(f.hub)
         .unwrap()
         .mob(EntityId(first));
-    assert_eq!(born.unwrap().max_health, MOB_HEALTH);
+    assert_eq!(born.unwrap().max_health, mob_health());
     assert_eq!(f.host.whereabouts(bob).unwrap().objects, 2);
 
     // The activations go to the players told, Bob gone meanwhile.
@@ -1648,7 +1665,7 @@ fn a_world_keeps_a_bounded_number_of_mobs() {
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     let (mut to_alice, _) = f.join(1, alice, 41);
-    let spider = protocol::mob("spider").unwrap();
+    let spider = mob("spider");
     // One spawn places at most one mob per offset.
     let spawned = f.host.spawn_objects(alice, spider, 10).unwrap();
     assert_eq!(spawned.entities.len(), MOB_OFFSETS.len());
@@ -1690,7 +1707,7 @@ fn set_health(message: &RawMessage) -> Option<(u64, i64)> {
 /// A fae spawned beside Alice (session 1, entity 41) and where it stands: the world's first
 /// entity of its own, so its id is [`FIRST_ID`].
 fn fae_beside(f: &mut Fixture, alice: AccountId) -> [f32; 3] {
-    let fae = protocol::mob("fae").unwrap();
+    let fae = mob("fae");
     f.host.spawn_objects(alice, fae, 1).unwrap().entities[0].1
 }
 
@@ -2475,7 +2492,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
         }
         assert!(hits < 10, "{damage} damage and still alive");
     }
-    assert!(damage >= MOB_HEALTH, "{damage}");
+    assert!(damage >= mob_health(), "{damage}");
     // A dead mob takes no more hits and goes away REMOVE_AFTER_DEATH after the blow.
     assert_eq!(
         f.host
@@ -4328,7 +4345,9 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
-    let firefly = protocol::mob("firefly").unwrap();
+    let firefly = mob("firefly");
+    let data = trove_world::data::Data::builtin();
+    let firefly_shot = data.mob(firefly).shot.as_ref().unwrap();
     let mob = f.host.spawn_objects(alice, firefly, 1).unwrap().entities[0].0;
     drain(&mut to_alice);
     drain(&mut to_bob);
@@ -4363,7 +4382,7 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
         for (reader, to_her) in [(&mut to_alice, true), (&mut to_bob, false)] {
             for message in drain(reader) {
                 if let Some(shown) = reading::parse_object_spawn(&message)
-                    && shown.asset_path.as_deref() == Some(protocol::FIREFLY_SHOT.bullet)
+                    && shown.asset_path.as_deref() == Some(firefly_shot.bullet.as_str())
                 {
                     assert!(bullet.is_none_or(|known| known == shown.entity));
                     bullet = Some(shown.entity);
@@ -4375,7 +4394,7 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
                     && Some(entity) == bullet
                 {
                     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    assert!(speed <= f32::from(protocol::FIREFLY_SHOT.speed) + 1e-3);
+                    assert!(speed <= f32::from(firefly_shot.speed) + 1e-3);
                     stopped += 1;
                 }
                 if bullet.is_some() && reading::parse_object_despawn(&message) == bullet {

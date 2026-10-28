@@ -698,7 +698,7 @@ pub(crate) mod testing {
         (dir, path)
     }
 
-    /// Templates for the two mobs of S1 the mob table borrows from, both with an activation.
+    /// Templates for the two mobs of S1 the roster borrows from, both with an activation.
     pub(crate) fn templates() -> SpawnTemplates {
         let (_dir, path) = write(&file(&[
             line("npc/fae_shadow_mwarrior", true),

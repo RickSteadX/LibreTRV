@@ -119,7 +119,7 @@ pub fn melee_volume(data: &[u8]) -> Option<MeleeVolume> {
 /// A `KShape` object, each field left out at its constructor's value (FACT, the exe's visitor:
 /// kind 1, f1 1, f2 0, f4 1, f5 1, f3 zero); `None` for kind 0, an unknown kind or a size that
 /// is not a finite length.
-fn shape(object: &Object<'_>) -> Option<MeleeShape> {
+pub(super) fn shape(object: &Object<'_>) -> Option<MeleeShape> {
     let float = |field, default: f32| object.get(field).and_then(Value::as_f32).unwrap_or(default);
     let kind = object.get(0).map_or(Some(1), Value::as_zigzag)?;
     let (f1, f2, f4, f5) = (float(1, 1.0), float(2, 0.0), float(4, 1.0), float(5, 1.0));

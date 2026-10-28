@@ -29,6 +29,7 @@ use crate::attack::{self, AttackReach};
 use crate::block::Block;
 use trove_content::tables::DamageInfo;
 
+use crate::abilities::{Interaction, Prediction, UseOutcomes};
 use crate::block_kinds;
 use crate::class::ClassId;
 use crate::columns::{
@@ -36,13 +37,14 @@ use crate::columns::{
     column_origin, open_cell,
 };
 use crate::combat::{
-    CombatStats, Dice, HitKind, REGEN_PERIOD, REGEN_SHARE, REMOVE_AFTER_DEATH, RESPAWN_DELAY,
-    RespawnRefusal, SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, damage_dealt, damage_taken,
-    shot_hits, strike_reaches,
+    CombatStats, Dice, HitForm, HitKind, PreferredType, REGEN_PERIOD, REGEN_SHARE, RESPAWN_DELAY,
+    RespawnRefusal, SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, shot_hits, strike_reaches,
 };
 use crate::content::WorldContent;
+use crate::cooldowns::Cooldowns;
 use crate::cornerstone::{CornerstoneGeometry, CornerstoneView, PlacedCornerstone};
 use crate::edits::{EditLayer, FlushPolicy};
+use crate::energy::{Energy, EnergyStats};
 use crate::error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 use crate::events::{
     BlockChange, EntityId, EntityIds, Outgoing, PlayerView, SessionId, WorldEvent,
@@ -57,13 +59,17 @@ use crate::mobs::{
 };
 use crate::motion::{Blocks, Terrain};
 use crate::objects::{self, MAX_WORLD_OBJECTS, ObjectSpec, ObjectView};
-use crate::progress::{KILL_XP, Progress};
+use crate::progress::Progress;
 use crate::provisional;
 use crate::registry::{MobsSpawned, ToolHits};
 use crate::stats::StatSheet;
 use crate::stream::{ColumnViews, MAX_STREAM_RADIUS, StreamSettings};
 use crate::terrain::TerrainGenerator;
 use crate::wear::{BlockTool, BlockWear, OBJECT_MAX_HEALTH};
+
+// docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
+mod hits;
+pub(crate) use hits::{Dealer, HitPath, Landed, preferred_type};
 
 /// Settings of one instance.
 #[derive(Clone, Debug, PartialEq)]
@@ -225,12 +231,65 @@ pub(crate) struct Player {
     /// mob takes it as a target, chases it, swings at it or shoots it (the owner's rule of
     /// 2026-10-27: nobody is hurt before the client has loaded).
     pub(crate) loading: bool,
+    /// Its energy ([`crate::energy`]), reached through [`Player::energy`], which regenerates it
+    /// first: full at its join (a transfer's too, ours), regenerated at each tick of its
+    /// instance, and left as it was at its respawn.
+    energy: Energy,
+    /// Its cooldowns ([`crate::cooldowns`]): none at its join.
+    cooldowns: Cooldowns,
+    /// The generator of its predicted shots ([`Prediction`]), seeded with its entity id at its
+    /// join, as the authority seeds its own at its first draw (FACT, `FUN_140767360`), and the
+    /// client its own (note section 3.7).
+    prediction: Prediction,
+    /// Its interaction ([`crate::abilities`], docs/abilities-plan.md step 3): none at its join;
+    /// a world change and a class switch drop it, and its death ends it.
+    interaction: Interaction,
 }
 
 impl Player {
     /// Whether mobs may fight it: alive, and its client done loading the world.
     pub(crate) fn in_play(&self) -> bool {
         self.death.is_none() && !self.loading
+    }
+
+    /// Its energy brought up to `now` for a check or a set: regenerated while its health is above
+    /// 0 (FACT, `FUN_1408c2810`), its clock stopped otherwise ([`crate::energy`]).
+    pub(crate) fn energy(&mut self, now: Instant) -> &mut Energy {
+        let stats = self.energy_stats();
+        let alive = self.health.now > 0.0;
+        self.energy.regenerate(now, stats, alive);
+        &mut self.energy
+    }
+
+    /// The stats its energy follows, stats 3 and 5 of its sheet, which the energy's sets take.
+    pub(crate) fn energy_stats(&self) -> EnergyStats {
+        EnergyStats::of(&self.stats)
+    }
+
+    /// Its cooldowns ([`crate::cooldowns`]), which an effect's CanApply reads too
+    /// ([`crate::effects`]).
+    pub(crate) fn cooldowns(&self) -> &Cooldowns {
+        &self.cooldowns
+    }
+
+    /// Its cooldowns, to start, tick and complete ([`crate::cooldowns`]).
+    pub(crate) fn cooldowns_mut(&mut self) -> &mut Cooldowns {
+        &mut self.cooldowns
+    }
+
+    /// The generator of its predicted shots, to draw from and seed again ([`Prediction`]).
+    pub(crate) fn prediction(&mut self) -> &mut Prediction {
+        &mut self.prediction
+    }
+
+    /// Its interaction ([`Interaction`]).
+    pub(crate) fn interaction(&self) -> &Interaction {
+        &self.interaction
+    }
+
+    /// Its interaction, to run ([`Interaction`]).
+    pub(crate) fn interaction_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
     }
 }
 
@@ -464,7 +523,7 @@ pub struct Instance {
     ids: EntityIds,
     /// Spawned mobs, in spawn order, the dead ones not yet gone among them ([`crate::mobs`]).
     mobs: Vec<Mob>,
-    /// The shooting mobs' bullets in flight (crate::mobs, "Shooters").
+    /// The shooting mobs' bullets in flight (crate::mobs).
     bullets: Vec<Bullet>,
     /// The damaged blocks ([`crate::wear`]).
     wear: BlockWear,
@@ -482,6 +541,22 @@ pub struct Instance {
     explored: BTreeMap<AccountId, crate::explored::Explored>,
     /// The residents of its open ground ([`crate::spawner`]).
     spawner: crate::spawner::Spawner,
+    /// What its players' interactions recorded for step 9 to run, a summon's release and a cast
+    /// ([`crate::abilities`]; docs/abilities-plan.md step 3).
+    use_outcomes: UseOutcomes,
+    /// The effects its players, mobs and ability entities hold ([`crate::effects`]).
+    effects: crate::effects::EffectStore,
+    // docs/abilities-plan.md step 5 (`hits`).
+    /// The dice of the engine's hits, an effect's, a bullet's and an explosion's, and of the
+    /// finder's random sort (ours: one per instance, seeded as the registry's; [`crate::combat`]).
+    engine_dice: Dice,
+    /// Whether a hit that takes a player to 0 kills it, else knocks it out: the registry's switch
+    /// ([`crate::Registry::set_player_death`]), which it sets on every instance it holds and on
+    /// each it opens ([`Instance::set_deaths`]), for every hit on a player.
+    deaths: bool,
+    /// Its players' bullets and the ability entities in it ([`crate::ability_entities`],
+    /// docs/abilities-plan.md step 6).
+    ability_entities: crate::ability_entities::AbilityEntities,
 }
 
 impl fmt::Debug for Instance {
@@ -618,6 +693,11 @@ impl Instance {
             runs: crate::dungeon_runs::Runs::default(),
             explored: BTreeMap::new(),
             spawner,
+            use_outcomes: UseOutcomes::default(),
+            effects: crate::effects::EffectStore::new(),
+            engine_dice: Dice::default(),
+            deaths: true,
+            ability_entities: crate::ability_entities::AbilityEntities::default(),
         })
     }
 
@@ -996,6 +1076,33 @@ impl Instance {
         &self.content
     }
 
+    /// What its players' interactions recorded for step 9 to run
+    /// ([`crate::abilities::UseOutcomes`]).
+    pub(crate) fn use_outcomes(&mut self) -> &mut UseOutcomes {
+        &mut self.use_outcomes
+    }
+
+    /// The parts the effects change, borrowed apart ([`crate::effects`]).
+    pub(crate) fn effect_parts(&mut self) -> crate::effects::Parts<'_> {
+        crate::effects::Parts {
+            store: &mut self.effects,
+            players: &mut self.players,
+            mobs: &mut self.mobs,
+            content: &self.content,
+            ids: &self.ids,
+        }
+    }
+
+    /// The parts the effects read ([`crate::effects`]).
+    pub(crate) fn effect_view(&self) -> crate::effects::View<'_> {
+        crate::effects::View {
+            store: &self.effects,
+            players: &self.players,
+            mobs: &self.mobs,
+            content: &self.content,
+        }
+    }
+
     /// The registry's entity ids.
     pub(crate) fn ids(&self) -> &EntityIds {
         &self.ids
@@ -1077,6 +1184,9 @@ impl Instance {
                 .ok_or(WorldError::EntityIdsExhausted(world))?,
         };
 
+        // Its effects stayed in the world it left (crate::effects).
+        let (stats, health) = crate::effects::without_effects(arrival.stats, arrival.health);
+        let energy = Energy::full(EnergyStats::of(&stats));
         let player = Player {
             entity,
             account: arrival.account,
@@ -1084,14 +1194,18 @@ impl Instance {
             class: arrival.class,
             position: self.generator.spawn(),
             rotation: Rotation::default(),
-            health: arrival.health,
+            health,
             columns: arrival.columns,
             death: None,
             progress: arrival.progress,
             inventory: arrival.inventory,
-            stats: arrival.stats,
+            stats,
             unbound: arrival.unbound,
             loading: arrival.loading,
+            energy,
+            cooldowns: Cooldowns::new(),
+            prediction: Prediction::new(entity.0),
+            interaction: Interaction::default(),
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1118,6 +1232,8 @@ impl Instance {
                 },
             )
         }));
+        // The effects the players present hold, to the newcomer alone (crate::effects::show).
+        events.extend(self.shown_player_effects(session));
         // The placed objects follow the join (`Instance::show_objects`), once the host has sent
         // what a switch during the entry sends again (`crate::stream`).
         events.extend(self.to_all(&WorldEvent::PlayerSpawned(player.view())));
@@ -1160,9 +1276,11 @@ impl Instance {
     /// Removes a player and tells the others. `None` when the session is not here.
     pub(crate) fn remove_player(&mut self, session: SessionId) -> Option<(Player, Vec<Outgoing>)> {
         let player = self.players.remove(&session)?;
+        self.drop_effects_of(player.entity);
         self.in_range.retain(|&(a, b)| a != session && b != session);
         self.views.close(session);
-        let mut events = Vec::new();
+        // Its bullets and ability entities go with it (crate::ability_entities).
+        let mut events = self.drop_ability_entities_of(player.entity);
         if let Some(gone) = self.allies.remove(session, Instant::now()) {
             events.extend(self.to_all(&gone));
         }
@@ -1873,6 +1991,8 @@ impl Instance {
             stats: seed.stats,
             swing: seed.swing,
             remove_at: None,
+            sheet: crate::mobs::sheet::MobSheet::new(),
+            tags: seed.tags.clone(),
         });
         view
     }
@@ -1956,7 +2076,7 @@ impl Instance {
         dungeon: Arc<crate::dungeons::PlacedDungeon>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        use crate::dungeon_runs::{Roster, Run, boss_kind, enemy_kind, stand};
+        use crate::dungeon_runs::{Roster, Run, stand};
         use crate::mobs::MobRank;
         let origin = dungeon.origin;
         let biome = ground
@@ -1965,13 +2085,13 @@ impl Instance {
                 ground.recipe().zones[zone].biome
             });
         let level = ground.world().tier.get();
+        let kinds = self.content.data.biome(biome);
         let roster = Roster::of(&dungeon);
         let cleared = self.runs.cleared.contains(&origin);
         let mut wanted: Vec<(MobSeed, [i32; 3], bool)> = Vec::new();
         if let Some(at) = roster.boss.filter(|_| !cleared) {
             wanted.push((
-                self.content
-                    .mob_seed(boss_kind(biome), level, MobRank::Boss),
+                self.content.mob_seed(kinds.boss, level, MobRank::Boss),
                 at,
                 true,
             ));
@@ -1979,7 +2099,7 @@ impl Instance {
         for &at in &roster.elites {
             wanted.push((
                 self.content
-                    .mob_seed(enemy_kind(biome), level, MobRank::Elite),
+                    .mob_seed(kinds.dungeon_mob, level, MobRank::Elite),
                 at,
                 false,
             ));
@@ -1987,7 +2107,7 @@ impl Instance {
         for &at in &roster.enemies {
             wanted.push((
                 self.content
-                    .mob_seed(enemy_kind(biome), level, MobRank::Normal),
+                    .mob_seed(kinds.dungeon_mob, level, MobRank::Normal),
                 at,
                 false,
             ));
@@ -2129,8 +2249,8 @@ impl Instance {
         };
         let spawn = self.generator.spawn().to_array();
         let seed = u64::from(ground.world().seed);
-        let known = &self.content.mob_kinds;
-        let is_known = |kind: &str| known.is_empty() || known.contains_key(kind);
+        let (data, known) = (&self.content.data, &self.content.mob_kinds);
+        let is_known = |kind| known.is_empty() || known.contains_key(&data.mob(kind).name);
         let mut fresh = 0;
         for at in &near {
             #[allow(clippy::cast_possible_truncation)]
@@ -2140,7 +2260,7 @@ impl Instance {
                 if self.spawner.columns.contains_key(&origin) {
                     continue;
                 }
-                let residents = populate(seed, origin, &open, spawn, &is_known);
+                let residents = populate(seed, origin, &open, spawn, data, &is_known);
                 self.spawner.settle_column(origin, residents);
                 fresh += 1;
             }
@@ -2303,6 +2423,7 @@ impl Instance {
                 .map(|prop| prop.entity)
                 .collect(),
         };
+        let loss = self.content.data.chest_per_hit();
         let mut told = Vec::new();
         let mut broken = Vec::new();
         for entity in hit {
@@ -2311,7 +2432,7 @@ impl Instance {
                     continue;
                 };
                 let prop = &mut run.props[index];
-                prop.health -= 1;
+                prop.health = prop.health.saturating_sub(loss);
                 debug!(world = %self.world.id, left = prop.health, "a dungeon's chest was hit");
                 told.push(WorldEvent::PropHit {
                     entity,
@@ -2462,9 +2583,10 @@ impl Instance {
     }
 
     /// What the player of `session`, who comes after the births, is shown of each live mob at
-    /// `now`, in spawn order: its birth and its activation, then where it is and how it moves when
-    /// that is no longer where and how it was born, its AI state when it is not idle, a fighting
-    /// shooter's slows, and its health when it is hurt.
+    /// `now`, in spawn order: its birth and its activation, the effects it holds with their
+    /// entries ([`crate::effects`]), then where it is and how it moves when that is no longer
+    /// where and how it was born, its AI state when it is not idle, a stunned mob's AI flags, a
+    /// fighting shooter's slows, and its health when it is hurt.
     pub(crate) fn show_mobs(&self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for mob in self.mobs.iter().filter(|mob| mob.remove_at.is_none()) {
@@ -2472,6 +2594,10 @@ impl Instance {
             let mut show = |event| events.push(Outgoing::new(session, event));
             show(WorldEvent::MobSpawned(mob.view.clone()));
             show(WorldEvent::MobActivated { mob: entity });
+            // The effects it holds and their entries, before its slows (crate::effects::show).
+            for event in self.shown_mob_effects(mob) {
+                show(event);
+            }
             let position = mob.brain.position(now);
             if mob.brain.moving() || position != mob.view.position {
                 show(WorldEvent::MobMoved {
@@ -2485,13 +2611,23 @@ impl Instance {
             if let Some(state) = mob.brain.shown_state() {
                 show(WorldEvent::MobState { mob: entity, state });
             }
-            // A fighting shooter's slows, after the chase's state took its walking slow off.
+            // docs/abilities-plan.md step 5: a stunned mob's AI bit; its stun and stuneffect came
+            // with the effects shown after its activation.
+            if mob.brain.stunned() {
+                show(WorldEvent::MobAiFlags {
+                    mob: entity,
+                    flags: crate::effects::ai_flags(true),
+                });
+            }
+            // A fighting shooter's slows, after the chase's state took its walking slow off, each
+            // with the sheet's count once it is on, the effects' mods counted (crate::mobs::sheet).
             if let Some((walk, cast)) = mob.brain.shown_slows() {
                 if walk.is_some() {
                     show(WorldEvent::MobPace {
                         mob: entity,
                         slow: walk,
                         casting: false,
+                        size: mob.sheet.size_with(true, false),
                     });
                 }
                 if cast.is_some() {
@@ -2500,6 +2636,7 @@ impl Instance {
                         ability: mob.view.ability,
                         slow: cast,
                         walking: walk.is_some(),
+                        size: mob.sheet.size_with(walk.is_some(), true),
                     });
                 }
             }
@@ -2543,12 +2680,17 @@ impl Instance {
 
     // ----- combat (crate::combat) -----
 
+    /// Sets whether a hit that takes a player to 0 kills it, as by default, or knocks it out
+    /// ([`crate::Registry::set_player_death`]), for every hit on a player from now on.
+    pub(crate) fn set_deaths(&mut self, on: bool) {
+        self.deaths = on;
+    }
+
     /// A strike of the player of `session` at `now` with the attack `damage` (crate::combat): the
     /// live mobs it reaches lose health, chase the attacker or die, each in index order with the
     /// rolls of `dice` for a critical and a double hit; in a PvP world the other players it
     /// reaches and `sees` are hurt after them, each with its rolls. A shot whose origin lies
     /// farther than [`SHOT_ORIGIN_SLACK`] from the attacker hits nothing and rolls nothing.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn strike(
         &mut self,
         session: SessionId,
@@ -2557,7 +2699,6 @@ impl Instance {
         now: Instant,
         dice: &mut Dice,
         sees: &dyn Fn(EntityId) -> bool,
-        deaths: bool,
     ) -> Result<StrikeOutcome, WorldError> {
         let attacker = self
             .players
@@ -2565,6 +2706,7 @@ impl Instance {
             .ok_or(WorldError::UnknownSession(session))?;
         let (attacker_entity, at) = (attacker.entity, attacker.position.to_array());
         let attacker_stats = CombatStats::of(&attacker.stats);
+        let attacker_class = attacker.class;
         if attacker.death.is_some() {
             debug!(session = %session, "a strike of a dead player; ignored");
             return Ok(StrikeOutcome::default());
@@ -2656,78 +2798,41 @@ impl Instance {
             }
         };
         let kind = HitKind::of(&strike);
-        let sessions: Vec<SessionId> = self.players.keys().copied().collect();
         let mut events = Vec::new();
         let mut kills = 0u32;
+        // docs/abilities-plan.md step 5: each hit's target side is `hits`', on today's path, so
+        // type 4 stays as it is and a hit of 0 lands as one (crate::combat).
+        let dealer = Dealer {
+            entity: attacker_entity,
+            session: Some(session),
+            stats: attacker_stats,
+            at: Some(at),
+            kind,
+            preferred: preferred_type(&self.content, attacker_class),
+            path: HitPath::Today,
+        };
         for &index in &hit {
-            let Some(mob) = self.mobs.get_mut(index) else {
+            // Today's dealer deals every hit, so each lands.
+            let Some(landing) =
+                self.hit_mob(index, &dealer, damage, HitForm::Direct, now, &mut || {
+                    dice.unit()
+                })
+            else {
                 continue;
             };
-            // The hit through the client's formula with the attacker's stats and the mob's (seam
-            // 3).
-            #[allow(clippy::cast_possible_truncation)]
-            let max_health = mob.view.max_health as i64;
-            let dealt = damage_dealt(Some(&attacker_stats), damage, max_health, &mut || {
-                dice.unit()
-            });
-            #[allow(clippy::cast_precision_loss)]
-            let amount = damage_taken(&dealt, Some(&attacker_stats), Some(&mob.stats)) as f64;
-            let landings = if dealt.double { 2 } else { 1 };
-            for _ in 0..landings {
-                let was_moving = mob.brain.moving();
-                let Some(hurt) = mob.brain.hurt(amount, attacker_entity, now) else {
-                    break;
-                };
-                // A mob that dies stops where it fell rather than slide on until its removal.
-                let stopped = (hurt.died && was_moving).then(|| mob.brain.position(now));
-                if hurt.died {
-                    mob.remove_at = Some(now + REMOVE_AFTER_DEATH);
-                    kills += if mob.brain.is_boss() {
-                        BOSS_KILL_SHARE
-                    } else {
-                        1
-                    };
-                }
-                let event = WorldEvent::MobHit {
-                    mob: mob.view.entity,
-                    attacker: attacker_entity,
-                    kind,
-                    health_after: hurt.health,
-                    died: hurt.died,
-                    provoked: hurt.provoked,
-                    amount,
-                    critical: dealt.critical,
-                    yaw: mob.brain.yaw(),
-                    stopped,
-                };
-                events.extend(sessions.iter().map(|&to| Outgoing::new(to, event.clone())));
-                if hurt.died {
-                    break;
-                }
-            }
+            kills += landing.kills;
+            events.extend(landing.events);
         }
         // A kill's experience grows with the world's zone level (ours: × (1 + level), a boss's
-        // ten kills' worth).
-        let level = self
-            .adventure_ground()
-            .map_or(0, |ground| u32::from(ground.world().tier.get()));
-        if kills > 0
-            && let Some(gained) = self.grant(
-                session,
-                KILL_XP.saturating_mul(kills).saturating_mul(1 + level),
-            )
-        {
-            events.extend(sessions.iter().map(|&to| Outgoing::new(to, gained.clone())));
-        }
+        // ten kills' worth), the engine's kills' rule too.
+        events.extend(self.kill_experience(session, kills));
         for &victim in &victims {
-            events.extend(self.hurt_player(
-                &sessions,
-                (attacker_entity, at, &attacker_stats),
-                victim,
-                (kind, damage),
-                (now, deaths),
-                dice,
-            ));
+            events.extend(
+                self.hit_player(victim, &dealer, damage, HitForm::Direct, now, &mut || {
+                    dice.unit()
+                })
+                .unwrap_or_default(),
+            );
         }
         // The dungeons' chests it reaches; a shot only when it met no mob or player first.
         let shot = match strike {
@@ -2747,56 +2852,6 @@ impl Instance {
             events,
             broken_chests,
         })
-    }
-
-    /// A player's hit of `damage` on the player of `victim` in a PvP world (crate::combat): it
-    /// loses what the hit's formula gives with the attacker's and its own stats, twice on a double
-    /// hit, and a hit that would leave it below 1 kills it (or with `deaths` off knocks it out).
-    /// Every player of `sessions` is told.
-    fn hurt_player(
-        &mut self,
-        sessions: &[SessionId],
-        (attacker, from, stats): (EntityId, [f32; 3], &CombatStats),
-        victim: SessionId,
-        (kind, damage): (HitKind, &DamageInfo),
-        (now, deaths): (Instant, bool),
-        dice: &mut Dice,
-    ) -> Vec<Outgoing> {
-        let spawn = self.spawn();
-        let Some(player) = self.players.get_mut(&victim) else {
-            return Vec::new();
-        };
-        let target = CombatStats::of(&player.stats);
-        #[allow(clippy::cast_possible_truncation)]
-        let max_health = player.health.max as i64;
-        let dealt = damage_dealt(Some(stats), damage, max_health, &mut || dice.unit());
-        #[allow(clippy::cast_precision_loss)]
-        let amount = damage_taken(&dealt, Some(stats), Some(&target)) as f64;
-        let mut told = Vec::new();
-        for _ in 0..if dealt.double { 2 } else { 1 } {
-            if player.death.is_some() {
-                break;
-            }
-            let (before, after, wounded) = wound(player, amount, now, deaths);
-            if wounded != Wounded::Hurt {
-                debug!(attacker = %attacker, victim = %player.entity, ?wounded, "PvP hit to 0");
-            }
-            let hurt = WorldEvent::PlayerHurt {
-                victim: player.entity,
-                attacker,
-                kind,
-                health_after: after,
-                amount: before - after,
-                critical: dealt.critical,
-                killed: wounded == Wounded::Killed,
-            };
-            let died = after_hurt(wounded, player, attacker, from, spawn);
-            told.extend(tell(sessions, hurt, died));
-            if wounded != Wounded::Hurt {
-                break;
-            }
-        }
-        told
     }
 
     /// `amount` experience for the active class of `session`'s player (crate::progress): its
@@ -2819,12 +2874,27 @@ impl Instance {
     // ----- the tick -----
 
     /// The tick at `now` (crate::mobs, crate::combat, crate::wear): every mob thinks and the
-    /// players are told what it does, dead mobs whose time is up go away, mobs' swings land, hurt
-    /// players heal, worn blocks regrow and dead players learn that they may respawn.
-    pub(crate) fn tick(&mut self, now: Instant, deaths: bool) -> Vec<Outgoing> {
+    /// players are told what it does, dead mobs whose time is up go away, mobs' swings land, the
+    /// spawns the damage over time's hits asked for are born and the players' bullets and ability
+    /// entities fly, hit and go ([`crate::ability_entities`]), hurt players heal, worn blocks
+    /// regrow and dead players learn that they may respawn; last, the players' interactions run
+    /// their queues, the shots they let through firing their bullets, and their cooldowns tick
+    /// ([`crate::abilities`]). The effects' hits and the entities' roll the instance's own dice and
+    /// read its deaths switch.
+    pub(crate) fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.tick_dungeons(now);
         events.extend(self.tick_spawner(now));
-        events.extend(self.tick_mobs(now, deaths));
+        events.extend(self.tick_effects(now));
+        // docs/abilities-plan.md step 5: the damage over time's ticks and end hits, after the ends.
+        let damage = self.tick_damage(now);
+        events.extend(damage.events);
+        events.extend(self.tick_mobs(now));
+        // docs/abilities-plan.md step 6: after the mobs moved, so that a projectile meets them
+        // where they stand at this tick, the spawns the damage over time's f16 asked for, then the
+        // entities' part, which leaves those born at this tick for the next
+        // (crate::ability_entities).
+        events.extend(self.run_spawns(damage.spawns, now));
+        events.extend(self.tick_ability_entities(now));
         events.extend(self.regenerate(now));
         events.extend(self.regrow(now));
         events.extend(self.allow_respawns(now));
@@ -2833,6 +2903,8 @@ impl Instance {
         let players = &self.players;
         let standing = |session: SessionId| players.get(&session).map(|p| p.position.to_array());
         events.extend(self.allies.tick(now, &standing, &present));
+        // docs/abilities-plan.md step 3: after the hits, so that a death ends its interaction.
+        events.extend(self.tick_abilities(now));
         events
     }
 
@@ -2890,7 +2962,7 @@ impl Instance {
     /// The mobs' part of the tick: what each mob does, in spawn order, to every player present
     /// (they think with the players where they are at the tick's start), the removals due, then
     /// the swings that land.
-    fn tick_mobs(&mut self, now: Instant, deaths: bool) -> Vec<Outgoing> {
+    fn tick_mobs(&mut self, now: Instant) -> Vec<Outgoing> {
         // A bullet flies on after its mob is gone.
         if self.mobs.is_empty() && self.bullets.is_empty() {
             return Vec::new();
@@ -2927,7 +2999,7 @@ impl Instance {
             });
             mob.brain.surround(place);
             for act in mob.brain.think(now, &players, &blocks) {
-                told.push(match act {
+                let mut event = match act {
                     Act::Hit { target, power } => {
                         hits.push((entity, target, power));
                         continue;
@@ -2957,12 +3029,16 @@ impl Instance {
                         mob: entity,
                         slow,
                         casting,
+                        // The sheet's follow, below, writes it.
+                        size: 0,
                     },
                     Act::Cast { slow, walking } => WorldEvent::MobCast {
                         mob: entity,
                         ability: mob.view.ability,
                         slow,
                         walking,
+                        // The sheet's follow, below, writes it.
+                        size: 0,
                     },
                     Act::Velocity { velocity } => WorldEvent::MobVelocity {
                         mob: entity,
@@ -3002,7 +3078,11 @@ impl Instance {
                         mob: entity,
                         health,
                     },
-                });
+                };
+                // Its sheet follows the slows its players are told, and a slow's event takes the
+                // sheet's count then (crate::mobs::sheet).
+                mob.sheet.follow(&mut event);
+                told.push(event);
             }
         }
         self.mobs = mobs;
@@ -3062,7 +3142,7 @@ impl Instance {
             })
             .collect();
         for (mob, target, power) in hits {
-            events.extend(self.mob_hits(&sessions, mob, target, power, now, deaths));
+            events.extend(self.mob_hits(&sessions, mob, target, power, now));
         }
         // A stopping bullet's last velocity after its hit, as the official frame had it.
         events.extend(stops.into_iter().flat_map(|event: WorldEvent| {
@@ -3073,15 +3153,15 @@ impl Instance {
         events
     }
 
-    /// The bullets' part of the tick (crate::mobs, "Shooters"). Each one's way is checked a tick
-    /// ahead, from where the last check ended: one whose path passes within [`BULLET_REACH`] of
-    /// its target's middle hits it now (`hits`, landing as a swing does), and one that meets a
-    /// block stops there; either is told the velocity that takes it to that point in a tick
-    /// (`stops`, [`WorldEvent::BulletStopped`]), and one that flew its time out stops where it is.
-    /// A bullet that stopped last tick is gone now. So the official server did it: the hit's
-    /// frame held the bullet's `SetVelocity` along its way, scaled down to the impact (5 of 5 of
-    /// the firefly's bullets), and its removal came in the next frame (OBSERVED,
-    /// docs/research/s8-mob-attacks.md section 8.2).
+    /// The bullets' part of the tick (crate::mobs). Each one's way is checked a tick ahead, from
+    /// where the last check ended: one whose path passes within [`BULLET_REACH`] of its target's
+    /// middle hits it now (`hits`, landing as a swing does), and one that meets a block stops
+    /// there; either is told the velocity that takes it to that point in a tick (`stops`,
+    /// [`WorldEvent::BulletStopped`]), and one that flew its time out stops where it is. A bullet
+    /// that stopped last tick is gone now. So the official server did it: the hit's frame held the
+    /// bullet's `SetVelocity` along its way, scaled down to the impact (5 of 5 of the firefly's
+    /// bullets), and its removal came in the next frame (OBSERVED, docs/research/s8-mob-attacks.md
+    /// section 8.2).
     fn fly_bullets(
         &mut self,
         now: Instant,
@@ -3140,8 +3220,9 @@ impl Instance {
 
     /// The swing of the mob `mob` lands on the player entity `target` (crate::combat): it costs
     /// what its swing deals ([`crate::mobs::MobSeed::swing`], by default [`crate::combat::MOB_HIT_SHARE`] of the player's maximum health) times its incoming factor, and a hit that would leave it below 1
-    /// kills it (or with `deaths` off knocks it out); every player of `sessions` is told. A player
-    /// already dead takes no hit.
+    /// kills it (or with the deaths switch off knocks it out); every player present is told. A
+    /// player already dead takes no hit. Its shields act on it first, and a hit they took to
+    /// nothing tells nobody (docs/abilities-plan.md step 5; crate::combat).
     fn mob_hits(
         &mut self,
         sessions: &[SessionId],
@@ -3149,9 +3230,7 @@ impl Instance {
         target: EntityId,
         power: f32,
         now: Instant,
-        deaths: bool,
     ) -> Vec<Outgoing> {
-        let spawn = self.spawn();
         let attacker = self
             .mobs
             .iter()
@@ -3176,47 +3255,40 @@ impl Instance {
                 swing.flat = (swing.flat as f32 * power) as i64;
             }
         }
-        let Some(player) = self
+        let Some(victim) = self
             .players
-            .iter_mut()
+            .iter()
             .find(|(session, player)| player.entity == target && sessions.contains(session))
-            .map(|(_, player)| player)
-            .filter(|player| player.in_play())
+            .filter(|(_, player)| player.in_play())
+            .map(|(&session, _)| session)
         else {
             return Vec::new();
         };
-        // The mob's swing through the client's formula with its stats and the player's (seam 3):
-        // a mob rolls no critical or double hit.
-        #[allow(clippy::cast_possible_truncation)]
-        let dealt = damage_dealt(
-            Some(&mob_stats),
-            &swing,
-            player.health.max as i64,
-            &mut || 1.0,
-        );
-        let stats = CombatStats::of(&player.stats);
-        #[allow(clippy::cast_precision_loss)]
-        let amount = damage_taken(&dealt, Some(&mob_stats), Some(&stats)) as f64;
-        let (before, after, wounded) = wound(player, amount, now, deaths);
-        let hurt = WorldEvent::PlayerHurt {
-            victim: target,
-            attacker: mob,
+        // docs/abilities-plan.md step 5: its hit's target side is `hits`', on today's path
+        // (crate::combat).
+        let dealer = Dealer {
+            entity: mob,
+            session: None,
+            stats: mob_stats,
+            at: from,
             kind: HitKind::Mob,
-            health_after: after,
-            amount: before - after,
-            critical: false,
-            killed: wounded == Wounded::Killed,
+            preferred: PreferredType::Classless,
+            path: HitPath::Today,
         };
-        let at = player.position.to_array();
-        let died = after_hurt(wounded, player, mob, from.unwrap_or(at), spawn);
-        tell(sessions, hurt, died)
+        // The mob's swing through the client's formula with its stats and the player's (seam 3):
+        // a mob rolls no critical or double hit. Today's dealer deals every hit.
+        self.hit_player(victim, &dealer, &swing, HitForm::Direct, now, &mut || 1.0)
+            .unwrap_or_default()
     }
 
     /// Hurt players heal by [`REGEN_SHARE`] of their maximum every [`REGEN_PERIOD`] up to it, and
     /// every player present is told, in session order (OBSERVED cadence, s8-mob-attacks section 5).
+    /// Every player's energy regenerates, telling nobody ([`crate::energy`]; at each tick, ours,
+    /// so that a change of its stats counts from the tick it falls in).
     fn regenerate(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut healed = Vec::new();
         for player in self.players.values_mut() {
+            player.energy(now);
             if player.death.is_some() {
                 continue;
             }
@@ -3561,7 +3633,29 @@ impl Instance {
     }
 }
 
-/// A shooting mob's bullet in flight (crate::mobs, "Shooters").
+// ----- docs/abilities-plan.md step 6: the ability entities (crate::ability_entities) -----
+
+impl Instance {
+    /// The parts the ability entities read ([`crate::ability_entities`]): the world's blocks as
+    /// its players are shown them among them.
+    pub(crate) fn entity_view(&self) -> crate::ability_entities::View<'_> {
+        crate::ability_entities::View {
+            entities: &self.ability_entities,
+            players: &self.players,
+            mobs: &self.mobs,
+            content: &self.content,
+            pvp: self.world.pvp,
+            blocks: self.blocks(),
+        }
+    }
+
+    /// The ability entities, to change ([`crate::ability_entities`]).
+    pub(crate) fn entities_mut(&mut self) -> &mut crate::ability_entities::AbilityEntities {
+        &mut self.ability_entities
+    }
+}
+
+/// A shooting mob's bullet in flight (crate::mobs).
 #[derive(Debug, Clone)]
 struct Bullet {
     /// Its entity id, from the registry's counter.

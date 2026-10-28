@@ -273,3 +273,10 @@ pub fn install_root() -> Option<PathBuf> {
         None
     }
 }
+
+/// The firefly's attack: its shot from the data, its prefab's numbers.
+pub fn firefly_attack() -> trove_world::Ranged {
+    let firefly = trove_world::data::Data::builtin().named("firefly").unwrap();
+    let shooter = trove_world::ShooterBasic::FIREFLY;
+    trove_world::Ranged::of(firefly.shot.as_ref().unwrap(), &shooter)
+}

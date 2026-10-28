@@ -1,0 +1,729 @@
+//! The class abilities' uses and the prefabs they reach, read from the user's own install and
+//! skipped when it is absent (CI has none), as `tests/install.rs` does. The ice mage's figures are
+//! those of docs/research/abilities-icemage.md ("the note"), sections 2 and 4, which come from
+//! build 103-457. These tests were checked on 103-455 and 103-459, which give the same figures;
+//! they run only on the builds of [`BUILDS`], the note's among them. Only counts, the game's own
+//! field values and prefab paths are printed.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use trove_content::fingerprint;
+use trove_content::tables::{
+    AbilityUses, EffectDetail, EffectPrefab, Effects, MeleeShape, UseKind,
+};
+use trove_content::{Install, tables};
+
+/// The builds these tests run on: the note's 103-457, whose figures they hold, and the two
+/// installs they were checked on, 2026-10-28 (the repository's 103-455 copy and the owner's Steam
+/// install, by then 103-459).
+const BUILDS: [&str; 3] = [
+    "STABLE-103-455-A-339046",
+    "STABLE-103-457-A-339204",
+    "STABLE-103-459-A-339511",
+];
+
+fn install_root() -> PathBuf {
+    match std::env::var_os("TROVE_INSTALL") {
+        Some(root) => PathBuf::from(root),
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join("Trove/Games/Trove/Live"),
+    }
+}
+
+/// The install of one of [`BUILDS`] with its abilities and effects, read once, or `None` (after
+/// a note on stderr) when there is none or it is another build.
+fn tables() -> Option<&'static (Install, AbilityUses, Effects)> {
+    static TABLES: OnceLock<Option<(Install, AbilityUses, Effects)>> = OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let root = install_root();
+            let manifest = root.join(fingerprint::MANIFEST_FILE_NAME);
+            if !manifest.is_file() {
+                eprintln!(
+                    "no Trove install at {}: skipping the ability tests",
+                    root.display()
+                );
+                return None;
+            }
+            let version = fingerprint::read_manifest_version(&manifest).expect("version");
+            if !BUILDS.contains(&version.as_str()) {
+                eprintln!(
+                    "install is {version}, not one of {BUILDS:?}: skipping the ability tests"
+                );
+                return None;
+            }
+            let install = Install::open(&root).expect("open install");
+            let (uses, effects) = AbilityUses::load(&install).expect("abilities");
+            Some((install, uses, effects))
+        })
+        .as_ref()
+}
+
+macro_rules! require_tables {
+    () => {
+        match tables() {
+            Some(tables) => tables,
+            None => return,
+        }
+    };
+}
+
+/// The ice mage's prefab `name` among the reached ones.
+fn icemage<'a>(effects: &'a Effects, name: &str) -> &'a EffectPrefab {
+    effects
+        .get(&format!("abilities/icemage/{name}"))
+        .unwrap_or_else(|| panic!("{name} is not reached"))
+}
+
+/// The bar abilities and the passive of the ice mage (the note's section 2).
+const ICE_MAGE_BAR: [&str; 6] = [
+    "basic_attack",
+    "iceshards",
+    "icicledrop",
+    "freezeblast",
+    "iceward",
+    "passive_icewalking",
+];
+
+#[test]
+fn the_ice_mage_abilities_hold_the_notes_numbers() {
+    let (_, uses, _) = require_tables!();
+    let ability = |name: &str| {
+        uses.get(&format!("abilities/icemage/{name}"))
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    // The basic attack and iceshards: 0xBA f0 170, f1 0.17, f3 0 and f19 0.
+    for name in ["basic_attack", "iceshards"] {
+        let UseKind::Shooter(shooter) = &ability(name).kind else {
+            panic!("{name} is no shooter")
+        };
+        assert_eq!(
+            (shooter.speed, shooter.life, shooter.cost, shooter.cooldown),
+            (170.0, 0.17, 0, 0.0),
+            "{name}"
+        );
+        assert!(shooter.keep_shooting && shooter.interruptible, "{name}");
+        assert_eq!(shooter.bone, "VFX_shoot");
+    }
+    // Ice Crash: 0x16E f4 15, f10 0.6, f1 5, f15 4.5, on release; it aims at the target (f17)
+    // and spreads nothing (f3 0): the note's open question 21.
+    let icicledrop = ability("icicledrop");
+    let UseKind::Summon(summon) = &icicledrop.kind else {
+        panic!("icicledrop is no summon")
+    };
+    assert_eq!(
+        (
+            summon.cost,
+            summon.cooldown,
+            summon.range,
+            summon.height,
+            summon.release
+        ),
+        (15.0, 0.6, 5.0, 4.5, 1)
+    );
+    assert!(summon.use_target);
+    assert_eq!(summon.width, 0.0);
+    assert_eq!(
+        icicledrop.spawner.as_ref().map(|s| s.prefab.as_str()),
+        Some("abilities/icemage/icicledrop_effect_icicle")
+    );
+    // The Big Chill: 0x10E f7 40, f3 7; the finder's sphere of 6, hostile and hurtable, random,
+    // five.
+    let freezeblast = ability("freezeblast");
+    let UseKind::SelfCast(cast) = &freezeblast.kind else {
+        panic!("freezeblast is no self-cast")
+    };
+    assert_eq!((cast.cost, cast.cooldown), (40, 7.0));
+    assert_eq!(
+        cast.effects,
+        ["abilities/icemage/freezeblast_effect_spawner"]
+    );
+    let finder = freezeblast.finder.as_ref().expect("a finder");
+    assert_eq!(finder.source, "Chunk");
+    assert_eq!(finder.shape, Some(MeleeShape::Sphere { radius: 6.0 }));
+    assert_eq!(
+        finder.filters().collect::<Vec<_>>(),
+        ["Hostile", "Hurtable"]
+    );
+    assert_eq!((finder.sort.as_str(), finder.count), ("Random", 5));
+    // Frozen Ward: f7 55, f3 30 and its two strings.
+    let UseKind::SelfCast(ward) = &ability("iceward").kind else {
+        panic!("iceward is no self-cast")
+    };
+    assert_eq!((ward.cost, ward.cooldown), (55, 30.0));
+    // Both self-casts take the caster's 0x0C (f20), finish at their animation's event 3 (f11
+    // false) and apply at once (f9 false): the note's open question 21.
+    for (name, fields) in [("freezeblast", cast), ("iceward", ward)] {
+        assert!(fields.field_20, "{name}");
+        assert!(!fields.field_11 && !fields.deferred, "{name}");
+    }
+    assert_eq!(
+        (ward.cooldown_vfx.as_str(), ward.cooldown_sound.as_str()),
+        ("$VFX_ICEMAGE_SHIELD_COOLDOWN", "$SFX_COOLDOWN")
+    );
+    assert!(ability("iceward").finder.is_none(), "on the caster");
+    // No item modifier on any of them: their costs and cooldowns hold as written.
+    for name in ICE_MAGE_BAR {
+        assert!(ability(name).modifiers.is_empty(), "{name}");
+    }
+    // The class gem's swap puts iceshards and the highlighted passive on the class's list.
+    let class: Vec<&str> = uses.class_abilities("icemage").collect();
+    for name in ICE_MAGE_BAR
+        .iter()
+        .chain(&["passive_icewalking_highlightslot"])
+    {
+        let path = format!("abilities/icemage/{name}");
+        assert!(class.contains(&path.as_str()), "{name}");
+    }
+}
+
+#[test]
+fn the_ice_mage_chains_reach_the_notes_prefabs_in_order() {
+    let (_, uses, effects) = require_tables!();
+    let reached = |name: &str| -> Vec<String> {
+        let ability = uses.get(&format!("abilities/icemage/{name}")).unwrap();
+        effects
+            .reach(ability.reaches())
+            .prefabs
+            .iter()
+            .map(|prefab| {
+                prefab
+                    .path
+                    .trim_start_matches("abilities/icemage/")
+                    .to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(
+        reached("basic_attack"),
+        ["basic_attack_effect_bullet", "basic_attack_effect_snare"]
+    );
+    assert_eq!(
+        reached("iceshards"),
+        [
+            "iceshards_bullet",
+            "iceshards_npc_effect_spawner",
+            "iceshards_npc_intercept_1_effect",
+            "iceshards_npc_effect_stun",
+            "iceshards_npc_effect_stun_immunity",
+            "basic_attack_effect_snare",
+            "iceshards_npc_intercept_2_effect",
+            "iceshards_npc_effect_explosion_spawner",
+            "iceshards_npc_effect_explosion",
+        ]
+    );
+    assert_eq!(
+        reached("icicledrop"),
+        [
+            "icicledrop_effect_icicle",
+            "icicledrop_effect_spawner",
+            "icicledrop_effect_convert_lava_transform",
+            "icicledrop_effect_explosion_spawner",
+            "icicledrop_effect_explosion",
+            "icicledrop_effect_snare",
+        ]
+    );
+    assert_eq!(
+        reached("freezeblast"),
+        [
+            "freezeblast_effect_spawner",
+            "freezeblast_effect_damage",
+            "freezeblast_effect_stun"
+        ]
+    );
+    assert_eq!(reached("iceward"), ["iceward_effect_shield"]);
+    assert_eq!(reached("passive_icewalking"), ["passive_icewalking_effect"]);
+}
+
+#[test]
+fn the_ice_mage_bullets_and_snares_hold_the_notes_numbers() {
+    let (_, _, effects) = require_tables!();
+    // The bullets: 350 + 2.25 × spell, power 200 and 20 a block, a sphere of 0.5; the basic one
+    // pushes (0.5 × 1, at least 0.1) and snares, the shard puts the spawner on.
+    let bullet = icemage(effects, "basic_attack_effect_bullet");
+    let projectile = bullet.projectile.as_ref().unwrap();
+    let hit = projectile.hit.hit;
+    assert_eq!((hit.flat, hit.factor, hit.damage_type), (350, 2.25, 1));
+    assert_eq!((hit.power, hit.block_damage), (200, 20));
+    assert_eq!(
+        (hit.knockback, hit.knockback_factor, hit.knockback_min),
+        (0.5, 1.0, 0.1)
+    );
+    assert_eq!(
+        projectile.hit.on_hit,
+        "abilities/icemage/basic_attack_effect_snare"
+    );
+    assert_eq!(projectile.shape, Some(MeleeShape::Sphere { radius: 0.5 }));
+    assert_eq!((projectile.mask, bullet.gravity), (0x40F, Some(0.0)));
+    let shard = icemage(effects, "iceshards_bullet")
+        .projectile
+        .as_ref()
+        .unwrap();
+    assert_eq!(shard.hit.hit.knockback, 0.0);
+    assert_eq!(
+        shard.hit.on_hit,
+        "abilities/icemage/iceshards_npc_effect_spawner"
+    );
+    assert_eq!(shard.field_19, 1);
+    assert_eq!(
+        (shard.impact_vfx.as_str(), shard.impact_sound.as_str()),
+        (
+            "$VFX_ICEMAGE_FREEZEBLAST_DAMAGE",
+            "$SFX_ICEMAGE_GEM_ABLTY_ICICLE_HIT_SNARE"
+        )
+    );
+    // The snares: 3.5 s, MovementSpeed × 0.36 labelled `icemagebasic`, the holder as source.
+    for name in ["basic_attack_effect_snare", "icicledrop_effect_snare"] {
+        let snare = icemage(effects, name);
+        let effect = snare.effect.as_ref().unwrap();
+        assert_eq!(effect.base.duration, 3.5, "{name}");
+        let EffectDetail::Stats(stats) = &effect.detail else {
+            panic!("{name}")
+        };
+        assert!(stats.holder_is_source);
+        assert_eq!(
+            stats
+                .modifiers
+                .iter()
+                .map(|m| (m.stat, m.op, m.amount, m.label.as_str()))
+                .collect::<Vec<_>>(),
+            [(8, 4, 0.36, "icemagebasic")]
+        );
+        assert_eq!(snare.tags, ["ability_snare"]);
+    }
+}
+
+#[test]
+fn the_iceshards_chain_stuns_once_counts_and_explodes() {
+    let (_, _, effects) = require_tables!();
+    // The spawner applies four effects, in order.
+    let spawner = icemage(effects, "iceshards_npc_effect_spawner");
+    let Some(EffectDetail::Apply(apply)) = spawner.effect.as_ref().map(|e| &e.detail) else {
+        panic!("no applier")
+    };
+    assert_eq!(
+        apply.effects,
+        [
+            "abilities/icemage/iceshards_npc_intercept_1_effect",
+            "abilities/icemage/iceshards_npc_effect_stun",
+            "abilities/icemage/iceshards_npc_effect_stun_immunity",
+            "abilities/icemage/basic_attack_effect_snare"
+        ]
+    );
+    // The stuns: 1 s and 3.5 s, × 0.7 on a player, unique, immune with `nostun`, freezing the
+    // holder's animation.
+    for (name, seconds) in [
+        ("iceshards_npc_effect_stun", 1.0),
+        ("freezeblast_effect_stun", 3.5),
+    ] {
+        let stun = icemage(effects, name);
+        let effect = stun.effect.as_ref().unwrap();
+        assert_eq!(
+            (effect.base.duration, effect.base.player_factor),
+            (seconds, 0.7),
+            "{name}"
+        );
+        assert!(effect.base.unique);
+        assert_eq!(effect.base.immunity, ["nostun"]);
+        assert!(matches!(effect.detail, EffectDetail::Stun(stun) if stun.freezes_animation));
+        assert_eq!(stun.tags, ["stay in combat", "no attack"]);
+        assert!(stun.has(0x1E8), "the frozen material");
+    }
+    // The immunity never ends and blocks the stun; the counters last 5 s and become the next.
+    let immunity = icemage(effects, "iceshards_npc_effect_stun_immunity");
+    let effect = immunity.effect.as_ref().unwrap();
+    assert!(effect.base.duration < 0.0 && effect.base.unique);
+    let EffectDetail::Intercept(intercept) = &effect.detail else {
+        panic!("no intercept")
+    };
+    assert_eq!(intercept.entries.len(), 1);
+    assert_eq!(intercept.entries[0].into, "");
+    assert_eq!(
+        intercept.entries[0].intercepts,
+        ["abilities/icemage/iceshards_npc_effect_stun"]
+    );
+    for (name, into) in [
+        (
+            "iceshards_npc_intercept_1_effect",
+            "abilities/icemage/iceshards_npc_intercept_2_effect",
+        ),
+        (
+            "iceshards_npc_intercept_2_effect",
+            "abilities/icemage/iceshards_npc_effect_explosion_spawner",
+        ),
+    ] {
+        let effect = icemage(effects, name).effect.as_ref().unwrap();
+        assert_eq!(effect.base.duration, 5.0);
+        let EffectDetail::Intercept(intercept) = &effect.detail else {
+            panic!("{name}")
+        };
+        assert_eq!(intercept.mode, 1);
+        assert!(intercept.field_3 && intercept.field_6 && intercept.field_9 && intercept.field_10);
+        assert_eq!(intercept.entries[0].into, into);
+        assert_eq!(
+            intercept.entries[0].intercepts,
+            ["abilities/icemage/iceshards_npc_effect_spawner"]
+        );
+    }
+    assert_eq!(
+        icemage(effects, "iceshards_npc_effect_explosion_spawner")
+            .effect
+            .as_ref()
+            .unwrap()
+            .base
+            .immunity,
+        ["pinata_abuse_prevention"]
+    );
+}
+
+#[test]
+fn the_ice_mage_explosions_and_their_spawners_hold_the_notes_numbers() {
+    let (_, _, effects) = require_tables!();
+    // The spawners hand on stats 45, 46, 1, 7 and 22.
+    for (name, boom) in [
+        (
+            "iceshards_npc_effect_explosion_spawner",
+            "iceshards_npc_effect_explosion",
+        ),
+        (
+            "icicledrop_effect_explosion_spawner",
+            "icicledrop_effect_explosion",
+        ),
+    ] {
+        let effect = icemage(effects, name).effect.as_ref().unwrap();
+        let EffectDetail::Spawn(spawn) = &effect.detail else {
+            panic!("{name}")
+        };
+        assert_eq!(spawn.prefabs, [format!("abilities/icemage/{boom}")]);
+        assert_eq!(spawn.stats, [45, 46, 1, 7, 22]);
+        assert_eq!(spawn.place, "Basic");
+    }
+    // One hit within 3.2, at most 100 targets, power 200 and 10 a block.
+    for (name, factor, knockback) in [
+        ("iceshards_npc_effect_explosion", 6.25, 0.5),
+        ("icicledrop_effect_explosion", 7.5, 2.0),
+    ] {
+        let explosion = icemage(effects, name).explosion.as_ref().unwrap();
+        let hit = explosion.hit.hit;
+        assert_eq!(
+            (hit.flat, hit.factor, hit.knockback),
+            (25, factor, knockback)
+        );
+        assert_eq!((hit.power, hit.block_damage), (200, 10));
+        assert_eq!(explosion.shape, Some(MeleeShape::Sphere { radius: 3.2 }));
+        assert_eq!(explosion.max_targets, 100);
+    }
+    let icicle_blast = icemage(effects, "icicledrop_effect_explosion")
+        .explosion
+        .as_ref()
+        .unwrap();
+    assert_eq!(icicle_blast.hit.hit.stability_ignored, 0.35);
+    assert_eq!(
+        icicle_blast.hit.on_hit,
+        "abilities/icemage/icicledrop_effect_snare"
+    );
+}
+
+#[test]
+fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
+    let (_, uses, effects) = require_tables!();
+    let summoned = uses
+        .get("abilities/icemage/icicledrop")
+        .and_then(|ability| ability.spawner.as_ref())
+        .unwrap();
+    assert_eq!((summoned.spawn_type, summoned.rank), (1, -1));
+    // The icicle: no hit, gravity −24, no hit shape, the ice chunk; its impact the spawner.
+    let icicle = icemage(effects, "icicledrop_effect_icicle");
+    let projectile = icicle.projectile.as_ref().unwrap();
+    assert_eq!(projectile.hit.hit.damage_type, -1);
+    assert!(!projectile.hit.hit.deals_damage());
+    assert_eq!((icicle.gravity, projectile.shape), (Some(-24.0), None));
+    assert_eq!(
+        icicle.spawner.as_ref().map(|s| s.prefab.as_str()),
+        Some("abilities/icemage/icicledrop_effect_spawner")
+    );
+    assert_eq!(
+        icicle.model.as_ref().map(|m| m.blueprint.as_str()),
+        Some("C_P_ice_chunk")
+    );
+    // The impact entity: gone after 1 s; at spawn the lava converter inline and the explosion
+    // spawner.
+    let impact = icemage(effects, "icicledrop_effect_spawner");
+    assert_eq!(impact.lifetime, Some(1.0));
+    let at_spawn = impact.at_spawn.as_ref().unwrap();
+    assert_eq!(at_spawn.inline.len(), 1);
+    assert_eq!(at_spawn.inline[0].class, "spawneffectseffect");
+    assert_eq!(
+        at_spawn.inline[0].effects,
+        ["abilities/icemage/icicledrop_effect_convert_lava_transform"]
+    );
+    assert_eq!(
+        at_spawn.effects,
+        ["abilities/icemage/icicledrop_effect_explosion_spawner"]
+    );
+    let lava = icemage(effects, "icicledrop_effect_convert_lava_transform");
+    assert_eq!(lava.effect.as_ref().map(|e| e.component), Some(0x1F4));
+}
+
+#[test]
+fn the_big_chill_ticks_and_frozen_ward_shields_with_the_notes_numbers() {
+    let (_, _, effects) = require_tables!();
+    // The damage: 3.5 s; 4.0 × spell at the start with the stun, 0.69 × the class's type every
+    // 0.5 s, critical × 0.5; a hit of nothing at the end.
+    let damage = icemage(effects, "freezeblast_effect_damage")
+        .effect
+        .as_ref()
+        .unwrap();
+    assert_eq!(damage.base.duration, 3.5);
+    let EffectDetail::Damage(over_time) = &damage.detail else {
+        panic!("no damage over time")
+    };
+    let (start, tick, end) = (over_time.start.hit, over_time.tick.hit, over_time.end.hit);
+    assert_eq!(
+        (start.factor, start.damage_type, start.critical),
+        (4.0, 1, 0.5)
+    );
+    assert_eq!(
+        over_time.start.on_hit,
+        "abilities/icemage/freezeblast_effect_stun"
+    );
+    assert_eq!(
+        (tick.factor, tick.damage_type, tick.critical),
+        (0.69, 4, 0.5)
+    );
+    assert_eq!(end.factor, 0.0);
+    assert_eq!(over_time.interval, 0.5);
+    // The ward: 6 s; its four mods; every hit clamped to 0, without limit, kept when used, and no
+    // distance gate (s2.f14 and f15 0: the note's open question 21).
+    let shield = icemage(effects, "iceward_effect_shield");
+    let effect = shield.effect.as_ref().unwrap();
+    assert_eq!(effect.base.duration, 6.0);
+    let EffectDetail::Shield {
+        stats,
+        shield: ward,
+    } = &effect.detail
+    else {
+        panic!("no shield")
+    };
+    assert_eq!(
+        stats
+            .modifiers
+            .iter()
+            .map(|m| (m.stat, m.op, m.amount, m.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (11, 1, -0.5, "iceward"),
+            (8, 1, 50.0, "iceward"),
+            (1, 4, 2.0, "iceward"),
+            (15, 4, 5.0, "iceward")
+        ]
+    );
+    assert!(!stats.holder_is_source);
+    assert_eq!(
+        (
+            ward.clamp_min,
+            ward.clamp_max,
+            ward.uses,
+            ward.threshold,
+            ward.consumed
+        ),
+        (0.0, 0.0, -1, 0.0, false)
+    );
+    assert_eq!((ward.min_distance, ward.max_distance), (0, 0));
+    assert_eq!(shield.tags, ["transient", "frozenward"]);
+    // Coldhearted: a bare effect that never ends, `no slipping`.
+    let passive = icemage(effects, "passive_icewalking_effect");
+    let effect = passive.effect.as_ref().unwrap();
+    assert_eq!(effect.detail, EffectDetail::Bare);
+    assert!(effect.base.duration < 0.0);
+    assert_eq!(passive.tags, ["no slipping"]);
+}
+
+#[test]
+fn the_ice_mage_class_prefers_spell_damage() {
+    let (install, _, _) = require_tables!();
+    let gear = tables::load_class_gear(install).expect("class gear");
+    assert_eq!(gear["icemage"].preferred_damage_type, Some(1));
+}
+
+#[test]
+fn the_knights_redirect_spawner_finds_its_friends_within_eight_blocks() {
+    let (_, _, effects) = require_tables!();
+    let spawner = effects
+        .get("abilities/knight/shield_heal_redirect_spawner")
+        .expect("reached from the knight's bar");
+    let finder = spawner.finder.as_ref().expect("a finder on an effect");
+    assert_eq!(finder.source, "Chunk");
+    assert_eq!(finder.shape, Some(MeleeShape::Sphere { radius: 8.0 }));
+    assert_eq!(finder.filters().collect::<Vec<_>>(), ["Friendly"]);
+    assert_eq!((finder.sort.as_str(), finder.count), ("None", -4));
+}
+
+#[test]
+fn three_ice_mage_prefabs_are_dead() {
+    let (install, uses, effects) = require_tables!();
+    for name in [
+        "iceshards_npc_effect_snare",
+        "active_halestorm_aoe_npc",
+        "active_halestorm_aoe_npc_effect",
+    ] {
+        let path = format!("abilities/icemage/{name}");
+        assert!(
+            install.entry(&format!("prefabs/{path}.binfab")).is_some(),
+            "{name} is in the install"
+        );
+        assert!(effects.get(&path).is_none(), "{name} is reached");
+        assert!(uses.get(&path).is_none(), "{name} is an ability");
+    }
+    // The snare names a prefab the install does not hold.
+    assert!(
+        install
+            .entry("prefabs/abilities/icemage/iceshards_npc_effect_counter.binfab")
+            .is_none()
+    );
+}
+
+/// The census of every class: its abilities' use kinds, the effect kinds they reach, which are
+/// engine-ready, and the kinds the others lack, printed as counts (plan step 1).
+#[test]
+fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abilities() {
+    let (_, uses, effects) = require_tables!();
+    let mut lacking: BTreeMap<u64, usize> = BTreeMap::new();
+    // The passive kinds with an INFERRED reason, and the ready abilities that rest on each.
+    let inferred: Vec<u64> = tables::PASSIVE
+        .iter()
+        .filter(|(_, why)| why.contains("INFERRED"))
+        .map(|(kind, _)| *kind)
+        .collect();
+    let mut resting: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut ready_total = 0;
+    for class in uses.classes() {
+        let mut use_kinds: BTreeMap<String, usize> = BTreeMap::new();
+        let mut effect_kinds: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut ready = Vec::new();
+        let mut abilities = 0;
+        for path in uses.class_abilities(class) {
+            let Some(ability) = uses.get(path) else {
+                continue;
+            };
+            abilities += 1;
+            let kind = ability
+                .kind
+                .component()
+                .map_or_else(|| "none".to_owned(), |kind| format!("{kind:#x}"));
+            *use_kinds.entry(kind).or_default() += 1;
+            for prefab in effects.reach(ability.reaches()).prefabs {
+                if let Some(effect) = &prefab.effect {
+                    *effect_kinds.entry(effect.component).or_default() += 1;
+                }
+            }
+            let readiness = uses.readiness(path).expect("held");
+            if readiness.is_ready() {
+                ready.push(path.rsplit('/').next().unwrap_or(path).to_owned());
+                for kind in inferred
+                    .iter()
+                    .filter(|kind| readiness.kinds.contains_key(kind))
+                {
+                    resting.entry(*kind).or_default().push(path.to_owned());
+                }
+            } else {
+                for kind in readiness.unknown() {
+                    *lacking.entry(kind).or_default() += 1;
+                }
+            }
+        }
+        ready_total += ready.len();
+        let use_kinds: Vec<String> = use_kinds
+            .iter()
+            .map(|(kind, n)| format!("{kind}:{n}"))
+            .collect();
+        let effect_kinds: Vec<String> = effect_kinds
+            .iter()
+            .map(|(kind, n)| format!("{kind:#x}:{n}"))
+            .collect();
+        eprintln!(
+            "{class}: {abilities} abilities; uses [{}]; effects [{}]; engine-ready {}: {}",
+            use_kinds.join(" "),
+            effect_kinds.join(" "),
+            ready.len(),
+            ready.join(" ")
+        );
+    }
+    let lacking: Vec<String> = lacking
+        .iter()
+        .map(|(kind, n)| format!("{kind:#x}:{n}"))
+        .collect();
+    eprintln!(
+        "{} abilities, {} prefabs reached, {} missing, {} unreadable; engine-ready {ready_total}; \
+         kinds in no list (abilities lacking each): {}",
+        uses.len(),
+        effects.len(),
+        effects.missing().count() + uses.missing().count(),
+        effects.unreadable().count(),
+        lacking.join(" ")
+    );
+    for (kind, paths) in &resting {
+        eprintln!(
+            "engine-ready only while {kind:#x} counts as passive (INFERRED): {}",
+            paths.join(" ")
+        );
+    }
+    assert_eq!(ready_total, uses.engine_ready_count());
+    // All five of the ice mage's bar abilities and its passive run on the engine, with the
+    // class gem's iceshards and highlighted passive.
+    for name in ICE_MAGE_BAR
+        .iter()
+        .chain(&["passive_icewalking_highlightslot"])
+    {
+        let path = format!("abilities/icemage/{name}");
+        let readiness = uses.readiness(&path).expect("held");
+        assert!(readiness.is_ready(), "{name}: {readiness:?}");
+    }
+    // The ice mage's abilities the mods' swap adds are read but not ready: a summon of 0x184.
+    let mods = uses
+        .get("abilities/mods_02/icemage/primaryability_aoe_ability")
+        .expect("swapped onto the ice mage's bar");
+    assert!(
+        uses.class_abilities("icemage")
+            .any(|path| path == mods.path.as_str())
+    );
+    assert!(!uses.engine_ready(&mods.path));
+    assert!(uses.len() > 100, "{} abilities", uses.len());
+}
+
+#[test]
+fn an_ability_whose_chain_swaps_abilities_in_combat_is_not_engine_ready() {
+    let (_, uses, effects) = require_tables!();
+    for (ability, swap) in [
+        (
+            "abilities/chloromancer/spawn_random_seedlings",
+            "abilities/chloromancer/big_effect_swapabilities",
+        ),
+        (
+            "abilities/gunslinger/revamp/always_charge",
+            "abilities/gunslinger/revamp/always_charge_swap_effect",
+        ),
+    ] {
+        let reached = uses
+            .get(ability)
+            .map(|held| effects.reach(held.reaches()).prefabs)
+            .unwrap_or_else(|| panic!("{ability} is not held"));
+        assert!(
+            reached.iter().any(|prefab| prefab.path == swap
+                && prefab.effect.as_ref().map(|e| e.component) == Some(tables::SWAP_COMPONENT)),
+            "{ability} reaches no {swap}"
+        );
+        let readiness = uses.readiness(ability).expect("held");
+        assert_eq!(
+            readiness.unknown().collect::<Vec<_>>(),
+            [tables::SWAP_COMPONENT],
+            "{ability}"
+        );
+        assert!(!readiness.is_ready(), "{ability}");
+    }
+}

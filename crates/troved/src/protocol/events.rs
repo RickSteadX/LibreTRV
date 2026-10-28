@@ -123,7 +123,7 @@ pub fn class_switch_reply(entity: u64, class: i64) -> Vec<RawMessage> {
 
 /// A server net event with field 4 = `component`, the field left out when it is 0, as the official
 /// encoder leaves out every zero (OBSERVED, s7-net-events section 3.2).
-fn action_event(actor: u64, name: &str, params: &[Param], component: u32) -> RawMessage {
+pub(super) fn action_event(actor: u64, name: &str, params: &[Param], component: u32) -> RawMessage {
     let mut message = net_event_message(actor, name, params, component);
     if component == 0 {
         message.fields.retain(|field| field.num != 4);
@@ -172,15 +172,20 @@ pub fn world_time_sync(world_time: f64) -> RawMessage {
     )
 }
 
-/// `CooldownComplete {0: own, 1: (string path, "", ""), 4: 137}`: the item's cooldown ended, the
-/// path being the one its `BeginOrQueueInteraction` named. OBSERVED 0.46 to 0.65 s after each
-/// mount, magrider and wings use (s7-net-events section 8).
+/// `CooldownComplete {0: own, 1: (string path, string vfx, string sound), 4: 137}`: the item's
+/// cooldown ended, the path being the one its `BeginOrQueueInteraction` named, to the owner
+/// alone. The client's handler plays the ready VFX and sound the two strings name and leaves its
+/// own cooldown entry alone (FACT, 0x112's slot `FUN_14065c810` → `FUN_14065c340`;
+/// docs/research/abilities-icemage.md sections 1.1 and 3.5). OBSERVED: 0.46 to 0.65 s after each
+/// mount, magrider and wings use with two empty strings (s7-net-events section 8); for the ice
+/// mage's items 40 on its hub-world connections, iceward's 2 with its ready VFX and sound, the
+/// other 38 with two empty strings (note section 3.5).
 #[must_use]
-pub fn cooldown_complete(own: u64, path: Bytes) -> RawMessage {
+pub fn cooldown_complete(own: u64, path: Bytes, vfx: &str, sound: &str) -> RawMessage {
     action_event(
         own,
         net_event::COOLDOWN_COMPLETE,
-        &[Param::text(path), Param::text(""), Param::text("")],
+        &[Param::text(path), Param::text(vfx), Param::text(sound)],
         net_event::COOLDOWN_COMPONENT_ID,
     )
 }

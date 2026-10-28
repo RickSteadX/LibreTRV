@@ -3,14 +3,17 @@
 //!
 //! - [`ContentSource::Install`], the default: trove-content reads both from the user's install,
 //!   read-only (`prefabs/blocks/mapping/mapping.binfab`, `prefabs/class/*.binfab`, display names
-//!   from `languages/en/`), through `trove_world::WorldContent::from_install`. troved refuses to
-//!   start when that fails.
+//!   from `languages/en/`), through `trove_world::WorldContent::from_install`, which also reads
+//!   the class abilities' uses and the effects and ability entities they reach
+//!   (`trove_content::tables::AbilityUses::load`, docs/abilities-plan.md step 1) and logs their
+//!   counts. troved refuses to start when that fails.
 //! - [`ContentSource::Placeholder`]: a stand-in for test fixtures and dry runs on an install
 //!   without archives. Its class table lists the 20 class file stems of build 103-455
 //!   (docs/research/s6-content-census.md section 4) without display names, so class numbers mean
 //!   the same as with that build's own table. Its palette has four made-up blocks, and two
-//!   made-up items place objects ([`PLACEHOLDER_OBJECTS`]). Never for play: blocks and objects
-//!   saved under it name placeholder paths that a real install does not have.
+//!   made-up items place objects ([`PLACEHOLDER_OBJECTS`]); its ability tables are empty, so no
+//!   ability is engine-ready. Never for play: blocks and objects saved under it name placeholder
+//!   paths that a real install does not have.
 //!
 //! [`crate::ServerBuilder`] uses the placeholder unless it is given content
 //! ([`crate::ServerBuilder::world_content`]), which suits its tests; the binary always passes what
@@ -155,7 +158,8 @@ pub fn placeholder() -> Arc<WorldContent> {
     }
 }
 
-/// Reads the palette and the class table from the install at `install` (read-only).
+/// Reads the palette, the class table and the class abilities' tables from the install at
+/// `install` (read-only).
 ///
 /// # Errors
 ///

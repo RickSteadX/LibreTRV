@@ -4,7 +4,7 @@
 //!
 //! A dungeon's chest ([`of_chest`], ours until a capture shows one opened; worlds-plan section 4,
 //! step 4): one loot piece of gear ([`crate::gear::is_loot`]) of any type, of the rarity its
-//! world's zone level gives ([`chest_rarity`]), at level 0, its stats rolled by the gear rules.
+//! world's zone level gives (data/tuning.yaml), at level 0, its stats rolled by the gear rules.
 //! S1's chest named its tables in its tags (`smallchest`, `lairchest4`, `fluxrock*`, OBSERVED);
 //! what they hold is the official server's (UNKNOWN).
 //!
@@ -46,20 +46,6 @@ pub const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
 /// The golden soul ore's item (INFERRED, module docs).
 pub const GOLDEN_SOUL_ITEM: &str = "item/crafting/goldensoul";
 
-/// The rarity of a dungeon chest's gear in a world of zone level `level` (ours): Uncommon at
-/// Novice and Adept, then a step up every two levels, Relic from level 9.
-#[must_use]
-pub fn chest_rarity(level: u8) -> i64 {
-    use trove_content::tables::item_rarity;
-    match level {
-        0..=2 => item_rarity::UNCOMMON,
-        3..=4 => item_rarity::RARE,
-        5..=6 => item_rarity::EPIC,
-        7..=8 => item_rarity::LEGENDARY,
-        _ => item_rarity::RELIC,
-    }
-}
-
 /// What a dungeon's chest gives in a world of zone level `level`, drawn from `seed` (module
 /// docs): one loot piece, or nothing when the install has none.
 #[must_use]
@@ -67,7 +53,12 @@ pub fn of_chest(content: &crate::content::WorldContent, level: u8, seed: u64) ->
     let Some(def) = content.pick_piece(None, seed) else {
         return Vec::new();
     };
-    let Some(gear) = crate::gear::roll(def, chest_rarity(level), 0, seed.rotate_left(17)) else {
+    let Some(gear) = crate::gear::roll(
+        def,
+        content.data.chest_rarity(level),
+        0,
+        seed.rotate_left(17),
+    ) else {
         return Vec::new();
     };
     vec![ItemStack::new(def.path.clone(), 1).with_data(crate::inventory::ItemData::Gear(gear))]

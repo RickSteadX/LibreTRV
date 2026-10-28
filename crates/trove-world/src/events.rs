@@ -26,9 +26,11 @@
 //! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::MobRemoved`] per mob | every player present |
 //! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit | every player present, the attacker included |
 //! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) and the bullets ([`WorldEvent::MobShot`], [`WorldEvent::BulletGone`]) in mob order, [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing or bullet that lands, then [`WorldEvent::BulletStopped`] per bullet that stops | every player present |
+//! | the tick: ability entities, after the mobs and before health and wear ([`crate::ability_entities`]) | the births of the spawns the damage over time's hits asked for, then each entity's part in id order, an entity born at this tick doing nothing until the next (the rows on ability entities below) | as below |
 //! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
 //! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
 //! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose [`crate::combat::RESPAWN_DELAY`] ran out | that player |
+//! | the tick, last: the players' interactions ([`crate::abilities`]), player by player | the queue's and the cooldowns' events, as the rows on ability input below say | as below |
 //! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`] | every player present, the respawned one included |
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
 //! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`] and [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
@@ -47,6 +49,21 @@
 //! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
 //! | an equip, an unequip ([`crate::gear`]) or an inventory change of the active class's gear slots | [`WorldEvent::EquipmentChanged`], in place of [`WorldEvent::InventoryChanged`] | every player present: the player every changed slot, the others the containers they are shown |
 //! | a player's power rank changes | [`WorldEvent::PowerRankChanged`], after the [`WorldEvent::StatsChanged`] that changed it | that player |
+//! | an ability input ([`crate::Registry::ability_input`]) or the tick's queue ([`crate::abilities`]): an ability starts or ends | [`WorldEvent::InteractionStarted`], [`WorldEvent::InteractionEnded`] | every other player present |
+//! | an ability input or the tick's interactions: a cancel, a refusal, or a queued begin cleared (an Other, the owner's death) | [`WorldEvent::InteractionCancelled`] | the owner alone, or every player present, as its `to` says |
+//! | an ability input or the tick's queue: a spend, a cooldown's start | [`WorldEvent::EnergySet`], [`WorldEvent::CooldownStarted`] | the owner |
+//! | an ability input or the tick's queue: a summon's cast modifiers added or removed | [`WorldEvent::StatsChanged`] | every player present, that player included |
+//! | the tick: cooldowns, after the queue | [`WorldEvent::CooldownCompleted`] per completion | the owner |
+//! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it) |
+//! | an effect's end: its expiry or its holder's death at the tick, a class switch's | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
+//! | a player who comes later ([`crate::effects`], the join and [`crate::Registry::show_mobs`]) | per effect a player present holds, [`WorldEvent::EffectAdded`] then its mods' [`WorldEvent::EffectStatsChanged`], after the players present and the cornerstones; per live mob, after its activation, [`WorldEvent::EffectAdded`] per effect, then one [`WorldEvent::MobSheetChanged`] with every effect entry | that player |
+//! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
+//! | a stun's start and end on a mob ([`crate::effects`]); a later arrival's show of a stunned mob | [`WorldEvent::MobAiFlags`], beside the stun's [`WorldEvent::EffectAdded`] and [`WorldEvent::MobSheetChanged`] | every player present; the arrival |
+//! | an effect hit's landing ([`crate::effects`]): at the tick, after the effects' ends, a damage over time's ticks and end hits; at an apply, the start hits of the damage over time it adds; at the first of the two, a class switch's end hits; at both, the start hits of the effects their f16 adds | [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] in the effect form, or [`WorldEvent::NothingDealt`]; [`WorldEvent::ExperienceGained`] for a kill; the effects their f16 applies; at the tick the births of the spawns their f16 asks for come after the mobs' events ([`WorldEvent::AbilityEntitySpawned`], the row "the tick: ability entities"), at an apply as its caller makes them (the rows below) | as for a strike |
+//! | a player's shot fired ([`crate::ability_entities`]): each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits below) | every player present, the owner included |
+//! | an ability entity's birth (a 0x11A's spawn: a self-cast's effects', a hit's effect's, a damage over time's hit's at the tick, a birth effect's; a projectile's impact; a summon) | [`WorldEvent::AbilityEntitySpawned`] with the effects it holds from its birth, then what its birth's other effects and spawns tell, then a projectile's first sweep | every player present |
+//! | a projectile's sweep (at its birth and at the tick) or an explosion's hit (the tick) | per target [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] (with [`WorldEvent::PlayerDied`], or [`WorldEvent::Knockout`] with deaths off) of [`crate::HitKind::Shot`], the projectile's and the area hit's form, or [`WorldEvent::NothingDealt`], nothing for a hit of damage type −1, and nothing at all, nor its effect, for a type-4 hit of a classless caster; then what its effect (f16) and that effect's spawns tell; then a kill's [`WorldEvent::ExperienceGained`]; then a projectile's impact's birth. A level up is restatted after the tick's or the input's events ([`crate::Registry::tick`], [`crate::Registry::ability_input`]: [`WorldEvent::StatsChanged`], [`WorldEvent::PowerRankChanged`]) | every player present; [`WorldEvent::NothingDealt`] as above; the restat as the rows on stats say |
+//! | the tick: a bullet or an ability entity goes; its caster's leave | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.
@@ -60,6 +77,7 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use trove_store::{Aabb, AccountId, ObjectId, WorldId, WorldKind};
 
@@ -119,6 +137,14 @@ impl EntityIds {
     /// The next id.
     pub fn next(&self) -> EntityId {
         EntityId(self.0.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// The next id, with the id after it drawn too and handed to nothing: the id + 1 a
+    /// projectile's hits and an ability entity's birth effects carry as their source, which names
+    /// no entity (OBSERVED, docs/research/abilities-icemage.md section 3.6;
+    /// [`crate::ability_entities`]).
+    pub(crate) fn next_with_spare(&self) -> EntityId {
+        EntityId(self.0.fetch_add(2, Ordering::Relaxed))
     }
 
     /// The next id, or `None` once the counter is at its end.
@@ -306,7 +332,7 @@ pub enum WorldEvent {
         /// The way it faces.
         yaw: f32,
         /// The way it looks: a shooting mob's target's bearing while it fights, else `yaw`
-        /// (crate::mobs, "Shooters").
+        /// (crate::mobs).
         look: f32,
         /// Its velocity, in blocks per second.
         velocity: [f32; 3],
@@ -324,8 +350,8 @@ pub enum WorldEvent {
         yaw: f32,
     },
     /// The mob's velocity changed on its way: each tick of a fall, its landing (vertical 0), a
-    /// block that stopped an axis of its move (crate::mobs, "Over the blocks"). A client that
-    /// misses it carries the mob on along the velocity before.
+    /// block that stopped an axis of its move (crate::mobs). A client that misses it carries the
+    /// mob on along the velocity before.
     MobVelocity {
         /// The mob.
         mob: EntityId,
@@ -334,7 +360,7 @@ pub enum WorldEvent {
     },
     /// The shooting mob `mob`, of `kind`, shot the bullet `bullet`: a projectile entity of the
     /// kind's bullet, from the registry's counter, leaving `position` at `velocity`
-    /// (crate::mobs, "Shooters").
+    /// (crate::mobs).
     MobShot {
         /// The mob.
         mob: EntityId,
@@ -365,7 +391,7 @@ pub enum WorldEvent {
         position: [f32; 3],
     },
     /// A shooting mob's pace changed: it runs at its target, its walking slow off, or it walks
-    /// round its target or away from it, the slow on (crate::mobs, "Shooters").
+    /// round its target or away from it, the slow on (crate::mobs).
     MobPace {
         /// The mob.
         mob: EntityId,
@@ -373,8 +399,11 @@ pub enum WorldEvent {
         slow: Option<f32>,
         /// Whether a shot's slow is on beside it ([`WorldEvent::MobCast`]).
         casting: bool,
+        /// How many entries its modifier sheet holds after the change, its effects' mods counted
+        /// ([`crate::mobs::sheet`]): the map's count, as it stood when the change was told.
+        size: usize,
     },
-    /// A shooting mob's shot began or ended slowing it (crate::mobs, "Shooters").
+    /// A shooting mob's shot began or ended slowing it (crate::mobs).
     MobCast {
         /// The mob.
         mob: EntityId,
@@ -384,6 +413,9 @@ pub enum WorldEvent {
         slow: Option<f32>,
         /// Whether its walking slow is on beside it ([`WorldEvent::MobPace`]).
         walking: bool,
+        /// How many entries its modifier sheet holds after the change, its effects' mods counted
+        /// ([`crate::mobs::sheet`]): the map's count, as it stood when the change was told.
+        size: usize,
     },
     /// The mob turned where it stands.
     MobTurned {
@@ -445,6 +477,9 @@ pub enum WorldEvent {
         yaw: f32,
         /// Where a mob that was moving when it died stopped; `None` for one that stood, or lives.
         stopped: Option<[f32; 3]>,
+        /// How its `DamageReceived` names it: a strike's, or an effect's with
+        /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
+        form: crate::combat::HitForm,
     },
     /// A mob went away: dead, or despawned.
     MobRemoved {
@@ -470,6 +505,9 @@ pub enum WorldEvent {
         critical: bool,
         /// Whether the hit killed the player ([`WorldEvent::PlayerDied`] follows it).
         killed: bool,
+        /// How its `DamageReceived` names it: a swing's, a bullet's, or an effect's with
+        /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
+        form: crate::combat::HitForm,
     },
     /// A hurt player's health came back by [`crate::combat::REGEN_SHARE`] of its maximum.
     HealthRegenerated {
@@ -666,6 +704,210 @@ pub enum WorldEvent {
         player: EntityId,
         /// Its power rank now.
         power_rank: i64,
+    },
+    // ----- docs/abilities-plan.md step 3: the interaction ([`crate::abilities`]) -----
+    /// A player's ability started on the engine: the others see `BeginInteraction (item)` (FACT,
+    /// mode 2, docs/research/abilities-icemage.md section 3.2); its owner gets nothing.
+    InteractionStarted {
+        /// The player entity.
+        player: EntityId,
+        /// The ability item's entity id.
+        item: u64,
+    },
+    /// A player's ability ended on the engine: the others see `EndInteraction ()` (FACT, mode 2).
+    InteractionEnded {
+        /// The player entity.
+        player: EntityId,
+    },
+    /// A player's interaction of `counter` was cancelled or refused: `CancelInteractionRPC
+    /// (counter)` to its owner alone or to every viewer, as `to` says (FACT, modes 1 and 3).
+    InteractionCancelled {
+        /// The player entity.
+        player: EntityId,
+        /// The interaction's counter.
+        counter: i64,
+        /// Who gets it.
+        to: crate::abilities::CancelTo,
+    },
+    /// A player's energy was set to a new whole number ([`crate::energy`]): `SetCombatEnergyLocal
+    /// (int)` to its owner (FACT `FUN_1408c2030`, mode 1).
+    EnergySet {
+        /// The player entity.
+        player: EntityId,
+        /// Its energy now, the whole number.
+        energy: i32,
+    },
+    /// A cooldown of a player's started or changed ([`crate::cooldowns`]): the whole entry, a
+    /// 0x112 op 1, to its owner.
+    CooldownStarted {
+        /// The player entity.
+        player: EntityId,
+        /// The entry after the start.
+        started: crate::cooldowns::Started,
+    },
+    /// A cooldown of a player's came back to its maximum charges: `CooldownComplete (path, vfx,
+    /// sound)` to its owner (FACT `FUN_14065ce70`, mode 1), and its entry gone.
+    CooldownCompleted {
+        /// The player entity.
+        player: EntityId,
+        /// The completion.
+        completion: crate::cooldowns::Completion,
+    },
+    // Step 4 of docs/abilities-plan.md: effects ([`crate::effects`]).
+    /// An effect was added to `holder` ([`crate::effects`]): what the 0x102 add carries (the note's
+    /// section 3.6), its map, its id, its prefab and the wire id of its effect component, its
+    /// section 0 f1 and f5, its caster and the caster's team (0x0C f0 and f1), its 0xD4
+    /// `transient`, and its kind's fields.
+    EffectAdded {
+        /// The holder, section 0 f0.
+        holder: EntityId,
+        /// The effect's id, the map's key and the prefab reference's id.
+        effect: EntityId,
+        /// Its map.
+        map: crate::effects::EffectMap,
+        /// Its prefab, short form.
+        prefab: String,
+        /// The wire id of its effect component.
+        component: u64,
+        /// Section 0 f1, as the apply carried it; `None` leaves it out.
+        source: Option<i64>,
+        /// The caster, 0x0C f0.
+        caster: EntityId,
+        /// The caster's team, 0x0C f1.
+        team: i64,
+        /// Its start on the instance's clock, section 0 f5 in the world clock's seconds once the
+        /// host has turned it ([`crate::effects`]).
+        start: Instant,
+        /// Whether 0xD4 f1 carries `transient`.
+        transient: bool,
+        /// A damage over time's next tick on the instance's clock, s1.f7 in the world clock's
+        /// seconds; `None` for any other kind or until step 5 sets it.
+        next_tick: Option<Instant>,
+        /// The entity it came from, 0x0C f2: the holder for an effect an ability entity holds
+        /// from its birth (OBSERVED the lava converter on Ice Crash's impact entity, 27 of 27,
+        /// docs/research/abilities-icemage.md section 3.6; [`crate::ability_entities`]), else
+        /// the caster (OBSERVED 78 of 78 adds with a 0x0C).
+        from: EntityId,
+    },
+    /// A held effect was refreshed in place: the 0x102 patch of its effect component, to every
+    /// player present, and `ResetActivationTime` with the component's index (the note's section
+    /// 3.6), an effect RPC of mode 1, which goes on a player holder to that player's session
+    /// alone and on any other holder to everyone (INFERRED, the note's section 3.1).
+    EffectRefreshed {
+        /// The holder.
+        holder: EntityId,
+        /// The effect's id.
+        effect: EntityId,
+        /// Its map.
+        map: crate::effects::EffectMap,
+        /// The wire id of its effect component.
+        component: u64,
+        /// The component's index, half its wire id (136 for 0x110).
+        index: u64,
+        /// The patched section 0 f1, where its add carried one; `None` leaves it as it was.
+        source: Option<i64>,
+        /// The refresh on the instance's clock, section 0 f5 in the world clock's seconds once the
+        /// host has turned it ([`crate::effects`]).
+        start: Instant,
+    },
+    /// A held effect ended: the 0x102 removal from its map.
+    EffectRemoved {
+        /// The holder.
+        holder: EntityId,
+        /// The effect's id.
+        effect: EntityId,
+        /// Its map.
+        map: crate::effects::EffectMap,
+    },
+    /// An effect's mods came on a player's stats or went ([`crate::stats::Source::Effect`]): its
+    /// stats component's delta as [`WorldEvent::StatsChanged`]'s, the entries added in the effect
+    /// form, `source` their f4 (the effect, or the player when the effect's s1.f9 says so).
+    EffectStatsChanged {
+        /// The player entity.
+        player: EntityId,
+        /// The effect.
+        effect: EntityId,
+        /// The entries' source, f4.
+        source: EntityId,
+        /// What changed.
+        change: StatChange,
+    },
+    /// A mob's modifier sheet changed by an effect's mods ([`crate::mobs::sheet`]): its stats
+    /// component's delta, the added entries, the removed keys and the map's size after them, its
+    /// slows counted.
+    MobSheetChanged {
+        /// The mob.
+        mob: EntityId,
+        /// What changed.
+        change: crate::mobs::sheet::SheetChange,
+    },
+    // ----- docs/abilities-plan.md step 5: stun, damage over time and the shield -----
+    /// A hit took no health ([`crate::combat`]): no `DamageReceived`, no health change and no
+    /// `SetHitInvincibility`, only `OnDamageDealt (target, 0)` to its attacker's player alone
+    /// (FACT, docs/research/abilities-icemage.md section 3.8). A damage over time's end hit (f12
+    /// 0), a hit a shield clamped to nothing; never told for a mob's. A hit of 0 on today's path, a
+    /// strike's or a mob's that no shield took, stays a [`WorldEvent::MobHit`] or
+    /// [`WorldEvent::PlayerHurt`] of 0 ([`crate::combat`]).
+    NothingDealt {
+        /// The player entity that dealt it.
+        attacker: EntityId,
+        /// The mob or player entity it hit.
+        target: EntityId,
+    },
+    /// A mob's AI flags changed, at its first stun's start and its last one's end
+    /// ([`crate::effects`]): its AI's 0x56 f17 (+0x3a0) as it now stands, the stun's bit (the value
+    /// 2, `STUN_AI_FLAG`) set while a stun holds it, the only flag troved sets (FACT
+    /// `FUN_14079dda0`: `|= 2`, replicated; OBSERVED f17 2 at 13 of 20 first hits of the iceshards
+    /// stun, the note's section 4.1). For step 8: the official server sent that f17 in the same
+    /// 0x56 delta as the first hit's aggro (13 of 20), so where this comes in one frame with a
+    /// provoking [`WorldEvent::MobHit`]'s chase, the encoder merges the two into one 0x56 delta
+    /// rather than send two.
+    MobAiFlags {
+        /// The mob.
+        mob: EntityId,
+        /// 0x56 f17.
+        flags: i64,
+    },
+    // ----- docs/abilities-plan.md step 6: bullets and ability entities -----
+    /// A player's bullet was fired (`Instance::fire`, [`crate::ability_entities`]): a form-A
+    /// spawn of its prefab with the owner in field 6 and the draw in field 7, whose own client
+    /// re-keys its prediction of that id (FACT `FUN_1404ebb50`, docs/research/abilities-icemage.md
+    /// section 3.7), and 0x2E {f0 origin, f1 velocity, f6 rotation}, 0xAE {f1 the clock, f2 life},
+    /// 0x0C {f0 owner, f1 team}, 0x28 {f0 true} (OBSERVED 112 of 112, section 4.1).
+    BulletFired {
+        /// The bullet, from the registry's counter.
+        bullet: EntityId,
+        /// The player entity that fired it.
+        owner: EntityId,
+        /// The owner's team, 0x0C f1.
+        team: i64,
+        /// The draw of the owner's prediction generator its shot took, field 7.
+        draw: u64,
+        /// Its prefab, short form, field 2.
+        prefab: String,
+        /// Where it leaves, 0x2E f0.
+        origin: [f32; 3],
+        /// Its velocity in blocks per second, 0x2E f1.
+        velocity: [f32; 3],
+        /// The way it flies, 0x2E f6's turn about y (0 faces +z, growing towards +x).
+        yaw: f32,
+        /// Its life, 0xAE f2: the shooter's f1.
+        life: std::time::Duration,
+        /// Its spawn on the instance's clock, 0xAE f1 in the world clock's seconds once the host
+        /// has turned it.
+        start: Instant,
+    },
+    /// An ability entity came into being: an icicle, an explosion, an impact entity (a form-A
+    /// spawn without fields 6 and 7, then the scale and the collision mask its spawner set;
+    /// [`crate::ability_entities::AbilityEntityView`]).
+    AbilityEntitySpawned(crate::ability_entities::AbilityEntityView),
+    /// A player's bullet or an ability entity went, where it was: `WORLD_ENTITY_POSITION`
+    /// (OBSERVED 220 of 220 removals, docs/research/abilities-icemage.md section 3.7).
+    AbilityEntityGone {
+        /// The bullet or the entity.
+        entity: EntityId,
+        /// Where it was.
+        position: [f32; 3],
     },
 }
 

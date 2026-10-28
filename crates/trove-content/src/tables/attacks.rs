@@ -17,7 +17,10 @@
 //! stat of the damage type (field 26, or field 11 when field 26 is −1) times field 12, and a
 //! critical hit's multiplier (field 25) and chance bonus (field 28). The knight's basic attack has
 //! field 32 150, field 12 4.55 and field 11 0 (physical); the ice mage's shards field 32 350,
-//! field 12 2.25 and field 11 1 (spell) (FACT, the install).
+//! field 12 2.25 and field 11 1 (spell) (FACT, the install). For the ability engine
+//! (docs/abilities-plan.md step 1) it also reads the power, the knockback's fields, the hit form's
+//! f21, the shield pass f24, the block damage and the stability share, which nothing uses yet;
+//! [`DamageParameters`] holds it with the object's two effect prefabs, f16 and f20.
 //!
 //! An ability that shoots (component 0xBA) names its projectile's prefab inside that component
 //! (OBSERVED: `abilities/icemage/iceshards` names `abilities/icemage/iceshards_bullet`); its
@@ -135,11 +138,43 @@ pub struct DamageInfo {
     /// Field 18 (`+0x488`): flags; bit 2 leaves the outgoing and incoming damage factors out
     /// (FACT, `FUN_1408bfb90`).
     pub flags: i64,
+    /// Field 2: the power; a block harder than it takes no damage ([`BlockAttack::power`], FACT
+    /// `FUN_140765c00`). Read for the area hits on blocks of a later step; not used yet.
+    pub power: i64,
+    /// Field 9: the knockback's strength (INFERRED from its place beside f10 and f14; FACT, the
+    /// install, docs/research/abilities-icemage.md section 2.1: 0.5 on the ice mage's basic
+    /// bullet, 2 on its icicle's explosion). How the exe uses it is UNKNOWN (`FUN_1408c0d70` not
+    /// read). Not used yet.
+    pub knockback: f32,
+    /// Field 10: the knockback's second factor (INFERRED, as [`DamageInfo::knockback`]; FACT, the
+    /// install: 1 on the ice mage's basic bullet and its icicle's explosion). Not used yet.
+    pub knockback_factor: f32,
+    /// Field 14: the knockback's least strength (INFERRED, as [`DamageInfo::knockback`]; FACT, the
+    /// install: 0.1 on the ice mage's basic bullet and both its explosions, 0 on `iceshards_bullet`,
+    /// the note's section 3.8). The formula is UNKNOWN (`FUN_1408c0d70` not read). Not used yet.
+    pub knockback_min: f32,
+    /// Field 21: whether the hit names its attacker in the record's `+0x38`, which decides between
+    /// the hit forms `(0, P, P, 0)` and `(0, P, 0, 1)` (FACT, the note's section 3.8: the 0x138
+    /// path sets it to "the attacker is the holder"). Not used yet.
+    pub names_attacker: bool,
+    /// Field 24: whether the hit passes a shield's clamp (FACT, `FUN_14078c120`, the note's
+    /// section 4.4: a 0x106 shield intercepts only hits with it false). Not used yet.
+    pub passes_shields: bool,
+    /// Field 27: the damage a hit must reach for its knockback to apply (FACT, `FUN_1408bfb90`,
+    /// the note's section 3.8). Not used yet.
+    pub knockback_from: i64,
+    /// Field 31: what one hit does to a block ([`BlockAttack::damage`]). Not used yet.
+    pub block_damage: i64,
+    /// Field 33: the share of the target's stability the knockback ignores (INFERRED from its
+    /// name in the note's section 2.1: 0.35 on the ice mage's icicle explosion). Not used yet.
+    pub stability_ignored: f32,
 }
 
 impl DamageInfo {
     /// The constructor's values of the fields that a prefab leaves out (ours where the schema's
-    /// default is not known: 0, and −1 for the two enums, as the install's prefabs write them).
+    /// default is not known: 0, and −1 for the two enums, as the install's prefabs write them;
+    /// the schema's defaults, protocol/components/p1-103-457.yaml, for the fields read since the
+    /// ability engine's step 1: f9 1, f21 true, f27 1, the rest 0 or false).
     pub const DEFAULT: Self = Self {
         health_share: 0.0,
         flat: 0,
@@ -149,6 +184,15 @@ impl DamageInfo {
         critical: 0.0,
         critical_chance: 0.0,
         flags: 0,
+        power: 0,
+        knockback: 1.0,
+        knockback_factor: 0.0,
+        knockback_min: 0.0,
+        names_attacker: true,
+        passes_shields: false,
+        knockback_from: 1,
+        block_damage: 0,
+        stability_ignored: 0.0,
     };
 
     /// Whether a hit of it deals anything before the attacker's critical hit: a share, a flat
@@ -543,6 +587,62 @@ fn damage_info(object: &Object<'_>) -> DamageInfo {
         critical: float(25).unwrap_or(default.critical),
         critical_chance: float(28).unwrap_or(default.critical_chance),
         flags: object.get(18).and_then(integer).unwrap_or(default.flags),
+        power: object.get(2).and_then(integer).unwrap_or(default.power),
+        knockback: float(9).unwrap_or(default.knockback),
+        knockback_factor: float(10).unwrap_or(default.knockback_factor),
+        knockback_min: float(14).unwrap_or(default.knockback_min),
+        names_attacker: object
+            .get(21)
+            .and_then(integer)
+            .map_or(default.names_attacker, |v| v != 0),
+        passes_shields: object
+            .get(24)
+            .and_then(integer)
+            .map_or(default.passes_shields, |v| v != 0),
+        knockback_from: object
+            .get(27)
+            .and_then(integer)
+            .unwrap_or(default.knockback_from),
+        block_damage: object
+            .get(31)
+            .and_then(integer)
+            .unwrap_or(default.block_damage),
+        stability_ignored: float(33).unwrap_or(default.stability_ignored),
+    }
+}
+
+/// A whole `DamageParameters` object as the ability engine reads it (docs/abilities-plan.md
+/// step 1): the hit's [`DamageInfo`] and its two effect prefabs, kept beside it so that
+/// [`DamageInfo`] stays a plain copyable value for the hit code (ours).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DamageParameters {
+    /// The hit.
+    pub hit: DamageInfo,
+    /// Field 16: the effect prefab each target of the hit gets (FACT, `FUN_1406c21c0`; the note's
+    /// section 3.6: such an effect lands in the holder's map f0), folded, relative to `prefabs/`;
+    /// empty for none.
+    pub on_hit: String,
+    /// Field 20: a second effect prefab ([`super::prefab_key`]), empty for none. FACT, the
+    /// install: set in six hits of the 103-455 and 103-459 installs' class abilities (the crime
+    /// fighter's `fast_attack_cooldown`, the revenant's `generic_leech_effect_splitter`, ...),
+    /// none of the ice mage's; who gets it is UNKNOWN (INFERRED from the names: the attacker).
+    pub second_effect: String,
+}
+
+impl DamageParameters {
+    /// Reads a `DamageParameters` object, each field left out at [`DamageInfo::DEFAULT`]'s.
+    pub(super) fn read(object: &Object<'_>) -> Self {
+        Self {
+            hit: damage_info(object),
+            on_hit: object
+                .str(16)
+                .map(super::effects::prefab_key)
+                .unwrap_or_default(),
+            second_effect: object
+                .str(20)
+                .map(super::effects::prefab_key)
+                .unwrap_or_default(),
+        }
     }
 }
 
@@ -842,5 +942,57 @@ mod tests {
         assert_eq!(table.damage("Abilities/IceMage/IceShards"), Some(hit));
         assert_eq!(table.len(), 2);
         assert_eq!(table.get("abilities/icemage/other"), None);
+    }
+
+    #[test]
+    fn a_whole_damage_parameters_object_reads_the_fields_the_ability_engine_needs() {
+        let object = Object {
+            fields: vec![
+                field(2, Value::Varint(zigzag(120))),
+                field(9, Value::Fixed32(0.75f32.to_bits())),
+                field(10, Value::Fixed32(1.5f32.to_bits())),
+                field(14, Value::Fixed32(0.2f32.to_bits())),
+                field(16, Value::Bytes(b"abilities/zq/Chill")),
+                field(20, Value::Bytes(b"abilities/zq/Echo")),
+                field(21, Value::Varint(zigzag(0))),
+                field(24, Value::Varint(zigzag(1))),
+                field(27, Value::Varint(zigzag(3))),
+                field(31, Value::Fixed64(u64::from_le_bytes(7i64.to_le_bytes()))),
+                field(33, Value::Fixed32(0.4f32.to_bits())),
+            ],
+        };
+        let read = DamageParameters::read(&object);
+        assert_eq!(read.on_hit, "abilities/zq/chill");
+        assert_eq!(read.second_effect, "abilities/zq/echo");
+        let hit = read.hit;
+        assert_eq!(
+            (hit.power, hit.knockback_from, hit.block_damage),
+            (120, 3, 7)
+        );
+        assert_eq!(
+            (
+                hit.knockback,
+                hit.knockback_factor,
+                hit.knockback_min,
+                hit.stability_ignored
+            ),
+            (0.75, 1.5, 0.2, 0.4)
+        );
+        assert!(!hit.names_attacker && hit.passes_shields);
+        // The fields read before keep their meaning; a hit of none of them deals nothing.
+        assert_eq!((hit.flat, hit.damage_type, hit.factor), (0, -1, 0.0));
+        assert!(!hit.deals_damage());
+        // Left out, every field takes the default.
+        let empty = DamageParameters::read(&Object::default());
+        assert_eq!(empty.hit, DamageInfo::DEFAULT);
+        assert!(empty.on_hit.is_empty() && empty.second_effect.is_empty());
+        assert_eq!(
+            (
+                DamageInfo::DEFAULT.knockback,
+                DamageInfo::DEFAULT.names_attacker,
+                DamageInfo::DEFAULT.knockback_from
+            ),
+            (1.0, true, 1)
+        );
     }
 }

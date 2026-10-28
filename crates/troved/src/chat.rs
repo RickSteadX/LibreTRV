@@ -21,7 +21,7 @@
 //! |---|---|
 //! | `!help` | lists the commands and the names `!spawn` takes |
 //! | `!where` | the admin's world and position |
-//! | `!spawn <name> [count]` | brings 1 to [`MAX_SPAWN_COUNT`] mobs `name` of the mob table ([`protocol::mobs`]) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
+//! | `!spawn <name> [count]` | brings 1 to [`MAX_SPAWN_COUNT`] mobs `name` of the data's roster (data/mobs.yaml) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
 //! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
 //! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
 //! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::protection_command`]) |
@@ -56,11 +56,12 @@ use tracing::{debug, info, warn};
 use trove_admin::PrefabPath;
 use trove_content::kiwi::Cell;
 use trove_store::{AccountId, Actor};
+use trove_world::data::{Data, MobId};
 use trove_world::inventory::InventoryRefusal;
 use trove_world::{GrantError, ItemStack};
 
 use crate::net::{Conn, ConnError};
-use crate::protocol::{self, Mob};
+use crate::protocol;
 use crate::server::Shared;
 use crate::sessions::{Session, channel_language};
 use crate::world::host::{
@@ -114,15 +115,17 @@ impl ChatAccounts {
         self.0.iter().copied()
     }
 
-    /// The command in a chat line of `account`: `None` when the line holds none, and for every
-    /// line of an account that may not give commands (that line is like any other).
+    /// The command in a chat line of `account`, its mob names `data`'s: `None` when the line holds
+    /// none, and for every line of an account that may not give commands (that line is like any
+    /// other).
     pub(crate) fn command(
         &self,
         account: AccountId,
         text: &str,
+        data: &Data,
     ) -> Option<Result<Command, CommandError>> {
         if self.0.contains(&account) {
-            parse(text)
+            parse(text, data)
         } else {
             None
         }
@@ -135,7 +138,7 @@ pub(crate) enum Command {
     Help,
     Where,
     Spawn {
-        mob: &'static Mob,
+        mob: MobId,
         count: usize,
     },
     Despawn,
@@ -220,20 +223,21 @@ impl CommandError {
         }
     }
 
-    fn reply(&self) -> Reply {
+    fn reply(&self, data: &Data) -> Reply {
         match self {
             Self::Unknown => Reply::new("unknown command", "Unknown command; !help lists them."),
             Self::Usage { usage, .. } => Reply::new("bad arguments", *usage),
             Self::UnknownName(name) => Reply::new(
                 "unknown name",
-                format!("Nothing is called {name}; {}", names_line()),
+                format!("Nothing is called {name}; {}", names_line(data)),
             ),
         }
     }
 }
 
-/// The command a chat line holds: `None` for a line that does not start with `!`.
-fn parse(text: &str) -> Option<Result<Command, CommandError>> {
+/// The command a chat line holds, its mob names `data`'s: `None` for a line that does not start
+/// with `!`.
+fn parse(text: &str, data: &Data) -> Option<Result<Command, CommandError>> {
     let line = text.strip_prefix('!')?;
     // The name follows the `!` directly.
     let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
@@ -254,7 +258,7 @@ fn parse(text: &str) -> Option<Result<Command, CommandError>> {
     } else if is("where") {
         bare(Command::Where, "Usage: !where")
     } else if is("spawn") {
-        parse_spawn(&args)
+        parse_spawn(&args, data)
     } else if is("despawn") {
         bare(Command::Despawn, "Usage: !despawn")
     } else if is("pvp") {
@@ -393,7 +397,7 @@ fn parse_probe(args: &[&str]) -> Result<Command, CommandError> {
 }
 
 /// `!spawn <name> [count]`.
-fn parse_spawn(args: &[&str]) -> Result<Command, CommandError> {
+fn parse_spawn(args: &[&str], data: &Data) -> Result<Command, CommandError> {
     let usage = || CommandError::Usage {
         command: "spawn",
         usage: SPAWN_USAGE,
@@ -418,7 +422,7 @@ fn parse_spawn(args: &[&str]) -> Result<Command, CommandError> {
         return Err(usage());
     }
     let name = name.to_ascii_lowercase();
-    let mob = protocol::mob(&name).ok_or(CommandError::UnknownName(name))?;
+    let mob = data.find(&name).ok_or(CommandError::UnknownName(name))?;
     Ok(Command::Spawn { mob, count })
 }
 
@@ -438,18 +442,18 @@ impl Reply {
     }
 }
 
-fn names_line() -> String {
-    let names: Vec<&str> = protocol::mobs().iter().map(|mob| mob.name).collect();
+fn names_line(data: &Data) -> String {
+    let names: Vec<&str> = data.roster().map(|(_, mob)| mob.name.as_str()).collect();
     format!("!spawn takes {}.", names.join(", "))
 }
 
-fn help_text() -> String {
+fn help_text(data: &Data) -> String {
     format!(
         "Commands: !help, !where, !spawn <name> [count 1-{MAX_SPAWN_COUNT}], !despawn, \
          !pvp [on|off], !protection [on|off], !probe <kind> <hi> <light>, \
          !stamp <blueprint> [0|90|180|270], !unstamp, !blueprints <prefix>, !pickup, \
          !give <prefab> [count], !drop <prefab> [count]. {}",
-        names_line()
+        names_line(data)
     )
 }
 
@@ -465,7 +469,7 @@ const BLUEPRINTS_UNREADABLE: &str = "The blueprints cannot be read; see troved's
 /// Carries out a command of `account`'s player.
 async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
     match command {
-        Command::Help => Reply::new("listed", help_text()),
+        Command::Help => Reply::new("listed", help_text(&shared.world_content.data)),
         Command::Where => {
             let found = shared
                 .store
@@ -508,9 +512,10 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
 /// `admin.chat_accounts` check: for the admin endpoint's puppets (`crate::world::puppets`), whose
 /// caller is the admin already.
 pub(crate) async fn run_line(shared: &Shared, account: AccountId, line: &str) -> String {
-    let reply = match parse(line) {
+    let data = &shared.world_content.data;
+    let reply = match parse(line, data) {
         None => Reply::new("no command", "Not a command; commands start with !."),
-        Some(Err(error)) => error.reply(),
+        Some(Err(error)) => error.reply(data),
         Some(Ok(command)) => run(shared, account, command).await,
     };
     reply.text
@@ -898,19 +903,20 @@ async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
 /// one counter of them (trove-world draws them once it knows the spawn goes ahead, and the world
 /// host builds each birth with the same catalog), then the activations
 /// [`protocol::ACTIVATION_DELAY`] later to the same players (module docs).
-async fn spawn(shared: &Shared, account: AccountId, mob: &'static Mob, count: usize) -> Reply {
+async fn spawn(shared: &Shared, account: AccountId, mob: MobId, count: usize) -> Reply {
+    let name = shared.world_content.data.mob(mob).name.clone();
     match spawn_mobs(shared, account, mob, count).await {
         Ok(spawned) => Reply::new(
             "spawned",
             format!(
-                "Spawned {} {} beside you, shown to {} player(s) here.",
-                spawned.placed, mob.name, spawned.told
+                "Spawned {} {name} beside you, shown to {} player(s) here.",
+                spawned.placed, spawned.told
             ),
         ),
         Err(SpawnFailure::NoPrefabs) => Reply::new("no prefabs", NO_PREFABS),
         Err(SpawnFailure::Unusable(refusal)) => Reply::new(
             "unusable prefab",
-            format!("{} cannot be spawned: {refusal}.", mob.name),
+            format!("{name} cannot be spawned: {refusal}."),
         ),
         Err(SpawnFailure::Refused(refusal)) => refused(&refusal),
         Err(SpawnFailure::ShuttingDown) => Reply::new("shutting down", SHUTTING_DOWN),
@@ -947,7 +953,7 @@ pub(crate) enum SpawnFailure {
 pub(crate) async fn spawn_mobs(
     shared: &Shared,
     account: AccountId,
-    mob: &'static Mob,
+    mob: MobId,
     count: usize,
 ) -> Result<MobsSpawned, SpawnFailure> {
     let Some(mobs) = shared.mobs.as_deref() else {
@@ -1139,7 +1145,7 @@ pub(crate) async fn answer(
     let account = session.account.id;
     let (command, reply) = match parsed {
         Ok(command) => (command.name(), run(shared, account, command).await),
-        Err(error) => (error.command(), error.reply()),
+        Err(error) => (error.command(), error.reply(&shared.world_content.data)),
     };
     info!(
         session = session.id,
@@ -1156,9 +1162,13 @@ pub(crate) async fn answer(
 mod tests {
     use super::*;
 
+    fn parse(text: &str) -> Option<Result<Command, CommandError>> {
+        super::parse(text, Data::builtin())
+    }
+
     fn spawn(name: &str, count: usize) -> Option<Result<Command, CommandError>> {
         Some(Ok(Command::Spawn {
-            mob: protocol::mob(name).unwrap(),
+            mob: Data::builtin().find(name).unwrap(),
             count,
         }))
     }
@@ -1318,7 +1328,7 @@ mod tests {
             panic!("an unknown name");
         };
         assert_eq!(error.command(), "spawn");
-        let reply = error.reply();
+        let reply = error.reply(Data::builtin());
         assert_eq!(reply.outcome, "unknown name");
         assert!(reply.text.contains("nobody"), "{}", reply.text);
         assert!(
@@ -1328,7 +1338,7 @@ mod tests {
             "{}",
             reply.text
         );
-        let reply = CommandError::Unknown.reply();
+        let reply = CommandError::Unknown.reply(Data::builtin());
         assert_eq!(reply.text, "Unknown command; !help lists them.");
     }
 
@@ -1341,22 +1351,26 @@ mod tests {
             [AccountId(1), AccountId(3)]
         );
         assert_eq!(
-            admins.command(AccountId(3), "!where"),
+            admins.command(AccountId(3), "!where", Data::builtin()),
             Some(Ok(Command::Where))
         );
         assert_eq!(
-            admins.command(AccountId(1), "!nonsense"),
+            admins.command(AccountId(1), "!nonsense", Data::builtin()),
             Some(Err(CommandError::Unknown))
         );
-        assert_eq!(admins.command(AccountId(1), "hello"), None);
+        assert_eq!(admins.command(AccountId(1), "hello", Data::builtin()), None);
         // Anyone else's `!` lines are chat like any other, unknown commands included.
         for line in ["!where", "!spawn fae 5", "!nonsense"] {
-            assert_eq!(admins.command(AccountId(2), line), None, "{line}");
+            assert_eq!(
+                admins.command(AccountId(2), line, Data::builtin()),
+                None,
+                "{line}"
+            );
         }
         // Empty: commands are off.
         let off = ChatAccounts::default();
         assert!(off.is_empty());
-        assert_eq!(off.command(AccountId(1), "!help"), None);
+        assert_eq!(off.command(AccountId(1), "!help", Data::builtin()), None);
     }
 
     #[test]
@@ -1505,7 +1519,7 @@ mod tests {
 
     #[test]
     fn the_help_lists_every_command_and_name() {
-        let help = help_text();
+        let help = help_text(Data::builtin());
         for word in [
             "!help",
             "!where",
@@ -1521,8 +1535,8 @@ mod tests {
         ] {
             assert!(help.contains(word), "{help}");
         }
-        for mob in protocol::mobs() {
-            assert!(help.contains(mob.name), "{help}");
+        for (_, mob) in Data::builtin().roster() {
+            assert!(help.contains(&mob.name), "{help}");
         }
         assert_eq!(MAX_SPAWN_COUNT, 5);
     }

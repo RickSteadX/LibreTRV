@@ -1,12 +1,14 @@
 //! The game content the world needs: the block palette, the items that place objects, the class
-//! table with each class's level records, the item catalog, the power rank table and the gem
-//! tiers.
+//! table with each class's level records, the item catalog, the power rank table, the gem
+//! tiers, and the class abilities' uses with the effects and ability entities they reach.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use trove_content::Install;
 
 use trove_content::tables::{
-    self, ClassGear, GemSlots, GemTiers, ItemCatalog, LanguageTable, MasteryTable, PowerRankTable,
+    self, AbilityUses, ClassGear, Effects, GemSlots, GemTiers, ItemCatalog, LanguageTable,
+    MasteryTable, PowerRankTable,
 };
 
 use crate::block::BlockCatalog;
@@ -50,14 +52,26 @@ pub struct WorldContent {
     /// and a boss's moves, [`crate::mobs::MobKind`]); empty unless given, when every mob is born
     /// a plain melee mob.
     pub mob_kinds: BTreeMap<String, crate::mobs::MobKind>,
+    /// What each class ability does when used, and whether the engine can run all of it
+    /// ([`AbilityUses`], docs/abilities-plan.md step 1, assessed against [`WorldContent::effects`]
+    /// when loaded), which the ability engine runs on the world's tick. Read from the install
+    /// ([`WorldContent::from_install`]) or given ([`WorldContent::with_abilities`]); empty
+    /// otherwise, when no ability is engine-ready.
+    pub abilities: AbilityUses,
+    /// The effects and ability entities the class abilities reach ([`Effects`]); read or given
+    /// with [`WorldContent::abilities`].
+    pub effects: Effects,
+    /// The mobs, biomes and tiers of the data files ([`crate::data`]): the built-in ones.
+    pub data: Arc<crate::data::Data>,
 }
 
 impl WorldContent {
     /// Content from catalogs built elsewhere (fixtures, or a class numbering learned from S7c),
     /// with no object items ([`WorldContent::with_objects`]), no item catalog
     /// ([`WorldContent::with_items`]), no gem tiers ([`WorldContent::with_gem_tiers`]), no class
-    /// gear tables ([`WorldContent::with_class_gear`]) and no power rank table
-    /// ([`WorldContent::with_power_ranks`]).
+    /// gear tables ([`WorldContent::with_class_gear`]), no power rank table
+    /// ([`WorldContent::with_power_ranks`]) and no ability tables
+    /// ([`WorldContent::with_abilities`], [`WorldContent::with_effects`]).
     pub fn new(blocks: BlockCatalog, classes: ClassCatalog) -> Self {
         Self {
             blocks,
@@ -71,7 +85,24 @@ impl WorldContent {
             mastery: MasteryTable::default(),
             names: BTreeMap::new(),
             mob_kinds: BTreeMap::new(),
+            abilities: AbilityUses::default(),
+            effects: Effects::default(),
+            data: Arc::clone(crate::data::Data::builtin()),
         }
+    }
+
+    /// This content with `abilities` as the class abilities' uses.
+    #[must_use]
+    pub fn with_abilities(mut self, abilities: AbilityUses) -> Self {
+        self.abilities = abilities;
+        self
+    }
+
+    /// This content with `effects` as the prefabs the class abilities reach.
+    #[must_use]
+    pub fn with_effects(mut self, effects: Effects) -> Self {
+        self.effects = effects;
+        self
     }
 
     /// This content with `kinds` as what it knows of each kind of mob.
@@ -81,16 +112,17 @@ impl WorldContent {
         self
     }
 
-    /// The seed of a mob of `kind` of `rank` at zone level `level`: its tier's health, stats and
-    /// swing ([`crate::mobs::TierStats`]) with what is known of its kind.
+    /// The seed of the data's mob `kind` of `rank` at zone level `level`: its tier's health,
+    /// stats and swing ([`crate::mobs::TierStats`]) with what is known of its kind.
     #[must_use]
     pub fn mob_seed(
         &self,
-        kind: &str,
+        kind: crate::data::MobId,
         level: u8,
         rank: crate::mobs::MobRank,
     ) -> crate::mobs::MobSeed {
-        let seed = crate::mobs::MobSeed::of_tier(kind, level, rank);
+        let kind = self.data.mob(kind).name.as_str();
+        let seed = crate::mobs::MobSeed::of_tier(kind, &self.data, level, rank);
         match self.mob_kinds.get(kind) {
             Some(known) => seed.with_kind(known),
             None => seed,
@@ -168,8 +200,10 @@ impl WorldContent {
     /// (`prefabs/gems/meta/gem_gemuserinfo.binfab`, [`GemSlots::load`]), the classes' gear tables
     /// ([`tables::load_class_gear`]) and the power rank table
     /// (`prefabs/meta/powerrank.binfab`, [`PowerRankTable::load`]) and the Trove mastery track
-    /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]) from the user's install. Only
-    /// archive files are read, through trove-content.
+    /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]) and the class abilities' uses with
+    /// the prefabs they reach (`prefabs/class/*.binfab`, `prefabs/abilities/**`,
+    /// [`AbilityUses::load`]) from the user's install. Only archive files are read, through
+    /// trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -197,6 +231,7 @@ impl WorldContent {
         let class_gear = tables::load_class_gear(install)?;
         let power_ranks = PowerRankTable::load(install)?;
         let mastery = MasteryTable::load(install)?;
+        let (abilities, effects) = AbilityUses::load(install)?;
         tracing::info!(
             palette = blocks.palette_len(),
             blocks = blocks.len(),
@@ -206,6 +241,11 @@ impl WorldContent {
             items = catalog.len(),
             gem_tiers = gem_tiers.len(),
             power_ranks = power_ranks.len(),
+            abilities = abilities.len(),
+            ability_prefabs = effects.len(),
+            ability_prefabs_missing = effects.missing().count() + abilities.missing().count(),
+            ability_prefabs_unreadable = effects.unreadable().count(),
+            abilities_engine_ready = abilities.engine_ready_count(),
             "world content loaded from the install"
         );
         Ok(Self {
@@ -220,6 +260,9 @@ impl WorldContent {
             mastery,
             names,
             mob_kinds: BTreeMap::new(),
+            abilities,
+            effects,
+            data: Arc::clone(crate::data::Data::builtin()),
         })
     }
 }

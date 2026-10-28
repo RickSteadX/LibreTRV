@@ -12,6 +12,7 @@
 //! | 0x2E transform | 0 position, 3 gravity, 4 scale, 6 rotation | the player's place and facing; the official players' gravity and scale ([`PLAYER_GRAVITY`], [`PLAYER_SCALE`]) |
 //! | 0x2A bounds | 0 size | the official players' collision box ([`PLAYER_BOUNDS`]) |
 //! | 0x22 character motion | 2 | 2, as the official players had it ([`MOTION_MODE`]) |
+//! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
 //! | 0x50 model rig | 0 skeleton, 1 parts | the class prefab's skeleton and the skin of its level ([`trove_content::tables::class_look`], [`trove_content::tables::skin`]) |
 //! | 0x52 animation player | 0 animation set | the class prefab's field 5 |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
@@ -66,7 +67,7 @@ use std::sync::Arc;
 
 use trove_content::Install;
 use trove_content::tables::{self, ClassLook, Skin, SkinPart, slot_type};
-use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val};
+use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val, wires};
 use trove_world::combat::Sweep;
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
 use trove_world::stats::StatSheet;
@@ -1585,6 +1586,14 @@ impl PlayerBuilder {
                 0x22 => {
                     let mut body = Body::new(0x22)?;
                     body.set(2, Val::Int(MOTION_MODE))?;
+                    entity.push(&body);
+                }
+                wires::TEAM => {
+                    let mut body = Body::new(wires::TEAM)?;
+                    body.set(0, Val::I64(0))?
+                        .set(1, Val::I64(protocol::PLAYER_TEAM))?
+                        .set(2, Val::I64(0))?
+                        .set(3, Val::I64(0))?;
                     entity.push(&body);
                 }
                 0x02 => {
@@ -3790,6 +3799,32 @@ mod tests {
             assert_eq!(bounds.field(0), Some(Val::Floats(vec![0.43, 1.1, 0.43])));
             let motion = entity.component(0x22).unwrap();
             assert_eq!(motion.field(2), Some(Val::Int(2)));
+        }
+    }
+
+    /// 0x0C {f0 0, f1 1, f2 0, f3 0}, as official players have it; a puppet's entity is the others'.
+    #[test]
+    fn the_own_and_the_others_entity_carry_the_players_team() {
+        let ids = OwnIds {
+            entity: 5,
+            embedded: Vec::new(),
+        };
+        let players = builder();
+        let profile = PlayerProfile::new("Zq", 0, [1.0, 2.0, 3.0]);
+        for (whose, blob) in [
+            ("own", players.own(&profile, &ids, 7).unwrap()),
+            ("others'", players.others_entity(&profile, &ids, 7).unwrap()),
+        ] {
+            let entity = EntityView::parse(&blob).unwrap();
+            let team = entity.component(wires::TEAM).unwrap();
+            assert_eq!(team.sections().len(), 1, "{whose}");
+            assert_eq!(team.fields(0), [0, 1, 2, 3], "{whose}");
+            let fields: Vec<Option<Val>> = (0..4).map(|num| team.field(num)).collect();
+            assert_eq!(
+                fields,
+                [0, protocol::PLAYER_TEAM, 0, 0].map(|value| Some(Val::I64(value))),
+                "{whose}"
+            );
         }
     }
 

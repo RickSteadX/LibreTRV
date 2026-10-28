@@ -1609,9 +1609,12 @@ impl Backend {
                 to_result(&entries)
             }
             Request::MobList => to_result(&trove_admin::results::MobList {
-                mobs: crate::protocol::mobs()
-                    .iter()
-                    .map(|mob| mob.name.to_owned())
+                mobs: self
+                    .shared
+                    .world_content
+                    .data
+                    .roster()
+                    .map(|(_, mob)| mob.name.clone())
                     .collect(),
                 available: self.shared.mobs.is_some(),
                 spawn_max: u32::try_from(crate::chat::MAX_SPAWN_COUNT)
@@ -1655,12 +1658,14 @@ impl Backend {
         actor: Actor,
         params: trove_admin::MobSpawnParams,
     ) -> Result<Value, AdminError> {
-        let mob = crate::protocol::mob(params.mob.as_str()).ok_or_else(|| {
+        let data = &self.shared.world_content.data;
+        let mob = data.find(params.mob.as_str()).ok_or_else(|| {
             AdminError::not_found(format!(
                 "no mob is called {:?}; mob.list names them",
                 params.mob.as_str()
             ))
         })?;
+        let name = data.mob(mob).name.clone();
         let (id, account) = self.online_account(params.account).await?;
         let count = usize::try_from(params.count).unwrap_or(usize::MAX);
         let spawned = crate::chat::spawn_mobs(&self.shared, id, mob, count)
@@ -1670,7 +1675,7 @@ impl Backend {
                     "no mobs can be spawned: troved runs without the install's mob prefabs",
                 ),
                 crate::chat::SpawnFailure::Unusable(reason) => {
-                    AdminError::invalid_state(format!("{} cannot be spawned: {reason}", mob.name))
+                    AdminError::invalid_state(format!("{name} cannot be spawned: {reason}"))
                 }
                 crate::chat::SpawnFailure::Refused(refusal) => object_refusal(id, refusal),
                 crate::chat::SpawnFailure::ShuttingDown => {
@@ -1678,14 +1683,14 @@ impl Backend {
                 }
             })?;
         let note = format!(
-            "mob:{} count:{} world:{}",
-            mob.name, spawned.placed, spawned.world.0
+            "mob:{name} count:{} world:{}",
+            spawned.placed, spawned.world.0
         );
         self.audit_account(actor, "mob.spawn", id, note).await;
         to_result(&trove_admin::results::MobSpawnReport {
             account,
             world: admin_world(spawned.world),
-            mob: mob.name.to_owned(),
+            mob: name,
             spawned: u32::try_from(spawned.placed).unwrap_or(u32::MAX),
             shown_to: u32::try_from(spawned.told).unwrap_or(u32::MAX),
         })

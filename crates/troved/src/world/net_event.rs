@@ -13,9 +13,10 @@
 //! Field 4 of an event troved names comes from schema set exe-103-457 (`netevents.yaml`, through
 //! the generated `net_events`) where the set gives the event a component, and is checked there when
 //! troved is built. The set gives one only where a single component handles the event (or, for an
-//! event the client only sends, where the S7 catalogue showed it, OBSERVED). Two events troved names
-//! have none, `Ping` (only S7 shows the name) and `CooldownComplete` (the exe handles it nowhere), and
-//! keep the value S7 showed.
+//! event the client only sends, where the S7 catalogue showed it, OBSERVED). Three events troved
+//! names have none: `Ping` (only S7 shows the name) and `CooldownComplete` (which 0x112's slot 21
+//! handles, docs/research/abilities-icemage.md section 1.1) keep the value S7 showed, and
+//! `ReceiveEffectRPC` the value the hub-world golden showed.
 //!
 //! What troved does with an event is decided in `crate::world::game`, `crate::world::actions` and
 //! `crate::protocol`: `SetClass` switches the player's class, `MovementUpdate` moves it, the game
@@ -203,6 +204,16 @@ pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
 /// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
 pub const CANCEL_FISHING: &str = "CancelFishing";
+/// The authority's energy of a player, `(int energy)`, to its owner on the health component
+/// (FACT, the sender `FUN_1408c2030`; OBSERVED, docs/research/abilities-icemage.md section 3.4).
+pub const SET_COMBAT_ENERGY_LOCAL: &str = "SetCombatEnergyLocal";
+/// The hit window after an effect's hit, `(uint 2)`, on the health component (FACT, the handler
+/// `FUN_1408c2380`; OBSERVED, abilities-icemage.md section 3.8).
+pub const SET_HIT_INVINCIBILITY: &str = "SetHitInvincibility";
+/// An effect's RPC from the server, `(i64 effect, string rpc, int component index, string
+/// payload)`, field 4 the effects component 0x102's index; a refresh is `ResetActivationTime`
+/// (the signature FACT, exe-103-457; OBSERVED, abilities-icemage.md section 3.6).
+pub const RECEIVE_EFFECT_RPC: &str = "ReceiveEffectRPC";
 
 // ----- collections (crate::world::content::COLLECTION_KINDS) ------------------------------------
 
@@ -340,11 +351,18 @@ pub const UNEQUIP_AND_REMOVE: &str = "UnequipAndRemove";
 /// Field 4 of `HideEquipmentSlot`: the equipment component 0x84, the set's component of it (and
 /// of `EquipItem`).
 pub const EQUIPMENT_COMPONENT_ID: u32 = component(HIDE_EQUIPMENT_SLOT);
-/// A cooldown ended, `(string path, "", "")` (OBSERVED, s7-net-events section 8).
+/// A cooldown ended, `(string path, string vfx, string sound)`: the ready VFX and sound, empty
+/// for the conveyances (OBSERVED, s7-net-events section 8; docs/research/abilities-icemage.md
+/// section 3.5).
 pub const COOLDOWN_COMPLETE: &str = "CooldownComplete";
-/// Field 4 of `CooldownComplete`: the cooldown component 0x112. The value S7 showed: the exe shows
-/// no handler of the event, so the set gives it no component.
+/// Field 4 of `CooldownComplete`: the cooldown component 0x112. The value S7 showed: the set gives
+/// the event no component, although 0x112's slot 21 handles it (FACT, `FUN_14065c810`;
+/// abilities-icemage.md section 1.1).
 pub const COOLDOWN_COMPONENT_ID: u32 = 137;
+/// Field 4 of `ReceiveEffectRPC`: the effects component 0x102's index, 129. The set gives the
+/// event no component, so this is the value the official server sent (OBSERVED: every
+/// `ReceiveEffectRPC` on the ice mage's hub-world connection; abilities-icemage.md section 3.6).
+pub const EFFECTS_COMPONENT_ID: u32 = 129;
 
 /// The client begins an interaction, `(i64 subject, i64 counter, string path)`, no field 4
 /// (OBSERVED, s7-net-events section 7).
@@ -484,17 +502,25 @@ mod tests {
             net_events::component("SetQuickSlot"),
             Some(QUICK_SLOT_COMPONENT_ID)
         );
-        // The events the set gives no component, which keep S7's values.
-        for name in [PING, COOLDOWN_COMPLETE] {
+        // The events the set gives no component, which keep the values S7 or a golden showed.
+        for name in [PING, COOLDOWN_COMPLETE, RECEIVE_EFFECT_RPC] {
             assert_eq!(net_events::component(name), None, "{name}");
         }
-        assert_eq!((PING_COMPONENT, COOLDOWN_COMPONENT_ID), (84, 137));
+        assert_eq!(
+            (PING_COMPONENT, COOLDOWN_COMPONENT_ID, EFFECTS_COMPONENT_ID),
+            (84, 137, 129)
+        );
         // crate::protocol names more, and those the set gives a component agree with it.
         for (name, constant) in [
             (SET_HEALTH_LOCAL, crate::protocol::HEALTH_COMPONENT_ID),
             (DAMAGE_RECEIVED, crate::protocol::HEALTH_COMPONENT_ID),
             (ON_DAMAGE_DEALT, crate::protocol::HEALTH_COMPONENT_ID),
             (QUEUE_COMBAT_TEXT, crate::protocol::COMBAT_TEXT_COMPONENT_ID),
+            (
+                SET_COMBAT_ENERGY_LOCAL,
+                crate::protocol::HEALTH_COMPONENT_ID,
+            ),
+            (SET_HIT_INVINCIBILITY, crate::protocol::HEALTH_COMPONENT_ID),
             (CANCEL_FISHING, crate::protocol::FISHING_COMPONENT_ID),
             (
                 crate::world::shop::REQUEST_PRODUCT_LIST,

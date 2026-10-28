@@ -183,176 +183,6 @@ pub fn player_removed(entity: u64) -> RawMessage {
     .to_raw()
 }
 
-/// Asset path of the hub's hostile mob, and of the cave spider: both born in form A in S1, with
-/// override lists that differ only in the biome tag (docs/research/s7-spawn-and-chat.md section
-/// 5.4).
-pub const FAE: &str = "npc/fae_shadow_mwarrior";
-/// See [`FAE`].
-pub const SPIDER: &str = "npc/spider_brown";
-
-/// The ability a melee mob's birth puts in slot 0, the basic melee attack (OBSERVED in the
-/// births of S1; the prefabs spell the directory `NPC`, the official server `npc`, as this does:
-/// s7-mob-assets.md sections 1.1 and 4).
-pub const BASIC_ATTACK: &str = "abilities/npc/basic_attack_melee";
-
-/// A melee mob's health at birth: 0x02 f22, equal to its MaxHealth (stat 2), 1,100 in the fae's
-/// and the spider's births (OBSERVED, s7-spawn-and-chat.md section 3.2).
-pub const MOB_HEALTH: u32 = 1100;
-
-/// The name of a melee mob's attack state, key 2 of its 0x76 (OBSERVED).
-pub const MELEE_STATE: &str = "meleeattack";
-
-/// A mob an admin's `!spawn <name>` can place: the name the command takes, the asset path its
-/// `WORLD_SPAWN_ENTITY` names (field 2, the client's prefab `prefabs/<path>.binfab`, over which
-/// [`crate::world::content::MobCatalog`] builds its birth), and how it attacks.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Mob {
-    /// The name `!spawn` takes: lower-case ASCII letters, digits and `_`.
-    pub name: &'static str,
-    /// `WORLD_SPAWN_ENTITY` field 2.
-    pub asset_path: &'static str,
-    /// The ability its birth puts in slot 0, its attack ([`BASIC_ATTACK`], or the firefly's shot;
-    /// OBSERVED in the births).
-    pub ability: &'static str,
-    /// The name of its attack state in 0x76 ([`MELEE_STATE`], or the firefly's `shootattack`;
-    /// OBSERVED in the births).
-    pub attack_state: &'static str,
-    /// Its health at birth, its MaxHealth ([`MOB_HEALTH`], or the firefly's 825; OBSERVED).
-    pub health: u32,
-    /// Its shot, for a mob that shoots; `None` for a melee mob.
-    pub shot: Option<Shot>,
-}
-
-impl Eq for Mob {}
-
-/// What a shooting mob's shot is beside its prefab's behaviour (OBSERVED for the firefly in S1,
-/// docs/research/s8-mob-attacks.md sections 3 and 8.2).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Shot {
-    /// The bullet's prefab, field 2 of its `WORLD_SPAWN_ENTITY`.
-    pub bullet: &'static str,
-    /// The bullet's lifetime, 0xAE f2 of its spawn in seconds: the client removes it this much
-    /// plus a second after it came (FACT, `FUN_140787340`).
-    pub lifetime: Duration,
-    /// Time between two shots.
-    pub period: Duration,
-    /// From the shot (`UseItemInSlot`) to the bullet's spawn.
-    pub wind_up: Duration,
-    /// The bullet's speed, in blocks per second.
-    pub speed: u16,
-    /// Its walking slow in a fight, the `npcmovement` modifier's factor while it walks round its
-    /// target or away from it.
-    pub walk_slow: f32,
-    /// How long each shot slows it, from the shot.
-    pub cast: Duration,
-    /// The slow of a shot, its ability's modifier's factor.
-    pub cast_slow: f32,
-}
-
-// The factors are the mob table's constants, never NaN, so equality is total.
-impl Eq for Shot {}
-
-/// The firefly's bullet (OBSERVED: 5 of 5 of the firefly's bullets in S1).
-pub const FIREFLY_SHOT: Shot = Shot {
-    bullet: "abilities/npc/firefly_shoot_bullet",
-    lifetime: Duration::from_secs(1),
-    period: Duration::from_millis(2000),
-    wind_up: Duration::from_millis(525),
-    speed: 45,
-    walk_slow: 0.4,
-    cast: Duration::from_millis(850),
-    cast_slow: 0.6,
-};
-
-/// A melee mob of `asset_path` that `!spawn` calls `name`.
-const fn melee(name: &'static str, asset_path: &'static str) -> Mob {
-    Mob {
-        name,
-        asset_path,
-        ability: BASIC_ATTACK,
-        attack_state: MELEE_STATE,
-        health: MOB_HEALTH,
-        shot: None,
-    }
-}
-
-/// Every mob `!spawn` knows, in the order `!help` lists them.
-///
-/// `fae` and `spider` are the two whose births S1 showed, the controls. The others are prefabs
-/// that no client file names and that never spawned in the captures
-/// (docs/research/s7-mob-assets.md section 4); they share the spider's 26-component layout (section
-/// 5.1) and hold what the births write over in the same shape (section 5.4), so they are born
-/// with the same overrides (INFERRED). `trex` names an ability and an animation the client lacks
-/// (mob-assets section 4). `firefly` shoots: S1 showed its births in the adventure world, the
-/// fae's eight components with its shot in slot 0, `shootattack` for its attack state and 825 for
-/// its health (OBSERVED, docs/research/s8-mob-attacks.md section 8.2).
-#[must_use]
-pub fn mobs() -> &'static [Mob] {
-    const MOBS: &[Mob] = &[
-        melee("fae", FAE),
-        melee("spider", SPIDER),
-        melee("tortoise", "npc/tortoise_giant"),
-        melee("tortoise_small", "npc/tortoise_small"),
-        melee("hoppet", "npc/hoppet_greybox"),
-        melee("howlug", "npc/howlug_greybox"),
-        melee("trex", "npc/trex_dev"),
-        Mob {
-            name: "firefly",
-            asset_path: "npc/bee_firefly",
-            ability: "abilities/npc/firefly_shoot",
-            attack_state: "shootattack",
-            health: 825,
-            shot: Some(FIREFLY_SHOT),
-        },
-        // The dungeons' bosses (`trove_world::dungeon_runs::boss_kind`), one `_boss` prefab of the
-        // install per biome whose name fits it (ours; their own attacks are step W12's, until then
-        // the basic melee attack).
-        melee("boss_highlands", "npc/biped_death_knight_boss"),
-        melee("boss_peaceful", "npc/biped_mushroom_boss"),
-        melee("boss_undead", "npc/biped_wight_king_boss"),
-        melee("boss_fae", "npc/biped_mushroom_cave_boss"),
-        melee("boss_frontier", "npc/biped_cactusking_boss"),
-        melee("boss_tundra", "npc/biped_yeti_boss"),
-        melee("boss_candy", "npc/biped_candy_muffin_king_boss"),
-        melee("boss_dragon", "npc/biped_lavaman_boss"),
-        melee("boss_radiant", "npc/punchbot_boss"),
-        melee("boss_dino", "npc/trog_dinoboss"),
-        melee("boss_giantlands", "npc/biped_baleking_boss"),
-        // The open ground's mobs by biome (`trove_world::spawner::kinds`): prefabs of
-        // the install whose names fit the biome (ours; S1's highlands showed the spider, the
-        // mushroom, the fae and the skeleton, OBSERVED). Each attacks with the basic melee attack.
-        melee("mushroom", "npc/biped_mushroom"),
-        melee("skeleton", "npc/biped_skeleton_bare"),
-        melee("ladybug", "npc/beetle_ladybug"),
-        melee("bee", "npc/bee"),
-        melee("skeleton_knight", "npc/biped_skeleton_knight"),
-        melee("skeleton_noble", "npc/biped_skeleton_noble"),
-        melee("wildfae", "npc/fae_wildfae_mwarrior"),
-        melee("wildfae_fighter", "npc/fae_wildfae_fwarrior"),
-        melee("fae_spider", "npc/spider_fae"),
-        melee("scarab", "npc/beetle_scarab"),
-        melee("frostfae", "npc/fae_frostfae_mwarrior"),
-        melee("icebeetle", "npc/beetle_icebeetle"),
-        melee("tundra_bee", "npc/bee_tundra"),
-        melee("candy_beetle", "npc/beetle_candy"),
-        melee("candy_bee", "npc/bee_candy"),
-        melee("lava_skeleton", "npc/biped_skeleton_drak_lava"),
-        melee("firebug", "npc/beetle_firebug"),
-        melee("radiant_fae", "npc/fae_radiant_melee"),
-        melee("crystal_spider", "npc/spider_crystal"),
-        melee("trog", "npc/trog_ape"),
-        melee("jade_beetle", "npc/beetle_jade"),
-        melee("viking_skeleton", "npc/biped_skeleton_viking"),
-    ];
-    MOBS
-}
-
-/// The mob of [`mobs`] named `name` (exactly), if any.
-#[must_use]
-pub fn mob(name: &str) -> Option<&'static Mob> {
-    mobs().iter().find(|mob| mob.name == name)
-}
-
 /// The origin of the 16-block cell holding `position`, `floor(v / 16) * 16` on each axis: what
 /// `WORLD_SPAWN_ENTITY` fields 3 to 5 and `WORLD_ENTITY_POSITION` fields 1 to 3 carry (OBSERVED
 /// in 97 of 97 mob births, docs/research/s7-spawn-and-chat.md section 3.1). Saturates at the `i32`
@@ -479,18 +309,106 @@ pub fn ally_spawn(ally: u64, owner: u64, npc: &str, position: [f32; 3], yaw: f32
     object_spawn(ally, npc, run.bytes(), position)
 }
 
-/// The team every mob's bullet carries in 0x0C f1 (OBSERVED: 2 in all 31 mob bullets of S1).
+/// The team every mob's bullet carries in 0x0C f1 (OBSERVED: 2 in all 31 mob bullets of S1), and
+/// every mob troved births, from its prefab or from its birth
+/// ([`crate::world::content::MobCatalog::birth`]).
 pub const MOB_TEAM: i64 = 2;
 
-/// `WORLD_SPAWN_ENTITY {0: bullet, 1: overrides, 2: prefab, 3/4/5: cell, 6: shooter, 7: n}`: a
-/// mob's bullet `bullet` of the prefab `path`, leaving `position` at `velocity` facing `yaw`
-/// (OBSERVED, every mob bullet of S1; docs/research/s8-mob-attacks.md section 8.2). The overrides
-/// over its prefab, in their order: the transform 0x2E {0: position, 1: velocity, 6: rotation}; the
-/// projectile 0xAE {1: `world_time`, the world clock's seconds at the spawn, 2: `lifetime`}; the
-/// team 0x0C {0: the shooter, 1: [`MOB_TEAM`]}; and the predicted spawn 0x28 {0: true}. Field 6
-/// names the shooter, which re-keys the client's own prediction only when it is the client's
-/// player (FACT, `FUN_1404ebb50`), and field 7 is that prediction's id, a number of the bullet's
-/// own for a mob's (OBSERVED: a different one per bullet).
+/// A bullet as its spawn carries it, a mob's or a player's ([`bullet_spawn_of`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BulletSpawn<'a> {
+    /// The bullet's id, field 0.
+    pub bullet: u64,
+    /// Who shot it: field 6 and 0x0C f0.
+    pub owner: u64,
+    /// The shooter's team, 0x0C f1: [`MOB_TEAM`] for a mob's, 1 for a player's (OBSERVED: 112 of
+    /// 112 `iceshards_bullet` spawns).
+    pub team: i64,
+    /// Field 7: the id the owner's client gave its own prediction of the bullet, for a player's
+    /// the next draw of the generator both sides keep (FACT `FUN_140767240`, `FUN_1404ebb50`;
+    /// docs/research/abilities-icemage.md section 3.7).
+    pub draw: u64,
+    /// The bullet's prefab path, field 2.
+    pub path: &'a str,
+    /// Where it leaves from, 0x2E f0 (and the spawn's cell).
+    pub origin: [f32; 3],
+    /// Its velocity, 0x2E f1.
+    pub velocity: [f32; 3],
+    /// Its facing, 0x2E f6 as [`yaw_quaternion`]'s rotation (OBSERVED: every bullet's rotation
+    /// turned about y alone, 111 of 111 for the ice mage's on its main connection).
+    pub yaw: f32,
+    /// The world clock's seconds at the spawn, 0xAE f1.
+    pub world_time: f64,
+    /// Its lifetime, 0xAE f2.
+    pub lifetime: Duration,
+}
+
+/// `WORLD_SPAWN_ENTITY {0: bullet, 1: overrides, 2: prefab, 3/4/5: cell, 6: owner, 7: draw}`: the
+/// bullet `spawn` of its prefab, leaving its origin at its velocity (OBSERVED, every mob bullet of
+/// S1, docs/research/s8-mob-attacks.md section 8.2; every `iceshards_bullet` of the hub-world
+/// golden, 112 of 112, docs/research/abilities-icemage.md section 4.1). The overrides over its
+/// prefab, in their order: the transform 0x2E {0: origin, 1: velocity, 6: rotation}; the
+/// projectile 0xAE {1: the world clock's seconds at the spawn, 2: the lifetime}; the team 0x0C {0:
+/// the owner, 1: its team}; and the predicted spawn 0x28 {0: true}. Field 6 names the owner, which
+/// re-keys the client's own prediction of id field 7 only when it is the client's player, and
+/// without such a prediction the client of that player drops the spawn (FACT, `FUN_1404ebb50`).
+/// Field 7 travels by the official encoder's value rule as the schema's int64: a draw above
+/// `i64::MAX` as its negative zigzag (wire 2), any other as a varint (wire 3). OBSERVED in the raw
+/// frames of the ice mage's hub-world connections: the 54 of the 112 `iceshards_bullet` draws
+/// above `i64::MAX` each wire 2, the other 58 each wire 3
+/// (`crates/trove-tools/tests/private_abilities.rs`).
+#[must_use]
+pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
+    bullet_with(spawn, RawField::int(7, spawn.draw as i64))
+}
+
+/// [`bullet_spawn_of`] with field 7 as `draw` gives it.
+fn bullet_with(spawn: &BulletSpawn<'_>, draw: RawField) -> RawMessage {
+    let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    transform
+        .set(0, Val::Floats(spawn.origin.to_vec()))
+        .and_then(|t| t.set(1, Val::Floats(spawn.velocity.to_vec())))
+        .and_then(|t| t.set(6, Val::Floats(yaw_quaternion(spawn.yaw).to_vec())))
+        .expect(IN_SCHEMA);
+    let mut projectile = Delta::new(wires::PROJECTILE).expect(IN_SCHEMA);
+    // F2 of docs/refactor.md: the client never writes 0xAE f1 (flag 0x1); the official server
+    // sent the world time there in every bullet spawn (OBSERVED, trove_entity's OBSERVED list).
+    #[allow(clippy::cast_possible_truncation)]
+    projectile
+        .set_observed(0, 1, Val::F32(spawn.world_time as f32))
+        .and_then(|p| p.set(2, Val::F32(spawn.lifetime.as_secs_f32())))
+        .expect(IN_SCHEMA);
+    let mut team = Delta::new(wires::TEAM).expect(IN_SCHEMA);
+    // The id's eight bytes as they are.
+    team.set(0, Val::I64(spawn.owner as i64))
+        .and_then(|t| t.set(1, Val::I64(spawn.team)))
+        .expect(IN_SCHEMA);
+    let mut predicted = Delta::new(wires::PREDICTED).expect(IN_SCHEMA);
+    predicted.set(0, Val::Bool(true)).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&transform)
+        .push_delta(&projectile)
+        .push_delta(&team)
+        .push_delta(&predicted);
+    let mut fields = vec![
+        RawField::new(0, RawValue::Varint(spawn.bullet)),
+        RawField::bytes(1, run.bytes()),
+        RawField::text(2, spawn.path),
+    ];
+    fields.extend(cell_fields(3, spawn.origin));
+    fields.push(RawField::new(6, RawValue::Varint(spawn.owner)));
+    fields.push(draw);
+    RawMessage {
+        type_id: wire::WorldSpawnEntity::TYPE_ID,
+        fields,
+    }
+}
+
+/// A mob's bullet `bullet` of the prefab `path`, shot by `shooter` from `position` at `velocity`
+/// facing `yaw`: [`bullet_spawn_of`] with the team [`MOB_TEAM`] and in field 7 a number of the
+/// bullet's own, a wire-3 varint below `i64::MAX` as the official ones were (OBSERVED: a different
+/// one per bullet, docs/research/s8-mob-attacks.md section 8.2). No client predicts a mob's
+/// bullet, so the number re-keys nothing.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn bullet_spawn(
@@ -503,46 +421,20 @@ pub fn bullet_spawn(
     world_time: f64,
     lifetime: Duration,
 ) -> RawMessage {
-    let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
-    transform
-        .set(0, Val::Floats(position.to_vec()))
-        .and_then(|t| t.set(1, Val::Floats(velocity.to_vec())))
-        .and_then(|t| t.set(6, Val::Floats(yaw_quaternion(yaw).to_vec())))
-        .expect(IN_SCHEMA);
-    let mut projectile = Delta::new(wires::PROJECTILE).expect(IN_SCHEMA);
-    // F2 of docs/refactor.md: the client never writes 0xAE f1 (flag 0x1); the official server
-    // sent the world time there in every bullet spawn (OBSERVED, trove_entity's OBSERVED list).
-    #[allow(clippy::cast_possible_truncation)]
-    projectile
-        .set_observed(0, 1, Val::F32(world_time as f32))
-        .and_then(|p| p.set(2, Val::F32(lifetime.as_secs_f32())))
-        .expect(IN_SCHEMA);
-    let mut team = Delta::new(wires::TEAM).expect(IN_SCHEMA);
-    let shooter_id = i64::try_from(shooter).unwrap_or(i64::MAX);
-    team.set(0, Val::I64(shooter_id))
-        .and_then(|t| t.set(1, Val::I64(MOB_TEAM)))
-        .expect(IN_SCHEMA);
-    let mut predicted = Delta::new(wires::PREDICTED).expect(IN_SCHEMA);
-    predicted.set(0, Val::Bool(true)).expect(IN_SCHEMA);
-    let mut run = UpdateBuilder::new();
-    run.push_delta(&transform)
-        .push_delta(&projectile)
-        .push_delta(&team)
-        .push_delta(&predicted);
-    let mut fields = vec![
-        RawField::new(0, RawValue::Varint(bullet)),
-        RawField::bytes(1, run.bytes()),
-        RawField::text(2, path),
-    ];
-    fields.extend(cell_fields(3, position));
-    fields.push(RawField::new(6, RawValue::Varint(shooter)));
-    // A number of the bullet's own, below i64::MAX as the official ones were.
     let prediction = bullet.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1;
-    fields.push(RawField::new(7, RawValue::Varint(prediction)));
-    RawMessage {
-        type_id: wire::WorldSpawnEntity::TYPE_ID,
-        fields,
-    }
+    let spawn = BulletSpawn {
+        bullet,
+        owner: shooter,
+        team: MOB_TEAM,
+        draw: prediction,
+        path,
+        origin: position,
+        velocity,
+        yaw,
+        world_time,
+        lifetime,
+    };
+    bullet_with(&spawn, RawField::new(7, RawValue::Varint(prediction)))
 }
 
 /// Where a placed object on the block cell `cell` stands: the centre of the cell's floor, as the
@@ -1078,8 +970,8 @@ pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x0E slow>}`: a shooting mob runs, its walking slow off (as at a
 /// chase), or walks, the slow on at `slow`; the map's size after the change counts a shot's slow
 /// too while `casting` ([`mob_cast`]). The client moves a creature at the speed its modifiers give
-/// (INFERRED, trove_world::mobs "Shooters"); the official server changed the firefly's modifiers
-/// in its fight (OBSERVED, 0x0E updates of the S1 fireflies).
+/// (INFERRED, docs/research/s8-mob-attacks.md section 8.2); the official server changed the
+/// firefly's modifiers in its fight (OBSERVED, 0x0E updates of the S1 fireflies).
 #[must_use]
 pub fn mob_pace(entity: u64, slow: Option<f32>, casting: bool) -> RawMessage {
     let mut stats = walk_slow(slow);
@@ -1124,23 +1016,13 @@ pub fn health_update(entity: u64, health: f64) -> RawMessage {
     entity_update(entity, &[health_component(health)])
 }
 
-/// The asset path of a dungeon's prop (OBSERVED, the chest and the completion portals S1's
-/// cleared lair left, docs/research/w11-dungeons.md section 3).
-#[must_use]
-pub const fn prop_asset(prop: trove_world::dungeon_runs::Prop) -> &'static str {
-    match prop {
-        trove_world::dungeon_runs::Prop::Chest(_) => "gameplay/chest_quest_standard_small",
-        trove_world::dungeon_runs::Prop::Completion => "portal_questcompleted",
-        trove_world::dungeon_runs::Prop::Teleporter => "portal_dungeonbasic",
-    }
-}
-
-/// `WORLD_SPAWN_ENTITY` of a dungeon's prop at `position`: its transform (0x2E f0), and for a
-/// chest its tags (0xD4 f1) naming its biome and its health (0x02 f22, `health` hits left), as
-/// S1's (OBSERVED: its completion portals carried their transform alone, its chest its
-/// transform, `highlands` among its tags, its health 3.0 and an effect troved leaves out). The
-/// chest's prefab holds a current health of -1, so a chest spawned without one is dead to the
-/// client, which does not draw it (FACT, its 0x02 field 22; OBSERVED on rig 2, 2026-10-27).
+/// `WORLD_SPAWN_ENTITY` of a dungeon's prop of prefab `asset` (data/biomes.yaml) at `position`:
+/// its transform (0x2E f0), and for a chest its tags (0xD4 f1) naming its biome and its health
+/// (0x02 f22, `health` hits left), as S1's (OBSERVED: its completion portals carried their
+/// transform alone, its chest its transform, `highlands` among its tags, its health 3.0 and an
+/// effect troved leaves out). The chest's prefab holds a current health of -1, so a chest spawned
+/// without one is dead to the client, which does not draw it (FACT, its 0x02 field 22; OBSERVED
+/// on rig 2, 2026-10-27).
 ///
 /// # Panics
 ///
@@ -1148,6 +1030,7 @@ pub const fn prop_asset(prop: trove_world::dungeon_runs::Prop) -> &'static str {
 #[must_use]
 pub fn prop_spawn(
     entity: u64,
+    asset: &str,
     prop: trove_world::dungeon_runs::Prop,
     position: [f32; 3],
     health: u8,
@@ -1170,5 +1053,5 @@ pub fn prop_spawn(
             .expect(IN_SCHEMA);
         run.push(&health_body);
     }
-    object_spawn(entity, prop_asset(prop), run.bytes(), position)
+    object_spawn(entity, asset, run.bytes(), position)
 }

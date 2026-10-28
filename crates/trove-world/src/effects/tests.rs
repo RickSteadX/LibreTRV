@@ -1,0 +1,1619 @@
+//! The effect store's rules on made-up prefabs built through trove-content's structs (module
+//! docs), in a hub of the registry with made-up players and mobs. The chain test mirrors the ice
+//! mage's iceshards chain (the note's sections 2.1 and 4.1) under made-up paths and numbers.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use trove_content::tables::{
+    ApplyEffects, BlockPalette, ClassInfo, Effect as Component, EffectBase, EffectDetail,
+    EffectPrefab, Effects, Intercept, InterceptEntry, Modifier, PaletteEntry, Shield, SpawnPrefabs,
+    StatEffect, Stun, prefab_key,
+};
+use trove_store::{Actor, Store, WorldId, WorldKind};
+
+use super::*;
+use crate::mobs::sheet::{FIRST_EFFECT_KEY, WALK_SLOW_KEY};
+use crate::mobs::{MobAttack, MobSeed, firefly_attack};
+use crate::registry::Registry;
+use crate::stats::op;
+use crate::{
+    BlockCatalog, ClassCatalog, FlatWorlds, PlayerSeed, Position, RegistryOptions, Rotation,
+    Strike, WorldTarget,
+};
+
+// ----- made-up prefabs -----
+
+/// A base of `duration` seconds, every other field at its default.
+fn base(duration: f32) -> EffectBase {
+    EffectBase {
+        world_check: true,
+        duration,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        factor: 1.0,
+    }
+}
+
+/// A duration that never ends: the base's default, −FLT_MAX.
+const NEVER: f32 = f32::MIN;
+
+fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> EffectPrefab {
+    EffectPrefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Component {
+            component,
+            base,
+            detail,
+        }),
+        ..EffectPrefab::default()
+    }
+}
+
+fn tagged(mut prefab: EffectPrefab, tags: &[&str]) -> EffectPrefab {
+    prefab.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+    prefab
+}
+
+/// A bare effect (0x1D2) of `duration`.
+fn bare(path: &str, duration: f32) -> EffectPrefab {
+    prefab(path, 0x1D2, base(duration), EffectDetail::Bare)
+}
+
+fn unique(mut prefab: EffectPrefab) -> EffectPrefab {
+    if let Some(effect) = &mut prefab.effect {
+        effect.base.unique = true;
+    }
+    prefab
+}
+
+fn immune(mut prefab: EffectPrefab, tags: &[&str]) -> EffectPrefab {
+    if let Some(effect) = &mut prefab.effect {
+        effect.base.immunity = tags.iter().map(|tag| (*tag).to_owned()).collect();
+    }
+    prefab
+}
+
+fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
+    Modifier {
+        stat,
+        op,
+        amount,
+        label: label.to_owned(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    }
+}
+
+/// A stat effect (0x110) of `duration` with `modifiers`.
+fn stats(
+    path: &str,
+    duration: f32,
+    modifiers: Vec<Modifier>,
+    holder_is_source: bool,
+) -> EffectPrefab {
+    prefab(
+        path,
+        0x110,
+        base(duration),
+        EffectDetail::Stats(StatEffect {
+            modifiers,
+            holder_is_source,
+        }),
+    )
+}
+
+/// A snare: MovementSpeed × `factor` for `duration`, the holder its mods' source.
+fn snare(path: &str, duration: f32, factor: f32) -> EffectPrefab {
+    stats(
+        path,
+        duration,
+        vec![modifier(8, op::MULTIPLY, factor, "testsnare")],
+        true,
+    )
+}
+
+/// A 0x5C applying `list`.
+fn applier(path: &str, list: &[&str]) -> EffectPrefab {
+    prefab(
+        path,
+        0x5C,
+        base(NEVER),
+        EffectDetail::Apply(ApplyEffects {
+            effects: list.iter().map(|path| prefab_key(path)).collect(),
+            field_7: Vec::new(),
+        }),
+    )
+}
+
+/// An intercept (0x1B4) of `mode`, each entry (what it applies, what it catches), with its
+/// same-source flag (f3, f6) and its self-removal (f10).
+fn intercept(
+    path: &str,
+    duration: f32,
+    mode: i64,
+    same_caster: bool,
+    removes: bool,
+    entries: &[(&str, &str)],
+) -> EffectPrefab {
+    prefab(
+        path,
+        0x1B4,
+        base(duration),
+        EffectDetail::Intercept(Intercept {
+            mode,
+            field_3: same_caster,
+            field_6: same_caster,
+            entries: entries
+                .iter()
+                .map(|(into, catches)| InterceptEntry {
+                    into: if into.is_empty() {
+                        String::new()
+                    } else {
+                        prefab_key(into)
+                    },
+                    intercepts: vec![prefab_key(catches)],
+                })
+                .collect(),
+            field_9: true,
+            field_10: removes,
+        }),
+    )
+}
+
+/// A spawn-prefabs effect (0x11A) spawning a made-up explosion at its holder.
+fn spawner(path: &str) -> EffectPrefab {
+    prefab(
+        path,
+        0x11A,
+        base(NEVER),
+        EffectDetail::Spawn(SpawnPrefabs {
+            spawn_type: 0,
+            rank: 0,
+            place: "Basic".to_owned(),
+            prefabs: vec![prefab_key("abilities/test/blast")],
+            stats: vec![1],
+            field_14: Vec::new(),
+            field_18: Vec::new(),
+            flags: [true, true, true, false, false, false],
+        }),
+    )
+}
+
+// ----- the rig -----
+
+/// A hub with the effects `prefabs`, its players and mobs made up.
+struct Rig {
+    store: Store,
+    registry: Registry,
+    world: WorldId,
+    t0: Instant,
+}
+
+impl Rig {
+    fn new(prefabs: impl IntoIterator<Item = EffectPrefab>) -> Self {
+        let mut store = Store::open_in_memory().unwrap();
+        // The integration tests' palette: a plaza block mobs fall through and stone they stand
+        // on.
+        let paths = [
+            "placeable/block/color/blue_01",
+            "placeable/block/color/red_01",
+            "placeable/block/glass/black_01",
+            "placeable/block/textured/stone_01",
+        ];
+        let palette = BlockPalette {
+            entries: (0u32..)
+                .zip(paths)
+                .map(|(index, path)| PaletteEntry {
+                    index,
+                    path: path.to_owned(),
+                    block_type: None,
+                    flags: None,
+                    value: None,
+                    raw: [Some(u64::from(index) * 2), Some(0), Some(u64::from(index))],
+                })
+                .collect(),
+        };
+        let blocks = BlockCatalog::from_palette(&palette).unwrap();
+        let knight = ClassInfo {
+            id: "knight".into(),
+            display_key: None,
+            display_name: None,
+            is_variant: false,
+        };
+        let content = Arc::new(
+            WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
+                .with_effects(Effects::from_prefabs(prefabs)),
+        );
+        // The hub's flat ground about the origin, its spawn on it (as the integration tests lay it
+        // out), so that mobs stand where they are born.
+        let mut factory = FlatWorlds::new(&content.blocks).unwrap();
+        factory.hub.terrain.centre = [0, 0];
+        factory.hub.terrain.surface_y = crate::provisional::FLAT_SURFACE_Y;
+        let mut registry = Registry::new(
+            content,
+            Box::new(factory),
+            RegistryOptions::default(),
+            EntityIds::new(1),
+        );
+        let world = registry.ensure_hub(&mut store).unwrap();
+        Self {
+            store,
+            registry,
+            world,
+            t0: Instant::now(),
+        }
+    }
+
+    /// The player of `session`, a made-up account, in the hub: its entity.
+    fn join(&mut self, session: u64) -> EntityId {
+        let admin = Actor::Admin { uid: 1000, pid: 1 };
+        let account = self
+            .store
+            .accounts()
+            .allow(admin, &format!("test-glyph-{session:04}"), Some("Tester"))
+            .unwrap()
+            .id;
+        self.registry
+            .join_hub(
+                &mut self.store,
+                SessionId(session),
+                PlayerSeed::new(account),
+            )
+            .unwrap();
+        self.registry.player(SessionId(session)).unwrap().entity
+    }
+
+    /// `count` mobs of `seed` beside `session`'s player, born at the rig's start.
+    fn mobs(&mut self, session: u64, seed: MobSeed, count: usize) -> Vec<EntityId> {
+        self.registry
+            .spawn_mobs(SessionId(session), seed, count, self.t0)
+            .unwrap()
+            .mobs
+            .iter()
+            .map(|mob| mob.entity)
+            .collect()
+    }
+
+    fn mob(&mut self, session: u64) -> EntityId {
+        self.mobs(session, MobSeed::new("testmob", 1000.0), 1)[0]
+    }
+
+    fn at(&self, ms: u64) -> Instant {
+        self.t0 + Duration::from_millis(ms)
+    }
+
+    fn instance(&mut self) -> &mut Instance {
+        self.registry.instance_mut(self.world).unwrap()
+    }
+
+    fn view(&self) -> &Instance {
+        self.registry.instance(self.world).unwrap()
+    }
+
+    fn effects(&self) -> &EffectStore {
+        self.view().effects()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply(
+        &mut self,
+        holder: EntityId,
+        caster: EntityId,
+        source: Option<i64>,
+        prefab: &str,
+        via: Via,
+        ms: u64,
+    ) -> Application {
+        let now = self.at(ms);
+        apply(self.instance(), holder, caster, source, prefab, via, now)
+    }
+
+    fn tick_effects(&mut self, ms: u64) -> Vec<Outgoing> {
+        let now = self.at(ms);
+        self.instance().tick_effects(now)
+    }
+
+    /// The prefabs `holder` holds, in id order.
+    fn held(&self, holder: EntityId) -> Vec<String> {
+        self.effects()
+            .on(holder)
+            .map(|effect| effect.prefab.clone())
+            .collect()
+    }
+}
+
+/// The events of `events` to `session`.
+fn to(events: &[Outgoing], session: u64) -> Vec<&WorldEvent> {
+    events
+        .iter()
+        .filter(|out| out.to == SessionId(session))
+        .map(|out| &out.event)
+        .collect()
+}
+
+/// The ground speed of `velocity`.
+fn ground_speed(velocity: [f32; 3]) -> f32 {
+    velocity[0].hypot(velocity[2])
+}
+
+fn added(outcome: Option<&Outcome>) -> EntityId {
+    match outcome {
+        Some(Outcome::Added(id)) => *id,
+        other => panic!("not added: {other:?}"),
+    }
+}
+
+// ----- CanApply -----
+
+const MARK: &str = "abilities/test/mark";
+
+#[test]
+fn a_unique_effect_is_refused_while_its_holder_holds_it_from_any_caster() {
+    let mut rig = Rig::new([unique(bare(MARK, 1.0))]);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let mob = rig.mob(1);
+    added(rig.apply(mob, alice, None, MARK, Via::Hit, 0).outcome());
+    for caster in [bob, alice] {
+        let again = rig.apply(mob, caster, None, MARK, Via::Hit, 100);
+        assert_eq!(again.outcome(), Some(&Outcome::Refused(Refusal::Unique)));
+        assert!(again.events.is_empty());
+    }
+    // Once it ended, it lands again.
+    rig.tick_effects(1_040);
+    added(rig.apply(mob, bob, None, MARK, Via::Hit, 1_100).outcome());
+    assert_eq!(rig.held(mob), [prefab_key(MARK)]);
+}
+
+#[test]
+fn an_immunity_tag_among_the_holders_effects_refuses_an_effect() {
+    let ward = tagged(bare("abilities/test/ward", 5.0), &["TestWard"]);
+    let warded = immune(bare("abilities/test/warded", 5.0), &["testward"]);
+    let calm = immune(bare("abilities/test/calm", 5.0), &["transient"]);
+    let mut rig = Rig::new([ward, warded, calm]);
+    let alice = rig.join(1);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", 1000.0), 2);
+    rig.apply(mobs[0], alice, None, "abilities/test/ward", Via::Hit, 0);
+    let refused = rig.apply(mobs[0], alice, None, "abilities/test/warded", Via::Hit, 10);
+    assert_eq!(
+        refused.outcome(),
+        Some(&Outcome::Refused(Refusal::Immune("testward".into())))
+    );
+    added(
+        rig.apply(mobs[1], alice, None, "abilities/test/warded", Via::Hit, 10)
+            .outcome(),
+    );
+    // The tag an applier adds counts as the holder's: mob 0 holds `ward` from a hit and takes
+    // `calm`; mob 1 then gets `ward` from an applier, which makes it carry `transient`.
+    added(
+        rig.apply(mobs[0], alice, None, "abilities/test/calm", Via::Hit, 20)
+            .outcome(),
+    );
+    rig.apply(
+        mobs[1],
+        alice,
+        None,
+        "abilities/test/ward",
+        Via::Applier,
+        20,
+    );
+    assert_eq!(
+        rig.apply(mobs[1], alice, None, "abilities/test/calm", Via::Hit, 30)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::Immune("transient".into())))
+    );
+}
+
+#[test]
+fn a_running_cooldown_for_its_path_refuses_an_effect_on_a_player() {
+    let mut rig = Rig::new([bare(MARK, 1.0)]);
+    let alice = rig.join(1);
+    rig.registry
+        .player_mut(SessionId(1))
+        .unwrap()
+        .cooldowns_mut()
+        .start(&prefab_key(MARK), 2.0, "", "", 1, false);
+    assert!(!can_apply(rig.view(), alice, alice, MARK));
+    assert_eq!(
+        rig.apply(alice, alice, None, MARK, Via::Applier, 0)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::Cooldown))
+    );
+}
+
+#[test]
+fn can_apply_asks_canapply_alone_and_refuses_a_missing_holder_or_prefab() {
+    let guard = intercept(
+        "abilities/test/guard",
+        NEVER,
+        1,
+        false,
+        false,
+        &[("", MARK)],
+    );
+    let mut rig = Rig::new([unique(bare(MARK, 1.0)), guard]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    assert!(can_apply(rig.view(), mob, alice, MARK));
+    assert!(!can_apply(rig.view(), mob, alice, "abilities/test/none"));
+    assert!(!can_apply(rig.view(), EntityId(999_999), alice, MARK));
+    // An intercept that would block it is not asked.
+    rig.apply(mob, alice, None, "abilities/test/guard", Via::Hit, 0);
+    assert!(can_apply(rig.view(), mob, alice, MARK));
+    assert!(matches!(
+        rig.apply(mob, alice, None, MARK, Via::Hit, 10).outcome(),
+        Some(Outcome::Intercepted { blocked: true, .. })
+    ));
+    // Missing prefabs and holders are refused by an apply too.
+    assert_eq!(
+        rig.apply(mob, alice, None, "abilities/test/none", Via::Hit, 20)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::Unknown))
+    );
+    assert_eq!(
+        rig.apply(EntityId(999_999), alice, None, MARK, Via::Hit, 20)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::NoHolder))
+    );
+}
+
+// ----- refresh, duration, expiry -----
+
+const SNARE: &str = "abilities/test/snare";
+
+#[test]
+fn a_copy_from_the_same_caster_refreshes_and_one_from_another_caster_is_added() {
+    let mut rig = Rig::new([snare(SNARE, 2.0, 0.5)]);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let mob = rig.mob(1);
+    let first = rig.apply(mob, alice, Some(101), SNARE, Via::Applier, 0);
+    let id = added(first.outcome());
+    assert!(matches!(
+        to(&first.events, 2)[0],
+        WorldEvent::EffectAdded { effect, map: EffectMap::F1, source: Some(101), transient: true, caster, team: PLAYER_TEAM, component: 0x110, start, .. }
+            if *effect == id && *caster == alice && *start == rig.at(0)
+    ));
+    // Alice again: the same copy, its start set again and its source patched.
+    let again = rig.apply(mob, alice, Some(202), SNARE, Via::Applier, 500);
+    assert_eq!(again.outcome(), Some(&Outcome::Refreshed(id)));
+    let held = rig.effects().get(id).unwrap();
+    assert_eq!(
+        (held.start, held.end, held.source),
+        (rig.at(500), Some(rig.at(2_500)), Some(202))
+    );
+    let refreshed = to(&again.events, 1);
+    assert_eq!(refreshed.len(), 1, "a refresh changes no mod");
+    let WorldEvent::EffectRefreshed {
+        effect,
+        map,
+        component,
+        index,
+        source,
+        start: then,
+        ..
+    } = refreshed[0]
+    else {
+        panic!("{refreshed:?}");
+    };
+    assert_eq!(
+        (*effect, *map, *component, *index, *source, *then),
+        (id, EffectMap::F1, 0x110, 136, Some(202), rig.at(500))
+    );
+    // A hit's copy carries no source: nothing to patch.
+    let hit = rig.apply(mob, alice, None, SNARE, Via::Hit, 600);
+    assert_eq!(hit.outcome(), Some(&Outcome::Refreshed(id)));
+    assert!(matches!(
+        to(&hit.events, 1)[0],
+        WorldEvent::EffectRefreshed { source: None, .. }
+    ));
+    assert_eq!(rig.effects().get(id).unwrap().source, Some(202));
+    // Bob's is a copy of its own.
+    let other = added(rig.apply(mob, bob, None, SNARE, Via::Hit, 700).outcome());
+    assert_ne!(other, id);
+    assert_eq!(rig.effects().on(mob).count(), 2);
+    // Each ends on its own: Alice's at 2.6 s, Bob's at 2.7 s.
+    rig.tick_effects(2_640);
+    assert_eq!(
+        rig.effects().on(mob).map(|e| e.id).collect::<Vec<_>>(),
+        [other]
+    );
+    // An add without a source keeps none: a refresh that carries one patches nothing (the
+    // goldens' `icicledrop_effect_snare` refreshes, f5 alone).
+    let bare_mob = rig.mob(1);
+    let unsourced = added(
+        rig.apply(bare_mob, alice, None, SNARE, Via::Hit, 2_700)
+            .outcome(),
+    );
+    let sourced = rig.apply(bare_mob, alice, Some(303), SNARE, Via::Hit, 2_800);
+    assert_eq!(sourced.outcome(), Some(&Outcome::Refreshed(unsourced)));
+    assert!(matches!(
+        to(&sourced.events, 1)[0],
+        WorldEvent::EffectRefreshed { source: None, start, .. } if *start == rig.at(2_800)
+    ));
+    assert_eq!(rig.effects().get(unsourced).unwrap().source, None);
+}
+
+#[test]
+fn an_effect_ends_at_the_first_tick_past_its_duration() {
+    let mut rig = Rig::new([bare(MARK, 1.0), bare("abilities/test/lasting", NEVER)]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let mob = rig.mob(1);
+    let id = added(rig.apply(mob, alice, None, MARK, Via::Hit, 0).outcome());
+    added(
+        rig.apply(mob, alice, None, "abilities/test/lasting", Via::Hit, 0)
+            .outcome(),
+    );
+    assert!(rig.tick_effects(960).is_empty());
+    // At its end, not past it: still held.
+    assert!(rig.tick_effects(1_000).is_empty());
+    let ended = rig.tick_effects(1_040);
+    for session in [1, 2] {
+        assert_eq!(
+            to(&ended, session),
+            [&WorldEvent::EffectRemoved {
+                holder: mob,
+                effect: id,
+                map: EffectMap::F0,
+            }]
+        );
+    }
+    // A negative duration never ends.
+    assert!(rig.tick_effects(3_600_000).is_empty());
+    assert_eq!(rig.held(mob), [prefab_key("abilities/test/lasting")]);
+}
+
+#[test]
+fn a_players_effect_lasts_its_duration_times_f7_and_a_mobs_its_duration() {
+    let mut long = bare(MARK, 2.0);
+    if let Some(effect) = &mut long.effect {
+        effect.base.factor = 1.5;
+        effect.base.player_factor = 0.5;
+    }
+    let mut rig = Rig::new([long]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let on_player = added(
+        rig.apply(alice, alice, None, MARK, Via::Applier, 0)
+            .outcome(),
+    );
+    let on_mob = added(rig.apply(mob, alice, None, MARK, Via::Hit, 0).outcome());
+    // 2 × 1.5 = 3 s on the mob, × 0.5 = 1.5 s on the player.
+    assert_eq!(
+        rig.effects().get(on_player).unwrap().end,
+        Some(rig.at(1_500))
+    );
+    assert_eq!(rig.effects().get(on_mob).unwrap().end, Some(rig.at(3_000)));
+    rig.tick_effects(1_520);
+    assert!(rig.effects().get(on_player).is_none());
+    assert!(rig.effects().get(on_mob).is_some());
+    rig.tick_effects(3_040);
+    assert!(rig.effects().is_empty());
+}
+
+// ----- the kinds -----
+
+#[test]
+fn a_0x5c_applies_its_list_to_the_same_holder_and_caster_as_an_applier_in_map_f1() {
+    let list = applier("abilities/test/list", &[MARK, "abilities/test/marked"]);
+    let marked = tagged(bare("abilities/test/marked", 1.0), &["transient"]);
+    let mut rig = Rig::new([list, bare(MARK, 1.0), marked]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let ran = rig.apply(mob, alice, Some(77), "abilities/test/list", Via::Hit, 0);
+    let steps: Vec<(&str, u8)> = ran
+        .steps
+        .iter()
+        .map(|step| (step.prefab.as_str(), step.depth))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("abilities/test/list", 0),
+            ("abilities/test/mark", 1),
+            ("abilities/test/marked", 1)
+        ]
+    );
+    assert_eq!(ran.outcome(), Some(&Outcome::Ran));
+    // The list is not held; what it applied is, each in map f1 with the hit's source.
+    assert_eq!(
+        rig.held(mob),
+        [prefab_key(MARK), prefab_key("abilities/test/marked")]
+    );
+    let adds: Vec<(EffectMap, bool, Option<i64>, EntityId)> = to(&ran.events, 1)
+        .into_iter()
+        .map(|event| match event {
+            WorldEvent::EffectAdded {
+                map,
+                transient,
+                source,
+                caster,
+                ..
+            } => (*map, *transient, *source, *caster),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    // `marked` carries `transient` in its prefab already: the add does not write it again.
+    assert_eq!(
+        adds,
+        [
+            (EffectMap::F1, true, Some(77), alice),
+            (EffectMap::F1, false, Some(77), alice)
+        ]
+    );
+    // A hit's own effect lands in map f0 without the tag.
+    rig.tick_effects(1_040);
+    let hit = rig.apply(mob, alice, None, MARK, Via::Hit, 1_100);
+    assert!(matches!(
+        to(&hit.events, 1)[0],
+        WorldEvent::EffectAdded {
+            map: EffectMap::F0,
+            transient: false,
+            source: None,
+            ..
+        }
+    ));
+    assert!(!rig.effects().get(added(hit.outcome())).unwrap().transient);
+}
+
+#[test]
+fn an_effects_mods_on_a_players_sheet_come_and_go_with_it_under_its_source() {
+    let mut shield = prefab(
+        "abilities/test/ward",
+        0x106,
+        base(6.0),
+        EffectDetail::Shield {
+            stats: StatEffect {
+                modifiers: vec![
+                    modifier(8, op::ADD, 50.0, "testward"),
+                    modifier(15, op::MULTIPLY, 5.0, "testward"),
+                ],
+                holder_is_source: false,
+            },
+            shield: Shield {
+                uses: -1,
+                threshold: 0.0,
+                field_6: String::new(),
+                field_7: -1.0,
+                consumed: false,
+                field_11: false,
+                clamp_min: 0.0,
+                clamp_max: 0.0,
+                min_distance: 0,
+                max_distance: 0,
+            },
+        },
+    );
+    shield = tagged(shield, &["transient"]);
+    let mut rig = Rig::new([shield, snare(SNARE, 1.0, 0.5)]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let sheet = |rig: &Rig| rig.registry.stats(SessionId(1)).unwrap().clone();
+    let before = sheet(&rig);
+    let applied = rig.apply(
+        alice,
+        alice,
+        Some(900),
+        "abilities/test/ward",
+        Via::Applier,
+        0,
+    );
+    let id = added(applied.outcome());
+    for session in [1, 2] {
+        let told = to(&applied.events, session);
+        assert!(
+            matches!(told[0], WorldEvent::EffectAdded { holder, transient: false, .. } if *holder == alice)
+        );
+        let WorldEvent::EffectStatsChanged {
+            player,
+            effect,
+            source,
+            change,
+        } = told[1]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!((*player, *effect, *source), (alice, id, id));
+        assert_eq!(change.added.len(), 2);
+        assert!(change.removed.is_empty());
+        assert_eq!(change.size, before.modifiers().len() + 2);
+    }
+    let warded = sheet(&rig);
+    assert_eq!(warded.value(8), before.value(8) + 50.0);
+    assert_eq!(warded.value(15), before.value(15) * 5.0);
+    // Its end takes them away again.
+    let ended = rig.tick_effects(6_040);
+    let told = to(&ended, 2);
+    assert!(matches!(told[0], WorldEvent::EffectRemoved { effect, .. } if *effect == id));
+    let WorldEvent::EffectStatsChanged { change, .. } = told[1] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(change.removed.len(), 2);
+    assert_eq!(change.size, before.modifiers().len());
+    assert_eq!(sheet(&rig).values(), before.values());
+    // A snare's mods take the holder as their source (s1.f9).
+    let snared = rig.apply(alice, alice, None, SNARE, Via::Hit, 7_000);
+    assert!(matches!(
+        to(&snared.events, 1)[1],
+        WorldEvent::EffectStatsChanged { source, .. } if *source == alice
+    ));
+}
+
+#[test]
+fn an_effects_equal_mods_go_on_a_players_sheet_plainly_not_merged() {
+    // Each names its source entity, which the adder's merge leaves alone (FACT `FUN_1408f17e0`).
+    let twice = stats(
+        "abilities/test/twice",
+        1.0,
+        vec![modifier(8, op::ADD, 5.0, "testtwice"); 2],
+        false,
+    );
+    let mut rig = Rig::new([twice]);
+    let alice = rig.join(1);
+    let before = rig.registry.stats(SessionId(1)).unwrap().value(8);
+    let applied = rig.apply(alice, alice, None, "abilities/test/twice", Via::Applier, 0);
+    let WorldEvent::EffectStatsChanged { change, .. } = to(&applied.events, 1)[1] else {
+        panic!("{:?}", applied.events);
+    };
+    assert_eq!(change.added.len(), 2);
+    assert_eq!(
+        rig.registry.stats(SessionId(1)).unwrap().value(8),
+        before + 10.0
+    );
+}
+
+// ----- intercepts -----
+
+const SPAWNER: &str = "abilities/test/shard_spawner";
+const COUNTER_1: &str = "abilities/test/shard_counter_1";
+const COUNTER_2: &str = "abilities/test/shard_counter_2";
+const STUN: &str = "abilities/test/shard_stun";
+const GUARD: &str = "abilities/test/shard_stun_guard";
+const BLAST: &str = "abilities/test/shard_blast_spawner";
+const SHARD_SNARE: &str = "abilities/test/shard_snare";
+
+/// The iceshards chain's shape (the note's section 2.1) under made-up paths and numbers: a 0x5C
+/// applying a counter, a stun, the stun's guard and a snare; two counters that each turn the next
+/// spawner from their caster into what follows; a guard that blocks the stun for ever; a spawner
+/// of an explosion.
+fn shard_chain() -> Vec<EffectPrefab> {
+    let stun = prefab(
+        STUN,
+        0x1E4,
+        base(1.0),
+        EffectDetail::Stun(Stun {
+            freezes_animation: true,
+            field_3: false,
+        }),
+    );
+    vec![
+        applier(SPAWNER, &[COUNTER_1, STUN, GUARD, SHARD_SNARE]),
+        intercept(COUNTER_1, 5.0, 1, true, true, &[(COUNTER_2, SPAWNER)]),
+        intercept(COUNTER_2, 5.0, 1, true, true, &[(BLAST, SPAWNER)]),
+        unique(stun),
+        unique(intercept(GUARD, NEVER, 1, false, false, &[("", STUN)])),
+        immune(spawner(BLAST), &["testpinata"]),
+        snare(SHARD_SNARE, 5.0, 0.5),
+        tagged(bare("abilities/test/pinata", NEVER), &["testpinata"]),
+    ]
+}
+
+/// The outcomes of `application` by prefab, short paths.
+fn outcomes(application: &Application) -> Vec<(String, Outcome)> {
+    application
+        .steps
+        .iter()
+        .map(|step| {
+            let short = step.prefab.trim_start_matches("abilities/test/").to_owned();
+            let outcome = match &step.outcome {
+                // Ids differ by run; keep their kind.
+                Outcome::Added(_) => Outcome::Added(EntityId(0)),
+                Outcome::Refreshed(_) => Outcome::Refreshed(EntityId(0)),
+                Outcome::Intercepted { into, blocked, .. } => Outcome::Intercepted {
+                    by: EntityId(0),
+                    into: into
+                        .as_ref()
+                        .map(|into| into.trim_start_matches("abilities/test/").to_owned()),
+                    blocked: *blocked,
+                },
+                other => other.clone(),
+            };
+            (short, outcome)
+        })
+        .collect()
+}
+
+fn ok(name: &str) -> (String, Outcome) {
+    (name.to_owned(), Outcome::Added(EntityId(0)))
+}
+
+fn caught(name: &str, into: Option<&str>) -> (String, Outcome) {
+    (
+        name.to_owned(),
+        Outcome::Intercepted {
+            by: EntityId(0),
+            into: into.map(str::to_owned),
+            blocked: true,
+        },
+    )
+}
+
+#[test]
+fn the_iceshards_chain_stuns_once_ever_turns_the_third_hit_into_the_explosion_and_starts_again() {
+    let mut rig = Rig::new(shard_chain());
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let mob = rig.mob(1);
+    // One hit every 1.2 s, each from its own bullet (source: its id + 1), the effects ticked
+    // between them.
+    let hit = |rig: &mut Rig, caster: EntityId, n: u64| {
+        let at = (n - 1) * 1_200;
+        rig.tick_effects(at.saturating_sub(100));
+        rig.apply(mob, caster, Some(1_000 + n as i64), SPAWNER, Via::Hit, at)
+    };
+    let first = hit(&mut rig, alice, 1);
+    assert_eq!(
+        outcomes(&first),
+        [
+            ("shard_spawner".to_owned(), Outcome::Ran),
+            ok("shard_counter_1"),
+            ok("shard_stun"),
+            ok("shard_stun_guard"),
+            ok("shard_snare"),
+        ]
+    );
+    // The server-only kinds are told nothing: the stun's and the snare's adds and their mods go
+    // out, the stun's `stuneffect` and its AI bit with it (step 5).
+    let told: Vec<&str> = to(&first.events, 2)
+        .into_iter()
+        .map(|event| match event {
+            WorldEvent::EffectAdded { prefab, .. } => prefab.as_str(),
+            WorldEvent::MobSheetChanged { .. } => "sheet",
+            WorldEvent::MobAiFlags { .. } => "stunned",
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            prefab_key(STUN).as_str(),
+            "sheet",
+            "stunned",
+            prefab_key(SHARD_SNARE).as_str(),
+            "sheet"
+        ]
+    );
+    // Hit 2: the counter turns the spawner into the second counter and goes; nothing is told.
+    let second = hit(&mut rig, alice, 2);
+    assert_eq!(
+        outcomes(&second),
+        [
+            caught("shard_spawner", Some("shard_counter_2")),
+            ok("shard_counter_2")
+        ]
+    );
+    assert!(second.events.is_empty());
+    assert!(!rig.held(mob).contains(&prefab_key(COUNTER_1)));
+    // Bob's hit meanwhile is not Alice's counter's: his spawner runs, and the guard, which takes
+    // every caster's stun, blocks it.
+    let bobs = rig.apply(mob, bob, Some(5_000), SPAWNER, Via::Hit, 1_300);
+    assert_eq!(
+        outcomes(&bobs),
+        [
+            ("shard_spawner".to_owned(), Outcome::Ran),
+            ok("shard_counter_1"),
+            caught("shard_stun", None),
+            (
+                "shard_stun_guard".to_owned(),
+                Outcome::Refused(Refusal::Unique)
+            ),
+            ok("shard_snare"),
+        ]
+    );
+    // Hit 3: the second counter turns it into the explosion's spawner, which asks for its spawn.
+    let third = hit(&mut rig, alice, 3);
+    assert_eq!(
+        outcomes(&third),
+        [
+            caught("shard_spawner", Some("shard_blast_spawner")),
+            ("shard_blast_spawner".to_owned(), Outcome::Spawn),
+        ]
+    );
+    assert_eq!(
+        third.spawns,
+        [SpawnRequest {
+            prefab: prefab_key(BLAST),
+            holder: mob,
+            caster: alice,
+            source: Some(1_003),
+        }]
+    );
+    // Hit 4 starts again: a new counter, the stun blocked for ever, the snare refreshed.
+    let fourth = hit(&mut rig, alice, 4);
+    assert_eq!(
+        outcomes(&fourth),
+        [
+            ("shard_spawner".to_owned(), Outcome::Ran),
+            ok("shard_counter_1"),
+            caught("shard_stun", None),
+            (
+                "shard_stun_guard".to_owned(),
+                Outcome::Refused(Refusal::Unique)
+            ),
+            ("shard_snare".to_owned(), Outcome::Refreshed(EntityId(0))),
+        ]
+    );
+    // Hits 5 and 6 as 2 and 3.
+    assert_eq!(
+        outcomes(&hit(&mut rig, alice, 5))[0],
+        caught("shard_spawner", Some("shard_counter_2"))
+    );
+    assert_eq!(hit(&mut rig, alice, 6).spawns.len(), 1);
+    // The stun landed once in the six hits and Bob's.
+    for application in [&first, &second, &bobs, &third, &fourth] {
+        let stuns = application
+            .steps
+            .iter()
+            .filter(|step| step.prefab == prefab_key(STUN))
+            .filter(|step| matches!(step.outcome, Outcome::Added(_)))
+            .count();
+        assert_eq!(stuns, usize::from(std::ptr::eq(application, &first)));
+    }
+}
+
+#[test]
+fn a_holder_immune_to_the_explosion_spawner_gets_no_spawn() {
+    let mut rig = Rig::new(shard_chain());
+    let alice = rig.join(1);
+    let pinata = rig.mob(1);
+    // The holder's tag stands in an effect it holds (a mob's own tags are step 6's test).
+    rig.apply(pinata, alice, None, "abilities/test/pinata", Via::Hit, 0);
+    for n in 1..=3 {
+        let third = rig.apply(pinata, alice, Some(n), SPAWNER, Via::Hit, n as u64 * 100);
+        if n == 3 {
+            assert_eq!(
+                outcomes(&third)[1],
+                (
+                    "shard_blast_spawner".to_owned(),
+                    Outcome::Refused(Refusal::Immune("testpinata".into()))
+                )
+            );
+            assert!(third.spawns.is_empty());
+        }
+    }
+}
+
+#[test]
+fn an_intercept_of_mode_0_or_5_lets_the_original_through_as_well() {
+    let echo = intercept(
+        "abilities/test/echo",
+        5.0,
+        0,
+        false,
+        false,
+        &[("abilities/test/echoed", MARK)],
+    );
+    let deaf = intercept(
+        "abilities/test/deaf",
+        5.0,
+        2,
+        false,
+        false,
+        &[("", "abilities/test/other")],
+    );
+    let fives = intercept(
+        "abilities/test/fives",
+        5.0,
+        5,
+        false,
+        false,
+        &[("abilities/test/fived", "abilities/test/five")],
+    );
+    let mut rig = Rig::new([
+        echo,
+        deaf,
+        fives,
+        bare(MARK, 1.0),
+        bare("abilities/test/echoed", 1.0),
+        bare("abilities/test/other", 1.0),
+        bare("abilities/test/five", 1.0),
+        bare("abilities/test/fived", 1.0),
+    ]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let echo_id = added(
+        rig.apply(mob, alice, None, "abilities/test/echo", Via::Hit, 0)
+            .outcome(),
+    );
+    rig.apply(mob, alice, None, "abilities/test/deaf", Via::Hit, 0);
+    let struck = rig.apply(mob, alice, None, MARK, Via::Hit, 10);
+    assert_eq!(
+        struck.steps[0].outcome,
+        Outcome::Intercepted {
+            by: echo_id,
+            into: Some(prefab_key("abilities/test/echoed")),
+            blocked: false,
+        }
+    );
+    assert!(matches!(struck.steps[1].outcome, Outcome::Added(_)));
+    assert_eq!(struck.steps[1].prefab, prefab_key("abilities/test/echoed"));
+    assert!(matches!(struck.outcome(), Some(Outcome::Added(_))));
+    // Both are held, and the intercept stays: its flag does not remove it.
+    let held = rig.held(mob);
+    for path in [MARK, "abilities/test/echoed", "abilities/test/echo"] {
+        assert!(held.contains(&prefab_key(path)), "{held:?}");
+    }
+    // Mode 2 intercepts nothing.
+    added(
+        rig.apply(mob, alice, None, "abilities/test/other", Via::Hit, 20)
+            .outcome(),
+    );
+    // Mode 5 catches as mode 0 does, and blocks nothing.
+    let fives = added(
+        rig.apply(mob, alice, None, "abilities/test/fives", Via::Hit, 30)
+            .outcome(),
+    );
+    let five = rig.apply(mob, alice, None, "abilities/test/five", Via::Hit, 40);
+    assert_eq!(
+        five.steps[0].outcome,
+        Outcome::Intercepted {
+            by: fives,
+            into: Some(prefab_key("abilities/test/fived")),
+            blocked: false,
+        }
+    );
+    assert_eq!(five.steps[1].prefab, prefab_key("abilities/test/fived"));
+    assert!(matches!(five.steps[1].outcome, Outcome::Added(_)));
+    assert!(matches!(five.outcome(), Some(Outcome::Added(_))));
+    assert!(rig.held(mob).contains(&prefab_key("abilities/test/five")));
+}
+
+#[test]
+fn an_apply_stops_after_max_steps_when_its_content_loops() {
+    // A 0x5C that lists itself three times would reach 3^9 prefabs by depth alone.
+    let looping = applier("abilities/test/loop", &["abilities/test/loop"; 3]);
+    let mut rig = Rig::new([looping]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let ran = rig.apply(mob, alice, None, "abilities/test/loop", Via::Hit, 0);
+    // The cap, and at most the siblings still to come at each depth, each refused.
+    let bound = MAX_STEPS + 3 * (usize::from(MAX_DEPTH) + 2);
+    assert!(ran.steps.len() <= bound, "{}", ran.steps.len());
+    assert!(
+        ran.steps
+            .iter()
+            .any(|step| step.outcome == Outcome::Refused(Refusal::TooDeep))
+    );
+    assert!(rig.effects().is_empty());
+}
+
+#[test]
+fn an_effect_tagged_not_interceptable_passes_an_intercept() {
+    let guard = intercept(
+        "abilities/test/guard",
+        NEVER,
+        1,
+        false,
+        false,
+        &[("", "abilities/test/sly"), ("", MARK)],
+    );
+    let sly = tagged(bare("abilities/test/sly", 1.0), &["NotInterceptable"]);
+    let mut rig = Rig::new([guard, sly, bare(MARK, 1.0)]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    rig.apply(mob, alice, None, "abilities/test/guard", Via::Hit, 0);
+    let sly = rig.apply(mob, alice, None, "abilities/test/sly", Via::Hit, 10);
+    assert_eq!(sly.steps.len(), 1);
+    added(sly.outcome());
+    assert!(matches!(
+        rig.apply(mob, alice, None, MARK, Via::Hit, 10).outcome(),
+        Some(Outcome::Intercepted {
+            blocked: true,
+            into: None,
+            ..
+        })
+    ));
+}
+
+// ----- mobs -----
+
+#[test]
+fn a_snare_on_a_shooting_mob_keeps_the_sheets_count_right() {
+    let mut rig = Rig::new([snare(SNARE, 2.0, 0.5)]);
+    let alice = rig.join(1);
+    let fly = rig.mobs(
+        1,
+        MobSeed::new("testfly", 1000.0).with_attack(MobAttack::Ranged(firefly_attack())),
+        1,
+    )[0];
+    // The slows as the player is told them: the activation's walking slow, then each change;
+    // each slow's event counts the slows then on and the snare's entry while it holds.
+    let (mut walking, mut casting) = (true, false);
+    let mut slows_told = 0;
+    let mut follow =
+        |events: &[Outgoing], effects: usize, walking: &mut bool, casting: &mut bool| {
+            for event in to(events, 1) {
+                let size = match event {
+                    WorldEvent::MobState { state, .. } => {
+                        match state {
+                            crate::mobs::MobState::Chase { .. } => *walking = false,
+                            crate::mobs::MobState::GiveUp => *walking = true,
+                            _ => {}
+                        }
+                        None
+                    }
+                    WorldEvent::MobHit { provoked: true, .. } => {
+                        *walking = false;
+                        None
+                    }
+                    WorldEvent::MobPace { slow, size, .. } => {
+                        *walking = slow.is_some();
+                        Some(*size)
+                    }
+                    WorldEvent::MobCast { slow, size, .. } => {
+                        *casting = slow.is_some();
+                        Some(*size)
+                    }
+                    _ => None,
+                };
+                if let Some(size) = size {
+                    slows_told += 1;
+                    assert_eq!(
+                        size,
+                        usize::from(*walking) + usize::from(*casting) + effects,
+                        "{event:?}"
+                    );
+                }
+            }
+        };
+    let sheet_len = |rig: &Rig| {
+        rig.registry
+            .instance(rig.world)
+            .unwrap()
+            .mob_sheet(fly)
+            .unwrap()
+            .len()
+    };
+    let mut snared = None;
+    let mut sizes = Vec::new();
+    let mut cast_ended_while_snared = false;
+    for ms in (40..=4_000).step_by(40) {
+        let events = rig.registry.tick(rig.at(ms));
+        let was_casting = casting;
+        // A snare's end comes at the tick's start, before the mob's slows.
+        let effects = usize::from(rig.effects().on(fly).next().is_some());
+        follow(&events, effects, &mut walking, &mut casting);
+        for event in to(&events, 1) {
+            if let WorldEvent::MobSheetChanged { mob, change } = event {
+                assert_eq!(*mob, fly);
+                sizes.push(change.size);
+            }
+        }
+        assert_eq!(
+            sheet_len(&rig),
+            usize::from(walking) + usize::from(casting) + effects,
+            "at {ms} ms"
+        );
+        if snared.is_none() && casting {
+            let applied = rig.apply(fly, alice, None, SNARE, Via::Hit, ms);
+            snared = Some(added(applied.outcome()));
+            let told = to(&applied.events, 1);
+            let WorldEvent::MobSheetChanged { change, .. } = told[1] else {
+                panic!("{told:?}");
+            };
+            assert_eq!(change.added[0].0, FIRST_EFFECT_KEY);
+            // The snare's mods name the holder as their source (s1.f9).
+            assert_eq!(change.added[0].1.source, fly.0 as i64);
+            assert_eq!(change.size, usize::from(walking) + 2);
+            sizes.push(change.size);
+        }
+        if snared.is_some() && was_casting && !casting && effects == 1 {
+            cast_ended_while_snared = true;
+        }
+    }
+    assert!(snared.is_some(), "the fly shot");
+    assert!(cast_ended_while_snared);
+    assert!(slows_told > 2, "{slows_told}");
+    // Its add and its end, each counted with the slows then on.
+    assert_eq!(sizes.len(), 2, "{sizes:?}");
+}
+
+#[test]
+fn an_effects_mods_on_a_mob_take_the_holder_or_the_effect_as_their_source() {
+    let weaken = stats(
+        "abilities/test/weaken",
+        2.0,
+        vec![modifier(11, op::ADD, 0.5, "testweaken")],
+        false,
+    );
+    let mut rig = Rig::new([snare(SNARE, 2.0, 0.5), weaken]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let source_of = |application: &Application| {
+        let told = to(&application.events, 1);
+        let WorldEvent::MobSheetChanged { change, .. } = told[1] else {
+            panic!("{told:?}");
+        };
+        change
+            .added
+            .iter()
+            .map(|(_, entry)| entry.source)
+            .collect::<Vec<_>>()
+    };
+    // The snare's s1.f9: the holder.
+    let snared = rig.apply(mob, alice, None, SNARE, Via::Hit, 0);
+    assert_eq!(source_of(&snared), [mob.0 as i64]);
+    // Without it, the effect.
+    let weakened = rig.apply(mob, alice, None, "abilities/test/weaken", Via::Hit, 0);
+    let id = added(weakened.outcome());
+    assert_eq!(source_of(&weakened), [id.0 as i64]);
+    let sheet = rig.view().mob_sheet(mob).unwrap();
+    let key = sheet.effect_keys(id)[0];
+    assert_eq!(sheet.entries()[&key].source, id.0 as i64);
+}
+
+#[test]
+fn a_provoking_hit_takes_the_walking_slow_off_the_mobs_sheet() {
+    let mut rig = Rig::new([]);
+    rig.join(1);
+    let mob = rig.mob(1);
+    let walks = |rig: &Rig| {
+        rig.view()
+            .mob_sheet(mob)
+            .unwrap()
+            .entries()
+            .contains_key(&WALK_SLOW_KEY)
+    };
+    assert!(walks(&rig));
+    // The idle mob is hurt into its chase with no state of its own told: the hit carries it.
+    let struck = rig
+        .registry
+        .strike(SessionId(1), Strike::Ability, None, rig.at(10), &|_| true)
+        .unwrap();
+    assert!(
+        to(&struck.events, 1).iter().any(|event| matches!(
+            event,
+            WorldEvent::MobHit { mob: hit, provoked: true, died: false, .. } if *hit == mob
+        )),
+        "{:?}",
+        struck.events
+    );
+    assert!(!walks(&rig));
+}
+
+#[test]
+fn a_snared_mob_walks_slower_by_its_multiplier_and_at_full_speed_after_the_snare_ends() {
+    let mut rig = Rig::new([snare(SNARE, 1.0, 0.5)]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    // Alice steps away: the mob chases her at its full speed.
+    let here = rig
+        .registry
+        .instance(rig.world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    rig.registry
+        .move_player(
+            SessionId(1),
+            Position::new(here.x - 8.0, here.y, here.z),
+            Rotation::default(),
+        )
+        .unwrap();
+    let speeds = |events: &[Outgoing]| -> Vec<f32> {
+        to(events, 1)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::MobMoved { velocity, .. } => Some(ground_speed(*velocity)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut before = Vec::new();
+    for ms in (40..=480).step_by(40) {
+        before.extend(speeds(&rig.registry.tick(rig.at(ms))));
+    }
+    assert!(
+        before
+            .iter()
+            .any(|speed| (speed - crate::mobs::CHASE_SPEED).abs() < 1e-3),
+        "{before:?}"
+    );
+    rig.apply(mob, alice, None, SNARE, Via::Hit, 500);
+    let mut snared = Vec::new();
+    for ms in (520..=1_480).step_by(40) {
+        snared.extend(speeds(&rig.registry.tick(rig.at(ms))));
+    }
+    assert!(!snared.is_empty());
+    for speed in &snared {
+        assert!(
+            (speed - crate::mobs::CHASE_SPEED * 0.5).abs() < 1e-3,
+            "{snared:?}"
+        );
+    }
+    // The snare ends at 1.5 s: the tick past it ends it, and the mob runs on at its full speed.
+    let after = speeds(&rig.registry.tick(rig.at(1_520)));
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!((after[0] - crate::mobs::CHASE_SPEED).abs() < 1e-3);
+}
+
+#[test]
+fn a_mobs_death_drops_its_effects_without_events() {
+    let mut rig = Rig::new([snare(SNARE, 5.0, 0.5), bare(MARK, 5.0)]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    rig.apply(mob, alice, None, SNARE, Via::Hit, 0);
+    rig.apply(mob, alice, None, MARK, Via::Applier, 0);
+    assert_eq!(rig.effects().on(mob).count(), 2);
+    let now = rig.at(100);
+    let parts = rig.instance().effect_parts();
+    let index = parts
+        .mobs
+        .iter()
+        .position(|found| found.view.entity == mob)
+        .unwrap();
+    assert!(parts.mobs[index].brain.hurt(1e12, alice, now).unwrap().died);
+    // Nothing more lands on it, and its effects go at the next tick, telling nothing.
+    assert_eq!(
+        rig.apply(mob, alice, None, MARK, Via::Hit, 110).outcome(),
+        Some(&Outcome::Refused(Refusal::NoHolder))
+    );
+    assert!(rig.tick_effects(140).is_empty());
+    assert_eq!(rig.effects().on(mob).count(), 0);
+    let sheet = rig
+        .registry
+        .instance(rig.world)
+        .unwrap()
+        .mob_sheet(mob)
+        .unwrap()
+        .clone();
+    assert!(sheet.entries().keys().all(|key| *key < FIRST_EFFECT_KEY));
+}
+
+#[test]
+fn an_ability_entity_holds_effects_once_told_and_its_0x11a_asks_for_its_spawn() {
+    let mut haste = stats(
+        "abilities/test/haste",
+        1.0,
+        vec![modifier(8, op::ADD, 50.0, "testhaste")],
+        false,
+    );
+    if let Some(effect) = &mut haste.effect {
+        effect.base.player_factor = 0.5;
+    }
+    let mut rig = Rig::new([spawner(BLAST), bare(MARK, NEVER), haste]);
+    let alice = rig.join(1);
+    rig.join(2);
+    // Step 6's impact entity: an id of the registry's counter, neither a player nor a mob.
+    let impact = rig.instance().ids().next();
+    assert_eq!(
+        rig.apply(impact, alice, Some(7), BLAST, Via::Applier, 0)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::NoHolder))
+    );
+    rig.instance().add_effect_holder(impact, Vec::new());
+    assert!(rig.effects().is_holder(impact));
+    let spawned = rig.apply(impact, alice, Some(7), BLAST, Via::Applier, 10);
+    assert_eq!(spawned.outcome(), Some(&Outcome::Spawn));
+    assert_eq!(
+        spawned.spawns,
+        [SpawnRequest {
+            prefab: prefab_key(BLAST),
+            holder: impact,
+            caster: alice,
+            source: Some(7),
+        }]
+    );
+    assert!(spawned.events.is_empty());
+    // It holds what it is given, every player told of it.
+    let marked = rig.apply(impact, alice, None, MARK, Via::Applier, 10);
+    let mark = added(marked.outcome());
+    for session in [1, 2] {
+        assert!(matches!(
+            to(&marked.events, session)[..],
+            [WorldEvent::EffectAdded { holder, effect, .. }] if *holder == impact && *effect == mark
+        ));
+    }
+    // A stat effect's mods go nowhere: its add alone is told. Its duration takes no f7.
+    let hasted = rig.apply(
+        impact,
+        alice,
+        None,
+        "abilities/test/haste",
+        Via::Applier,
+        10,
+    );
+    assert_eq!(to(&hasted.events, 1).len(), 1);
+    let haste_id = added(hasted.outcome());
+    assert_eq!(
+        rig.effects().get(haste_id).unwrap().end,
+        Some(rig.at(1_010))
+    );
+    // The ticks keep it, and end what is due, as on any holder.
+    assert!(rig.tick_effects(500).is_empty());
+    let ended = rig.tick_effects(1_040);
+    assert!(matches!(
+        to(&ended, 1)[..],
+        [WorldEvent::EffectRemoved { effect, .. }] if *effect == haste_id
+    ));
+    assert_eq!(rig.held(impact), [prefab_key(MARK)]);
+    // Its removal drops what it holds, telling nothing, and it holds no more.
+    rig.instance().remove_effect_holder(impact);
+    assert!(rig.effects().is_empty());
+    assert!(!rig.effects().is_holder(impact));
+    assert!(rig.tick_effects(1_100).is_empty());
+    assert_eq!(
+        rig.apply(impact, alice, None, MARK, Via::Applier, 1_200)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::NoHolder))
+    );
+}
+
+// ----- the lifecycle -----
+
+#[test]
+fn a_players_death_ends_its_effects_with_their_removals() {
+    let mut rig = Rig::new([stats(
+        "abilities/test/haste",
+        NEVER,
+        vec![modifier(8, op::ADD, 50.0, "testhaste")],
+        false,
+    )]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let id = added(
+        rig.apply(
+            alice,
+            alice,
+            Some(900),
+            "abilities/test/haste",
+            Via::Applier,
+            0,
+        )
+        .outcome(),
+    );
+    let died = rig.at(50);
+    let player = rig.registry.player_mut(SessionId(1)).unwrap();
+    player.health.now = 0.0;
+    player.death = Some(crate::instance::Death {
+        at: died,
+        allowed: false,
+    });
+    let ended = rig.tick_effects(80);
+    for session in [1, 2] {
+        let told = to(&ended, session);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(matches!(told[0], WorldEvent::EffectRemoved { effect, .. } if *effect == id));
+        assert!(
+            matches!(told[1], WorldEvent::EffectStatsChanged { change, .. } if change.removed.len() == 1)
+        );
+    }
+    assert!(rig.effects().is_empty());
+    // A dead player takes none.
+    assert_eq!(
+        rig.apply(
+            alice,
+            alice,
+            None,
+            "abilities/test/haste",
+            Via::Applier,
+            100
+        )
+        .outcome(),
+        Some(&Outcome::Refused(Refusal::NoHolder))
+    );
+}
+
+#[test]
+fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_without_them() {
+    let mut rig = Rig::new([stats(
+        "abilities/test/haste",
+        NEVER,
+        vec![
+            modifier(8, op::ADD, 50.0, "testhaste"),
+            modifier(2, op::MULTIPLY, 2.0, "testhaste"),
+        ],
+        false,
+    )]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let before = rig.registry.stats(SessionId(1)).unwrap().values();
+    let max = |rig: &Rig| rig.registry.player(SessionId(1)).unwrap().health.max;
+    let unhasted = max(&rig);
+    rig.apply(alice, alice, None, "abilities/test/haste", Via::Applier, 0);
+    assert_ne!(rig.registry.stats(SessionId(1)).unwrap().values(), before);
+    // The doubled maximum health, the health with it.
+    assert!((max(&rig) - 2.0 * unhasted).abs() < 1e-6);
+    rig.registry.player_mut(SessionId(1)).unwrap().health.now = 2.0 * unhasted;
+    rig.registry
+        .create_world(&mut rig.store, "adventure-1", WorldKind::Adventure, Some(7))
+        .unwrap();
+    let decision = rig
+        .registry
+        .request_world_change(
+            &mut rig.store,
+            SessionId(1),
+            &WorldTarget::Name("adventure-1".into()),
+        )
+        .unwrap();
+    let outcome = rig.registry.transfer(&mut rig.store, &decision).unwrap();
+    // The hub's players saw the player go, and no removal.
+    assert!(
+        outcome
+            .departure
+            .events
+            .iter()
+            .all(|out| !matches!(out.event, WorldEvent::EffectRemoved { .. }))
+    );
+    assert!(rig.effects().is_empty());
+    let stats = rig.registry.stats(SessionId(1)).unwrap();
+    assert_eq!(stats.values(), before);
+    // Its health comes within the maximum its stats give without the effect.
+    let health = &rig.registry.player(SessionId(1)).unwrap().health;
+    assert!((health.max - unhasted).abs() < 1e-6);
+    assert!((health.now - unhasted).abs() < 1e-6);
+    assert!(
+        rig.registry
+            .instance(decision.to)
+            .unwrap()
+            .effects()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_class_switch_ends_the_effects_whose_source_is_an_item_of_the_old_bar() {
+    let mut rig = Rig::new([bare(MARK, NEVER), bare("abilities/test/kept", NEVER)]);
+    let alice = rig.join(1);
+    let (old_item, other_item) = (4_001, 4_002);
+    let gone = added(
+        rig.apply(alice, alice, Some(old_item), MARK, Via::Applier, 0)
+            .outcome(),
+    );
+    added(
+        rig.apply(
+            alice,
+            alice,
+            Some(other_item),
+            "abilities/test/kept",
+            Via::Applier,
+            0,
+        )
+        .outcome(),
+    );
+    let ended = rig.instance().end_item_effects(alice, &[old_item]);
+    assert_eq!(
+        to(&ended, 1),
+        [&WorldEvent::EffectRemoved {
+            holder: alice,
+            effect: gone,
+            map: EffectMap::F1,
+        }]
+    );
+    assert_eq!(rig.held(alice), [prefab_key("abilities/test/kept")]);
+}
+
+#[test]
+fn an_effects_events_carry_its_start_on_the_instances_clock_and_its_casters_team() {
+    let mut rig = Rig::new([bare(MARK, 1.0)]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    // A mob's effect on a player: the mob's team; the host turns the start into its world clock.
+    let applied = rig.apply(alice, mob, None, MARK, Via::Hit, 2_500);
+    let WorldEvent::EffectAdded {
+        start,
+        team,
+        next_tick,
+        ..
+    } = to(&applied.events, 1)[0]
+    else {
+        panic!("{:?}", applied.events);
+    };
+    assert_eq!((*start, *team, *next_tick), (rig.at(2_500), MOB_TEAM, None));
+    let id = added(applied.outcome());
+    assert_eq!(rig.effects().get(id).unwrap().start, rig.at(2_500));
+}

@@ -7,10 +7,12 @@
 //! §4.4-§6 and docs/research/s6-content-census.md §4-§5), checked against build 103-455 by the
 //! install tests.
 
+mod abilities;
 mod attacks;
 mod catalog;
 mod class;
 mod class_gear;
+mod effects;
 mod enums;
 mod gems;
 mod items;
@@ -23,17 +25,33 @@ mod palette;
 mod power_rank;
 mod swing;
 
+pub use abilities::{
+    AbilityUse, AbilityUses, FINDER_CLASSES, IGNORED, INLINE_EFFECT_CLASSES, ITEM_COMPONENTS,
+    ITEM_EFFECTS_USE, ItemEffects, KindList, NAMED_MODIFIERS_COMPONENT, NamedModifier, PASSIVE,
+    RUN, RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, Summon,
+    UseKind,
+};
 pub use attacks::{
     ABILITY_PREFABS, BlockAttack, BlockAttacks, DAMAGE_PARAMETERS, DASH_COMPONENT, DamageInfo,
-    EXPLOSION_COMPONENT, MELEE_COMPONENT, MINING_DAMAGE_TYPE, PROJECTILE_COMPONENT,
-    SHOOTER_COMPONENT,
+    DamageParameters, EXPLOSION_COMPONENT, MELEE_COMPONENT, MINING_DAMAGE_TYPE,
+    PROJECTILE_COMPONENT, SHOOTER_COMPONENT,
 };
 pub use catalog::{
-    Appearance, CollectionBonus, Equip, Gear, Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef,
-    Modifier, StatRoll, WeightedStat, item_def,
+    AUGMENT_COMPONENT, Appearance, CollectionBonus, Equip, Gear, Gem, IDENTITY_COMPONENT,
+    ItemCatalog, ItemDef, Modifier, StatRoll, WeightedStat, item_def,
 };
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
+pub use effects::{
+    APPLY_EFFECTS_COMPONENT, AT_SPAWN_COMPONENT, ApplyEffects, AtSpawn, BARE_EFFECT_COMPONENT,
+    DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, EFFECT_COMPONENTS, Effect, EffectBase,
+    EffectDetail, EffectPrefab, Effects, Explosion, FINDER_COMPONENT, Finder, INTERCEPT_COMPONENT,
+    InlineEffect, Intercept, InterceptEntry, MODEL_COMPONENT, Model, Projectile, Reach,
+    SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT,
+    STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Shield, SpawnPrefabs, Spawner,
+    StatEffect, Stun, Swap, TAGS_COMPONENT, TIMED_REMOVAL_COMPONENT, TRANSFORM_COMPONENT,
+    prefab_key,
+};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, item_rarity, item_type, slot_type,
 };

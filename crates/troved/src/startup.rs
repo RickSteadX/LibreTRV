@@ -60,6 +60,7 @@ use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use trove_world::WorldContent;
 use trove_world::adventure::Decorations;
+use trove_world::data::Data;
 use trove_world::dungeons::{FilePieces, Kits, own_lairs};
 use trove_world::worlds::Biome;
 
@@ -573,13 +574,16 @@ pub fn load_hub_entry(
 }
 
 /// Step 6: the mobs an admin's `!spawn` brings into being, born from the install's prefabs
-/// ([`MobCatalog::load`], the mob table [`protocol::mobs`]); `None` on the placeholder content,
-/// which has no prefabs (R11 of docs/refactor.md).
+/// ([`MobCatalog::load`], the roster of `data`, the world content's); `None` on the placeholder
+/// content, which has no prefabs (R11 of docs/refactor.md).
 ///
 /// # Errors
 ///
 /// [`StartupError::Mobs`] when the install cannot be opened.
-pub fn load_mobs(config: &Config) -> Result<Option<Arc<MobCatalog>>, StartupError> {
+pub fn load_mobs(
+    config: &Config,
+    data: &Arc<Data>,
+) -> Result<Option<Arc<MobCatalog>>, StartupError> {
     if config.world.content == ContentSource::Placeholder {
         return Ok(None);
     }
@@ -589,7 +593,7 @@ pub fn load_mobs(config: &Config) -> Result<Option<Arc<MobCatalog>>, StartupErro
             config.install.path.display()
         ))
     })?;
-    Ok(Some(Arc::new(MobCatalog::load(&install, protocol::mobs()))))
+    Ok(Some(Arc::new(MobCatalog::load(&install, data))))
 }
 
 /// Step 6: the decorations the adventure worlds' ground grows, read from the install's
@@ -662,7 +666,7 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
 
 /// The names of the mobs `mobs` can bring into being, for a log line: `none` when it has none.
 fn mob_names(mobs: &MobCatalog) -> String {
-    let names: Vec<&str> = mobs.spawnable().map(|mob| mob.name).collect();
+    let names: Vec<&str> = mobs.spawnable().map(|mob| mob.name.as_str()).collect();
     if names.is_empty() {
         "none".to_owned()
     } else {
@@ -854,14 +858,14 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         Err(StartupError::Placeholder) => None,
         Err(error) => return Err(error),
     };
-    let mobs = load_mobs(config)?;
+    let mobs = load_mobs(config, &content.data)?;
     if let Some(mobs) = &mobs {
         info!(
             mobs = %mob_names(mobs),
             "mobs are born from the install's prefabs: !spawn takes these"
         );
         for (mob, refusal) in mobs.refused() {
-            warn!(mob = mob.name, %refusal, "a mob !spawn cannot bring into being");
+            warn!(mob = mob.name.as_str(), %refusal, "a mob !spawn cannot bring into being");
         }
     }
     let decorations = load_decorations(config)?;
@@ -1226,7 +1230,7 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         let _ = writeln!(report, "map streaming: off (world.map_stream)");
     }
 
-    match load_mobs(&config) {
+    match load_mobs(&config, Data::builtin()) {
         Ok(None) => {
             let _ = writeln!(
                 report,

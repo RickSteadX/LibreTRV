@@ -1,0 +1,471 @@
+//! A mob's modifier sheet: the entries of its stats component's 0x0E field 1 with their keys, as
+//! its players' clients hold them (docs/abilities-plan.md step 4; docs/research/abilities-icemage.md,
+//! "the note" below, section 3.6).
+//!
+//! The sheet holds two kinds of entries under one count, the map's size:
+//!
+//! | Entries | Keys | Form | Who changes them |
+//! |---|---|---|---|
+//! | the walking slow, `npcmovement` | `WALK_SLOW_KEY` | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×`NPC_WALK_SLOW`), its chase (off), its give-up (×`NPC_WALK_SLOW`), a shooter's pace (its own factor or off), a provoking hit (off) |
+//! | a shot's slow | `CAST_SLOW_KEY` | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
+//! | an effect's mods | from `FIRST_EFFECT_KEY` up, fresh for each | the effect's 0x110 or 0x106 mods as its prefab has them, f4 the effect, or the holder when the effect's s1.f9 says so | the effect's add and its end ([`crate::effects`]) |
+//!
+//! The slows are written exactly as troved's `protocol::mob_pace`, `mob_cast` and `mob_state` write
+//! them today (OBSERVED forms, docs/research/s8-mob-motion.md section 3.3 and
+//! docs/research/s8-mob-attacks.md section 8.2), and the sheet follows the events that tell them
+//! (`MobSheet::follow`), as each is made, so that it holds what the players were told; nothing new
+//! goes out for them. An effect's mods change the sheet through `MobSheet::set_effect`, whose
+//! change ([`SheetChange`]) the instance tells every player present
+//! ([`crate::WorldEvent::MobSheetChanged`]): its added entries, its removed keys and the map's size
+//! after it, the slows counted (OBSERVED form: the ice mage's `icemagebasic` and `stuneffect` in
+//! the mobs' 0x0E, note section 3.6).
+//!
+//! Each event that changes the sheet carries the map's size after it, as it stood then: a
+//! [`SheetChange`]'s `size`, and the `size` the follow writes into the two slow events whose
+//! delta writes a count, [`crate::WorldEvent::MobPace`] and [`crate::WorldEvent::MobCast`]
+//! (troved's `mob_state` and its hit's frame write none). An encoder takes each count from its
+//! event, never from the sheet when it encodes: by then a later change of the same tick, a snare's
+//! add after a shooter's pace, has moved the sheet on. troved's encoder of a mob's 0x0E moves onto
+//! the sheet and these sizes with step 8 of the plan; until then it counts the slows alone, which
+//! is the same with no effect on the mob.
+//!
+//! # The mob's speed
+//!
+//! A mob's speed is its kind's, stat 8 `MOB_MOVEMENT_SPEED` × 0.1 = [`super::CHASE_SPEED`], times
+//! the MovementSpeed multipliers of its sheet (INFERRED: the client moves a creature at the speed
+//! its stats and modifiers give it, docs/research/s8-mob-attacks.md section 8.2). The mob's mind
+//! already moves at its kind's speed times its own slows ([`super::WALK_SPEED`] is 6.8 × 0.3, a
+//! shooter's walk 6.8 × its factor, a shot's slow on top), so it takes the effects' part alone,
+//! [`MobSheet::movement_factor`]: the client's recompute of stat 8 (FACT `FUN_1408f35b0`,
+//! [`crate::stats::StatSheet::value`]) over the effects' entries, over the kind's speed. For the
+//! mods of the slows' own stage, the first (flags without 0x40), whose adds, factors and sums
+//! multiply, that gives the same speed as the recompute over the whole sheet. A second stage's add,
+//! a floor, a ceiling or a set does not factor so; for one of those the factor would be the whole
+//! sheet's value over the slows' alone, recomputed at each slow's change too (ours: no effect the
+//! ice mage puts on a mob has one, so the factor here keeps to the first stage's form). With no
+//! effect it is 1 and the mob moves exactly as before.
+
+use std::collections::BTreeMap;
+
+use trove_content::tables::Modifier;
+
+use crate::events::{EntityId, WorldEvent};
+use crate::stats::{STAT_COUNT, Source, StatSheet};
+
+/// The walking slow's key in the map: 0, the activation's (OBSERVED, troved's
+/// `protocol::entities`); a shooter's pace takes it too (ours, as troved writes it).
+pub(crate) const WALK_SLOW_KEY: u64 = 0;
+
+/// A shot's slow's key: 1, the one the official server gave a firefly's first shot (OBSERVED);
+/// later shots take it again (ours, as troved writes it).
+pub(crate) const CAST_SLOW_KEY: u64 = 1;
+
+/// The first key an effect's mod takes; each takes a fresh one above it (ours: the keys name the
+/// entries, and the slows hold theirs).
+pub(crate) const FIRST_EFFECT_KEY: u64 = 2;
+
+/// The walking slow of a mob's activation and give-up: ×0.3 on its movement speed (OBSERVED,
+/// s8-mob-motion section 3.3; [`super::WALK_SPEED`] is [`super::CHASE_SPEED`] × it).
+pub(crate) const NPC_WALK_SLOW: f32 = 0.3;
+
+/// The walking slow's label (OBSERVED).
+pub(crate) const WALK_SLOW_LABEL: &str = "npcmovement";
+
+/// The walking slow's f5 (OBSERVED: 51 in every one; meaning UNKNOWN).
+pub(crate) const WALK_SLOW_FLAGS: i64 = 51;
+
+/// The source of an entry that has none, f4 −1 (OBSERVED: the `npcmovement` slow's).
+pub(crate) const NO_SOURCE: i64 = -1;
+
+/// The stat the slows act on: 8, `MovementSpeed` (OBSERVED in every slow; FACT, the stat names of
+/// `FUN_140873600`).
+pub(crate) const MOVEMENT_SPEED: usize = 8;
+
+/// A mob's stat 8 without modifiers: 68, its chase's 6.8 blocks a second over 0.1 (OBSERVED for
+/// every kind, s8-mob-motion; [`super::CHASE_SPEED`]).
+pub(crate) const MOB_MOVEMENT_SPEED: f32 = 68.0;
+
+/// One entry of a mob's sheet: the modifier and its source entity, f4 (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobModifier {
+    /// The modifier, f0 to f3 and f5 to f8.
+    pub modifier: Modifier,
+    /// Its source, f4, an id's eight bytes as the schema's int64: the effect, the holder, the
+    /// mob's ability, or `NO_SOURCE`.
+    pub source: i64,
+}
+
+/// What a change of a mob's sheet did, for its 0x0E delta.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SheetChange {
+    /// The entries added, in key order.
+    pub added: Vec<(u64, MobModifier)>,
+    /// The keys removed, in key order.
+    pub removed: Vec<u64>,
+    /// How many entries the sheet holds after the change, the map's count.
+    pub size: usize,
+}
+
+impl SheetChange {
+    /// Whether nothing changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// A mob's modifier sheet (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobSheet {
+    entries: BTreeMap<u64, MobModifier>,
+    /// The keys each effect's mods hold.
+    effects: BTreeMap<EntityId, Vec<u64>>,
+    next_key: u64,
+}
+
+impl Default for MobSheet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A slow of `factor` on stat 8: op 4, Multiply, as every slow is written (OBSERVED).
+fn slow(factor: f32, label: &str, flags: i64) -> Modifier {
+    Modifier {
+        stat: MOVEMENT_SPEED as i64,
+        op: crate::stats::op::MULTIPLY,
+        amount: factor,
+        label: label.to_owned(),
+        flags,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    }
+}
+
+impl MobSheet {
+    /// A newborn mob's sheet: its activation's walking slow, ×`NPC_WALK_SLOW` (OBSERVED: the
+    /// activation troved sends holds it, module docs).
+    #[must_use]
+    pub fn new() -> Self {
+        let mut sheet = Self {
+            entries: BTreeMap::new(),
+            effects: BTreeMap::new(),
+            next_key: FIRST_EFFECT_KEY,
+        };
+        sheet.walk(Some(NPC_WALK_SLOW));
+        sheet
+    }
+
+    /// The entries, by key.
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<u64, MobModifier> {
+        &self.entries
+    }
+
+    /// How many entries it holds, the map's count.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether it holds none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The keys the effect `effect`'s mods hold, in key order; empty for an effect with none here.
+    #[must_use]
+    pub fn effect_keys(&self, effect: EntityId) -> &[u64] {
+        self.effects.get(&effect).map_or(&[], Vec::as_slice)
+    }
+
+    /// How many entries it would hold with the effects' mods it holds and the slows `walking` and
+    /// `casting` on: the count a player who comes later is told with the slows, one by one
+    /// ([`crate::Registry::show_mobs`]).
+    #[must_use]
+    pub fn size_with(&self, walking: bool, casting: bool) -> usize {
+        self.effects.values().map(Vec::len).sum::<usize>()
+            + usize::from(walking)
+            + usize::from(casting)
+    }
+
+    /// The walking slow at `factor`, or off.
+    fn walk(&mut self, factor: Option<f32>) {
+        match factor {
+            Some(factor) => {
+                self.entries.insert(
+                    WALK_SLOW_KEY,
+                    MobModifier {
+                        modifier: slow(factor, WALK_SLOW_LABEL, WALK_SLOW_FLAGS),
+                        source: NO_SOURCE,
+                    },
+                );
+            }
+            None => {
+                self.entries.remove(&WALK_SLOW_KEY);
+            }
+        }
+    }
+
+    /// A shot's slow at `factor` from the mob's ability `ability`, or off.
+    fn cast(&mut self, factor: Option<f32>, ability: EntityId) {
+        match factor {
+            Some(factor) => {
+                self.entries.insert(
+                    CAST_SLOW_KEY,
+                    MobModifier {
+                        modifier: slow(factor, "", Modifier::DEFAULT_FLAGS),
+                        // The id's eight bytes as they are.
+                        source: ability.0 as i64,
+                    },
+                );
+            }
+            None => {
+                self.entries.remove(&CAST_SLOW_KEY);
+            }
+        }
+    }
+
+    /// Follows `event`, one the players are told about this mob, for the slows it changes (module
+    /// docs): a chase's state and a provoking hit take the walking slow off, a give-up's puts it
+    /// on at `NPC_WALK_SLOW`, a shooter's pace and shot set theirs, and these two take the sheet's
+    /// size after them into their `size`. Any other event changes nothing, and nothing is told:
+    /// the event itself carries the change to the players.
+    pub(crate) fn follow(&mut self, event: &mut WorldEvent) {
+        match event {
+            WorldEvent::MobState { state, .. } => match state {
+                crate::mobs::MobState::Chase { .. } => self.walk(None),
+                crate::mobs::MobState::GiveUp => self.walk(Some(NPC_WALK_SLOW)),
+                crate::mobs::MobState::Idle | crate::mobs::MobState::Dead => {}
+            },
+            WorldEvent::MobHit { provoked: true, .. } => self.walk(None),
+            WorldEvent::MobPace { slow, size, .. } => {
+                self.walk(*slow);
+                *size = self.len();
+            }
+            WorldEvent::MobCast {
+                ability,
+                slow,
+                size,
+                ..
+            } => {
+                self.cast(*slow, *ability);
+                *size = self.len();
+            }
+            _ => {}
+        }
+    }
+
+    /// Replaces the effect `effect`'s mods with `mods`, each under a fresh key (none removes
+    /// them): what changed, with the map's size after it.
+    pub(crate) fn set_effect(&mut self, effect: EntityId, mods: Vec<MobModifier>) -> SheetChange {
+        let removed = self.effects.remove(&effect).unwrap_or_default();
+        for key in &removed {
+            self.entries.remove(key);
+        }
+        let mut added = Vec::with_capacity(mods.len());
+        for entry in mods {
+            let key = self.next_key;
+            self.next_key += 1;
+            self.entries.insert(key, entry.clone());
+            added.push((key, entry));
+        }
+        if !added.is_empty() {
+            self.effects
+                .insert(effect, added.iter().map(|(key, _)| *key).collect());
+        }
+        SheetChange {
+            added,
+            removed,
+            size: self.entries.len(),
+        }
+    }
+
+    /// The factor the effects' mods put on the mob's speed (module docs): stat 8 as the client
+    /// recomputes it over `MOB_MOVEMENT_SPEED` with the effects' entries alone, over
+    /// `MOB_MOVEMENT_SPEED`; 1 with none, never below 0.
+    #[must_use]
+    pub fn movement_factor(&self) -> f32 {
+        if self.effects.is_empty() {
+            return 1.0;
+        }
+        let mut base = [0.0; STAT_COUNT];
+        base[MOVEMENT_SPEED] = MOB_MOVEMENT_SPEED;
+        let mut stats = StatSheet::new(base);
+        for (effect, keys) in &self.effects {
+            let mods = keys
+                .iter()
+                .filter_map(|key| self.entries.get(key))
+                .map(|entry| entry.modifier.clone())
+                .collect();
+            stats.set(Source::Effect(effect.0), mods);
+        }
+        let factor = stats.value(MOVEMENT_SPEED) / MOB_MOVEMENT_SPEED;
+        if factor.is_finite() {
+            factor.max(0.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::HitKind;
+    use crate::mobs::MobState;
+
+    const MOB: EntityId = EntityId(7_001);
+    const ABILITY: EntityId = EntityId(7_002);
+
+    /// A made-up snare's entry: MovementSpeed × `factor`, labelled, with the holder as source.
+    fn snare(factor: f32) -> MobModifier {
+        MobModifier {
+            modifier: slow(factor, "testsnare", Modifier::DEFAULT_FLAGS),
+            source: MOB.0 as i64,
+        }
+    }
+
+    fn pace(slow: Option<f32>, casting: bool) -> WorldEvent {
+        WorldEvent::MobPace {
+            mob: MOB,
+            slow,
+            casting,
+            size: 0,
+        }
+    }
+
+    fn cast(slow: Option<f32>, walking: bool) -> WorldEvent {
+        WorldEvent::MobCast {
+            mob: MOB,
+            ability: ABILITY,
+            slow,
+            walking,
+            size: 0,
+        }
+    }
+
+    /// The size `event` carries, a slow's.
+    fn size(event: &WorldEvent) -> usize {
+        match event {
+            WorldEvent::MobPace { size, .. } | WorldEvent::MobCast { size, .. } => *size,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A player's hit on the mob, `provoked` or not.
+    fn hit(provoked: bool) -> WorldEvent {
+        WorldEvent::MobHit {
+            mob: MOB,
+            attacker: EntityId(9),
+            kind: HitKind::Ability,
+            health_after: 1.0,
+            died: false,
+            provoked,
+            amount: 1.0,
+            critical: false,
+            yaw: 0.0,
+            stopped: None,
+            form: crate::combat::HitForm::Direct,
+        }
+    }
+
+    #[test]
+    fn a_newborn_sheet_holds_the_activations_walking_slow_under_key_0() {
+        let sheet = MobSheet::new();
+        assert_eq!(sheet.len(), 1);
+        let walk = &sheet.entries()[&WALK_SLOW_KEY];
+        assert_eq!(walk.modifier.amount, NPC_WALK_SLOW);
+        assert_eq!(walk.modifier.label, WALK_SLOW_LABEL);
+        assert_eq!(walk.modifier.flags, WALK_SLOW_FLAGS);
+        assert_eq!(walk.source, NO_SOURCE);
+        assert_eq!(sheet.movement_factor(), 1.0);
+    }
+
+    #[test]
+    fn the_sheet_follows_the_slows_the_players_are_told() {
+        let mut sheet = MobSheet::new();
+        sheet.follow(&mut WorldEvent::MobState {
+            mob: MOB,
+            state: MobState::Chase {
+                target: EntityId(9),
+            },
+        });
+        assert!(sheet.is_empty());
+        let mut paced = pace(Some(0.4), false);
+        sheet.follow(&mut paced);
+        assert_eq!(size(&paced), 1);
+        let mut shot = cast(Some(0.6), true);
+        sheet.follow(&mut shot);
+        assert_eq!(size(&shot), 2);
+        assert_eq!(sheet.len(), 2);
+        assert_eq!(sheet.entries()[&WALK_SLOW_KEY].modifier.amount, 0.4);
+        let cast_slow = &sheet.entries()[&CAST_SLOW_KEY];
+        assert_eq!(cast_slow.source, ABILITY.0 as i64);
+        assert!(cast_slow.modifier.label.is_empty());
+        let mut over = cast(None, true);
+        sheet.follow(&mut over);
+        assert_eq!(size(&over), 1);
+        sheet.follow(&mut WorldEvent::MobState {
+            mob: MOB,
+            state: MobState::GiveUp,
+        });
+        assert_eq!(sheet.len(), 1);
+        assert_eq!(
+            sheet.entries()[&WALK_SLOW_KEY].modifier.amount,
+            NPC_WALK_SLOW
+        );
+        // The slows are no effect's: the speed's factor stays 1.
+        assert_eq!(sheet.movement_factor(), 1.0);
+    }
+
+    #[test]
+    fn a_provoking_hit_takes_the_walking_slow_off_and_another_hit_leaves_it() {
+        let mut sheet = MobSheet::new();
+        sheet.follow(&mut hit(false));
+        assert!(sheet.entries().contains_key(&WALK_SLOW_KEY));
+        sheet.follow(&mut hit(true));
+        assert!(!sheet.entries().contains_key(&WALK_SLOW_KEY));
+        assert!(sheet.is_empty());
+    }
+
+    #[test]
+    fn a_slows_size_counts_the_effects_mods_on_the_sheet_then() {
+        let mut sheet = MobSheet::new();
+        sheet.set_effect(EntityId(50), vec![snare(0.5), snare(0.9)]);
+        let mut shot = cast(Some(0.6), true);
+        sheet.follow(&mut shot);
+        assert_eq!(size(&shot), 4);
+        assert_eq!(sheet.size_with(true, true), 4);
+        assert_eq!(sheet.size_with(false, false), 2);
+        // The snare's end changes the sheet, not the size the shot was told with.
+        sheet.set_effect(EntityId(50), Vec::new());
+        assert_eq!(size(&shot), 4);
+        let mut paced = pace(None, true);
+        sheet.follow(&mut paced);
+        assert_eq!(size(&paced), 1);
+    }
+
+    #[test]
+    fn an_effects_mods_take_fresh_keys_above_the_slows_and_count_with_them() {
+        let mut sheet = MobSheet::new();
+        sheet.follow(&mut cast(Some(0.6), true));
+        let added = sheet.set_effect(EntityId(50), vec![snare(0.5)]);
+        assert_eq!(added.added.len(), 1);
+        assert_eq!(added.added[0].0, FIRST_EFFECT_KEY);
+        assert!(added.removed.is_empty());
+        assert_eq!(added.size, 3);
+        assert_eq!(sheet.effect_keys(EntityId(50)), [FIRST_EFFECT_KEY]);
+        assert!((sheet.movement_factor() - 0.5).abs() < 1e-6);
+        // A second effect multiplies in; the first's end takes its key alone away.
+        sheet.set_effect(EntityId(51), vec![snare(0.5)]);
+        assert!((sheet.movement_factor() - 0.25).abs() < 1e-6);
+        let gone = sheet.set_effect(EntityId(50), Vec::new());
+        assert_eq!(gone.removed, [FIRST_EFFECT_KEY]);
+        assert!(gone.added.is_empty());
+        assert_eq!(gone.size, 3);
+        assert!((sheet.movement_factor() - 0.5).abs() < 1e-6);
+    }
+}

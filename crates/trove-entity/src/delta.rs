@@ -7,7 +7,7 @@
 //! [`UpdateBuilder`] frames bodies and deltas into the run an update carries.
 
 use trove_content::binfab::{self, DeltaEntry, Field, Object, Value};
-use trove_content::varint::write_uleb;
+use trove_content::varint::{write_uleb, zigzag};
 
 use crate::body::{
     Body, BuildError, Payloads, Val, check, check_elements, check_value, element_tag, tree,
@@ -43,13 +43,14 @@ const OBSERVED: [(u64, usize, u64); 4] = [
 /// A field the delta leaves out keeps the client's value, and so does every element and entry of
 /// a vector or map the delta does not name (FACT, the readers of
 /// docs/research/protocol-map/encoding.md section 3.1). Beside whole values, which it writes as
-/// [`Body`] does ([`Delta::set`]), a delta changes a vector by index ([`Delta::set_index`]) and an
+/// [`Body`] does ([`Delta::set`]), a delta changes a vector by index ([`Delta::set_index`]), an
 /// int-keyed map by key ([`Delta::insert_entry`], [`Delta::patch_entry`],
-/// [`Delta::remove_entry`]). It is checked against the [`Schema`] as [`Body`] is: a field the
-/// component does not have, a field that never travels, a value whose kind the field's type
-/// cannot take and a change the field's container cannot take are build errors. The one way past
-/// the never-sent flag is [`Delta::set_observed`], for the two such fields troved sends after the
-/// official server (F2 of docs/refactor.md).
+/// [`Delta::remove_entry`]) and a string-keyed map by name ([`Delta::insert_named_entry`],
+/// [`Delta::patch_named_entry`], [`Delta::remove_named_entry`]). It is checked against the
+/// [`Schema`] as [`Body`] is: a field the component does not have, a field that never travels, a
+/// value whose kind the field's type cannot take and a change the field's container cannot take
+/// are build errors. The one way past the never-sent flag is [`Delta::set_observed`], for the two
+/// such fields troved sends after the official server (F2 of docs/refactor.md).
 ///
 /// [`Delta::encode`] leaves out the reset or clear of a container that changes in part. A
 /// vector's element tag carries its count after the change, which the client resizes it to
@@ -57,6 +58,14 @@ const OBSERVED: [(u64, usize, u64); 4] = [
 /// server wrote the map's size after the change there (OBSERVED in the AI state patches,
 /// docs/research/s8-mob-motion.md section 3.3; INFERRED meaning, R2 of docs/refactor.md), and so
 /// does a delta ([`Delta::map_count`]).
+///
+/// A `map` changes in the token form, `(key << 3) | op` (wire 39). A `bigmap` changes in the
+/// op-byte form, an op byte and then the zigzag key (wire 55), and a `stringmap` in the op-byte
+/// form with the name as its key (wire 63): the client reads a bigmap in both forms (FACT,
+/// `FUN_14091c730`, `FUN_14091c600`; encoding.md section 3.1), and the official server changed
+/// the effects bigmaps of 0x102 in the op-byte form and the cooldowns stringmap of 0x112 in its
+/// own (OBSERVED, every such update on the ice mage's world connection of the hub-world golden,
+/// docs/research/abilities-icemage.md sections 3.5 and 3.6).
 #[derive(Debug, Clone)]
 pub struct Delta {
     wire: u64,
@@ -76,6 +85,12 @@ enum Edit {
     Entries {
         count: Option<u64>,
         items: Vec<(u64, Entry)>,
+    },
+    /// Entries of a string-keyed map by name, and the map's count after the change where
+    /// [`Delta::map_count`] gives it.
+    Named {
+        count: Option<u64>,
+        items: Vec<(String, Entry)>,
     },
 }
 
@@ -241,34 +256,75 @@ impl Delta {
         self.entry(num, key, Entry::Remove)
     }
 
+    /// Inserts entry `name` of the string-keyed map `num` (op 1): a fresh entry at the client's
+    /// defaults, then the value read into it. The field is the one `stringmap` `num` of the
+    /// component's sections; a later change of the same name replaces this one.
+    pub fn insert_named_entry(
+        &mut self,
+        num: u64,
+        name: &str,
+        value: Val,
+    ) -> Result<&mut Self, BuildError> {
+        self.named(num, name, Entry::Insert(value))
+    }
+
+    /// Patches entry `name` of the string-keyed map `num` (op 2): the value is read into the entry
+    /// the client holds, which it creates if missing, so an object may be partial. The field is
+    /// found as [`Delta::insert_named_entry`] finds it.
+    pub fn patch_named_entry(
+        &mut self,
+        num: u64,
+        name: &str,
+        value: Val,
+    ) -> Result<&mut Self, BuildError> {
+        self.named(num, name, Entry::Patch(value))
+    }
+
+    /// Removes entry `name` of the string-keyed map `num` (op 3). The field is found as
+    /// [`Delta::insert_named_entry`] finds it.
+    pub fn remove_named_entry(&mut self, num: u64, name: &str) -> Result<&mut Self, BuildError> {
+        self.named(num, name, Entry::Remove)
+    }
+
     /// The count the element tag of the map `num` carries: the map's size after the change, as
     /// the official server wrote it ([`Delta`]). Without it the count is the number of entries
     /// the delta inserts or patches, the size when the delta names every entry the map then holds
     /// (a stat modifier added to an empty map, a mob's states at its birth, the last modifier
     /// removed); a delta that leaves entries out gives it (the AI state patches name one or two
-    /// of a mob's four states). The field is found as [`Delta::insert_entry`] finds it.
+    /// of a mob's four states). The field is the one map `num` of the component's sections,
+    /// int-keyed or string-keyed.
     pub fn map_count(&mut self, num: u64, count: u64) -> Result<&mut Self, BuildError> {
-        let (section, field) = self.section_of(num, is_int_map, "a map count")?;
+        let (section, field) = self.section_of(num, is_map, "a map count")?;
         let at = self.at();
         sent(field, &at)?;
-        if let Some(edit) = self.slot(section, num) {
-            let Edit::Entries { count: slot, .. } = edit else {
+        let named = field.kind == FieldType::Stringmap;
+        match self.slot(section, num) {
+            Some(Edit::Entries { count: slot, .. } | Edit::Named { count: slot, .. }) => {
+                *slot = Some(count);
+            }
+            Some(_) => {
                 return Err(BuildError::BadDelta {
                     at,
                     num,
                     why: "the field holds another form of change",
                 });
-            };
-            *slot = Some(count);
-        } else {
-            self.put(
+            }
+            None if named => self.put(
+                section,
+                num,
+                Edit::Named {
+                    count: Some(count),
+                    items: Vec::new(),
+                },
+            ),
+            None => self.put(
                 section,
                 num,
                 Edit::Entries {
                     count: Some(count),
                     items: Vec::new(),
                 },
-            );
+            ),
         }
         Ok(self)
     }
@@ -383,6 +439,32 @@ impl Delta {
         Ok(self)
     }
 
+    /// Changes entry `name` of the one string-keyed map `num`, replacing an earlier change of the
+    /// name.
+    fn named(&mut self, num: u64, name: &str, entry: Entry) -> Result<&mut Self, BuildError> {
+        let (section, field) = self.section_of(num, is_string_map, "a named map entry")?;
+        let at = self.at();
+        sent(field, &at)?;
+        let (count, mut items) = match self.slot(section, num) {
+            None => (None, Vec::new()),
+            Some(Edit::Named { count, items }) => (*count, items.clone()),
+            Some(_) => {
+                return Err(BuildError::BadDelta {
+                    at,
+                    num,
+                    why: "the field holds another form of change",
+                });
+            }
+        };
+        match items.iter_mut().find(|(k, _)| k == name) {
+            Some(item) => item.1 = entry,
+            None => items.push((name.to_owned(), entry)),
+        }
+        check_elements(field, items.iter().filter_map(|(_, e)| e.value()), &at)?;
+        self.put(section, num, Edit::Named { count, items });
+        Ok(self)
+    }
+
     /// The one section whose field `num` is of a type `fits` takes, with the field: no such
     /// section is [`BuildError::NoSuchField`], or [`BuildError::WrongType`] (the change being
     /// `got`) when a section has field `num` of another type; more than one is
@@ -455,6 +537,7 @@ impl Edit {
             Self::Whole(value) => vec![value],
             Self::Elements { items, .. } => items.iter().map(|(_, value)| value).collect(),
             Self::Entries { items, .. } => items.iter().filter_map(|(_, e)| e.value()).collect(),
+            Self::Named { items, .. } => items.iter().filter_map(|(_, e)| e.value()).collect(),
         }
     }
 
@@ -480,7 +563,36 @@ impl Edit {
                 let mut items: Vec<&(u64, Entry)> = items.iter().collect();
                 items.sort_by_key(|(key, _)| *key);
                 let named = items.iter().filter(|(_, e)| e.value().is_some()).count();
-                Value::MapDelta {
+                let count = count.unwrap_or(named as u64);
+                let element =
+                    element_tag(items.iter().find_map(|(_, e)| e.value()), expect, payloads);
+                let change = |entry| entry_tree(entry, Expect::element(expect.element), payloads);
+                if expect.kind == Some(FieldType::Bigmap) {
+                    // The op-byte form, its key the zigzag of the 64-bit key ([`Delta`]).
+                    Value::IntMapDelta {
+                        count,
+                        element,
+                        entries: items
+                            .into_iter()
+                            .map(|(key, entry)| (zigzag(*key as i64), change(entry)))
+                            .collect(),
+                    }
+                } else {
+                    Value::MapDelta {
+                        count,
+                        element,
+                        entries: items
+                            .into_iter()
+                            .map(|(key, entry)| (*key, change(entry)))
+                            .collect(),
+                    }
+                }
+            }
+            Self::Named { count, items } => {
+                let mut items: Vec<&(String, Entry)> = items.iter().collect();
+                items.sort_by(|(a, _), (b, _)| a.cmp(b));
+                let named = items.iter().filter(|(_, e)| e.value().is_some()).count();
+                Value::StringMapDelta {
                     count: count.unwrap_or(named as u64),
                     element: element_tag(
                         items.iter().find_map(|(_, e)| e.value()),
@@ -489,22 +601,26 @@ impl Edit {
                     ),
                     entries: items
                         .into_iter()
-                        .map(|(key, entry)| {
-                            let change = match entry {
-                                Entry::Insert(value) => {
-                                    DeltaEntry::Replace(tree(value, element, payloads))
-                                }
-                                Entry::Patch(value) => {
-                                    DeltaEntry::Update(tree(value, element, payloads))
-                                }
-                                Entry::Remove => DeltaEntry::Remove,
-                            };
-                            (*key, change)
+                        .map(|(name, entry)| {
+                            (name.as_bytes(), entry_tree(entry, element, payloads))
                         })
                         .collect(),
                 }
             }
         }
+    }
+}
+
+/// A map entry's change as the binfab tree, its value read as `element`.
+fn entry_tree<'a>(
+    entry: &'a Entry,
+    element: Expect<'_>,
+    payloads: &'a Payloads<'_>,
+) -> DeltaEntry<'a> {
+    match entry {
+        Entry::Insert(value) => DeltaEntry::Replace(tree(value, element, payloads)),
+        Entry::Patch(value) => DeltaEntry::Update(tree(value, element, payloads)),
+        Entry::Remove => DeltaEntry::Remove,
     }
 }
 
@@ -528,9 +644,19 @@ fn is_vector(kind: FieldType) -> bool {
 }
 
 /// Whether a field of this type is an int-keyed map, whose entries a delta changes (a `bigmap` in
-/// the map form, as [`Body`] writes it).
+/// the op-byte form, [`Delta`]).
 fn is_int_map(kind: FieldType) -> bool {
     matches!(kind, FieldType::Map | FieldType::Bigmap)
+}
+
+/// Whether a field of this type is a string-keyed map, whose entries a delta changes by name.
+fn is_string_map(kind: FieldType) -> bool {
+    kind == FieldType::Stringmap
+}
+
+/// Whether a field of this type is a map of either key, whose count [`Delta::map_count`] sets.
+fn is_map(kind: FieldType) -> bool {
+    is_int_map(kind) || is_string_map(kind)
 }
 
 /// A run of components as `WORLD_ENTITY_UPDATE` field 1 and a form-A spawn's field 1 carry it,
@@ -587,7 +713,7 @@ impl UpdateBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Change, ComponentView, EntityBuilder, Note, Obj, Patch, UpdateView};
+    use crate::{Change, ComponentView, EntityBuilder, NamedPatch, Note, Obj, Patch, UpdateView};
     use trove_content::varint;
 
     // The delta forms troved sent as byte constants before step 2.3 of docs/refactor.md, as
@@ -1210,5 +1336,144 @@ mod tests {
             Some(vec![(0, Change::Update(Val::Int(9)))])
         );
         assert_eq!(UpdateBuilder::new().bytes(), []);
+    }
+
+    #[test]
+    fn a_bigmap_changes_in_the_op_byte_form_and_reads_back() {
+        // 0x102 f1, the holder's second effect map: an effect added as a prefab reference, one
+        // patched in place, one removed, two held after the change (made-up ids and paths).
+        let mut effect = Body::new(0x110).unwrap();
+        effect.set_in(0, 0, Val::I64(70)).unwrap();
+        let added = Obj::new().with(
+            0,
+            Val::prefab_with(
+                "abilities/zq/made_up_snare",
+                300,
+                vec![(0x110, effect.encode())],
+            ),
+        );
+        let patched = Obj::new().with(
+            0,
+            Val::Patch {
+                changes: vec![(0x110, effect.encode())],
+            },
+        );
+        let mut delta = Delta::new(0x102).unwrap();
+        delta
+            .insert_entry(1, 300, Val::Obj(added.clone()))
+            .unwrap()
+            .patch_entry(1, 301, Val::Obj(patched.clone()))
+            .unwrap()
+            .remove_entry(1, 302)
+            .unwrap()
+            .map_count(1, 2)
+            .unwrap();
+        let bytes = delta.encode();
+        // Field 1 on wire 55 (`ee 01`), the element tag of two objects (`ae 02`), then op 1 and the
+        // zigzag key 300 (`01 d8 04`).
+        assert_eq!(bytes[..7], [0xee, 0x01, 0xae, 0x02, 0x01, 0xd8, 0x04]);
+        let doc = binfab::parse_sections_delta(&bytes);
+        assert!(doc.is_complete(), "{:?}", doc.failure);
+        let Some(Value::IntMapDelta { entries, .. }) = doc.sections[0].get(1) else {
+            panic!("not the op-byte form: {:?}", doc.sections[0].get(1));
+        };
+        assert_eq!(
+            entries.iter().map(|(_, e)| e.op()).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        // And the reader takes it back, keys and all.
+        let view = read(0x102, &bytes);
+        assert_eq!(view.notes(), []);
+        let patch = view.patch(0, 1).unwrap();
+        assert_eq!(patch.count, 2);
+        assert_eq!(patch.removed, [302]);
+        assert_eq!(
+            patch.entries,
+            [
+                (300, Change::Replace(Val::Obj(added))),
+                (301, Change::Update(Val::Obj(patched)))
+            ]
+        );
+        // A map keeps the token form: 0x0E f1 as before.
+        let mut on = Delta::new(wires::STATS).unwrap();
+        on.insert_entry(1, 0, Val::Obj(slow())).unwrap();
+        assert_eq!(on.encode(), SLOW_ON);
+    }
+
+    #[test]
+    fn a_stringmap_changes_by_name_and_reads_back() {
+        // 0x112 f2, the cooldowns by item path: one started whole, one patched, one removed,
+        // two held after the change (made-up paths and values).
+        let entry = Obj::new()
+            .with(0, Val::Str("abilities/zq/made_up_bolt".into()))
+            .with(2, Val::F64(2.5))
+            .with(5, Val::F64(2.25))
+            .with(6, Val::Int(0))
+            .with(7, Val::Int(1));
+        let remaining = Obj::new().with(5, Val::F64(1.5));
+        let mut delta = Delta::new(0x112).unwrap();
+        delta
+            .insert_named_entry(2, "abilities/zq/made_up_bolt", Val::Obj(entry.clone()))
+            .unwrap()
+            .patch_named_entry(2, "abilities/zq/made_up_ward", Val::Obj(remaining.clone()))
+            .unwrap()
+            .remove_named_entry(2, "abilities/zq/made_up_dash")
+            .unwrap()
+            .map_count(2, 2)
+            .unwrap();
+        let bytes = delta.encode();
+        let doc = binfab::parse_sections_delta(&bytes);
+        assert!(doc.is_complete(), "{:?}", doc.failure);
+        let Some(Value::StringMapDelta { count, entries, .. }) = doc.sections[0].get(2) else {
+            panic!("not a string map delta: {:?}", doc.sections[0].get(2));
+        };
+        assert_eq!(*count, 2);
+        // In the order of their names.
+        assert_eq!(
+            entries.iter().map(|(_, e)| e.op()).collect::<Vec<_>>(),
+            [1, 3, 2]
+        );
+        let view = read(0x112, &bytes);
+        assert_eq!(view.notes(), []);
+        assert_eq!(view.patch(0, 2), None, "names are no int keys");
+        assert_eq!(
+            view.named_patch(0, 2),
+            Some(NamedPatch {
+                count: 2,
+                entries: vec![
+                    (
+                        "abilities/zq/made_up_bolt".into(),
+                        Change::Replace(Val::Obj(entry))
+                    ),
+                    (
+                        "abilities/zq/made_up_ward".into(),
+                        Change::Update(Val::Obj(remaining))
+                    ),
+                ],
+                removed: vec!["abilities/zq/made_up_dash".into()],
+            })
+        );
+        // Named entries only where the map is string-keyed, and a count only on a map.
+        let mut stats = Delta::new(wires::STATS).unwrap();
+        assert!(matches!(
+            stats.insert_named_entry(1, "x", Val::Obj(slow())),
+            Err(BuildError::WrongType { num: 1, .. })
+        ));
+        assert!(matches!(
+            Delta::new(wires::HEALTH).unwrap().map_count(22, 1),
+            Err(BuildError::WrongType { num: 22, .. })
+        ));
+        let mut cooldowns = Delta::new(0x112).unwrap();
+        assert!(matches!(
+            cooldowns.insert_entry(2, 0, Val::Obj(Obj::new())),
+            Err(BuildError::WrongType { num: 2, .. })
+        ));
+        // A count alone: the last cooldown removed elsewhere.
+        cooldowns.map_count(2, 0).unwrap();
+        let bytes = cooldowns.encode();
+        assert_eq!(
+            read(0x112, &bytes).named_patch(0, 2).map(|p| p.count),
+            Some(0)
+        );
     }
 }

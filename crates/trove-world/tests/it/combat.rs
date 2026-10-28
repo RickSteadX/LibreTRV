@@ -19,7 +19,7 @@ use trove_world::{
     WorldEvent,
 };
 
-use crate::common::{Harness, SURFACE, install_root, recipients, server, to};
+use crate::common::{Harness, SURFACE, firefly_attack, install_root, recipients, server, to};
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
 const HEALTH: f64 = 1100.0;
@@ -235,6 +235,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
             amount,
             critical,
             killed,
+            ..
         },
     ] = to(&hit.events, 3)[..]
     else {
@@ -386,6 +387,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
                 amount,
                 critical,
                 killed,
+                ..
             } = event
             {
                 assert_eq!((victim, attacker, kind), (EntityId(1), mob, HitKind::Mob));
@@ -637,14 +639,14 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
 
 #[test]
 fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
+    use trove_world::MobAttack;
     use trove_world::mobs::{AIM_HEIGHT, BULLET_REACH};
-    use trove_world::{MobAttack, Ranged};
 
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
     let mob = t
         .registry
         .spawn_mobs(SessionId(1), firefly, 1, start)
@@ -678,7 +680,7 @@ fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
                 } if shot.is_none() => {
                     assert_eq!((by, kind.as_str()), (mob, "firefly"));
                     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    assert!((speed - Ranged::FIREFLY.speed).abs() < 1e-3);
+                    assert!((speed - firefly_attack().speed).abs() < 1e-3);
                     shot = Some((bullet, now));
                     flying = Some((position, velocity));
                 }
@@ -705,7 +707,7 @@ fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
     let (bullet, shot_at) = shot.expect("a shot within 5 s");
     let hit_at = hit.expect("its hit");
     // Within its range of 12 blocks at 45 blocks/s, give or take a tick.
-    let flight = Duration::from_secs_f32(Ranged::FIREFLY.range / Ranged::FIREFLY.speed) + TICK;
+    let flight = Duration::from_secs_f32(firefly_attack().range / firefly_attack().speed) + TICK;
     assert!(hit_at - shot_at <= flight, "{:?}", hit_at - shot_at);
     assert_eq!(gone, Some(hit_at + TICK), "gone the tick after its hit");
     let (last, told_at) = stopped.expect("its last velocity");
@@ -741,13 +743,13 @@ fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
 
 #[test]
 fn a_bullet_that_misses_flies_its_time_out() {
-    use trove_world::{MobAttack, Ranged};
+    use trove_world::MobAttack;
 
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    let firefly = MobSeed::new("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
     t.registry
         .spawn_mobs(SessionId(1), firefly, 1, start)
         .unwrap();
@@ -784,21 +786,21 @@ fn a_bullet_that_misses_flies_its_time_out() {
     let gone_at = gone.expect("gone");
     let flown = gone_at - shot_at;
     assert!(
-        flown >= Ranged::FIREFLY.flight && flown <= Ranged::FIREFLY.flight + TICK * 2,
+        flown >= firefly_attack().flight && flown <= firefly_attack().flight + TICK * 2,
         "{flown:?}"
     );
 }
 
 #[test]
 fn a_bullet_flies_on_after_its_mob_is_gone() {
-    use trove_world::{MobAttack, Ranged};
+    use trove_world::MobAttack;
 
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
     // A firefly one blow kills.
-    let firefly = MobSeed::new("firefly", 1.0).with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+    let firefly = MobSeed::new("firefly", 1.0).with_attack(MobAttack::Ranged(firefly_attack()));
     t.registry
         .spawn_mobs(SessionId(1), firefly, 1, start)
         .unwrap();

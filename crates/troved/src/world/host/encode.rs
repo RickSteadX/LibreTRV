@@ -29,7 +29,7 @@
 //! | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]) | world, reliable | OBSERVED (section 4.1) |
 //! | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1); the states FACT and OBSERVED (`mob_locomotion`) |
 //! | `MobPosition` | the transform with position, velocity and facing ([`protocol::mob_position`]) | world, lossy | OBSERVED |
-//! | `MobShot` | the bullet's form-A `WORLD_SPAWN_ENTITY` with the shooter in field 6 ([`protocol::bullet_spawn`]): its prefab and lifetime the mob table's ([`protocol::Shot`]), the world's time from its clock ([`WorldHost::world_time`]), facing its way | world, reliable | OBSERVED form (every mob bullet of S1, s8-mob-attacks section 8.2) |
+//! | `MobShot` | the bullet's form-A `WORLD_SPAWN_ENTITY` with the shooter in field 6 ([`protocol::bullet_spawn`]): its prefab and lifetime the data's shot (data/mobs.yaml, `trove_world::data::Shot`), the world's time from its clock ([`WorldHost::world_time`]), facing its way | world, reliable | OBSERVED form (every mob bullet of S1, s8-mob-attacks section 8.2) |
 //! | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets) |
 //! | `BulletGone` | `WORLD_ENTITY_POSITION` with the bullet's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (the bullet that hit, removed in the next frame, 5 of 5) |
 //! | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
@@ -72,6 +72,8 @@
 //! Cornerstones are reachable as domain operations ([`WorldHost::place_cornerstone`] and the
 //! methods next to it, exposed through [`crate::world::ops::WorldOps`]) without a wire binding:
 //! their messages are unknown until S7c (docs/flows.md section 8).
+
+use std::time::Duration;
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
@@ -289,6 +291,7 @@ impl WorldHost {
                 .is_some_and(|member| member.entity == entity)
         };
         let one = |message: RawMessage, via: Via| vec![(vec![message], via)];
+        let data = &self.registry.content().data;
         let world = Via::World(Delivery::Reliable);
         let map = Via::Map(Delivery::Reliable);
         // The cells as the world holds them for `to`'s world, on the map-data connection.
@@ -458,27 +461,28 @@ impl WorldHost {
                 protocol::mob_position(mob.0, *position, *velocity, *yaw),
                 Via::World(Delivery::Lossy),
             ),
-            // A bullet carries the world's time; the mob table names its prefab and lifetime.
+            // A bullet carries the world's time; the data's roster names its prefab and lifetime.
             WorldEvent::MobShot {
                 mob,
                 kind,
                 bullet,
                 position,
                 velocity,
-            } => protocol::mob(kind)
-                .and_then(|known| known.shot)
+            } => data
+                .named(kind)
+                .and_then(|known| known.shot.as_ref())
                 .map_or_else(Vec::new, |shot| {
                     let yaw = velocity[0].atan2(velocity[2]);
                     one(
                         protocol::bullet_spawn(
                             bullet.0,
                             mob.0,
-                            shot.bullet,
+                            &shot.bullet,
                             *position,
                             *velocity,
                             yaw,
                             self.world_time(to),
-                            shot.lifetime,
+                            Duration::from_millis(shot.lifetime_ms),
                         ),
                         world,
                     )
@@ -492,14 +496,17 @@ impl WorldHost {
             WorldEvent::MobVelocity { mob, velocity } => {
                 one(protocol::set_velocity(mob.0, *velocity), world)
             }
-            WorldEvent::MobPace { mob, slow, casting } => {
-                one(protocol::mob_pace(mob.0, *slow, *casting), world)
-            }
+            // The sheet's size each carries is step 8's (trove_world::mobs::sheet); with no
+            // effect on the mob it is the count these write.
+            WorldEvent::MobPace {
+                mob, slow, casting, ..
+            } => one(protocol::mob_pace(mob.0, *slow, *casting), world),
             WorldEvent::MobCast {
                 mob,
                 ability,
                 slow,
                 walking,
+                ..
             } => one(protocol::mob_cast(mob.0, ability.0, *slow, *walking), world),
             WorldEvent::MobTurned { mob, yaw } => one(
                 protocol::rotation_local(mob.0, *yaw),
@@ -525,6 +532,7 @@ impl WorldHost {
                 critical,
                 yaw,
                 stopped,
+                ..
             } => vec![(
                 mob_hit_frame(
                     mob.0,
@@ -550,7 +558,7 @@ impl WorldHost {
                 position,
                 health,
             } => one(
-                protocol::prop_spawn(entity.0, *prop, *position, *health),
+                protocol::prop_spawn(entity.0, data.prop_prefab(*prop), *prop, *position, *health),
                 world,
             ),
             WorldEvent::Explored { regions } => one(protocol::zone_state(regions), world),
@@ -578,6 +586,7 @@ impl WorldHost {
                 amount,
                 critical,
                 killed,
+                ..
             } => {
                 let mut frame = Vec::new();
                 if *killed && own(*victim) {
@@ -796,20 +805,22 @@ impl WorldHost {
     /// ([`MobCatalog::birth`]), with the hub's biome tag in every world (the `admin` module's
     /// docs). `None`, logged, when the host has no catalog or the catalog cannot build it.
     fn mob_birth(&self, view: &MobView) -> Option<RawMessage> {
-        let Some(mob) = protocol::mob(&view.kind) else {
-            warn!("a mob of a kind the mob table lacks; nobody is shown it");
+        let data = &self.registry.content().data;
+        let Some(id) = data.find(&view.kind) else {
+            warn!("a mob of a kind the data's roster lacks; nobody is shown it");
             return None;
         };
+        let mob = data.mob(id);
         let Some(mobs) = self.mobs.as_deref() else {
             warn!(
-                mob = mob.name,
+                mob = mob.name.as_str(),
                 "no mob catalog builds this birth; nobody is shown it"
             );
             return None;
         };
         let slots: Vec<(u8, u64)> = view.slots.iter().map(|(slot, id)| (*slot, id.0)).collect();
         match mobs.birth_with_slots(
-            mob,
+            id,
             view.ability.0,
             view.position,
             view.home,
@@ -820,7 +831,7 @@ impl WorldHost {
         ) {
             Ok(overrides) => Some(protocol::object_spawn(
                 view.entity.0,
-                mob.asset_path,
+                &mob.prefab,
                 overrides,
                 view.position,
             )),

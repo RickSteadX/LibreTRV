@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 use trove_content::blueprint::BoundingBox;
 use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape};
 use trove_store::{Store, WorldId, WorldKind};
-use trove_world::dungeon_runs::{
-    BREAK_REMOVAL, CHEST_HEALTH, Prop, SLEEP_AFTER, boss_kind, stand, start_of,
-};
+use trove_world::dungeon_runs::{BREAK_REMOVAL, CHEST_HEALTH, Prop, SLEEP_AFTER, stand, start_of};
 use trove_world::dungeons::{Kits, MemoryPieces, Spot};
 use trove_world::worlds::{Biome, TierWorld, ZoneLevel};
 use trove_world::{
@@ -20,6 +18,15 @@ use trove_world::{
 };
 
 use crate::common::*;
+
+/// The names of every biome's open-ground mobs.
+fn all_kinds() -> std::collections::BTreeSet<&'static str> {
+    let data = trove_world::data::Data::builtin();
+    let open = Biome::ALL
+        .into_iter()
+        .flat_map(|b| &data.biome(b).open_ground);
+    open.map(|&id| data.mob(id).name.as_str()).collect()
+}
 
 /// A one-room lair in every biome: a 9 × 9 floor, its boss in the middle, two mobs and the
 /// completion portal's spot around it.
@@ -171,7 +178,12 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
         .find(|view| view.kind.starts_with("boss_"))
         .unwrap()
         .clone();
-    assert!(Biome::ALL.iter().any(|&b| boss_kind(b) == boss.kind));
+    let data = trove_world::data::Data::builtin();
+    assert!(
+        Biome::ALL
+            .iter()
+            .any(|&b| data.mob(data.biome(b).boss).name == boss.kind)
+    );
     // The tier's boss: twelve times the health of a mob of its level, four times level 0's.
     assert_eq!(boss.max_health, 1_100.0 * 4.0 * 12.0);
     let later = to(&t.registry.tick(start + Duration::from_millis(1_100)), 1);
@@ -474,7 +486,7 @@ fn residents_over(
     checks: u32,
     watched: &[MobView],
 ) -> (Vec<MobView>, usize) {
-    use trove_world::spawner::{SPAWN_CHECK, all_kinds};
+    use trove_world::spawner::SPAWN_CHECK;
     let mut born = Vec::new();
     let mut slept = 0;
     for check in 0..checks {
@@ -720,7 +732,7 @@ fn a_world_reset_brings_the_killed_residents_back() {
 
 #[test]
 fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_the_cave() {
-    use trove_world::spawner::{SPAWN_CHECK, all_kinds};
+    use trove_world::spawner::SPAWN_CHECK;
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();

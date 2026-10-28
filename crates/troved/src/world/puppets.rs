@@ -1737,12 +1737,13 @@ mod tests {
 
     /// The mob 70,000 as its birth shows it to a puppet, with its ability 70,001.
     fn shown_mob(view: &mut View, now: Instant) {
-        let fae = protocol::mob("fae").unwrap();
+        let data = trove_world::data::Data::builtin();
+        let fae = data.find("fae").unwrap();
         let at = [10.5, 41.0, 20.5];
         let birth = MobCatalog::synthetic()
             .birth(fae, 70_001, at, [10, 41, 20], 0.5, HUB_TAG)
             .unwrap();
-        let spawn = protocol::object_spawn(70_000, fae.asset_path, birth, at);
+        let spawn = protocol::object_spawn(70_000, &data.mob(fae).prefab, birth, at);
         view.perceive(&spawn, 41, now);
     }
 

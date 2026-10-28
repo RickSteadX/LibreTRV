@@ -1,0 +1,1924 @@
+//! The interaction's rules (module docs) on made-up abilities built through trove-content's
+//! structs: two summons (one released at its end, one not), a shooter and its bullet, which meets
+//! nothing, self-casts of every kind the module tells apart (with and without effects, a unique
+//! effect, f20 false, a finder, f9 true, a spawn, a haste of the bullets) and one use the engine
+//! does not run, with the effects they reach and a stun. Every number is made up; the ticks come
+//! every 40 ms from a tick at 0, as troved's.
+
+use trove_content::tables::{
+    BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters, Effect as Component,
+    EffectBase, EffectDetail, EffectPrefab, Effects, FINDER_COMPONENT, Finder, MeleeShape,
+    NamedModifier, Projectile, SelfCast, Shooter, SpawnPrefabs, StatEffect, Stun, Summon,
+    prefab_key,
+};
+use trove_store::{AccountId, Actor, Store, WorldId};
+
+use super::*;
+use crate::ability_entities::PROJECTILE_SPEED;
+use crate::effects::EffectMap;
+use crate::instance::Death;
+use crate::stats::{ENERGY_REGEN, MAX_ENERGY, op};
+use crate::{
+    BlockCatalog, BlockKey, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed, RegistryOptions,
+    WorldContent,
+};
+
+const CRASH: &str = "abilities/test/crash";
+const SHARDS: &str = "abilities/test/shards";
+const SHARDS_BULLET: &str = "abilities/test/shards_bullet";
+const WARD: &str = "abilities/test/ward";
+const WARD_EFFECT: &str = "abilities/test/ward_effect";
+const STILL: &str = "abilities/test/still";
+const ROLL: &str = "abilities/test/roll";
+const HOLD: &str = "abilities/test/hold";
+const GUARD: &str = "abilities/test/guard";
+const GUARD_EFFECT: &str = "abilities/test/guard_effect";
+const BRAND: &str = "abilities/test/brand";
+const CHILL: &str = "abilities/test/chill";
+const LATER: &str = "abilities/test/later";
+const BURST: &str = "abilities/test/burst";
+const BURST_BRAND: &str = "abilities/test/burst_brand";
+const BURST_SPAWNER: &str = "abilities/test/burst_spawner";
+const BURST_BLAST: &str = "abilities/test/burst_blast";
+const DAZE: &str = "abilities/test/daze";
+const HASTE: &str = "abilities/test/haste";
+const HASTE_EFFECT: &str = "abilities/test/haste_effect";
+
+const CRASH_ITEM: u64 = 9_001;
+const SHARDS_ITEM: u64 = 9_002;
+const WARD_ITEM: u64 = 9_003;
+const STILL_ITEM: u64 = 9_004;
+const ROLL_ITEM: u64 = 9_005;
+const HOLD_ITEM: u64 = 9_006;
+const GUARD_ITEM: u64 = 9_007;
+const BRAND_ITEM: u64 = 9_008;
+const CHILL_ITEM: u64 = 9_009;
+const LATER_ITEM: u64 = 9_010;
+const BURST_ITEM: u64 = 9_011;
+const BURST_BRAND_ITEM: u64 = 9_012;
+const HASTE_ITEM: u64 = 9_013;
+
+const OWNER: SessionId = SessionId(1);
+const VIEWER: SessionId = SessionId(2);
+const OWNER_ENTITY: EntityId = EntityId(5_001);
+
+/// The summon's cast slow: MovementSpeed × 0.4.
+fn slow() -> Modifier {
+    Modifier {
+        stat: 8,
+        op: op::MULTIPLY,
+        amount: 0.4,
+        label: String::new(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    }
+}
+
+/// A summon costing 12 with a cooldown of 0.62 s and its cast slow.
+fn crash() -> AbilityUse {
+    AbilityUse {
+        path: prefab_key(CRASH),
+        components: vec![SUMMON_USE],
+        kind: UseKind::Summon(Summon {
+            count: 1,
+            range: 4.0,
+            width: 0.0,
+            cost: 12.0,
+            cooldown: 0.62,
+            cast_modifiers: vec![slow()],
+            release: 1,
+            end_state: "idle".into(),
+            height: 3.5,
+            aim_marker: String::new(),
+            use_target: true,
+            scale: true,
+            charges: 1,
+        }),
+        ..AbilityUse::default()
+    }
+}
+
+/// The summon with an f13 other than 1, which summons at a point the note does not give.
+fn hold() -> AbilityUse {
+    let mut hold = crash();
+    hold.path = prefab_key(HOLD);
+    if let UseKind::Summon(summon) = &mut hold.kind {
+        summon.release = 0;
+    }
+    hold
+}
+
+/// A shooter costing nothing, with no cooldown, of [`SHARDS_BULLET`].
+fn shards() -> AbilityUse {
+    AbilityUse {
+        path: prefab_key(SHARDS),
+        components: vec![SHOOTER_USE],
+        kind: UseKind::Shooter(Shooter {
+            speed: 120.0,
+            life: 0.25,
+            cost: 0,
+            state: "ranged_shoot".into(),
+            bullets: vec![prefab_key(SHARDS_BULLET)],
+            interruptible: true,
+            keep_shooting: true,
+            field_17: false,
+            field_18: false,
+            cooldown: 0.0,
+            bone: "VFX_shoot".into(),
+            field_28: 1,
+        }),
+        ..AbilityUse::default()
+    }
+}
+
+/// A self-cast of `cost` and `cooldown`, applying `effects` at its begin.
+fn self_cast(path: &str, cost: i64, cooldown: f64, effects: Vec<String>) -> AbilityUse {
+    AbilityUse {
+        path: prefab_key(path),
+        components: vec![SELF_CAST_USE],
+        kind: UseKind::SelfCast(SelfCast {
+            state: "shield".into(),
+            effects,
+            cooldown,
+            cooldown_vfx: "$VFX_TEST_READY".into(),
+            cooldown_sound: "$SFX_TEST_READY".into(),
+            cost,
+            field_8: true,
+            deferred: false,
+            field_11: false,
+            weapon_check: false,
+            field_16: false,
+            field_17: false,
+            field_19: f64::MIN,
+            field_20: true,
+            charges: 2,
+        }),
+        ..AbilityUse::default()
+    }
+}
+
+/// A self-cast costing 44 less 4 by `useCost`, with a cooldown of 20 s halved by `cooldown`.
+fn ward() -> AbilityUse {
+    AbilityUse {
+        modifiers: vec![
+            NamedModifier {
+                name: AbilityUse::USE_COST.into(),
+                op: NamedModifier::ADD,
+                amount: -4.0,
+            },
+            NamedModifier {
+                name: AbilityUse::COOLDOWN.into(),
+                op: NamedModifier::MULTIPLY,
+                amount: 0.5,
+            },
+        ],
+        ..self_cast(WARD, 44, 20.0, vec![prefab_key(WARD_EFFECT)])
+    }
+}
+
+/// `ability`, a self-cast, with its use changed by `change`.
+fn with_cast(mut ability: AbilityUse, change: impl FnOnce(&mut SelfCast)) -> AbilityUse {
+    if let UseKind::SelfCast(cast) = &mut ability.kind {
+        change(cast);
+    }
+    ability
+}
+
+/// A self-cast costing 10 with a cooldown of 5 s and two charges, putting the unique
+/// [`GUARD_EFFECT`] on its caster.
+fn guard() -> AbilityUse {
+    self_cast(GUARD, 10, 5.0, vec![prefab_key(GUARD_EFFECT)])
+}
+
+/// An effect prefab of `component` lasting `duration` seconds, `unique` or not.
+fn effect(
+    path: &str,
+    component: u64,
+    duration: f32,
+    unique: bool,
+    detail: EffectDetail,
+) -> EffectPrefab {
+    EffectPrefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Component {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..EffectPrefab::default()
+    }
+}
+
+/// The guard's two mods: MovementSpeed + 12 and SpellDamage × 1.5, the effect their source.
+fn guard_mods() -> Vec<Modifier> {
+    let mut faster = slow();
+    faster.op = op::ADD;
+    faster.amount = 12.0;
+    faster.label = "testguard".into();
+    let mut stronger = slow();
+    stronger.stat = 1;
+    stronger.amount = 1.5;
+    stronger.label = "testguard".into();
+    vec![faster, stronger]
+}
+
+/// The haste's mod: ShootProjectileSpeedMultiplier × 2.
+fn haste_mods() -> Vec<Modifier> {
+    let mut faster = slow();
+    faster.stat = i64::try_from(PROJECTILE_SPEED).unwrap();
+    faster.amount = 2.0;
+    faster.label = "testhaste".into();
+    vec![faster]
+}
+
+/// [`SHARDS_BULLET`]: a projectile of no shape and no collision mask, which meets nothing and
+/// flies its shooter's 0.25 s out.
+fn shards_bullet() -> EffectPrefab {
+    EffectPrefab {
+        path: prefab_key(SHARDS_BULLET),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(Projectile {
+            life: 9.0,
+            hit: DamageParameters {
+                hit: DamageInfo::DEFAULT,
+                on_hit: String::new(),
+                second_effect: String::new(),
+            },
+            impact_vfx: String::new(),
+            impact_sound: String::new(),
+            mask: 0,
+            shape: None,
+            field_19: -1,
+        }),
+        ..EffectPrefab::default()
+    }
+}
+
+/// The effects the abilities reach, and a stun of 0.5 s that none does.
+fn effects() -> Effects {
+    let spawn = SpawnPrefabs {
+        spawn_type: 0,
+        rank: 0,
+        place: "Basic".to_owned(),
+        prefabs: vec![prefab_key(BURST_BLAST)],
+        stats: vec![1],
+        field_14: Vec::new(),
+        field_18: Vec::new(),
+        flags: [true, true, true, false, false, false],
+    };
+    Effects::from_prefabs([
+        shards_bullet(),
+        effect(
+            WARD_EFFECT,
+            BARE_EFFECT_COMPONENT,
+            6.0,
+            false,
+            EffectDetail::Bare,
+        ),
+        effect(
+            GUARD_EFFECT,
+            0x110,
+            0.5,
+            true,
+            EffectDetail::Stats(StatEffect {
+                modifiers: guard_mods(),
+                holder_is_source: false,
+            }),
+        ),
+        effect(
+            BURST_SPAWNER,
+            0x11A,
+            f32::MIN,
+            false,
+            EffectDetail::Spawn(spawn),
+        ),
+        effect(
+            BURST_BLAST,
+            BARE_EFFECT_COMPONENT,
+            1.0,
+            false,
+            EffectDetail::Bare,
+        ),
+        effect(
+            HASTE_EFFECT,
+            0x110,
+            0.5,
+            false,
+            EffectDetail::Stats(StatEffect {
+                modifiers: haste_mods(),
+                holder_is_source: false,
+            }),
+        ),
+        effect(
+            DAZE,
+            0x1E4,
+            0.5,
+            true,
+            EffectDetail::Stun(Stun {
+                freezes_animation: true,
+                field_3: false,
+            }),
+        ),
+    ])
+}
+
+/// The abilities and the effects they reach, each assessed as the install's are.
+fn content() -> (AbilityUses, Effects) {
+    let effects = effects();
+    let roll = AbilityUse {
+        path: prefab_key(ROLL),
+        components: vec![0x6C],
+        kind: UseKind::Other(0x6C),
+        ..AbilityUse::default()
+    };
+    let brand = with_cast(
+        self_cast(BRAND, 0, 0.0, vec![prefab_key(WARD_EFFECT)]),
+        |cast| {
+            cast.field_20 = false;
+        },
+    );
+    let chill = AbilityUse {
+        components: vec![SELF_CAST_USE, FINDER_COMPONENT],
+        finder: Some(Finder {
+            count: 5,
+            source: "Chunk".into(),
+            shape: Some(MeleeShape::Sphere { radius: 6.0 }),
+            filter: "SetAll".into(),
+            filter_set: vec!["Hostile".into(), "Hurtable".into()],
+            sort: "Random".into(),
+        }),
+        ..self_cast(CHILL, 0, 0.0, vec![prefab_key(WARD_EFFECT)])
+    };
+    let later = with_cast(
+        self_cast(LATER, 0, 0.0, vec![prefab_key(WARD_EFFECT)]),
+        |cast| {
+            cast.deferred = true;
+        },
+    );
+    let uses = AbilityUses::from_uses([
+        crash(),
+        hold(),
+        shards(),
+        ward(),
+        self_cast(STILL, 0, 0.0, Vec::new()),
+        roll,
+        guard(),
+        brand,
+        chill,
+        later,
+        self_cast(BURST, 0, 0.0, vec![prefab_key(BURST_SPAWNER)]),
+        self_cast(HASTE, 0, 0.0, vec![prefab_key(HASTE_EFFECT)]),
+        with_cast(
+            self_cast(BURST_BRAND, 0, 0.0, vec![prefab_key(BURST_SPAWNER)]),
+            |cast| {
+                cast.field_20 = false;
+            },
+        ),
+    ])
+    .with_readiness(&effects);
+    (uses, effects)
+}
+
+fn ms(millis: u64) -> Duration {
+    Duration::from_millis(millis)
+}
+
+/// A hub with the owner and a viewer, its clock at a tick at 0, the owner's bullets at 1 × their
+/// shooter's speed.
+struct Rig {
+    store: Store,
+    registry: Registry,
+    hub: WorldId,
+    t0: Instant,
+    /// The draws of the owner's bullets fired so far, oldest first (`Rig::fired`).
+    fired: Vec<u64>,
+}
+
+impl Rig {
+    /// The owner with a maximum energy of 100, no regeneration and stat 18 at `cooldown_speed`.
+    fn new(cooldown_speed: f32) -> Self {
+        let mut store = Store::open_in_memory().unwrap();
+        let classes = ["knight", "testmage"].map(|id| ClassInfo {
+            id: id.into(),
+            display_key: None,
+            display_name: None,
+            is_variant: false,
+        });
+        let blocks =
+            BlockCatalog::from_keys([BlockKey::path("placeable/block/textured/stone_01")]).unwrap();
+        let (abilities, effects) = content();
+        assert!(abilities.engine_ready(CRASH) && abilities.engine_ready(WARD));
+        assert!(
+            abilities.engine_ready(HOLD),
+            "its f13 is the interaction's rule"
+        );
+        assert!(!abilities.engine_ready(ROLL));
+        for cast in [GUARD, BRAND, CHILL, LATER, BURST, BURST_BRAND, HASTE] {
+            assert!(abilities.engine_ready(cast), "{cast}");
+        }
+        let content = Arc::new(
+            WorldContent::new(blocks, ClassCatalog::from_classes(&classes).unwrap())
+                .with_abilities(abilities)
+                .with_effects(effects),
+        );
+        let factory = FlatWorlds::new(&content.blocks).unwrap();
+        let mut registry = Registry::new(
+            content,
+            Box::new(factory),
+            RegistryOptions::default(),
+            EntityIds::new(1),
+        );
+        let hub = registry.ensure_hub(&mut store).unwrap();
+        let owner = allowed(&mut store, "test-glyph-0101", "Alice");
+        let viewer = allowed(&mut store, "test-glyph-0102", "Bob");
+        let mut base = PlayerSeed::new(owner).base_stats;
+        base[MAX_ENERGY] = 100.0;
+        base[ENERGY_REGEN] = 0.0;
+        base[COOLDOWN_SPEED] = cooldown_speed;
+        base[PROJECTILE_SPEED] = 1.0;
+        let seed = PlayerSeed::new(owner)
+            .with_base_stats(base)
+            .with_entity(OWNER_ENTITY);
+        registry.join_hub(&mut store, OWNER, seed).unwrap();
+        registry
+            .join_hub(&mut store, VIEWER, PlayerSeed::new(viewer))
+            .unwrap();
+        let mut rig = Self {
+            store,
+            registry,
+            hub,
+            t0: Instant::now(),
+            fired: Vec::new(),
+        };
+        rig.tick(0);
+        rig
+    }
+
+    fn at(&self, millis: u64) -> Instant {
+        self.t0 + ms(millis)
+    }
+
+    fn input(&mut self, millis: u64, input: AbilityInput) -> Vec<Outgoing> {
+        let now = self.at(millis);
+        let events = self.registry.ability_input(OWNER, input, now);
+        self.record(&events);
+        events
+    }
+
+    /// Keeps the draws of the bullets `events` tell the owner of: the shots the hand-off fired
+    /// (module docs).
+    fn record(&mut self, events: &[Outgoing]) {
+        self.fired.extend(
+            events
+                .iter()
+                .filter(|out| out.to == OWNER)
+                .filter_map(|out| match out.event {
+                    WorldEvent::BulletFired { draw, .. } => Some(draw),
+                    _ => None,
+                }),
+        );
+    }
+
+    fn begin(&mut self, millis: u64, item: u64, counter: i64, path: &str) -> Vec<Outgoing> {
+        let input = AbilityInput::Begin {
+            item,
+            counter,
+            path: path.into(),
+        };
+        self.input(millis, input)
+    }
+
+    fn end(&mut self, millis: u64, counter: i64, path: &str) -> Vec<Outgoing> {
+        let input = AbilityInput::End {
+            counter,
+            path: path.into(),
+        };
+        self.input(millis, input)
+    }
+
+    fn shot(&mut self, millis: u64, counter: i64) -> Vec<Outgoing> {
+        let input = AbilityInput::Shot {
+            counter,
+            origin: [1.0, 2.0, 3.0],
+            direction: [0.0, 0.0, 1.0],
+        };
+        self.input(millis, input)
+    }
+
+    fn tick(&mut self, millis: u64) -> Vec<Outgoing> {
+        let now = self.at(millis);
+        let events = self.registry.tick(now);
+        self.record(&events);
+        events
+    }
+
+    /// The ticks from `from` to `to` ms, every 40 ms, each with its events.
+    fn ticks(&mut self, from: u64, to: u64) -> Vec<(u64, Vec<Outgoing>)> {
+        (from..=to)
+            .step_by(40)
+            .map(|millis| (millis, self.tick(millis)))
+            .collect()
+    }
+
+    fn player(&mut self) -> &mut Player {
+        self.registry.player_mut(OWNER).unwrap()
+    }
+
+    fn interaction(&mut self) -> &Interaction {
+        self.player().interaction()
+    }
+
+    fn aim(&mut self, millis: u64, counter: i64, aim: Aim) -> Vec<Outgoing> {
+        let input = AbilityInput::Aim {
+            counter,
+            direction: aim.direction,
+            target: aim.target,
+        };
+        self.input(millis, input)
+    }
+
+    /// The draws of the owner's bullets fired so far, oldest first: one for each shot the
+    /// hand-off fired, their Shots' arrivals at least 0.1 s apart (the bullets' rate cap,
+    /// [`crate::ability_entities`]).
+    fn fired(&self) -> Vec<u64> {
+        self.fired.clone()
+    }
+
+    fn outcomes(&mut self) -> Vec<UseOutcome> {
+        let hub = self.hub;
+        let instance = self.registry.instance_mut(hub).unwrap();
+        instance.use_outcomes().as_slice().to_vec()
+    }
+
+    /// `prefab` put on the owner at `millis` by the owner as an applier, from `source`: its id.
+    fn put_on_owner(&mut self, millis: u64, prefab: &str, source: Option<i64>) -> EntityId {
+        let now = self.at(millis);
+        let hub = self.hub;
+        let instance = self.registry.instance_mut(hub).unwrap();
+        let applied = crate::effects::apply(
+            instance,
+            OWNER_ENTITY,
+            OWNER_ENTITY,
+            source,
+            prefab,
+            Via::Applier,
+            now,
+        );
+        match applied.outcome() {
+            Some(crate::effects::Outcome::Added(id)) => *id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The prefabs of the effects the owner holds, in id order.
+    fn held(&self) -> Vec<String> {
+        self.registry
+            .instance(self.hub)
+            .unwrap()
+            .effects()
+            .on(OWNER_ENTITY)
+            .map(|effect| effect.prefab.clone())
+            .collect()
+    }
+}
+
+fn allowed(store: &mut Store, glyph: &str, name: &str) -> AccountId {
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    store.accounts().allow(admin, glyph, Some(name)).unwrap().id
+}
+
+/// The events of `events` that go to `to`, in order.
+fn to(events: &[Outgoing], to: SessionId) -> Vec<&WorldEvent> {
+    events
+        .iter()
+        .filter(|outgoing| outgoing.to == to)
+        .map(|outgoing| &outgoing.event)
+        .collect()
+}
+
+fn started() -> WorldEvent {
+    WorldEvent::InteractionStarted {
+        player: OWNER_ENTITY,
+        item: CRASH_ITEM,
+    }
+}
+
+fn cancelled(counter: i64, to: CancelTo) -> WorldEvent {
+    WorldEvent::InteractionCancelled {
+        player: OWNER_ENTITY,
+        counter,
+        to,
+    }
+}
+
+fn is_cancel(event: &WorldEvent) -> bool {
+    matches!(event, WorldEvent::InteractionCancelled { .. })
+}
+
+fn is_start(event: &WorldEvent) -> bool {
+    matches!(event, WorldEvent::InteractionStarted { .. })
+}
+
+/// The items whose start `events` tell `to`, in order.
+fn starts(events: &[Outgoing], session: SessionId) -> Vec<u64> {
+    to(events, session)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::InteractionStarted { item, .. } => Some(*item),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A made-up aim.
+const AIM: Aim = Aim {
+    direction: [0.0, 0.0, 1.0],
+    target: [2.0, 0.0, 6.0],
+};
+
+fn is_stats(event: &WorldEvent) -> bool {
+    matches!(event, WorldEvent::StatsChanged { player, .. } if *player == OWNER_ENTITY)
+}
+
+/// Uses the summon once at 10 ms and ends it at 20 ms, then ticks to `until` ms: its cooldown
+/// runs from the tick at 0.
+fn crash_once(rig: &mut Rig, until: u64) {
+    assert!(to(&rig.begin(10, CRASH_ITEM, 1, CRASH), VIEWER).contains(&&started()));
+    rig.end(20, 1, CRASH);
+    rig.ticks(40, until);
+}
+
+#[test]
+fn a_begin_during_a_cooldown_that_ends_within_the_deadline_starts_the_tick_after_its_completion() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 480);
+    // 0.14 s of the 0.62 left: queued, nothing sent.
+    assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
+    assert_eq!(rig.interaction().queued_len(), 1);
+    let ticks = rig.ticks(520, 680);
+    for (millis, events) in &ticks {
+        let completed = to(events, OWNER)
+            .into_iter()
+            .any(|event| matches!(event, WorldEvent::CooldownCompleted { .. }));
+        let began = to(events, VIEWER).contains(&&started());
+        // The queue runs before the cooldowns: the completion at 640, the start a tick later.
+        assert_eq!(completed, *millis == 640, "{millis}");
+        assert_eq!(began, *millis == 680, "{millis}");
+        assert!(
+            !events
+                .iter()
+                .any(|outgoing| matches!(outgoing.event, WorldEvent::InteractionCancelled { .. }))
+        );
+    }
+    let running = rig.interaction().live().cloned().unwrap();
+    assert_eq!((running.counter, running.start), (2, rig.at(680)));
+    assert_eq!(rig.interaction().current(), 2);
+}
+
+#[test]
+fn a_begin_0_3_s_before_its_cooldown_ends_is_refused_at_the_first_tick_after_its_deadline() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 320);
+    // 0.30 s of the 0.62 left after the tick at 320: its deadline is 520, where it still waits.
+    assert!(rig.begin(320, CRASH_ITEM, 2, CRASH).is_empty());
+    for (millis, events) in rig.ticks(360, 680) {
+        let refused = cancelled(2, CancelTo::Owner);
+        assert_eq!(
+            to(&events, OWNER).contains(&&refused),
+            millis == 560,
+            "{millis}"
+        );
+        assert!(
+            !to(&events, VIEWER).contains(&&refused),
+            "the owner's alone"
+        );
+        assert!(!to(&events, VIEWER).contains(&&started()), "{millis}");
+    }
+    assert_eq!(rig.interaction().queued_len(), 0);
+    assert_eq!(rig.interaction().current(), 1);
+}
+
+#[test]
+fn the_tenth_queued_entry_is_accepted_and_the_eleventh_refused() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 80);
+    for counter in 2..=11 {
+        assert!(rig.begin(100, CRASH_ITEM, counter, CRASH).is_empty());
+    }
+    assert_eq!(rig.interaction().queued_len(), QUEUE_HELD_LIMIT + 1);
+    let refused = rig.begin(100, CRASH_ITEM, 12, CRASH);
+    assert_eq!(
+        refused,
+        vec![Outgoing::new(OWNER, cancelled(12, CancelTo::Owner))]
+    );
+    assert_eq!(rig.interaction().queued_len(), QUEUE_HELD_LIMIT + 1);
+}
+
+#[test]
+fn queued_ends_and_rpcs_count_towards_the_limit_of_the_queue() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 80);
+    assert!(rig.begin(100, CRASH_ITEM, 2, CRASH).is_empty());
+    assert!(rig.end(101, 2, CRASH).is_empty());
+    for _ in 0..7 {
+        assert!(rig.aim(102, 2, AIM).is_empty());
+    }
+    assert_eq!(rig.interaction().queued_len(), 9);
+    // Nine held, one of them a begin: the next begin joins as the 10th entry.
+    assert!(rig.begin(103, CRASH_ITEM, 3, CRASH).is_empty());
+    assert_eq!(rig.interaction().queued_len(), 10);
+    // Ten held, two of them begins: the next is refused.
+    assert_eq!(
+        rig.begin(104, CRASH_ITEM, 4, CRASH),
+        vec![Outgoing::new(OWNER, cancelled(4, CancelTo::Owner))]
+    );
+    assert_eq!(rig.interaction().queued_len(), 10);
+}
+
+#[test]
+fn a_begin_that_passes_its_check_waits_behind_a_queued_begin() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 480);
+    assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
+    assert!(rig.end(505, 2, CRASH).is_empty());
+    // The shooter costs nothing and has no cooldown, but the queue is not empty.
+    assert!(rig.begin(510, SHARDS_ITEM, 3, SHARDS).is_empty());
+    assert_eq!(rig.interaction().queued_len(), 3);
+    for (millis, events) in rig.ticks(520, 640) {
+        assert!(!events.iter().any(|o| is_start(&o.event)), "{millis}");
+    }
+    // The summon starts and ends, then the shooter starts, at the tick after the completion.
+    let events = rig.tick(680);
+    assert_eq!(starts(&events, VIEWER), vec![CRASH_ITEM, SHARDS_ITEM]);
+    assert!(!events.iter().any(|o| is_cancel(&o.event)));
+    assert_eq!(rig.interaction().live().map(|r| r.counter), Some(3));
+    assert_eq!(rig.interaction().queued_len(), 0);
+}
+
+#[test]
+fn a_begin_spelled_otherwise_is_held_by_its_abilitys_cooldown() {
+    let mut rig = Rig::new(100.0);
+    let spelled = " Prefabs/Abilities/Test/Crash.binfab";
+    let began = rig.begin(10, CRASH_ITEM, 1, spelled);
+    assert!(to(&began, VIEWER).contains(&&started()));
+    let cooled = began
+        .iter()
+        .find_map(|outgoing| match &outgoing.event {
+            WorldEvent::CooldownStarted { started, .. } => Some(started.path.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(cooled, CRASH);
+    let running = rig.interaction().live().map(|r| r.path.clone());
+    assert_eq!(running.as_deref(), Some(CRASH));
+    rig.end(15, 1, spelled);
+    let released = rig.outcomes();
+    assert!(matches!(&released[..], [UseOutcome::Summon { path, .. }] if path == CRASH));
+    // 20 ms later, spelled another way: queued behind the cooldown, nothing spent.
+    assert!(
+        rig.begin(30, CRASH_ITEM, 2, "abilities/test/crash.binfab")
+            .is_empty()
+    );
+    assert_eq!(rig.interaction().queued_len(), 1);
+    let now = rig.at(30);
+    assert_eq!(rig.player().energy(now).integer(), 88);
+    let paths: Vec<String> = rig
+        .player()
+        .cooldowns()
+        .iter()
+        .map(|(path, _)| path.to_owned())
+        .collect();
+    assert_eq!(paths, [CRASH]);
+}
+
+#[test]
+fn a_retried_begin_cancels_the_live_interaction_with_its_old_counter_to_every_viewer() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, CRASH_ITEM, 1, CRASH);
+    rig.end(20, 1, CRASH);
+    let shards = rig.begin(30, SHARDS_ITEM, 2, SHARDS);
+    rig.tick(40);
+    let shooting = WorldEvent::InteractionStarted {
+        player: OWNER_ENTITY,
+        item: SHARDS_ITEM,
+    };
+    assert_eq!(shards, vec![Outgoing::new(VIEWER, shooting)]);
+    // The summon cools down: its begin waits, and the shots go on until the next tick.
+    assert!(rig.begin(50, CRASH_ITEM, 3, CRASH).is_empty());
+    assert_eq!(rig.interaction().live().map(|r| r.counter), Some(2));
+    let mut cancels = Vec::new();
+    for (millis, events) in rig.ticks(80, 280) {
+        for outgoing in events {
+            if let WorldEvent::InteractionCancelled { counter, to, .. } = outgoing.event {
+                cancels.push((millis, outgoing.to, counter, to));
+            }
+        }
+    }
+    // At the first tick, the old counter to every viewer, though the retried begin then
+    // fails; at the first tick past its deadline (250), 280, the begin's own to the owner.
+    assert_eq!(
+        cancels,
+        vec![
+            (80, OWNER, 2, CancelTo::Viewers),
+            (80, VIEWER, 2, CancelTo::Viewers),
+            (280, OWNER, 3, CancelTo::Owner),
+        ]
+    );
+    assert!(rig.interaction().running().is_none());
+}
+
+#[test]
+fn an_other_interrupts_a_live_summon_without_a_summon_outcome() {
+    let mut rig = Rig::new(100.0);
+    let began = rig.begin(10, CRASH_ITEM, 1, CRASH);
+    assert!(to(&began, VIEWER).into_iter().any(is_stats), "the slow");
+    let keys: Vec<u64> = rig.player().stats.modifiers().keys().copied().collect();
+    let cast: Vec<u64> = keys
+        .into_iter()
+        .filter(|key| rig.player().stats.source_of(*key) == Some(Source::Cast(CRASH_ITEM)))
+        .collect();
+    assert_eq!(cast.len(), 1);
+    let aim = AbilityInput::Aim {
+        counter: 1,
+        direction: [1.0, 0.0, 0.0],
+        target: [4.0, 0.0, 1.0],
+    };
+    assert!(rig.input(15, aim).is_empty(), "the authority relays no aim");
+    let other = rig.input(20, AbilityInput::Other { counter: 2 });
+    // The interrupt sends nothing but the slow's removal.
+    for session in [OWNER, VIEWER] {
+        let events = to(&other, session);
+        assert_eq!(events.len(), 1);
+        let WorldEvent::StatsChanged { change, .. } = events[0] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(change.removed, cast);
+    }
+    assert_eq!(rig.interaction().current(), 2);
+    assert!(rig.interaction().running().is_none());
+    // Its end comes with a stale counter now: no summon, no end to the others.
+    assert!(rig.end(30, 1, CRASH).is_empty());
+    assert!(
+        !rig.outcomes()
+            .iter()
+            .any(|outcome| matches!(outcome, UseOutcome::Summon { .. }))
+    );
+    let sheet = &rig.player().stats;
+    assert!(
+        sheet
+            .modifiers()
+            .keys()
+            .all(|key| sheet.source_of(*key) != Some(Source::Cast(CRASH_ITEM)))
+    );
+}
+
+#[test]
+fn an_other_clears_the_queue_with_a_cancel_to_the_owner_for_each_queued_begin() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 480);
+    assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
+    assert!(rig.end(505, 2, CRASH).is_empty());
+    assert!(rig.aim(506, 2, AIM).is_empty());
+    assert_eq!(rig.interaction().queued_len(), 3);
+    let other = rig.input(510, AbilityInput::Other { counter: 3 });
+    assert_eq!(
+        other,
+        vec![Outgoing::new(OWNER, cancelled(2, CancelTo::Owner))]
+    );
+    assert_eq!(rig.interaction().queued_len(), 0);
+    assert_eq!(rig.interaction().current(), 3);
+    assert!(rig.interaction().running().is_none());
+    // None of them runs later.
+    for (millis, events) in rig.ticks(520, 720) {
+        assert!(!events.iter().any(|o| is_start(&o.event)), "{millis}");
+    }
+    assert!(rig.outcomes().is_empty());
+}
+
+#[test]
+fn a_begin_the_engine_does_not_run_is_an_other() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, CRASH_ITEM, 1, CRASH);
+    let roll = rig.begin(20, ROLL_ITEM, 2, ROLL);
+    assert!(
+        !roll
+            .iter()
+            .any(|outgoing| matches!(outgoing.event, WorldEvent::InteractionStarted { .. })),
+        "today's path relays its begin"
+    );
+    assert!(roll.iter().all(|outgoing| is_stats(&outgoing.event)));
+    let unknown = rig.begin(30, 9_999, 3, "abilities/test/unknown");
+    assert!(unknown.is_empty());
+    assert_eq!(rig.interaction().current(), 3);
+    assert!(rig.interaction().running().is_none());
+    // A summon whose f13 is not 1: engine-ready, but the engine begins none.
+    let hold = rig.begin(40, HOLD_ITEM, 4, HOLD);
+    assert!(hold.is_empty(), "no start, no spend, no cooldown: {hold:?}");
+    assert_eq!(rig.interaction().current(), 4);
+    assert!(rig.interaction().running().is_none());
+}
+
+#[test]
+fn a_begin_while_the_client_loads_the_world_starts() {
+    let mut rig = Rig::new(100.0);
+    rig.player().loading = true;
+    let began = rig.begin(10, CRASH_ITEM, 1, CRASH);
+    assert!(to(&began, VIEWER).contains(&&started()));
+}
+
+#[test]
+fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, CRASH_ITEM, 1, CRASH);
+    // A second summon waits for the cooldown.
+    assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
+    let dead_at = rig.at(30);
+    let player = rig.player();
+    player.health.now = 0.0;
+    player.death = Some(Death {
+        at: dead_at,
+        allowed: false,
+    });
+    let events = rig.tick(40);
+    // The slow goes to every player and the queued begin's cancel to the owner (ours); no end,
+    // no summon, no cancel of the live one.
+    let cancels: Vec<&Outgoing> = events.iter().filter(|o| is_cancel(&o.event)).collect();
+    assert_eq!(
+        cancels,
+        [&Outgoing::new(OWNER, cancelled(2, CancelTo::Owner))]
+    );
+    assert!(events.iter().any(|outgoing| is_stats(&outgoing.event)));
+    assert!(
+        events
+            .iter()
+            .all(|outgoing| is_stats(&outgoing.event) || is_cancel(&outgoing.event))
+    );
+    assert!(rig.interaction().running().is_none());
+    assert_eq!(rig.interaction().queued_len(), 0);
+    assert!(rig.end(50, 1, CRASH).is_empty());
+    assert!(rig.outcomes().is_empty());
+    // Dead, nothing begins: the begin is queued, and cleared at the next tick with its cancel.
+    assert!(rig.begin(60, SHARDS_ITEM, 3, SHARDS).is_empty());
+    assert!(rig.interaction().running().is_none());
+    assert_eq!(
+        rig.tick(80),
+        vec![Outgoing::new(OWNER, cancelled(3, CancelTo::Owner))]
+    );
+    assert_eq!(rig.interaction().queued_len(), 0);
+}
+
+#[test]
+fn shots_with_a_stale_counter_are_dropped_and_still_draw() {
+    let mut rig = Rig::new(100.0);
+    let mut client = Prediction::new(OWNER_ENTITY.0);
+    rig.begin(10, SHARDS_ITEM, 1, SHARDS);
+    let shot = rig.shot(20, 1);
+    let first = client.next_u64();
+    // The shot is handed off at once: its bullet to the owner and the viewer, carrying its draw,
+    // and the list keeps nothing of it.
+    assert_eq!(shot.len(), 2, "{shot:?}");
+    assert!(shot.iter().all(|out| matches!(
+        out.event,
+        WorldEvent::BulletFired { owner, draw, .. } if owner == OWNER_ENTITY && draw == first
+    )));
+    assert!(rig.outcomes().is_empty());
+    rig.input(30, AbilityInput::Other { counter: 2 });
+    // To an empty queue with a stale counter: queued, then dropped at the next tick, its draw
+    // taken as the client took one for it.
+    rig.shot(35, 1);
+    client.next_u64();
+    assert_eq!(rig.interaction().queued_len(), 1);
+    rig.tick(40);
+    assert_eq!(rig.interaction().queued_len(), 0);
+    assert!(rig.outcomes().is_empty());
+    // An RPC without a counter goes nowhere either, and draws too.
+    rig.shot(45, 0);
+    client.next_u64();
+    assert_eq!(rig.interaction().queued_len(), 0);
+    assert!(rig.outcomes().is_empty());
+    // The client's fourth shot, of a new loop past the bullets' rate cap, fires with the
+    // client's fourth draw.
+    rig.begin(150, SHARDS_ITEM, 3, SHARDS);
+    rig.shot(155, 3);
+    assert_eq!(rig.fired(), [first, client.next_u64()]);
+}
+
+#[test]
+fn a_shot_behind_a_begin_dropped_past_its_deadline_goes_with_it_and_still_draws() {
+    let mut rig = Rig::new(100.0);
+    let mut client = Prediction::new(OWNER_ENTITY.0);
+    crash_once(&mut rig, 320);
+    assert!(rig.begin(320, CRASH_ITEM, 2, CRASH).is_empty());
+    // The RPCs behind a begin go with it by counter alone (module docs). With its counter never
+    // current, the head's stale drop would take this one in the same pass too: what the drop
+    // decides alone is the next test's.
+    assert!(rig.shot(330, 2).is_empty());
+    client.next_u64();
+    assert_eq!(rig.interaction().queued_len(), 2);
+    let cancels: Vec<(u64, Vec<Outgoing>)> = rig
+        .ticks(360, 560)
+        .into_iter()
+        .filter(|(_, events)| !events.is_empty())
+        .collect();
+    assert_eq!(
+        cancels,
+        [(
+            560,
+            vec![Outgoing::new(OWNER, cancelled(2, CancelTo::Owner))]
+        )]
+    );
+    assert_eq!(rig.interaction().queued_len(), 0);
+    assert!(rig.fired().is_empty());
+    // The client's second shot fires with the client's second draw.
+    rig.begin(570, SHARDS_ITEM, 3, SHARDS);
+    rig.shot(580, 3);
+    assert_eq!(rig.fired(), [client.next_u64()]);
+}
+
+#[test]
+fn a_shot_after_its_loops_end_still_fires_with_its_counter() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, SHARDS_ITEM, 1, SHARDS);
+    rig.shot(20, 1);
+    let ended = rig.end(30, 1, SHARDS);
+    let end = WorldEvent::InteractionEnded {
+        player: OWNER_ENTITY,
+    };
+    assert_eq!(ended, vec![Outgoing::new(VIEWER, end)]);
+    assert!(rig.interaction().live().is_none());
+    // After the bullets' rate cap.
+    rig.shot(130, 1);
+    let mut client = Prediction::new(OWNER_ENTITY.0);
+    assert_eq!(rig.fired(), [client.next_u64(), client.next_u64()]);
+    // A second end of it sends nothing.
+    assert!(rig.end(136, 1, SHARDS).is_empty());
+}
+
+#[test]
+fn an_end_behind_its_queued_begin_waits_with_it_and_runs_after_it() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 480);
+    assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
+    assert!(rig.end(505, 2, CRASH).is_empty());
+    // An aim after its end is queued before it.
+    assert!(rig.aim(510, 2, AIM).is_empty());
+    let kinds: Vec<&str> = rig
+        .interaction()
+        .queued()
+        .map(|queued| match queued {
+            Queued::Begin { .. } => "begin",
+            Queued::Rpc { .. } => "rpc",
+            Queued::End { .. } => "end",
+        })
+        .collect();
+    assert_eq!(kinds, ["begin", "rpc", "end"]);
+    for (millis, events) in rig.ticks(520, 640) {
+        assert!(!to(&events, VIEWER).contains(&&started()), "{millis}");
+    }
+    let events = rig.tick(680);
+    let viewer = to(&events, VIEWER);
+    let ended = WorldEvent::InteractionEnded {
+        player: OWNER_ENTITY,
+    };
+    assert_eq!(viewer.len(), 4, "{viewer:?}");
+    assert_eq!(viewer[0], &started());
+    assert!(is_stats(viewer[1]), "the slow on");
+    assert_eq!(viewer[2], &ended);
+    assert!(is_stats(viewer[3]), "the slow off");
+    assert_eq!(
+        rig.outcomes(),
+        vec![UseOutcome::Summon {
+            owner: OWNER_ENTITY,
+            item: CRASH_ITEM,
+            path: CRASH.into(),
+            aim: Some(AIM),
+        }]
+    );
+    assert_eq!(rig.interaction().queued_len(), 0);
+}
+
+#[test]
+fn an_end_with_a_stale_counter_at_the_head_is_dropped_at_once() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 320);
+    assert!(rig.begin(320, CRASH_ITEM, 2, CRASH).is_empty());
+    // Its own deadline would be 600; it comes to the head at 560, when its begin goes past its
+    // deadline of 520, and goes at once, stale.
+    assert!(rig.end(400, 2, CRASH).is_empty());
+    rig.ticks(360, 520);
+    assert_eq!(rig.interaction().queued_len(), 2);
+    let events = rig.tick(560);
+    assert_eq!(
+        events,
+        vec![Outgoing::new(OWNER, cancelled(2, CancelTo::Owner))]
+    );
+    assert_eq!(rig.interaction().queued_len(), 0);
+    assert!(rig.outcomes().is_empty());
+}
+
+#[test]
+fn a_resync_seeds_the_generator_anew_so_that_the_next_draw_is_a_fresh_generators() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, SHARDS_ITEM, 1, SHARDS);
+    rig.shot(20, 1);
+    let seed = 0x5EED_0F7E_5700;
+    assert!(rig.input(25, AbilityInput::Resync { seed }).is_empty());
+    // After the bullets' rate cap.
+    rig.shot(130, 1);
+    let before = Prediction::new(OWNER_ENTITY.0).next_u64();
+    let after = Prediction::new(seed).next_u64();
+    assert_eq!(rig.fired(), [before, after]);
+}
+
+#[test]
+fn a_resync_after_a_queued_shot_leaves_that_shot_the_draw_before_it() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 480);
+    assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
+    assert!(rig.end(505, 2, CRASH).is_empty());
+    assert!(rig.begin(510, SHARDS_ITEM, 3, SHARDS).is_empty());
+    assert!(rig.shot(515, 3).is_empty());
+    let seed = 0x5EED_0F7E_5700;
+    assert!(rig.input(517, AbilityInput::Resync { seed }).is_empty());
+    assert_eq!(rig.interaction().queued_len(), 4);
+    rig.ticks(520, 680);
+    // At 680 the summon starts and ends, the shooter starts, and the queued shot fires with the
+    // draw it took before the resync, as the client's did: its bullet in the tick's events,
+    // handed off after the queue's run.
+    let before = Prediction::new(OWNER_ENTITY.0).next_u64();
+    assert_eq!(rig.fired(), [before]);
+    rig.shot(790, 3);
+    let after = Prediction::new(seed).next_u64();
+    assert_eq!(rig.fired(), [before, after]);
+}
+
+#[test]
+fn energy_is_told_to_the_owner_only_when_its_whole_number_changes() {
+    let mut rig = Rig::new(100.0);
+    let energy_sets = |events: &[Outgoing]| -> Vec<(SessionId, i32)> {
+        events
+            .iter()
+            .filter_map(|outgoing| match outgoing.event {
+                WorldEvent::EnergySet { energy, .. } => Some((outgoing.to, energy)),
+                _ => None,
+            })
+            .collect()
+    };
+    // A shooter and its shots that cost nothing, a self-cast of 0: no set.
+    assert!(energy_sets(&rig.begin(10, SHARDS_ITEM, 1, SHARDS)).is_empty());
+    assert!(energy_sets(&rig.shot(15, 1)).is_empty());
+    let still = rig.begin(20, STILL_ITEM, 2, STILL);
+    assert!(energy_sets(&still).is_empty());
+    assert!(
+        still
+            .iter()
+            .all(|outgoing| !matches!(outgoing.event, WorldEvent::CooldownStarted { .. })),
+        "a cooldown of 0 starts nothing"
+    );
+    // The summon's 12, to the owner alone.
+    assert_eq!(
+        energy_sets(&rig.begin(30, CRASH_ITEM, 3, CRASH)),
+        vec![(OWNER, 88)]
+    );
+    let now = rig.at(40);
+    assert_eq!(rig.player().energy(now).integer(), 88);
+}
+
+#[test]
+fn a_self_casts_cost_and_cooldown_pass_through_its_named_modifiers() {
+    let mut rig = Rig::new(100.0);
+    let events = rig.begin(10, WARD_ITEM, 1, WARD);
+    let owner = to(&events, OWNER);
+    // 44 less 4 of 100.
+    assert!(owner.contains(&&WorldEvent::EnergySet {
+        player: OWNER_ENTITY,
+        energy: 60,
+    }));
+    let started = owner
+        .iter()
+        .find_map(|event| match event {
+            WorldEvent::CooldownStarted { started, .. } => Some(started.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(started.path, WARD);
+    // 20 halved, with its strings and two charges, one spent.
+    let cooldown = started.cooldown;
+    assert!((cooldown.duration - 10.0).abs() < 1e-9);
+    assert!((cooldown.remaining - 10.0).abs() < 1e-9);
+    assert_eq!((cooldown.charges, cooldown.maximum), (1, 2));
+    assert_eq!(cooldown.vfx, "$VFX_TEST_READY");
+    assert_eq!(cooldown.sound, "$SFX_TEST_READY");
+    assert!(!to(&events, VIEWER).iter().any(|event| matches!(
+        event,
+        WorldEvent::EnergySet { .. } | WorldEvent::CooldownStarted { .. }
+    )));
+    // No finder and f9 false: its effect is on the caster, no outcome left for a later step.
+    assert!(rig.outcomes().is_empty());
+    assert_eq!(rig.held(), [prefab_key(WARD_EFFECT)]);
+    // A charge left: a second ward begins at once, and refreshes the first's effect.
+    let again = rig.begin(20, WARD_ITEM, 2, WARD);
+    assert!(to(&again, OWNER).contains(&&WorldEvent::EnergySet {
+        player: OWNER_ENTITY,
+        energy: 20,
+    }));
+    assert!(
+        to(&again, VIEWER)
+            .iter()
+            .any(|event| matches!(event, WorldEvent::EffectRefreshed { .. }))
+    );
+    assert_eq!(rig.interaction().live().map(|r| r.counter), Some(2));
+    assert_eq!(rig.held(), [prefab_key(WARD_EFFECT)]);
+}
+
+#[test]
+fn a_cooldowns_completion_comes_at_the_tick_where_stat_18_makes_it_due() {
+    for (speed, due) in [(200.0, 320), (100.0, 640)] {
+        let mut rig = Rig::new(speed);
+        rig.begin(10, CRASH_ITEM, 1, CRASH);
+        rig.end(20, 1, CRASH);
+        let completed: Vec<(u64, SessionId, crate::cooldowns::Completion)> = rig
+            .ticks(40, 800)
+            .into_iter()
+            .flat_map(|(millis, events)| {
+                events
+                    .into_iter()
+                    .filter_map(move |outgoing| match outgoing.event {
+                        WorldEvent::CooldownCompleted { completion, .. } => {
+                            Some((millis, outgoing.to, completion))
+                        }
+                        _ => None,
+                    })
+            })
+            .collect();
+        let completion = crate::cooldowns::Completion {
+            path: CRASH.into(),
+            vfx: String::new(),
+            sound: String::new(),
+        };
+        assert_eq!(
+            completed,
+            vec![(due, OWNER, completion)],
+            "stat 18 at {speed}"
+        );
+    }
+}
+
+/// The owner switches to the made-up mage: what the switch tells whom.
+fn switch_to_mage(rig: &mut Rig) -> Vec<Outgoing> {
+    let mage = rig
+        .registry
+        .content()
+        .classes
+        .by_key("testmage")
+        .unwrap()
+        .id;
+    rig.registry
+        .switch_class(&mut rig.store, OWNER, mage)
+        .unwrap()
+}
+
+#[test]
+fn a_class_switch_drops_the_interaction_and_its_cast_modifiers() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, CRASH_ITEM, 1, CRASH);
+    assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
+    let cast: Vec<u64> = {
+        let sheet = &rig.player().stats;
+        sheet
+            .modifiers()
+            .keys()
+            .copied()
+            .filter(|key| sheet.source_of(*key) == Some(Source::Cast(CRASH_ITEM)))
+            .collect()
+    };
+    assert_eq!(cast.len(), 1);
+    let events = switch_to_mage(&mut rig);
+    assert!(
+        !events
+            .iter()
+            .any(|outgoing| matches!(outgoing.event, WorldEvent::InteractionCancelled { .. }))
+    );
+    // The cast slow's removal, to the owner and to the viewer.
+    for session in [OWNER, VIEWER] {
+        let removed = to(&events, session).into_iter().any(|event| {
+            matches!(event, WorldEvent::StatsChanged { player, change }
+                if *player == OWNER_ENTITY && change.removed == cast)
+        });
+        assert!(removed, "{session}: {events:?}");
+    }
+    assert!(rig.interaction().running().is_none());
+    assert_eq!(rig.interaction().queued_len(), 0);
+    let sheet = &rig.player().stats;
+    assert!(
+        sheet
+            .modifiers()
+            .keys()
+            .all(|key| sheet.source_of(*key) != Some(Source::Cast(CRASH_ITEM)))
+    );
+}
+
+#[test]
+fn a_class_switch_ends_the_effects_of_the_items_it_began_with_their_removals() {
+    let mut rig = Rig::new(100.0);
+    // The ward's effect has its item as its source (f20 true), the brand's its item as its
+    // caster with the source 0 (f20 false).
+    rig.begin(10, WARD_ITEM, 1, WARD);
+    rig.begin(15, BRAND_ITEM, 2, BRAND);
+    let ends: Vec<EntityId> = rig
+        .registry
+        .instance(rig.hub)
+        .unwrap()
+        .effects()
+        .on(OWNER_ENTITY)
+        .map(|effect| effect.id)
+        .collect();
+    assert_eq!(ends.len(), 2);
+    // An effect from no item of the bar stays.
+    rig.put_on_owner(20, GUARD_EFFECT, None);
+    assert_eq!(
+        rig.interaction().items().collect::<Vec<_>>(),
+        [WARD_ITEM, BRAND_ITEM]
+    );
+    let events = switch_to_mage(&mut rig);
+    for session in [OWNER, VIEWER] {
+        for &effect in &ends {
+            assert!(
+                to(&events, session).contains(&&WorldEvent::EffectRemoved {
+                    holder: OWNER_ENTITY,
+                    effect,
+                    map: EffectMap::F1,
+                }),
+                "{session} {effect}: {events:?}"
+            );
+        }
+    }
+    assert_eq!(rig.held(), [prefab_key(GUARD_EFFECT)]);
+    assert_eq!(rig.interaction().items().count(), 0);
+}
+
+#[test]
+fn the_record_of_items_holds_only_the_self_casts_whose_effects_the_player_still_holds() {
+    let mut rig = Rig::new(100.0);
+    // A shooter's and a summon's begins, whatever their item ids, record nothing.
+    for (counter, item) in (1..=20).zip(100..) {
+        assert_eq!(
+            starts(&rig.begin(10, item, counter, SHARDS), VIEWER),
+            [item]
+        );
+    }
+    rig.begin(10, CRASH_ITEM, 21, CRASH);
+    assert_eq!(rig.interaction().items().count(), 0);
+    // The guard's effect lasts 0.5 s, until 520, and the tick at 560 ends it.
+    rig.begin(20, GUARD_ITEM, 22, GUARD);
+    assert_eq!(rig.interaction().items().collect::<Vec<_>>(), [GUARD_ITEM]);
+    rig.ticks(40, 560);
+    assert!(rig.held().is_empty());
+    // The next self-cast's start keeps only the items an effect held comes from.
+    rig.begin(570, BRAND_ITEM, 23, BRAND);
+    assert_eq!(rig.interaction().items().collect::<Vec<_>>(), [BRAND_ITEM]);
+}
+
+#[test]
+fn a_world_change_drops_the_interaction_and_its_cast_modifiers() {
+    use trove_store::WorldKind;
+
+    use crate::WorldTarget;
+
+    let mut rig = Rig::new(100.0);
+    rig.registry
+        .create_world(&mut rig.store, "adventure-1", WorldKind::Adventure, Some(7))
+        .unwrap();
+    rig.begin(10, CRASH_ITEM, 1, CRASH);
+    assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
+    let decision = rig
+        .registry
+        .request_world_change(
+            &mut rig.store,
+            OWNER,
+            &WorldTarget::Name("adventure-1".into()),
+        )
+        .unwrap();
+    rig.registry.transfer(&mut rig.store, &decision).unwrap();
+    assert_eq!(rig.registry.world_of(OWNER), Some(decision.to));
+    assert!(rig.interaction().running().is_none());
+    assert_eq!(rig.interaction().queued_len(), 0);
+    let sheet = &rig.player().stats;
+    assert!(
+        sheet
+            .modifiers()
+            .keys()
+            .all(|key| sheet.source_of(*key) != Some(Source::Cast(CRASH_ITEM)))
+    );
+}
+
+#[test]
+fn a_shot_of_the_current_counter_with_no_running_ability_waits_at_the_head_and_holds_the_begin_behind_it()
+ {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, CRASH_ITEM, 1, CRASH);
+    rig.end(20, 1, CRASH);
+    rig.begin(30, SHARDS_ITEM, 2, SHARDS);
+    // The summon cools down: queued until 250. At the next tick it cancels the shot loop of
+    // counter 2, which stays the current one with no ability running.
+    assert!(rig.begin(50, CRASH_ITEM, 3, CRASH).is_empty());
+    rig.ticks(80, 160);
+    assert!(rig.interaction().running().is_none());
+    assert_eq!(rig.interaction().current(), 2);
+    // A late shot of counter 2, queued until 400, and a begin behind it.
+    assert!(rig.shot(200, 2).is_empty());
+    assert!(rig.begin(210, SHARDS_ITEM, 4, SHARDS).is_empty());
+    let mut starts_at = Vec::new();
+    for millis in (240..=520).step_by(40) {
+        let events = rig.tick(millis);
+        if to(&events, VIEWER).iter().any(|event| is_start(event)) {
+            starts_at.push(millis);
+        }
+        if millis == 280 {
+            assert_eq!(to(&events, OWNER), [&cancelled(3, CancelTo::Owner)]);
+            assert_eq!(rig.interaction().queued_len(), 2, "the shot waits");
+        }
+        assert!(rig.fired().is_empty(), "{millis}: the shot never fires");
+    }
+    // The shot goes past its deadline at 440, and the begin behind it starts then.
+    assert_eq!(starts_at, [440]);
+    assert_eq!(rig.interaction().live().map(|r| r.counter), Some(4));
+}
+
+#[test]
+fn only_the_run_of_rpcs_directly_behind_a_dropped_begin_goes_with_it() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 320);
+    // Begin 2 (until 520) and a shot of it, begin 3 (until 580), then another shot of 2.
+    assert!(rig.begin(320, CRASH_ITEM, 2, CRASH).is_empty());
+    assert!(rig.shot(330, 2).is_empty());
+    rig.tick(360);
+    assert!(rig.begin(380, CRASH_ITEM, 3, CRASH).is_empty());
+    assert!(rig.shot(390, 2).is_empty());
+    let kinds = |rig: &mut Rig| -> Vec<(&'static str, i64)> {
+        rig.interaction()
+            .queued()
+            .map(|queued| match queued {
+                Queued::Begin { counter, .. } => ("begin", *counter),
+                Queued::Rpc { counter, .. } => ("rpc", *counter),
+                Queued::End { counter } => ("end", *counter),
+            })
+            .collect()
+    };
+    assert_eq!(
+        kinds(&mut rig),
+        [("begin", 2), ("rpc", 2), ("begin", 3), ("rpc", 2)]
+    );
+    rig.ticks(400, 520);
+    // Past 520, begin 2 goes with the shot directly behind it; the one behind begin 3 waits.
+    let events = rig.tick(560);
+    assert_eq!(
+        events,
+        [Outgoing::new(OWNER, cancelled(2, CancelTo::Owner))]
+    );
+    assert_eq!(kinds(&mut rig), [("begin", 3), ("rpc", 2)]);
+    // Past 580 begin 3 goes, and the stale shot at the head after it.
+    rig.tick(600);
+    assert_eq!(rig.interaction().queued_len(), 0);
+}
+
+#[test]
+fn a_self_cast_whose_unique_effect_the_caster_holds_is_queued_with_nothing_spent_and_refused_after_its_deadline()
+ {
+    let mut rig = Rig::new(100.0);
+    // The effect lasts until 510; the begin's deadline is 300.
+    rig.put_on_owner(10, GUARD_EFFECT, None);
+    assert!(rig.begin(100, GUARD_ITEM, 1, GUARD).is_empty());
+    let now = rig.at(100);
+    assert_eq!(rig.player().energy(now).integer(), 100);
+    assert_eq!(rig.player().cooldowns().iter().count(), 0);
+    let mut refused = Vec::new();
+    for (millis, events) in rig.ticks(120, 480) {
+        assert!(!events.iter().any(|o| is_start(&o.event)), "{millis}");
+        if to(&events, OWNER).contains(&&cancelled(1, CancelTo::Owner)) {
+            refused.push(millis);
+        }
+    }
+    assert_eq!(refused, [320]);
+    assert_eq!(rig.player().cooldowns().iter().count(), 0);
+    assert_eq!(rig.held(), [prefab_key(GUARD_EFFECT)]);
+}
+
+#[test]
+fn a_self_cast_whose_unique_effect_ends_before_its_deadline_starts_at_the_tick_that_ends_it() {
+    let mut rig = Rig::new(100.0);
+    // The effect lasts until 510, the begin's deadline is 600: the tick at 520 ends the effect,
+    // then runs the queue.
+    rig.put_on_owner(10, GUARD_EFFECT, None);
+    assert!(rig.begin(400, GUARD_ITEM, 1, GUARD).is_empty());
+    let mut started = Vec::new();
+    for (millis, events) in rig.ticks(440, 600) {
+        if to(&events, VIEWER).iter().any(|event| is_start(event)) {
+            started.push(millis);
+            let removed = events
+                .iter()
+                .position(|o| matches!(o.event, WorldEvent::EffectRemoved { .. }))
+                .unwrap();
+            let added = events
+                .iter()
+                .position(|o| matches!(o.event, WorldEvent::EffectAdded { .. }))
+                .unwrap();
+            assert!(removed < added, "the old one ends, the new one comes");
+        }
+    }
+    assert_eq!(started, [520]);
+    assert_eq!(rig.interaction().live().map(|r| r.counter), Some(1));
+    assert_eq!(rig.held(), [prefab_key(GUARD_EFFECT)]);
+}
+
+#[test]
+fn a_self_cast_puts_its_effect_and_mods_on_the_caster_in_its_begins_events() {
+    let mut rig = Rig::new(100.0);
+    let events = rig.begin(10, GUARD_ITEM, 1, GUARD);
+    let owner = to(&events, OWNER);
+    // The start frame's order: the energy, the cooldown, then the effect's add and its mods.
+    let at = |find: fn(&WorldEvent) -> bool| owner.iter().position(|event| find(event)).unwrap();
+    let energy = at(|event| matches!(event, WorldEvent::EnergySet { energy: 90, .. }));
+    let cooldown = at(|event| matches!(event, WorldEvent::CooldownStarted { .. }));
+    let added = at(|event| matches!(event, WorldEvent::EffectAdded { .. }));
+    let mods = at(|event| matches!(event, WorldEvent::EffectStatsChanged { .. }));
+    assert!(
+        energy < cooldown && cooldown < added && added + 1 == mods,
+        "{owner:?}"
+    );
+    let WorldEvent::EffectAdded {
+        holder,
+        effect,
+        map,
+        prefab,
+        source,
+        caster,
+        transient,
+        ..
+    } = owner[added]
+    else {
+        unreachable!();
+    };
+    assert_eq!((*holder, *caster), (OWNER_ENTITY, OWNER_ENTITY));
+    // f20 true on the caster: the item is the source (OBSERVED, iceward's).
+    assert_eq!(*source, Some(GUARD_ITEM as i64));
+    assert_eq!(
+        (*map, prefab.as_str(), *transient),
+        (EffectMap::F1, GUARD_EFFECT, true)
+    );
+    let WorldEvent::EffectStatsChanged {
+        player,
+        source: from,
+        change,
+        ..
+    } = owner[mods]
+    else {
+        unreachable!();
+    };
+    assert_eq!((*player, from), (OWNER_ENTITY, effect));
+    let added_mods: Vec<Modifier> = change.added.iter().map(|(_, m)| m.clone()).collect();
+    assert_eq!(added_mods, guard_mods());
+    // The viewer sees the start, the add and the mods, and neither the energy nor the cooldown.
+    let viewer = to(&events, VIEWER);
+    assert_eq!(viewer.len(), 3, "{viewer:?}");
+    assert!(is_start(viewer[0]));
+    assert_eq!(viewer[1], owner[added]);
+    assert_eq!(viewer[2], owner[mods]);
+    let keyed: Vec<u64> = change.added.iter().map(|(key, _)| *key).collect();
+    let id = effect.0;
+    let sheet = &rig.player().stats;
+    assert!(
+        keyed
+            .iter()
+            .all(|key| sheet.source_of(*key) == Some(Source::Effect(id)))
+    );
+    assert!(rig.outcomes().is_empty());
+}
+
+#[test]
+fn a_second_begin_of_a_unique_self_cast_with_two_charges_in_the_same_tick_is_refused_by_can_apply()
+{
+    let mut rig = Rig::new(100.0);
+    assert_eq!(
+        starts(&rig.begin(10, GUARD_ITEM, 1, GUARD), VIEWER),
+        [GUARD_ITEM]
+    );
+    // A charge and the energy are left, but the caster holds the unique effect now.
+    let charges = rig
+        .player()
+        .cooldowns()
+        .iter()
+        .next()
+        .map(|(_, c)| c.charges);
+    assert_eq!(charges, Some(1));
+    assert!(rig.begin(10, GUARD_ITEM, 2, GUARD).is_empty());
+    let now = rig.at(10);
+    assert_eq!(rig.player().energy(now).integer(), 90);
+    let mut refused = Vec::new();
+    for (millis, events) in rig.ticks(40, 280) {
+        assert!(!events.iter().any(|o| is_start(&o.event)), "{millis}");
+        if to(&events, OWNER).contains(&&cancelled(2, CancelTo::Owner)) {
+            refused.push(millis);
+        }
+    }
+    assert_eq!(refused, [240]);
+    assert_eq!(rig.interaction().current(), 1);
+}
+
+#[test]
+fn a_queued_self_cast_puts_its_effects_on_before_the_begin_behind_it_is_checked() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 480);
+    // A summon waits for its cooldown, two guards behind it.
+    assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
+    assert!(rig.begin(505, GUARD_ITEM, 3, GUARD).is_empty());
+    assert!(rig.begin(506, GUARD_ITEM, 4, GUARD).is_empty());
+    rig.ticks(520, 640);
+    let events = rig.tick(680);
+    // The summon starts and the first guard after it, whose effect comes on before the second
+    // guard, at the head, cancels it and is refused by CanApply.
+    assert_eq!(starts(&events, VIEWER), [CRASH_ITEM, GUARD_ITEM]);
+    let added = events
+        .iter()
+        .position(|o| matches!(o.event, WorldEvent::EffectAdded { .. }))
+        .unwrap();
+    let cancelled_guard = events
+        .iter()
+        .position(|o| o.event == cancelled(3, CancelTo::Viewers))
+        .unwrap();
+    assert!(added < cancelled_guard, "{events:?}");
+    assert_eq!(rig.interaction().queued_len(), 1);
+    assert_eq!(rig.held(), [prefab_key(GUARD_EFFECT)]);
+    // Past its deadline of 706, the second guard is refused.
+    assert_eq!(to(&rig.tick(720), OWNER), [&cancelled(4, CancelTo::Owner)]);
+}
+
+#[test]
+fn a_self_cast_with_f20_false_puts_its_effects_on_as_its_items_with_the_source_0() {
+    let mut rig = Rig::new(100.0);
+    let events = rig.begin(10, BRAND_ITEM, 1, BRAND);
+    let added = to(&events, OWNER)
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::EffectAdded { caster, source, .. } => Some((*caster, *source)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(added, (EntityId(BRAND_ITEM), Some(ITEM_CAST_SOURCE)));
+    assert_eq!(rig.held(), [prefab_key(WARD_EFFECT)]);
+}
+
+#[test]
+fn a_self_casts_effect_is_one_copy_on_the_player_however_many_item_ids_the_client_sends() {
+    let mut rig = Rig::new(100.0);
+    let held = |rig: &Rig| -> Vec<(EntityId, EntityId, Option<i64>)> {
+        rig.registry
+            .instance(rig.hub)
+            .unwrap()
+            .effects()
+            .on(OWNER_ENTITY)
+            .map(|effect| (effect.id, effect.caster, effect.source))
+            .collect()
+    };
+    // With f20 false each id casts as itself: the copy the first id cast is refreshed by all the
+    // others, at no cost and no cooldown, and keeps its caster.
+    rig.begin(10, BRAND_ITEM, 1, BRAND);
+    let first = held(&rig);
+    assert_eq!(first.len(), 1);
+    let brand = first[0].0;
+    for (counter, item) in (2..=50_i64).zip(20_000..) {
+        let millis = 10 + counter.unsigned_abs();
+        let events = rig.begin(millis, item, counter, BRAND);
+        let refreshed = WorldEvent::EffectRefreshed {
+            holder: OWNER_ENTITY,
+            effect: brand,
+            map: EffectMap::F1,
+            component: BARE_EFFECT_COMPONENT,
+            index: BARE_EFFECT_COMPONENT / 2,
+            source: Some(ITEM_CAST_SOURCE),
+            start: rig.at(millis),
+        };
+        for session in [OWNER, VIEWER] {
+            let told = to(&events, session);
+            assert!(told.contains(&&refreshed), "{counter} {session}: {told:?}");
+            assert!(
+                !told
+                    .iter()
+                    .any(|event| matches!(event, WorldEvent::EffectAdded { .. })),
+                "{counter} {session}: {told:?}"
+            );
+        }
+    }
+    assert_eq!(
+        held(&rig),
+        [(brand, EntityId(BRAND_ITEM), Some(ITEM_CAST_SOURCE))]
+    );
+    assert_eq!(rig.interaction().items().collect::<Vec<_>>(), [BRAND_ITEM]);
+    // With f20 true the player casts: the ward's second charge, from another id, refreshes the
+    // ward's copy, its source patched to that id, beside the brand's.
+    rig.begin(100, WARD_ITEM, 51, WARD);
+    rig.begin(110, WARD_ITEM + 100, 52, WARD);
+    let both = held(&rig);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(
+        (both[1].1, both[1].2),
+        (OWNER_ENTITY, Some((WARD_ITEM + 100) as i64))
+    );
+    assert_eq!(
+        rig.interaction().items().collect::<Vec<_>>(),
+        [BRAND_ITEM, WARD_ITEM + 100]
+    );
+    // The class switch ends both.
+    let events = switch_to_mage(&mut rig);
+    for (effect, ..) in both {
+        assert!(
+            to(&events, OWNER).contains(&&WorldEvent::EffectRemoved {
+                holder: OWNER_ENTITY,
+                effect,
+                map: EffectMap::F1,
+            }),
+            "{effect}: {events:?}"
+        );
+    }
+    assert!(rig.held().is_empty());
+}
+
+#[test]
+fn a_self_cast_with_a_finder_or_with_f9_true_keeps_its_cast_outcome_and_puts_nothing_on() {
+    let mut rig = Rig::new(100.0);
+    let chill = rig.begin(10, CHILL_ITEM, 1, CHILL);
+    let later = rig.begin(20, LATER_ITEM, 2, LATER);
+    for events in [&chill, &later] {
+        assert!(
+            !events
+                .iter()
+                .any(|o| matches!(o.event, WorldEvent::EffectAdded { .. }))
+        );
+    }
+    assert!(rig.held().is_empty());
+    assert_eq!(
+        rig.outcomes(),
+        [
+            UseOutcome::Cast {
+                owner: OWNER_ENTITY,
+                item: CHILL_ITEM,
+                path: CHILL.into(),
+                effects: vec![prefab_key(WARD_EFFECT)],
+                deferred: false,
+                finder: true,
+            },
+            UseOutcome::Cast {
+                owner: OWNER_ENTITY,
+                item: LATER_ITEM,
+                path: LATER.into(),
+                effects: Vec::new(),
+                deferred: true,
+                finder: false,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_self_casts_spawn_on_its_caster_is_made_with_its_begin() {
+    // With f20 the caster casts its effects, without it the item, whose spawns are its player's
+    // (module docs): the spawner hands the player on to what it spawns either way.
+    for (item, path) in [(BURST_ITEM, BURST), (BURST_BRAND_ITEM, BURST_BRAND)] {
+        let mut rig = Rig::new(100.0);
+        let begun = rig.begin(10, item, 1, path);
+        // Its spawner's prefab at the owner, the owner its parent, to both players, after the
+        // start; no outcome kept.
+        let spawned: Vec<(SessionId, &crate::ability_entities::AbilityEntityView)> = begun
+            .iter()
+            .filter_map(|out| match &out.event {
+                WorldEvent::AbilityEntitySpawned(view) => Some((out.to, view)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spawned.len(), 2, "{path}: {begun:?}");
+        for (to, view) in &spawned {
+            assert!([OWNER, VIEWER].contains(to));
+            assert_eq!(
+                (view.prefab.as_str(), view.caster, view.parent),
+                (
+                    prefab_key(BURST_BLAST).as_str(),
+                    OWNER_ENTITY,
+                    Some(OWNER_ENTITY)
+                ),
+                "{path}"
+            );
+        }
+        assert_eq!(starts(&begun, VIEWER), [item]);
+        assert!(rig.outcomes().is_empty());
+        // The 0x11A is instant: nothing is held.
+        assert!(rig.held().is_empty());
+    }
+}
+
+#[test]
+fn a_stunned_player_has_its_begin_queued_and_refused_and_its_shot_loop_still_fires() {
+    let mut rig = Rig::new(100.0);
+    let mut client = Prediction::new(OWNER_ENTITY.0);
+    rig.begin(10, SHARDS_ITEM, 1, SHARDS);
+    // The stun lasts until 520.
+    rig.put_on_owner(20, DAZE, None);
+    rig.shot(30, 1);
+    assert_eq!(rig.fired(), [client.next_u64()], "the running loop fires");
+    // A begin while stunned: queued, nothing spent, refused past its deadline of 250.
+    assert!(rig.begin(50, CRASH_ITEM, 2, CRASH).is_empty());
+    let now = rig.at(50);
+    assert_eq!(rig.player().energy(now).integer(), 100);
+    let mut refused = Vec::new();
+    let mut loop_cancelled = Vec::new();
+    for (millis, events) in rig.ticks(80, 520) {
+        assert!(
+            !to(&events, VIEWER).iter().any(|event| is_start(event)),
+            "{millis}"
+        );
+        if to(&events, OWNER).contains(&&cancelled(2, CancelTo::Owner)) {
+            refused.push(millis);
+        }
+        // The stun leaves the loop alone, but the queued begin's first retry cancels it before its
+        // check fails, as the exe's queue does (docs/research/abilities-icemage.md section 3.2).
+        let cancel = cancelled(1, CancelTo::Viewers);
+        if [OWNER, VIEWER]
+            .into_iter()
+            .all(|session| to(&events, session).contains(&&cancel))
+        {
+            loop_cancelled.push(millis);
+        }
+    }
+    assert_eq!(refused, [280]);
+    assert_eq!(loop_cancelled, [80]);
+    assert!(rig.interaction().running().is_none());
+    assert_eq!(rig.held(), [prefab_key(DAZE)]);
+    // The tick at 560 ends the stun; a begin after it starts at once.
+    rig.tick(560);
+    assert!(rig.held().is_empty());
+    assert_eq!(
+        starts(&rig.begin(570, CRASH_ITEM, 3, CRASH), VIEWER),
+        [CRASH_ITEM]
+    );
+}
+
+#[test]
+fn a_queue_run_fires_its_shot_before_the_self_cast_behind_it_puts_its_effects_on() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, SHARDS_ITEM, 1, SHARDS);
+    // A stale shot holds the queue until the next tick, with a shot of the loop and a haste
+    // behind it.
+    assert!(rig.shot(20, 9).is_empty());
+    assert!(rig.shot(25, 1).is_empty());
+    assert!(rig.begin(30, HASTE_ITEM, 2, HASTE).is_empty());
+    let run = rig.tick(40);
+    let told = to(&run, OWNER);
+    let fired = told
+        .iter()
+        .position(|event| matches!(event, WorldEvent::BulletFired { .. }))
+        .unwrap_or_else(|| panic!("{told:?}"));
+    let added = told
+        .iter()
+        .position(|event| {
+            matches!(event, WorldEvent::EffectAdded { holder, prefab, .. }
+                if *holder == OWNER_ENTITY && *prefab == prefab_key(HASTE_EFFECT))
+        })
+        .unwrap_or_else(|| panic!("{told:?}"));
+    // The shot's bullet fires as the queue recorded it, before the haste's effect goes on, at
+    // the speed before it: 120 × 1.
+    assert!(fired < added, "{told:?}");
+    assert!(matches!(
+        told[fired],
+        WorldEvent::BulletFired { velocity, .. } if *velocity == [0.0, 0.0, 120.0]
+    ));
+    assert_eq!(rig.held(), [prefab_key(HASTE_EFFECT)]);
+}
+
+#[test]
+fn the_shots_one_queue_run_releases_fire_as_they_arrived_a_tenth_of_a_second_apart() {
+    let mut rig = Rig::new(100.0);
+    let mut client = Prediction::new(OWNER_ENTITY.0);
+    // The stun lasts until 520: the loop's begin at 400 waits for its end, its shots behind it.
+    rig.put_on_owner(20, DAZE, None);
+    assert!(rig.begin(400, SHARDS_ITEM, 1, SHARDS).is_empty());
+    for millis in [410, 520, 530] {
+        assert!(rig.shot(millis, 1).is_empty());
+    }
+    let draws: Vec<u64> = (0..3).map(|_| client.next_u64()).collect();
+    rig.ticks(440, 520);
+    assert!(rig.fired().is_empty());
+    // The tick at 560 ends the stun and starts the loop, and its three shots run at once: the
+    // first two arrived 0.11 s apart and fire, the third, 10 ms after the second, does not.
+    let run = rig.tick(560);
+    assert_eq!(starts(&run, VIEWER), [SHARDS_ITEM]);
+    assert_eq!(rig.fired(), draws[..2]);
+}

@@ -1,5 +1,6 @@
-//! What a class may equip, where its gear hangs, what each level adds to its stats and what its
-//! armor stat follows: the class prefab's fields 3, 9, 7 and 29.
+//! What a class may equip, where its gear hangs, what each level adds to its stats, what its
+//! armor stat follows and the damage type its hits of type 4 take: the class prefab's fields 3, 9,
+//! 7, 29 and 18.
 //!
 //! FACT, the 103-457 install and the exe (docs/research/gear-items.md sections 2.1, 3.2 and 7.2):
 //!
@@ -23,6 +24,10 @@
 //!   professions at 0.1, the square root of its maximum health at 0.125, health regeneration at
 //!   0.003125 and stat 6 at 0.0625. That the field is the one the exe reads (the class definition's
 //!   +0x1470) is INFERRED from the kinds' names, which the exe compares.
+//! - Field 18 is the class's preferred damage type: a hit of damage type 4 (ClassPreferred) takes
+//!   the attacker's class's (FACT, `FUN_140765e60` replaces type 4 through `FUN_140931d80`, class
+//!   definition +0x1390, the field table at `0x140810036` putting f18 at +0x1368;
+//!   docs/research/abilities-icemage.md section 1.1). The ice mage's is 1, Spell.
 
 use std::collections::BTreeMap;
 
@@ -83,6 +88,9 @@ pub struct ClassGear {
     pub level_stats: BTreeMap<u64, Vec<Modifier>>,
     /// Field 29's field 0: what the armor stat follows, in file order.
     pub armor: Vec<ArmorStat>,
+    /// Field 18: the damage type a hit of type 4 takes (module docs); `None` when the prefab
+    /// leaves it out.
+    pub preferred_damage_type: Option<i64>,
 }
 
 impl ClassGear {
@@ -151,6 +159,7 @@ pub fn class_gear(data: &[u8]) -> Option<ClassGear> {
         attach_points,
         level_stats,
         armor,
+        preferred_damage_type: int(root, 18),
     })
 }
 
@@ -258,6 +267,7 @@ mod tests {
         let class = encode_sections(&[Object {
             fields: vec![
                 field(0, Value::Bytes(b"$DisplayName_Zq")),
+                int(18, 5),
                 field(
                     3,
                     objects_of(vec![Value::Object(Object {
@@ -300,6 +310,7 @@ mod tests {
         }]);
         let gear = class_gear(&class).expect("gear");
         assert_eq!(gear.item_types, [4]);
+        assert_eq!(gear.preferred_damage_type, Some(5));
         assert_eq!(gear.armor.len(), 2);
         assert_eq!(gear.armor[0].kind, ArmorStat::PROFESSION);
         assert_eq!(gear.armor[0].profession, "Zqcraft");

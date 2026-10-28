@@ -9,8 +9,9 @@
 //!   would. Its residents ([`populate`]) are drawn from the world's seed and the column alone, so
 //!   the same world holds the same mobs in the same places whatever the order players come: a
 //!   [`GROUP_SHARE`] of its land columns hold a group of one to [`GROUP_MAX`] of the biome's mobs
-//!   ([`kinds`]) on the ground's top, never on water, in a cave's mouth, in a dungeon or within
-//!   [`SPAWN_CLEAR`] of the world's spawn. The caves hold none (the owner's rule of 2026-10-27).
+//!   (data/biomes.yaml) on the ground's top, never on water, in a cave's mouth, in a dungeon or
+//!   within [`SPAWN_CLEAR`] of the world's spawn. The caves hold none (the owner's rule of
+//!   2026-10-27).
 //! - **No repopulation.** A populated column stays populated; a mob killed is gone for good,
 //!   across troved's restarts too: the store keeps the killed residents' homes (trove-store's
 //!   `dead_residents`, written with the block edits and at shutdown), and a column populated
@@ -43,6 +44,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::columns::COLUMN_EDGE;
+use crate::data::{Data, MobId};
 use crate::events::EntityId;
 use crate::worlds::Biome;
 
@@ -82,41 +84,11 @@ pub const SPAWN_CLEAR: f32 = 20.0;
 /// How many spots a group's mob tries in its column before it is left out (ours).
 pub const SPOT_TRIES: usize = 6;
 
-/// The kinds of mob of `biome`, names of troved's mob table (ours: prefabs of the install whose
-/// names fit the biome; the highlands' are S1's Medieval Highlands mobs, OBSERVED). The sea has
-/// none.
-#[must_use]
-pub const fn kinds(biome: Biome) -> &'static [&'static str] {
-    match biome {
-        Biome::Highlands => &["spider", "mushroom", "fae", "skeleton"],
-        Biome::Peaceful => &["ladybug", "mushroom", "bee"],
-        Biome::Undead => &["skeleton", "skeleton_knight", "skeleton_noble"],
-        Biome::Fae => &["wildfae", "wildfae_fighter", "fae_spider"],
-        Biome::Frontier => &["scarab", "spider"],
-        Biome::Tundra => &["frostfae", "icebeetle", "tundra_bee"],
-        Biome::Candy => &["candy_beetle", "candy_bee"],
-        Biome::Dragon => &["lava_skeleton", "firebug"],
-        Biome::Radiant => &["radiant_fae", "crystal_spider"],
-        Biome::Dino => &["trog", "jade_beetle"],
-        Biome::Giantlands => &["viking_skeleton", "trog"],
-        Biome::Sea => &[],
-    }
-}
-
-/// Every kind [`kinds`] names.
-#[must_use]
-pub fn all_kinds() -> std::collections::BTreeSet<&'static str> {
-    Biome::ALL
-        .into_iter()
-        .flat_map(|biome| kinds(biome).iter().copied())
-        .collect()
-}
-
 /// One resident of a column: where it lives and what it is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resident {
-    /// Its kind, a name of troved's mob table.
-    pub kind: &'static str,
+    /// Its kind, a mob of the data.
+    pub kind: MobId,
     /// Its home: the block it stands in, on the ground's top.
     pub home: [i32; 3],
     /// Which way it faces when it wakes, in radians.
@@ -144,15 +116,17 @@ pub trait Ground {
 }
 
 /// The residents of the column at `origin` of the world whose seed is `seed` (module docs):
-/// the kinds `known` keeps of the biome where each stands, none within [`SPAWN_CLEAR`] of
-/// `spawn` on the ground plane. The same for the same world and column, every time.
+/// the kinds `known` keeps of the open ground of the biome where each stands (`data`), none
+/// within [`SPAWN_CLEAR`] of `spawn` on the ground plane. The same for the same world and column,
+/// every time.
 #[must_use]
 pub fn populate(
     seed: u64,
     origin: [i32; 2],
     ground: &dyn Ground,
     spawn: [f32; 3],
-    known: &dyn Fn(&str) -> bool,
+    data: &Data,
+    known: &dyn Fn(MobId) -> bool,
 ) -> Vec<Resident> {
     let mut draws = Draws::of_column(seed, origin);
     if draws.unit() >= GROUP_SHARE {
@@ -182,10 +156,12 @@ pub fn populate(
         let Some(home) = spot else {
             continue;
         };
-        let choices: Vec<&'static str> = kinds(ground.biome(home[0], home[2]))
+        let choices: Vec<MobId> = data
+            .biome(ground.biome(home[0], home[2]))
+            .open_ground
             .iter()
             .copied()
-            .filter(|kind| known(kind))
+            .filter(|kind| known(*kind))
             .collect();
         if choices.is_empty() {
             continue;
@@ -331,29 +307,25 @@ mod tests {
     const FAR: [f32; 3] = [-10_000.0, 0.0, -10_000.0];
 
     #[test]
-    fn every_land_biome_has_mobs_and_the_sea_none() {
-        for biome in Biome::ALL {
-            assert_eq!(kinds(biome).is_empty(), biome == Biome::Sea, "{biome:?}");
-        }
-        assert!(all_kinds().contains("spider"));
-    }
-
-    #[test]
     fn a_column_s_residents_are_the_same_every_time_and_stand_in_it() {
-        let all = |_: &str| true;
+        let all = |_: MobId| true;
         let mut groups = 0;
         let mut mobs = 0;
         let columns = 2000;
         for i in 0..columns {
             let origin = [i % 50 * 16, i / 50 * 16];
-            let residents = populate(7, origin, &Flat, FAR, &all);
-            assert_eq!(residents, populate(7, origin, &Flat, FAR, &all));
+            let residents = populate(7, origin, &Flat, FAR, Data::builtin(), &all);
+            assert_eq!(
+                residents,
+                populate(7, origin, &Flat, FAR, Data::builtin(), &all)
+            );
             assert!(residents.len() <= GROUP_MAX as usize);
             for resident in &residents {
                 assert!((origin[0]..origin[0] + 16).contains(&resident.home[0]));
                 assert!((origin[1]..origin[1] + 16).contains(&resident.home[2]));
                 assert_eq!(resident.home[1], 11);
-                assert!(kinds(Biome::Highlands).contains(&resident.kind));
+                let highlands = &Data::builtin().biome(Biome::Highlands).open_ground;
+                assert!(highlands.contains(&resident.kind));
             }
             groups += usize::from(!residents.is_empty());
             mobs += residents.len();
@@ -369,24 +341,25 @@ mod tests {
         // Another world, other residents.
         let differ = (0..200).any(|i| {
             let origin = [i * 16, 0];
-            populate(7, origin, &Flat, FAR, &all) != populate(8, origin, &Flat, FAR, &all)
+            populate(7, origin, &Flat, FAR, Data::builtin(), &all)
+                != populate(8, origin, &Flat, FAR, Data::builtin(), &all)
         });
         assert!(differ);
     }
 
     #[test]
     fn none_live_at_sea_near_the_spawn_or_of_an_unknown_kind() {
-        let all = |_: &str| true;
-        let none = |_: &str| false;
+        let all = |_: MobId| true;
+        let none = |_: MobId| false;
         for i in 0..400 {
             let at_sea = [-16 - i * 16, 0];
-            assert!(populate(3, at_sea, &Flat, FAR, &all).is_empty());
+            assert!(populate(3, at_sea, &Flat, FAR, Data::builtin(), &all).is_empty());
             let land = [i % 20 * 16, i / 20 * 16];
-            assert!(populate(3, land, &Flat, FAR, &none).is_empty());
+            assert!(populate(3, land, &Flat, FAR, Data::builtin(), &none).is_empty());
             // The spawn in the column's middle clears it all.
             #[allow(clippy::cast_precision_loss)]
             let spawn = [land[0] as f32 + 8.0, 11.0, land[1] as f32 + 8.0];
-            assert!(populate(3, land, &Flat, spawn, &all).is_empty());
+            assert!(populate(3, land, &Flat, spawn, Data::builtin(), &all).is_empty());
         }
     }
 }

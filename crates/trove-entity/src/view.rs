@@ -98,8 +98,8 @@ pub enum Note {
     },
     /// A field whose value, or a part of it, no [`Val`] holds: a class-tagged value, bytes that
     /// are not UTF-8 where text is due, a pointer payload that is neither null, an entity nor a
-    /// prefab, a fixed array of other than floats or ints, a delta inside a value, a string-keyed
-    /// patch. [`ComponentView::get`] gives `None` for it.
+    /// prefab, a fixed array of other than floats or ints, a delta inside a value.
+    /// [`ComponentView::get`] gives `None` for it.
     Unreadable {
         /// The section.
         section: usize,
@@ -123,6 +123,19 @@ pub struct Patch {
     pub entries: Vec<(u64, Change)>,
     /// The keys of the entries removed, in order.
     pub removed: Vec<u64>,
+}
+
+/// A string-keyed map a delta changes in part ([`ComponentView::named_patch`]): a [`Patch`] whose
+/// keys are names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedPatch {
+    /// The element tag's count: the map's count after the change (OBSERVED in the cooldown
+    /// updates of 0x112, docs/research/abilities-icemage.md section 3.5; INFERRED meaning).
+    pub count: u64,
+    /// The entries that change, by name, in order.
+    pub entries: Vec<(String, Change)>,
+    /// The names of the entries removed, in order.
+    pub removed: Vec<String>,
 }
 
 /// How a [`Patch`] changes an element or entry (FACT, docs/research/protocol-map/encoding.md
@@ -252,6 +265,14 @@ impl<'a> ComponentView<'a> {
     pub fn patch(&self, section: usize, num: u64) -> Option<Patch> {
         let (value, expect) = self.lookup(section, num)?;
         patch(value, expect, &mut Flags::default())
+    }
+
+    /// Field `num` of section `section` when it is a string-keyed map in delta form: the entries
+    /// that change, by name, read as their types read them; `None` otherwise, and when no
+    /// [`Val`] holds a name or an entry ([`Note::Unreadable`]).
+    pub fn named_patch(&self, section: usize, num: u64) -> Option<NamedPatch> {
+        let (value, expect) = self.lookup(section, num)?;
+        named_patch(value, expect, &mut Flags::default())
     }
 
     /// What the body holds that the schema does not lead the reader to expect, in body order;
@@ -458,7 +479,9 @@ fn check_sections(defs: Option<&'static [Vec<FieldDef>]>, sections: &[Object<'_>
             }
             let expect = def.map_or_else(Expect::default, Expect::field);
             let mut flags = Flags::default();
-            if field.value.is_delta() {
+            if matches!(field.value, Value::StringMapDelta { .. }) {
+                named_patch(&field.value, expect, &mut flags);
+            } else if field.value.is_delta() {
                 patch(&field.value, expect, &mut flags);
             } else {
                 read(&field.value, expect, &mut flags);
@@ -1043,7 +1066,7 @@ fn patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Pat
             *count,
             entries.iter().map(|(key, e)| (int_key(*key), e)).collect(),
         ),
-        Value::StringMapDelta { .. } => return unreadable(flags),
+        // A string-keyed map's keys are names, which [`named_patch`] reads.
         _ => return None,
     };
     let mut out = Patch {
@@ -1062,6 +1085,41 @@ fn patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Pat
                 out.entries.push((key, Change::Update(item)));
             }
             DeltaEntry::Remove => out.removed.push(key),
+        }
+    }
+    Some(out)
+}
+
+/// A string-keyed map in delta form as a [`NamedPatch`], its entries read as `expect`'s element.
+fn named_patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<NamedPatch> {
+    let expect =
+        if expect.kind.is_some_and(|kind| !fits(kind, value)) || !element_fits(expect, value) {
+            flags.mistyped = true;
+            Expect::default()
+        } else {
+            expect
+        };
+    let element = Expect::element(expect.element);
+    let Value::StringMapDelta { count, entries, .. } = value else {
+        return None;
+    };
+    let mut out = NamedPatch {
+        count: *count,
+        entries: Vec::new(),
+        removed: Vec::new(),
+    };
+    for (name, entry) in entries {
+        let name = text(name, flags)?;
+        match entry {
+            DeltaEntry::Replace(item) => {
+                let item = read(item, element, flags)?;
+                out.entries.push((name, Change::Replace(item)));
+            }
+            DeltaEntry::Update(item) => {
+                let item = read(item, element, flags)?;
+                out.entries.push((name, Change::Update(item)));
+            }
+            DeltaEntry::Remove => out.removed.push(name),
         }
     }
     Some(out)

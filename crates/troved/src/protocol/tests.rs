@@ -1177,19 +1177,6 @@ fn cells_are_the_16_aligned_origins() {
 
 #[test]
 fn mobs_are_born_in_form_a_activated_and_removed() {
-    // Every name is one `!spawn` takes, of an npc prefab; S1's two births come first.
-    for mob in mobs() {
-        assert!(
-            mob.name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b == b'_')
-        );
-        assert!(mob.asset_path.starts_with("npc/"));
-    }
-    assert_eq!(mob("fae").unwrap().asset_path, FAE);
-    assert_eq!(mob("spider").unwrap().asset_path, SPIDER);
-    assert!(mob("Fae").is_none(), "exact names");
-
     // A made-up override list: a transform at (66.5, 85, 3.5) and one other component.
     let mut transform = vec![0x2e, 0x0f, 0x0c, 0x34];
     for value in [66.5f32, 85.0, 3.5] {
@@ -1531,17 +1518,23 @@ fn experience_and_level_ups_go_on_the_class_progression() {
     );
 }
 
+/// The firefly's shot, as the data holds it.
+fn firefly_shot() -> &'static trove_world::data::Shot {
+    let firefly = trove_world::data::Data::builtin().named("firefly").unwrap();
+    firefly.shot.as_ref().unwrap()
+}
+
 #[test]
 fn a_mobs_bullet_spawns_in_the_official_form() {
     let spawn = round_trip(&bullet_spawn(
         70_010,
         70_000,
-        FIREFLY_SHOT.bullet,
+        &firefly_shot().bullet,
         [66.5, 85.7, -3.5],
         [27.0, -0.9, 36.0],
         0.6,
         302.25,
-        FIREFLY_SHOT.lifetime,
+        Duration::from_millis(firefly_shot().lifetime_ms),
     ));
     assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
     // Fields 0 to 7: its id, the overrides, the prefab, the cell, the shooter and a number.
@@ -2046,15 +2039,14 @@ fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_its_health() {
 }
 
 #[test]
-fn a_dungeons_mobs_are_the_mob_tables_and_its_props_spawn_in_the_official_form() {
-    use trove_world::dungeon_runs::{Prop, kinds};
+fn a_dungeons_props_spawn_in_the_official_form() {
+    use trove_world::dungeon_runs::Prop;
     use trove_world::worlds::Biome;
-    for kind in kinds().into_iter().chain(trove_world::spawner::all_kinds()) {
-        assert!(mob(kind).is_some(), "{kind}");
-    }
+    let data = trove_world::data::Data::builtin();
     // A completion portal: its transform alone, as S1's (OBSERVED: `2e 0f 0c 34 <x y z> 1e`).
     let at = [-1752.0f32, 134.0, 341.5];
-    let portal = round_trip(&prop_spawn(90_001, Prop::Completion, at, 0));
+    let portal = data.prop_prefab(Prop::Completion);
+    let portal = round_trip(&prop_spawn(90_001, portal, Prop::Completion, at, 0));
     let shown = parse_object_spawn(&portal).unwrap();
     assert_eq!(shown.entity, 90_001);
     assert_eq!(shown.asset_path.as_deref(), Some("portal_questcompleted"));
@@ -2068,7 +2060,8 @@ fn a_dungeons_mobs_are_the_mob_tables_and_its_props_spawn_in_the_official_form()
     assert_eq!(shown.overrides, transform.len());
     // The chest: its transform, its biome's tag and its health, 3.0 as S1's (`02 0b e6 02 <f64
     // 3.0> 1e`; its prefab's own is -1, a dead chest the client does not draw).
-    let chest = round_trip(&prop_spawn(90_002, Prop::Chest(Biome::Highlands), at, 3));
+    let chest = Prop::Chest(Biome::Highlands);
+    let chest = round_trip(&prop_spawn(90_002, data.prop_prefab(chest), chest, at, 3));
     let field = chest
         .fields
         .iter()
@@ -2113,4 +2106,82 @@ fn the_zone_state_is_the_official_form() {
         .position(|w| w == [0xa2, 0x37, 0x78, 0x08])
         .unwrap();
     assert_eq!(&bytes[at + 4..at + 4 + expected.len()], expected.as_slice());
+}
+
+/// The mob bullet of [`a_mobs_bullet_spawns_in_the_official_form`] as `bullet_spawn` wrote it
+/// before docs/abilities-plan.md step 7 generalised it to players' bullets: the whole message.
+const MOB_BULLET: &str = "9c 00 00 00 70 a1 31 0c 03 fa a2 04 0e 59 2e 2f 0c 34 00 00 85 42 66 66 ab \
+    42 00 00 60 c0 1c 34 00 00 d8 41 66 66 66 bf 00 00 10 42 6c 44 00 00 00 00 6d 4e 97 3e 00 00 \
+    00 00 ef 90 74 3f 1e ae 01 0b 14 00 20 97 43 24 00 00 80 3f 1e 0c 13 06 70 11 01 00 00 00 00 \
+    00 16 02 00 00 00 00 00 00 00 1e 28 03 00 02 1e 16 22 61 62 69 6c 69 74 69 65 73 2f 6e 70 63 \
+    2f 66 69 72 65 66 6c 79 5f 73 68 6f 6f 74 5f 62 75 6c 6c 65 74 1b 40 23 50 2a 1f 33 f0 a2 04 \
+    3b 81 87 a3 df a8 b2 da cf 47 0f";
+
+#[test]
+fn a_mobs_bullet_keeps_its_bytes() {
+    let spawn = bullet_spawn(
+        70_010,
+        70_000,
+        &firefly_shot().bullet,
+        [66.5, 85.7, -3.5],
+        [27.0, -0.9, 36.0],
+        0.6,
+        302.25,
+        Duration::from_millis(firefly_shot().lifetime_ms),
+    );
+    let expected: String = MOB_BULLET.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(hex(&spawn.encode().unwrap()), expected);
+}
+
+#[test]
+fn a_players_bullet_names_its_owner_its_draw_and_team_1() {
+    // A made-up shot of player 70,000: a draw above i64::MAX, as half the official ones were.
+    let shot = BulletSpawn {
+        bullet: 70_020,
+        owner: 70_000,
+        team: PLAYER_TEAM,
+        draw: 0xF123_4567_89AB_CDEF,
+        path: "abilities/zq/made_up_bullet",
+        origin: [66.5, 86.25, -3.5],
+        velocity: [0.0, 0.0, 170.0],
+        yaw: 0.25,
+        world_time: 4100.5,
+        lifetime: Duration::from_millis(170),
+    };
+    let spawn = round_trip(&bullet_spawn_of(&shot));
+    assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
+    let numbers: Vec<u32> = spawn.fields.iter().map(|field| field.num).collect();
+    assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6, 7]);
+    let typed = wire::WorldSpawnEntity::from_raw(&spawn).unwrap();
+    assert_eq!(typed.owner_entity_id, Some(70_000));
+    // Field 7 by the value rule: the draw's eight bytes as the schema's int64, here a zigzag.
+    assert_eq!(spawn.field(7).unwrap().wire, 2);
+    assert_eq!(typed.unknown_7, Some(0xF123_4567_89AB_CDEF_u64 as i64));
+    let run = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let overrides = UpdateView::parse(&run).unwrap();
+    assert_eq!(
+        overrides.wires().collect::<Vec<_>>(),
+        [0x2e, 0xae, 0x0c, 0x28]
+    );
+    let component = |wire| overrides.component(wire).unwrap();
+    assert_eq!(component(0x2e).fields(0), [0, 1, 6]);
+    assert_eq!(
+        component(0x2e).field(0),
+        Some(Val::Floats(vec![66.5, 86.25, -3.5]))
+    );
+    assert_eq!(
+        (component(0xae).field(1), component(0xae).field(2)),
+        (Some(Val::F32(4100.5)), Some(Val::F32(0.17)))
+    );
+    assert_eq!(
+        (component(0x0c).field(0), component(0x0c).field(1)),
+        (Some(Val::I64(70_000)), Some(Val::I64(1)))
+    );
+    assert_eq!(component(0x28).field(0), Some(Val::Bool(true)));
+    // A draw below i64::MAX goes as a plain varint, as the mob's number does.
+    let low = bullet_spawn_of(&BulletSpawn {
+        draw: 12_345,
+        ..shot
+    });
+    assert_eq!(low.field(7).unwrap().value, RawValue::Varint(12_345));
 }

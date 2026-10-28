@@ -1,110 +1,54 @@
 //! What a spawned mob does between its birth and its removal: it idles and wanders about its home,
 //! chases a player who comes near, swings at one in reach, gives up after a while and walks home,
-//! and dies when its health runs out (docs/refactor.md step 5.2 moved it here from troved).
+//! and dies when its health runs out.
 //!
-//! The official server moves a mob; the client only shows what it is told and carries the mob
-//! along its last velocity in between (OBSERVED, docs/research/s8-mob-motion.md sections 1 and 8).
-//! Each mob of an instance has a mind of its own that decides, every [`TICK`], what the players
-//! should be told; [`crate::Registry::tick`] runs them and turns what they decide into events for
-//! the players of the mob's world ([`crate::WorldEvent::MobMoved`] and the variants after it).
-//! Hits on a mob come from players' strikes ([`crate::Registry::strike`]).
+//! The official server moves a mob; the client only shows what it is told and carries the mob along
+//! its last velocity in between (OBSERVED). So each mob has a mind that decides, every [`TICK`],
+//! what the players should be told. [`crate::Registry::tick`] runs them and turns what they decide
+//! into events ([`crate::WorldEvent::MobMoved`] and the variants after it).
 //!
-//! | Behaviour | Official (s8-mob-motion) | trove-world |
-//! |---|---|---|
-//! | wander | a random walk on a 1.335 s think: an idle mob sets off with p 0.2 or turns with p 0.1, a walking one goes on with p 0.2, at 2.04 blocks/s in a uniform heading | the same, and a mob more than [`WANDER_TETHER`] from home heads back towards it (ours: nothing pulled official mobs home) |
-//! | aggro | the nearest player within about 13.5 blocks (3D) of an idle or wandering mob | the same |
-//! | chase | 6.8 blocks/s, steered each tick the heading changes | steered when off by [`STEER_ANGLE`], at most every [`STEER_PERIOD`] (ours, fewer messages) |
-//! | swing | stop, `UseItemInSlot (0)`, at 0.6 to 1.3 blocks, 1.3 to 2.0 s apart | stop within [`CLOSE_IN`], swing within [`ATTACK_REACH`] every [`ATTACK_PERIOD`] |
-//! | many after one player | the mobs collide (INFERRED: the server's physics; s8-mob-motion section 9 left collision out for the flat hub) | each runs to a place of its own around the player ([`surround_offset`]) and stops there |
-//! | give up | 5 s after aggro, wherever the player is | 5 s after aggro or the mob's last swing (ours: a mob that reaches the player keeps fighting), or past [`LEASH_RADIUS`] from home |
-//! | return | walk home at 2.04, ignoring players, then idle | the same; the mob's health is full again at home |
+//! The official mobs wander on a 1.335 s think, take the nearest player within about 13.5 blocks,
+//! chase at 6.8 blocks/s, swing in reach, give up 5 s after the aggro and walk home, and troved's
+//! do the same. Ours: a wanderer past [`WANDER_TETHER`] heads home; a chase steers only when off by
+//! [`STEER_ANGLE`]; the give-up also counts from the last swing, or comes past [`LEASH_RADIUS`];
+//! mobs after one player each take a place around it ([`surround_offset`]); and a swing lands
+//! [`HIT_DELAY`] later if the target is still within [`HIT_REACH`].
 //!
-//! A mob's own swing lands [`HIT_DELAY`] after it if the target is still within [`HIT_REACH`]
-//! (ours: no clean melee hit was captured, s8-mob-attacks section 3).
+//! A mob moves over the blocks by the client's motion rules ([`crate::motion`]), with its own box
+//! and gravity ([`MobSeed`]), as the official server simulated its mobs (INFERRED): it climbs and
+//! drops one-block steps, falls with a velocity told every tick, and stops on a blocked axis. One
+//! held on its way home for [`GIVE_UP`] makes its home where it stands (ours). It is born on the
+//! ground under its spot ([`settle`]).
 //!
-//! # Over the blocks
+//! A `shooterBasic` mob, the firefly, attacks from afar ([`MobAttack::Ranged`]). Out of range it
+//! runs at its target. In range it stands, circles or backs away by a tactic it picks every
+//! [`TACTIC_PERIOD`], and shoots on its way every [`Ranged::period`]. The client moves a creature
+//! along its facing (FACT), so a moving shooter faces its way and tells its pace, and it holds its
+//! course for [`ENGAGE`] after the chase begins so the client turns its model to the target. Its
+//! bullet is the instance's, checked a tick ahead, and its hit lands as a swing's.
 //!
-//! A mob's body moves over the blocks the world shows its players ([`crate::Instance::blocks`]) by
-//! the client's motion rules ([`crate::motion`]), with its own box and gravity ([`MobSeed`]): each
-//! tick its move is swept against the blocks. The official server simulated its mobs against the
-//! voxel world (INFERRED, s8-mob-motion section 7), and each of its rules below is that section's:
+//! An effect's mods go into the mob's modifier sheet ([`sheet`]). Their MovementSpeed scales its
+//! speed: a snare slows it, and a factor of 0 roots it where it stands, told once. A stun also
+//! stops its mind: it neither moves, turns, swings nor shoots, and its timers resume where they
+//! stood. Its prefab's tags ([`MobSeed::tags`]) count when an effect checks immunity tags.
 //!
-//! | On the way | Official (OBSERVED) | trove-world |
-//! |---|---|---|
-//! | a step of one block up | no vertical velocity; the next transform carries the higher y | the box climbs it as the client's step does, and its position goes out at once (ours: the client draws the climb as a slide, not a second late) |
-//! | a step of one block down | `SetVelocity` with one tick of gravity, then vy 0 | the box is set down on it, and its position goes out at once (ours, as up) |
-//! | a longer fall | `SetVelocity` every tick, vy growing by gravity (−29 blocks/s²); vy 0 on landing | the same ([`crate::WorldEvent::MobVelocity`]), and its position on landing (ours) |
-//! | a block it cannot climb | the move stops early and the blocked axis is zeroed | the blocked axis is zeroed and the velocity goes out; a chasing mob held there heads anew only when its target moves aside, and one walking home that stays held [`GIVE_UP`] makes its home where it stands (ours) |
+//! [`crate::Registry::spawn_mobs`] brings mobs of one kind beside a player, one per offset of
+//! [`MOB_OFFSETS`] and at most [`MAX_WORLD_MOBS`] per world. Mobs live in memory with their
+//! instance and do not survive a restart.
 //!
-//! A mob is born on the ground under its spot, lifted out of a block it would stand in
-//! ([`settle`]). On flat ground none of this changes its course: it moves in straight lines at its
-//! home's height, as before (s8-mob-motion section 9: "On a flat hub, troved can skip pathfinding
-//! and collision").
-//!
-//! # Shooters
-//!
-//! A mob whose behaviour is `shooterBasic` (the firefly's) attacks from afar ([`MobAttack::Ranged`]),
-//! by the client's `shootattack` state (FACT, the 103-457 exe; docs/research/s8-mob-attacks.md
-//! section 8.2): out of [`Ranged::range`] it runs at its target. Within it, it fights by a tactic
-//! it picks anew every [`TACTIC_PERIOD`]: it stands facing the target, or circles it, left or
-//! right, at a right angle to the line between them, by weights of 1 each, the circling's
-//! multiplied by [`CIRCLE_DECAY`] each time it is picked and back to 1 when standing is; and when
-//! the target is nearer than [`Ranged::keep_away`], with the chance [`Ranged::back_away`] it backs
-//! away instead, for as long as the target stays that near. It circles along chords of its
-//! circle, each turned [`STEER_ANGLE`] from the last, so that it stays at its distance between two
-//! courses (ours: the official mob turned its course every tick).
-//!
-//! The client moves a mob forward along its facing, at the speed its stats and modifiers give it,
-//! whatever its locomotion state (FACT, the 103-457 exe: for a creature, entity kind 0x2C,
-//! `FUN_140778750` sets the motion input straight ahead in every state; docs/research/
-//! s8-mob-attacks.md section 8.2). So a moving shooter faces its way, and its pace goes out with
-//! it (`Act::Pace`): it runs at its target out of range, its walking slow off, and walks round it
-//! or away from it, the slow on at [`Ranged::walk_slow`]. Each shot slows it by
-//! [`Ranged::cast_slow`] for [`Ranged::cast`] on top of that, moving or not (`Act::Cast`), and a
-//! moving shooter's velocity goes out anew as the shot's slow comes and goes (OBSERVED: the
-//! firefly's ×0.4 and ×0.6, 2.72 and 1.63 blocks/s). Each change of one slow says how the other
-//! stands, so that the host can count the modifiers, and a give-up ends a shot's slow before its
-//! own comes. While it fights it looks at its target (`Act::Move`'s
-//! `look`), which the host sends as its locomotion state, where it looks against where it faces;
-//! the client shows a creature's state by its animation and a turn of its model (FACT, the same
-//! function: 6 walks backwards with the model turned round, 8 stands with the model turned to the
-//! target of its `shootattack` state, and the rest walk forwards with the upper body aimed at it;
-//! the official firefly circled with 0 or 4, OBSERVED). It shoots on its way, as the official
-//! firefly did: the client turns a standing mob's model to its target only when its state
-//! changes (FACT), and a build that stopped at each shot and set off again after it showed the
-//! firefly sideways in its shots and at times without its model after them (the owner's video of
-//! 2026-10-25). The client turns them only at a state that comes in while its `shootattack` state
-//! is on, which it starts at its own AI tick after the chase's update; so a shooter keeps its course
-//! for [`ENGAGE`] after its chase begins. Standing, it faces its target. Every [`Ranged::period`] in
-//! range it shoots
-//! (`UseItemInSlot`, as a swing), and [`Ranged::wind_up`] later its bullet leaves it
-//! (`Act::Shoot`) from [`MUZZLE_HEIGHT`] above its feet towards the target's middle, at
-//! [`Ranged::speed`] (OBSERVED, s8-mob-attacks section 3).
-//! The bullet is the instance's ([`crate::Instance`]), its way checked a tick ahead: it hits its
-//! target when its path passes within [`BULLET_REACH`] of the target's middle and stops at a
-//! block, told then the velocity that takes it there in a tick, and is gone a tick later or after
-//! [`Ranged::flight`] (OBSERVED, the official server's `SetVelocity` and removal); its hit lands
-//! as a swing's does. A chase ends [`Ranged::give_up`] after the
-//! aggro or the last shot (FACT, the state's own time; restarting it at a shot is ours, as a
-//! swing restarts a melee mob's).
-//!
-//! # Births
-//!
-//! [`crate::Registry::spawn_mobs`] brings mobs of one kind into being beside a player: one per
-//! offset of [`MOB_OFFSETS`] at most, each standing on a block centre ([`mob_place`]), with an
-//! entity id and the next one for its ability from the registry's one counter
-//! ([`crate::EntityIds`]), and at most [`MAX_WORLD_MOBS`] per world. The kind is the host's name
-//! for it (troved: the mob table's, `fae`); what a birth looks like on the wire is the host's too.
-//! Mobs live in memory with their instance and do not survive a restart.
+//! Research: docs/research/s8-mob-motion.md and docs/research/s8-mob-attacks.md.
 
 use std::time::{Duration, Instant};
 
 use trove_content::tables::DamageInfo;
 
 use crate::combat::CombatStats;
+use crate::data::{Data, Shot};
 use crate::events::EntityId;
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
+
+pub mod sheet;
 
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
 /// s8-mob-motion section 1). troved runs [`crate::Registry::tick`] this often.
@@ -251,7 +195,7 @@ pub const AIM_HEIGHT: f32 = 0.55;
 pub const BULLET_REACH: f32 = 0.8;
 
 /// A shooting mob picks its tactic anew this often (FACT: the `shootattack` state's 6 s timer,
-/// `FUN_140612be0`; module docs, "Shooters").
+/// `FUN_140612be0`; module docs).
 pub const TACTIC_PERIOD: Duration = Duration::from_secs(6);
 
 /// Each pick of circling multiplies circling's weight by this, and a pick of standing sets it back
@@ -272,11 +216,11 @@ pub const ENGAGE: Duration = Duration::from_millis(250);
 pub enum MobAttack {
     /// It runs at its target and swings at it within [`ATTACK_REACH`] (`meleeBasic`; module docs).
     Melee,
-    /// It shoots at its target from afar (`shooterBasic`; module docs, "Shooters").
+    /// It shoots at its target from afar (`shooterBasic`; module docs).
     Ranged(Ranged),
 }
 
-/// What a shooting mob's attack takes (module docs, "Shooters").
+/// What a shooting mob's attack takes (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ranged {
     /// It shoots at a target this near (3D), and chases one farther away, in blocks (FACT: the
@@ -312,21 +256,57 @@ pub struct Ranged {
     pub cast_slow: f32,
 }
 
-impl Ranged {
-    /// The firefly's (`npc/bee_firefly`, its `shooterBasic` and `firefly_shoot`).
+/// The numbers of a mob prefab's `shooterBasic` behaviour, 0xDE f0's f1, as the client's
+/// `shootattack` state takes them (FACT, docs/research/s8-mob-attacks.md section 8.2); troved
+/// reads them from the install.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShooterBasic {
+    /// Field 0: a target nearer than this, in blocks, may be backed away from.
+    pub keep_away: f32,
+    /// Field 1: it shoots at a target this near, in blocks.
+    pub range: f32,
+    /// Field 2: its chase ends this long after the aggro, in seconds.
+    pub give_up: f64,
+    /// Field 3: the chance that a pick of its tactic with a target that near backs away.
+    pub back_away: f32,
+}
+
+impl ShooterBasic {
+    /// The firefly's (OBSERVED in its prefab: 8, 12, 10.0 and 0.2), also for a field a prefab
+    /// lacks.
     pub const FIREFLY: Self = Self {
-        range: 12.0,
         keep_away: 8.0,
+        range: 12.0,
+        give_up: 10.0,
         back_away: 0.2,
-        give_up: Duration::from_secs(10),
-        period: Duration::from_millis(2000),
-        wind_up: Duration::from_millis(525),
-        speed: 45.0,
-        flight: Duration::from_secs(2),
-        walk_slow: 0.4,
-        cast: Duration::from_millis(850),
-        cast_slow: 0.6,
     };
+}
+
+impl Ranged {
+    /// A mob that fires `shot` with its prefab's `shooterBasic` numbers.
+    #[must_use]
+    pub fn of(shot: &Shot, shooter: &ShooterBasic) -> Self {
+        Self {
+            range: shooter.range,
+            keep_away: shooter.keep_away,
+            back_away: shooter.back_away,
+            give_up: Duration::from_secs_f64(shooter.give_up.max(0.0)),
+            period: Duration::from_millis(shot.period_ms),
+            wind_up: Duration::from_millis(shot.wind_up_ms),
+            speed: f32::from(shot.speed),
+            flight: Duration::from_millis(shot.lifetime_ms) + Duration::from_secs(1),
+            walk_slow: shot.walk_slow,
+            cast: Duration::from_millis(shot.cast_ms),
+            cast_slow: shot.cast_slow,
+        }
+    }
+}
+
+/// The firefly's attack, for tests: its shot from the data, its prefab's numbers.
+#[cfg(test)]
+pub(crate) fn firefly_attack() -> Ranged {
+    let firefly = Data::builtin().named("firefly").unwrap();
+    Ranged::of(firefly.shot.as_ref().unwrap(), &ShooterBasic::FIREFLY)
 }
 
 /// How far a birth is lifted out of the blocks it would stand in, at most, in blocks
@@ -341,7 +321,7 @@ pub const BIRTH_DROP: f32 = 16.0;
 /// What kind of mob [`crate::Registry::spawn_mobs`] brings into being.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobSeed {
-    /// The host's name for the kind (troved: the mob table's name, `fae`), kept in every
+    /// The host's name for the kind (troved: the data's roster's name, `fae`), kept in every
     /// [`MobView`].
     pub kind: String,
     /// Its health at birth, which is also its most: finite and above 0
@@ -366,6 +346,14 @@ pub struct MobSeed {
     /// Whether it is a dungeon's boss ([`MobRank::Boss`]): as the client's `meleeboss` it neither
     /// wanders nor walks home.
     pub boss: bool,
+    /// Its prefab's own tags, 0xD4 f0 and f1, which an effect's immunity tags are checked against
+    /// beside the tags of the effects it holds (FACT `FUN_1407a2200`; [`crate::effects`]): a
+    /// piñata's `pinata_abuse_prevention` keeps the iceshards explosion off it (INFERRED,
+    /// docs/research/abilities-icemage.md section 4.1). Empty by [`MobSeed::new`]: trove-content
+    /// does not read a mob's prefab, troved's mob catalog does
+    /// (`crates/troved/src/world/content/mobs.rs`), and it is to give them through
+    /// [`MobSeed::with_tags`] (docs/abilities-plan.md step 8; [`MobKind`] carries none yet).
+    pub tags: Vec<String>,
 }
 
 /// A mob's stats without a tier: the incoming and outgoing factors at 1, every other stat 0, so
@@ -464,31 +452,28 @@ pub struct TierStats {
 }
 
 impl TierStats {
-    /// The health of an ordinary mob of zone level 0 (ours: the official Novice mobs S1 showed).
-    pub const BASE_HEALTH: f64 = 1_100.0;
-
-    /// A mob of `rank` at zone level `level` (ours): health `BASE_HEALTH × (1 + level)²`, times
-    /// 4 for an elite and 12 for a boss; a swing of [`crate::combat::MOB_HIT_SHARE`] × (1 + level
-    /// / 5) of the player's maximum health, times 1.5 for an elite and 2 for a boss, plus its
-    /// physical damage, 50 × (1 + level); the incoming and outgoing factors at 1.
+    /// A mob of `rank` at zone level `level`, by the data's tiers (data/tuning.yaml): health,
+    /// swing and physical damage scaled by level and rank; the incoming and outgoing factors at 1.
     #[must_use]
-    pub fn of(level: u8, rank: MobRank) -> Self {
-        let level = f64::from(level.min(15));
-        let (health_by, swing_by) = match rank {
-            MobRank::Normal => (1.0, 1.0),
-            MobRank::Elite => (4.0, 1.5),
-            MobRank::Boss => (12.0, 2.0),
+    pub fn of(data: &Data, level: u8, rank: MobRank) -> Self {
+        let tiers = &data.tiers;
+        let level = f64::from(level.min(tiers.top_level));
+        let scale = match rank {
+            MobRank::Normal => tiers.normal,
+            MobRank::Elite => tiers.elite,
+            MobRank::Boss => tiers.boss,
         };
         let mut values = [0.0; crate::stats::STAT_COUNT];
         values[crate::combat::INCOMING_DAMAGE] = 1.0;
         values[crate::combat::OUTGOING_DAMAGE] = 1.0;
         #[allow(clippy::cast_possible_truncation)]
-        let physical = (50.0 * (1.0 + level)) as f32;
+        let physical = (tiers.physical * (1.0 + level)) as f32;
         values[crate::combat::PHYSICAL_DAMAGE] = physical;
         #[allow(clippy::cast_possible_truncation)]
-        let share = (crate::combat::MOB_HIT_SHARE * (1.0 + level / 5.0) * swing_by) as f32;
+        let share =
+            (crate::combat::MOB_HIT_SHARE * (1.0 + level / tiers.swing_step) * scale.swing) as f32;
         Self {
-            max_health: Self::BASE_HEALTH * (1.0 + level) * (1.0 + level) * health_by,
+            max_health: f64::from(data.mob_health) * (1.0 + level) * (1.0 + level) * scale.health,
             stats: CombatStats::from_values(values),
             swing: DamageInfo {
                 health_share: share,
@@ -512,6 +497,7 @@ impl MobSeed {
             swing: MOB_SWING,
             moves: Vec::new(),
             boss: false,
+            tags: Vec::new(),
         }
     }
 
@@ -527,8 +513,8 @@ impl MobSeed {
     }
 
     /// A melee mob of `kind` of `rank` at zone level `level` ([`TierStats::of`]).
-    pub fn of_tier(kind: impl Into<String>, level: u8, rank: MobRank) -> Self {
-        let tier = TierStats::of(level, rank);
+    pub fn of_tier(kind: impl Into<String>, data: &Data, level: u8, rank: MobRank) -> Self {
+        let tier = TierStats::of(data, level, rank);
         Self {
             stats: tier.stats,
             swing: tier.swing,
@@ -555,6 +541,16 @@ impl MobSeed {
         if gravity.is_finite() && gravity < 0.0 {
             self.gravity = gravity;
         }
+        self
+    }
+}
+
+// docs/abilities-plan.md step 6: a mob's own tags.
+impl MobSeed {
+    /// This seed with `tags` as its prefab's own tags ([`MobSeed::tags`]).
+    #[must_use]
+    pub fn with_tags<T: Into<String>>(mut self, tags: impl IntoIterator<Item = T>) -> Self {
+        self.tags = tags.into_iter().map(Into::into).collect();
         self
     }
 }
@@ -624,7 +620,8 @@ pub fn mob_place(at: Position, offset: [f32; 3]) -> ([f32; 3], [i32; 3], f32) {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Act {
     /// The mob turns to `yaw` and moves at `velocity` from `position` (a zero velocity: it stops
-    /// there), looking towards `look` (module docs, "Shooters"; `yaw` when it looks ahead).
+    /// there), looking towards `look` (docs/research/s8-mob-attacks.md section 8.2; `yaw` when it
+    /// looks ahead).
     Move {
         position: [f32; 3],
         yaw: f32,
@@ -692,8 +689,8 @@ enum State {
     Dead,
 }
 
-/// How a shooting mob fights while its target is in range (module docs, "Shooters"; the
-/// `shootattack` state's sub-states 0 to 2, FACT).
+/// How a shooting mob fights while its target is in range (module docs; the `shootattack` state's
+/// sub-states 0 to 2, FACT).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tactic {
     /// It stands, facing its target.
@@ -731,15 +728,15 @@ pub(crate) struct Brain {
     /// How it attacks ([`MobSeed`]).
     attack: MobAttack,
     /// A shooting mob's tactic in range, until when it holds, and circling's weight in its next
-    /// pick (module docs, "Shooters").
+    /// pick (module docs).
     tactic: Tactic,
     tactic_until: Instant,
     circle_weight: f32,
     /// Whether the players were last told it runs (its chase, the walking modifier off) rather
     /// than walks (its birth's activation and a give-up, the modifier on).
     running: bool,
-    /// Where a shooting mob looks while it fights: its target's bearing (module docs,
-    /// "Shooters"); `None` when it looks ahead.
+    /// Where a shooting mob looks while it fights: its target's bearing
+    /// (docs/research/s8-mob-attacks.md section 8.2); `None` when it looks ahead.
     look: Option<f32>,
     /// Until when a shooting mob's last shot slows it ([`Ranged::cast`]).
     cast_until: Option<Instant>,
@@ -769,6 +766,20 @@ pub(crate) struct Brain {
     boss: bool,
     /// A boss's move on its way: when it lands, on whom, the move, and where a thrown one lands.
     boss_swing: Option<(Instant, EntityId, BossMove, Option<[f32; 3]>)>,
+    /// The factor its effects put on its speed ([`sheet::MobSheet::movement_factor`]), 1 without
+    /// one.
+    speed_factor: f32,
+    /// The factor its velocity was last set with ([`Brain::set_motion`]).
+    velocity_factor: f32,
+    // docs/abilities-plan.md step 5 (module docs).
+    /// The velocity it last set off with before its effects' factor ([`Brain::set_motion`]): the
+    /// course it means, which a factor of 0 leaves as it was.
+    meant: [f32; 3],
+    /// Whether a stun holds it ([`Brain::stun`]).
+    stunned: bool,
+    /// Since when its mind has stood: from a stun's start to the think after the last stun's end,
+    /// which moves its timers on by the time it stood.
+    stunned_since: Option<Instant>,
 }
 
 impl Brain {
@@ -816,6 +827,11 @@ impl Brain {
             moves: seed.moves.clone(),
             boss: seed.boss,
             boss_swing: None,
+            speed_factor: 1.0,
+            velocity_factor: 1.0,
+            meant: [0.0; 3],
+            stunned: false,
+            stunned_since: None,
         }
     }
 
@@ -913,8 +929,8 @@ impl Brain {
     }
 
     /// A fighting shooter's slows as the players were last told them, beyond its chase's state:
-    /// its walking slow while it walks, and a shot's slow while one lasts (module docs,
-    /// "Shooters"); `None` for any other mob. What a player who comes later must be told.
+    /// its walking slow while it walks, and a shot's slow while one lasts; `None` for any other
+    /// mob. What a player who comes later must be told.
     pub(crate) fn shown_slows(&self) -> Option<(Option<f32>, Option<f32>)> {
         let MobAttack::Ranged(ranged) = self.attack else {
             return None;
@@ -925,6 +941,12 @@ impl Brain {
                 self.cast_until.map(|_| ranged.cast_slow),
             )
         })
+    }
+
+    /// The factor its effects put on its speed from now on ([`sheet::MobSheet::movement_factor`]):
+    /// its next think sets the course it holds anew at it.
+    pub(crate) fn set_speed_factor(&mut self, factor: f32) {
+        self.speed_factor = factor;
     }
 
     /// Its place around its target from now on, when others chase the same one
@@ -963,13 +985,15 @@ impl Brain {
             });
         }
         let provoked = !matches!(self.state, State::Chase { .. });
+        // A stunned mind's clock stands (module docs).
+        let clock = self.mind_clock(now);
         if provoked {
             // The hit's frame tells the chase, the walking modifier off with it.
             self.state = State::Chase { target: attacker };
             self.running = true;
-            self.fight_from = now;
+            self.fight_from = clock;
         }
-        self.engaged = now;
+        self.engaged = clock;
         Some(Hurt {
             health: self.health,
             died: false,
@@ -989,8 +1013,19 @@ impl Brain {
         if now < self.awake {
             return acts;
         }
+        // Its last stun ended: its mind goes on where it stood (module docs).
+        if !self.stunned
+            && let Some(since) = self.stunned_since.take()
+        {
+            self.resume(now.saturating_duration_since(since));
+        }
         if !self.dead() {
             self.over_terrain(now, terrain, &mut acts);
+        }
+        if self.stunned && !self.dead() {
+            // Its mind stands, and its course stops: a stun's factor is 0.
+            self.follow_factor(now, &mut acts);
+            return acts;
         }
         let here = self.position(now);
         match self.state {
@@ -1004,7 +1039,7 @@ impl Brain {
                     acts.push(Act::State(MobState::Chase { target }));
                     self.running = true;
                     self.chase(now, here, players, &mut acts);
-                } else if now >= self.next_think && !self.is_boss() {
+                } else if now >= self.next_think && !self.is_boss() && !self.rooted() {
                     self.next_think = now + WANDER_THINK;
                     self.wander(now, here, &mut acts);
                 }
@@ -1032,6 +1067,7 @@ impl Brain {
                 }
             }
         }
+        self.follow_factor(now, &mut acts);
         if self.moving()
             && now.saturating_duration_since(self.told_position) >= TRANSFORM_PERIOD
             && !acts.iter().any(|act| matches!(act, Act::Move { .. }))
@@ -1081,11 +1117,14 @@ impl Brain {
                 at = onto;
                 stepped = true;
             } else {
+                // The course it means loses the blocked axis too.
                 if hit_x {
                     velocity[0] = 0.0;
+                    self.meant[0] = 0.0;
                 }
                 if hit_z {
                     velocity[2] = 0.0;
+                    self.meant[2] = 0.0;
                 }
             }
         }
@@ -1244,7 +1283,7 @@ impl Brain {
             self.swing = None;
             self.look = None;
             if self.cast_until.take().is_some() {
-                // Its shot's slow goes before the give-up's slow comes (module docs, "Shooters").
+                // Its shot's slow goes before the give-up's slow comes.
                 acts.push(Act::Cast {
                     slow: None,
                     walking: !self.running,
@@ -1315,16 +1354,18 @@ impl Brain {
         let off = angle_between(heading, self.yaw);
         let due = now.saturating_duration_since(self.steered) >= STEER_PERIOD;
         // A mob a block holds heads anew only when its target moved aside, not into the block
-        // again every tick.
+        // again every tick. A rooted one does not head anew at all: it keeps the course it means
+        // for when it may move again.
         let held = self.held.is_some();
-        if (!self.moving() && !held) || ((due || held) && off > STEER_ANGLE) {
+        if !self.rooted() && ((!self.on_course() && !held) || ((due || held) && off > STEER_ANGLE))
+        {
             self.head_for(now, here, aim, CHASE_SPEED, acts);
         }
     }
 
-    /// One tick of a shooting mob's chase of `target` at `at` (module docs, "Shooters"): its
-    /// bullet when the wind-up is over, a shot when one is due within range, and its way: after a
-    /// target out of range, away from one too near, round one between.
+    /// One tick of a shooting mob's chase of `target` at `at` (module docs): its bullet when the
+    /// wind-up is over, a shot when one is due within range, and its way: after a target out of
+    /// range, away from one too near, round one between.
     #[allow(clippy::too_many_arguments)]
     fn shoot(
         &mut self,
@@ -1381,7 +1422,7 @@ impl Brain {
             self.pick_tactic(now, away, ranged);
         }
         // It shoots on its way, as the official one did: a stop and a start at each shot would
-        // change its locomotion state twice in the shot (module docs, "Shooters").
+        // change its locomotion state twice in the shot.
         let towards = yaw_to(here, at);
         self.look = Some(towards);
         // Its course holds until the client's state is ready to show its first change.
@@ -1429,10 +1470,12 @@ impl Brain {
         let due = now.saturating_duration_since(self.steered) >= STEER_PERIOD;
         let held = self.held.is_some();
         let running = pace > walk;
-        if (!self.moving() && !held)
-            || ((due || held) && off > STEER_ANGLE)
-            || running != self.running
-            || (speed - self.told_speed).abs() > 1e-3
+        // A rooted one keeps its course and pace for when it may move again.
+        if !self.rooted()
+            && ((!self.on_course() && !held)
+                || ((due || held) && off > STEER_ANGLE)
+                || running != self.running
+                || (speed - self.told_speed).abs() > 1e-3)
         {
             if running != self.running {
                 self.running = running;
@@ -1441,14 +1484,14 @@ impl Brain {
                     casting,
                 });
             }
-            // It faces its way: the client moves it along its facing (module docs, "Shooters").
+            // It faces its way: the client moves it along its facing (module docs).
             self.yaw = heading;
             self.set_motion(now, here, velocity, acts);
         }
     }
 
-    /// A shooting mob's pick of its tactic (FACT, `FUN_14061e570`; module docs, "Shooters"),
-    /// which holds [`TACTIC_PERIOD`].
+    /// A shooting mob's pick of its tactic (FACT, `FUN_14061e570`; module docs), which holds
+    /// [`TACTIC_PERIOD`].
     fn pick_tactic(&mut self, now: Instant, away: f32, ranged: Ranged) {
         self.tactic_until = now + TACTIC_PERIOD;
         if away < ranged.keep_away && self.unit() < ranged.back_away {
@@ -1468,7 +1511,7 @@ impl Brain {
     /// Stands at `here` facing `at`: stops if it moves, turns if it faces away.
     fn face(&mut self, now: Instant, here: [f32; 3], at: [f32; 3], acts: &mut Vec<Act>) {
         let yaw = yaw_to(here, at);
-        if self.moving() {
+        if self.on_course() {
             self.yaw = yaw;
             self.set_motion(now, here, [0.0; 3], acts);
         } else if angle_between(yaw, self.yaw) > STEER_ANGLE {
@@ -1496,21 +1539,27 @@ impl Brain {
         self.set_motion(now, here, velocity, acts);
     }
 
-    /// Sets off from `at` at `velocity` on the ground plane (a zero velocity: it stops there);
-    /// a falling mob keeps its fall.
+    /// Sets off from `at` at `velocity` on the ground plane (a zero velocity: it stops there),
+    /// times its effects' factor on its speed ([`sheet`], "The mob's speed"); a falling mob keeps
+    /// its fall.
     fn set_motion(&mut self, now: Instant, at: [f32; 3], velocity: [f32; 3], acts: &mut Vec<Act>) {
         let velocity = if self.grounded {
             velocity
         } else {
             [velocity[0], self.velocity[1], velocity[2]]
         };
+        // The pace it means, which its decisions compare against, before its effects' factor.
+        self.told_speed = velocity[0].hypot(velocity[2]);
+        self.meant = velocity;
+        let factor = self.factor();
+        let velocity = [velocity[0] * factor, velocity[1], velocity[2] * factor];
+        self.velocity_factor = factor;
         self.origin = at;
         self.velocity = velocity;
         self.held = None;
         self.since = now;
         self.steered = now;
         self.told_position = now;
-        self.told_speed = velocity[0].hypot(velocity[2]);
         acts.push(Act::Move {
             position: at,
             yaw: self.yaw,
@@ -1544,6 +1593,82 @@ impl Brain {
     }
 }
 
+// ----- docs/abilities-plan.md step 5: stuns and roots (module docs) -----
+
+impl Brain {
+    /// A stun holds it from `now` (module docs): its mind stands from its next think, and its
+    /// timers stand from `now`; a stun on a mind that already stands keeps the time it began to.
+    pub(crate) fn stun(&mut self, now: Instant) {
+        self.stunned = true;
+        if self.stunned_since.is_none() {
+            self.stunned_since = Some(now);
+        }
+    }
+
+    /// No stun holds it any more: its next think takes its mind up where it stood.
+    pub(crate) fn release_stun(&mut self) {
+        self.stunned = false;
+    }
+
+    /// Whether a stun holds it.
+    pub(crate) fn stunned(&self) -> bool {
+        self.stunned
+    }
+
+    /// The factor on the course it means: its effects' ([`Brain::set_speed_factor`]), 0 while a
+    /// stun holds it (FACT: the stun blocks its locomotion, whatever its mods).
+    fn factor(&self) -> f32 {
+        if self.stunned { 0.0 } else { self.speed_factor }
+    }
+
+    /// Whether the factor on its course is 0, a root: it stands without heading anew.
+    fn rooted(&self) -> bool {
+        self.factor() <= 0.0
+    }
+
+    /// Whether it moves, or means to and a factor of 0 holds it.
+    fn on_course(&self) -> bool {
+        self.moving() || self.meant[0] != 0.0 || self.meant[2] != 0.0
+    }
+
+    /// The time its mind reads at `now`: while it stands, the time it began to.
+    fn mind_clock(&self, now: Instant) -> Instant {
+        self.stunned_since.map_or(now, |since| since.min(now))
+    }
+
+    /// The factor on its course changed since it set off: the course it means at the new speed, a
+    /// factor of 0 standing still and the course kept.
+    fn follow_factor(&mut self, now: Instant, acts: &mut Vec<Act>) {
+        if (self.meant[0] != 0.0 || self.meant[2] != 0.0)
+            && (self.velocity_factor - self.factor()).abs() > f32::EPSILON
+        {
+            let meant = [self.meant[0], self.velocity[1], self.meant[2]];
+            let here = self.position(now);
+            self.set_motion(now, here, meant, acts);
+        }
+    }
+
+    /// Its mind goes on after it stood for `paused`: its swing's, shot's, tactic's, give-up's,
+    /// wander's and engagement's times move on by it, so they stand where they stood.
+    fn resume(&mut self, paused: Duration) {
+        let later = |at: &mut Instant| *at = at.checked_add(paused).unwrap_or(*at);
+        later(&mut self.next_swing);
+        later(&mut self.next_think);
+        later(&mut self.engaged);
+        later(&mut self.fight_from);
+        later(&mut self.tactic_until);
+        if let Some((lands, _)) = &mut self.swing {
+            later(lands);
+        }
+        if let Some((lands, ..)) = &mut self.boss_swing {
+            later(lands);
+        }
+        if let Some(until) = &mut self.cast_until {
+            later(until);
+        }
+    }
+}
+
 /// A spawned mob of an instance: how it was born, its mind, and when it goes away once dead.
 #[derive(Debug, Clone)]
 pub(crate) struct Mob {
@@ -1555,6 +1680,10 @@ pub(crate) struct Mob {
     pub(crate) swing: DamageInfo,
     /// When a dead mob goes away ([`crate::combat::REMOVE_AFTER_DEATH`] after its killing blow).
     pub(crate) remove_at: Option<Instant>,
+    /// Its modifier sheet ([`sheet`]).
+    pub(crate) sheet: sheet::MobSheet,
+    /// Its prefab's own tags ([`MobSeed::tags`]), which CanApply reads ([`crate::effects`]).
+    pub(crate) tags: Vec<String>,
 }
 
 /// Whether a box of `bounds` standing on `feet` rests on a block.
@@ -1588,8 +1717,9 @@ mod tests {
     #[test]
     fn a_mobs_tier_scales_its_health_and_swing_through_the_combat_formula() {
         use crate::combat::{damage_dealt, damage_taken};
-        let novice = TierStats::of(0, MobRank::Normal);
-        assert_eq!(novice.max_health, TierStats::BASE_HEALTH);
+        let data = Data::builtin();
+        let novice = TierStats::of(data, 0, MobRank::Normal);
+        assert_eq!(novice.max_health, f64::from(data.mob_health));
         // A mob without a tier hits as before mobs had stats: 3 % of the player's maximum.
         let seed = MobSeed::new("fae", 1_100.0);
         let player = base_stats();
@@ -1602,9 +1732,9 @@ mod tests {
             350
         );
         // Higher levels and ranks hit harder and live longer.
-        let boss = TierStats::of(5, MobRank::Boss);
-        let elite = TierStats::of(5, MobRank::Elite);
-        let normal = TierStats::of(5, MobRank::Normal);
+        let boss = TierStats::of(data, 5, MobRank::Boss);
+        let elite = TierStats::of(data, 5, MobRank::Elite);
+        let normal = TierStats::of(data, 5, MobRank::Normal);
         assert_eq!(normal.max_health, 1_100.0 * 36.0);
         assert_eq!(boss.max_health, normal.max_health * 12.0);
         assert_eq!(elite.max_health, normal.max_health * 4.0);
@@ -1615,11 +1745,14 @@ mod tests {
         assert!(hit(&boss) > hit(&elite) && hit(&elite) > hit(&normal) && hit(&normal) > 350);
         // Past Uber 12 the table holds.
         assert_eq!(
-            TierStats::of(40, MobRank::Normal),
-            TierStats::of(15, MobRank::Normal)
+            TierStats::of(data, 40, MobRank::Normal),
+            TierStats::of(data, 15, MobRank::Normal)
         );
-        let seed = MobSeed::of_tier("spider", 2, MobRank::Elite);
-        assert_eq!(seed.max_health, TierStats::of(2, MobRank::Elite).max_health);
+        let seed = MobSeed::of_tier("spider", data, 2, MobRank::Elite);
+        assert_eq!(
+            seed.max_health,
+            TierStats::of(data, 2, MobRank::Elite).max_health
+        );
     }
     use super::*;
 
@@ -1882,7 +2015,7 @@ mod tests {
 
     /// A firefly born [`WAKE`] before `start`.
     fn shooter(at: [f32; 3], start: Instant) -> Brain {
-        let seed = seed().with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+        let seed = seed().with_attack(MobAttack::Ranged(firefly_attack()));
         Brain::new(MOB, at, 0.0, &seed, start - WAKE)
     }
 
@@ -1955,7 +2088,7 @@ mod tests {
             .collect();
         // Never at the chase speed; both standing (stops, turns) and circling, at its walking
         // pace and, in a shot, at the shot's slower one.
-        let walk = CHASE_SPEED * Ranged::FIREFLY.walk_slow;
+        let walk = CHASE_SPEED * firefly_attack().walk_slow;
         assert!(
             speeds.iter().all(|speed| *speed <= walk + 1e-3),
             "{speeds:?}"
@@ -1964,7 +2097,7 @@ mod tests {
         assert!(
             speeds
                 .iter()
-                .any(|speed| (speed - walk * Ranged::FIREFLY.cast_slow).abs() < 1e-3)
+                .any(|speed| (speed - walk * firefly_attack().cast_slow).abs() < 1e-3)
         );
         assert!(speeds.contains(&0.0) || acts.iter().any(|act| matches!(act, Act::Turn { .. })));
         // And it shoots all the while, every 2 s.
@@ -1973,7 +2106,7 @@ mod tests {
             .filter(|act| matches!(act, Act::Swing { .. }))
             .count();
         assert!((29..=31).contains(&shots), "{shots}");
-        // The client moves a mob along its facing (module docs, "Shooters"): moving, it faces its
+        // The client moves a mob along its facing (module docs): moving, it faces its
         // way, and it walks only once it told the players so (it ran at the aggro, the chase's
         // pace). It looks at its target all the while.
         let mut running = true;
@@ -2027,7 +2160,7 @@ mod tests {
         let start = Instant::now();
         let mut brain = shooter([0.5, 85.0, 0.5], start);
         let acts = run(&mut brain, start, 30.0, &[(PLAYER, [10.5, 85.0, 0.5])]);
-        let firefly = Ranged::FIREFLY;
+        let firefly = firefly_attack();
         let walk = CHASE_SPEED * firefly.walk_slow;
         // The two slows as the players were last told them (the 0x0E modifiers): the aggro takes
         // the walking one off, and each change says how the other one stands.
@@ -2167,7 +2300,7 @@ mod tests {
             "faces +x: {first:?}"
         );
         assert!((ground_speed(first.1) - CHASE_SPEED).abs() < 1e-3);
-        let walk = CHASE_SPEED * Ranged::FIREFLY.walk_slow;
+        let walk = CHASE_SPEED * firefly_attack().walk_slow;
         let mut running = true;
         for (_, act) in &acts {
             match act {
@@ -2194,7 +2327,7 @@ mod tests {
         // Many fireflies, each its own way: a pick with the target nearer than 8 backs away one
         // time in five (FACT, shooterBasic field 3); the others stand or circle.
         for n in 0..200 {
-            let seed = seed().with_attack(MobAttack::Ranged(Ranged::FIREFLY));
+            let seed = seed().with_attack(MobAttack::Ranged(firefly_attack()));
             let mut brain = Brain::new(EntityId(MOB.0 + n), [0.5, 85.0, 0.5], 0.0, &seed, start);
             let acts = run(&mut brain, start + WAKE, 1.0, &[(PLAYER, player)]);
             // Its first move, which it makes looking at the player: backing away, it looks behind
@@ -2590,5 +2723,192 @@ mod tests {
         };
         assert_ne!(first(MOB), first(EntityId(MOB.0 + 2)));
         assert_eq!(first(MOB), first(MOB));
+    }
+
+    // ----- docs/abilities-plan.md step 5: stuns and roots -----
+
+    /// The times of `brain`'s swings and hits on `PLAYER` in `acts`.
+    fn swings_and_hits(acts: &[(Duration, Act)]) -> (Vec<Duration>, Vec<Duration>) {
+        let at = |wanted: &Act| {
+            acts.iter()
+                .filter(|(_, act)| act == wanted)
+                .map(|(at, _)| *at)
+                .collect::<Vec<_>>()
+        };
+        (
+            at(&Act::Swing {
+                target: PLAYER,
+                slot: 0,
+            }),
+            at(&Act::Hit {
+                target: PLAYER,
+                power: 1.0,
+            }),
+        )
+    }
+
+    /// `at` rounded up to a whole tick, when a think first sees it.
+    fn on_tick(at: Duration) -> Duration {
+        let tick = TICK.as_millis();
+        Duration::from_millis(u64::try_from(at.as_millis().div_ceil(tick) * tick).unwrap())
+    }
+
+    /// The velocities `acts` set off with.
+    fn courses(acts: &[(Duration, Act)]) -> Vec<[f32; 3]> {
+        acts.iter()
+            .filter_map(|(_, act)| match act {
+                Act::Move { velocity, .. } => Some(*velocity),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stun_holds_a_mobs_next_swing_and_the_swing_on_its_way_so_they_resume_where_they_stood() {
+        let start = Instant::now();
+        let mut brain = brain([0.5, 85.0, 0.5], start);
+        // A player within reach: the mob swings at its first think.
+        let near = [(PLAYER, [1.5, 85.0, 0.5])];
+        let (swings, hits) = swings_and_hits(&run(&mut brain, start, 0.12, &near));
+        assert_eq!(swings, [TICK]);
+        assert!(hits.is_empty());
+        // Stunned 0.12 s after the swing, 0.2 s before its hit would land, for 2 s.
+        let stunned = start + Duration::from_millis(160);
+        brain.stun(stunned);
+        assert!(brain.stunned());
+        let during = run(&mut brain, stunned, 2.0, &near);
+        assert!(during.is_empty(), "{during:?}");
+        brain.release_stun();
+        // Its first think after the stun takes its mind up 2.04 s after it stood: the hit lands
+        // 0.2 s later, and the next swing comes the rest of its period later.
+        let after = start + Duration::from_millis(2_160);
+        let acts = run(&mut brain, after, 3.0, &near);
+        let (swings, hits) = swings_and_hits(&acts);
+        let resumed = Duration::from_millis(2_040);
+        let hit = TICK + HIT_DELAY + resumed;
+        let swing = TICK + ATTACK_PERIOD + resumed;
+        assert_eq!(
+            hits.first().map(|at| after - start + *at),
+            Some(on_tick(hit)),
+            "{acts:?}"
+        );
+        assert_eq!(
+            swings.first().map(|at| after - start + *at),
+            Some(on_tick(swing)),
+            "{acts:?}"
+        );
+    }
+
+    #[test]
+    fn a_stun_holds_a_shooters_bullet_and_its_shots_slow_so_they_resume_where_they_stood() {
+        let start = Instant::now();
+        let mut brain = shooter([0.5, 85.0, 0.5], start);
+        let player = [(PLAYER, [10.5, 85.0, 0.5])];
+        // It shoots at the player in its range: the shot, its slow on, its bullet on its way.
+        let mut shot = None;
+        for step in 1..=125u32 {
+            let now = start + TICK * step;
+            if brain
+                .think(now, &player, &flat())
+                .iter()
+                .any(|act| matches!(act, Act::Swing { .. }))
+            {
+                shot = Some(TICK * step);
+                break;
+            }
+        }
+        let shot = shot.expect("a shot within 5 s");
+        // Stunned 0.2 s into its wind-up of 0.525 s, for 1.6 s.
+        let before = run(&mut brain, start + shot, 0.2, &player);
+        assert!(
+            !before
+                .iter()
+                .any(|(_, act)| matches!(act, Act::Shoot { .. })),
+            "{before:?}"
+        );
+        let stunned = start + shot + Duration::from_millis(200);
+        brain.stun(stunned);
+        let during = run(&mut brain, stunned, 1.6, &player);
+        assert!(
+            !during.iter().any(|(_, act)| matches!(
+                act,
+                Act::Shoot { .. } | Act::Swing { .. } | Act::Cast { .. } | Act::Turn { .. }
+            )),
+            "{during:?}"
+        );
+        brain.release_stun();
+        // Its first think after the stun takes its mind up 1.64 s after it stood: the bullet leaves
+        // 0.525 s after its shot and the shot's slow goes 0.85 s after it, each that much later.
+        let from = stunned + Duration::from_millis(1_600);
+        let after = run(&mut brain, from, 1.5, &player);
+        let first = |wanted: fn(&Act) -> bool| {
+            after
+                .iter()
+                .find(|(_, act)| wanted(act))
+                .map(|(at, _)| from - start + *at)
+        };
+        let paused = Duration::from_millis(1_640);
+        let ranged = firefly_attack();
+        assert_eq!(
+            first(|act| matches!(act, Act::Shoot { .. })),
+            Some(on_tick(shot + ranged.wind_up + paused)),
+            "{after:?}"
+        );
+        assert_eq!(
+            first(|act| matches!(act, Act::Cast { slow: None, .. })),
+            Some(on_tick(shot + ranged.cast + paused)),
+            "{after:?}"
+        );
+        // No new shot before its period, moved on as well, is over.
+        assert!(
+            !after
+                .iter()
+                .any(|(_, act)| matches!(act, Act::Swing { .. })),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn a_stunned_mob_stops_whatever_its_mods_and_takes_its_course_up_again_after() {
+        let start = Instant::now();
+        let mut brain = brain([0.5, 85.0, 0.5], start);
+        // Chasing a far player along +x.
+        let far = [(PLAYER, [12.5, 85.0, 0.5])];
+        run(&mut brain, start, 0.08, &far);
+        assert!(brain.moving());
+        let stunned = start + Duration::from_millis(80);
+        brain.stun(stunned);
+        let during = run(&mut brain, stunned, 1.0, &far);
+        // One stop where it stands, and nothing more.
+        assert_eq!(courses(&during), [[0.0; 3]], "{during:?}");
+        let here = brain.position(stunned + Duration::from_millis(40));
+        assert_eq!(brain.position(stunned + Duration::from_secs(1)), here);
+        brain.release_stun();
+        let after = run(&mut brain, stunned + Duration::from_secs(1), 0.04, &far);
+        let [velocity] = courses(&after)[..] else {
+            panic!("{after:?}");
+        };
+        assert!((velocity[0] - CHASE_SPEED).abs() < 1e-3, "{velocity:?}");
+    }
+
+    #[test]
+    fn a_rooted_mob_stops_once_heads_nowhere_and_walks_the_course_it_meant_after() {
+        let start = Instant::now();
+        let mut brain = brain([0.5, 85.0, 0.5], start);
+        let mut far = [(PLAYER, [12.5, 85.0, 0.5])];
+        run(&mut brain, start, 0.08, &far);
+        brain.set_speed_factor(0.0);
+        // Its target steps aside while it is rooted: it neither moves nor heads anew.
+        far[0].1 = [12.5, 85.0, 6.5];
+        let during = run(&mut brain, start + Duration::from_millis(80), 1.0, &far);
+        assert_eq!(courses(&during), [[0.0; 3]], "{during:?}");
+        assert!(!brain.moving());
+        brain.set_speed_factor(1.0);
+        let after = run(&mut brain, start + Duration::from_millis(1_080), 0.04, &far);
+        let velocity = courses(&after)[0];
+        assert!(
+            (velocity[0].hypot(velocity[2]) - CHASE_SPEED).abs() < 1e-3,
+            "{after:?}"
+        );
     }
 }

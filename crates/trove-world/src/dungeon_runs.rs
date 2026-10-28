@@ -6,21 +6,22 @@
 //!   ([`crate::AdventureGround::dungeons_covering`]): its boss stands at its boss spot (the first
 //!   [`Spot::Boss`], or a lair's first [`Spot::Quest`]), up to [`RUN_ELITES`] elites at its other
 //!   quest spots and up to [`RUN_ENEMIES`] mobs spread over its enemy spots, of its biome's kinds
-//!   ([`boss_kind`], [`enemy_kind`]) with the world's tier's stats
-//!   ([`crate::mobs::TierStats::of`]). A cleared dungeon wakes without its boss.
+//!   (data/biomes.yaml) with the world's tier's stats ([`crate::mobs::TierStats::of`]). A
+//!   cleared dungeon wakes without its boss.
 //! - When its boss dies the dungeon is cleared: a chest ([`Prop::Chest`]) appears where the boss
 //!   fell and a completion portal ([`Prop::Completion`]) at each completion spot, at most
 //!   [`RUN_PORTALS`], or beside the chest when it has none. It stays cleared while the world is
 //!   loaded.
-//! - The chest breaks: each strike that reaches it takes one of its [`CHEST_HEALTH`], whatever its
-//!   damage, and at 0 it plays its death and goes [`BREAK_REMOVAL`] later (OBSERVED, S1's chest:
-//!   `SetHealthLocal` 2, 1, 0 at three hits, its removal 74 ms after the last). Its loot falls for
-//!   the player who broke it ([`crate::drops::of_chest`]).
-//! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`], `portal_dungeonbasic`) stand while it
-//!   is awake. Its tag-7 spots pair in order of height, the highest two, then the next two; each
-//!   end of a pair takes a player within [`PORTAL_REACH`] who uses it to the other (ours: 100 of
-//!   the owner's 172 assembled layouts hold exactly two tag-7 spots, most one above the other,
-//!   OBSERVED; that they pair so is INFERRED, the PS4 stub's "teleporter pair").
+//! - The chest breaks: each strike that reaches it takes biomes.yaml's `chest_per_hit` (1) of its
+//!   [`CHEST_HEALTH`], whatever its damage, and at 0 it plays its death and goes
+//!   [`BREAK_REMOVAL`] later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits, its
+//!   removal 74 ms after the last). Its loot falls for the player who broke it
+//!   ([`crate::drops::of_chest`]).
+//! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) stand while it is awake. Its tag-7
+//!   spots pair in order of height, the highest two, then the next two; each end of a pair takes
+//!   a player within [`PORTAL_REACH`] who uses it to the other (ours: 100 of the owner's 172
+//!   assembled layouts hold exactly two tag-7 spots, most one above the other, OBSERVED; that
+//!   they pair so is INFERRED, the PS4 stub's "teleporter pair").
 //! - A completion portal is the "Dungeon Exit Portal": "Press `[HK:Loot]` to teleport to the start
 //!   of this dungeon" (FACT, the install's text for its sign). Its use takes the player to the
 //!   dungeon's start ([`start_of`]).
@@ -75,53 +76,16 @@ pub const MAX_TELEPORTERS: usize = 4;
 /// official births, docs/flows.md section 4).
 pub const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
 
-/// A cleared dungeon's prop.
+/// A cleared dungeon's prop; its prefab is biomes.yaml's
+/// ([`crate::data::Data::prop_prefab`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Prop {
-    /// The boss's chest, of the dungeon's biome (`gameplay/chest_quest_standard_small`, as S1's
-    /// lair left, OBSERVED).
+    /// The boss's chest, of the dungeon's biome.
     Chest(Biome),
-    /// The completion portal (`portal_questcompleted`, OBSERVED).
+    /// The completion portal.
     Completion,
-    /// One end of a teleporter pair (`portal_dungeonbasic`, FACT: the install's dungeon portal).
+    /// One end of a teleporter pair.
     Teleporter,
-}
-
-/// The boss of a dungeon of `biome`: a name of troved's mob table (ours: a `_boss` prefab of the
-/// install whose name fits the biome, docs/research/w3-world-data-and-content.md section 7).
-#[must_use]
-pub const fn boss_kind(biome: Biome) -> &'static str {
-    match biome {
-        Biome::Highlands | Biome::Sea => "boss_highlands",
-        Biome::Peaceful => "boss_peaceful",
-        Biome::Undead => "boss_undead",
-        Biome::Fae => "boss_fae",
-        Biome::Frontier => "boss_frontier",
-        Biome::Tundra => "boss_tundra",
-        Biome::Candy => "boss_candy",
-        Biome::Dragon => "boss_dragon",
-        Biome::Radiant => "boss_radiant",
-        Biome::Dino => "boss_dino",
-        Biome::Giantlands => "boss_giantlands",
-    }
-}
-
-/// The mobs of a dungeon of `biome`: a name of troved's mob table (ours, until the spawner of
-/// step W12 brings each biome's own).
-#[must_use]
-pub const fn enemy_kind(biome: Biome) -> &'static str {
-    match biome {
-        Biome::Fae => "fae",
-        _ => "spider",
-    }
-}
-
-/// Every kind [`boss_kind`] and [`enemy_kind`] name.
-pub fn kinds() -> BTreeSet<&'static str> {
-    Biome::ALL
-        .into_iter()
-        .flat_map(|biome| [boss_kind(biome), enemy_kind(biome)])
-        .collect()
 }
 
 /// Where a dungeon starts, which its completion portals take a player to (module docs): its exit
@@ -374,12 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn every_biome_has_a_boss_and_a_mob() {
-        for biome in Biome::ALL {
-            assert!(boss_kind(biome).starts_with("boss_"));
-            assert!(!enemy_kind(biome).is_empty());
-        }
-        assert!(kinds().contains("spider"));
+    fn a_spot_s_mob_stands_on_its_block_centre() {
         assert_eq!(stand([1, 2, -3]), [1.5, 2.0, -2.5]);
     }
 }

@@ -15,7 +15,8 @@ use std::time::Duration;
 use trove_codec::Message;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_entity::{Change, UpdateView, Val, wires};
-use troved::protocol::{self, FAE, SPIDER};
+use trove_world::data::{Data, Mob};
+use troved::protocol;
 use troved::world::content::{BIRTH_COMPONENTS, HUB_TAG, MobCatalog};
 
 use support::*;
@@ -57,21 +58,28 @@ fn placed(at: [f32; 3], offset: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The mob table's entry named `name`.
-fn mob_named(name: &str) -> &'static protocol::Mob {
-    protocol::mobs()
-        .iter()
-        .find(|mob| mob.name == name)
-        .unwrap_or_else(|| panic!("{name} is in the mob table"))
+/// The data's mob named `name`.
+fn mob_named(name: &str) -> &'static Mob {
+    Data::builtin().named(name).unwrap()
 }
 
 /// A birth of `mob` read through trove-entity's reader: the eight components of the captured
 /// births in their order, the position, the mob's attack built from its prefab with the id after
 /// the mob's, the home block under the mob, a yaw, the hub's tag and the mob's health
-/// (docs/refactor.md step 4.2).
-fn check_birth(birth: &Birth, mob: &protocol::Mob) {
+/// (docs/refactor.md step 4.2); after the eight, for a mob whose prefab is of another team than
+/// the mobs', 0x0C with the mobs' team alone (docs/abilities-plan.md step 6a).
+fn check_birth(birth: &Birth, mob: &Mob) {
     let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
-    assert_eq!(view.wires().collect::<Vec<_>>(), BIRTH_COMPONENTS);
+    let components: Vec<u64> = view.wires().collect();
+    if let Some(team) = view.component(wires::TEAM) {
+        assert_eq!(components, [&BIRTH_COMPONENTS[..], &[wires::TEAM]].concat());
+        assert_eq!(
+            (team.fields(0), team.field(1)),
+            (vec![1], Some(Val::I64(protocol::MOB_TEAM)))
+        );
+    } else {
+        assert_eq!(components, BIRTH_COMPONENTS);
+    }
     let get = |wire, num| view.component(wire).and_then(|c| c.get(0, num));
     assert_eq!(
         get(wires::TRANSFORM, 0),
@@ -91,7 +99,7 @@ fn check_birth(birth: &Birth, mob: &protocol::Mob) {
     let Some(Val::Prefab { path, id, .. }) = slot.get(0, 0) else {
         panic!("an ability built from its prefab: {slot:?}");
     };
-    assert_eq!((path.as_str(), *id), (mob.ability, ability));
+    assert_eq!((path.as_str(), *id), (mob.ability.as_str(), ability));
     let home: Vec<i64> = birth.position.iter().map(|v| v.floor() as i64).collect();
     assert_eq!(get(wires::AI, 15), Some(Val::Ints(home)));
     assert!(matches!(get(wires::AI, 26), Some(Val::F32(_))));
@@ -175,7 +183,10 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     let entities: Vec<u64> = fae.iter().map(|(entity, _, _)| *entity).collect();
     assert_eq!(expect_activations(&mut watcher.world, 2).await, entities);
     assert_eq!(expect_activations(&mut admin.world, 2).await, entities);
-    assert!(fae.iter().all(|(_, path, _)| path == FAE));
+    assert!(
+        fae.iter()
+            .all(|(_, path, _)| *path == mob_named("fae").prefab)
+    );
     assert_eq!(fae[0].2, placed(admin_at, [3.0, 0.0, 0.0]));
     assert_eq!(fae[1].2, placed(admin_at, [3.0, 0.0, 2.0]));
     // Each mob's ability entity takes the id after the mob's, as the official server numbered.
@@ -301,7 +312,10 @@ async fn spawning_needs_the_installs_prefab_of_the_mob() {
     // says so and nothing reaches the world, spawn templates or not: they are loaded, not used.
     let bare = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        spawn_templates: Some(spawn_templates(&[FAE, SPIDER])),
+        spawn_templates: Some(spawn_templates(&[
+            &mob_named("fae").prefab,
+            &mob_named("spider").prefab,
+        ])),
         ..Options::default()
     })
     .await;
@@ -319,7 +333,7 @@ async fn spawning_needs_the_installs_prefab_of_the_mob() {
     let install = trove_content::Install::open(empty.path()).unwrap();
     let harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        mobs: Some(Arc::new(MobCatalog::load(&install, protocol::mobs()))),
+        mobs: Some(Arc::new(MobCatalog::load(&install, Data::builtin()))),
         ..Options::default()
     })
     .await;
@@ -522,7 +536,7 @@ async fn the_installs_mobs_are_born_well_formed() {
         return;
     }
     let install = trove_content::Install::open(&root).expect("the install opens");
-    let mobs = Arc::new(MobCatalog::load(&install, protocol::mobs()));
+    let mobs = Arc::new(MobCatalog::load(&install, Data::builtin()));
     for (mob, refusal) in mobs.refused() {
         eprintln!("{}: {refusal}", mob.name);
     }
@@ -539,7 +553,7 @@ async fn the_installs_mobs_are_born_well_formed() {
     expect_arrival(&mut watcher.world).await;
     expect_arrival(&mut admin.world).await;
     let mut spawned = 0;
-    for mob in protocol::mobs() {
+    for (_, mob) in Data::builtin().roster() {
         let reply = command(&mut admin.as_conn, &format!("!spawn {} 2", mob.name)).await;
         if !reply.starts_with("Spawned") {
             eprintln!("{}: {reply}", mob.name);
@@ -549,7 +563,7 @@ async fn the_installs_mobs_are_born_well_formed() {
         // (they wander) is skipped.
         let births = expect_births(&mut watcher.world, 2).await;
         for birth in &births {
-            assert_eq!(birth.asset_path, mob.asset_path);
+            assert_eq!(birth.asset_path, mob.prefab);
             check_birth(birth, mob);
         }
         let entities: Vec<u64> = births.iter().map(|birth| birth.entity).collect();
@@ -569,7 +583,11 @@ async fn the_installs_mobs_are_born_well_formed() {
         watcher.world.drain().await;
         admin.world.drain().await;
     }
-    assert_eq!(spawned, protocol::mobs().len(), "every mob is born");
+    assert_eq!(
+        spawned,
+        Data::builtin().roster().count(),
+        "every mob is born"
+    );
     let removed = command(&mut admin.as_conn, "!despawn").await;
     eprintln!("{removed}");
 }

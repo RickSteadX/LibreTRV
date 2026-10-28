@@ -4,7 +4,7 @@ use trove_codec::wire::{Writer, zigzag_encode};
 use trove_codec::{RawField, RawValue};
 
 use crate::protocol::{
-    CLASS_COMPONENT, EQUIPMENT_COMPONENT, FAE, MobState, ON_FOOT, TRANSFORM_COMPONENT, WINGS_KIND,
+    CLASS_COMPONENT, EQUIPMENT_COMPONENT, MobState, ON_FOOT, TRANSFORM_COMPONENT, WINGS_KIND,
     WINGS_SLOT, cell_origin, entity_update, mob_motion_component, mob_state, object_activation,
     object_spawn, player_full_data_of, player_removed, transform_update, yaw_quaternion,
 };
@@ -327,12 +327,17 @@ fn parsers_accept_the_official_delta_forms() {
         birth.wires().collect::<Vec<_>>(),
         [0x2e, 0x16, 0x56, 0xd4, 0x0e, 0x02, 0xde, 0x76]
     );
-    let spawn = round_trip(&object_spawn(70_000, FAE, list, p));
+    let fae = trove_world::data::Data::builtin()
+        .named("fae")
+        .unwrap()
+        .prefab
+        .as_str();
+    let spawn = round_trip(&object_spawn(70_000, fae, list, p));
     assert_eq!(
         parse_object_spawn(&spawn),
         Some(ShownObject {
             entity: 70_000,
-            asset_path: Some(FAE.to_owned()),
+            asset_path: Some(fae.to_owned()),
             cell: cell_origin(p),
             position: Some(p),
             yaw: None,
@@ -348,7 +353,7 @@ fn parsers_accept_the_official_delta_forms() {
         &[0x1e],
     ]
     .concat();
-    let shown = parse_object_spawn(&object_spawn(70_000, FAE, [faced, rest].concat(), p)).unwrap();
+    let shown = parse_object_spawn(&object_spawn(70_000, fae, [faced, rest].concat(), p)).unwrap();
     assert_eq!((shown.position, shown.overrides), (Some(p), 259));
     assert!(turned(shown.yaw), "{shown:?}");
 

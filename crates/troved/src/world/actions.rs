@@ -1413,9 +1413,12 @@ impl Actions {
             .timers
             .drain(..ready)
             .filter_map(|timer| match timer.due {
-                Due::Cooldown(path) => {
-                    Some(vec![protocol::cooldown_complete(context.entity, path)])
-                }
+                Due::Cooldown(path) => Some(vec![protocol::cooldown_complete(
+                    context.entity,
+                    path,
+                    "",
+                    "",
+                )]),
                 Due::Teleport { to, .. } => Some(vec![protocol::teleport_to(context.entity, to)]),
                 Due::Recall { .. } => {
                     self.recall = true;
@@ -1866,7 +1869,8 @@ mod tests {
 
         // CooldownComplete: `08 <len> <path> 08 00 08 00`, field 4 = 137 (section 15 item 1).
         let path = Bytes::from_static(b"collections/mount/x");
-        let (actor, name, component, params) = event(&protocol::cooldown_complete(ENTITY, path));
+        let (actor, name, component, params) =
+            event(&protocol::cooldown_complete(ENTITY, path, "", ""));
         assert_eq!(
             (actor, name.as_str(), component),
             (ENTITY, "CooldownComplete", Some(137))
@@ -2264,7 +2268,8 @@ mod tests {
         f.later(599);
         assert!(f.due().is_empty());
         f.later(1);
-        let cooldown = protocol::cooldown_complete(ENTITY, Bytes::from_static(path.as_bytes()));
+        let cooldown =
+            protocol::cooldown_complete(ENTITY, Bytes::from_static(path.as_bytes()), "", "");
         assert_eq!(f.due(), own(cooldown));
         assert_eq!(f.actions.next_due(), None);
         // A bare prefix, another collection, or a path too long is no conveyance.

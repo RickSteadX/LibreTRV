@@ -668,7 +668,8 @@ pub struct Registry {
     pending_saves: BTreeMap<AccountId, Vec<u8>>,
     /// Where every entity id comes from.
     ids: EntityIds,
-    /// The dice for critical hits, one for every world ([`crate::combat`]).
+    /// The dice of the strikes' critical and double hits, one for every world; the engine's hits
+    /// roll their instance's own ([`crate::combat`]).
     dice: Dice,
     /// The community chests loaded so far and their unsaved slots ([`crate::chests`]).
     pub(crate) chests: crate::chests::Chests,
@@ -1251,7 +1252,7 @@ impl Registry {
             tier,
             placed: &placed,
         })?;
-        let instance = Instance::open(
+        let mut instance = Instance::open(
             store,
             row,
             setup.config,
@@ -1259,6 +1260,7 @@ impl Registry {
             Arc::clone(&self.content),
             self.ids.clone(),
         )?;
+        instance.set_deaths(self.deaths);
         // Its community chests' storage, which their spawns show (crate::chests).
         let chests: Vec<ObjectId> = instance
             .objects()
@@ -1439,8 +1441,10 @@ impl Registry {
     /// may be in a world already, and a name and a maximum health given in the seed must pass
     /// [`PlayerSeed`]'s rules.
     ///
-    /// The newcomer is told of the players present and the cornerstones placed; the placed objects
-    /// it is shown come after, from [`Registry::show_objects`]. In a world that keeps column views
+    /// The newcomer is told of the players present, the cornerstones placed and the effects the
+    /// players present hold ([`crate::WorldEvent::EffectAdded`] each, then its mods'
+    /// [`crate::WorldEvent::EffectStatsChanged`]); the placed objects it is shown come after,
+    /// from [`Registry::show_objects`]. In a world that keeps column views
     /// it holds the entry's map columns from now on, and when its entry went out in the variant a
     /// protection switch replaced since ([`Registry::entry_columns`]), those columns are queued to
     /// go to it again ([`Registry::resend_due`]).
@@ -1669,7 +1673,9 @@ impl Registry {
 
     /// A player switches class. Every class of the catalog is available (MVP 4). The class is
     /// stored first (`profile_meta.active_class_id`, keeping the row's other fields), then the
-    /// others are told; if the store fails nothing changes.
+    /// others are told; if the store fails nothing changes. The switch drops the player's
+    /// interaction and ends, with their removals, the effects that come from an item of a
+    /// self-cast the engine began on it ([`crate::abilities`]).
     pub fn switch_class(
         &mut self,
         store: &mut Store,
@@ -1694,6 +1700,9 @@ impl Registry {
         }
         persist_class(store, account, class)?;
         let mut events = self.located_mut(session)?.set_class(session, class)?;
+        // docs/abilities-plan.md steps 3 and 4: the switch drops the interaction and ends the
+        // effects of the self-casts' items it began.
+        events.extend(self.leave_class(session));
         // The new class's gear is bound whole, as the switch's 0x84 shows it.
         if let Some(player) = self.player_mut(session) {
             player.unbound.clear();
@@ -1951,9 +1960,11 @@ impl Registry {
 
     /// The live mobs of the world of `session`'s player as a player who comes after their births
     /// is shown them at `now` (troved: right after the players present, at its entry): per mob in
-    /// spawn order its birth ([`crate::WorldEvent::MobSpawned`]), its activation, then
-    /// [`crate::WorldEvent::MobMoved`] where it moved or moves, [`crate::WorldEvent::MobState`]
-    /// when it is not idle and [`crate::WorldEvent::MobHealth`] when it is hurt.
+    /// spawn order its birth ([`crate::WorldEvent::MobSpawned`]), its activation, the effects it
+    /// holds ([`crate::WorldEvent::EffectAdded`] each, then [`crate::WorldEvent::MobSheetChanged`]
+    /// with their entries), then [`crate::WorldEvent::MobMoved`] where it moved or moves,
+    /// [`crate::WorldEvent::MobState`] when it is not idle and [`crate::WorldEvent::MobHealth`]
+    /// when it is hurt.
     ///
     /// # Errors
     ///
@@ -2012,15 +2023,7 @@ impl Registry {
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownSession(session))?;
-        let mut outcome = instance.strike(
-            session,
-            strike,
-            &damage,
-            now,
-            &mut self.dice,
-            sees,
-            self.deaths,
-        )?;
+        let mut outcome = instance.strike(session, strike, &damage, now, &mut self.dice, sees)?;
         let restat = self.restat_levels(session, &outcome.events);
         outcome.events.extend(restat);
         // A dungeon chest it broke gives its loot to the attacker where it stood.
@@ -2057,6 +2060,10 @@ impl Registry {
     /// ([`crate::combat`]; troved's `world.player_death`).
     pub fn set_player_death(&mut self, on: bool) {
         self.deaths = on;
+        // Every world's hits read it, an effect's that lands between two ticks among them.
+        for instance in self.instances.values_mut() {
+            instance.set_deaths(on);
+        }
     }
 
     /// The respawn of `session`'s dead player ([`crate::combat`]): back at its world's spawn with
@@ -2126,14 +2133,42 @@ impl Registry {
 
     /// troved's tick, every [`crate::mobs::TICK`]: in every loaded world, each mob thinks and its
     /// players are told what it does, the dead mobs whose time is up go away, the mobs' swings
-    /// land on players, hurt players heal and worn blocks regrow (the table at the top of
-    /// `events.rs` gives the events and their order).
+    /// land on players, the players' bullets and ability entities fly, hit and go
+    /// ([`crate::ability_entities`]), hurt players heal and worn blocks regrow, and last the
+    /// players' interactions retry their queues, the shots they let through firing their
+    /// bullets, and their cooldowns tick ([`crate::abilities`]; the table at the top of
+    /// `events.rs` gives the events and their order). A level up of a kill at the tick, an
+    /// effect's, a bullet's or an explosion's, is restatted after them, as a strike's is
+    /// (`Registry::restat_level_ups`).
     pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
-        let deaths = self.deaths;
-        self.instances
+        let mut events: Vec<Outgoing> = self
+            .instances
             .values_mut()
-            .flat_map(|instance| instance.tick(now, deaths))
-            .collect()
+            .flat_map(|instance| instance.tick(now))
+            .collect();
+        let restat = self.restat_level_ups(&events);
+        events.extend(restat);
+        events
+    }
+
+    /// The restats of the players `events` tell of a level up of their own
+    /// ([`Registry::restat_levels`], each once): the levels a kill made outside a strike gave, an
+    /// effect's hit's (docs/abilities-plan.md step 5) or a bullet's or an explosion's (step 6;
+    /// [`crate::ability_entities`]), at the tick or at an ability input, restatted after the events
+    /// as a strike's are.
+    pub(crate) fn restat_level_ups(&mut self, events: &[Outgoing]) -> Vec<Outgoing> {
+        let told: BTreeSet<SessionId> = events
+            .iter()
+            .filter(|out| {
+                matches!(out.event, crate::WorldEvent::ExperienceGained { levels, .. } if levels > 0)
+            })
+            .map(|out| out.to)
+            .collect();
+        let mut restats = Vec::new();
+        for session in told {
+            restats.extend(self.restat_levels(session, events));
+        }
+        restats
     }
 
     // ----- block wear (crate::wear) -----
@@ -2464,6 +2499,10 @@ impl Registry {
             .get(&decision.to)
             .ok_or(WorldError::UnknownWorld(decision.to))?
             .check_admission(session, account)?;
+        // docs/abilities-plan.md step 3: the interaction is dropped and its cast modifiers
+        // removed before the stats carry over; the old world's players see the player go, so the
+        // stats change is not sent.
+        let _ = self.drop_interaction(session);
         let player = self
             .located(session)?
             .1
@@ -3149,5 +3188,136 @@ mod tests {
             .unwrap();
         let inventory = registry.inventory(SessionId(2)).unwrap();
         assert_eq!(inventory.quick_slots().of(QuickSlotMode::Build)[2], 201);
+    }
+
+    /// An allowed account named `name`, with a made-up Glyph id.
+    fn allowed(store: &mut Store, glyph: &str, name: &str) -> AccountId {
+        let admin = Actor::Admin { uid: 1000, pid: 1 };
+        store.accounts().allow(admin, glyph, Some(name)).unwrap().id
+    }
+
+    /// A seed with made-up energy stats: a maximum of 80 and 4 a second.
+    fn energetic(account: AccountId) -> PlayerSeed {
+        let mut base = PlayerSeed::new(account).base_stats;
+        base[crate::stats::MAX_ENERGY] = 80.0;
+        base[crate::stats::ENERGY_REGEN] = 40.0;
+        PlayerSeed::new(account).with_base_stats(base)
+    }
+
+    /// `seed`'s base stats with stat 5 EnergyRegen at `regen`.
+    fn with_regen(seed: &PlayerSeed, regen: f32) -> crate::stats::StatSheet {
+        let mut base = seed.base_stats;
+        base[crate::stats::ENERGY_REGEN] = regen;
+        crate::stats::StatSheet::new(base)
+    }
+
+    #[test]
+    fn a_join_brings_full_energy_no_cooldowns_and_a_generator_seeded_with_the_entity_id() {
+        use crate::abilities::Prediction;
+        use crate::energy::EnergyRule;
+
+        let mut store = Store::open_in_memory().unwrap();
+        let alice = allowed(&mut store, "test-glyph-0002", "Alice");
+        let mut registry = registry(&mut store);
+        // Host-chosen entity ids, unlike the session numbers, so that a generator seeded with
+        // the session would show.
+        let (first, second) = (EntityId(5_001), EntityId(7_003));
+        registry
+            .join_hub(
+                &mut store,
+                SessionId(1),
+                energetic(alice).with_entity(first),
+            )
+            .unwrap();
+        let now = Instant::now();
+        let player = registry.player_mut(SessionId(1)).unwrap();
+        assert_eq!(player.entity, first);
+        assert_eq!(player.energy(now).integer(), 80);
+        assert!(player.cooldowns().is_empty());
+        let draws: Vec<u64> = (0..4).map(|_| player.prediction().next_u64()).collect();
+        let mut seeded = Prediction::new(first.0);
+        assert_eq!(draws, (0..4).map(|_| seeded.next_u64()).collect::<Vec<_>>());
+        let mut by_session = Prediction::new(1);
+        assert_ne!(
+            draws,
+            (0..4).map(|_| by_session.next_u64()).collect::<Vec<_>>()
+        );
+        // Spent and cooling down before the leave.
+        let stats = player.energy_stats();
+        let spent = player
+            .energy(now)
+            .spend(50.0, EnergyRule::NotBelowZero, stats);
+        assert_eq!(spent.changed(), Some(30));
+        let started = player
+            .cooldowns_mut()
+            .start("abilities/test/crash", 2.0, "", "", 1, false);
+        assert!(started.is_some());
+        // A new join, after a leave, starts afresh under its new entity id.
+        registry.leave(&mut store, SessionId(1)).unwrap();
+        registry
+            .join_hub(
+                &mut store,
+                SessionId(2),
+                energetic(alice).with_entity(second),
+            )
+            .unwrap();
+        let player = registry.player_mut(SessionId(2)).unwrap();
+        assert_eq!(player.entity, second);
+        assert_eq!(player.energy(now).integer(), 80);
+        assert!(player.cooldowns().is_empty());
+        let mut seeded = Prediction::new(second.0);
+        let mut by_session = Prediction::new(2);
+        let draw = player.prediction().next_u64();
+        assert_eq!(draw, seeded.next_u64());
+        assert_ne!(draw, by_session.next_u64());
+    }
+
+    #[test]
+    fn energy_regenerates_at_each_tick_and_stays_while_dead_and_after_the_respawn() {
+        use std::time::Duration;
+
+        use crate::energy::EnergyRule;
+
+        let mut store = Store::open_in_memory().unwrap();
+        let alice = allowed(&mut store, "test-glyph-0003", "Alice");
+        let mut registry = registry(&mut store);
+        let seed = energetic(alice);
+        registry
+            .join_hub(&mut store, SessionId(1), seed.clone())
+            .unwrap();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let player = registry.player_mut(SessionId(1)).unwrap();
+        let stats = player.energy_stats();
+        let spent = player
+            .energy(t0)
+            .spend(70.0, EnergyRule::NotBelowZero, stats);
+        assert_eq!(spent.changed(), Some(10));
+        // Alive, the tick at 1 s brings the 4 of its second. Stat 5 then falls to 0: the ticks
+        // after it add nothing, and the second before it stays counted at 4 a second, which a
+        // read at 3 s alone, without the tick, would have counted at 0.
+        registry.tick(at(1));
+        let player = registry.player_mut(SessionId(1)).unwrap();
+        player.stats = with_regen(&seed, 0.0);
+        registry.tick(at(2));
+        let player = registry.player_mut(SessionId(1)).unwrap();
+        assert_eq!(player.energy(at(3)).integer(), 14);
+        // Dead, as a lethal hit leaves a player, nothing comes back, whatever stat 5 is.
+        player.stats = with_regen(&seed, 40.0);
+        player.health.now = 0.0;
+        player.death = Some(crate::instance::Death {
+            at: at(3),
+            allowed: true,
+        });
+        registry.tick(at(4));
+        registry.tick(at(8));
+        let player = registry.player_mut(SessionId(1)).unwrap();
+        assert_eq!(player.energy(at(8)).integer(), 14);
+        // The respawn leaves it so, and it regenerates from the next tick on.
+        registry.respawn(SessionId(1)).unwrap();
+        registry.tick(at(9));
+        registry.tick(at(11));
+        let player = registry.player_mut(SessionId(1)).unwrap();
+        assert_eq!(player.energy(at(11)).integer(), 22);
     }
 }

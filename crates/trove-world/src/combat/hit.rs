@@ -10,10 +10,13 @@
 //!    (field 11) does, 0 physical damage (stat 0), 1 spell damage (stat 1), any other none. Types
 //!    5 and 6 take the class's default type (the class definition's `+0x1390`); no ability of
 //!    103-457 has either (FACT, the install: 313 of type 0, 111 of 1, 322 of −1, 30 of 4 and 1 of
-//!    3, field 26 −1 in all), so troved gives them none. A critical hit, when field 25 is above 0
-//!    and a roll in `[0, 1)` is at most stat 7 × 0.001 plus field 28: the amount gains itself
-//!    times stat 22 × 0.01 × field 25. The attacker is the owner of the hitting entity (component
-//!    0x0C), so an ally hits with its player's stats.
+//!    3, field 26 −1 in all), so troved gives them none. Type 4 adds no stat here: on the
+//!    engine's hits it takes the attacker's class's preferred type before both halves
+//!    ([`class_preferred`]; docs/abilities-plan.md step 5), which every class of 103-457 writes
+//!    in its f18, 0 or 1 (FACT, the install, 20 of 20 class prefabs). A critical hit, when field
+//!    25 is above 0 and a roll in `[0, 1)` is at most stat 7 × 0.001 plus field 28: the amount
+//!    gains itself times stat 22 × 0.01 × field 25. The attacker is the owner of the hitting
+//!    entity (component 0x0C), so an ally hits with its player's stats.
 //! 2. The target's side ([`damage_taken`], `FUN_1408bfb90` and `FUN_1408c1350`): unless field 18
 //!    has bit 2, the part above the health share is multiplied by the attacker's stat 12
 //!    (`OutgoingDamageMod`), and the whole by the target's stat 11 (`IncomingDamageMod`) and by
@@ -51,6 +54,10 @@ pub const DARK: usize = 40;
 
 /// Field 18's bit that leaves out the outgoing and incoming factors (FACT, `FUN_1408bfb90`).
 pub const NO_DAMAGE_FACTORS: i64 = 4;
+
+/// Damage type 4, ClassPreferred: a hit of it takes its attacker's class's preferred type
+/// ([`class_preferred`]; FACT `FUN_140765e60`, `FUN_1408bfb90`).
+pub const CLASS_PREFERRED: i64 = 4;
 
 /// The stats a hit reads of an attacker or a target (module docs): every stat of a sheet as the
 /// client computes it.
@@ -248,6 +255,46 @@ pub fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32
     (factor + bonus).max(0.0)
 }
 
+// ----- docs/abilities-plan.md step 5: damage type 4 -----
+
+/// What damage type 4 ([`CLASS_PREFERRED`]) reads of a hit's attacker: its class's preferred
+/// type, its class prefab's f18 (trove-content's `ClassGear::preferred_damage_type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreferredType {
+    /// No class: neither the attacker nor its owner has the class component (index 10). A type-4
+    /// hit from it lands nothing (FACT: `FUN_140931d80` gives −1, and `FUN_1408bfb90` rejects a
+    /// hit of type −1; docs/research/abilities-icemage.md section 1.1). A mob is such an attacker
+    /// (INFERRED, the note's section 3.8).
+    Classless,
+    /// A class whose prefab leaves f18 out, or one the content holds no gear table for: the
+    /// class definition's default, UNKNOWN. troved keeps the hit's type 4, which adds no stat
+    /// (ours). Every class of 103-457 writes its f18 (FACT, the install, 20 of 20 class
+    /// prefabs), so only partial content meets it.
+    Unknown,
+    /// The class's f18: 0 physical damage or 1 spell damage in 103-457 (FACT, the install).
+    Of(i64),
+}
+
+/// `info` as an attacker whose class gives `preferred` deals it: damage type 4
+/// ([`CLASS_PREFERRED`]) replaced by the class's preferred type, any other type as it is.
+/// `None` for a type-4 hit from a [`PreferredType::Classless`] attacker, which lands nothing; a
+/// [`PreferredType::Unknown`] class keeps type 4. The exe resolves the type in both halves,
+/// `FUN_140765e60` and `FUN_1408bfb90` (FACT); once before [`damage_dealt`] does the same.
+#[must_use]
+pub fn class_preferred(info: &DamageInfo, preferred: PreferredType) -> Option<DamageInfo> {
+    if info.damage_type != CLASS_PREFERRED {
+        return Some(*info);
+    }
+    match preferred {
+        PreferredType::Classless => None,
+        PreferredType::Unknown => Some(*info),
+        PreferredType::Of(damage_type) => Some(DamageInfo {
+            damage_type,
+            ..*info
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +484,44 @@ mod tests {
             light_factor(&plain, Some(&stats(&[(DARK, 500.0)])))
         ));
         assert_eq!(light_factor(&darker, Some(&darker)), 1.0);
+    }
+
+    #[test]
+    fn a_type_4_hit_takes_the_attackers_preferred_type_and_lands_nothing_without_a_class() {
+        let preferred = DamageInfo {
+            damage_type: CLASS_PREFERRED,
+            factor: 0.5,
+            ..knight()
+        };
+        let mage = stats(&[(PHYSICAL_DAMAGE, 100.0), (SPELL_DAMAGE, 40.0)]);
+        let dealt = |info: &DamageInfo| {
+            damage_dealt(Some(&mage), info, 1000, &mut rolls(&[0.9, 0.9])).amount
+        };
+        // A class preferring spell damage: 150 + 40 × 0.5.
+        let spell = class_preferred(&preferred, PreferredType::Of(1)).unwrap();
+        assert_eq!(spell.damage_type, 1);
+        assert_eq!(dealt(&spell), 170);
+        // One preferring physical damage: 150 + 100 × 0.5.
+        let physical = class_preferred(&preferred, PreferredType::Of(0)).unwrap();
+        assert_eq!(dealt(&physical), 200);
+        // A class without f18 keeps type 4, which adds no stat: 150.
+        let unknown = class_preferred(&preferred, PreferredType::Unknown).unwrap();
+        assert_eq!((unknown, dealt(&unknown)), (preferred, 150));
+        // No class: nothing lands.
+        assert_eq!(class_preferred(&preferred, PreferredType::Classless), None);
+        // Any other type stays as it is, types 5 and 6 among them.
+        for damage_type in [-1, 0, 1, 3, 5, 6] {
+            let other = DamageInfo {
+                damage_type,
+                ..knight()
+            };
+            for class in [
+                PreferredType::Classless,
+                PreferredType::Unknown,
+                PreferredType::Of(1),
+            ] {
+                assert_eq!(class_preferred(&other, class), Some(other));
+            }
+        }
     }
 }
