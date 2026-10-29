@@ -111,14 +111,12 @@ impl WorldContent {
         self
     }
 
-    /// The hits a dungeon's chest takes: its prefab's MaxHealth (FACT, the chest's stat 2 is 3;
-    /// OBSERVED, S1's chest broke at the third hit); 0 when the table lacks it.
+    /// The hits a dungeon's chest takes: its prefab's MaxHealth in whole hits (FACT, the
+    /// chest's stat 2 is 3; OBSERVED, S1's chest broke at the third hit); 0 when the table lacks
+    /// it, and then the chest has no vitals and no hit breaks it.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to u8 first
     pub fn chest_health(&self) -> u8 {
-        let prefab = self.prefabs.get(self.data.prop_prefab(CHEST));
-        let most = prefab.and_then(tables::Prefab::max_health).unwrap_or(0.0);
-        most.clamp(0.0, f32::from(u8::MAX)) as u8
+        whole_hits(self.prefabs.get(self.data.prop_prefab(CHEST)))
     }
 
     /// How many slots a community chest holds: as many as its prefab's FlatInventory (0x16 f0;
@@ -292,12 +290,20 @@ impl WorldContent {
             tracing::warn!(
                 chest_health,
                 chest_slots,
-                "a chest's prefab is not in the install: a dungeon chest of no health is born \
-                 dead, a community chest of no slots holds nothing"
+                "a chest's prefab is not in the install: a dungeon chest of no health has no \
+                 vitals and no hit breaks it, a community chest of no slots holds nothing"
             );
         }
         Ok(content)
     }
+}
+
+/// `prefab`'s MaxHealth (0x0E stat 2) as whole hits, clamped to 0 to 255 and cut; 0 without it:
+/// a dungeon chest's ([`WorldContent::chest_health`], its vitals).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to u8 first
+pub(crate) fn whole_hits(prefab: Option<&tables::Prefab>) -> u8 {
+    let most = prefab.and_then(tables::Prefab::max_health).unwrap_or(0.0);
+    most.clamp(0.0, f32::from(u8::MAX)) as u8
 }
 
 /// A dungeon's chest: one prefab for every biome (biomes.yaml).

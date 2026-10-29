@@ -64,7 +64,7 @@ use crate::wear::BlockTool;
 
 // docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
 mod hits;
-pub(crate) use hits::{Dealer, Hit, HitPath, Landed, Rolls, Vitals, preferred_type};
+pub(crate) use hits::{Broken, Dealer, Hit, HitPath, Landed, Rolls, Vitals, preferred_type};
 // docs/ecs-plan.md step E5: what the cascade reads and writes, apart from the world's blocks.
 mod sim;
 pub(crate) use sim::Sim;
@@ -248,6 +248,8 @@ pub(crate) struct Player {
     /// Its interaction ([`crate::abilities`], docs/abilities-plan.md step 3): none at its join;
     /// a world change and a class switch drop it, and its death ends it.
     interaction: Interaction,
+    /// Its ally's entity ([`crate::allies`]): none at its join, a transfer's too.
+    pub(crate) ally: Option<EntityId>,
 }
 
 impl Player {
@@ -304,10 +306,6 @@ pub(crate) struct Death {
     pub(crate) at: Instant,
     pub(crate) allowed: bool,
 }
-
-/// A dungeon chest a strike broke: where it stood, its biome and its world's zone level
-/// ([`crate::combat::StrikeOutcome::broken_chests`]).
-pub type BrokenChest = ([f32; 3], crate::worlds::Biome, u8);
 
 impl Player {
     fn view(&self) -> PlayerView {
@@ -444,8 +442,6 @@ pub struct Instance {
     views: ColumnViews,
     /// The loot cubes in flight and the players' notices due ([`crate::loot`]).
     loot: LootClock,
-    /// The players' allies ([`crate::allies`]).
-    allies: crate::allies::Allies,
     /// The woken dungeons ([`crate::dungeon_runs`]).
     runs: crate::dungeon_runs::Runs,
     /// What each account has seen of the world while it is loaded, in an adventure world
@@ -456,6 +452,8 @@ pub struct Instance {
     /// What its players' interactions recorded for step 9 to run, a summon's release and a cast
     /// ([`crate::abilities`]; docs/abilities-plan.md step 3).
     use_outcomes: UseOutcomes,
+    /// When it last ticked: the time its leave's removals take; no wall clock on an event path.
+    last_tick: Option<Instant>,
 }
 
 impl fmt::Debug for Instance {
@@ -578,7 +576,6 @@ impl Instance {
         let views = ColumnViews::new(config.stream);
         let spawner =
             crate::spawner::Spawner::with_buried(store.worlds().dead_residents(world.id)?);
-        let allies = crate::allies::Allies::new(content.data.tuning().allies);
         let sim = Sim::new(Arc::clone(&content), ids, &*generator, world.pvp);
         Ok(Self {
             world,
@@ -594,11 +591,11 @@ impl Instance {
             sim,
             views,
             loot: LootClock::default(),
-            allies,
             runs: crate::dungeon_runs::Runs::default(),
             explored: BTreeMap::new(),
             spawner,
             use_outcomes: UseOutcomes::default(),
+            last_tick: None,
         })
     }
 
@@ -970,19 +967,11 @@ impl Instance {
         &self.sim.ids
     }
 
-    /// The loot cubes in flight and the notices due ([`crate::loot`]).
-    pub(crate) fn allies_mut(&mut self) -> &mut crate::allies::Allies {
-        &mut self.allies
-    }
-
-    pub(crate) fn allies(&self) -> &crate::allies::Allies {
-        &self.allies
-    }
-
     pub(crate) fn loot_waiting(&self) -> impl Iterator<Item = &crate::loot::LootCube> {
         self.loot.waiting()
     }
 
+    /// The loot cubes in flight and the notices due ([`crate::loot`]).
     pub(crate) fn loot_clock(&mut self) -> &mut LootClock {
         &mut self.loot
     }
@@ -1072,6 +1061,7 @@ impl Instance {
             cooldowns: Cooldowns::new(),
             prediction: Prediction::new(entity.0),
             interaction: Interaction::default(),
+            ally: None,
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1149,7 +1139,9 @@ impl Instance {
         self.views.close(session);
         // Its bullets and ability entities go with it (crate::ability_entities).
         let mut events = self.sim.drop_ability_entities_of(player.entity);
-        if let Some(gone) = self.allies.remove(session, Instant::now()) {
+        if let Some(ally) = player.ally
+            && let Some(gone) = self.sim.ally_gone(ally, self.last_tick)
+        {
             events.extend(self.to_all(&gone));
         }
         events.extend(self.to_all(&WorldEvent::PlayerDespawned {
@@ -1947,7 +1939,7 @@ impl Instance {
         dungeon: Arc<crate::dungeons::PlacedDungeon>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        use crate::dungeon_runs::{Roster, Run, stand};
+        use crate::dungeon_runs::{Prop, Roster, Run, RunProp, stand};
         use crate::mobs::MobRank;
         let origin = dungeon.origin;
         let biome = ground
@@ -1999,23 +1991,21 @@ impl Instance {
         }
         debug!(world = %self.world.id, kit = %dungeon.kit.name, mobs = mobs.len(), boss = boss.is_some(), "a dungeon woke");
         // Its teleporters, each end taking a player to the other (crate::dungeon_runs).
-        let mut props = Vec::new();
+        let mut shown = Vec::new();
         for &(a, b) in &roster.teleporters {
             for (here, there) in [(a, b), (b, a)] {
-                let mut end = crate::dungeon_runs::RunProp::new(
-                    self.sim.ids.next(),
-                    crate::dungeon_runs::Prop::Teleporter,
-                    stand(here),
-                );
+                let id = self.sim.ids.next();
                 let [x, y, z] = stand(there);
-                end.partner = Some([x + 1.5, y, z]);
-                props.push(end);
+                let partner = Some([x + 1.5, y, z]);
+                let end = RunProp {
+                    prop: Prop::Teleporter,
+                    run: origin,
+                    partner,
+                };
+                self.spawn_prop(id, end, stand(here));
+                shown.extend(self.prop_shown(id));
             }
         }
-        let shown: Vec<WorldEvent> = props
-            .iter()
-            .map(crate::dungeon_runs::RunProp::shown)
-            .collect();
         self.runs.runs.insert(
             origin,
             Run {
@@ -2023,7 +2013,6 @@ impl Instance {
                 biome,
                 boss,
                 mobs,
-                props,
                 quiet_since: None,
             },
         );
@@ -2055,18 +2044,23 @@ impl Instance {
             return None;
         }
         let at = player.position.to_array();
-        self.runs
-            .runs
-            .values()
-            .flat_map(|run| run.props.iter().map(move |prop| (run, prop)))
+        let props = match named {
+            Some(named) => {
+                let found = self.sim.ents.prop.get_key_value(&named);
+                found.map(|(&id, &prop)| (id, prop)).into_iter().collect()
+            }
+            None => self.props_by_run(),
+        };
+        props
+            .into_iter()
             .filter(|(_, prop)| matches!(prop.prop, Prop::Completion | Prop::Teleporter))
-            .filter(|(_, prop)| named.is_none_or(|entity| entity == prop.entity))
-            .map(|(run, prop)| (crate::mobs::distance(at, prop.position), run, prop))
+            .filter_map(|(id, prop)| Some((self.sim.ents.place.get(&id)?.at, prop)))
+            .map(|(position, prop)| (crate::mobs::distance(at, position), position, prop))
             .filter(|(away, _, _)| *away <= reach)
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, run, prop)| match prop.prop {
-                Prop::Teleporter => prop.partner.unwrap_or(prop.position),
-                _ => start_of(&run.dungeon),
+            .and_then(|(_, position, prop)| match prop.prop {
+                Prop::Teleporter => Some(prop.partner.unwrap_or(position)),
+                _ => Some(start_of(&self.runs.runs.get(&prop.run)?.dungeon)),
             })
     }
 
@@ -2257,80 +2251,62 @@ impl Instance {
         self.runs.broken = later;
         due.into_iter()
             .flat_map(|(_, entity, position)| {
+                self.sim.remove_prop(entity);
                 self.to_all(&WorldEvent::PropRemoved { entity, position })
             })
             .collect()
     }
 
-    /// The strike's hits on the dungeons' chests that `reaches` accepts, or for a shot the
-    /// first along its line from `shot` (module docs of [`crate::dungeon_runs`]): each loses one
-    /// hit, and a chest at 0 is taken out of its dungeon and goes a moment later. Returns the hits
-    /// for every player present and the chests broken, with where they stood, their biome and
-    /// the world's zone level.
-    fn strike_chests(
-        &mut self,
-        attacker: EntityId,
-        kind: HitKind,
-        reaches: &dyn Fn([f32; 3]) -> bool,
-        shot: Option<([f32; 3], [f32; 3])>,
-        now: Instant,
-    ) -> (Vec<Outgoing>, Vec<BrokenChest>) {
-        use crate::dungeon_runs::Prop;
+    /// The chests broken since the last call ([`Sim::broken`]), whose loot is the caller's to drop:
+    /// each one's removal is queued `break_removal` after its break.
+    pub(crate) fn take_broken(&mut self) -> Vec<Broken> {
         let removal = self.content.data.tuning().dungeons.break_removal;
-        let level = self
-            .adventure_ground()
-            .map_or(1, |ground| ground.world().tier.get());
-        let chests = || {
-            self.runs.runs.values().flat_map(|run| {
-                run.props
-                    .iter()
-                    .filter(|prop| matches!(prop.prop, Prop::Chest(_)) && prop.health > 0)
-            })
+        let broken = std::mem::take(&mut self.sim.broken);
+        let removals = broken
+            .iter()
+            .map(|chest| (chest.broke + removal, chest.entity, chest.at));
+        self.runs.broken.extend(removals);
+        broken
+    }
+
+    /// The dungeon prop `prop` comes into being at `at` under `id`, drawn by the caller, telling
+    /// nobody ([`crate::entities::Birth::Prop`]): its prefab biomes.yaml's, a chest losing
+    /// `chest_per_hit` a hit.
+    fn spawn_prop(&mut self, id: EntityId, prop: crate::dungeon_runs::RunProp, at: [f32; 3]) {
+        let data = &self.content.data;
+        let prefab = self.content.prefabs.get(data.prop_prefab(prop.prop));
+        let chest = matches!(prop.prop, crate::dungeon_runs::Prop::Chest(_));
+        let per_hit = chest.then(|| f64::from(data.chest_per_hit()));
+        let birth = crate::entities::Birth::Prop {
+            prefab,
+            prop,
+            at,
+            per_hit,
         };
-        let hit: Vec<EntityId> = match shot {
-            Some((origin, direction)) => shot_hits(
-                origin,
-                direction,
-                chests().map(|prop| (prop.entity, prop.position)),
-            )
-            .map(|(_, entity)| entity)
-            .into_iter()
-            .collect(),
-            None => chests()
-                .filter(|prop| reaches(prop.position))
-                .map(|prop| prop.entity)
-                .collect(),
-        };
-        let loss = self.content.data.chest_per_hit();
-        let mut told = Vec::new();
-        let mut broken = Vec::new();
-        for entity in hit {
-            for run in self.runs.runs.values_mut() {
-                let Some(index) = run.props.iter().position(|prop| prop.entity == entity) else {
-                    continue;
-                };
-                let prop = &mut run.props[index];
-                prop.health = prop.health.saturating_sub(loss);
-                debug!(world = %self.world.id, left = prop.health, "a dungeon's chest was hit");
-                told.push(WorldEvent::PropHit {
-                    entity,
-                    attacker,
-                    kind,
-                    health_after: prop.health,
-                });
-                if prop.health == 0 {
-                    let gone = run.props.remove(index);
-                    if let Prop::Chest(biome) = gone.prop {
-                        broken.push((gone.position, biome, level));
-                    }
-                    self.runs
-                        .broken
-                        .push((now + removal, gone.entity, gone.position));
-                }
-            }
-        }
-        let events = told.iter().flat_map(|event| self.to_all(event)).collect();
-        (events, broken)
+        self.sim.ents.spawn(id, birth);
+    }
+
+    /// What a player who comes is shown of the prop `id`: a chest's hits left, 0 for a portal.
+    fn prop_shown(&self, id: EntityId) -> Option<WorldEvent> {
+        let ents = &self.sim.ents;
+        let (prop, place) = (ents.prop.get(&id)?, ents.place.get(&id)?);
+        Some(WorldEvent::PropSpawned {
+            entity: id,
+            prop: prop.prop,
+            position: place.at,
+            health: ents.vitals.get(&id).map_or(0, Vitals::hits_left),
+        })
+    }
+
+    /// The live props, run by run in their roots' cells' order and each run's in id order (rule 1
+    /// of `entities.rs`): the order of their births within a run. A broken chest waiting for its
+    /// removal is left out.
+    fn props_by_run(&self) -> Vec<(EntityId, crate::dungeon_runs::RunProp)> {
+        let ents = &self.sim.ents;
+        let live = ents.prop.iter().filter(|&(&id, _)| !ents.dead(id));
+        let mut props: Vec<_> = live.map(|(&id, &prop)| (id, prop)).collect();
+        props.sort_by_key(|(_, prop)| prop.run);
+        props
     }
 
     /// The activations of the dungeons' mobs due by `now`, of those still kept.
@@ -2364,36 +2340,30 @@ impl Instance {
                 None => return Vec::new(),
             },
         };
-        let biome = run.biome;
         let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
-        let health = self.content.chest_health();
-        let mut props = vec![RunProp::chest(self.sim.ids.next(), biome, fell, health)];
+        let mut props = vec![(Prop::Chest(run.biome), fell)];
         if roster.completions.is_empty() {
-            props.push(RunProp::new(
-                self.sim.ids.next(),
-                Prop::Completion,
-                [fell[0] + 3.0, fell[1], fell[2]],
-            ));
+            props.push((Prop::Completion, [fell[0] + 3.0, fell[1], fell[2]]));
         }
-        for at in roster.completions {
-            props.push(RunProp::new(
-                self.sim.ids.next(),
-                Prop::Completion,
-                stand(at),
-            ));
-        }
+        let completions = roster.completions.iter();
+        props.extend(completions.map(|&at| (Prop::Completion, stand(at))));
         self.runs.cleared.insert(origin);
-        let mut events: Vec<Outgoing> = props
-            .iter()
-            .flat_map(|prop| self.to_all(&prop.shown()))
-            .collect();
+        let mut events = Vec::new();
+        for (prop, at) in props {
+            let id = self.sim.ids.next();
+            let entry = RunProp {
+                prop,
+                run: origin,
+                partner: None,
+            };
+            self.spawn_prop(id, entry, at);
+            debug!(world = %self.world.id, ?prop, ?at, "a dungeon's prop");
+            let shown = self.prop_shown(id);
+            events.extend(shown.iter().flat_map(|event| self.to_all(event)));
+        }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
         if let Some(run) = self.runs.runs.get_mut(&origin) {
             run.boss = None;
-            for prop in &props {
-                debug!(world = %self.world.id, prop = ?prop.prop, at = ?prop.position, "a dungeon's prop");
-            }
-            run.props.extend(props);
             debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon was cleared");
         }
         events
@@ -2418,10 +2388,12 @@ impl Instance {
                 gone.push(WorldEvent::MobRemoved { mob, position });
             }
         }
-        gone.extend(run.props.iter().map(|prop| WorldEvent::PropRemoved {
-            entity: prop.entity,
-            position: prop.position,
-        }));
+        let props = self.props_by_run().into_iter();
+        for (entity, _) in props.filter(|(_, prop)| prop.run == origin) {
+            if let Some(position) = self.sim.remove_prop(entity) {
+                gone.push(WorldEvent::PropRemoved { entity, position });
+            }
+        }
         debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon slept");
         gone.iter().flat_map(|event| self.to_all(event)).collect()
     }
@@ -2435,12 +2407,10 @@ impl Instance {
 
     /// The props of the woken dungeons, for a player who comes later.
     fn show_props(&self, session: SessionId) -> Vec<Outgoing> {
-        let mut shown: Vec<Outgoing> = self
-            .runs
-            .runs
-            .values()
-            .flat_map(|run| run.props.iter())
-            .map(|prop| Outgoing::new(session, prop.shown()))
+        let props = self.props_by_run().into_iter();
+        let mut shown: Vec<Outgoing> = props
+            .filter_map(|(id, _)| self.prop_shown(id))
+            .map(|event| Outgoing::new(session, event))
             .collect();
         if !self.runs.cleared.is_empty() {
             shown.push(Outgoing::new(session, WorldEvent::DungeonsCleared));
@@ -2581,8 +2551,10 @@ impl Instance {
     /// A strike of the player of `session` at `now` with the attack `damage` (crate::combat): the
     /// live mobs it reaches lose health, chase the attacker or die, each in id order with the
     /// rolls of `dice` for a critical and a double hit; in a PvP world the other players it
-    /// reaches and `sees` are hurt after them, each with its rolls. A shot whose origin lies
-    /// farther than [`SHOT_ORIGIN_SLACK`] from the attacker hits nothing and rolls nothing.
+    /// reaches and `sees` are hurt after them, each with its rolls; last the dungeons' chests it
+    /// reaches lose a hit each, rolling nothing, a shot's only when it met neither. A shot whose
+    /// origin lies farther than [`SHOT_ORIGIN_SLACK`] from the attacker hits nothing and rolls
+    /// nothing.
     pub(crate) fn strike(
         &mut self,
         session: SessionId,
@@ -2632,14 +2604,25 @@ impl Instance {
         } else {
             Vec::new()
         };
+        // The dungeons' live props, in the runs' order (crate::dungeon_runs): a chest with vitals.
+        let live_chests: Vec<(EntityId, [f32; 3])> = self
+            .props_by_run()
+            .into_iter()
+            .filter(|&(id, _)| ents.vitals.contains_key(&id))
+            .filter_map(|(id, _)| Some((id, ents.place.get(&id)?.at)))
+            .collect();
         let within = |list: &[(EntityId, [f32; 3])], reaches: &dyn Fn([f32; 3]) -> bool| {
             let reached = list.iter().filter(|(_, position)| reaches(*position));
             reached.map(|(id, _)| *id).collect::<Vec<EntityId>>()
         };
-        let (hit, victims): (Vec<EntityId>, Vec<EntityId>) = match strike {
+        let (hit, victims, chests) = match strike {
             Strike::Swing { .. } | Strike::Ability | Strike::Melee { .. } => {
                 let reaches = |target: [f32; 3]| strike_reaches(&strike, at, target);
-                (within(&mobs, &reaches), within(&players, &reaches))
+                (
+                    within(&mobs, &reaches),
+                    within(&players, &reaches),
+                    within(&live_chests, &reaches),
+                )
             }
             Strike::Shot { origin, direction } => {
                 let [dx, dy, dz] = [origin[0] - at[0], origin[1] - at[1], origin[2] - at[2]];
@@ -2649,15 +2632,22 @@ impl Instance {
                 }
                 let mob = shot_hits(origin, direction, mobs.iter().copied());
                 let player = shot_hits(origin, direction, players.iter().copied());
-                // A shot stops at the first target along its line.
-                match (mob, player) {
+                // A shot stops at the first target along its line, and reaches a chest only when
+                // it met no mob or player.
+                let (hit, victims) = match (mob, player) {
                     (Some((to_mob, mob)), Some((to_player, _))) if to_mob <= to_player => {
                         (vec![mob], Vec::new())
                     }
                     (_, Some((_, player))) => (Vec::new(), vec![player]),
                     (Some((_, mob)), None) => (vec![mob], Vec::new()),
                     (None, None) => (Vec::new(), Vec::new()),
-                }
+                };
+                let chest = if hit.is_empty() && victims.is_empty() {
+                    shot_hits(origin, direction, live_chests.iter().copied())
+                } else {
+                    None
+                };
+                (hit, victims, chest.map(|(_, id)| id).into_iter().collect())
             }
         };
         let kind = HitKind::of(&strike);
@@ -2695,23 +2685,15 @@ impl Instance {
                 events.extend(landing.events);
             }
         }
-        // The dungeons' chests it reaches; a shot only when it met no mob or player first.
-        let shot = match strike {
-            Strike::Shot { origin, direction } => Some((origin, direction)),
-            _ => None,
-        };
-        let (chest_hits, broken_chests) =
-            if shot.is_some() && !(hit.is_empty() && victims.is_empty()) {
-                (Vec::new(), Vec::new())
-            } else {
-                let reaches = |target: [f32; 3]| strike_reaches(&strike, at, target);
-                self.strike_chests(attacker_entity, kind, &reaches, shot, now)
-            };
-        events.extend(chest_hits);
+        // Last the dungeons' chests it reached; their landings roll no dice.
+        for &chest in &chests {
+            if let Some(landing) = self.sim.land(chest, &blow, now, Rolls::With(&mut *dice)) {
+                events.extend(landing.events);
+            }
+        }
         Ok(StrikeOutcome {
             hits: hit.len() + victims.len(),
             events,
-            broken_chests,
         })
     }
 
@@ -2726,6 +2708,7 @@ impl Instance {
     /// ([`crate::abilities`]). The effects' hits and the entities' roll the instance's own dice and
     /// read its deaths switch.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
+        self.last_tick = Some(now);
         let mut events = self.tick_dungeons(now);
         events.extend(self.tick_spawner(now));
         events.extend(self.sim.tick_effects(now));
@@ -2754,9 +2737,7 @@ impl Instance {
             self.loot
                 .due(now, &present, &self.content.data.tuning().loot),
         );
-        let players = &self.sim.players;
-        let standing = |session: SessionId| players.get(&session).map(|p| p.position.to_array());
-        events.extend(self.allies.tick(now, &standing, &present));
+        events.extend(self.sim.follow_allies(now));
         // docs/abilities-plan.md step 3: after the hits, so that a death ends its interaction.
         events.extend(self.tick_abilities(now));
         events

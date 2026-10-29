@@ -5,7 +5,8 @@
 //! its NPC prefab, `collections/pet/<name>_npc` (FACT, the ally collectable's 0x9A field 0);
 //! [`crate::Registry::set_ally`] brings it into being beside its player, under a new id, and every
 //! player of the world is told ([`WorldEvent::AllySpawned`]). A new choice, or none, takes the old
-//! one away ([`WorldEvent::AllyGone`]), and so does its player's leaving the world.
+//! one away ([`WorldEvent::AllyGone`]), and so does its player's leaving the world, the ally
+//! taken where it stood at the world's last tick.
 //!
 //! OBSERVED in S1 (147 ally NPCs): the official server moved allies as it moved mobs, with
 //! `SetVelocity`, `SetRotationLocal` and transform updates, and their team 0x0C named their
@@ -15,14 +16,22 @@
 //! `start_after` from its player sets off towards it at `follow_speed` on the ground plane at its
 //! player's height, turns when its player moved off its line, stops within `keep_near`, and one
 //! farther than `catch_up` (a teleport, a fast mount) is put back beside it at once; each start,
-//! turn and stop is a [`WorldEvent::AllyMoved`] to every player present. Allies do not fight yet;
-//! the hit formula takes the owner's stats for one (`crate::combat`, FACT `FUN_140765e60`).
+//! turn and stop is a [`WorldEvent::AllyMoved`] to every player present. Allies never fight or
+//! get hit: they follow and give their stats (the owner, 2026-10-30).
+//!
+//! An ally lives on its instance's component stores (`entities.rs`, the ally birth): its place,
+//! where its leg began and its facing; its team, its NPC prefab's, else the players' 1; and its
+//! follow state (`Follow`), its NPC prefab and its leg's velocity and start, from which it is
+//! dead-reckoned. Its player's entry names it, so allies follow in their players' session order.
+//! It holds no owner entry, birth record, vitals, holder or body: it is never flown, capped, hit
+//! or given effects.
 
-use std::collections::BTreeMap;
+use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
-use crate::data;
+use crate::entities::{Birth, Place};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::instance::Sim;
 
 /// An ally as the players see it.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,47 +50,47 @@ pub struct AllyView {
     pub yaw: f32,
 }
 
-#[derive(Clone, Debug)]
-struct Ally {
-    view: AllyView,
-    /// When `view.position` held.
-    since: Instant,
+/// An ally's follow state, its ally store entry (module docs): its leg began at its place.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Follow {
+    /// Its NPC prefab, below `prefabs/` without the extension.
+    pub(crate) npc: String,
+    /// Its velocity on its leg.
+    pub(crate) velocity: [f32; 3],
+    /// When its leg began.
+    pub(crate) since: Instant,
 }
 
-impl Ally {
-    fn at(&self, now: Instant) -> [f32; 3] {
+impl Follow {
+    /// Where it is at `now`, its leg having begun at `from`.
+    pub(crate) fn at(&self, from: [f32; 3], now: Instant) -> [f32; 3] {
         let dt = now.saturating_duration_since(self.since).as_secs_f32();
-        let [x, y, z] = self.view.position;
-        let [vx, vy, vz] = self.view.velocity;
+        let [x, y, z] = from;
+        let [vx, vy, vz] = self.velocity;
         [x + vx * dt, y + vy * dt, z + vz * dt]
     }
 
-    fn moving(&self) -> bool {
-        self.view.velocity != [0.0; 3]
+    /// Whether it is on a leg.
+    pub(crate) fn moving(&self) -> bool {
+        self.velocity != [0.0; 3]
     }
 
-    /// Sets off, turns or stops at `now` with `velocity`, from where it is (or from `from`).
-    fn go(&mut self, now: Instant, from: Option<[f32; 3]>, velocity: [f32; 3]) -> WorldEvent {
-        self.view.position = from.unwrap_or_else(|| self.at(now));
-        self.view.velocity = velocity;
+    /// Sets off, turns or stops at `now` with `velocity`, from where it is (or from `from`): its
+    /// new leg begins at `place`.
+    pub(crate) fn go(
+        &mut self,
+        place: &mut Place,
+        now: Instant,
+        from: Option<[f32; 3]>,
+        velocity: [f32; 3],
+    ) {
+        place.at = from.unwrap_or_else(|| self.at(place.at, now));
+        self.velocity = velocity;
         if velocity[0] != 0.0 || velocity[2] != 0.0 {
-            self.view.yaw = velocity[0].atan2(velocity[2]);
+            place.yaw = Some(velocity[0].atan2(velocity[2]));
         }
         self.since = now;
-        WorldEvent::AllyMoved {
-            ally: self.view.ally,
-            position: self.view.position,
-            velocity,
-            yaw: self.view.yaw,
-        }
     }
-}
-
-/// The allies of one world, by their players' sessions (crate::instance keeps them).
-#[derive(Clone, Debug)]
-pub(crate) struct Allies {
-    by_owner: BTreeMap<SessionId, Ally>,
-    tuning: data::Allies,
 }
 
 /// Where an ally stands beside a player at `at`, `by` off it on the ground plane.
@@ -89,113 +98,135 @@ fn beside(at: [f32; 3], by: [f32; 2]) -> [f32; 3] {
     [at[0] + by[0], at[1], at[2] + by[1]]
 }
 
-impl Allies {
-    /// No allies yet, following by `tuning`.
-    pub(crate) fn new(tuning: data::Allies) -> Self {
-        Self {
-            by_owner: BTreeMap::new(),
-            tuning,
-        }
-    }
-
-    /// `session`'s ally becomes `ally` (`None`: none) at `now`, its player at `at`: the old one's
-    /// [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`] beside it.
-    pub(crate) fn set(
+impl Sim {
+    /// `session`'s ally becomes `ally` (`None`: none), its id drawn by the caller, at `now`: the
+    /// old one's [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`] beside
+    /// its player.
+    pub(crate) fn set_ally(
         &mut self,
         session: SessionId,
-        ally: Option<(EntityId, EntityId, String)>,
-        at: [f32; 3],
+        ally: Option<(EntityId, String)>,
         now: Instant,
     ) -> Vec<WorldEvent> {
-        let mut events: Vec<WorldEvent> = self.remove(session, now).into_iter().collect();
-        if let Some((entity, owner, npc)) = ally {
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        let (owner, standing) = (player.entity, player.position.to_array());
+        let old = std::mem::replace(&mut player.ally, ally.as_ref().map(|(id, _)| *id));
+        let gone = old.and_then(|old| self.ally_gone(old, Some(now)));
+        let mut events: Vec<WorldEvent> = gone.into_iter().collect();
+        if let Some((id, npc)) = ally {
+            let at = beside(standing, self.content.data.tuning().allies.beside);
             let view = AllyView {
-                ally: entity,
+                ally: id,
                 owner,
-                npc,
-                position: beside(at, self.tuning.beside),
+                npc: npc.clone(),
+                position: at,
                 velocity: [0.0; 3],
                 yaw: 0.0,
             };
-            events.push(WorldEvent::AllySpawned(view.clone()));
-            self.by_owner.insert(session, Ally { view, since: now });
+            let prefab = self.content.prefabs.get(&npc);
+            let follow = Follow {
+                npc,
+                velocity: [0.0; 3],
+                since: now,
+            };
+            self.ents.spawn(id, Birth::Ally { prefab, at, follow });
+            events.push(WorldEvent::AllySpawned(view));
         }
         events
     }
 
-    /// Takes `session`'s ally away at `now`: its [`WorldEvent::AllyGone`], if it had one.
-    pub(crate) fn remove(&mut self, session: SessionId, now: Instant) -> Option<WorldEvent> {
-        let ally = self.by_owner.remove(&session)?;
-        Some(WorldEvent::AllyGone {
-            ally: ally.view.ally,
-            position: ally.at(now),
-        })
+    /// Takes the ally `id` away at `now` (rule 4 of `entities.rs`), telling nobody: its
+    /// [`WorldEvent::AllyGone`] where it is then, `None` for no ally. A `now` of `None`, before
+    /// the instance's first tick, gives where its leg began, which is where it stands then: an
+    /// ally moves only at a tick. Its player's entry is the caller's to clear.
+    pub(crate) fn ally_gone(&mut self, id: EntityId, now: Option<Instant>) -> Option<WorldEvent> {
+        if !self.ents.ally.contains_key(&id) {
+            return None;
+        }
+        let position = match now {
+            Some(now) => self.at(id, now)?,
+            None => self.ents.place.get(&id)?.at,
+        };
+        let gone = self.ents.despawn(id);
+        debug_assert!(gone.is_none(), "{id} was cast");
+        Some(WorldEvent::AllyGone { ally: id, position })
     }
 
-    /// Every ally as it is at `now`, by its player's session order.
-    pub(crate) fn views(&self, now: Instant) -> Vec<AllyView> {
-        self.by_owner
-            .values()
-            .map(|ally| AllyView {
-                position: ally.at(now),
-                ..ally.view.clone()
-            })
-            .collect()
-    }
-
-    /// The ally of `session`'s player, as it is at `now`.
-    pub(crate) fn of(&self, session: SessionId, now: Instant) -> Option<AllyView> {
-        self.by_owner.get(&session).map(|ally| AllyView {
-            position: ally.at(now),
-            ..ally.view.clone()
-        })
-    }
-
-    /// Each ally follows its player at `now` (module docs), `players` giving where each session's
-    /// player stands; what changed goes to every session of `present`.
-    pub(crate) fn tick(
-        &mut self,
-        now: Instant,
-        players: &dyn Fn(SessionId) -> Option<[f32; 3]>,
-        present: &[SessionId],
-    ) -> Vec<Outgoing> {
+    /// Each ally follows its player at `now` (module docs), in its player's session order; what
+    /// changed goes to every player present.
+    pub(crate) fn follow_allies(&mut self, now: Instant) -> Vec<Outgoing> {
+        let tuning = self.content.data.tuning().allies;
         let mut changed = Vec::new();
-        let tuning = self.tuning;
-        for (session, ally) in &mut self.by_owner {
-            let Some(target) = players(*session) else {
+        for player in self.players.values() {
+            let Some(id) = player.ally else {
                 continue;
             };
-            let here = ally.at(now);
+            let (Some(follow), Some(place)) =
+                (self.ents.ally.get_mut(&id), self.ents.place.get_mut(&id))
+            else {
+                continue;
+            };
+            let target = player.position.to_array();
+            let here = follow.at(place.at, now);
             let (dx, dz) = (target[0] - here[0], target[2] - here[2]);
             let away = dx.hypot(dz);
             if !away.is_finite() {
                 continue;
             }
-            if away > tuning.catch_up {
-                changed.push(ally.go(now, Some(beside(target, tuning.beside)), [0.0; 3]));
-            } else if away > tuning.start_after || (ally.moving() && away > tuning.keep_near) {
+            // The next leg, if any: where it begins (None: where it is now) and its velocity.
+            let leg = if away > tuning.catch_up {
+                Some((Some(beside(target, tuning.beside)), [0.0; 3]))
+            } else if away > tuning.start_after || (follow.moving() && away > tuning.keep_near) {
                 let speed = tuning.follow_speed;
                 let velocity = [dx / away * speed, 0.0, dz / away * speed];
                 let heading = velocity[0].atan2(velocity[2]);
-                let turned = (heading - ally.view.yaw + std::f32::consts::PI)
-                    .rem_euclid(std::f32::consts::TAU)
-                    - std::f32::consts::PI;
+                let yaw = place.yaw.unwrap_or_default();
+                let turned = (heading - yaw + PI).rem_euclid(TAU) - PI;
                 let off_height = (here[1] - target[1]).abs() > 0.5;
-                if !ally.moving() || turned.abs() > tuning.turn || off_height {
-                    let from = [here[0], target[1], here[2]];
-                    changed.push(ally.go(now, Some(from), velocity));
-                }
-            } else if ally.moving() {
-                changed.push(ally.go(now, None, [0.0; 3]));
+                let from = [here[0], target[1], here[2]];
+                (!follow.moving() || turned.abs() > tuning.turn || off_height)
+                    .then_some((Some(from), velocity))
+            } else {
+                follow.moving().then_some((None, [0.0; 3]))
+            };
+            if let Some((from, velocity)) = leg {
+                follow.go(place, now, from, velocity);
+                changed.push(WorldEvent::AllyMoved {
+                    ally: id,
+                    position: place.at,
+                    velocity,
+                    yaw: place.yaw.unwrap_or_default(),
+                });
             }
         }
         changed
-            .into_iter()
-            .flat_map(|event| {
-                present
-                    .iter()
-                    .map(move |&to| Outgoing::new(to, event.clone()))
-            })
+            .iter()
+            .flat_map(|event| self.to_all(event))
+            .collect()
+    }
+
+    /// The ally of `session`'s player as it is at `now`, if it has one.
+    pub(crate) fn ally_of(&self, session: SessionId, now: Instant) -> Option<AllyView> {
+        let player = self.players.get(&session)?;
+        let id = player.ally?;
+        let (follow, place) = (self.ents.ally.get(&id)?, self.ents.place.get(&id)?);
+        Some(AllyView {
+            ally: id,
+            owner: player.entity,
+            npc: follow.npc.clone(),
+            position: follow.at(place.at, now),
+            velocity: follow.velocity,
+            yaw: place.yaw.unwrap_or_default(),
+        })
+    }
+
+    /// Every ally as it is at `now`, in its player's session order.
+    pub(crate) fn ally_views(&self, now: Instant) -> Vec<AllyView> {
+        self.players
+            .keys()
+            .filter_map(|&session| self.ally_of(session, now))
             .collect()
     }
 }
@@ -215,13 +246,12 @@ impl crate::Registry {
         now: Instant,
     ) -> Result<(Option<EntityId>, Vec<Outgoing>), crate::WorldError> {
         let instance = self.located_mut(session)?;
-        let (owner, at) = instance
-            .player(session)
-            .map(|player| (player.entity, player.position.to_array()))
-            .ok_or(crate::WorldError::UnknownSession(session))?;
-        let ally = npc.map(|npc| (instance.ids().next(), owner, npc));
-        let entity = ally.as_ref().map(|(entity, _, _)| *entity);
-        let events = instance.allies_mut().set(session, ally, at, now);
+        if instance.player_state(session).is_none() {
+            return Err(crate::WorldError::UnknownSession(session));
+        }
+        let ally = npc.map(|npc| (instance.ids().next(), npc));
+        let entity = ally.as_ref().map(|(entity, _)| *entity);
+        let events = instance.sim.set_ally(session, ally, now);
         let told = events
             .iter()
             .flat_map(|event| instance.to_all(event))
@@ -234,7 +264,7 @@ impl crate::Registry {
     #[must_use]
     pub fn allies(&self, world: trove_store::WorldId, now: Instant) -> Vec<AllyView> {
         self.instance(world)
-            .map(|instance| instance.allies().views(now))
+            .map(|instance| instance.sim.ally_views(now))
             .unwrap_or_default()
     }
 
@@ -242,91 +272,6 @@ impl crate::Registry {
     #[must_use]
     pub fn ally_of(&self, session: SessionId, now: Instant) -> Option<AllyView> {
         let world = self.world_of(session)?;
-        self.instance(world)?.allies().of(session, now)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn an_ally_comes_beside_its_player_follows_it_stops_and_catches_up() {
-        let tuning = data::Data::builtin().tuning().allies;
-        let mut allies = Allies::new(tuning);
-        let now = Instant::now();
-        let alice = SessionId(1);
-        let spawned = allies.set(
-            alice,
-            Some((EntityId(70), EntityId(41), "collections/pet/zq_npc".into())),
-            [10.0, 40.0, 10.0],
-            now,
-        );
-        let [WorldEvent::AllySpawned(view)] = &spawned[..] else {
-            panic!("a spawn: {spawned:?}");
-        };
-        assert_eq!(view.position, [11.5, 40.0, 10.0]);
-        // Standing near: nothing to do.
-        let still = |_: SessionId| Some([10.0, 40.0, 10.0]);
-        assert!(allies.tick(now, &still, &[alice]).is_empty());
-        // The player walks ten blocks along +z: the ally sets off towards it at its follow speed.
-        let walked = |_: SessionId| Some([10.0, 40.0, 20.0]);
-        let set_off = allies.tick(now, &walked, &[alice, SessionId(2)]);
-        assert_eq!(set_off.len(), 2, "both players told");
-        let WorldEvent::AllyMoved { velocity, .. } = set_off[0].event else {
-            panic!("a move");
-        };
-        let speed = velocity[0].hypot(velocity[2]);
-        assert!((speed - tuning.follow_speed).abs() < 1e-3, "{speed}");
-        // On its way the same heading is not told again; within its keep-near it stops.
-        assert!(
-            allies
-                .tick(now + Duration::from_millis(300), &walked, &[alice])
-                .is_empty()
-        );
-        let arrived = allies.tick(now + Duration::from_secs(1), &walked, &[alice]);
-        assert!(matches!(
-            arrived[0].event,
-            WorldEvent::AllyMoved {
-                velocity: [0.0, 0.0, 0.0],
-                ..
-            }
-        ));
-        // A teleport far away: put back beside it at once.
-        let far = |_: SessionId| Some([200.0, 50.0, 20.0]);
-        let caught = allies.tick(now + Duration::from_secs(2), &far, &[alice]);
-        assert!(matches!(
-            caught[0].event,
-            WorldEvent::AllyMoved {
-                position: [201.5, 50.0, 20.0],
-                ..
-            }
-        ));
-        // A new choice takes the old one away first; none takes it away.
-        let changed = allies.set(
-            alice,
-            Some((EntityId(71), EntityId(41), "collections/pet/zq2_npc".into())),
-            [0.0; 3],
-            now,
-        );
-        assert!(matches!(
-            changed[0],
-            WorldEvent::AllyGone {
-                ally: EntityId(70),
-                ..
-            }
-        ));
-        assert!(matches!(changed[1], WorldEvent::AllySpawned(_)));
-        let gone = allies.set(alice, None, [0.0; 3], now);
-        assert!(matches!(
-            gone[..],
-            [WorldEvent::AllyGone {
-                ally: EntityId(71),
-                ..
-            }]
-        ));
-        assert!(allies.views(now).is_empty());
+        self.instance(world)?.sim.ally_of(session, now)
     }
 }

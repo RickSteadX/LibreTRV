@@ -13,9 +13,9 @@
 //!
 //! | Part | What troved does | Basis |
 //! |---|---|---|
-//! | source | [`CHUNK`]: the live mobs, and the players alive and done loading, never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); any other source finds none | FACT the source class; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, and nothing for another source |
-//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, and the other players in a PvP world), [`FRIENDLY`] those on its side (a player caster's: the other players outside a PvP world), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, and the other players in a PvP world; a mob caster's: the players); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
-//! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order then the players in session order | FACT the class names; ours the order |
+//! | source | [`CHUNK`]: the live mobs, the players alive and done loading, and for a player's chain the dungeon chests alive, never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); any other source finds none | FACT the source class; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, and nothing for another source |
+//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players in a PvP world and the dungeon chests alive), [`FRIENDLY`] those on its side (a player caster's: the other players outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players in a PvP world and the dungeon chests alive; a mob caster's: the players); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
+//! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order, the players in session order, then the chests by id | FACT the class names; ours the order |
 //! | count | f0; every candidate for f0 below 0 | FACT f0 (+0x68), the plan's rule for a negative one |
 //!
 //! No position goes to a log.
@@ -42,8 +42,8 @@ pub const SET_ALL: &str = "SetAll";
 pub const HOSTILE: &str = "Hostile";
 
 /// The filter class of the candidates the caster can hurt: in troved those hostile to it, a
-/// player caster's live mobs and PvP foes, a mob caster's players (FACT, the install; INFERRED
-/// its meaning, ours that troved keeps no foe the caster cannot hurt).
+/// player caster's live mobs, PvP foes and live dungeon chests, a mob caster's players (FACT,
+/// the install; INFERRED its meaning, ours that troved keeps no foe the caster cannot hurt).
 pub const HURTABLE: &str = "Hurtable";
 
 /// The filter class of the candidates on the caster's side (FACT, the install: the knight's;

@@ -99,7 +99,7 @@ fn ground(world: TierWorld) -> AdventureGround {
 
 /// A harness whose adventure worlds stand on their ground with the made-up kits.
 fn harness() -> Harness {
-    harness_on(Store::open_in_memory().unwrap())
+    harness_with(Store::open_in_memory().unwrap(), content_with_chest())
 }
 
 /// The content with the chest's prefab as the install holds it: its MaxHealth, stat 2, 3 (FACT).
@@ -114,9 +114,76 @@ fn content_with_chest() -> Arc<trove_world::WorldContent> {
     Arc::new((*content()).clone().with_prefabs(prefabs))
 }
 
-/// [`harness`] over `store`: troved started anew on the same database.
-fn harness_on(store: Store) -> Harness {
-    let content = content_with_chest();
+const SHOOTER: &str = "abilities/test/shooter";
+
+/// [`content_with_chest`]'s, its chest in a capsule a bullet meets (made up: the install's is a
+/// kind-4 shape no shot meets), with a shooter whose bullet deals 100 and a loot hat to drop.
+fn content_for_shots() -> Arc<trove_world::WorldContent> {
+    use trove_content::tables::*;
+    let path = trove_world::data::Data::builtin().prop_prefab(Prop::Chest(Biome::Sea));
+    let capsule = Some(BodyCapsule {
+        radius: 0.5,
+        height: 2.0,
+    });
+    let chest = Prefab {
+        path: prefab_key(path),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        rigid_body: Some(RigidBody {
+            mask: 208,
+            group: 4,
+            capsule,
+        }),
+        ..Default::default()
+    };
+    let mut projectile = Projectile::default();
+    (projectile.hit.hit.flat, projectile.hit.hit.damage_type) = (100, 0);
+    let bullet = Prefab {
+        path: "abilities/test/bullet".into(),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(projectile),
+        gravity: Some(0.0),
+        ..Default::default()
+    };
+    let shooter = Shooter {
+        speed: 30.0,
+        life: 1.0,
+        bullets: vec![bullet.path.clone()],
+        ..Shooter::default()
+    };
+    let shooter = AbilityUse {
+        path: SHOOTER.into(),
+        components: vec![0xBA],
+        kind: UseKind::Shooter(shooter),
+        ..AbilityUse::default()
+    };
+    let prefabs = Prefabs::from_prefabs([chest, bullet]);
+    let uses = AbilityUses::from_uses([shooter]).with_readiness(&prefabs);
+    let rolls = vec![StatRoll {
+        stat: 2,
+        op: 1,
+        boosts: 0,
+        value: 0.0,
+        top: 0.0,
+    }];
+    let hat = ItemDef {
+        item_type: item_type::HAT,
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls,
+            effects: String::new(),
+        }),
+        name_key: "$prefabs_loot_hat_zq_name".into(),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    let content = (*content()).clone().with_prefabs(prefabs);
+    let items = ItemCatalog::from_items(vec![hat]);
+    Arc::new(content.with_abilities(uses).with_items(items))
+}
+
+/// [`harness`] over `store` with `content`: troved started anew on the same database.
+fn harness_with(store: Store, content: Arc<trove_world::WorldContent>) -> Harness {
     let flat = flat_worlds(&content.blocks);
     let blocks = content.blocks.clone();
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
@@ -333,18 +400,14 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
                     _ => None,
                 }),
         );
-        if hit == 2 {
-            assert_eq!(outcome.broken_chests.len(), 1);
-            assert_eq!(outcome.broken_chests[0].0, chest_at);
-        }
     }
     assert_eq!(left, [2, 1, 0], "the fourth strike finds no chest");
     let broke = now + Duration::from_millis(2_100);
     let gone = to(&t.registry.tick(broke + removal), 1);
-    assert!(
-        gone.iter()
-            .any(|event| matches!(event, WorldEvent::PropRemoved { .. }))
-    );
+    assert!(gone.iter().any(|event| matches!(
+        event,
+        WorldEvent::PropRemoved { position, .. } if *position == chest_at
+    )));
     let shown = t.registry.show_mobs(SessionId(1), broke).unwrap();
     assert_eq!(
         to(&shown, 1)
@@ -383,6 +446,153 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
         .collect();
     assert_eq!(kinds.len(), 2, "{again:?}");
     assert!(kinds.iter().all(|kind| !kind.starts_with("boss_")));
+}
+
+#[test]
+fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
+    use trove_content::tables::DamageInfo;
+    use trove_world::{HitKind, abilities::AbilityInput, combat::SHOT_RADIUS};
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content_for_shots());
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let mut seed = PlayerSeed::new(t.account("Alice"));
+    // Its bullets at their shooter's speed.
+    seed.base_stats[27] = 1.0;
+    let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
+    let shooter = joined_entity(&joined.unwrap(), 1);
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    // The dungeon wakes, its boss falls to the trace's blows, and its chest comes.
+    let blow = DamageInfo {
+        flat: 100_000,
+        damage_type: 0,
+        ..DamageInfo::DEFAULT
+    };
+    let start = Instant::now();
+    t.registry.tick(start);
+    let (mut now, mut chest) = (start, None);
+    while chest.is_none() {
+        now += Duration::from_millis(40);
+        assert!(now < start + Duration::from_secs(5), "no chest");
+        t.registry
+            .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
+            .unwrap();
+        chest = to(&t.registry.tick(now), 1)
+            .into_iter()
+            .find_map(|event| match event {
+                WorldEvent::PropSpawned {
+                    entity,
+                    prop: Prop::Chest(_),
+                    position,
+                    ..
+                } => Some((entity, position)),
+                _ => None,
+            });
+    }
+    let (chest, at) = chest.unwrap();
+    let hits = |events: &[WorldEvent]| -> Vec<(HitKind, u8)> {
+        let hit = |event: &WorldEvent| match event {
+            WorldEvent::PropHit {
+                entity,
+                kind,
+                health_after,
+                ..
+            } if *entity == chest => Some((*kind, *health_after)),
+            _ => None,
+        };
+        events.iter().filter_map(hit).collect()
+    };
+    let shot_from = |x: f32| Strike::Shot {
+        origin: [x, at[1] + 1.0, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let strike = |t: &mut Harness, kind: Strike, damage: Option<&DamageInfo>, ms: u64| {
+        let now = now + Duration::from_millis(ms);
+        let outcome = t
+            .registry
+            .strike(SessionId(1), kind, damage, now, &everyone);
+        to(&outcome.unwrap().events, 1)
+    };
+    fn place(events: &[WorldEvent], wanted: impl Fn(&WorldEvent) -> bool) -> usize {
+        let found = events.iter().position(wanted);
+        found.unwrap_or_else(|| panic!("{events:?}"))
+    }
+    // 1. A mob on the line before the chest: the shot meets it and reaches no chest.
+    step(&mut t, [at[0] - 4.5, at[1], at[2]]);
+    let foe = mob("fae", 10_000.0);
+    let spawned = t.registry.spawn_mobs(SessionId(1), foe, 1, now).unwrap();
+    let foe = spawned.mobs[0].clone();
+    assert!(foe.position[0] < at[0] && (foe.position[2] - at[2]).abs() < SHOT_RADIUS);
+    let first = strike(&mut t, shot_from(at[0] - 4.5), None, 100);
+    assert!(first.iter().any(|event| matches!(
+        event, WorldEvent::MobHit { mob, .. } if *mob == foe.entity
+    )));
+    // 2. A swing reaches the mob and the chest: the mob, its experience, then the chest.
+    step(&mut t, [at[0] - 2.5, at[1], at[2]]);
+    let yaw = Some(std::f32::consts::FRAC_PI_2);
+    let second = strike(&mut t, Strike::Swing { yaw }, Some(&blow), 200);
+    let died = place(&second, |event| {
+        matches!(event, WorldEvent::MobHit { died: true, .. })
+    });
+    let gained = place(&second, |event| {
+        matches!(event, WorldEvent::ExperienceGained { .. })
+    });
+    let struck = place(&second, |event| matches!(event, WorldEvent::PropHit { .. }));
+    assert!(died < gained && gained < struck, "{second:?}");
+    // 3. The mob dead, a shot along the same line reaches the chest.
+    let third = strike(&mut t, shot_from(at[0] - 2.5), None, 300);
+    // 4. The engine's bullet from the same spot: its first sweep stops just short of the chest,
+    // so the first tick breaks it and that tick's drain drops its loot.
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+    };
+    let fired = AbilityInput::Shot {
+        counter: 1,
+        origin: [at[0] - 2.5, at[1] + 1.0, at[2]],
+        direction: [2.5, -0.5, 0.0],
+    };
+    let mut input = Vec::new();
+    for (ms, given) in [(400, begin), (410, fired)] {
+        let now = now + Duration::from_millis(ms);
+        input.extend(to(&t.registry.ability_input(SessionId(1), given, now), 1));
+    }
+    let mut ticks = Vec::new();
+    for ms in (440..=800).step_by(40) {
+        ticks.extend(to(&t.registry.tick(now + Duration::from_millis(ms)), 1));
+    }
+    let made = [&first, &second, &third, &input, &ticks].map(|events| hits(events));
+    let (swing, shot) = (HitKind::Swing, HitKind::Shot);
+    let wanted = [
+        vec![],
+        vec![(swing, 2)],
+        vec![(shot, 1)],
+        vec![],
+        vec![(shot, 0)],
+    ];
+    assert_eq!(made, wanted, "{input:?} {ticks:?}");
+    let mob_hit = |event: &WorldEvent| matches!(event, WorldEvent::MobHit { .. });
+    assert!(!input.iter().chain(&ticks).any(mob_hit));
+    let broke = place(
+        &ticks,
+        |event| matches!(event, WorldEvent::PropHit { attacker, .. } if *attacker == shooter),
+    );
+    let dropped = place(
+        &ticks,
+        |event| matches!(event, WorldEvent::LootSpawned(cube) if cube.owner == shooter),
+    );
+    let removed = place(
+        &ticks,
+        |event| matches!(event, WorldEvent::PropRemoved { entity, position } if *entity == chest && *position == at),
+    );
+    assert!(broke < dropped && dropped < removed, "{ticks:?}");
 }
 
 #[test]
@@ -681,7 +891,7 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
     drop(t);
 
     // Started anew on the same database: the same residents but the killed one.
-    let mut t = harness_on(store);
+    let mut t = harness_with(store, content_with_chest());
     assert_eq!(t.registry.tier_world(&mut t.store, adept).unwrap(), world);
     enter(&mut t);
     let (woke, _) = residents_over(&mut t, Instant::now(), 2, &[]);

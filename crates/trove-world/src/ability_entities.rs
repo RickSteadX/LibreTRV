@@ -55,7 +55,7 @@ use crate::effects::{SERVER_ONLY, SpawnRequest, Via};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
-use crate::instance::{Hit, Rolls, Sim};
+use crate::instance::{Hit, Rolls, Sim, Vitals};
 use crate::motion::Blocks;
 use crate::stats::STAT_COUNT;
 
@@ -116,8 +116,8 @@ pub(crate) const BASIC_PLACE: &str = "Basic";
 /// an explosion's, as a projectile's).
 pub(crate) const NEVER_APPLIED: i64 = -1;
 
-/// Most cast entities (the owner store) one instance holds, its mobs not among them (ours,
-/// against content that spawns without end).
+/// Most cast entities (the owner store) one instance holds, its mobs, players, props and allies
+/// not among them (ours, against content that spawns without end).
 pub(crate) const MAX_ENTITIES: usize = 512;
 
 /// How deep one spawn's chain goes, an entity's birth spawning another's (ours: the ice mage's
@@ -382,9 +382,9 @@ pub(crate) fn root_of(ents: &Entities, entity: EntityId) -> EntityId {
 
 impl Sim {
     /// The live entities `caster` may take at `now` (module docs): the live mobs in id order, then
-    /// the players alive and done loading in session order (rule 2 of `entities.rs`), never the
-    /// caster or the root of its chain, each marked hostile to it ([`Sim::hostile`]), else on its
-    /// side, with its body.
+    /// the players alive and done loading in session order (rule 2 of `entities.rs`), then for a
+    /// player's chain the dungeon chests alive by id, never the caster or the root of its chain,
+    /// each marked hostile to it ([`Sim::hostile`]), else on its side, with its body.
     pub(crate) fn targets(&self, caster: EntityId, now: Instant) -> Vec<Target> {
         let root = root_of(&self.ents, caster);
         let other = |id: EntityId| id != caster && id != root;
@@ -405,13 +405,25 @@ impl Sim {
             .values()
             .filter(|player| player.in_play() && other(player.entity))
             .map(|player| target(player.entity, player.position.to_array()));
-        mobs.chain(players).collect()
+        // A prop is no one's friend: listed for a player's chain alone.
+        let player_chain = self.ents.session.contains_key(&root);
+        let props = self
+            .ents
+            .prop
+            .keys()
+            .filter(|&id| player_chain && self.ents.vitals.get(id).is_some_and(Vitals::alive))
+            .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
+        mobs.chain(players).chain(props).collect()
     }
 
     /// Whether what the chain rooted at `root` casts hurts `target` (docs/ecs-plan.md decision 3,
-    /// the owner's): by side, never by team, since every player is team 1. A mob hurts no mob, a
-    /// player's chain hurts players only in a PvP world, any other pair is hostile.
+    /// the owner's): by side, never by team, since every player is team 1. A dungeon prop is hurt
+    /// by a player's chain alone, a mob by no mob, a player by a player's chain only in a PvP
+    /// world; any other pair is hostile.
     fn hostile(&self, root: EntityId, target: EntityId) -> bool {
+        if self.ents.prop.contains_key(&target) {
+            return self.ents.session.contains_key(&root);
+        }
         let brain = &self.ents.brain;
         match (brain.contains_key(&root), brain.contains_key(&target)) {
             (true, true) => false,
@@ -1010,17 +1022,17 @@ impl Sim {
             .collect()
     }
 
-    /// Takes the cast entity `id` away (rule 4 of `entities.rs`), never a mob
-    /// (`Sim::remove_mob`): its effects go silently, and the players told of its birth who are
-    /// still present are told it is gone where it stopped, else where it was ([`crate::events`]).
+    /// Takes the cast entity `id` away (rule 4 of `entities.rs`), never a mob, a player, a prop or
+    /// an ally (`Sim::remove_mob`, `Sim::take_player`, `Sim::remove_prop`, `Sim::ally_gone`): its
+    /// effects go silently, and the players told of its birth who are still present are told it is
+    /// gone where it stopped, else where it was ([`crate::events`]).
     pub(crate) fn despawn(&mut self, id: EntityId) -> Vec<Outgoing> {
         debug_assert!(
-            !self.ents.brain.contains_key(&id),
-            "{id} is a mob: Sim::remove_mob"
-        );
-        debug_assert!(
-            !self.ents.session.contains_key(&id),
-            "{id} is a player: Sim::take_player"
+            !(self.ents.brain.contains_key(&id)
+                || self.ents.session.contains_key(&id)
+                || self.ents.prop.contains_key(&id)
+                || self.ents.ally.contains_key(&id)),
+            "{id} is a mob, a player, a prop or an ally: its kind's door removes it"
         );
         let Some(gone) = self.ents.despawn(id) else {
             return Vec::new();

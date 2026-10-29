@@ -2,6 +2,7 @@
 //! and, when present, the user's install (read-only).
 
 mod admin;
+mod allies;
 mod attacks;
 mod block_tool;
 mod blueprint_colours;

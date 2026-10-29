@@ -21,17 +21,20 @@
 //! - A step that ends below `FALL_OUT_Y` removes the projectile with no impact
 //!   (`FUN_140786630`); there is no floor.
 //!
-//! Bodies: a mob's capsule from its prefab's 0x0A, unscaled ([`Capsule::of_prefab`]), or the
-//! commonest roster body for a mob without one ([`Body::MOB`], ours); a player's
-//! [`Body::PLAYER`], from its birth. The candidates are the hostile live ones where troved holds
-//! them at the sweep (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at most
-//! what gravity drops in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN;
-//! troved's has none.
+//! Bodies: a mob's or a dungeon chest's capsule from its prefab's 0x0A, unscaled (`Body::of`;
+//! a chest's INFERRED, an object's capsule read as a creature's), or the commonest roster body
+//! for a mob without one ([`Body::MOB`], ours); a player's [`Body::PLAYER`], from its birth. The
+//! install's chest has no body: its shape is of kind 4, which no reader reads. The candidates
+//! are the hostile live ones where troved holds them at the sweep (`Sim::targets`): the exe's
+//! once-a-tick broadphase box leaves out at most what gravity drops in a tick, about 0.02 blocks.
+//! Whether a dead mob keeps its body is UNKNOWN; troved's has none.
 //!
 //! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; the
 //! convex sweep of 0xAE f22 and f23 (the NPCs' bullets, E10); bounce (f11 to f13, 0 in every
 //! ability prefab); lag compensation (the owner's +0x230, unread, and troved measures no
 //! latency).
+
+use trove_content::tables::RigidBody;
 
 use crate::events::EntityId;
 use crate::geom::BlockPos;
@@ -102,6 +105,17 @@ pub struct Body {
 }
 
 impl Body {
+    /// A prefab's from its rigid body `rigid` (module docs): its capsule, unscaled
+    /// ([`Capsule::of_prefab`]), with its group and mask; `None` for a shape of another kind.
+    pub(crate) fn of(rigid: RigidBody) -> Option<Self> {
+        let capsule = rigid.capsule?;
+        Some(Self {
+            capsule: Capsule::of_prefab(capsule.radius, capsule.height),
+            group: rigid.group,
+            mask: rigid.mask,
+        })
+    }
+
     /// A mob's whose prefab gives no capsule: the commonest roster body, a biped of radius 0.8 and
     /// 1.8 tall (ours), with the mask and the group of every roster mob (FACT, the install's
     /// census: 41 of 41 have mask 208 and group 4).

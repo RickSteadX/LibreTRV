@@ -48,7 +48,7 @@ use trove_content::tables::{
     Sequence,
 };
 
-use crate::ability_entities::sweep::{Body, Capsule};
+use crate::ability_entities::sweep::Body;
 use crate::combat::CombatStats;
 use crate::data::{Ai, Data, MobId, MoveTuning, Shot};
 use crate::events::EntityId;
@@ -423,14 +423,7 @@ impl MobKind {
             reach,
             moves,
             prefab: Arc::new(prefab.clone()),
-            body: prefab.rigid_body.and_then(|rigid| {
-                let capsule = rigid.capsule?;
-                Some(Body {
-                    capsule: Capsule::of_prefab(capsule.radius, capsule.height),
-                    group: rigid.group,
-                    mask: rigid.mask,
-                })
-            }),
+            body: prefab.rigid_body.and_then(Body::of),
         }
     }
 }

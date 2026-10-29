@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
-    AtSpawn, DamageInfo, DamageParameters, Explosion, Prefab, Projectile, prefab_key,
+    AtSpawn, DamageInfo, DamageParameters, Explosion, Prefab, Projectile, Sequence, prefab_key,
 };
 
 use super::*;
 use crate::ability_entities::{EntitySpawn, InheritedStats};
+use crate::allies::Follow;
 use crate::data::Data;
 use crate::mobs::{MobSeed, MobView};
 use crate::stats::STAT_COUNT;
@@ -66,6 +67,15 @@ fn ability(ents: &mut Entities, prefab: &Prefab, stats: Option<InheritedStats>) 
     ents.spawn(ID, birth);
 }
 
+/// An ally's follow state, standing.
+fn follow() -> Follow {
+    Follow {
+        npc: prefab_key("collections/pet/test_npc"),
+        velocity: [0.0; 3],
+        since: Instant::now(),
+    }
+}
+
 /// A mob's seed, its prefab tagged, and its birth record at [`ID`].
 fn mob() -> (MobSeed, MobView) {
     let prefab = Prefab {
@@ -91,7 +101,7 @@ fn mob() -> (MobSeed, MobView) {
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 16] {
+fn sizes(ents: &Entities) -> [usize; 18] {
     let Entities {
         spawned,
         place,
@@ -109,6 +119,8 @@ fn sizes(ents: &Entities) -> [usize; 16] {
         body,
         brain,
         session,
+        prop,
+        ally,
     } = ents;
     [
         spawned.len(),
@@ -127,6 +139,8 @@ fn sizes(ents: &Entities) -> [usize; 16] {
         body.len(),
         brain.len(),
         session.len(),
+        prop.len(),
+        ally.len(),
     ]
 }
 
@@ -141,7 +155,8 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     };
     ability(&mut ents, &every, Some(stats));
     // No birth gives a blast beside a projectile, where it stopped is what `flights` adds, and
-    // the team, vitals, body, brain and session come from a mob's or a player's birth.
+    // the team, vitals, body, brain, session, prop and follow state come from a mob's, a player's,
+    // a prop's or an ally's birth.
     let (seed, view) = mob();
     ents.team.insert(ID, 1);
     ents.vitals.insert(ID, Vitals::full(1.0));
@@ -151,7 +166,14 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     ents.brain
         .insert(ID, Mind::new(view.clone(), &seed, Instant::now()));
     ents.session.insert(ID, SessionId(1));
-    assert_eq!(sizes(&ents), [1; 16]);
+    let prop = RunProp {
+        prop: crate::dungeon_runs::Prop::Completion,
+        run: [0; 3],
+        partner: None,
+    };
+    ents.prop.insert(ID, prop);
+    ents.ally.insert(ID, follow());
+    assert_eq!(sizes(&ents), [1; 18]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -161,7 +183,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             held: true,
         })
     );
-    assert_eq!(sizes(&ents), [0; 16]);
+    assert_eq!(sizes(&ents), [0; 18]);
     assert_eq!(ents.despawn(ID), None);
     // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
     // nothing.
@@ -174,15 +196,13 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             born,
         },
     );
-    assert_ne!(sizes(&ents), [0; 16]);
+    assert_ne!(sizes(&ents), [0; 18]);
     assert_eq!(ents.despawn(ID), None);
-    assert_eq!(sizes(&ents), [0; 16]);
+    assert_eq!(sizes(&ents), [0; 18]);
 }
 
 #[test]
-fn presence_decides_inside_the_ability_birth_what_flies_and_what_blasts() {
-    // Test 5's ally half, an ally prefab's AI and health filling neither, waits for E9's ally
-    // birth.
+fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_takes() {
     let cases: [(&[u64], bool, bool); 4] = [
         (&[0xAE], true, false),
         (&[0xB2], false, true),
@@ -202,4 +222,33 @@ fn presence_decides_inside_the_ability_birth_what_flies_and_what_blasts() {
             "{components:x?}"
         );
     }
+    // An ally's prefab holds a brain, health, stats and effects; its birth takes its team alone.
+    let npc = Prefab {
+        path: prefab_key("collections/pet/test_npc"),
+        components: vec![0x02, 0x0C, 0x0E, 0x56, 0x140],
+        health: Some(95.0),
+        stats: Some(vec![0.0, 0.0, 95.0]),
+        team: Some(3),
+        at_spawn: Some(AtSpawn::default()),
+        sequences: vec![Sequence {
+            abilities: vec!["abilities/test/entity".into()],
+            weight: 1,
+        }],
+        ..Prefab::default()
+    };
+    let mut ents = Entities::default();
+    let at = [1.0, 2.0, 3.0];
+    let follow = follow();
+    ents.spawn(
+        ID,
+        Birth::Ally {
+            prefab: Some(&npc),
+            at,
+            follow,
+        },
+    );
+    // Its place, team and follow state alone: neither cast, hit, holding effects nor thinking.
+    let ally = [0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    assert_eq!(sizes(&ents), ally);
+    assert_eq!((ents.place[&ID].at, ents.team[&ID]), (at, 3));
 }

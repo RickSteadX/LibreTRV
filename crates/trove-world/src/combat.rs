@@ -212,15 +212,13 @@ pub enum HitForm {
 /// What a strike did ([`crate::Registry::strike`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StrikeOutcome {
-    /// How many mobs and players it hit.
+    /// How many mobs and players it hit, no chest counted.
     pub hits: usize,
-    /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit, then
-    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::PlayerDied`]) per player hit,
-    /// then [`crate::WorldEvent::PropHit`] per dungeon chest hit.
+    /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit and the
+    /// kills' [`crate::WorldEvent::ExperienceGained`], then [`crate::WorldEvent::PlayerHurt`] (and
+    /// [`crate::WorldEvent::PlayerDied`]) per player hit, then [`crate::WorldEvent::PropHit`] per
+    /// dungeon chest hit; then a level up's restat and a broken chest's loot.
     pub events: Vec<Outgoing>,
-    /// The dungeon chests it broke: where each stood, its biome and its world's zone level, whose
-    /// loot falls for the attacker ([`crate::drops::of_chest`]).
-    pub broken_chests: Vec<crate::instance::BrokenChest>,
 }
 
 /// Whether a swing from `at` facing `yaw` hits a target at `target` (module docs). Without a

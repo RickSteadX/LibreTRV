@@ -2007,7 +2007,10 @@ impl Registry {
     /// What each hit takes is the client's formula with the attacker's stats and the target's
     /// ([`crate::combat::damage_dealt`], [`crate::combat::damage_taken`]). Each hit rolls the
     /// registry's dice for a critical and a double hit, the mobs' first, in spawn order, then the
-    /// players', in session order. Every player of the world is told ([`StrikeOutcome::events`]).
+    /// players', in session order. Last the dungeons' chests it reaches lose a hit each, rolling
+    /// nothing, and a broken one's loot falls for the attacker after the restat
+    /// (`Registry::drop_broken_chests`). Every player of the world is told
+    /// ([`StrikeOutcome::events`]).
     ///
     /// # Errors
     ///
@@ -2034,24 +2037,43 @@ impl Registry {
         let mut outcome = instance.strike(session, strike, &damage, now, &mut self.dice, sees)?;
         let restat = self.restat_levels(session, &outcome.events);
         outcome.events.extend(restat);
-        // A dungeon chest it broke gives its loot to the attacker where it stood.
-        for &(at, _, level) in &outcome.broken_chests {
+        let dropped = self.drop_broken_chests(world, now);
+        outcome.events.extend(dropped);
+        Ok(outcome)
+    }
+
+    /// The loot of the dungeon chests broken in `world` since the last call
+    /// ([`Instance::take_broken`]): one roll of the registry's dice each, its loot falling where
+    /// the chest stood for the player whose chain broke it ([`crate::drops::of_chest`], at the
+    /// world's zone level).
+    pub(crate) fn drop_broken_chests(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let broken = instance.take_broken();
+        if broken.is_empty() {
+            return Vec::new();
+        }
+        let ground = instance.adventure_ground();
+        let level = ground.map_or(1, |ground| ground.world().tier.get());
+        let mut events = Vec::new();
+        for crate::instance::Broken { by, at, .. } in broken {
             let seed = self.dice.roll();
             let items = crate::drops::of_chest(&self.content, level, seed);
             if items.is_empty() {
                 continue;
             }
             let drop = crate::loot::LootDrop {
-                owner: session,
+                owner: by,
                 at: Position::new(at[0], at[1] + 0.5, at[2]),
                 items,
             };
             match self.drop_loot(world, drop, now) {
-                Ok(dropped) => outcome.events.extend(dropped.events),
-                Err(error) => warn!(%session, %error, "a dungeon chest's loot failed"),
+                Ok(dropped) => events.extend(dropped.events),
+                Err(error) => warn!(session = %by, %error, "a dungeon chest's loot failed"),
             }
         }
-        Ok(outcome)
+        events
     }
 
     /// Where a dungeon's completion portal takes the player of `session` (the "Dungeon Exit
@@ -2147,7 +2169,8 @@ impl Registry {
     /// bullets, and their cooldowns tick ([`crate::abilities`]; the table at the top of
     /// `events.rs` gives the events and their order). A level up of a kill at the tick, an
     /// effect's, a bullet's or an explosion's, is restatted after them, as a strike's is
-    /// (`Registry::restat_level_ups`).
+    /// (`Registry::restat_level_ups`); then the chests broken since the last drain drop their
+    /// loot, world by world (`Registry::drop_broken_chests`).
     pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events: Vec<Outgoing> = self
             .instances
@@ -2156,6 +2179,10 @@ impl Registry {
             .collect();
         let restat = self.restat_level_ups(&events);
         events.extend(restat);
+        let worlds: Vec<WorldId> = self.instances.keys().copied().collect();
+        for world in worlds {
+            events.extend(self.drop_broken_chests(world, now));
+        }
         events
     }
 

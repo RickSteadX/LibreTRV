@@ -8,7 +8,10 @@ use trove_content::tables::Prefab;
 use super::{Entities, Place, Spawned};
 use crate::ability_entities::sweep::Body;
 use crate::ability_entities::{Blast, EntitySpawn, Flight, InheritedStats, life_end};
+use crate::allies::Follow;
 use crate::combat::CombatStats;
+use crate::content::whole_hits;
+use crate::dungeon_runs::RunProp;
 use crate::effects::{MOB_TEAM, PLAYER_TEAM};
 use crate::events::{EntityId, SessionId};
 use crate::instance::Vitals;
@@ -37,6 +40,24 @@ pub(crate) enum Birth<'a> {
     /// A player's: its session and its vitals as it arrives; the rest of it is the sim's player
     /// store's, keyed by session (`instance::Sim::add_player`).
     Player { session: SessionId, vitals: Vitals },
+    /// A dungeon prop's: its prefab (biomes.yaml's, when the content holds it), what it is and
+    /// where it stands, and for a chest what a hit takes (biomes.yaml's `chest_per_hit`). It reads
+    /// the prefab's MaxHealth in whole hits for a chest's vitals, its team and its capsule's body,
+    /// never its effects.
+    Prop {
+        prefab: Option<&'a Prefab>,
+        prop: RunProp,
+        at: [f32; 3],
+        per_hit: Option<f64>,
+    },
+    /// An ally's: its NPC prefab (when the content holds it), where it comes and its follow
+    /// state. It reads the prefab's team alone, never its AI, health, stats or body (allies
+    /// never fight or get hit), and its player's entry names it (`crate::allies`).
+    Ally {
+        prefab: Option<&'a Prefab>,
+        at: [f32; 3],
+        follow: Follow,
+    },
 }
 
 impl Entities {
@@ -65,6 +86,30 @@ impl Entities {
                 self.vitals.insert(id, vitals);
                 self.holder.insert(id, ());
                 self.body.insert(id, Body::PLAYER);
+            }
+            Birth::Prop {
+                prefab,
+                prop,
+                at,
+                per_hit,
+            } => {
+                self.place.insert(id, Place { at, yaw: None });
+                let hits = f64::from(whole_hits(prefab));
+                if let Some(loss) = per_hit.filter(|_| hits > 0.0) {
+                    self.vitals.insert(id, Vitals::fixed(hits, loss));
+                }
+                let team = prefab.and_then(|prefab| prefab.team);
+                self.team.extend(team.map(|team| (id, team)));
+                let body = prefab.and_then(|prefab| prefab.rigid_body.and_then(Body::of));
+                self.body.extend(body.map(|body| (id, body)));
+                self.prop.insert(id, prop);
+            }
+            Birth::Ally { prefab, at, follow } => {
+                let yaw = Some(0.0);
+                self.place.insert(id, Place { at, yaw });
+                let team = prefab.and_then(|prefab| prefab.team);
+                self.team.insert(id, team.unwrap_or(PLAYER_TEAM));
+                self.ally.insert(id, follow);
             }
             Birth::Ability {
                 prefab,

@@ -1,7 +1,8 @@
 //! What an instance's hit and effects cascade reads and writes (docs/ecs-plan.md step E5): its
 //! entity ids and dice, its content, the zone level and the spawn a hit reads, the PvP and deaths
-//! switches, and today's holdings, its players, mob bullets, effects and entity stores. A player
-//! is its entry in the player store, keyed by session, plus its entity's stores (`entities.rs`):
+//! switches, and today's holdings, its players, mob bullets, effects, entity stores and the
+//! chests broken since the registry last dropped their loot ([`Sim::broken`]). A player is its
+//! entry in the player store, keyed by session, plus its entity's stores (`entities.rs`):
 //! [`Sim::add_player`] and [`Sim::take_player`] alone add and take one; [`Sim::player_of`] and
 //! [`Sim::health`] read both, and [`Sim::at`], [`Sim::yaw`] and [`Sim::combat_stats`] any kind.
 //!
@@ -14,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{Bullet, Health, Instance, Player, Vitals};
+use super::{Broken, Bullet, Health, Instance, Player, Vitals};
 use crate::ability_entities::EntitySpawn;
 use crate::combat::{CombatStats, Dice};
 use crate::content::WorldContent;
@@ -54,11 +55,14 @@ pub(crate) struct Sim {
     pub(crate) effects: EffectStore,
     /// Its entities' component stores (`entities.rs`): its players' bullets and the ability
     /// entities in it ([`crate::ability_entities`]), its mobs, the dead ones not yet gone among
-    /// them ([`crate::mobs`]), and its players' entities.
+    /// them ([`crate::mobs`]), its players' entities and their allies ([`crate::allies`]).
     pub(crate) ents: Entities,
     /// The damaged blocks, which the block tool and a projectile's block contacts wear
     /// ([`crate::wear`]).
     pub(crate) wear: BlockWear,
+    /// The dungeon chests broken, whose loot waits for the registry's dice
+    /// (`Instance::take_broken`).
+    pub(crate) broken: Vec<Broken>,
 }
 
 impl Sim {
@@ -85,6 +89,7 @@ impl Sim {
             effects: EffectStore::new(),
             ents: Entities::default(),
             wear: BlockWear::default(),
+            broken: Vec::new(),
         }
     }
 
@@ -100,9 +105,10 @@ impl Sim {
     /// place in the player store, telling nobody. The join is its one caller.
     pub(crate) fn add_player(&mut self, session: SessionId, player: Player, vitals: Vitals) {
         let id = player.entity;
-        // Every mob holds vitals and every ability entity a birth record, from birth to despawn.
+        // Every mob and player holds vitals and every ability entity, prop and ally a place, from
+        // birth to despawn.
         debug_assert!(
-            !self.ents.vitals.contains_key(&id) && !self.ents.spawned.contains_key(&id),
+            !self.ents.vitals.contains_key(&id) && !self.ents.place.contains_key(&id),
             "{id} is taken"
         );
         debug_assert_eq!(vitals.alive(), player.death.is_none(), "two alive bits");
@@ -124,7 +130,8 @@ impl Sim {
         self.players.get(&session).map(|player| (session, player))
     }
 
-    /// Where `id`, a player, a mob or an ability entity of the instance, stands at `now`.
+    /// Where `id`, a player, a mob, an ability entity, a prop or an ally of the instance, stands at
+    /// `now`.
     pub(crate) fn at(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(player.position.to_array());
@@ -132,7 +139,9 @@ impl Sim {
         if let Some(mind) = self.ents.brain.get(&id) {
             return Some(mind.ai.position(now));
         }
-        self.ents.place.get(&id).map(|place| place.at)
+        let place = self.ents.place.get(&id)?;
+        let ally = self.ents.ally.get(&id);
+        Some(ally.map_or(place.at, |follow| follow.at(place.at, now)))
     }
 
     /// Which way `id` faces, when it does.
@@ -187,6 +196,17 @@ impl Sim {
         let position = self.ents.brain.get(&id)?.ai.position(now);
         self.ents.despawn(id);
         Some(position)
+    }
+
+    /// Takes the dungeon prop `id` away (rule 4 of `entities.rs`), telling nobody: where it stood,
+    /// `None` for one the instance does not keep. Each caller tells of the removal.
+    pub(crate) fn remove_prop(&mut self, id: EntityId) -> Option<[f32; 3]> {
+        if !self.ents.prop.contains_key(&id) {
+            return None;
+        }
+        let at = self.ents.place.get(&id)?.at;
+        self.ents.despawn(id);
+        Some(at)
     }
 }
 

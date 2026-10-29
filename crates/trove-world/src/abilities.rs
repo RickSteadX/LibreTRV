@@ -1375,7 +1375,8 @@ impl Registry {
     /// docs; troved's inbox, docs/abilities-plan.md step 8): what it makes for whom, a shot's
     /// bullet among it. The queued inputs are retried at every [`Registry::tick`]. A level up of
     /// a kill among it, a bullet's at its birth, is restatted after it, as a strike's is
-    /// (`Registry::restat_level_ups`). Nothing for a player in no world.
+    /// (`Registry::restat_level_ups`), and then a chest it broke drops its loot
+    /// (`Registry::drop_broken_chests`). Nothing for a player in no world.
     pub fn ability_input(
         &mut self,
         session: SessionId,
@@ -1391,6 +1392,9 @@ impl Registry {
         };
         let restat = self.restat_level_ups(&events);
         events.extend(restat);
+        if let Some(world) = self.world_of(session) {
+            events.extend(self.drop_broken_chests(world, now));
+        }
         events
     }
 

@@ -12,11 +12,17 @@
 //!   fell and a completion portal ([`Prop::Completion`]) at each completion spot, at most
 //!   `portals`, or beside the chest when it has none. It stays cleared while the world is
 //!   loaded.
-//! - The chest breaks: each strike that reaches it takes biomes.yaml's `chest_per_hit` (1) of its
-//!   prefab's health ([`crate::WorldContent::chest_health`]), whatever its damage, and at 0 it
-//!   plays its death and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1,
-//!   0 at three hits, its removal 74 ms after the last). Its loot falls for the player who broke
-//!   it ([`crate::drops::of_chest`]).
+//! - The chest breaks: each hit that lands on it takes biomes.yaml's `chest_per_hit` (1) of its
+//!   prefab's MaxHealth in whole hits ([`crate::WorldContent::chest_health`]), whether a strike's
+//!   (landed last; a shot's only when it met no mob or player) or a player's engine hit, and
+//!   whatever it deals, 0 included (ours, INFERRED); at 0 it plays its death and goes
+//!   `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits, its
+//!   removal 74 ms after the last). Explosions and finders reach it by its feet, in our target
+//!   column; a bullet meets it only through its prefab's capsule, and the install's is a kind-4
+//!   shape that no shot's mask meets. Its loot falls for the player whose chain broke it
+//!   ([`crate::drops::of_chest`]).
+//! - The props live on the instance's component stores (`entities.rs`, the prop birth): their
+//!   place, a chest's vitals and team from its prefab, and their prop store entry (`RunProp`).
 //! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) stand while it is awake. Its tag-7
 //!   spots pair in order of height, the highest two, then the next two; each end of a pair takes
 //!   a player within `portal_reach` who uses it to the other (ours: 100 of the owner's 172
@@ -140,53 +146,19 @@ pub(crate) struct Run {
     pub(crate) boss: Option<EntityId>,
     /// Its mobs, the boss among them.
     pub(crate) mobs: Vec<EntityId>,
-    /// Its props.
-    pub(crate) props: Vec<RunProp>,
     /// Since when no player has been near it.
     pub(crate) quiet_since: Option<Instant>,
 }
 
-/// A cleared dungeon's prop as it stands.
+/// A dungeon's prop, its prop store entry (`entities.rs`): what it is, its run and where a
+/// teleporter takes a player. Its place and a chest's vitals are on the stores.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RunProp {
-    pub(crate) entity: EntityId,
     pub(crate) prop: Prop,
-    pub(crate) position: [f32; 3],
-    /// A chest's hits left ([`crate::WorldContent::chest_health`]); 0 for a portal.
-    pub(crate) health: u8,
+    /// Its run, by the cell of its root's plug ([`Runs`]).
+    pub(crate) run: [i32; 3],
     /// Where a teleporter takes a player: its partner's spot.
     pub(crate) partner: Option<[f32; 3]>,
-}
-
-impl RunProp {
-    /// A portal or a teleporter, of no health.
-    pub(crate) fn new(entity: EntityId, prop: Prop, position: [f32; 3]) -> Self {
-        Self {
-            entity,
-            prop,
-            position,
-            health: 0,
-            partner: None,
-        }
-    }
-
-    /// The chest of `biome`, of `health` hits ([`crate::WorldContent::chest_health`]).
-    pub(crate) fn chest(entity: EntityId, biome: Biome, position: [f32; 3], health: u8) -> Self {
-        Self {
-            health,
-            ..Self::new(entity, Prop::Chest(biome), position)
-        }
-    }
-
-    /// What a player who comes is shown.
-    pub(crate) fn shown(&self) -> crate::events::WorldEvent {
-        crate::events::WorldEvent::PropSpawned {
-            entity: self.entity,
-            prop: self.prop,
-            position: self.position,
-            health: self.health,
-        }
-    }
 }
 
 /// The woken dungeons of a world, by the cell of their root's plug, and those cleared.

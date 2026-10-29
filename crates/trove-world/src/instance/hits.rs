@@ -1,19 +1,20 @@
 //! The target's side of every hit, and the effects' hits (docs/abilities-plan.md step 5;
 //! [`crate::combat`]).
 //!
-//! [`Sim::land`] lands one hit on anything with vitals, a mob or a player, and the target's kind
-//! picks the tail. Its callers are a strike, on mobs and in a PvP world on players; a mob's swing
-//! or bullet on a player; a damage over time's hits ([`crate::effects`]); and the hits of a
-//! player's bullets and of the ability entities ([`crate::ability_entities`]). [`Rolls`] says whose
-//! dice roll its critical and double hits: a strike rolls the registry's, the engine's hits the
-//! instance's own (ours: one per instance, as the deaths switch), a mob none.
+//! [`Sim::land`] lands one hit on anything with vitals, a mob, a player or a dungeon chest, and
+//! the target's kind picks the tail. Its callers are a strike, on mobs, players (PvP) and chests;
+//! a mob's swing or bullet on a player; a damage over time's hits ([`crate::effects`]); and the
+//! hits of a player's bullets and of the ability entities ([`crate::ability_entities`]). [`Rolls`]
+//! says whose dice roll its critical and double hits: a strike rolls the registry's, the engine's
+//! hits the instance's own (ours: one per instance, as the deaths switch), a mob none.
 //!
 //! The damage is the dealer's ([`Dealer::deals`], which the hit asks itself): the formula's two
 //! halves, then each landing (two on a double hit) through the target's shields
-//! ([`crate::effects`]), then its health and its events. The shields a landing used up go after
-//! the hit, with their removals. A hit its dealer deals nothing of (type 4 without a class), or on
-//! a target that is neither kind (ours: an ability entity has no health here; E9's chest will land
-//! here), lands nothing: `land` answers `None`, and neither its f16 nor a spawn follows.
+//! ([`crate::effects`]), then its health and its events; a chest's tail ([`Sim::prop_hit`]) takes
+//! its fixed loss instead, with no dice and no shields. The shields a landing used up go after the
+//! hit, with their removals. A hit its dealer deals nothing of (type 4 without a class), or on a
+//! target with no vitals (an ability entity), lands nothing: `land` answers `None`, and neither its
+//! f16 nor a spawn follows.
 //!
 //! A mob lives while its health is above 0, and every player present is told of each landing on
 //! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 kills it, or
@@ -151,21 +152,37 @@ const MOB_LEAST: f64 = 0.0;
 const PLAYER_LEAST: f64 = 1.0;
 
 /// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
-/// above 0. `now` is written only here: a birth sets it (`full`, `arriving`), a hit lowers it, the
-/// two death tails (`Sim::mob_dies`, `Sim::wound`) write 0, a knockout and a respawn make it the
-/// most, `heal` and `regen` raise it and `follow` clamps it. `max` is written by the birth,
-/// `follow` and the respawn alone.
+/// above 0. `now` is written only here: a birth sets it (`full`, `arriving`, `fixed`), a hit lowers
+/// it, the three death tails (`Sim::mob_dies`, `Sim::wound`, `Sim::prop_hit`) write 0, a knockout
+/// and a respawn make it the most, `heal` and `regen` raise it and `follow` clamps it. `max` is
+/// written by the birth, `follow` and the respawn alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vitals {
     now: f64,
     pub(crate) max: f64,
+    /// What every hit takes, whatever it deals: a dungeon chest's; `None` for the formula's.
+    pub(crate) per_hit: Option<f64>,
 }
 
 impl Vitals {
     /// Whole: `max` now.
     pub(crate) fn full(max: f64) -> Self {
         debug_assert!(max > 0.0, "born dead");
-        Self { now: max, max }
+        Self {
+            now: max,
+            max,
+            per_hit: None,
+        }
+    }
+
+    /// Whole at `max`, each hit taking `per_hit`: a dungeon chest's, `max` its whole hits.
+    pub(crate) fn fixed(max: f64, per_hit: f64) -> Self {
+        debug_assert!(max > 0.0 && per_hit > 0.0, "born dead, or never hurt");
+        Self {
+            now: max,
+            max,
+            per_hit: Some(per_hit),
+        }
     }
 
     /// As a player arrives: its health as it left its last world (0 when it arrives dead), or
@@ -178,6 +195,7 @@ impl Vitals {
         Self {
             now: health.now,
             max: health.max,
+            per_hit: None,
         }
     }
 
@@ -189,6 +207,12 @@ impl Vitals {
     /// Whether `now` is above 0.
     pub(crate) fn alive(&self) -> bool {
         self.now > 0.0
+    }
+
+    /// `now` in whole hits, 0 to 255: a chest's hits left, exact for its whole `max` and loss.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to u8 first
+    pub(crate) fn hits_left(&self) -> u8 {
+        self.now.clamp(0.0, f64::from(u8::MAX)) as u8
     }
 
     /// Its most follows `max`, stat 2 of a sheet, and `now` stays within it. A `max` that is not
@@ -267,6 +291,16 @@ pub(crate) struct Landing {
     pub(crate) events: Vec<Outgoing>,
     /// The kills it made, a boss's counting as tuning.yaml's `xp.boss_kill_share`.
     pub(crate) kills: u32,
+}
+
+/// A dungeon chest a hit broke ([`Sim::prop_hit`]): whose chain broke it, when and where it stood.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Broken {
+    pub(crate) entity: EntityId,
+    /// The player whose chain broke it, whose loot falls.
+    pub(crate) by: SessionId,
+    pub(crate) broke: Instant,
+    pub(crate) at: [f32; 3],
 }
 
 /// What every landing of one hit shares.
@@ -382,10 +416,11 @@ impl Sim {
             .collect()
     }
 
-    /// `hit` on `target` at `now`, its rolls from `rolls` (module docs). It lands on a mob by its
-    /// id or a player by its session (E9: anything with vitals), and the kind picks the tail. A
-    /// dead target takes nothing. `None` for a target that is neither, or for a hit its dealer
-    /// deals nothing of; either lands nothing, f16 and spawns included.
+    /// `hit` on `target` at `now`, its rolls from `rolls` (module docs). It lands on anything with
+    /// vitals: a chest takes its fixed loss ([`Sim::prop_hit`]), else a mob by its id or a player
+    /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
+    /// player's chain dealt, though both answer `Some`. `None` for a target with no vitals, or for
+    /// a hit its dealer deals nothing of; either lands nothing, f16 and spawns included.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -393,20 +428,26 @@ impl Sim {
         now: Instant,
         mut rolls: Rolls<'_>,
     ) -> Option<Landing> {
+        let vitals = *self.ents.vitals.get(&target)?;
+        let dealer = &hit.dealer;
+        let damage = &dealer.deals(&hit.damage)?;
+        let mut landing = Landing::default();
+        if !vitals.alive() {
+            return Some(landing);
+        }
+        // A chest's tail comes before the formula, so that its hit rolls no dice.
+        if let Some(loss) = vitals.per_hit {
+            landing.events = self.prop_hit(target, dealer, loss, now);
+            return Some(landing);
+        }
         // A mob first, as the engine's hits always asked (`None` below means a mob); else a player
-        // by its session; anything else lands nothing. E9: a thing with vitals lands here too.
+        // by its session.
         let player = if self.ents.brain.contains_key(&target) {
             None
         } else {
             Some(*self.ents.session.get(&target)?)
         };
-        let dealer = &hit.dealer;
-        let damage = &dealer.deals(&hit.damage)?;
-        let mut landing = Landing::default();
-        let max = match self.ents.vitals.get(&target) {
-            Some(vitals) if vitals.alive() => vitals.max,
-            _ => return Some(landing),
-        };
+        let max = vitals.max;
         let (Some(stats), Some(feet)) = (self.combat_stats(target), self.at(target, now)) else {
             return Some(landing);
         };
@@ -452,6 +493,44 @@ impl Sim {
         }
         landing.events.extend(self.end_spent_shields(spent));
         Some(landing)
+    }
+
+    /// The hit of `dealer` on the dungeon chest `target` at `now` (module docs): it takes `loss`,
+    /// whatever the hit deals, and at 0 the chest breaks, its loot queued on [`Sim::broken`] for
+    /// the player whose chain broke it. Every player present is told ([`WorldEvent::PropHit`]). A
+    /// hit no player's chain dealt takes nothing.
+    fn prop_hit(
+        &mut self,
+        target: EntityId,
+        dealer: &Dealer,
+        loss: f64,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some((by, _)) = self.player_of(root_of(&self.ents, dealer.entity)) else {
+            return Vec::new();
+        };
+        let ents = &mut self.ents;
+        let (Some(vitals), Some(place)) = (ents.vitals.get_mut(&target), ents.place.get(&target))
+        else {
+            return Vec::new();
+        };
+        if vitals.lower(loss, MOB_LEAST).is_none() {
+            vitals.now = 0.0;
+            self.broken.push(Broken {
+                entity: target,
+                by,
+                broke: now,
+                at: place.at,
+            });
+        }
+        let health_after = vitals.hits_left();
+        debug!(chest = %target, left = health_after, "a dungeon's chest was hit");
+        self.to_all(&WorldEvent::PropHit {
+            entity: target,
+            attacker: dealer.entity,
+            kind: dealer.kind,
+            health_after,
+        })
     }
 
     /// A landing of `amount` of `struck` on its mob, every player present told: it loses health
