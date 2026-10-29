@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{
-    DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, DamageParameters, EffectDetail, EffectPrefab,
+    DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, DamageParameters, EffectDetail, Prefab,
 };
 
 use super::{Application, Ask, Effect, EffectStore, Parts, Via, live};
 use crate::content::WorldContent;
 use crate::events::EntityId;
-use crate::instance::{Instance, Landed};
+use crate::instance::{Landed, Sim};
 
 /// The damage over time's wire id (FACT, the schema; trove-content's).
 pub(crate) const DAMAGE_OVER_TIME: u64 = DAMAGE_OVER_TIME_COMPONENT;
@@ -55,7 +55,7 @@ impl EffectHit {
     /// The `DamageParameters` of this hit in `content`; `None` for a prefab that is no damage over
     /// time there.
     pub(crate) fn params<'c>(&self, content: &'c WorldContent) -> Option<&'c DamageParameters> {
-        let damage = of(content.effects.get(&self.prefab)?)?;
+        let damage = of(content.prefabs.get(&self.prefab)?)?;
         Some(match self.part {
             DotPart::Start => &damage.start,
             DotPart::Tick => &damage.tick,
@@ -65,7 +65,7 @@ impl EffectHit {
 }
 
 /// The damage over time of `prefab`, if it is one.
-fn of(prefab: &EffectPrefab) -> Option<&DamageOverTime> {
+fn of(prefab: &Prefab) -> Option<&DamageOverTime> {
     match &prefab.effect.as_ref()?.detail {
         EffectDetail::Damage(damage) => Some(damage),
         _ => None,
@@ -109,7 +109,7 @@ impl Parts<'_> {
     /// land at a told end of a live holder; a dead holder's (FACT `FUN_14066a210`: skipped when
     /// its +0x58 is set) and a silent end give none.
     pub(super) fn end_damage(&mut self, effect: &Effect, told: bool) {
-        if !told || live(self.store, self.players, self.mobs, effect.holder).is_none() {
+        if !told || live(self.ents, self.players, self.mobs, effect.holder).is_none() {
             return;
         }
         self.store.hits.push(EffectHit {
@@ -122,28 +122,27 @@ impl Parts<'_> {
     }
 }
 
-/// [`super::apply`] without landing what it queued: a hit's f16 during a landing, which lands
-/// the hits its effects queue itself, after the hit (`crate::instance`'s hit application).
-pub(crate) fn apply_queued(
-    instance: &mut Instance,
-    holder: EntityId,
-    caster: EntityId,
-    source: Option<i64>,
-    prefab: &str,
-    via: Via,
-    now: Instant,
-) -> Application {
-    let mut application = Application::default();
-    let ask = Ask {
-        holder,
-        caster,
-        source,
-        item_cast: false,
-    };
-    instance
-        .effect_parts()
-        .apply(ask, prefab, via, now, 0, &mut application);
-    application
+impl Sim {
+    /// [`Sim::apply`] without landing what it queued: a hit's f16 during a landing, which lands
+    /// the hits its effects queue itself, after the hit (`crate::instance`'s hit application).
+    pub(crate) fn apply_queued(
+        &mut self,
+        (holder, caster, source): (EntityId, EntityId, Option<i64>),
+        prefab: &str,
+        via: Via,
+        now: Instant,
+    ) -> Application {
+        let mut application = Application::default();
+        let ask = Ask {
+            holder,
+            caster,
+            source,
+            item_cast: false,
+        };
+        self.effect_parts()
+            .apply(ask, prefab, via, now, 0, &mut application);
+        application
+    }
 }
 
 impl Parts<'_> {
@@ -161,7 +160,7 @@ impl Parts<'_> {
             let Some(mut next) = effect.state.next_tick else {
                 continue;
             };
-            if next > now || live(self.store, self.players, self.mobs, effect.holder).is_none() {
+            if next > now || live(self.ents, self.players, self.mobs, effect.holder).is_none() {
                 continue;
             }
             let present = self
@@ -171,7 +170,7 @@ impl Parts<'_> {
                 || self.mobs.iter().any(|mob| mob.view.entity == effect.caster);
             let step = self
                 .content
-                .effects
+                .prefabs
                 .get(&effect.prefab)
                 .and_then(of)
                 .and_then(interval);
@@ -209,7 +208,7 @@ impl Parts<'_> {
     }
 }
 
-impl Instance {
+impl Sim {
     /// The damage over time's part of the tick at `now`, after the effects' ends: the ticks each
     /// held 0x138 owes ([`Parts::owe_ticks`]), then every hit waiting lands, in order, the ends'
     /// among them after the ticks their effects owed.

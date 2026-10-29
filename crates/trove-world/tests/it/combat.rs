@@ -896,7 +896,8 @@ fn the_installs_class_swings_sweep_their_bones_paths() {
     };
     let install = trove_content::Install::open(&root).unwrap();
     let swings = Swings::load(&install).unwrap();
-    let attacks = BlockAttacks::load(&install).unwrap();
+    let (uses, prefabs) = trove_content::tables::AbilityUses::load(&install, Vec::new()).unwrap();
+    let attacks = BlockAttacks::of(&prefabs, uses.bar());
     let at = [0.0, 50.0, 0.0];
     let mut classes = 0;
     for (ability, paths) in swings.abilities() {

@@ -55,6 +55,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use trove_codec::FoundOffsets;
 use trove_content::dungeon::{KitLimits, load_kits};
+use trove_content::tables::BlockAttacks;
 use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
@@ -240,9 +241,6 @@ pub enum StartupError {
     /// The base stats file could not be used.
     #[error("world.base_stats: {0}; write it again with trovecap base-stats, or remove the key")]
     BaseStats(#[source] BaseStatsError),
-    /// The install could not be opened for the mobs' prefabs.
-    #[error("the mobs' prefabs: {0}")]
-    Mobs(String),
     /// The install's environment blueprints could not be read for the adventure worlds.
     #[error("the adventure worlds' decorations: {0}")]
     Decorations(String),
@@ -525,9 +523,9 @@ fn base_stats_source(config: &Config) -> String {
 }
 
 /// Step 5: the hub entry of the file `shared` as troved serves it ([`HubEntry`]), with the
-/// players troved builds from the install's class and skin files, a new player owning
-/// `world.starter_class` only. Nothing of a captured profile reaches a player, so no listen
-/// address is refused.
+/// players troved builds from the install's class and skin files and the world content's
+/// `attacks`, a new player owning `world.starter_class` only. Nothing of a captured profile
+/// reaches a player, so no listen address is refused.
 ///
 /// # Errors
 ///
@@ -539,6 +537,7 @@ fn base_stats_source(config: &Config) -> String {
 pub fn load_hub_entry(
     config: &Config,
     shared: &CapturedEntryContent,
+    attacks: &BlockAttacks,
 ) -> Result<Arc<HubEntry>, StartupError> {
     if !shared.is_shared() {
         return Err(StartupError::HubEntry(HubEntryError::NotShared));
@@ -568,32 +567,19 @@ pub fn load_hub_entry(
         None => BaseStats::of(Data::builtin()),
     };
     let players = PlayerBuilder::load(&install, base).map_err(|error| unreadable(&error))?;
+    let players = players.with_attacks(attacks.clone());
     HubEntry::new(shared, Arc::new(players), Some(starter))
         .map(Arc::new)
         .map_err(StartupError::HubEntry)
 }
 
-/// Step 6: the mobs an admin's `!spawn` brings into being, born from the install's prefabs
-/// ([`MobCatalog::load`], the roster of `data`, the world content's); `None` on the placeholder
-/// content, which has no prefabs (R11 of docs/refactor.md).
-///
-/// # Errors
-///
-/// [`StartupError::Mobs`] when the install cannot be opened.
-pub fn load_mobs(
-    config: &Config,
-    data: &Arc<Data>,
-) -> Result<Option<Arc<MobCatalog>>, StartupError> {
-    if config.world.content == ContentSource::Placeholder {
-        return Ok(None);
-    }
-    let install = Install::open(&config.install.path).map_err(|error| {
-        StartupError::Mobs(format!(
-            "install.path {}: {error}",
-            config.install.path.display()
-        ))
-    })?;
-    Ok(Some(Arc::new(MobCatalog::load(&install, data))))
+/// Step 6: the mobs an admin's `!spawn` brings into being, born from the prefabs of `content`
+/// ([`MobCatalog::of`]); `None` on the placeholder content, whose stand-in prefabs no birth can
+/// be built over (R11 of docs/refactor.md).
+#[must_use]
+pub fn load_mobs(config: &Config, content: &WorldContent) -> Option<Arc<MobCatalog>> {
+    (config.world.content != ContentSource::Placeholder)
+        .then(|| Arc::new(MobCatalog::of(&content.prefabs, &content.data)))
 }
 
 /// Step 6: the decorations the adventure worlds' ground grows, read from the install's
@@ -842,7 +828,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     for warning in entry_content_mode_warnings(path) {
         warn!("{warning}");
     }
-    let hub_entry = match load_hub_entry(config, &entry_content) {
+    let hub_entry = match load_hub_entry(config, &entry_content, &content.attacks) {
         Ok(hub_entry) => {
             info!(
                 classes = CLASS_NUMBERS.len(),
@@ -858,7 +844,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         Err(StartupError::Placeholder) => None,
         Err(error) => return Err(error),
     };
-    let mobs = load_mobs(config, &content.data)?;
+    let mobs = load_mobs(config, &content);
     if let Some(mobs) = &mobs {
         info!(
             mobs = %mob_names(mobs),
@@ -866,6 +852,14 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         );
         for (mob, refusal) in mobs.refused() {
             warn!(mob = mob.name.as_str(), %refusal, "a mob !spawn cannot bring into being");
+            // The world spawns every mob of a kind (`trove_world::MobKind::all`), seen or not.
+            let kind = content.data.find(&mob.name);
+            if kind.is_some_and(|id| content.mob_kinds.contains_key(&id)) {
+                warn!(
+                    mob = mob.name.as_str(),
+                    "the adventure worlds spawn this mob all the same, and no player sees it"
+                );
+            }
         }
     }
     let decorations = load_decorations(config)?;
@@ -1070,7 +1064,7 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         }
     }
 
-    match load_world_content(&config) {
+    let content = match load_world_content(&config) {
         Ok(content) => {
             let _ = writeln!(
                 report,
@@ -1085,9 +1079,13 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                     "warning: world.content is the placeholder, never for play"
                 );
             }
+            Some(content)
         }
-        Err(error) => problem(&mut report, error.to_string()),
-    }
+        Err(error) => {
+            problem(&mut report, error.to_string());
+            None
+        }
+    };
 
     let mut loaded_columns = None;
     if let Some(path) = config.world.map_columns.as_deref() {
@@ -1211,7 +1209,12 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     // Only when the entry file loaded: a file that did not load is reported above. On the
     // placeholder content this says that the builder needs the install.
     if let Some(captured) = &loaded_entry {
-        match load_hub_entry(&config, captured) {
+        let attacks = content.as_ref().map(|content| &content.attacks);
+        match load_hub_entry(
+            &config,
+            captured,
+            attacks.unwrap_or(&BlockAttacks::default()),
+        ) {
             Ok(hub_entry) => {
                 let _ = writeln!(
                     report,
@@ -1230,15 +1233,15 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         let _ = writeln!(report, "map streaming: off (world.map_stream)");
     }
 
-    match load_mobs(&config, Data::builtin()) {
-        Ok(None) => {
+    match content.as_ref().map(|content| load_mobs(&config, content)) {
+        Some(None) => {
             let _ = writeln!(
                 report,
                 "mobs: none on the placeholder content (!spawn builds mobs from the install's \
                  prefabs)"
             );
         }
-        Ok(Some(mobs)) => {
+        Some(Some(mobs)) => {
             let _ = writeln!(
                 report,
                 "mobs: !spawn builds {} from the install's prefabs",
@@ -1252,7 +1255,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                 );
             }
         }
-        Err(error) => problem(&mut report, error.to_string()),
+        // The world content's problem is reported above.
+        None => {}
     }
     if let Some(path) = config.world.spawn_templates.as_deref() {
         match SpawnTemplates::load(path) {

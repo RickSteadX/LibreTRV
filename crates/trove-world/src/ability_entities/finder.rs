@@ -58,7 +58,7 @@ pub const NONE: &str = "None";
 
 /// The entities `finder` picks about `caster`, a player, a mob or an ability entity of
 /// `instance`, at `now` (module docs), in the finder's order; none for a caster the instance
-/// does not hold. A random sort rolls the instance's own dice (`Instance::engine_dice`).
+/// does not hold. A random sort rolls the instance's own dice (`Sim::dice`).
 #[cfg_attr(
     not(test),
     expect(
@@ -74,7 +74,7 @@ pub(crate) fn find(
 ) -> Vec<EntityId> {
     let mut found = candidates(&instance.entity_view(), caster, finder, now);
     match finder.sort.as_str() {
-        RANDOM => shuffle(&mut found, instance.engine_dice()),
+        RANDOM => shuffle(&mut found, &mut instance.sim.dice),
         NONE | "" => {}
         other => debug!(
             sort = other,

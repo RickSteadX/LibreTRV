@@ -10,10 +10,11 @@
 //!
 //! The blocks ([`of_cell`]):
 //!
-//! - An ore: breaking the resource block ([`crate::adventure::ORE_KIND`]) gives one of the
-//!   install's ore items of its model. The install's items `item/crafting/ore_<name>` and the
-//!   models the exe registers by value ([`crate::adventure::underground::ORE_MODELS`]) share their
-//!   names (FACT both); that a model gives the item of its name is INFERRED. One a block: a mined
+//! - An ore: breaking the resource block ([`crate::adventure::ORE_KIND`]) gives the install's
+//!   item `item/crafting/ore_<name>` of its model, if the item catalog holds it (9 of the 34
+//!   models). The items and the models the exe registers by value
+//!   ([`crate::adventure::underground::ORE_MODELS`]) share their names (FACT both); that a model
+//!   gives the item of its name is INFERRED. One a block: a mined
 //!   common ore of the capture of 2026-10-26 gave one cube of one `item/crafting/ore_common` at
 //!   the block's centre (OBSERVED, docs/research/gear-inventory.md section 5.5).
 //! - A soul ore: the somber soul's (value 7, [`crate::adventure::underground::SOMBER_SOUL`]) gives
@@ -33,12 +34,7 @@ use crate::adventure::underground::{GOLDEN_SOUL, SOMBER_SOUL};
 use crate::adventure::{ORE_KIND, ore_name};
 use crate::block::{BLOCK_ITEM_PREFIX, BlockCatalog};
 use crate::loot::ItemStack;
-
-/// The ore models whose item the install holds as `item/crafting/ore_<name>` (FACT, the item
-/// prefabs, read on 2026-10-26).
-pub const ORE_ITEMS: [&str; 9] = [
-    "common", "uncommon", "rare", "fire", "ice", "sky", "cinnabar", "gl_upper", "gl_lower",
-];
+use trove_content::tables::ItemCatalog;
 
 /// The somber soul ore's item (FACT, module docs).
 pub const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
@@ -65,18 +61,18 @@ pub fn of_chest(content: &crate::content::WorldContent, level: u8, seed: u64) ->
     vec![ItemStack::new(def.path.clone(), 1).with_data(crate::inventory::ItemData::Gear(gear))]
 }
 
-/// What breaking the block whose cell is `cell` gives (module docs): an ore's or a soul's item,
-/// a block's own block item from `blocks`, else nothing.
+/// What breaking the block whose cell is `cell` gives (module docs): an ore's item of `items` or
+/// a soul's, a block's own block item from `blocks`, else nothing.
 #[must_use]
-pub fn of_cell(cell: Cell, blocks: &BlockCatalog) -> Vec<ItemStack> {
+pub fn of_cell(cell: Cell, blocks: &BlockCatalog, items: &ItemCatalog) -> Vec<ItemStack> {
     if cell.kind == ORE_KIND {
         let value = cell.data & 0x00FF_FFFF;
         let item = match value {
             SOMBER_SOUL => Some(SOMBER_SOUL_ITEM.to_owned()),
             GOLDEN_SOUL => Some(GOLDEN_SOUL_ITEM.to_owned()),
             _ => ore_name(value)
-                .filter(|name| ORE_ITEMS.contains(name))
-                .map(|name| format!("item/crafting/ore_{name}")),
+                .map(|name| format!("item/crafting/ore_{name}"))
+                .filter(|item| items.get(item).is_some()),
         };
         return item
             .map(|item| vec![ItemStack::new(item, 1)])
@@ -111,6 +107,16 @@ mod tests {
             BlockKey::with_material("placeable/sign/player/wood", material(7, 1)),
         ])
         .unwrap()
+    }
+
+    /// The install's ore items (FACT, its item prefabs).
+    fn of_cell(cell: Cell, blocks: &BlockCatalog) -> Vec<ItemStack> {
+        let ores = [
+            "common", "uncommon", "rare", "fire", "ice", "sky", "cinnabar", "gl_upper", "gl_lower",
+        ];
+        let items = ores
+            .map(|ore| trove_content::tables::ItemDef::new(&format!("item/crafting/ore_{ore}")));
+        super::of_cell(cell, blocks, &ItemCatalog::from_items(items.to_vec()))
     }
 
     fn cell(kind: u16, data: u32) -> Cell {

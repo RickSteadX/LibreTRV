@@ -320,13 +320,18 @@ impl WorldHost {
             .ok_or(ObjectRefusal::NotInWorld)?;
         let data = Arc::clone(&self.registry.content().data);
         let mob = data.mob(id);
-        let Some(prefab) = self.mobs.as_deref().and_then(|mobs| mobs.prefab(id).ok()) else {
+        if !self
+            .mobs
+            .as_deref()
+            .is_some_and(|mobs| mobs.prefab(id).is_ok())
+        {
             return Err(ObjectRefusal::Unspawnable {
                 mob: mob.name.clone(),
             });
-        };
+        }
         // It moves over the blocks with its prefab's box and gravity, attacks as its prefab says
-        // and, a boss, makes its moves (`crate::world::content::mobs::MobCatalog::kinds`).
+        // and, a boss, makes its moves (`trove_world::MobKind::of`); one of no kind is a plain
+        // melee mob.
         // In an adventure world of a tier, a mob of that tier (`trove_world::mobs::TierStats`, as
         // the world's own are born).
         let level = self
@@ -336,14 +341,12 @@ impl WorldHost {
             .and_then(trove_world::Instance::adventure_ground)
             .map(|ground| ground.world().tier.get());
         let content = self.registry.content();
-        let seed = match (level, content.mob_kinds.get(&mob.name)) {
+        let seed = match (level, content.mob_kinds.get(&id)) {
             (Some(level), _) => content.mob_seed(id, level, trove_world::mobs::MobRank::Normal),
             (None, Some(kind)) => {
                 MobSeed::new(&mob.name, &content.data, f64::from(mob.health)).with_kind(kind)
             }
-            (None, None) => MobSeed::new(&mob.name, &content.data, f64::from(mob.health))
-                .with_body(prefab.bounds, prefab.gravity)
-                .with_attack(crate::world::content::attack_of(mob, &prefab)),
+            (None, None) => MobSeed::new(&mob.name, &content.data, f64::from(mob.health)),
         };
         let spawned = self
             .registry

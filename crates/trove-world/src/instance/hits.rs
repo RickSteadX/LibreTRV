@@ -7,7 +7,7 @@
 //! deals it ([`Dealer::deals`], which the hit asks itself): the formula's two halves, then each
 //! landing (two on a double hit) through the target's shields ([`crate::effects`]), then its health
 //! and its events. The shields a landing used up go after the hit, with their removals. A hit its
-//! dealer deals nothing of lands nothing, and `Instance::hit_mob` and `Instance::hit_player` answer
+//! dealer deals nothing of lands nothing, and `Sim::hit_mob` and `Sim::hit_player` answer
 //! `None` for it.
 //!
 //! A dealer is on one of two paths ([`HitPath`]). On the engine's, an effect's hit and a bullet's
@@ -29,10 +29,10 @@
 //! `Instance::run_spawns`; its steps stay its own.
 //!
 //! The engine's hits, an effect's and a bullet's or an explosion's, land through
-//! `Instance::engine_hit`: on a mob of the instance through `Instance::hit_mob`, on a player
-//! through `Instance::hit_player`, rolling the instance's own dice (ours: one per instance, as the
+//! `Sim::engine_hit`: on a mob of the instance through `Sim::hit_mob`, on a player
+//! through `Sim::hit_player`, rolling the instance's own dice (ours: one per instance, as the
 //! deaths switch; they land at its tick or in a chain of its, outside a strike, which rolls the
-//! registry's). A bullet's or an explosion's dealer is its caster's `Instance::dealer` as a shot's
+//! registry's). A bullet's or an explosion's dealer is its caster's `Sim::dealer` as a shot's
 //! (`Dealer { kind: HitKind::Shot, ..dealer }`, so that troved writes the projectile form
 //! (0, P, P, 0) and not an ability's; [`crate::ability_entities`]), in [`HitForm::Direct`]. A hit
 //! on a target that is neither a player nor a mob of the instance lands nothing (ours: an ability
@@ -45,15 +45,13 @@ use std::time::Instant;
 use tracing::debug;
 use trove_content::tables::DamageInfo;
 
-use super::{Instance, Wounded, after_hurt, tell, wound};
+use super::{Sim, Wounded, after_hurt, tell, wound};
 use crate::class::ClassId;
 use crate::combat::{
-    CombatStats, Dice, HitForm, HitKind, PreferredType, class_preferred, damage_dealt, damage_taken,
+    CombatStats, HitForm, HitKind, PreferredType, class_preferred, damage_dealt, damage_taken,
 };
 use crate::content::WorldContent;
-use crate::effects::{
-    EFFECT_HIT_FLAG, EffectHit, Incoming, MAX_EFFECT_HITS, SpawnRequest, Via, apply_queued,
-};
+use crate::effects::{EFFECT_HIT_FLAG, EffectHit, Incoming, MAX_EFFECT_HITS, SpawnRequest, Via};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 
 /// The preferred damage type of `class`, its class prefab's f18 ([`class_preferred`]):
@@ -78,7 +76,7 @@ pub(crate) enum HitPath {
     Engine,
 }
 
-/// Who deals a hit, as its target's side reads it ([`Instance::dealer`]).
+/// Who deals a hit, as its target's side reads it ([`Sim::dealer`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Dealer {
     /// Its entity, the attacker the events name.
@@ -98,8 +96,8 @@ pub(crate) struct Dealer {
 }
 
 impl Dealer {
-    /// `info` as this dealer deals it (module docs), which `Instance::hit_mob` and
-    /// `Instance::hit_player` ask: on the engine's path damage type 4 resolved to its class's
+    /// `info` as this dealer deals it (module docs), which `Sim::hit_mob` and
+    /// `Sim::hit_player` ask: on the engine's path damage type 4 resolved to its class's
     /// ([`class_preferred`]), `None` for a type-4 hit without a class, which lands nothing at all;
     /// on today's, `info` as it is.
     fn deals(&self, info: &DamageInfo) -> Option<DamageInfo> {
@@ -128,7 +126,7 @@ impl Dealer {
     }
 }
 
-/// What landing effect hits did ([`Instance::land_effect_hits`]).
+/// What landing effect hits did ([`Sim::land_effect_hits`]).
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Landed {
     /// What the players are told.
@@ -155,7 +153,7 @@ pub(crate) struct MobLanding {
     pub(crate) kills: u32,
 }
 
-impl Instance {
+impl Sim {
     /// The dealer of an engine's hit whose attacker is `caster` at `now`: an effect's caster, and
     /// the caster of a bullet or an ability entity ([`crate::ability_entities`], which sets
     /// [`HitKind::Shot`]). A player of the instance, with its class's preferred type and
@@ -305,7 +303,7 @@ impl Instance {
         roll: &mut dyn FnMut() -> f32,
     ) -> Option<Vec<Outgoing>> {
         let damage = &dealer.deals(damage)?;
-        let (spawn, deaths) = (self.spawn(), self.deaths);
+        let (spawn, deaths) = (self.spawn, self.deaths);
         let Some(player) = self
             .players
             .get(&victim)
@@ -375,9 +373,7 @@ impl Instance {
         if kills == 0 {
             return Vec::new();
         }
-        let level = self
-            .adventure_ground()
-            .map_or(0, |ground| u32::from(ground.world().tier.get()));
+        let level = self.level;
         let kill = self.content.data.tuning().xp.kill;
         let Some(gained) = self.grant(
             session,
@@ -388,15 +384,26 @@ impl Instance {
         self.to_all(&gained)
     }
 
-    /// The instance's own dice, the engine's hits' (module docs), which the finder's random sort
-    /// rolls too ([`crate::ability_entities::finder`]).
-    pub(crate) fn engine_dice(&mut self) -> &mut Dice {
-        &mut self.engine_dice
+    /// `amount` experience for the active class of `session`'s player (crate::progress): its
+    /// [`WorldEvent::ExperienceGained`]; `None` when it is not here.
+    fn grant(&mut self, session: SessionId, amount: u32) -> Option<WorldEvent> {
+        let player = self.players.get_mut(&session)?;
+        let class = player.class;
+        let before = player.progress.get(&class).copied().unwrap_or_default();
+        let (progress, levels) = before.gain(amount);
+        player.progress.insert(class, progress);
+        Some(WorldEvent::ExperienceGained {
+            player: player.entity,
+            class,
+            amount,
+            progress,
+            levels,
+        })
     }
 
     /// `dealer`'s engine hit of `damage` on `target` at `now`, in the form `form`, rolling the
-    /// instance's own dice (module docs): on a mob of the instance [`Instance::hit_mob`]'s, its
-    /// events and its kills, on a player [`Instance::hit_player`]'s events and no kill. `None` when
+    /// instance's own dice (module docs): on a mob of the instance [`Sim::hit_mob`]'s, its
+    /// events and its kills, on a player [`Sim::hit_player`]'s events and no kill. `None` when
     /// its dealer deals nothing of it, or `target` is neither, which lands nothing.
     pub(crate) fn engine_hit(
         &mut self,
@@ -406,7 +413,7 @@ impl Instance {
         form: HitForm,
         now: Instant,
     ) -> Option<(Vec<Outgoing>, u32)> {
-        let mut dice = std::mem::take(&mut self.engine_dice);
+        let mut dice = std::mem::take(&mut self.dice);
         let landed = if let Some(index) = self.mobs.iter().position(|mob| mob.view.entity == target)
         {
             self.hit_mob(index, dealer, damage, form, now, &mut || dice.unit())
@@ -422,7 +429,7 @@ impl Instance {
         } else {
             None
         };
-        self.engine_dice = dice;
+        self.dice = dice;
         landed
     }
 
@@ -480,15 +487,8 @@ impl Instance {
             landed.events.extend(self.kill_experience(session, kills));
         }
         if !params.on_hit.is_empty() {
-            let applied = apply_queued(
-                self,
-                hit.holder,
-                hit.caster,
-                None,
-                &params.on_hit,
-                Via::Hit,
-                now,
-            );
+            let who = (hit.holder, hit.caster, None);
+            let applied = self.apply_queued(who, &params.on_hit, Via::Hit, now);
             landed.events.extend(applied.events);
             landed.spawns.extend(applied.spawns);
         }

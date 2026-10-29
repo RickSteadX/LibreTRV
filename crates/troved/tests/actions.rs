@@ -586,7 +586,7 @@ async fn hostile_game_actions_change_nothing_and_close_nothing() {
         // An event troved does not know, logged by its parameter kinds.
         client_event(
             a.entity,
-            "ResyncRNG",
+            "SetAimDirection",
             &[Param::Uint(7), text("seed")],
             Some(1),
         ),

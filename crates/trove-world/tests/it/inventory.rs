@@ -66,9 +66,17 @@ fn items() -> ItemCatalog {
     ])
 }
 
-/// A harness whose content has [`items`].
+/// A harness whose content has [`items`] and the community chest's prefab, 16 slots as the
+/// install's (FACT, its FlatInventory).
 fn harness() -> Harness {
-    let content = Arc::new(Arc::unwrap_or_clone(content()).with_items(items()));
+    let chest = trove_content::tables::Prefab {
+        path: trove_world::chests::COMMUNITY_CHESTS[0].to_owned(),
+        slots: Some(16),
+        ..Default::default()
+    };
+    let prefabs = trove_content::tables::Prefabs::from_prefabs([chest]);
+    let content = Arc::unwrap_or_clone(content()).with_items(items());
+    let content = Arc::new(content.with_prefabs(prefabs));
     let factory = flat_worlds(&content.blocks);
     Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory))
 }

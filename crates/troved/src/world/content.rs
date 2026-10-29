@@ -83,7 +83,7 @@ pub use self::look::{
 };
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_SLOTS, MOB_STATS,
-    MobCatalog, MobPrefab, MobRefusal, Sequence, attack_of, boss_moves,
+    MobCatalog, MobPrefab, MobRefusal,
 };
 pub use self::player::{MasteryShown, OwnIds, PlayerProfile};
 pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};

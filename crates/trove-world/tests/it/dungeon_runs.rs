@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use trove_content::blueprint::BoundingBox;
 use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape};
 use trove_store::{Store, WorldId, WorldKind};
-use trove_world::dungeon_runs::{CHEST_HEALTH, Prop, stand, start_of};
+use trove_world::dungeon_runs::{Prop, stand, start_of};
 use trove_world::dungeons::{Kits, MemoryPieces, Spot};
 use trove_world::worlds::{Biome, TierWorld, ZoneLevel};
 use trove_world::{
@@ -102,9 +102,21 @@ fn harness() -> Harness {
     harness_on(Store::open_in_memory().unwrap())
 }
 
+/// The content with the chest's prefab as the install holds it: its MaxHealth, stat 2, 3 (FACT).
+fn content_with_chest() -> Arc<trove_world::WorldContent> {
+    let path = trove_world::data::Data::builtin().prop_prefab(Prop::Chest(Biome::Sea));
+    let chest = trove_content::tables::Prefab {
+        path: trove_content::tables::prefab_key(path),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        ..Default::default()
+    };
+    let prefabs = trove_content::tables::Prefabs::from_prefabs([chest]);
+    Arc::new((*content()).clone().with_prefabs(prefabs))
+}
+
 /// [`harness`] over `store`: troved started anew on the same database.
 fn harness_on(store: Store) -> Harness {
-    let content = content();
+    let content = content_with_chest();
     let flat = flat_worlds(&content.blocks);
     let blocks = content.blocks.clone();
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
@@ -285,7 +297,8 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     let chest_at = props[0].1;
     assert!(cleared.iter().any(|event| matches!(
         event,
-        WorldEvent::PropSpawned { prop: Prop::Chest(_), health, .. } if *health == CHEST_HEALTH
+        // The stand-in prefab's MaxHealth.
+        WorldEvent::PropSpawned { prop: Prop::Chest(_), health, .. } if *health == 3
     )));
     let start_cell = start_of(&dungeon);
     assert_eq!(

@@ -5,64 +5,49 @@
 //! asset path, the client builds the entity from `prefabs/<path>.binfab`, and field 1 carries the
 //! components it then reads over the prefab's (OBSERVED, docs/research/s7-spawn-and-chat.md
 //! sections 2.1 and 3.2). A field the birth leaves out keeps the prefab's value, and so does every
-//! element of a vector the birth changes in part (FACT, the component reader,
-//! docs/research/protocol-map/encoding.md section 3).
+//! element of a vector the birth changes in part (FACT, docs/research/protocol-map/encoding.md
+//! section 3).
 //!
-//! [`MobCatalog::load`] reads the prefab of every mob of the data's roster (data/mobs.yaml) from
-//! the install. It keeps a mob whose prefab is a creature's (entity kind [`CREATURE_KIND`]) and
-//! holds every component the birth writes over, which is all of them but the behaviour state
-//! machine 0x76 that no mob prefab holds, with the counts the birth's deltas carry:
-//! [`MOB_SLOTS`] ability slots and [`MOB_STATS`] stats. Any other mob is refused with the reason
-//! ([`MobRefusal`]).
+//! [`MobCatalog::of`] takes the prefab of every mob of the data's roster from the world content's
+//! one table (`trove_content::tables::Prefabs`). It keeps a mob whose prefab is a creature's
+//! ([`CREATURE_KIND`]) and holds every component the birth writes over, all of them but 0x76,
+//! which no mob prefab holds, with [`MOB_SLOTS`] ability slots and [`MOB_STATS`] stats; any other
+//! is refused with the reason ([`MobRefusal`]). What a mob is beyond its birth, its attack, body
+//! and a boss's moves, is trove-world's (`trove_world::MobKind::of`).
 //!
 //! [`MobCatalog::birth`] builds the override list with trove-entity's [`Body`] and [`Delta`],
-//! checked against the component schema. It names the eight components of the two births S1
-//! showed of these mobs, the hub fae's and a spider's, in their order and with their fields
-//! ([`BIRTH_COMPONENTS`]; OBSERVED, docs/research/s7-mob-assets.md section 5.4), and gives them the
-//! values of those births (OBSERVED, s7-spawn-and-chat.md section 3.2):
-//!
-//! | Component | The birth writes |
-//! |---|---|
-//! | 0x2E transform | f0, the position |
-//! | 0x16 ability slots | f0 as a delta of the prefab's 16 slots: slot 0 is {f0 the mob's attack ([`Mob::ability`]), which the client builds from its prefab with the id given and the override 0x62 {f22 1}; f1 1} |
-//! | 0x56 mob AI | f15 the home block, f26 the yaw |
-//! | 0xD4 tags | f1, the biome tags: the one tag given, [`HUB_TAG`] in the hub |
-//! | 0x0E stats | f0 as a delta of the prefab's 47 stats: the data's birth stats ([`Data::birth_stats`]), and 2 MaxHealth the mob's health ([`Mob::health`]) |
-//! | 0x02 health | f22, the current health: the mob's health ([`Mob::health`]) |
-//! | 0xDE behaviour host | f1, 59: the registry index of 0x76, the component that runs the behaviour (FACT, a wire id is twice the index) |
-//! | 0x76 behaviour state machine | section 1 f0 as a map delta adding the states 1 `idlewander`, 2 the mob's attack state ([`Mob::attack_state`]), 3 `heal` and 6 `return`, each {f0 its name, f1 an empty object}; section 0 as the client has it |
-//! | 0x0C team, only for a mob whose prefab holds another team than [`protocol::MOB_TEAM`] | f1 [`protocol::MOB_TEAM`], after the eight (ours: the greybox hoppet and howlug prefabs hold the players' team, so the client would take them for friends of the players' bullets) |
-//!
-//! The rest is the prefab's: its name (0x56 f4; the captured births send none), its attacks (0x56
-//! f19), its loot tags (0xD4 f0), its rig and animations, the 15 other slots and the 39 other
-//! stats. 0x16 and 0x0E go as deltas for that reason: a whole 0x0E f0 would zero the prefab's stats
-//! 11, 24, 45 and 46, and a whole 0x16 f0 would write its 15 empty slots again (OBSERVED,
-//! s7-mob-assets.md section 5.4). What the 0x62 override and the slot's f1 do is UNKNOWN (R3 of
-//! docs/refactor.md); the stats' names are those of docs/research/protocol-map/player-build.md
-//! section 3.
+//! checked against the component schema: the eight components of S1's two births of these mobs,
+//! the hub fae's and a spider's, in their order ([`BIRTH_COMPONENTS`]; OBSERVED,
+//! docs/research/s7-mob-assets.md section 5.4), with their values (s7-spawn-and-chat.md section
+//! 3.2): the position (0x2E f0); slot 0 of the prefab's 16 (0x16 f0, a delta) the mob's attack
+//! ([`Mob::ability`]) under the id given with the override 0x62 {f22 1}, and f1 1; the home block
+//! and yaw (0x56 f15, f26); the biome tag (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth
+//! stats and MaxHealth the mob's health (0x0E f0, a delta of 47); the health (0x02 f22); the
+//! behaviour host's 59, the registry index of 0x76 (0xDE f1); and 0x76's states 1 `idlewander`, 2
+//! the mob's attack state ([`Mob::attack_state`]), 3 `heal` and 6 `return`. A mob whose prefab
+//! holds another team than [`protocol::MOB_TEAM`] also gets 0x0C f1 the mobs' team (ours: the
+//! greybox hoppet and howlug prefabs hold the players'). The rest is the prefab's; 0x16 and 0x0E
+//! go as deltas, since whole vectors would zero the prefab's other stats and rewrite its 15 empty
+//! slots (OBSERVED). What the 0x62 override and the slot's f1 do is UNKNOWN (R3 of
+//! docs/refactor.md).
 //!
 //! [`MobCatalog::activation`] is the update the official server sent these births about 40 ms
-//! later ([`protocol::ACTIVATION_DELAY`]), 60 bytes and the same for seven mob types (OBSERVED,
+//! later ([`protocol::ACTIVATION_DELAY`]), the same 60 bytes for seven mob types (OBSERVED,
 //! s7-spawn-and-chat.md section 4.1): 0x58 section 0 f0 8 (standing), 0x26 f1 0, 0x0E f1 entry 0
-//! replaced by the `npcmovement` slow, and 0x76 section 0 f0 1 (`idlewander`). The client never
-//! writes the two section-0 fields (flag 0x1) and reads them in a mob's spawn and its updates
-//! (FACT, encoding.md section 3), so they go through [`Delta::set_observed`].
+//! the `npcmovement` slow, and 0x76 section 0 f0 1 (`idlewander`). The client never writes the
+//! two section-0 fields (flag 0x1) and reads them in a mob's spawn and its updates (FACT,
+//! encoding.md section 3), so they go through [`Delta::set_observed`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use trove_content::{Install, binfab};
-use trove_entity::{Body, BuildError, ComponentView, Delta, Obj, UpdateBuilder, Val, wires};
-use trove_world::ShooterBasic;
-use trove_world::data::{Data, Mob, MobId, MoveTuning};
+use trove_content::tables::{Prefab, Prefabs, Sequence, prefab_key};
+use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
+use trove_world::data::{Data, Mob, MobId};
+pub use trove_world::mobs::CREATURE_KIND;
 
 use super::built::STAT_COUNT;
 use crate::protocol;
-
-/// The entity kind byte of a creature's prefab, a mob's among them (OBSERVED: 1,619 of the
-/// 1,629 npc prefabs, and every full-form npc spawn, docs/research/s7-mob-assets.md sections 1.3
-/// and 2).
-pub const CREATURE_KIND: u8 = 0x58;
 
 /// The ability slots of a mob's 0x16 f0 (OBSERVED: in the prefab of every mob of the roster
 /// and in both captured births, s7-mob-assets.md section 5.4).
@@ -136,7 +121,7 @@ const IDLE: i64 = 1;
 /// A birth and an activation fit the classes of the committed component schema (unit-tested).
 const FORMS: &str = "a mob's birth and activation fit the component schema";
 
-/// Why a mob of the roster cannot be born from its prefab ([`MobCatalog::load`]). The texts
+/// Why a mob of the roster cannot be born from its prefab ([`MobCatalog::of`]). The texts
 /// name the prefab, a component and counts, which are game content, and read after "`<name>`
 /// cannot be spawned: ".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -187,120 +172,38 @@ pub enum MobRefusal {
     },
 }
 
-/// The bounds component, whose field 0 is an entity's collision box (FACT, `FUN_1405f28e0`).
-const BOUNDS: u64 = 0x2A;
-
 /// A mob whose birth can be built over its prefab: the counts of the vectors the birth changes in
-/// part, as the prefab holds them, and the body it moves with ([`MobCatalog::load`]).
+/// part, as the prefab holds them, its ability sequences and its team ([`MobCatalog::of`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobPrefab {
     /// The ability slots of 0x16 f0.
     pub slots: u64,
     /// The stats of 0x0E f0.
     pub stats: u64,
-    /// Its collision box, 0x2A f0 (width, height, depth), trove-world's default when the prefab
-    /// has none ([`trove_world::mobs::MOB_BOUNDS`]).
-    pub bounds: [f32; 3],
-    /// Its gravity, 0x2E f3, trove-world's default when the prefab has none
-    /// ([`trove_world::mobs::MOB_GRAVITY`]).
-    pub gravity: f32,
-    /// The numbers of its `shooterBasic` behaviour (0xDE f0), for a mob that shoots; `None` for
-    /// any other behaviour.
-    pub shooter: Option<ShooterBasic>,
-    /// Its ability sequences, 0x56 f19 (FACT: the install's boss prefabs hold several, the other
-    /// mobs one, the basic melee attack; `trove_world::mobs::BossMove`), in order.
+    /// Its ability sequences, 0x56 f19 (`trove_world::mobs::BossMove`), in order.
     pub sequences: Vec<Sequence>,
     /// Its team, 0x0C f1, the client's default 0 when the prefab has none. A birth gives a mob
     /// whose team is not [`protocol::MOB_TEAM`] the mobs' team (module docs).
     pub team: i64,
 }
 
-/// One ability sequence of a mob prefab's brain (0x56 f19): its abilities (f0), its int (f2,
-/// default 1), and how its first ability reaches its target, from that ability's prefab.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sequence {
-    /// Field 0: the ability prefabs, below `prefabs/`.
-    pub abilities: Vec<String>,
-    /// Field 2.
-    pub weight: u32,
-    /// Whether its first ability throws or shoots (its prefab holds a thrower 0x72, a shooter
-    /// 0xBA or a projectile 0xAE) rather than strikes in melee.
-    pub thrown: bool,
-}
-
-/// The most sequences a mob prefab's brain is read for (ours).
-pub const MAX_SEQUENCES: usize = 8;
-
-/// The ability sequences of a brain body's f19 ([`Sequence`]), their `thrown` still false.
-fn sequences(field: Option<Val>) -> Vec<Sequence> {
-    let Some(Val::List(items)) = field else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .take(MAX_SEQUENCES)
-        .filter_map(|item| {
-            let Val::Obj(sequence) = item else {
-                return None;
-            };
-            let abilities: Vec<String> = match sequence.get(0, 0) {
-                Some(Val::List(paths)) => paths
-                    .iter()
-                    .filter_map(|path| match path {
-                        Val::Str(path) if path.len() <= 128 => Some(path.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let weight = match sequence.get(0, 2) {
-                Some(Val::Int(weight)) => u32::try_from(*weight).unwrap_or(0),
-                _ => 1,
-            };
-            (!abilities.is_empty()).then_some(Sequence {
-                abilities,
-                weight,
-                thrown: false,
-            })
-        })
-        .collect()
-}
-
 impl MobPrefab {
-    /// The counts of the births S1 showed, the body and the mobs' team, which the roster's
-    /// prefabs hold (OBSERVED in the install; the team 39 of 41).
+    /// The counts of the births S1 showed and the mobs' team, which the roster's prefabs hold
+    /// (OBSERVED in the install; the team 39 of 41).
     pub const OBSERVED: Self = Self {
         slots: MOB_SLOTS,
         stats: MOB_STATS,
-        bounds: trove_world::mobs::MOB_BOUNDS,
-        gravity: trove_world::mobs::MOB_GRAVITY,
-        shooter: None,
         sequences: Vec::new(),
         team: protocol::MOB_TEAM,
     };
 
-    /// [`MobPrefab::OBSERVED`] for `mob`: a shooting mob's with the firefly's `shooterBasic`.
-    #[must_use]
-    pub fn observed(mob: &Mob) -> Self {
-        Self {
-            shooter: mob.shot.as_ref().map(|_| ShooterBasic::FIREFLY),
-            ..Self::OBSERVED
-        }
-    }
-
-    /// The prefab `data` read from `path` in the install, if a birth can be built over it (module
-    /// docs).
-    fn read(path: &str, data: &[u8]) -> Result<Self, MobRefusal> {
-        let unreadable = |why: String| MobRefusal::Unreadable {
-            path: path.to_owned(),
-            why,
-        };
-        let entity =
-            binfab::parse_entity(data).map_err(|failure| unreadable(failure.to_string()))?;
-        if entity.kind != CREATURE_KIND {
+    /// What a birth needs of `prefab`, at `path` in the install, if one can be built over it
+    /// (module docs).
+    fn of(path: &str, prefab: &Prefab) -> Result<Self, MobRefusal> {
+        if prefab.kind != CREATURE_KIND {
             return Err(MobRefusal::NotACreature {
                 path: path.to_owned(),
-                kind: entity.kind,
+                kind: prefab.kind,
             });
         }
         // Every component the birth writes over, which is all but the state machine: no mob
@@ -308,22 +211,15 @@ impl MobPrefab {
         if let Some(wire) = BIRTH_COMPONENTS
             .into_iter()
             .filter(|wire| *wire != wires::BEHAVIOUR)
-            .find(|wire| entity.component(*wire).is_none())
+            .find(|wire| !prefab.has(*wire))
         {
             return Err(MobRefusal::NoComponent {
                 path: path.to_owned(),
                 wire,
             });
         }
-        let count = |wire: u64, expected: u64| {
-            let body = entity.component(wire).unwrap_or_default();
-            let view =
-                ComponentView::parse(wire, body).map_err(|error| unreadable(error.to_string()))?;
-            let found = view
-                .sections()
-                .first()
-                .and_then(|fields| fields.items(0))
-                .map_or(0, <[_]>::len);
+        let count = |wire: u64, found: Option<usize>, expected: u64| {
+            let found = found.unwrap_or(0);
             if u64::try_from(found).is_ok_and(|found| found == expected) {
                 Ok(expected)
             } else {
@@ -335,31 +231,12 @@ impl MobPrefab {
                 })
             }
         };
-        let field = |wire: u64, num: u64| {
-            entity
-                .component(wire)
-                .and_then(|body| ComponentView::parse(wire, body).ok()?.field(num))
-        };
-        let bounds = match field(BOUNDS, 0) {
-            Some(Val::Floats(sides)) => <[f32; 3]>::try_from(sides).ok(),
-            _ => None,
-        };
-        let gravity = match field(wires::TRANSFORM, 3) {
-            Some(Val::F32(gravity)) => Some(gravity),
-            _ => None,
-        };
-        let team = match field(wires::TEAM, 1) {
-            Some(Val::I64(team)) => team,
-            _ => 0,
-        };
+        let stats = prefab.stats.as_ref().map(Vec::len);
         Ok(Self {
-            slots: count(wires::ABILITY_SLOTS, MOB_SLOTS)?,
-            stats: count(wires::STATS, MOB_STATS)?,
-            bounds: bounds.unwrap_or(trove_world::mobs::MOB_BOUNDS),
-            gravity: gravity.unwrap_or(trove_world::mobs::MOB_GRAVITY),
-            shooter: field(wires::BEHAVIOUR_HOST, 0).and_then(|behaviour| shooter(&behaviour)),
-            sequences: sequences(field(wires::AI, 19)),
-            team,
+            slots: count(wires::ABILITY_SLOTS, prefab.slots, MOB_SLOTS)?,
+            stats: count(wires::STATS, stats, MOB_STATS)?,
+            sequences: prefab.sequences.clone(),
+            team: prefab.team.unwrap_or(0),
         })
     }
 
@@ -479,99 +356,6 @@ impl MobPrefab {
     }
 }
 
-/// How a mob of the roster attacks, by its shot and its prefab's behaviour: a mob that shoots takes
-/// its range, keep-away, back-away chance and give-up from its prefab's behaviour and the rest from
-/// its shot (`!spawn` and the dungeons alike).
-#[must_use]
-pub fn attack_of(mob: &Mob, prefab: &MobPrefab) -> trove_world::MobAttack {
-    match (&mob.shot, prefab.shooter) {
-        (Some(shot), Some(shooter)) => {
-            trove_world::MobAttack::Ranged(trove_world::Ranged::of(shot, &shooter))
-        }
-        _ => trove_world::MobAttack::Melee,
-    }
-}
-
-/// A boss's moves from its prefab's ability sequences (`trove_world::mobs::BossMove`): sequence
-/// `i` in slot `i`, its int its weight, the first its basic attack (the reach of trove-world's
-/// melee swing, the area and delay of its hit, docs/worlds-plan.md step W12); the others strong
-/// moves or thrown ones (`data`'s boss moves); each move's power its ability's damage against the
-/// basic attack's, where the install's ability prefabs give both (`attacks`), else the data's,
-/// within 0.5 to 4.
-#[must_use]
-pub fn boss_moves(
-    sequences: &[Sequence],
-    attacks: &trove_content::tables::BlockAttacks,
-    data: &Data,
-) -> Vec<trove_world::BossMove> {
-    let basic = MoveTuning {
-        reach: trove_world::mobs::ATTACK_REACH,
-        area: data.tuning().ai.hit_reach,
-        delay: trove_world::mobs::HIT_DELAY,
-        power: 1.0,
-    };
-    let moves = data.boss_moves();
-    let share = |path: &str| {
-        attacks
-            .damage(path)
-            .map(|info| info.health_share)
-            .filter(|share| share.is_finite() && *share > 0.0)
-    };
-    let base = sequences
-        .first()
-        .and_then(|first| share(&first.abilities[0]));
-    sequences
-        .iter()
-        .enumerate()
-        .filter_map(|(slot, sequence)| {
-            let slot = u8::try_from(slot).ok()?;
-            let tuning = match (slot, sequence.thrown) {
-                (_, true) => moves.thrown,
-                (0, false) => basic,
-                (_, false) => moves.strong,
-            };
-            let power = match (base, share(&sequence.abilities[0])) {
-                (Some(base), Some(own)) if slot > 0 => (own / base).clamp(0.5, 4.0),
-                _ => tuning.power,
-            };
-            Some(trove_world::BossMove {
-                slot,
-                weight: sequence.weight,
-                reach: tuning.reach,
-                area: tuning.area,
-                delay: tuning.delay,
-                thrown: sequence.thrown,
-                power,
-            })
-        })
-        .collect()
-}
-
-/// The numbers of a behaviour definition (0xDE f0) that is `shooterBasic`; `None` for any other.
-fn shooter(behaviour: &Val) -> Option<ShooterBasic> {
-    let Val::Obj(definition) = behaviour else {
-        return None;
-    };
-    let named = matches!(definition.get(0, 0), Some(Val::Str(name)) if name.eq_ignore_ascii_case("shooterBasic"));
-    let Some(Val::Obj(numbers)) = definition.get(0, 1).filter(|_| named) else {
-        return None;
-    };
-    let float = |num| match numbers.get(0, num) {
-        Some(Val::F32(value)) => Some(*value),
-        _ => None,
-    };
-    let give_up = match numbers.get(0, 2) {
-        Some(Val::F64(value)) => *value,
-        _ => ShooterBasic::FIREFLY.give_up,
-    };
-    Some(ShooterBasic {
-        keep_away: float(0).unwrap_or(ShooterBasic::FIREFLY.keep_away),
-        range: float(1).unwrap_or(ShooterBasic::FIREFLY.range),
-        give_up,
-        back_away: float(3).unwrap_or(ShooterBasic::FIREFLY.back_away),
-    })
-}
-
 /// The mobs of the data's roster, each with what its birth needs of its prefab or the reason it
 /// cannot be born (module docs).
 #[derive(Debug, Clone)]
@@ -581,28 +365,24 @@ pub struct MobCatalog {
 }
 
 impl MobCatalog {
-    /// Reads the prefab `prefabs/<prefab>.binfab` of every mob of `data`'s roster from `install`
-    /// and keeps what its birth needs, or refuses it: a prefab that is missing, does not read, is
-    /// not a creature's, lacks a component the birth writes over or holds other counts than
-    /// [`MOB_SLOTS`] ability slots and [`MOB_STATS`] stats.
+    /// What the birth of every mob of `data`'s roster needs of its prefab in `prefabs`, or why it
+    /// cannot be born: a prefab that is missing, does not read, is not a creature's, lacks a
+    /// component the birth writes over or holds other counts than [`MOB_SLOTS`] ability slots and
+    /// [`MOB_STATS`] stats.
     #[must_use]
-    pub fn load(install: &Install, data: &Arc<Data>) -> Self {
+    pub fn of(prefabs: &Prefabs, data: &Arc<Data>) -> Self {
         let mobs = data
             .roster()
             .map(|(id, mob)| {
                 let path = prefab_path(mob);
-                let prefab = match install.read(&path) {
-                    Ok(bytes) => MobPrefab::read(&path, &bytes).map(|mut prefab| {
-                        for sequence in &mut prefab.sequences {
-                            sequence.thrown = throws(install, &sequence.abilities[0]);
-                        }
-                        prefab
-                    }),
-                    Err(trove_content::Error::NotFound(_)) => Err(MobRefusal::Missing { path }),
-                    Err(error) => Err(MobRefusal::Unreadable {
-                        path,
-                        why: error.to_string(),
-                    }),
+                let key = prefab_key(&mob.prefab);
+                let prefab = match prefabs.get(&key) {
+                    Some(prefab) => MobPrefab::of(&path, prefab),
+                    None if prefabs.unreadable().any(|unreadable| unreadable == key) => {
+                        let why = "it is not an entity prefab".to_owned();
+                        Err(MobRefusal::Unreadable { path, why })
+                    }
+                    None => Err(MobRefusal::Missing { path }),
                 };
                 (id, prefab)
             })
@@ -611,36 +391,6 @@ impl MobCatalog {
             data: Arc::clone(data),
             mobs,
         }
-    }
-
-    /// What each mob that can be born is beyond its tier, by its name
-    /// (`trove_world::WorldContent::mob_kinds`): its attack ([`attack_of`]), its body and, for a
-    /// prefab with more than one ability sequence, a boss's moves ([`boss_moves`]).
-    #[must_use]
-    pub fn kinds(
-        &self,
-        attacks: &trove_content::tables::BlockAttacks,
-    ) -> BTreeMap<String, trove_world::MobKind> {
-        self.mobs
-            .iter()
-            .filter_map(|(id, prefab)| {
-                let (mob, prefab) = (self.data.mob(*id), prefab.as_ref().ok()?);
-                let moves = if prefab.sequences.len() > 1 {
-                    boss_moves(&prefab.sequences, attacks, &self.data)
-                } else {
-                    Vec::new()
-                };
-                Some((
-                    mob.name.clone(),
-                    trove_world::MobKind {
-                        attack: attack_of(mob, prefab),
-                        bounds: prefab.bounds,
-                        gravity: prefab.gravity,
-                        moves,
-                    },
-                ))
-            })
-            .collect()
     }
 
     /// The ability of slot `slot` of `mob`'s prefab: its sequence's first (`trove_world::BossMove`).
@@ -660,7 +410,7 @@ impl MobCatalog {
         let data = Arc::clone(Data::builtin());
         let mobs = data
             .roster()
-            .map(|(id, mob)| (id, Ok(MobPrefab::observed(mob))))
+            .map(|(id, _)| (id, Ok(MobPrefab::OBSERVED)))
             .collect();
         Self { data, mobs }
     }
@@ -767,23 +517,6 @@ impl MobCatalog {
     }
 }
 
-/// Whether the ability prefab `ability` (below `prefabs/`) throws or shoots: it holds a thrower
-/// (0x72), a shooter (0xBA) or a projectile (0xAE) (FACT, the install: `abilities/NPC/spike_bomb`
-/// holds 0x72, the melee abilities 0x6C).
-fn throws(install: &Install, ability: &str) -> bool {
-    install
-        .read(&format!("prefabs/{ability}.binfab"))
-        .ok()
-        .and_then(|data| {
-            binfab::parse_entity(&data).ok().map(|entity| {
-                [0x72, 0xBA, 0xAE]
-                    .iter()
-                    .any(|&wire| entity.component(wire).is_some())
-            })
-        })
-        .unwrap_or(false)
-}
-
 /// A mob's prefab in the install: `prefabs/<prefab>.binfab` (OBSERVED for every asset path of
 /// S1's spawns, docs/research/s7-mob-assets.md section 1.1).
 fn prefab_path(mob: &Mob) -> String {
@@ -816,13 +549,28 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    use trove_content::binfab::Value;
+    use trove_content::Install;
+    use trove_content::binfab::{self, Value};
+    use trove_content::tables::Behaviour;
     use trove_content::varint::{write_uleb, zigzag};
-    use trove_entity::{Change, EntityBuilder, Patch, UpdateView};
+    use trove_entity::{Change, ComponentView, EntityBuilder, Patch, UpdateView};
 
     use super::*;
     use crate::reading;
     use crate::world::content::spawns::{self, SpawnTemplates};
+
+    impl MobPrefab {
+        /// [`MobPrefab::of`] the prefab `data`, read as the table reads it.
+        fn read(path: &str, data: &[u8]) -> Result<Self, MobRefusal> {
+            let unreadable = |why: String| MobRefusal::Unreadable {
+                path: path.to_owned(),
+                why,
+            };
+            binfab::parse_entity(data).map_err(|failure| unreadable(failure.to_string()))?;
+            let prefab = Prefab::read(path, data).ok_or_else(|| unreadable(String::new()))?;
+            MobPrefab::of(path, &prefab)
+        }
+    }
 
     fn mob(name: &str) -> MobId {
         Data::builtin().find(name).unwrap()
@@ -973,11 +721,6 @@ mod tests {
             })
             .collect();
         assert_eq!(names[1], (2, Some(Val::Str("shootattack".into()))));
-        // The synthetic catalog gives it the firefly's behaviour numbers.
-        assert_eq!(
-            catalog.prefab(firefly).unwrap().shooter,
-            Some(ShooterBasic::FIREFLY)
-        );
     }
 
     #[test]
@@ -1297,10 +1040,8 @@ mod tests {
         assert_eq!(catalog.refused().count(), 0);
         assert_eq!(catalog.prefab(mob("hoppet")), Ok(MobPrefab::OBSERVED));
 
-        // An install without the prefabs refuses every mob, by its prefab's path.
-        let empty = tempfile::tempdir().unwrap();
-        let install = Install::open(empty.path()).unwrap();
-        let catalog = MobCatalog::load(&install, Data::builtin());
+        // A table without the prefabs refuses every mob, by its prefab's path.
+        let catalog = MobCatalog::of(&Prefabs::default(), Data::builtin());
         assert_eq!(catalog.spawnable().count(), 0);
         let refused: Vec<(&str, MobRefusal)> = catalog
             .refused()
@@ -1340,10 +1081,19 @@ mod tests {
         Some(Install::open(root).expect("the install opens"))
     }
 
+    /// The catalog of the install's world content, and that content.
+    fn catalog(install: &Install) -> (MobCatalog, trove_world::WorldContent) {
+        let content = trove_world::WorldContent::from_install(install, "en").unwrap();
+        (MobCatalog::of(&content.prefabs, &content.data), content)
+    }
+
     #[test]
     fn the_install_holds_a_prefab_for_every_mob() {
+        use trove_content::tables::Behaviour;
+        use trove_world::mobs::{FIREFLY_SHOT_SPEED, MOB_BOUNDS, MOB_GRAVITY};
+        use trove_world::{MobAttack, Ranged, ShooterBasic};
         let Some(install) = install() else { return };
-        let catalog = MobCatalog::load(&install, Data::builtin());
+        let (catalog, content) = catalog(&install);
         let refused: Vec<String> = catalog
             .refused()
             .map(|(mob, refusal)| format!("{}: {refusal}", mob.name))
@@ -1361,7 +1111,20 @@ mod tests {
                     team: protocol::MOB_TEAM,
                     ..prefab
                 }),
-                Ok(MobPrefab::observed(mob)),
+                Ok(MobPrefab::OBSERVED),
+                "{}",
+                mob.name
+            );
+            // Its body, reach and attack, its kind's: the defaults' (meleeBasic's f1 is the
+            // constructor's 2 in every prefab that has one), the firefly's from afar.
+            let kind = &content.mob_kinds[&id];
+            let attack = mob.shot.as_ref().map_or(MobAttack::Melee, |shot| {
+                MobAttack::Ranged(Ranged::of(shot, &ShooterBasic::FIREFLY, FIREFLY_SHOT_SPEED))
+            });
+            let body = (MOB_BOUNDS, MOB_GRAVITY, Behaviour::DEFAULT.reach, attack);
+            assert_eq!(
+                (kind.bounds, kind.gravity, kind.reach, kind.attack),
+                body,
                 "{}",
                 mob.name
             );
@@ -1410,10 +1173,146 @@ mod tests {
         }
     }
 
+    /// The strings of a list the schema reads.
+    fn texts(value: Option<Val>) -> Vec<String> {
+        let Some(Val::List(items)) = value else {
+            return Vec::new();
+        };
+        let text = |item: Val| {
+            if let Val::Str(text) = item {
+                Some(text)
+            } else {
+                None
+            }
+        };
+        items.into_iter().filter_map(text).collect()
+    }
+
+    /// A brain's sequences as the schema reads them: each one's abilities and weight.
+    fn schema_sequences(value: Option<Val>) -> Vec<(Vec<String>, u32)> {
+        let Some(Val::List(items)) = value else {
+            return Vec::new();
+        };
+        let sequence = |item: Val| {
+            let Val::Obj(sequence) = item else {
+                return None;
+            };
+            let weight = match sequence.get(0, 2) {
+                Some(Val::Int(weight)) => u32::try_from(*weight).unwrap_or(0),
+                _ => 1,
+            };
+            Some((texts(sequence.get(0, 0).cloned()), weight))
+        };
+        items.into_iter().filter_map(sequence).collect()
+    }
+
+    /// A behaviour as the schema reads it: its class and numbers. The schema knows no field of a
+    /// polymorphic class, so it has no default for a number left out: that one is the
+    /// constructor's on both sides, and the test pins the numbers a prefab holds. It reads f2's
+    /// double as its eight bytes.
+    fn schema_behaviour(value: Option<Val>) -> Option<(String, f32, f32, f64, f32)> {
+        let Some(Val::Obj(definition)) = value else {
+            return None;
+        };
+        let numbers = match definition.get(0, 1) {
+            Some(Val::Obj(numbers)) => numbers.clone(),
+            _ => Obj::new(),
+        };
+        let float = |num, or| match numbers.get(0, num) {
+            Some(Val::F32(value)) => *value,
+            _ => or,
+        };
+        let give_up = match numbers.get(0, 2) {
+            Some(Val::I64(bits)) => f64::from_bits(bits.cast_unsigned()),
+            _ => Behaviour::DEFAULT.give_up,
+        };
+        let class = match definition.get(0, 0) {
+            Some(Val::Str(class)) => class.clone(),
+            _ => String::new(),
+        };
+        let default = Behaviour::DEFAULT;
+        let (near, reach) = (float(0, default.near), float(1, default.reach));
+        Some((class, near, reach, give_up, float(3, default.back_away)))
+    }
+
+    /// Plan test 2 (docs/ecs-plan.md): the one prefab reader reads the roster's prefabs and the
+    /// dungeon chest as the component schema does, and a prefab that leaves the fields out reads
+    /// the schema's defaults. Counts only.
+    #[test]
+    fn the_prefab_reader_reads_the_roster_and_the_chest_as_the_schema_does() {
+        let schema = trove_entity::Schema::get();
+        let default = |wire, num| schema.component(wire)?.field(0, num)?.default_val();
+        let mut empty = EntityBuilder::new(CREATURE_KIND, 0);
+        for wire in [
+            wires::HEALTH,
+            wires::RIGID_BODY,
+            wires::TEAM,
+            wires::TRANSFORM,
+        ] {
+            empty.push(&Body::new(wire).unwrap());
+        }
+        let prefab = Prefab::read("npc/zq_empty", &empty.assemble()).unwrap();
+        let body = prefab.rigid_body.unwrap();
+        for (ours, wire, num) in [
+            (prefab.health.map(Val::F64), wires::HEALTH, 22),
+            (prefab.team.map(Val::I64), wires::TEAM, 1),
+            (prefab.gravity.map(Val::F32), wires::TRANSFORM, 3),
+            (Some(Val::Int(body.mask)), wires::RIGID_BODY, 11),
+            (Some(Val::Int(body.group)), wires::RIGID_BODY, 12),
+        ] {
+            assert_eq!(ours, default(wire, num), "{wire:#x} f{num}");
+        }
+        let Some(install) = install() else { return };
+        let data = Data::builtin();
+        let chest = trove_world::dungeon_runs::Prop::Chest(trove_world::worlds::Biome::Sea);
+        let roster = data.roster().map(|(_, mob)| mob.prefab.as_str());
+        let paths: Vec<&str> = roster.chain([data.prop_prefab(chest)]).collect();
+        for path in &paths {
+            let bytes = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+            let prefab = Prefab::read(path, &bytes).unwrap();
+            let entity = binfab::parse_entity(&bytes).unwrap();
+            // What the schema reads, or its default for a field the component leaves out.
+            let read = |wire, num| {
+                let view = ComponentView::parse(wire, entity.component(wire)?).ok()?;
+                view.field(num).or_else(|| default(wire, num))
+            };
+            let stats = (prefab.stats.as_ref())
+                .map(|stats| Val::List(stats.iter().map(|stat| Val::F32(*stat)).collect()));
+            let bounds = prefab.bounds.map(|bounds| Val::Floats(bounds.to_vec()));
+            let body = (prefab.rigid_body).map(|body| (Val::Int(body.mask), Val::Int(body.group)));
+            let slots = match read(wires::ABILITY_SLOTS, 0) {
+                Some(Val::List(slots)) => Some(slots.len()),
+                _ => None,
+            };
+            let tags = [texts(read(wires::TAGS, 0)), texts(read(wires::TAGS, 1))].concat();
+            let sequences: Vec<(Vec<String>, u32)> = (prefab.sequences.iter())
+                .map(|sequence| (sequence.abilities.clone(), sequence.weight))
+                .collect();
+            let behaviour = (prefab.behaviour.as_ref())
+                .map(|b| (b.class.clone(), b.near, b.reach, b.give_up, b.back_away));
+            let (health, team) = (prefab.health.map(Val::F64), prefab.team.map(Val::I64));
+            assert_eq!(health, read(wires::HEALTH, 22), "{path}: health");
+            assert_eq!(team, read(wires::TEAM, 1), "{path}: team");
+            assert_eq!(stats, read(wires::STATS, 0), "{path}: stats");
+            assert_eq!(bounds, read(0x2A, 0), "{path}: bounds");
+            let gravity = prefab.gravity.map(Val::F32);
+            assert_eq!(gravity, read(wires::TRANSFORM, 3), "{path}: gravity");
+            let theirs = read(wires::RIGID_BODY, 11).zip(read(wires::RIGID_BODY, 12));
+            assert_eq!(body, theirs, "{path}: rigid body");
+            assert_eq!(prefab.slots, slots, "{path}: slots");
+            assert_eq!(prefab.tags, tags, "{path}: tags");
+            let theirs = schema_sequences(read(wires::AI, 19));
+            assert_eq!(sequences, theirs, "{path}: sequences");
+            let theirs = schema_behaviour(read(wires::BEHAVIOUR_HOST, 0));
+            assert_eq!(behaviour, theirs, "{path}: behaviour");
+        }
+        eprintln!("{} prefabs, 10 fields each read alike", paths.len());
+    }
+
     #[test]
     fn every_mob_of_the_table_is_born_on_the_mobs_team() {
         let Some(install) = install() else { return };
-        let catalog = MobCatalog::load(&install, Data::builtin());
+        let (catalog, _) = catalog(&install);
         let mut census: BTreeMap<i64, usize> = BTreeMap::new();
         let mut given = Vec::new();
         for (id, mob) in Data::builtin().roster() {
@@ -1633,7 +1532,7 @@ mod tests {
         eprintln!("spawn templates: {}", templates.summary());
         let catalog = match install() {
             Some(install) => {
-                let catalog = MobCatalog::load(&install, Data::builtin());
+                let (catalog, _) = catalog(&install);
                 eprintln!(
                     "mob catalog: from the install, {} of {} mobs",
                     catalog.spawnable().count(),
@@ -1786,6 +1685,7 @@ mod tests {
 mod boss_tests {
     use super::*;
     use std::path::PathBuf;
+    use trove_content::Install;
 
     fn install() -> Option<Install> {
         let root = PathBuf::from(std::env::var_os("TROVE_INSTALL")?);
@@ -1800,9 +1700,13 @@ mod boss_tests {
             eprintln!("TROVE_INSTALL is not set or not an install: skipped");
             return;
         };
-        let catalog = MobCatalog::load(&install, Data::builtin());
-        let attacks = trove_content::tables::BlockAttacks::load(&install).unwrap();
-        let kinds = catalog.kinds(&attacks);
+        let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+        let catalog = MobCatalog::of(&content.prefabs, &content.data);
+        let data = Data::builtin();
+        let kinds: std::collections::BTreeMap<&str, &trove_world::MobKind> = (content.mob_kinds)
+            .iter()
+            .map(|(id, kind)| (data.mob(*id).name.as_str(), kind))
+            .collect();
         // The Death Knight (FACT, its prefab): the basic attack (5), slam, wind-up punch and spike
         // bomb (1 each); the last one thrown.
         let knight = &kinds["boss_highlands"];

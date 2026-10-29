@@ -1,10 +1,10 @@
 //! An instance's ability entities: its players' bullets and what the abilities spawn, icicles,
 //! explosions and impact entities, flown, swept, hit and removed at the tick. Only the authority
-//! spawns impact entities and lands hits (FACT), so [`AbilityEntities`] is troved's copy of what it
-//! holds, one per instance, with ids from the registry's counter ([`crate::EntityIds`]). The
-//! target finder of 0x1B0 is [`finder`].
+//! spawns impact entities and lands hits (FACT), so the sim's entity stores (`entities.rs`) are
+//! troved's copy of what it holds, one per instance, with ids from the registry's counter
+//! ([`crate::EntityIds`]). The target finder of 0x1B0 is [`finder`].
 //!
-//! An entity is born from a prefab of [`trove_content::tables::Effects`], and its components say
+//! An entity is born from a prefab of [`trove_content::tables::Prefabs`], and its components say
 //! what it does. A 0xAE projectile flies under its gravity, swept in 1/30 s steps up to a tick
 //! ahead. A mask bit beside bit 0 lets it meet the bodies of hostile live entities (an upright
 //! column; ours), and bit 0 the blocks. At the first contact it stops, hits every body it met in
@@ -22,12 +22,11 @@
 //! item entities). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
-//! on the hostile live entities: a player chain's mobs, and its other players in a PvP world, or a
-//! mob chain's players. The caster deals it, or the stats the entity inherited ([`InheritedStats`])
-//! when the caster is neither a player nor a mob. Its f16 goes on the target with a projectile's
-//! id + 1 as source (OBSERVED), even when it is of type −1 and lands nothing (`NEVER_APPLIED`). A
-//! kill gives the caster's player a strike's experience. Not run: knockback, hits on blocks, f20
-//! and hit invincibility.
+//! on the live entities hostile to its chain's root (`View::hostile`). The caster deals it, or the
+//! stats the entity inherited ([`InheritedStats`]) when the caster is neither a player nor a mob.
+//! Its f16 goes on the target with a projectile's id + 1 as source (OBSERVED), even when it is of
+//! type −1 and lands nothing (`NEVER_APPLIED`). A kill gives the caster's player a strike's
+//! experience. Not run: knockback, hits on blocks, f20 and hit invincibility.
 //!
 //! The entities' part of the tick comes after the mobs'. Each entity, in id order, is gone when it
 //! stopped, ran out its time, or would never go and its caster has; else it flies or explodes. A
@@ -45,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    DamageParameters, EffectDetail, EffectPrefab, INLINE_EFFECT_CLASSES, UseKind, prefab_key,
+    DamageParameters, EffectDetail, INLINE_EFFECT_CLASSES, Prefab, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -54,8 +53,9 @@ use crate::combat::{
 };
 use crate::content::WorldContent;
 use crate::effects::{SERVER_ONLY, SpawnRequest, Via, team_of};
+use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
-use crate::instance::{Dealer, HitPath, Instance, Player, preferred_type};
+use crate::instance::{Dealer, HitPath, Player, Sim, preferred_type};
 use crate::mobs::Mob;
 use crate::motion::{Blocks, Terrain};
 use crate::stats::STAT_COUNT;
@@ -118,91 +118,9 @@ pub(crate) const BLOCK_SAMPLE: f32 = 0.25;
 /// 170 blocks/s is 5.7 blocks, which 24 halvings take below a millionth of a block).
 pub(crate) const SEARCH_HALVINGS: u32 = 24;
 
-/// An instance's bullets and ability entities (module docs), with when each player last fired.
-#[derive(Clone, Debug, Default)]
-pub struct AbilityEntities {
-    pub(crate) entities: BTreeMap<EntityId, AbilityEntity>,
-    /// When the Shot of each player's last bullet arrived (`FIRE_SPACING`).
-    pub(crate) last_fired: BTreeMap<EntityId, Instant>,
-}
-
-impl AbilityEntities {
-    /// Every entity, in id order.
-    pub fn iter(&self) -> impl Iterator<Item = &AbilityEntity> {
-        self.entities.values()
-    }
-
-    /// The entity of id `id`.
-    #[must_use]
-    pub fn get(&self, id: EntityId) -> Option<&AbilityEntity> {
-        self.entities.get(&id)
-    }
-
-    /// How many it holds.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entities.len()
-    }
-
-    /// Whether it holds none.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entities.is_empty()
-    }
-}
-
-/// One bullet or ability entity (module docs).
-#[derive(Clone, Debug, PartialEq)]
-pub struct AbilityEntity {
-    /// Its id, the registry's counter's.
-    pub id: EntityId,
-    /// Its prefab ([`prefab_key`]).
-    pub prefab: String,
-    /// The entity that cast it, 0x0C f0: a bullet's owner.
-    pub caster: EntityId,
-    /// The entity it came from, 0x0C f2: a 0x11A's holder.
-    pub parent: Option<EntityId>,
-    /// Its team.
-    pub team: i64,
-    /// Where it is as of the last tick, or where it stopped.
-    pub position: [f32; 3],
-    /// Its facing (0 faces +z, growing towards +x), when it has one.
-    pub yaw: Option<f32>,
-    /// Its birth, on the instance's clock.
-    pub spawned: Instant,
-    /// What it does at the tick.
-    pub body: Body,
-    /// When its timed removal (0x142) falls.
-    pub remove_at: Option<Instant>,
-    /// Where it stopped or spent itself: it is gone at the next tick.
-    pub gone: Option<[f32; 3]>,
-    /// A fired bullet's draw, field 7.
-    pub draw: Option<u64>,
-    /// The stats it took from its caster.
-    pub inherited: Option<InheritedStats>,
-    /// The players told of its birth.
-    pub(crate) told: Vec<SessionId>,
-    /// Whether it was made an effect holder (0x140).
-    pub(crate) holds_effects: bool,
-}
-
-/// What an ability entity does at the tick (module docs).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Body {
-    /// A projectile (0xAE).
-    Flying(Flight),
-    /// An explosion (0xB2); `spent` once it has hit.
-    Blast {
-        /// Whether it has hit.
-        spent: bool,
-    },
-    /// Neither: it waits for its timed removal.
-    Still,
-}
-
 /// A projectile's flight (module docs).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Flight {
+pub(crate) struct Flight {
     /// Where it was born.
     pub origin: [f32; 3],
     /// Its velocity at its birth, in blocks per second.
@@ -416,14 +334,13 @@ impl EntitySpawn {
     }
 }
 
-/// The parts of an instance the ability entities read (`Instance::entity_view`).
+/// The parts of an instance the ability entities read (`Sim::entity_view`).
 pub(crate) struct View<'a> {
-    pub(crate) entities: &'a AbilityEntities,
+    pub(crate) ents: &'a Entities,
     pub(crate) players: &'a BTreeMap<SessionId, Player>,
     pub(crate) mobs: &'a [Mob],
     pub(crate) content: &'a WorldContent,
     pub(crate) pvp: bool,
-    pub(crate) blocks: Blocks<'a>,
 }
 
 /// An entity a hit, an explosion or the finder may take (module docs).
@@ -461,15 +378,26 @@ enum Side {
     Mobs,
 }
 
-impl View<'_> {
+impl<'a> View<'a> {
+    /// E6's adapter for the mobs, which E7 puts on the stores: the mob `id`, dead or not, until its
+    /// removal.
+    fn mob(&self, id: EntityId) -> Option<&'a Mob> {
+        self.mobs.iter().find(|mob| mob.view.entity == id)
+    }
+
+    /// E6's adapter for the players, which E8 puts on the stores: the player `id`.
+    fn player(&self, id: EntityId) -> Option<&'a Player> {
+        self.players.values().find(|player| player.entity == id)
+    }
+
     /// The player or mob that cast `entity`'s chain: an ability entity's caster, followed back
     /// through the entities that cast entities; `entity` itself for any other (module docs).
     fn owner_of(&self, entity: EntityId) -> EntityId {
         let mut owner = entity;
         // At most one hop an entity, against a chain that loops.
         for _ in 0..=MAX_ENTITIES {
-            match self.entities.get(owner) {
-                Some(found) if found.caster != owner => owner = found.caster,
+            match self.ents.owner.get(&owner) {
+                Some(&caster) if caster != owner => owner = caster,
                 _ => break,
             }
         }
@@ -478,112 +406,111 @@ impl View<'_> {
 
     /// Whether `entity` is a player, a mob (dead or not) or an ability entity of the instance.
     fn present(&self, entity: EntityId) -> bool {
-        self.players.values().any(|player| player.entity == entity)
-            || self.mobs.iter().any(|mob| mob.view.entity == entity)
-            || self.entities.get(entity).is_some()
+        self.player(entity).is_some()
+            || self.mob(entity).is_some()
+            || self.ents.spawned.contains_key(&entity)
     }
 
     /// The side of `owner`, a player or a mob: the mobs' for a mob, else the players'.
     fn side(&self, owner: EntityId) -> Side {
-        if self.mobs.iter().any(|mob| mob.view.entity == owner) {
+        if self.mob(owner).is_some() {
             Side::Mobs
         } else {
             Side::Players
         }
     }
 
+    /// Whether what `caster` casts hurts `target` (docs/ecs-plan.md decision 3, still open): by
+    /// the side of its chain's root, never by team, since every player is team 1. A mob's chain
+    /// hurts players, a player's chain hurts mobs, and players only in a PvP world.
+    fn hostile(&self, caster: EntityId, target: EntityId) -> bool {
+        match (self.side(self.owner_of(caster)), self.side(target)) {
+            // A mob hurts no mob.
+            (Side::Mobs, Side::Mobs) => false,
+            (Side::Players, Side::Players) => self.pvp,
+            _ => true,
+        }
+    }
+
     /// Where `entity`, a player, a mob or an ability entity of the instance, is at `now`.
     pub(crate) fn position(&self, entity: EntityId, now: Instant) -> Option<[f32; 3]> {
-        if let Some(player) = self.players.values().find(|player| player.entity == entity) {
+        if let Some(player) = self.player(entity) {
             return Some(player.position.to_array());
         }
-        if let Some(mob) = self.mobs.iter().find(|mob| mob.view.entity == entity) {
+        if let Some(mob) = self.mob(entity) {
             return Some(mob.brain.position(now));
         }
-        self.entities.get(entity).map(|found| found.position)
+        self.ents.place.get(&entity).map(|place| place.at)
     }
 
     /// Which way `entity` faces, when it does.
     pub(crate) fn yaw(&self, entity: EntityId) -> Option<f32> {
-        if let Some(player) = self.players.values().find(|player| player.entity == entity) {
+        if let Some(player) = self.player(entity) {
             return Some(player.rotation.yaw);
         }
-        if let Some(mob) = self.mobs.iter().find(|mob| mob.view.entity == entity) {
+        if let Some(mob) = self.mob(entity) {
             return Some(mob.brain.yaw());
         }
-        self.entities.get(entity).and_then(|found| found.yaw)
+        self.ents.place.get(&entity).and_then(|place| place.yaw)
     }
 
     /// The stats `entity` hits with: a player's sheet, a mob's seed's (module docs).
     fn stats_of(&self, entity: EntityId) -> Option<CombatStats> {
-        if let Some(player) = self.players.values().find(|player| player.entity == entity) {
+        if let Some(player) = self.player(entity) {
             return Some(CombatStats::of(&player.stats));
         }
-        self.mobs
-            .iter()
-            .find(|mob| mob.view.entity == entity)
-            .map(|mob| mob.stats)
+        self.mob(entity).map(|mob| mob.stats)
     }
 
     /// The live entities `caster` may take at `now` (module docs): the live mobs, in spawn order,
     /// then the players alive and done loading, in session order, never the caster or the one that
-    /// cast its chain, each marked hostile to its side, on its side, and hurtable by it.
+    /// cast its chain, each marked hostile to it ([`View::hostile`]), else on its side, and
+    /// hurtable when hostile.
     pub(crate) fn targets(&self, caster: EntityId, now: Instant) -> Vec<Target> {
         let owner = self.owner_of(caster);
-        let side = self.side(owner);
         let other = |entity: EntityId| entity != caster && entity != owner;
+        let target = |entity: EntityId, feet: [f32; 3], who: Who| {
+            // Asked of the root, found once above: its chain is the caster's.
+            let hostile = self.hostile(owner, entity);
+            Target {
+                entity,
+                feet,
+                hostile,
+                friendly: !hostile,
+                hurtable: hostile,
+                who,
+            }
+        };
         let mobs = self
             .mobs
             .iter()
             .filter(|mob| mob.remove_at.is_none() && !mob.brain.dead())
             .filter(|mob| other(mob.view.entity))
-            .map(|mob| Target {
-                entity: mob.view.entity,
-                feet: mob.brain.position(now),
-                hostile: side == Side::Players,
-                friendly: side == Side::Mobs,
-                // A mob hurts no mob.
-                hurtable: side == Side::Players,
-                who: Who::Mob,
-            });
+            .map(|mob| target(mob.view.entity, mob.brain.position(now), Who::Mob));
         let players = self
             .players
             .iter()
             .filter(|(_, player)| player.in_play() && other(player.entity))
             .map(|(&session, player)| {
-                let hostile = side == Side::Mobs || self.pvp;
-                Target {
-                    entity: player.entity,
-                    feet: player.position.to_array(),
-                    hostile,
-                    friendly: !hostile,
-                    hurtable: hostile,
-                    who: Who::Player(session),
-                }
+                let feet = player.position.to_array();
+                target(player.entity, feet, Who::Player(session))
             });
         mobs.chain(players).collect()
     }
 }
 
-impl Instance {
-    /// The instance's bullets and ability entities ([`crate::ability_entities`]).
-    #[must_use]
-    pub fn ability_entities(&self) -> &AbilityEntities {
-        self.entity_view().entities
-    }
-
+impl Sim {
     /// Fires at `now` the bullet of `fire`, a player's shot that the interaction let through
-    /// (module docs): its [`WorldEvent::BulletFired`] to every player present, then
+    /// (module docs), over `blocks`: its [`WorldEvent::BulletFired`] to every player present, then
     /// what its first sweep hits; nothing when it does not fire. The interactions' hand-off calls
     /// it for each shot ([`crate::abilities`]).
-    pub(crate) fn fire(&mut self, fire: Fire, now: Instant) -> Vec<Outgoing> {
+    pub(crate) fn fire(&mut self, blocks: &Blocks, fire: Fire, now: Instant) -> Vec<Outgoing> {
         let Some(shot) = self.aim_shot(&fire) else {
             return Vec::new();
         };
-        self.entities_mut()
-            .last_fired
-            .insert(fire.owner, fire.arrived);
+        self.last_fired.insert(fire.owner, fire.arrived);
         self.spawn_at(
+            blocks,
             EntitySpawn {
                 draw: Some(fire.draw),
                 ..shot
@@ -605,7 +532,7 @@ impl Instance {
         } = fire;
         let (owner, origin, direction) = (*owner, *origin, *direction);
         let view = self.entity_view();
-        let Some(player) = view.players.values().find(|player| player.entity == owner) else {
+        let Some(player) = view.player(owner) else {
             debug!(owner = %owner, "a shot of no player here; no bullet");
             return None;
         };
@@ -613,8 +540,7 @@ impl Instance {
             debug!(owner = %owner, "a dead player's shot; no bullet");
             return None;
         }
-        if view
-            .entities
+        if self
             .last_fired
             .get(&owner)
             .is_some_and(|last| arrived.saturating_duration_since(*last) < FIRE_SPACING)
@@ -634,7 +560,7 @@ impl Instance {
         let Some(prefab) = shooter
             .bullets
             .first()
-            .and_then(|bullet| view.content.effects.get(bullet))
+            .and_then(|bullet| view.content.prefabs.get(bullet))
             .filter(|prefab| prefab.projectile.is_some())
         else {
             debug!(owner = %owner, "a shooter's bullet the content does not hold; no bullet");
@@ -663,100 +589,77 @@ impl Instance {
         })
     }
 
-    /// Spawns the one ability entity `spawn` sets at `now` (module docs; step 9's summon): what the
-    /// players are told of its birth, of what its birth applied and spawned, and of what its first
-    /// sweep hits.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a summon's icicle, docs/abilities-plan.md step 9")
-    )]
-    pub(crate) fn spawn_entity(&mut self, spawn: EntitySpawn, now: Instant) -> Vec<Outgoing> {
-        self.spawn_at(spawn, now, 0)
-    }
-
-    /// Runs the spawns of 0x11A effects an apply or a landing asked for at `now` (module docs):
-    /// what the players are told of each birth.
-    pub(crate) fn run_spawns(&mut self, spawns: Vec<SpawnRequest>, now: Instant) -> Vec<Outgoing> {
-        self.run_spawns_at(spawns, now, 0)
-    }
-
-    /// Applies the effect `prefab` to `holder` as [`crate::effects`]' apply does at `now`, then
-    /// runs the spawns it asked for: what the players are told of both.
-    pub(crate) fn apply_effect(
+    /// Runs the spawns of 0x11A effects an apply or a landing asked for at `now` over `blocks`
+    /// (module docs): what the players are told of each birth.
+    pub(crate) fn run_spawns(
         &mut self,
-        who: (EntityId, EntityId, Option<i64>),
-        prefab: &str,
-        via: Via,
+        blocks: &Blocks,
+        spawns: Vec<SpawnRequest>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        self.apply_effect_at(who, prefab, via, now, 0)
+        self.run_spawns_at(blocks, spawns, now, 0)
     }
 
     /// Removes, each told gone, the bullets and ability entities `owner` cast: its leave
     /// (module docs).
     pub(crate) fn drop_ability_entities_of(&mut self, owner: EntityId) -> Vec<Outgoing> {
-        let entities = self.entities_mut();
-        entities.last_fired.remove(&owner);
-        let theirs: Vec<(EntityId, [f32; 3])> = entities
+        self.last_fired.remove(&owner);
+        let theirs: Vec<EntityId> = self
+            .ents
+            .owner
             .iter()
-            .filter(|entity| entity.caster == owner)
-            .map(|entity| (entity.id, entity.gone.unwrap_or(entity.position)))
+            .filter(|&(_, &caster)| caster == owner)
+            .map(|(&id, _)| id)
             .collect();
         let mut events = Vec::new();
-        for (id, at) in theirs {
-            events.extend(self.remove_entity(id, at));
+        for id in theirs {
+            events.extend(self.despawn(id));
         }
         events
     }
 
-    /// The ability entities' part of the tick at `now` (module docs).
-    pub(crate) fn tick_ability_entities(&mut self, now: Instant) -> Vec<Outgoing> {
-        let ids: Vec<EntityId> = self.ability_entities().entities.keys().copied().collect();
+    /// The ability entities' part of the tick at `now`, over `blocks` (module docs): one pass over
+    /// the entities there were before it, in id order (rule 1 of `entities.rs`).
+    pub(crate) fn flights(&mut self, blocks: &Blocks, now: Instant) -> Vec<Outgoing> {
+        let ids: Vec<EntityId> = self.ents.spawned.keys().copied().collect();
         let mut events = Vec::new();
         for id in ids {
-            events.extend(self.tick_entity(id, now));
+            events.extend(self.step(blocks, id, now));
         }
         events
     }
 
-    /// One entity's part of the tick (module docs): nothing for one born at this tick, whose part
-    /// starts at the next.
-    fn tick_entity(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
-        let Some(entity) = self
-            .ability_entities()
-            .get(id)
-            .filter(|entity| now > entity.spawned)
-        else {
+    /// One entity's part of the tick (module docs), by what it has: nothing for one born at this
+    /// tick, whose part starts at the next, or one already gone.
+    fn step(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let ents = &self.ents;
+        if ents
+            .spawned
+            .get(&id)
+            .is_none_or(|spawned| spawned.born >= now)
+        {
             return Vec::new();
-        };
-        let (gone, due, at) = (
-            entity.gone,
-            entity.remove_at.is_some_and(|at| now > at),
-            entity.position,
-        );
+        }
+        if ents.stopped.contains_key(&id) || ents.lifetime.get(&id).is_some_and(|at| now > *at) {
+            return self.despawn(id);
+        }
         // One that would never go goes with its caster (module docs).
-        let orphaned = matches!(entity.body, Body::Still)
-            && entity.remove_at.is_none()
-            && !self.entity_view().present(entity.caster);
-        let (flies, blasts) = match entity.body {
-            Body::Flying(_) => (true, false),
-            Body::Blast { spent } => (false, !spent),
-            Body::Still => (false, false),
-        };
-        if let Some(stopped) = gone {
-            return self.remove_entity(id, stopped);
-        }
-        if due {
-            return self.remove_entity(id, at);
-        }
-        if orphaned {
+        let still = !ents.projectile.contains_key(&id)
+            && !ents.blast.contains_key(&id)
+            && !ents.lifetime.contains_key(&id);
+        if still
+            && ents
+                .owner
+                .get(&id)
+                .is_some_and(|&caster| !self.entity_view().present(caster))
+        {
             debug!(entity = %id, "an ability entity that never goes lost its caster; removed");
-            return self.remove_entity(id, at);
+            return self.despawn(id);
         }
-        if flies {
-            self.fly(id, now, 0)
-        } else if blasts {
-            self.blast(id, now)
+        if ents.projectile.contains_key(&id) {
+            self.fly(blocks, id, now, 0)
+        } else if ents.blast.get(&id).is_some_and(|blast| !blast.spent) {
+            self.blast(blocks, id, now)
         } else {
             Vec::new()
         }
@@ -764,19 +667,21 @@ impl Instance {
 
     /// A projectile's sweep at `now`, at its birth `depth` spawns deep or at the tick (0)
     /// (module docs).
-    fn fly(&mut self, id: EntityId, now: Instant, depth: u8) -> Vec<Outgoing> {
+    fn fly(&mut self, blocks: &Blocks, id: EntityId, now: Instant, depth: u8) -> Vec<Outgoing> {
         let view = self.entity_view();
-        let Some(entity) = view.entities.get(id) else {
+        let ents = view.ents;
+        let (Some(spawned), Some(&caster), Some(flight)) = (
+            ents.spawned.get(&id),
+            ents.owner.get(&id),
+            ents.projectile.get(&id),
+        ) else {
             return Vec::new();
         };
-        let Body::Flying(flight) = &entity.body else {
-            return Vec::new();
-        };
-        let elapsed = now.saturating_duration_since(entity.spawned).as_secs_f32();
+        let elapsed = now.saturating_duration_since(spawned.born).as_secs_f32();
         // The steps that begin before the next tick (module docs).
         let ahead = elapsed + crate::mobs::TICK.as_secs_f32();
         let targets: Vec<Target> = if flight.hits_bodies() {
-            view.targets(entity.caster, now)
+            view.targets(caster, now)
                 .into_iter()
                 .filter(|target| target.hostile)
                 .collect()
@@ -784,30 +689,34 @@ impl Instance {
             Vec::new()
         };
         let mut flight = flight.clone();
-        let stop = flight.sweep(ahead, &targets, &view.blocks);
-        let (caster, prefab, yaw) = (entity.caster, entity.prefab.clone(), entity.yaw);
+        let stop = flight.sweep(ahead, &targets, blocks);
+        let prefab = spawned.prefab.clone();
+        let yaw = ents.place.get(&id).and_then(|place| place.yaw);
         let expired = stop.is_none() && elapsed > flight.life;
         let at = match &stop {
             Some(stop) => stop.point,
             None => flight.at(elapsed.min(flight.life)),
         };
-        if let Some(entity) = self.entities_mut().entities.get_mut(&id) {
-            entity.body = Body::Flying(flight);
-            entity.position = at;
-            if stop.is_some() {
-                entity.gone = Some(at);
-            }
+        // Written back before any hit or spawn reads where it is.
+        if let Some(stored) = self.ents.projectile.get_mut(&id) {
+            *stored = flight;
+        }
+        if let Some(place) = self.ents.place.get_mut(&id) {
+            place.at = at;
+        }
+        if stop.is_some() {
+            self.ents.stopped.insert(id, at);
         }
         if expired {
             trace!(entity = %id, "a projectile flew its life out");
-            return self.remove_entity(id, at);
+            return self.despawn(id);
         }
         let Some(stop) = stop else {
             return Vec::new();
         };
         trace!(entity = %id, hits = stop.hits.len(), "a projectile stopped");
-        let content = Arc::clone(self.content());
-        let Some(found) = content.effects.get(&prefab) else {
+        let content = Arc::clone(&self.content);
+        let Some(found) = content.prefabs.get(&prefab) else {
             return Vec::new();
         };
         let mut events = Vec::new();
@@ -815,9 +724,9 @@ impl Instance {
             && !stop.hits.is_empty()
         {
             events.extend(self.hit_targets(
+                blocks,
                 (id, caster, spare_of(id)),
-                &stop.hits,
-                &projectile.hit,
+                (&stop.hits, &projectile.hit),
                 now,
                 depth,
             ));
@@ -828,26 +737,31 @@ impl Instance {
                 inherit: (!impact.stats.is_empty()).then(|| impact.stats.clone()),
                 ..EntitySpawn::new(&impact.prefab, stop.point, caster)
             };
-            events.extend(self.spawn_at(spawn, now, depth + 1));
+            events.extend(self.spawn_at(blocks, spawn, now, depth + 1));
         }
         events
     }
 
     /// An explosion's part of the tick (module docs).
-    fn blast(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
-        let content = Arc::clone(self.content());
+    fn blast(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
         let view = self.entity_view();
-        let Some(entity) = view.entities.get(id) else {
+        let ents = view.ents;
+        let (Some(spawned), Some(&caster), Some(place)) = (
+            ents.spawned.get(&id),
+            ents.owner.get(&id),
+            ents.place.get(&id),
+        ) else {
             return Vec::new();
         };
         let Some(explosion) = content
-            .effects
-            .get(&entity.prefab)
+            .prefabs
+            .get(&spawned.prefab)
             .and_then(|prefab| prefab.explosion.as_ref())
         else {
             return Vec::new();
         };
-        let (caster, at, yaw) = (entity.caster, entity.position, entity.yaw.unwrap_or(0.0));
+        let (at, yaw) = (place.at, place.yaw.unwrap_or(0.0));
         let mut met: Vec<(f32, Target)> = match explosion.shape {
             Some(shape) => {
                 let reach = MeleeReach {
@@ -870,22 +784,28 @@ impl Instance {
         // At most f5; all for one below 0 (ours).
         met.truncate(usize::try_from(explosion.max_targets).unwrap_or(usize::MAX));
         let targets: Vec<Target> = met.into_iter().map(|(_, target)| target).collect();
-        if let Some(entity) = self.entities_mut().entities.get_mut(&id) {
-            entity.body = Body::Blast { spent: true };
-            entity.gone = Some(entity.position);
+        if let Some(blast) = self.ents.blast.get_mut(&id) {
+            blast.spent = true;
         }
+        self.ents.stopped.insert(id, at);
         trace!(entity = %id, hits = targets.len(), "an explosion hit");
-        self.hit_targets((id, caster, None), &targets, &explosion.hit, now, 0)
+        self.hit_targets(
+            blocks,
+            (id, caster, None),
+            (&targets, &explosion.hit),
+            now,
+            0,
+        )
     }
 
     /// The hits of the entity `entity` of `caster`, born `depth` spawns deep (0 at the tick), on
-    /// `targets` with `hit` at `now` (module docs), its effect's source `source`: each
-    /// target's hit, its effect and that effect's spawns, then the kills' experience.
+    /// `targets` with `hit` at `now` over `blocks` (module docs), its effect's source `source`:
+    /// each target's hit, its effect and that effect's spawns, then the kills' experience.
     fn hit_targets(
         &mut self,
+        blocks: &Blocks,
         (entity, caster, source): (EntityId, EntityId, Option<i64>),
-        targets: &[Target],
-        hit: &DamageParameters,
+        (targets, hit): (&[Target], &DamageParameters),
         now: Instant,
         depth: u8,
     ) -> Vec<Outgoing> {
@@ -909,13 +829,10 @@ impl Instance {
                 kills = kills.saturating_add(killed);
             }
             if !hit.on_hit.is_empty() {
-                events.extend(self.apply_effect_at(
-                    (target.entity, caster, source),
-                    &hit.on_hit,
-                    Via::Hit,
-                    now,
-                    depth + 1,
-                ));
+                let applied =
+                    self.apply((target.entity, caster, source), &hit.on_hit, Via::Hit, now);
+                events.extend(applied.events);
+                events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
             }
         }
         if let Some(session) = dealer.session {
@@ -925,7 +842,7 @@ impl Instance {
     }
 
     /// The dealer of the hits of the entity `entity` of `caster` at `now` (module docs):
-    /// a player's or a mob's of the instance ([`Instance::dealer`]) as a shot's. For a caster that
+    /// a player's or a mob's of the instance ([`Sim::dealer`]) as a shot's. For a caster that
     /// is neither, an ability entity or one gone: the stats `entity` inherited, else a mob's
     /// neutral ones (ours), where the caster or else `entity` stands, damage type 4 from the class
     /// of the player its chain leads back to (FACT `FUN_140931d80` asks the attacker and its
@@ -940,15 +857,12 @@ impl Instance {
         }
         let view = self.entity_view();
         let inherited = view
-            .entities
-            .get(entity)
-            .and_then(|found| found.inherited.as_ref())
+            .ents
+            .stats
+            .get(&entity)
             .map(|stats| CombatStats::from_values(*stats.values));
-        let owner = view.owner_of(caster);
         let preferred = view
-            .players
-            .values()
-            .find(|player| player.entity == owner)
+            .player(view.owner_of(caster))
             .map_or(PreferredType::Classless, |player| {
                 preferred_type(view.content, player.class)
             });
@@ -965,33 +879,19 @@ impl Instance {
         }
     }
 
-    /// [`Instance::apply_effect`] `depth` spawns deep.
-    fn apply_effect_at(
-        &mut self,
-        (holder, caster, source): (EntityId, EntityId, Option<i64>),
-        prefab: &str,
-        via: Via,
-        now: Instant,
-        depth: u8,
-    ) -> Vec<Outgoing> {
-        let application = crate::effects::apply(self, holder, caster, source, prefab, via, now);
-        let mut events = application.events;
-        events.extend(self.run_spawns_at(application.spawns, now, depth));
-        events
-    }
-
-    /// Runs `spawns` at `now`, `depth` spawns deep (module docs).
+    /// Runs `spawns` at `now` over `blocks`, `depth` spawns deep (module docs).
     fn run_spawns_at(
         &mut self,
+        blocks: &Blocks,
         spawns: Vec<SpawnRequest>,
         now: Instant,
         depth: u8,
     ) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for request in spawns {
-            let content = Arc::clone(self.content());
+            let content = Arc::clone(&self.content);
             let Some(EffectDetail::Spawn(spawn)) = content
-                .effects
+                .prefabs
                 .get(&request.prefab)
                 .and_then(|prefab| prefab.effect.as_ref())
                 .map(|effect| &effect.detail)
@@ -1025,29 +925,35 @@ impl Instance {
                     inherit: stats.then(|| spawn.stats.clone()),
                     ..EntitySpawn::new(prefab, at, caster)
                 };
-                events.extend(self.spawn_at(birth, now, depth));
+                events.extend(self.spawn_at(blocks, birth, now, depth));
             }
         }
         events
     }
 
-    /// Spawns `spawn` at `now`, `depth` spawns deep (module docs).
-    fn spawn_at(&mut self, spawn: EntitySpawn, now: Instant, depth: u8) -> Vec<Outgoing> {
-        let content = Arc::clone(self.content());
-        let Some(prefab) = content.effects.get(&spawn.prefab) else {
+    /// Spawns `spawn` at `now` over `blocks`, `depth` spawns deep (module docs).
+    pub(crate) fn spawn_at(
+        &mut self,
+        blocks: &Blocks,
+        spawn: EntitySpawn,
+        now: Instant,
+        depth: u8,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let Some(prefab) = content.prefabs.get(&spawn.prefab) else {
             debug!(prefab = %spawn.prefab, "an ability entity the content does not hold; not spawned");
             return Vec::new();
         };
-        if depth > MAX_SPAWN_DEPTH || self.ability_entities().len() >= MAX_ENTITIES {
+        if depth > MAX_SPAWN_DEPTH || self.ents.spawned.len() >= MAX_ENTITIES {
             debug!(prefab = %spawn.prefab, depth, "too many ability entities; not spawned");
             return Vec::new();
         }
         // What may carry its id + 1 as a source, a projectile's hits and a holder's birth effects,
         // takes that id with its own, so that it names no entity (module docs).
         let id = if prefab.projectile.is_some() || prefab.at_spawn.is_some() {
-            self.ids().next_with_spare()
+            self.ids.next_with_spare()
         } else {
-            self.ids().next()
+            self.ids.next()
         };
         let view = self.entity_view();
         let team = spawn
@@ -1061,36 +967,17 @@ impl Instance {
             })
         });
         let told: Vec<SessionId> = view.players.keys().copied().collect();
-        let body = body_of(prefab, &spawn);
-        let remove_at = prefab
-            .lifetime
-            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-            .and_then(|lasts| now.checked_add(lasts));
-        let life = match &body {
-            Body::Flying(flight) => flight.life,
-            Body::Blast { .. } | Body::Still => 0.0,
+        let birth = Birth::Ability {
+            spawn: &spawn,
+            team,
+            stats: inherited.clone(),
+            told: told.clone(),
+            born: now,
         };
-        self.entities_mut().entities.insert(
-            id,
-            AbilityEntity {
-                id,
-                prefab: prefab.path.clone(),
-                caster: spawn.caster,
-                parent: spawn.parent,
-                team,
-                position: spawn.position,
-                yaw: spawn.yaw,
-                spawned: now,
-                body: body.clone(),
-                remove_at,
-                gone: None,
-                draw: spawn.draw,
-                inherited: inherited.clone(),
-                told: told.clone(),
-                holds_effects: prefab.at_spawn.is_some(),
-            },
-        );
+        self.ents.spawn(id, prefab, birth);
+        // The flight's life when it flies, as `Entities::spawn` clamped it.
+        let life = self.ents.projectile.get(&id).map(|flight| flight.life);
+        let flies = life.is_some();
         let (later, spawns) = self.birth_effects(id, spawn.caster, prefab, now);
         let event = match spawn.draw {
             Some(draw) => WorldEvent::BulletFired {
@@ -1102,7 +989,7 @@ impl Instance {
                 origin: spawn.position,
                 velocity: spawn.velocity,
                 yaw: spawn.yaw.unwrap_or(0.0),
-                life: Duration::try_from_secs_f32(life).unwrap_or_default(),
+                life: Duration::try_from_secs_f32(life.unwrap_or(0.0)).unwrap_or_default(),
                 start: now,
             },
             None => WorldEvent::AbilityEntitySpawned(AbilityEntityView {
@@ -1113,7 +1000,7 @@ impl Instance {
                 caster: spawn.caster,
                 team,
                 parent: spawn.parent,
-                flies: matches!(body, Body::Flying(_)),
+                flies,
                 start: now,
                 scale: spawn.scale,
                 mask: spawn.mask,
@@ -1127,10 +1014,10 @@ impl Instance {
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
         events.extend(later);
-        events.extend(self.run_spawns_at(spawns, now, depth + 1));
+        events.extend(self.run_spawns_at(blocks, spawns, now, depth + 1));
         // A projectile's first sweep, at its birth (module docs).
-        if matches!(body, Body::Flying(_)) {
-            events.extend(self.fly(id, now, depth));
+        if flies {
+            events.extend(self.fly(blocks, id, now, depth));
         }
         events
     }
@@ -1141,13 +1028,12 @@ impl Instance {
         &mut self,
         id: EntityId,
         caster: EntityId,
-        prefab: &EffectPrefab,
+        prefab: &Prefab,
         now: Instant,
     ) -> (Vec<Outgoing>, Vec<SpawnRequest>) {
         let Some(at_spawn) = &prefab.at_spawn else {
             return (Vec::new(), Vec::new());
         };
-        self.add_effect_holder(id, prefab.tags.clone());
         // Its id + 1 (OBSERVED, the lava converter's, the note's section 3.6), drawn with its own.
         let source = spare_of(id);
         let inline = at_spawn.inline.iter().filter(|inline| {
@@ -1164,8 +1050,7 @@ impl Instance {
         let mut events = Vec::new();
         let mut spawns = Vec::new();
         for path in paths {
-            let application =
-                crate::effects::apply(self, id, caster, source, path, Via::Applier, now);
+            let application = self.apply((id, caster, source), path, Via::Applier, now);
             // Its own adds go in its spawn.
             events.extend(application.events.into_iter().filter(|out| {
                 !matches!(
@@ -1182,7 +1067,7 @@ impl Instance {
     /// The effects the entity `id` holds, as its spawn carries them (module docs).
     fn held_from_birth(&self, id: EntityId) -> Vec<BirthEffect> {
         let mobs = self.entity_view().mobs;
-        self.effects()
+        self.effects
             .on(id)
             .filter(|effect| !SERVER_ONLY.contains(&effect.component))
             .map(|effect| BirthEffect {
@@ -1200,49 +1085,27 @@ impl Instance {
             .collect()
     }
 
-    /// Takes the entity `id` away, last at `position`: its effects go silently, and the players
-    /// told of its birth who are still present are told ([`crate::events`]).
-    fn remove_entity(&mut self, id: EntityId, position: [f32; 3]) -> Vec<Outgoing> {
-        let Some(entity) = self.entities_mut().entities.remove(&id) else {
+    /// Takes the entity `id` away (rule 4 of `entities.rs`): its effects go silently, and the
+    /// players told of its birth who are still present are told it is gone where it stopped, else
+    /// where it was ([`crate::events`]).
+    pub(crate) fn despawn(&mut self, id: EntityId) -> Vec<Outgoing> {
+        let Some(gone) = self.ents.despawn(id) else {
             return Vec::new();
         };
-        if entity.holds_effects {
-            self.remove_effect_holder(id);
+        if gone.held {
+            self.drop_effects_of(id);
         }
         trace!(entity = %id, "ability entity gone");
         let event = WorldEvent::AbilityEntityGone {
             entity: id,
-            position,
+            position: gone.at,
         };
-        entity
-            .told
+        gone.told
             .iter()
             .copied()
-            .filter(|&session| self.player_state(session).is_some())
+            .filter(|&session| self.players.contains_key(&session))
             .map(|to| Outgoing::new(to, event.clone()))
             .collect()
-    }
-}
-
-/// What an entity of `prefab` born as `spawn` does (module docs).
-fn body_of(prefab: &EffectPrefab, spawn: &EntitySpawn) -> Body {
-    if let Some(projectile) = &prefab.projectile {
-        let life = spawn.life.unwrap_or(projectile.life);
-        return Body::Flying(Flight {
-            origin: spawn.position,
-            velocity: spawn.velocity,
-            // No transform, no fall (ours).
-            gravity: prefab.gravity.filter(|g| g.is_finite()).unwrap_or(0.0),
-            life: if life.is_finite() { life.max(0.0) } else { 0.0 },
-            mask: spawn.mask.unwrap_or(projectile.mask),
-            reach: projectile.shape.map(|shape| shape.extent()),
-            steps: 0,
-        });
-    }
-    if prefab.explosion.is_some() {
-        Body::Blast { spent: false }
-    } else {
-        Body::Still
     }
 }
 

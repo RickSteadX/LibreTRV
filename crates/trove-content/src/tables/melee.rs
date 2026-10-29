@@ -102,10 +102,9 @@ pub struct MeleeVolume {
     pub bone: Option<String>,
 }
 
-/// The melee volume of the ability prefab `data`, if it has a melee component with a shape.
-#[must_use]
-pub fn melee_volume(data: &[u8]) -> Option<MeleeVolume> {
-    let entity = binfab::parse_entity(data).ok()?;
+/// The melee volume of the ability prefab `entity` ([`super::Prefab::melee`]), if it has a melee
+/// component with a shape.
+pub(super) fn volume_of(entity: &binfab::Entity<&[u8]>) -> Option<MeleeVolume> {
     let doc = binfab::parse_sections(entity.component(MELEE_COMPONENT)?);
     let section = doc.sections.get(1).or(doc.sections.first())?;
     let shape = shape(section.get(MELEE_SHAPE_FIELD)?.as_object()?)?;
@@ -172,6 +171,11 @@ mod tests {
 
     fn float(v: f32) -> Value<'static> {
         Value::Fixed32(v.to_bits())
+    }
+
+    /// The melee volume of the prefab `data`, read as the table reads it.
+    fn melee_volume(data: &[u8]) -> Option<MeleeVolume> {
+        crate::tables::Prefab::read("abilities/zq/melee", data)?.melee
     }
 
     fn prefab(shape: Vec<Field<'static>>, bone: &'static str) -> Vec<u8> {

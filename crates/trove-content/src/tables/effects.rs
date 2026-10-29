@@ -1,53 +1,38 @@
-//! The prefabs the class abilities reach: the effects they apply and the ability entities they
-//! spawn, with the fields the ability engine runs (docs/abilities-plan.md step 1). The facts come
-//! from docs/research/abilities-icemage.md, "the note" below, sections 2.1, 3.6 to 3.8 and 4;
-//! the field numbers and their constructor defaults from the component schema
-//! (protocol/components/p1-103-457.yaml).
+//! The one prefab reader ([`Prefab::read`]) and the table it fills ([`Prefabs`],
+//! docs/ecs-plan.md step E4): every ability prefab, NPC ones too, what they reach, and the
+//! prefabs the world names (the roster's mobs, the dungeon props, the community chest, the
+//! allies). Field numbers and the defaults of fields a prefab leaves out are the component
+//! schema's (protocol/components/p1-103-457.yaml); the effects' facts are
+//! docs/research/abilities-icemage.md's ("the note"), sections 2.1, 3.6 to 3.8 and 4.
 //!
 //! FACT, the schema: 96 component classes begin with the same 26-field section, the effect base
-//! ([`EFFECT_COMPONENTS`]); a prefab holding one of them is an effect, and the kind's own fields
-//! are its second section (0x106 has a third, the shield). The note's section 3.6 says what the
-//! authority does with the base: CanApply refuses a `unique` effect on a holder that has the
-//! prefab and an effect whose immunity tags the holder carries, and checks f3; the duration is f4
-//! seconds × f25, × f7 on a player, and a negative one never ends (`FUN_1406bbe00`,
-//! `FUN_1406bc110`).
+//! ([`EFFECT_COMPONENTS`]); a prefab holding one is an effect, and the kind's own fields are its
+//! second section (0x106 has a third, the shield). CanApply refuses a `unique` effect on a holder
+//! that has the prefab and an effect whose immunity tags the holder carries, and checks f3; the
+//! duration is f4 seconds × f25, × f7 on a player, and a negative one never ends (the note's
+//! section 3.6, `FUN_1406bbe00`, `FUN_1406bc110`).
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | effect base (s0 of each of [`EFFECT_COMPONENTS`]) | 3 checked by CanApply, 4 duration, 7 a player's factor, 10 unique, 11 immunity tags, 25 factor | [`EffectBase`] |
-//! | 0x110 stat effect, 0x106 stat effect with a shield | s1: 4 the modifiers (`ModDataGroup` f0), 9 the holder as their source; 0x106 s2 the shield | [`StatEffect`], [`Shield`] |
-//! | 0x1E4 stun | s1: 2 freezes the holder's animation, 3 | [`Stun`] |
-//! | 0x138 damage over time | s1: 1 the start hit, 2 the end hit, 3 the tick, 5 the tick's interval | [`DamageOverTime`] |
-//! | 0x5C apply effects | s1: 0 the effects, 7 a second list | [`ApplyEffects`] |
-//! | 0x1B4 intercept | s1: 2 mode, 3, 6, 8 the entries (`KIntercept`: 0 what it becomes, 1 what it intercepts), 9, 10 | [`Intercept`] |
-//! | 0x11A spawn prefabs | s1: 1 spawn type, 2 rank, 15 the place's class, 16 the prefabs, 17 the stats they inherit, 14 and 18 lists, the bools 3, 9, 12, 13, 19, 20 | [`SpawnPrefabs`] |
-//! | 0x1D2 bare effect | the base alone | [`EffectDetail::Bare`] |
-//! | 0x282 ability swap | s1: 2 the pairs (0 the ability, 1 what replaces it) | [`Swap`] |
-//! | 0x12E slot swap | s1: 8, 9 and 10, slot types | [`EffectDetail::SlotSwap`] |
-//! | 0xAE projectile | 2 life, 3 its hit, 4 and 5 its impact's effect and sound, 6 collision mask, 18 hit shape, 19 | [`Projectile`] |
-//! | 0x2E transform | 3 gravity | [`EffectPrefab::gravity`] |
-//! | 0xB2 explosion | 1 its hit, 2 shape, 5 most targets | [`Explosion`] |
-//! | 0x142 timed removal | 0 seconds | [`EffectPrefab::lifetime`] |
-//! | 0x140 effects at spawn | 0 inline effects, 1 effect prefabs | [`AtSpawn`] |
-//! | 0x146 prefab spawner | 0 prefab, 1 spawn type, 2 rank, 7 inherited stats, 9 | [`Spawner`] |
-//! | 0x1B0 entity finder | s0 f6 `EntityFinder` | [`Finder`] |
-//! | 0x4A model | 0 blueprint, 1 scale | [`Model`] |
-//! | 0xD4 tags | 0 base tags, 1 added tags | [`EffectPrefab::tags`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x282, 0x12E | base 3, 4, 7, 10, 11, 25; each kind's s1 | [`Effect`] |
+//! | 0xAE projectile, 0xB2 explosion, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
+//! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::lifetime`], [`Prefab::tags`] |
+//! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
+//! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
+//! | 0x56 brain, 0xDE behaviour host | 19 sequences; 0 the behaviour | [`Sequence`], [`Behaviour`] |
+//! | 0xBA shooter use, 0x6C melee | s1; its volume | [`super::Shooter`], [`super::MeleeVolume`] |
 //!
-//! Every hit's `DamageParameters` ([`super::DAMAGE_PARAMETERS`]) is read whole
-//! ([`super::DamageParameters`]); its f16 is the effect each target gets, its f20 a second one.
-//! A kind this module does not read in detail keeps its component number
-//! ([`EffectDetail::Other`], [`EffectPrefab::components`]), so that
-//! [`super::AbilityUses::engine_ready`] and the census see it.
+//! Every hit's `DamageParameters` ([`super::DAMAGE_PARAMETERS`]) is read whole; its f16 is the
+//! effect each target gets, its f20 a second one. A kind not read in detail keeps its component
+//! number ([`EffectDetail::Other`], [`Prefab::components`]), so that
+//! [`super::AbilityUses::engine_ready`] sees it. Paths are relative to `prefabs/`, without the
+//! extension, ASCII case folded ([`prefab_key`]), but a brain's sequences: a boss's birth names
+//! them as the install writes them.
 //!
-//! Prefab paths are kept as the client names them: relative to `prefabs/`, without the
-//! extension, ASCII case folded ([`prefab_key`]).
-//!
-//! The tree reader reads only the first section of an object written in a plain field (the
-//! binfab module docs), so the further sections of a `polymorphicobject`'s held object land in
-//! the holder, and the holder's own end closes the object above it (FACT, the install: in every
-//! 0x1B0 an `EntityFinder`'s filter and sort, f2 and f3, read as fields of the 0x1B0's section).
-//! The finder's and the inline effects' readers look in both places.
+//! The tree reader reads only the first section of an object written in a plain field, so the
+//! further sections of a `polymorphicobject`'s held object land in the holder (FACT, the install:
+//! an `EntityFinder`'s filter and sort, f2 and f3, read as fields of 0x1B0's section). The
+//! finder's and the inline effects' readers look in both places.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -107,7 +92,8 @@ pub const MODEL_COMPONENT: u64 = 0x4A;
 pub const TAGS_COMPONENT: u64 = 0xD4;
 
 /// A prefab path as the tables key it: relative to `prefabs/`, without `.binfab` or `.prefab`,
-/// ASCII case folded.
+/// ASCII case folded, trimmed (a key of a key is the same key: the install holds one file whose
+/// name ends in a space before its extension).
 #[must_use]
 pub fn prefab_key(path: &str) -> String {
     let path = path.trim().to_ascii_lowercase();
@@ -116,22 +102,22 @@ pub fn prefab_key(path: &str) -> String {
         .strip_suffix(".binfab")
         .or_else(|| path.strip_suffix(".prefab"))
         .unwrap_or(path);
-    path.to_owned()
+    path.trim_end().to_owned()
 }
 
-/// The prefabs the class abilities reach (module docs), by [`prefab_key`].
+/// The prefabs read ([`Prefab::read`], module docs), by [`prefab_key`].
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Effects {
-    by_path: BTreeMap<String, EffectPrefab>,
+pub struct Prefabs {
+    by_path: BTreeMap<String, Prefab>,
     /// Paths a chain names that the install does not hold.
     missing: BTreeSet<String>,
     /// Paths a chain names whose files do not parse as entity prefabs.
     unreadable: BTreeSet<String>,
 }
 
-impl Effects {
+impl Prefabs {
     /// A table of these prefabs, for tests and fixtures; the first of a path is kept.
-    pub fn from_prefabs(prefabs: impl IntoIterator<Item = EffectPrefab>) -> Self {
+    pub fn from_prefabs(prefabs: impl IntoIterator<Item = Prefab>) -> Self {
         let mut by_path = BTreeMap::new();
         for prefab in prefabs {
             by_path.entry(prefab.path.clone()).or_insert(prefab);
@@ -158,7 +144,7 @@ impl Effects {
 
     /// The prefab at `path` ([`prefab_key`] is applied).
     #[must_use]
-    pub fn get(&self, path: &str) -> Option<&EffectPrefab> {
+    pub fn get(&self, path: &str) -> Option<&Prefab> {
         self.by_path.get(&prefab_key(path))
     }
 
@@ -180,7 +166,7 @@ impl Effects {
     }
 
     /// Every prefab, in path order.
-    pub fn iter(&self) -> impl Iterator<Item = &EffectPrefab> {
+    pub fn iter(&self) -> impl Iterator<Item = &Prefab> {
         self.by_path.values()
     }
 
@@ -197,8 +183,8 @@ impl Effects {
     }
 
     /// The prefabs reached from `start` (each start included), breadth first through
-    /// [`EffectPrefab::reaches`]; the paths among them that do not parse
-    /// ([`Effects::unreadable`]); and those the table has not otherwise: the ones the install
+    /// [`Prefab::reaches`]; the paths among them that do not parse
+    /// ([`Prefabs::unreadable`]); and those the table has not otherwise: the ones the install
     /// lacks and the ones never read.
     #[must_use]
     pub fn reach<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
@@ -222,9 +208,9 @@ impl Effects {
         reach
     }
 
-    /// Reads the prefabs reached from `start` breadth first through [`EffectPrefab::reaches`],
+    /// Reads the prefabs reached from `start` breadth first through [`Prefab::reaches`],
     /// each from `fetch`. A path the install lacks is noted as missing, one whose file does not
-    /// parse as an entity as unreadable ([`Effects::unreadable`]); neither reaches further.
+    /// parse as an entity as unreadable ([`Prefabs::unreadable`]); neither reaches further.
     ///
     /// # Errors
     ///
@@ -258,11 +244,11 @@ impl Effects {
     }
 }
 
-/// What [`Effects::load`]'s source gives for one path.
+/// What [`Prefabs::load`]'s source gives for one path.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Fetched {
     /// The prefab, read (boxed: a prefab is large beside the other two).
-    Prefab(Box<EffectPrefab>),
+    Prefab(Box<Prefab>),
     /// A file that does not parse as an entity prefab.
     Unreadable,
     /// No file: the install does not hold it.
@@ -272,7 +258,7 @@ pub(super) enum Fetched {
 impl Fetched {
     /// What the file `data` (`None` for no file) at `path` gives.
     pub(super) fn of(path: &str, data: Option<&[u8]>) -> Self {
-        match data.map(|data| EffectPrefab::read(path, data)) {
+        match data.map(|data| Prefab::read(path, data)) {
             Some(Some(prefab)) => Self::Prefab(Box::new(prefab)),
             Some(None) => Self::Unreadable,
             None => Self::Missing,
@@ -280,22 +266,24 @@ impl Fetched {
     }
 }
 
-/// What [`Effects::reach`] found.
+/// What [`Prefabs::reach`] found.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reach<'a> {
     /// The prefabs reached, breadth first.
-    pub prefabs: Vec<&'a EffectPrefab>,
+    pub prefabs: Vec<&'a Prefab>,
     /// The paths reached whose files do not parse as entity prefabs.
     pub unreadable: Vec<String>,
     /// The other paths reached that the table has not.
     pub absent: Vec<String>,
 }
 
-/// One prefab an ability reaches: an effect, an ability entity, or both (module docs).
+/// One prefab: an effect, an ability entity, a mob, a prop, or several of them (module docs).
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct EffectPrefab {
+pub struct Prefab {
     /// Its path ([`prefab_key`]).
     pub path: String,
+    /// Its entity kind (0x58 a creature, 0x4E an object, 0x36 an item).
+    pub kind: u8,
     /// Its components, in file order.
     pub components: Vec<u64>,
     /// 0xD4: its base tags (f0), then its added tags (f1).
@@ -322,46 +310,173 @@ pub struct EffectPrefab {
     pub finder: Option<Finder>,
     /// 0x4A.
     pub model: Option<Model>,
+    /// 0x02 f22: its health (default −1, which the client takes for dead).
+    pub health: Option<f64>,
+    /// 0x0E f0: its stats by stat type, stat 2 its MaxHealth ([`Prefab::max_health`]).
+    pub stats: Option<Vec<f32>>,
+    /// 0x0C f1: its team (default 0).
+    pub team: Option<i64>,
+    /// 0x2A f0: its collision box, width, height and depth.
+    pub bounds: Option<[f32; 3]>,
+    /// 0x0A.
+    pub rigid_body: Option<RigidBody>,
+    /// 0x56 f19: its brain's ability sequences, at most [`MAX_SEQUENCES`].
+    pub sequences: Vec<Sequence>,
+    /// 0xDE f0.
+    pub behaviour: Option<Behaviour>,
+    /// 0x16 f0: how many slots it holds, a mob's ability slots or a chest's.
+    pub slots: Option<usize>,
+    /// 0xBA s1: its use, a shooter's.
+    pub shooter: Option<super::Shooter>,
+    /// 0x6C: the volume its melee hit covers.
+    pub melee: Option<super::MeleeVolume>,
+    /// Every `abilities/` path its file names anywhere, folded, in file order: a byte harvest,
+    /// which finds what an ability's use spawns or applies too ([`super::BlockAttacks::of`]).
+    pub names: Vec<String>,
 }
 
-impl EffectPrefab {
+/// The rigid body 0x0A, each field at the schema's default when left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RigidBody {
+    /// Field 11 (default 209): the groups it collides with.
+    pub mask: i64,
+    /// Field 12 (default 8): its collision group.
+    pub group: i64,
+}
+
+/// One ability sequence of a brain, 0x56 f19 (`AbilitySequence`, FACT `FUN_140779b00`): the
+/// install's boss prefabs hold several, the other mobs one, the basic melee attack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sequence {
+    /// Field 0: its abilities, below `prefabs/`, as the install writes them.
+    pub abilities: Vec<String>,
+    /// Field 2 (default 1).
+    pub weight: u32,
+}
+
+/// The most sequences a brain is read for (ours).
+pub const MAX_SEQUENCES: usize = 8;
+
+/// A brain's behaviour, 0xDE f0: a `polymorphicobject` whose f0 names its class (`meleeBasic`,
+/// `shooterBasic`, `throwerBasic`, `immobile`) and whose f1 holds its numbers, read by field
+/// number, each at the definition's constructor value when left out (FACT `FUN_14074d8f0`,
+/// `FUN_14074de50`; docs/research/s8-mob-attacks.md sections 8.1 and 8.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Behaviour {
+    /// Its class.
+    pub class: String,
+    /// Field 0 (default 0): the attack state's near distance; a `shooterBasic` may back away
+    /// from a target nearer.
+    pub near: f32,
+    /// Field 1 (default 2): the attack state's reach, a `shooterBasic`'s range.
+    pub reach: f32,
+    /// Field 2 (default 5): the chase's give-up, in seconds.
+    pub give_up: f64,
+    /// Field 3 (default 0.2): a `shooterBasic`'s chance to back away.
+    pub back_away: f32,
+}
+
+impl Behaviour {
+    /// The constructor's numbers, of no class.
+    pub const DEFAULT: Self = Self {
+        class: String::new(),
+        near: 0.0,
+        reach: 2.0,
+        give_up: 5.0,
+        back_away: 0.2,
+    };
+
+    /// Whether its class is `class`, ASCII case ignored.
+    #[must_use]
+    pub fn is(&self, class: &str) -> bool {
+        self.class.eq_ignore_ascii_case(class)
+    }
+
+    fn read(definition: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let numbers = definition
+            .get(1)
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        let default = Self::DEFAULT;
+        Self {
+            class: text(definition, 0),
+            near: float(numbers, 0).unwrap_or(default.near),
+            reach: float(numbers, 1).unwrap_or(default.reach),
+            give_up: double(numbers, 2).unwrap_or(default.give_up),
+            back_away: float(numbers, 3).unwrap_or(default.back_away),
+        }
+    }
+}
+
+impl Prefab {
     /// Reads the entity prefab `data` at `path`; `None` when it is not an entity.
     #[must_use]
     pub fn read(path: &str, data: &[u8]) -> Option<Self> {
         let entity = binfab::parse_entity(data).ok()?;
         let doc = |kind: u64| entity.component(kind).map(binfab::parse_sections);
+        let first_of = |kind: u64| doc(kind).map(|doc| first(&doc));
         let effect = entity
             .components
             .iter()
             .map(|(kind, _)| *kind)
             .find(|kind| EFFECT_COMPONENTS.contains(kind))
             .and_then(|kind| doc(kind).map(|doc| Effect::read(kind, &doc)));
-        let hits = hits_of(&entity);
-        let tags = doc(TAGS_COMPONENT)
-            .map(|doc| {
-                let tags = first(&doc);
-                let mut all = strings(&tags, 0);
-                all.extend(strings(&tags, 1));
-                all
-            })
+        let tags = first_of(TAGS_COMPONENT)
+            .map(|tags| [strings(&tags, 0), strings(&tags, 1)].concat())
             .unwrap_or_default();
+        let floats = |object: &Object<'_>, number| -> Vec<f32> {
+            let items = object.items(number).unwrap_or_default();
+            items.iter().filter_map(Value::as_f32).collect()
+        };
+        let mut names: Vec<String> = binfab::harvest_strings(data, 4)
+            .into_iter()
+            .map(|found| found.text.to_ascii_lowercase())
+            .filter(|text| text.starts_with("abilities/"))
+            .collect();
+        names.dedup();
         Some(Self {
             path: prefab_key(path),
+            kind: entity.kind,
             components: entity.components.iter().map(|(kind, _)| *kind).collect(),
             tags,
             effect,
-            hits,
-            projectile: doc(PROJECTILE).map(|doc| Projectile::read(&first(&doc))),
-            gravity: doc(TRANSFORM_COMPONENT)
-                .map(|doc| float(&first(&doc), 3).unwrap_or(DEFAULT_GRAVITY)),
-            explosion: doc(EXPLOSION).map(|doc| Explosion::read(&first(&doc))),
-            lifetime: doc(TIMED_REMOVAL_COMPONENT)
-                .map(|doc| double(&first(&doc), 0).unwrap_or(-1.0)),
-            at_spawn: doc(AT_SPAWN_COMPONENT).map(|doc| AtSpawn::read(&first(&doc))),
-            spawner: doc(SPAWNER_COMPONENT).map(|doc| Spawner::read(&first(&doc))),
-            finder: doc(FINDER_COMPONENT).map(|doc| Finder::read(&first(&doc))),
-            model: doc(MODEL_COMPONENT).map(|doc| Model::read(&first(&doc))),
+            hits: hits_of(&entity),
+            projectile: first_of(PROJECTILE).map(|object| Projectile::read(&object)),
+            gravity: first_of(TRANSFORM_COMPONENT)
+                .map(|object| float(&object, 3).unwrap_or(DEFAULT_GRAVITY)),
+            explosion: first_of(EXPLOSION).map(|object| Explosion::read(&object)),
+            lifetime: first_of(TIMED_REMOVAL_COMPONENT)
+                .map(|object| double(&object, 0).unwrap_or(-1.0)),
+            at_spawn: first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object)),
+            spawner: first_of(SPAWNER_COMPONENT).map(|object| Spawner::read(&object)),
+            finder: first_of(FINDER_COMPONENT).map(|object| Finder::read(&object)),
+            model: first_of(MODEL_COMPONENT).map(|object| Model::read(&object)),
+            health: first_of(HEALTH).map(|object| double(&object, 22).unwrap_or(-1.0)),
+            stats: first_of(STATS).map(|object| floats(&object, 0)),
+            team: first_of(TEAM).map(|object| whole(&object, 1).unwrap_or(0)),
+            bounds: first_of(BOUNDS).and_then(|object| floats(&object, 0).try_into().ok()),
+            rigid_body: first_of(RIGID_BODY).map(|object| RigidBody {
+                mask: whole(&object, 11).unwrap_or(209),
+                group: whole(&object, 12).unwrap_or(8),
+            }),
+            sequences: first_of(BRAIN)
+                .map(|object| sequences(&object))
+                .unwrap_or_default(),
+            behaviour: first_of(BEHAVIOUR_HOST)
+                .and_then(|object| object.get(0)?.as_object().map(Behaviour::read)),
+            slots: first_of(ABILITY_SLOTS).map(|object| object.items(0).map_or(0, <[_]>::len)),
+            shooter: doc(super::SHOOTER_USE)
+                .map(|doc| super::Shooter::read(doc.sections.get(1).unwrap_or(&Object::default()))),
+            melee: super::melee::volume_of(&entity),
+            names,
         })
+    }
+
+    /// Its MaxHealth, stat 2 of its stats.
+    #[must_use]
+    pub fn max_health(&self) -> Option<f32> {
+        self.stats.as_ref()?.get(2).copied()
     }
 
     /// Whether it carries the component `kind`.
@@ -428,6 +543,35 @@ const PROJECTILE: u64 = super::PROJECTILE_COMPONENT;
 const EXPLOSION: u64 = super::EXPLOSION_COMPONENT;
 /// The transform's gravity when a prefab leaves it out (FACT, the schema's default).
 const DEFAULT_GRAVITY: f32 = -10.0;
+
+// The components of a mob's or a prop's body (FACT, the schema).
+const HEALTH: u64 = 0x02;
+const RIGID_BODY: u64 = 0x0A;
+const TEAM: u64 = 0x0C;
+const STATS: u64 = 0x0E;
+const ABILITY_SLOTS: u64 = 0x16;
+const BOUNDS: u64 = 0x2A;
+const BRAIN: u64 = 0x56;
+const BEHAVIOUR_HOST: u64 = 0xDE;
+
+/// The ability sequences of a brain's first section, f19 ([`Sequence`]): of the first
+/// [`MAX_SEQUENCES`], each with an ability path of at most 128 bytes (ours).
+fn sequences(brain: &Object<'_>) -> Vec<Sequence> {
+    let items = brain.items(19).unwrap_or_default();
+    items
+        .iter()
+        .take(MAX_SEQUENCES)
+        .filter_map(|item| item.as_sections()?.first())
+        .filter_map(|sequence| {
+            let abilities: Vec<String> = strings(sequence, 0)
+                .into_iter()
+                .filter(|path| path.len() <= 128)
+                .collect();
+            let weight = whole(sequence, 2).map_or(1, |weight| u32::try_from(weight).unwrap_or(0));
+            (!abilities.is_empty()).then_some(Sequence { abilities, weight })
+        })
+        .collect()
+}
 
 /// An effect component: its base and its kind's fields (module docs).
 #[derive(Debug, Clone, PartialEq)]
@@ -827,7 +971,7 @@ pub struct Swap {
 }
 
 /// The projectile component 0xAE, each field at the schema's default when left out. What it
-/// spawns where it hits or lands, its impact, is its entity's 0x146 ([`EffectPrefab::spawner`],
+/// spawns where it hits or lands, its impact, is its entity's 0x146 ([`Prefab::spawner`],
 /// FACT `FUN_140784670`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Projectile {
@@ -1205,8 +1349,8 @@ pub(super) mod tests {
         object(vec![int(0, 1), real(1, radius)])
     }
 
-    fn read(components: Vec<(u64, Vec<u8>)>) -> EffectPrefab {
-        EffectPrefab::read("Prefabs/Abilities/Zq/Thing.binfab", &prefab(components)).unwrap()
+    fn read(components: Vec<(u64, Vec<u8>)>) -> Prefab {
+        Prefab::read("Prefabs/Abilities/Zq/Thing.binfab", &prefab(components)).unwrap()
     }
 
     #[test]
@@ -1772,7 +1916,7 @@ pub(super) mod tests {
             ("abilities/zq/broken".to_owned(), b"not a prefab".to_vec()),
         ]);
         let mut reads = Vec::new();
-        let table = Effects::load(
+        let table = Prefabs::load(
             [
                 "abilities/zq/applier".to_owned(),
                 "abilities/zq/broken".to_owned(),
@@ -1820,12 +1964,12 @@ pub(super) mod tests {
             APPLY_EFFECTS_COMPONENT,
             body(vec![base(-1.0), vec![strings_of(0, &["abilities/zq/a"])]]),
         )]);
-        let looped = Effects::load(["abilities/zq/a".to_owned()], |path| {
+        let looped = Prefabs::load(["abilities/zq/a".to_owned()], |path| {
             Ok(Fetched::of(path, Some(&looping)))
         })
         .expect("no read fails");
         // A read that fails is an error, not a missing prefab.
-        let failed = Effects::load(["abilities/zq/a".to_owned()], |path| {
+        let failed = Prefabs::load(["abilities/zq/a".to_owned()], |path| {
             Err(crate::Error::NotFound(path.to_owned()))
         });
         assert!(failed.is_err());

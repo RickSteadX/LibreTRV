@@ -889,36 +889,6 @@ impl ServerBuilder {
                 }
             }
         };
-        // What each mob kind is beyond its tier (its prefab's attack, body and a boss's moves),
-        // for the mobs trove-world brings into being itself (the dungeons').
-        let content = match self.mobs.as_deref() {
-            Some(mobs) => {
-                let kinds = mobs.kinds(entry.players().attacks());
-                let bosses = kinds.values().filter(|kind| !kind.moves.is_empty()).count();
-                for (name, kind) in kinds.iter().filter(|(name, _)| name.starts_with("boss_")) {
-                    let powers: Vec<String> = kind
-                        .moves
-                        .iter()
-                        .map(|mv| {
-                            format!(
-                                "{}:{}x{:.2}{}",
-                                mv.slot,
-                                mv.weight,
-                                mv.power,
-                                if mv.thrown { "t" } else { "" }
-                            )
-                        })
-                        .collect();
-                    tracing::debug!(boss = %name, moves = %powers.join(" "), "a boss's moves");
-                }
-                info!(
-                    kinds = kinds.len(),
-                    bosses, "the mobs' kinds: their prefabs' attacks, bodies and bosses' moves"
-                );
-                Arc::new((*content).clone().with_mob_kinds(kinds))
-            }
-            None => content,
-        };
         let world_content = Arc::clone(&content);
         // trove-world's one counter of every entity id troved hands out: the players' and their
         // embedded entities' at the world login, from this clone; the placed objects', the mobs'

@@ -97,8 +97,8 @@ pub use abilities::{
     AbilityEntitySpawn, Allegiance, CooldownChange, CooldownEntry, DEFAULT_MODIFIER_FLAGS,
     EffectAdd, EffectChange, EffectMap, EffectMapChange, EffectRefresh, InheritedStats, Model,
     ModifierEntry, PLAYER_TEAM, ability_entity_spawn, cooldowns_delta, cooldowns_update,
-    effect_damage_received, effect_refresh_rpc, effects_delta, effects_update, modifier_entry,
-    modifiers_delta, modifiers_update, nothing_dealt, set_combat_energy_local,
+    effect_damage_received, effect_refresh_rpc, effects_delta, effects_update, mob_ai_flags,
+    modifier_entry, modifiers_delta, modifiers_update, nothing_dealt, set_combat_energy_local,
     set_hit_invincibility,
 };
 pub use auth::{

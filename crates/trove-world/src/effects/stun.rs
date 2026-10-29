@@ -79,8 +79,7 @@ impl Parts<'_> {
         {
             return;
         }
-        let Some(Held::Mob(index)) = find(self.store, self.players, self.mobs, effect.holder)
-        else {
+        let Some(Held::Mob(index)) = find(self.ents, self.players, self.mobs, effect.holder) else {
             return;
         };
         let Some(mob) = self.mobs.get_mut(index) else {

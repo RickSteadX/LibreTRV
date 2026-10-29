@@ -877,8 +877,23 @@ pub enum ActionArg {
         #[arg(value_name = "SECS", default_value_t = 3.0)]
         seconds: f32,
     },
-    /// Use a class ability once.
-    Ability,
+    /// Use a class ability once: without PATH the bar's class ability, struck at once; with
+    /// PATH the inputs a real client sends for that ability of its bar.
+    Ability {
+        /// The ability's prefab path, as its bar names it (abilities/icemage/...).
+        #[arg(value_name = "PATH", value_parser = quiet::<PrefabPath>())]
+        path: Option<PrefabPath>,
+        /// Aim at this point (ahead of it when not given); needs PATH.
+        #[arg(
+            long,
+            num_args = 3,
+            action = clap::ArgAction::Set,
+            value_names = ["X", "Y", "Z"],
+            allow_negative_numbers = true,
+            requires = "path"
+        )]
+        aim: Option<Vec<f32>>,
+    },
     /// Shoot once where it faces.
     Shoot,
     /// Fight the nearest living mob it sees, then the next, until told to stop.
@@ -1002,7 +1017,11 @@ impl ActionArg {
             },
             ActionArg::Stop => PuppetAction::Stop,
             ActionArg::Attack { seconds } => PuppetAction::Attack { seconds },
-            ActionArg::Ability => PuppetAction::Ability,
+            ActionArg::Ability { path, aim } => PuppetAction::Ability {
+                path,
+                // clap takes exactly three values, once.
+                aim: aim.and_then(|aim| <[f32; 3]>::try_from(aim).ok()),
+            },
             ActionArg::Shoot => PuppetAction::Shoot,
             ActionArg::Fight => PuppetAction::Fight,
             ActionArg::Follow { entity } => PuppetAction::Follow { entity },
@@ -1566,7 +1585,27 @@ mod tests {
         for (args, expected) in [
             (&["jump"][..], ActionArg::Jump),
             (&["stop"][..], ActionArg::Stop),
-            (&["ability"], ActionArg::Ability),
+            (
+                &["ability"],
+                ActionArg::Ability {
+                    path: None,
+                    aim: None,
+                },
+            ),
+            (
+                &[
+                    "ability",
+                    "abilities/icemage/icicledrop",
+                    "--aim",
+                    "1",
+                    "-2.5",
+                    "3",
+                ],
+                ActionArg::Ability {
+                    path: Some(PrefabPath::new("abilities/icemage/icicledrop").unwrap()),
+                    aim: Some(vec![1.0, -2.5, 3.0]),
+                },
+            ),
             (&["shoot"], ActionArg::Shoot),
             (&["fight"], ActionArg::Fight),
             (&["despawn"], ActionArg::Despawn),
@@ -1585,6 +1624,20 @@ mod tests {
             &["spawn", "trex", "0"],
             &["spawn", "trex", "6"],
             &["stop", "now"],
+            &["ability", "abilities/icemage/icicledrop", "--aim", "1", "2"],
+            &["ability", "--aim", "1", "2", "3"],
+            &[
+                "ability",
+                "abilities/icemage/icicledrop",
+                "--aim",
+                "1",
+                "2",
+                "3",
+                "--aim",
+                "4",
+                "5",
+                "6",
+            ],
         ] {
             assert!(action(bad).is_err(), "{bad:?} accepted");
         }

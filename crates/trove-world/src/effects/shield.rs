@@ -10,7 +10,7 @@ use super::EffectStore;
 use crate::combat::NO_DAMAGE_FACTORS;
 use crate::content::WorldContent;
 use crate::events::{EntityId, Outgoing};
-use crate::instance::Instance;
+use crate::instance::Sim;
 
 /// A hit as the holder's shields see it, after the modifiers and before its health.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,13 +55,13 @@ impl Incoming {
 pub(crate) struct Shielded {
     /// What the hit takes now.
     pub(crate) amount: i64,
-    /// The shields it used up, which go after the hit ([`Instance::end_spent_shields`]).
+    /// The shields it used up, which go after the hit ([`Sim::end_spent_shields`]).
     pub(crate) spent: Vec<EntityId>,
 }
 
 /// The shield of the prefab at `path` in `content`.
 fn shield_of<'c>(content: &'c WorldContent, path: &str) -> Option<&'c Shield> {
-    match &content.effects.get(path)?.effect.as_ref()?.detail {
+    match &content.prefabs.get(path)?.effect.as_ref()?.detail {
         EffectDetail::Shield { shield, .. } => Some(shield),
         _ => None,
     }
@@ -148,7 +148,7 @@ impl EffectStore {
     }
 }
 
-impl Instance {
+impl Sim {
     /// Ends the shields `spent`, used up by a hit, with their removals.
     pub(crate) fn end_spent_shields(&mut self, spent: Vec<EntityId>) -> Vec<Outgoing> {
         if spent.is_empty() {

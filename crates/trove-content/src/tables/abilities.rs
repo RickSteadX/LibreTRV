@@ -1,21 +1,16 @@
-//! What each class ability does when used: its use component and the fields the ability engine
-//! runs, and whether the engine can run all of it (docs/abilities-plan.md step 1). The facts come
-//! from docs/research/abilities-icemage.md, "the note" below, sections 2 to 4; the field numbers
-//! and constructor defaults from the component schema (protocol/components/p1-103-457.yaml).
+//! What each class ability does when used: its use component, the fields the ability engine runs,
+//! and whether the engine can run all of it (docs/abilities-plan.md step 1; the facts are "the
+//! note's", docs/research/abilities-icemage.md sections 2 to 4, the fields the schema's).
 //!
 //! The abilities are those of the class bars and those swapped onto them. FACT, the install: a
-//! class prefab lists its abilities per level in field 7 (each entry's f1) and again by role in
-//! f11 (the two actives), f12 (the passive) and f13 (the ultimate) (protocol-map/player-build.md
-//! section 2.5); a 0x282 effect swaps one ability for another (the ice mage's class gem swaps
-//! `basic_attack` for `iceshards`, the note's section 2). Every 0x282 under
-//! [`super::ABILITY_PREFABS`] is read, and what it swaps in counts as an ability of each class
-//! whose bar holds what it swaps out. That set is a superset: a 0x282 counts whether or not a gem
-//! or an effect names it, so the ice mage also gains
-//! `abilities/mods_02/icemage/primaryability_aoe_ability`, which only the 0x282
-//! `abilities/mods_02/icemage/primaryability_aoe_swap` names (FACT, the install). Such an
-//! ability is only read; it runs on the engine only when it passes the check below. Not read yet:
-//! the subclass passive (slot type 34, the ice mage's `abilities/subclass/ice_mage/ice_mage`, the
-//! note's section 2), which none of the class prefab's lists names.
+//! class prefab lists its abilities per level in field 7 (each entry's f1) and by role in f11 (the
+//! two actives), f12 (the passive) and f13 (the ultimate) (protocol-map/player-build.md section
+//! 2.5); a 0x282 effect swaps one ability for another (the ice mage's class gem swaps
+//! `basic_attack` for `iceshards`). What any 0x282 under [`super::ABILITY_PREFABS`] swaps in counts
+//! as an ability of each class whose bar holds what it swaps out, a superset (the ice mage gains
+//! `abilities/mods_02/icemage/primaryability_aoe_ability`, which only a 0x282 names) whose
+//! abilities run on the engine only when they pass the check below. Not read yet: the subclass
+//! passive (slot type 34, `abilities/subclass/ice_mage/ice_mage`), which no class list names.
 //!
 //! An ability is an item prefab; its use component says what using it does (FACT, the note's
 //! sections 3.2 and 4):
@@ -28,38 +23,29 @@
 //! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped | [`ItemEffects`] |
 //! | any other | its number alone | [`UseKind::Other`] |
 //!
-//! Beside its use an ability may carry a prefab spawner 0x146 (the summon's icicle,
-//! [`super::Spawner`]), an entity finder 0x1B0 (the self-cast's targets, [`super::Finder`]) and
-//! named modifiers 0x382 ([`NamedModifier`], the schema's `UpgradableModData`). FACT, the note's
-//! section 3.5: 0x10E reads its cost f7 through the one named `useCost` (`FUN_1407423e0` →
-//! `FUN_1407b7620`) and its cooldown f3 through `cooldown` (`FUN_140742330` → `FUN_1407b75d0`),
-//! both in `FUN_1407b7520`: (base + add) × mul × mul, or an override value
-//! ([`SelfCast::cost_with`], [`SelfCast::cooldown_with`]; which op is which is INFERRED). 0x16E
-//! and 0xBA pass their raw fields.
+//! Beside its use an ability may carry a prefab spawner 0x146 ([`super::Spawner`]), an entity
+//! finder 0x1B0 ([`super::Finder`]) and named modifiers 0x382 ([`NamedModifier`]). FACT, the
+//! note's section 3.5: 0x10E reads its cost f7 through the one named `useCost` and its cooldown
+//! f3 through `cooldown` (`FUN_1407b7520`): (base + add) × mul × mul, or an override value
+//! ([`SelfCast::cost_with`], [`SelfCast::cooldown_with`]; which op is which is INFERRED); 0x16E
+//! and 0xBA pass their raw fields. What it reaches ([`AbilityUse::reaches`], then
+//! [`super::Prefabs`]): the shooter's bullets, the spawner's prefab, the self-cast's effects, the
+//! item effects and its hits' f16 and f20; a 0x12E slot swap names slot types and adds none.
 //!
-//! What it reaches ([`AbilityUse::reaches`], then [`super::Effects`]): the shooter's bullets, the
-//! spawner's prefab, the self-cast's effects, the item effects and the two effect prefabs (f16,
-//! f20) of each of its own `DamageParameters`. A 0x12E slot swap
-//! ([`super::EffectDetail::SlotSwap`]) names slot types, not abilities, and adds none.
-//!
-//! [`AbilityUses::engine_ready`] (plan, "Rules for every step"): the engine runs an ability only
-//! when it can run all of it, so ([`Readiness::is_ready`]) its use must be one the engine begins
-//! ([`RUN_USES`]); every component kind of the item and of every prefab its chain reaches must be
-//! in [`RUN`], [`IGNORED`] or [`PASSIVE`]; the chain must name no missing prefab and none that
-//! does not parse; each finder and explosion must have a shape; its finders' and inline effects'
-//! classes must be ones the engine runs ([`FINDER_CLASSES`], [`INLINE_EFFECT_CLASSES`]); and no
-//! prefab of the chain may hold a field the engine reads past: a 0x5C's second list, s1.f7
-//! ([`super::ApplyEffects::field_7`], UNKNOWN), which trove-world's effects do not run.
-//! [`IGNORED`] and [`PASSIVE`] are the exceptions to "all of it"; each entry gives its reason and
-//! its mark. Which classes go through the engine is troved's (`ENGINE_CLASSES`, plan step 8).
+//! [`AbilityUses::engine_ready`]: the engine runs an ability only when it can run all of it
+//! ([`Readiness::is_ready`]): its use is one it begins ([`RUN_USES`]); every component kind of the
+//! item and its chain is in [`RUN`], [`IGNORED`] or [`PASSIVE`] (each entry gives its reason);
+//! the chain names no missing or unparsed prefab, each finder and explosion has a shape, its
+//! finders' and inline effects' classes are ones it runs ([`FINDER_CLASSES`],
+//! [`INLINE_EFFECT_CLASSES`]), and no prefab holds a 0x5C's second list s1.f7 (UNKNOWN).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::catalog::{float, text};
 use super::effects::{Fetched, boolean, double, hits_of, paths, prefab_key, whole};
 use super::{
-    ABILITY_PREFABS, CLASS_DIR, DamageParameters, EffectDetail, EffectPrefab, Effects, Finder,
-    Modifier, Spawner,
+    ABILITY_PREFABS, CLASS_DIR, DamageParameters, EffectDetail, Finder, Modifier, Prefab, Prefabs,
+    Spawner,
 };
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
@@ -175,7 +161,7 @@ pub const PASSIVE: [(u64, &str); 26] = [
     (
         super::TAGS_COMPONENT,
         "the tags: data the authority's checks read (FACT `FUN_1407a2390`, `FUN_1407a2200`), \
-         read into tables::EffectPrefab::tags",
+         read into tables::Prefab::tags",
     ),
     (
         0x1E8,
@@ -277,6 +263,8 @@ pub struct AbilityUses {
     /// Per class file stem: its bar's abilities in level order, then the role lists', then what
     /// swaps put on it.
     classes: BTreeMap<String, Vec<String>>,
+    /// The abilities the class prefabs name, without what swaps put on their bars.
+    bar: BTreeSet<String>,
     /// Abilities a class or a swap names that the install does not hold.
     missing: BTreeSet<String>,
     /// Each ability's readiness ([`AbilityUses::with_readiness`]).
@@ -314,7 +302,7 @@ impl AbilityUses {
     /// The table with each ability's readiness against `effects`, the prefabs they reach, as
     /// [`AbilityUses::load`] gives it (module docs).
     #[must_use]
-    pub fn with_readiness(mut self, effects: &Effects) -> Self {
+    pub fn with_readiness(mut self, effects: &Prefabs) -> Self {
         self.ready = self
             .by_path
             .iter()
@@ -323,18 +311,22 @@ impl AbilityUses {
         self
     }
 
-    /// Reads the abilities of every class prefab and of every swap (module docs), every prefab
-    /// they reach ([`Effects`]), and whether the engine can run each
-    /// ([`AbilityUses::with_readiness`]). Each prefab under [`super::ABILITY_PREFABS`] is parsed
-    /// once as an effect prefab, an ability item once more as an ability. An ability item that
-    /// does not parse is kept with no use, so it is not engine-ready; the prefabs the install
-    /// lacks are noted ([`AbilityUses::missing`], [`Effects::missing`]), and so are those that do
-    /// not parse ([`Effects::unreadable`]).
+    /// Reads the abilities of every class prefab and of every swap (module docs), whether the
+    /// engine can run each ([`AbilityUses::with_readiness`]), and the one table of prefabs
+    /// ([`Prefabs`]): every prefab under [`super::ABILITY_PREFABS`], the prefabs of `more` (the
+    /// world's mobs and props), and what any of them reaches. Each prefab is parsed once, an
+    /// ability item once more as an ability. An ability item that does not parse is kept with no
+    /// use, so it is not engine-ready; the prefabs the install lacks are noted
+    /// ([`AbilityUses::missing`], [`Prefabs::missing`]), and so are those that do not parse
+    /// ([`Prefabs::unreadable`]).
     ///
     /// # Errors
     ///
     /// [`Error`] when an archive entry cannot be read.
-    pub fn load(install: &Install) -> Result<(Self, Effects), Error> {
+    pub fn load(
+        install: &Install,
+        more: impl IntoIterator<Item = String>,
+    ) -> Result<(Self, Prefabs), Error> {
         let mut classes = BTreeMap::new();
         let selected = install
             .entries_in_dir(CLASS_DIR)
@@ -343,30 +335,30 @@ impl AbilityUses {
             let stem = entry.name().strip_suffix(".binfab").unwrap_or(entry.name());
             classes.insert(stem.to_owned(), class_abilities(&data?));
         }
-        // Every ability prefab, parsed once: the swaps are found among them, the reached prefabs
-        // taken from here, and the bytes kept for the ability items (copied, so that the archive
+        // Every ability prefab, parsed once: the swaps are found among them and the table takes
+        // them, and the bytes are kept for the ability items (copied, so that the archive
         // buffers the scan shares can go).
-        let mut scanned: BTreeMap<String, (bytes::Bytes, Option<EffectPrefab>)> = BTreeMap::new();
+        let mut parsed: BTreeMap<String, Option<Prefab>> = BTreeMap::new();
+        let mut files: BTreeMap<String, bytes::Bytes> = BTreeMap::new();
         for (entry, data) in install.scan(install.entries(&format!("{ABILITY_PREFABS}**.binfab"))?)
         {
             let path = prefab_key(entry.path());
             let data = bytes::Bytes::copy_from_slice(&data?);
-            let prefab = EffectPrefab::read(&path, &data);
-            scanned.insert(path, (data, prefab));
+            parsed.insert(path.clone(), Prefab::read(&path, &data));
+            files.insert(path, data);
         }
-        let swaps: Vec<&super::Swap> = scanned
+        let swaps: Vec<super::Swap> = parsed
             .values()
-            .filter_map(
-                |(_, prefab)| match &prefab.as_ref()?.effect.as_ref()?.detail {
-                    EffectDetail::Swap(pairs) => Some(pairs),
-                    _ => None,
-                },
-            )
+            .filter_map(|prefab| match &prefab.as_ref()?.effect.as_ref()?.detail {
+                EffectDetail::Swap(pairs) => Some(pairs),
+                _ => None,
+            })
             .flatten()
+            .cloned()
             .collect();
         // A prefab's file from the scan, else from the install; `None` for one the install lacks.
         let file = |path: &str| -> Result<Option<bytes::Bytes>, Error> {
-            if let Some((data, _)) = scanned.get(path) {
+            if let Some(data) = files.get(path) {
                 return Ok(Some(data.clone()));
             }
             match install.entry(&format!("prefabs/{path}.binfab")) {
@@ -376,6 +368,7 @@ impl AbilityUses {
         };
         let mut table = Self::default();
         for (stem, mut abilities) in classes {
+            table.bar.extend(abilities.iter().cloned());
             // What a swap puts on the bar, until nothing more comes (a swap of a swap).
             let mut at = 0;
             while at < abilities.len() {
@@ -406,20 +399,26 @@ impl AbilityUses {
             }
             table.classes.insert(stem, abilities);
         }
-        let start: Vec<String> = table
-            .by_path
-            .values()
-            .flat_map(|ability| ability.reaches().into_iter().map(str::to_owned))
+        let start: Vec<String> = parsed
+            .keys()
+            .cloned()
+            .chain(more)
+            .chain(
+                table
+                    .by_path
+                    .values()
+                    .flat_map(|ability| ability.reaches().into_iter().map(str::to_owned)),
+            )
             .collect();
-        let effects = Effects::load(start, |path| {
-            if let Some((_, prefab)) = scanned.get(path) {
-                return Ok(prefab.clone().map_or(Fetched::Unreadable, |prefab| {
+        let prefabs = Prefabs::load(start, |path| {
+            if let Some(prefab) = parsed.remove(path) {
+                return Ok(prefab.map_or(Fetched::Unreadable, |prefab| {
                     Fetched::Prefab(Box::new(prefab))
                 }));
             }
             Ok(Fetched::of(path, file(path)?.as_deref()))
         })?;
-        Ok((table.with_readiness(&effects), effects))
+        Ok((table.with_readiness(&prefabs), prefabs))
     }
 
     /// The use of the ability at `path` ([`prefab_key`] is applied).
@@ -446,6 +445,12 @@ impl AbilityUses {
             .into_iter()
             .flatten()
             .map(String::as_str)
+    }
+
+    /// The abilities the class prefabs name, without what swaps put on their bars, in path
+    /// order.
+    pub fn bar(&self) -> impl Iterator<Item = &str> {
+        self.bar.iter().map(String::as_str)
     }
 
     /// The abilities a class or a swap names that the install does not hold, in path order.
@@ -525,7 +530,7 @@ pub struct Readiness {
     pub kinds: BTreeMap<u64, KindList>,
     /// Prefabs the chain names that are missing.
     pub missing: Vec<String>,
-    /// Prefabs the chain names whose files do not parse ([`Effects::unreadable`]).
+    /// Prefabs the chain names whose files do not parse ([`Prefabs::unreadable`]).
     pub unreadable: Vec<String>,
     /// The item or the prefabs of the chain with a finder or an explosion of no shape (none,
     /// kind 0 or a kind [`super::MeleeShape`] does not know). A projectile's may be none: the ice
@@ -541,7 +546,7 @@ pub struct Readiness {
 impl Readiness {
     /// What `ability` needs, with `effects` the prefabs it reaches (module docs).
     #[must_use]
-    pub fn of(ability: &AbilityUse, effects: &Effects) -> Self {
+    pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
         let reach = effects.reach(ability.reaches());
         let mut kinds: BTreeSet<u64> = ability.components.iter().copied().collect();
         let mut classes: BTreeSet<&str> = BTreeSet::new();
@@ -815,7 +820,7 @@ pub struct Shooter {
 }
 
 impl Shooter {
-    fn read(object: &Object<'_>) -> Self {
+    pub(super) fn read(object: &Object<'_>) -> Self {
         Self {
             speed: float(object, 0).unwrap_or(0.0),
             life: float(object, 1).unwrap_or(0.0),
@@ -830,6 +835,13 @@ impl Shooter {
             bone: text(object, 24),
             field_28: whole(object, 28).unwrap_or(1),
         }
+    }
+}
+
+impl Default for Shooter {
+    /// Each field at the schema's default.
+    fn default() -> Self {
+        Self::read(&Object::default())
     }
 }
 
@@ -1436,12 +1448,12 @@ mod tests {
     }
 
     /// The made-up chain of a self-cast: its item, an applier and a snare.
-    fn chain() -> (AbilityUses, Vec<tables::EffectPrefab>) {
+    fn chain() -> (AbilityUses, Vec<tables::Prefab>) {
         let cast = read(vec![(
             SELF_CAST_USE,
             body(vec![vec![], vec![strings_of(2, &["abilities/zq/applier"])]]),
         )]);
-        let applier = tables::EffectPrefab::read(
+        let applier = tables::Prefab::read(
             "abilities/zq/applier",
             &prefab(vec![
                 (0x2E, body(vec![vec![]])),
@@ -1456,7 +1468,7 @@ mod tests {
             ]),
         )
         .unwrap();
-        let snare = tables::EffectPrefab::read(
+        let snare = tables::Prefab::read(
             "abilities/zq/snare",
             &prefab(vec![
                 (tables::STAT_EFFECT_COMPONENT, body(vec![base(2.0)])),
@@ -1468,7 +1480,7 @@ mod tests {
     }
 
     /// The readiness of the ability `abilities/zq/use` of `uses` against `effects`.
-    fn readiness_of(uses: &AbilityUses, effects: &Effects) -> Readiness {
+    fn readiness_of(uses: &AbilityUses, effects: &Prefabs) -> Readiness {
         uses.clone()
             .with_readiness(effects)
             .readiness("abilities/zq/use")
@@ -1479,7 +1491,7 @@ mod tests {
     #[test]
     fn an_ability_is_engine_ready_only_when_its_whole_chain_is_listed() {
         let (uses, prefabs) = chain();
-        let effects = Effects::from_prefabs(prefabs.clone());
+        let effects = Prefabs::from_prefabs(prefabs.clone());
         let readiness = readiness_of(&uses, &effects);
         assert_eq!(readiness.use_kind, Some(SELF_CAST_USE));
         assert_eq!(readiness.kinds[&0x104], KindList::Ignored);
@@ -1498,13 +1510,13 @@ mod tests {
         // A kind in no list, anywhere in the chain, makes it not ready.
         let mut odd = prefabs.clone();
         odd[1].components.push(0x7E0);
-        let readiness = readiness_of(&uses, &Effects::from_prefabs(odd));
+        let readiness = readiness_of(&uses, &Prefabs::from_prefabs(odd));
         assert_eq!(readiness.unknown().collect::<Vec<_>>(), [0x7E0]);
         assert!(!readiness.is_ready());
         // So does an ability swap the chain applies in combat.
         let mut swapping = prefabs.clone();
         swapping[1].components.push(tables::SWAP_COMPONENT);
-        let readiness = readiness_of(&uses, &Effects::from_prefabs(swapping));
+        let readiness = readiness_of(&uses, &Prefabs::from_prefabs(swapping));
         assert_eq!(
             readiness.unknown().collect::<Vec<_>>(),
             [tables::SWAP_COMPONENT]
@@ -1512,14 +1524,14 @@ mod tests {
         assert!(!readiness.is_ready());
         // So does a prefab the chain names that the install lacks, or one never read.
         let effects =
-            Effects::from_prefabs(prefabs[..1].to_vec()).with_missing(["abilities/zq/snare"]);
+            Prefabs::from_prefabs(prefabs[..1].to_vec()).with_missing(["abilities/zq/snare"]);
         let readiness = readiness_of(&uses, &effects);
         assert_eq!(readiness.missing, ["abilities/zq/snare"]);
         assert!(!readiness.is_ready());
-        assert!(!readiness_of(&uses, &Effects::default()).is_ready());
+        assert!(!readiness_of(&uses, &Prefabs::default()).is_ready());
         // A use the engine does not run, even with a chain it would.
         let melee = AbilityUses::from_uses([read(vec![(tables::MELEE_COMPONENT, body(vec![]))])]);
-        assert!(!readiness_of(&melee, &Effects::default()).is_ready());
+        assert!(!readiness_of(&melee, &Prefabs::default()).is_ready());
         // A finder of a class the engine does not run.
         let finder = object(vec![
             field(
@@ -1535,7 +1547,7 @@ mod tests {
             (SELF_CAST_USE, body(vec![vec![], vec![]])),
             (tables::FINDER_COMPONENT, body(vec![vec![field(6, finder)]])),
         ])]);
-        let readiness = readiness_of(&tagged, &Effects::default());
+        let readiness = readiness_of(&tagged, &Prefabs::default());
         assert!(
             readiness.unknown_classes.contains(&"HasTag".to_owned()),
             "{readiness:?}"
@@ -1551,7 +1563,7 @@ mod tests {
         {
             apply.field_7.push("abilities/zq/snare".to_owned());
         }
-        let readiness = readiness_of(&uses, &Effects::from_prefabs(second));
+        let readiness = readiness_of(&uses, &Prefabs::from_prefabs(second));
         assert_eq!(readiness.unread, ["abilities/zq/applier"]);
         assert!(readiness.unknown().next().is_none());
         assert!(!readiness.is_ready());
@@ -1560,7 +1572,7 @@ mod tests {
     #[test]
     fn an_ability_that_reaches_a_file_that_does_not_parse_is_not_ready() {
         let (uses, _) = chain();
-        let effects = Effects::load(["abilities/zq/applier".to_owned()], |path| {
+        let effects = Prefabs::load(["abilities/zq/applier".to_owned()], |path| {
             Ok(effects::Fetched::of(path, Some(b"not a prefab")))
         })
         .expect("no read fails");
@@ -1573,7 +1585,7 @@ mod tests {
         assert!(readiness.missing.is_empty() && readiness.unknown().next().is_none());
         assert!(!readiness.is_ready());
         // As built for a test, the same.
-        let effects = Effects::default().with_unreadable(["abilities/zq/applier"]);
+        let effects = Prefabs::default().with_unreadable(["abilities/zq/applier"]);
         assert!(!readiness_of(&uses, &effects).is_ready());
     }
 
@@ -1583,7 +1595,7 @@ mod tests {
         let odd = read(vec![(tables::STAT_EFFECT_COMPONENT, body(vec![base(1.0)]))]);
         assert_eq!(odd.kind, UseKind::Other(tables::STAT_EFFECT_COMPONENT));
         let uses = AbilityUses::from_uses([odd]);
-        let readiness = readiness_of(&uses, &Effects::default());
+        let readiness = readiness_of(&uses, &Prefabs::default());
         assert_eq!(
             readiness.kinds[&tables::STAT_EFFECT_COMPONENT],
             KindList::Run
@@ -1597,7 +1609,7 @@ mod tests {
                     path: "abilities/zq/use".into(),
                     ..AbilityUse::default()
                 }]),
-                &Effects::default()
+                &Prefabs::default()
             )
             .is_ready()
         );
@@ -1621,7 +1633,7 @@ mod tests {
             (SELF_CAST_USE, body(vec![vec![], vec![]])),
             (tables::FINDER_COMPONENT, body(vec![vec![field(6, finder)]])),
         ])]);
-        let readiness = readiness_of(&blind, &Effects::default());
+        let readiness = readiness_of(&blind, &Prefabs::default());
         assert!(readiness.unknown_classes.is_empty(), "{readiness:?}");
         assert_eq!(readiness.shapeless, ["abilities/zq/use"]);
         assert!(!readiness.is_ready());
@@ -1631,7 +1643,7 @@ mod tests {
             body(vec![vec![], vec![strings_of(2, &["abilities/zq/boom"])]]),
         )])]);
         let boom = |kind: i64| {
-            tables::EffectPrefab::read(
+            tables::Prefab::read(
                 "abilities/zq/boom",
                 &prefab(vec![
                     (
@@ -1649,10 +1661,10 @@ mod tests {
             )
             .unwrap()
         };
-        let readiness = readiness_of(&cast, &Effects::from_prefabs([boom(9)]));
+        let readiness = readiness_of(&cast, &Prefabs::from_prefabs([boom(9)]));
         assert_eq!(readiness.shapeless, ["abilities/zq/boom"]);
         assert!(!readiness.is_ready());
-        let readiness = readiness_of(&cast, &Effects::from_prefabs([boom(1)]));
+        let readiness = readiness_of(&cast, &Prefabs::from_prefabs([boom(1)]));
         assert!(readiness.is_ready(), "{readiness:?}");
     }
 
@@ -1752,7 +1764,7 @@ mod tests {
             },
         )
         .expect("open");
-        let (uses, effects) = AbilityUses::load(&install).expect("load");
+        let (uses, effects) = AbilityUses::load(&install, Vec::new()).expect("load");
         assert_eq!(uses.classes().collect::<Vec<_>>(), ["zq"]);
         assert_eq!(
             uses.class_abilities("zq").collect::<Vec<_>>(),
@@ -1766,14 +1778,21 @@ mod tests {
         assert_eq!(uses.len(), 3);
         assert_eq!(uses.missing().collect::<Vec<_>>(), ["abilities/zq/gone"]);
         assert_eq!(uses.class_abilities("other").count(), 0);
-        // The bullet and the snare outside the abilities' directory are read; the second
+        // Every ability prefab and the snare outside their directory are read; the second
         // shooter's bullet is missing.
         assert_eq!(
             effects
                 .iter()
                 .map(|prefab| prefab.path.as_str())
                 .collect::<Vec<_>>(),
-            ["abilities/zq/bullet", "effects/zq/snare"]
+            [
+                "abilities/gems/zq_swap",
+                "abilities/zq/bullet",
+                "abilities/zq/cast",
+                "abilities/zq/shoot",
+                "abilities/zq/shoot2",
+                "effects/zq/snare"
+            ]
         );
         assert_eq!(effects.missing().collect::<Vec<_>>(), ["abilities/zq/lost"]);
         assert!(uses.engine_ready("abilities/zq/shoot"));

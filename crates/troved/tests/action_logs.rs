@@ -76,7 +76,7 @@ async fn unknown_events_are_logged_by_their_kinds_and_no_value_is_logged() {
     let path = Param::Text(PATH_MARKER.as_bytes().to_vec().into());
     let unknown = client_event(
         entity,
-        "ResyncRNG",
+        "SetAimDirection",
         &[
             Param::Uint(NUMBER_MARKER),
             Param::List(vec![marker(), Param::Int(3)]),
@@ -111,7 +111,7 @@ async fn unknown_events_are_logged_by_their_kinds_and_no_value_is_logged() {
     let log = captured.text();
     let unknown_lines: Vec<&str> = log
         .lines()
-        .filter(|line| line.contains("ResyncRNG"))
+        .filter(|line| line.contains("SetAimDirection"))
         .collect();
     assert_eq!(unknown_lines.len(), 2, "{unknown_lines:#?}");
     assert!(

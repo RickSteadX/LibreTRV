@@ -700,7 +700,8 @@ pub const OWNED_KINDS: [(i64, u64, &str); 2] =
 const SELECTION_SLOTS: usize = 18;
 
 impl PlayerBuilder {
-    /// The builder for the classes of [`CLASS_NUMBERS`], read from `install`, with `stats`.
+    /// The builder for the classes of [`CLASS_NUMBERS`], read from `install`, with `stats`; what
+    /// the abilities' attacks do comes from the world content ([`PlayerBuilder::with_attacks`]).
     ///
     /// # Errors
     ///
@@ -793,11 +794,6 @@ impl PlayerBuilder {
                 path: tables::SKIN_DIR.into(),
                 why: e.to_string(),
             })?;
-        let attacks =
-            tables::BlockAttacks::load(install).map_err(|e| PlayerBuilderError::Content {
-                path: tables::ABILITY_PREFABS.into(),
-                why: e.to_string(),
-            })?;
         let swings = tables::Swings::load(install).map_err(|e| PlayerBuilderError::Content {
             path: "models".into(),
             why: e.to_string(),
@@ -819,7 +815,7 @@ impl PlayerBuilder {
             owned_only,
             looks,
             costumes,
-            attacks,
+            attacks: tables::BlockAttacks::default(),
             swings,
         })
     }
@@ -846,7 +842,8 @@ impl PlayerBuilder {
         }
     }
 
-    /// This builder with `attacks` as what the abilities do to blocks, for tests.
+    /// This builder with `attacks` as what the abilities' attacks do (the world content's,
+    /// `trove_world::WorldContent::attacks`).
     #[must_use]
     pub fn with_attacks(mut self, attacks: tables::BlockAttacks) -> Self {
         self.attacks = attacks;

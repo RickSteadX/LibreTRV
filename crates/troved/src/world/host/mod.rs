@@ -126,9 +126,11 @@ use std::time::Instant;
 
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
+use trove_content::tables::prefab_key;
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
 };
+use trove_world::abilities::AbilityInput;
 use trove_world::adventure::Decorations;
 use trove_world::attack::{AttackReach, TRAMPLE};
 use trove_world::combat::MeleeReach;
@@ -150,6 +152,7 @@ use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{HubEntry, Look, MobCatalog, OwnIds, PlayerProfile};
+use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
 
@@ -548,6 +551,18 @@ struct Member {
     open_chest: Option<EntityId>,
     /// The collectables an admin took away from its account (`collections::UNOWNED_KEY`).
     unowned: std::collections::BTreeSet<String>,
+    /// Its ability inputs, which its game connection fills ([`WorldHost::drain_inbox`]).
+    inbox: Inbox,
+    /// What its client was told of the maps whose deltas carry their size (`encode::Told`).
+    told: encode::Told,
+}
+
+/// A kill's experience for its killer's own client, as trove-world's `ExperienceGained` gives it
+/// ([`WorldHost::route_with_progress`]).
+struct Gain {
+    amount: u32,
+    progress: Progress,
+    levels: u32,
 }
 
 /// trove-world's registry and troved's delivery around it (module docs).
@@ -677,7 +692,18 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         }
         WorldEvent::InventoryChanged { player, .. }
         | WorldEvent::EquipmentChanged { player, .. }
-        | WorldEvent::StatsChanged { player, .. } => Some(player.0),
+        | WorldEvent::StatsChanged { player, .. }
+        | WorldEvent::InteractionStarted { player, .. }
+        | WorldEvent::InteractionEnded { player }
+        | WorldEvent::InteractionCancelled { player, .. }
+        | WorldEvent::EnergySet { player, .. }
+        | WorldEvent::CooldownStarted { player, .. }
+        | WorldEvent::CooldownCompleted { player, .. }
+        | WorldEvent::EffectStatsChanged { player, .. } => Some(player.0),
+        WorldEvent::BulletFired { owner, .. } => Some(owner.0),
+        WorldEvent::EffectAdded { holder, .. }
+        | WorldEvent::EffectRefreshed { holder, .. }
+        | WorldEvent::EffectRemoved { holder, .. } => Some(holder.0),
         WorldEvent::LootCollected(cube) | WorldEvent::LootSpawned(cube) => Some(cube.owner.0),
         WorldEvent::LootPickedUp { collector, .. } => Some(collector.0),
         _ => None,
@@ -1082,6 +1108,8 @@ impl WorldHost {
                 unowned,
                 open_chest: None,
                 privilege,
+                inbox: Inbox::default(),
+                told: encode::Told::default(),
             },
         );
         self.keep_look(join.session);
@@ -1809,10 +1837,16 @@ impl WorldHost {
     /// The world clock's seconds now in `session`'s player's world, as its clients' clocks read
     /// it ([`Join::clock`]); 0 for a world no client joined, which no client is shown anything of.
     pub(crate) fn world_time(&self, session: SessionId) -> f64 {
+        self.world_time_at(session, Instant::now())
+    }
+
+    /// The world clock's seconds at `at` in `session`'s player's world, as [`WorldHost::world_time`]
+    /// reads them now: an effect's start, a bullet's spawn.
+    pub(crate) fn world_time_at(&self, session: SessionId, at: Instant) -> f64 {
         self.registry
             .world_of(session)
             .and_then(|world| self.clocks.get(&world))
-            .map_or(0.0, |clock| clock.now())
+            .map_or(0.0, |clock| clock.at(at))
     }
 
     /// `session`'s player's progress in its classes, by wire number (trove_world::progress);
@@ -2117,14 +2151,65 @@ impl WorldHost {
 
     // ----- mobs alive, and combat ------------------------------------------------------------
 
-    /// The store thread's timer ([`trove_world::mobs::TICK`]): trove-world's tick
+    /// The store thread's timer ([`trove_world::mobs::TICK`]): first every player's ability inbox
+    /// is drained, in session order ([`WorldHost::drain_inbox`]), then trove-world's tick
     /// ([`Registry::tick`]) moves the mobs, lands their swings, takes the dead away, heals hurt
-    /// players and regrows worn blocks, and its events go out as the encode table says (module
-    /// docs): a mob's moves, states and swings must not be missed (a lost stop would leave it
-    /// walking on in that client), the positions on the way may be.
-    pub(crate) fn think(&mut self, now: Instant) {
+    /// players, runs the abilities, effects and bullets of the engine, which never become
+    /// [`Strike`]s, and regrows worn blocks. Its events go out as the encode table says
+    /// ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a lost stop
+    /// would leave it walking on in that client), the positions on the way may be.
+    pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
+        let mut sessions: Vec<SessionId> = self.members.keys().copied().collect();
+        sessions.sort_unstable();
+        for session in sessions {
+            self.drain_inbox(store, session);
+        }
         let events = self.registry.tick(now);
-        self.route(events, None);
+        self.route_with_progress(store, events);
+    }
+
+    /// The ability inputs waiting in `session`'s player's inbox, handed to trove-world in their
+    /// order ([`Registry::ability_input`], `crate::world::inbox`), each at its arrival: a begin
+    /// only when its item is that ability on the player's bar, else `CancelInteractionRPC
+    /// (counter)` to the player alone, troved's own refusal (docs/abilities-plan.md, "troved never
+    /// refuses what the client allows on its own").
+    pub(crate) fn drain_inbox(&mut self, store: &mut Store, session: SessionId) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let entity = member.entity;
+        for (input, at) in member.inbox.take() {
+            if let AbilityInput::Begin {
+                item,
+                counter,
+                path,
+            } = &input
+                && !self.on_bar(session, *item, path)
+            {
+                trace!(session = %session, "a begin of an item not on the bar; cancelled");
+                let cancel = protocol::cancel_interaction(entity.0, *counter);
+                self.deliver_frame(session, vec![cancel], Delivery::Reliable);
+                continue;
+            }
+            let events = self.registry.ability_input(session, input, at);
+            self.route_with_progress(store, events);
+        }
+    }
+
+    /// Whether `item` is the ability `path` on `session`'s player's bar ([`WorldHost::ability_bar`]).
+    fn on_bar(&self, session: SessionId, item: u64, path: &str) -> bool {
+        let path = prefab_key(path);
+        self.ability_bar(session).is_some_and(|bar| {
+            bar.iter()
+                .any(|(held, id)| *id == item && prefab_key(held) == path)
+        })
+    }
+
+    /// `session`'s player's ability inbox, which its game connection fills (`crate::world::inbox`).
+    pub(crate) fn inbox(&self, session: SessionId) -> Option<Inbox> {
+        self.members
+            .get(&session)
+            .map(|member| member.inbox.clone())
     }
 
     /// A player's attack (module docs), as trove-world works it out ([`Registry::strike`]): the
@@ -2177,49 +2262,67 @@ impl WorldHost {
                 }
             };
         trace!(session = %session, ?strike, hits = outcome.hits, known = damage.is_some(), "strike");
-        let gained: Vec<(Progress, u32)> = outcome
-            .events
-            .iter()
-            .filter(|outgoing| outgoing.to == session)
-            .filter_map(|outgoing| match outgoing.event {
-                WorldEvent::ExperienceGained {
-                    progress, levels, ..
-                } => Some((progress, levels)),
-                _ => None,
-            })
-            .collect();
-        let amounts: Vec<u32> = outcome
-            .events
-            .iter()
-            .filter(|outgoing| outgoing.to == session)
-            .filter_map(|outgoing| match outgoing.event {
-                WorldEvent::ExperienceGained { amount, .. } => Some(amount),
-                _ => None,
-            })
-            .collect();
+        self.route_with_progress(store, outcome.events);
+        outcome.hits
+    }
+
+    /// Routes `events` of a hit's, a strike's, an ability input's or the tick's, with each kill's
+    /// experience told after the kill's frames to its killer's own client and kept
+    /// ([`WorldHost::progress_made`]), and, after a level up, the restat after those: the unlocked
+    /// abilities renewed first ([`WorldHost::renew_unlocked`]).
+    fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
+        let mut gains: BTreeMap<SessionId, Vec<Gain>> = BTreeMap::new();
+        for outgoing in &events {
+            if let WorldEvent::ExperienceGained {
+                player,
+                amount,
+                progress,
+                levels,
+                ..
+            } = outgoing.event
+                && self
+                    .members
+                    .get(&outgoing.to)
+                    .is_some_and(|member| member.entity == player)
+            {
+                let gain = Gain {
+                    amount,
+                    progress,
+                    levels,
+                };
+                gains.entry(outgoing.to).or_default().push(gain);
+            }
+        }
+        if gains.is_empty() {
+            self.route(events, None);
+            return;
+        }
         // A level up's new stats go after the frames that show the level ([`progress_made`]).
         let (restat, events): (Vec<Outgoing>, Vec<Outgoing>) =
-            outcome.events.into_iter().partition(|outgoing| {
+            events.into_iter().partition(|outgoing| {
                 matches!(
                     outgoing.event,
                     WorldEvent::StatsChanged { .. } | WorldEvent::PowerRankChanged { .. }
                 )
             });
-        let levels: u32 = gained.iter().map(|(_, levels)| levels).sum();
-        if let Some((progress, _)) = gained.last()
-            && levels > 0
-        {
-            self.renew_unlocked(store, session, *progress, levels);
+        for (&killer, mine) in &gains {
+            let levels: u32 = mine.iter().map(|gain| gain.levels).sum();
+            if let Some(last) = mine.last()
+                && levels > 0
+            {
+                self.renew_unlocked(store, killer, last.progress, levels);
+            }
         }
         self.route(events, None);
-        for ((progress, levels), amount) in gained.into_iter().zip(amounts) {
-            self.progress_made(store, session, amount, progress, levels);
-        }
-        if let Some(member) = self.members.get_mut(&session) {
-            member.level_up_ids = None;
+        for (killer, mine) in gains {
+            for gain in mine {
+                self.progress_made(store, killer, gain.amount, gain.progress, gain.levels);
+            }
+            if let Some(member) = self.members.get_mut(&killer) {
+                member.level_up_ids = None;
+            }
         }
         self.route(restat, None);
-        outcome.hits
     }
 
     /// Before a level up of `levels` to `progress` is told: the abilities it unlocks get fresh
@@ -3450,7 +3553,8 @@ impl WorldHost {
             if let WorldEvent::PowerRankChanged { .. } = event {
                 self.log_stats(to);
             }
-            let frames = self.encode(&event, to, &looks);
+            let told_size = self.note_told(to, &event);
+            let frames = self.encode(&event, to, &looks, told_size);
             if frames.is_empty() {
                 trace!(event = event_kind(&event), "no wire form for this event");
             }

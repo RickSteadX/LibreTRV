@@ -4,7 +4,7 @@
 //! takes its id from the registry's counter ([`crate::EntityIds`]).
 //!
 //! A holder is a player of the instance, one of its live mobs, or an ability entity with a 0x140
-//! (`Instance::add_effect_holder`). An entity's effects take no f7 and start no cooldown, their
+//! (`entities.rs`'s holder store). An entity's effects take no f7 and start no cooldown, their
 //! mods go nowhere, and the add of one names the entity as where it came from (OBSERVED).
 //!
 //! `apply` takes one prefab to one holder in this order. The holder's intercepts (0x1B4) may catch
@@ -39,15 +39,16 @@
 //!
 //! No effect's values, nor any player's health, energy or stats, go to a log.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
-use trove_content::tables::{EffectBase, EffectDetail, EffectPrefab, StatEffect, prefab_key};
+use trove_content::tables::{EffectBase, EffectDetail, Prefab, StatEffect, prefab_key};
 
 use crate::content::WorldContent;
+use crate::entities::Entities;
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
-use crate::instance::{Health, Instance, Player};
+use crate::instance::{Health, Instance, Player, Sim};
 use crate::mobs::Mob;
 use crate::mobs::sheet::{MobModifier, MobSheet};
 use crate::stats::{Source, StatSheet};
@@ -70,13 +71,16 @@ pub(crate) const TRANSIENT: &str = "transient";
 /// and 23 snares, section 3.6; INFERRED: instant and bookkeeping effects never reach the wire).
 pub(crate) const SERVER_ONLY: [u64; 3] = [0x1B4, 0x5C, 0x11A];
 
-/// The team, 0x0C f1, of a player's effects (OBSERVED: 1 in every add of the ice mage's effects
-/// with a 0x0C, section 3.6), and of anything cast that is not a mob (ours).
-pub(crate) const PLAYER_TEAM: i64 = 1;
+/// The team, 0x0C f1, of a player's entity, its bullets and its effects (OBSERVED: every official
+/// player entity, 112 of 112 `iceshards_bullet` spawns, every add of the ice mage's effects with a
+/// 0x0C, section 3.6), and of anything cast that is not a mob (ours). At the default 0 the own
+/// client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`).
+pub const PLAYER_TEAM: i64 = 1;
 
-/// The team of a mob's effects (OBSERVED: 2 in a mob affix's `damage_shield`, section 4.4, and in
-/// all 31 mob bullets of S1).
-pub(crate) const MOB_TEAM: i64 = 2;
+/// The team of a mob, its bullets and its effects (OBSERVED: 2 in all 31 mob bullets of S1 and in
+/// a mob affix's `damage_shield`, section 4.4; FACT, the install: in 39 of the roster's 41
+/// prefabs).
+pub const MOB_TEAM: i64 = 2;
 
 /// How deep one apply goes through intercepts and 0x5C lists before it stops (ours: an apply of
 /// the ice mage's goes one deep at most, to an intercept's prefab or a 0x5C's list).
@@ -264,13 +268,9 @@ impl Application {
 #[derive(Clone, Debug, Default)]
 pub struct EffectStore {
     effects: BTreeMap<EntityId, Effect>,
-    /// The entities beside players and mobs that hold effects (module docs).
-    holders: BTreeSet<EntityId>,
     /// The damage over time's hits waiting to land: start hits from adds, end hits from ends,
     /// which the instance lands where it has its whole self (step 5, `dot`).
     hits: Vec<dot::EffectHit>,
-    /// The own prefab tags of those holders that have any (module docs; step 6).
-    holder_tags: BTreeMap<EntityId, Vec<String>>,
 }
 
 impl EffectStore {
@@ -309,26 +309,22 @@ impl EffectStore {
     pub fn is_empty(&self) -> bool {
         self.effects.is_empty()
     }
-
-    /// Whether `entity` is one of the holders beside players and mobs (module docs).
-    #[must_use]
-    pub fn is_holder(&self, entity: EntityId) -> bool {
-        self.holders.contains(&entity)
-    }
 }
 
-/// The parts of an instance the effects change, borrowed apart ([`Instance::effect_parts`]).
+/// The parts of an instance the effects change, borrowed apart ([`Sim::effect_parts`]).
 pub(crate) struct Parts<'a> {
     pub(crate) store: &'a mut EffectStore,
+    pub(crate) ents: &'a Entities,
     pub(crate) players: &'a mut BTreeMap<SessionId, Player>,
     pub(crate) mobs: &'a mut Vec<Mob>,
     pub(crate) content: &'a WorldContent,
     pub(crate) ids: &'a EntityIds,
 }
 
-/// The parts of an instance the effects read ([`Instance::effect_view`]).
+/// The parts of an instance the effects read ([`Sim::effect_view`]).
 pub(crate) struct View<'a> {
     pub(crate) store: &'a EffectStore,
+    pub(crate) ents: &'a Entities,
     pub(crate) players: &'a BTreeMap<SessionId, Player>,
     pub(crate) mobs: &'a [Mob],
     pub(crate) content: &'a WorldContent,
@@ -341,13 +337,14 @@ enum Held {
     Player(SessionId),
     /// The mob at this index.
     Mob(usize),
-    /// An entity of the store's holders (module docs).
+    /// An entity of the holder store (module docs).
     Entity,
 }
 
-/// Where the entity `holder` is among `players`, `mobs` and the holders of `store`, dead or alive.
+/// Where the entity `holder` is among `players`, `mobs` and the holder store of `ents`, dead or
+/// alive.
 fn find(
-    store: &EffectStore,
+    ents: &Entities,
     players: &BTreeMap<SessionId, Player>,
     mobs: &[Mob],
     holder: EntityId,
@@ -358,18 +355,18 @@ fn find(
     if let Some(index) = mobs.iter().position(|mob| mob.view.entity == holder) {
         return Some(Held::Mob(index));
     }
-    store.is_holder(holder).then_some(Held::Entity)
+    ents.holder.contains_key(&holder).then_some(Held::Entity)
 }
 
-/// Where the live holder `holder` is: a player not dead, a mob not dead, an entity of the store's
-/// holders.
+/// Where the live holder `holder` is: a player not dead, a mob not dead, an entity of the holder
+/// store.
 fn live(
-    store: &EffectStore,
+    ents: &Entities,
     players: &BTreeMap<SessionId, Player>,
     mobs: &[Mob],
     holder: EntityId,
 ) -> Option<Held> {
-    find(store, players, mobs, holder).filter(|held| match *held {
+    find(ents, players, mobs, holder).filter(|held| match *held {
         Held::Player(session) => players
             .get(&session)
             .is_some_and(|player| player.death.is_none()),
@@ -408,7 +405,7 @@ pub(crate) fn team_of(mobs: &[Mob], caster: EntityId) -> i64 {
 }
 
 /// The stat mods of an effect prefab's kind, 0x110's or 0x106's.
-fn stat_effect(prefab: &EffectPrefab) -> Option<&StatEffect> {
+fn stat_effect(prefab: &Prefab) -> Option<&StatEffect> {
     match &prefab.effect.as_ref()?.detail {
         EffectDetail::Stats(stats) | EffectDetail::Shield { stats, .. } => Some(stats),
         _ => None,
@@ -426,29 +423,25 @@ fn mods_source(stats: &StatEffect, holder: EntityId, effect: EntityId) -> Entity
 }
 
 /// The own prefab tags of the holder at `held` (module docs): a mob's ([`crate::MobSeed::tags`]),
-/// an ability entity's as it was made a holder with them, none for a player.
-fn own_tags<'a>(
-    store: &'a EffectStore,
-    mobs: &'a [Mob],
-    holder: EntityId,
-    held: Held,
-) -> &'a [String] {
+/// an ability entity's from its prefab (the tags store), none for a player.
+fn own_tags<'a>(ents: &'a Entities, mobs: &'a [Mob], holder: EntityId, held: Held) -> &'a [String] {
     match held {
         Held::Mob(index) => mobs.get(index).map_or(&[], |mob| mob.tags.as_slice()),
-        Held::Entity => store.holder_tags.get(&holder).map_or(&[], Vec::as_slice),
+        Held::Entity => ents.tags.get(&holder).map_or(&[], Vec::as_slice),
         Held::Player(_) => &[],
     }
 }
 
-/// CanApply of the effect `prefab` (at `key`) on the holder at `held` (module docs).
+/// CanApply of the effect `prefab` (at `key`) on the holder at `held`, whose own tags are `own`
+/// ([`own_tags`]; module docs).
 fn check(
     store: &EffectStore,
     players: &BTreeMap<SessionId, Player>,
-    mobs: &[Mob],
+    own: &[String],
     holder: EntityId,
     held: Held,
     key: &str,
-    prefab: &EffectPrefab,
+    prefab: &Prefab,
 ) -> Result<(), Refusal> {
     let Some(effect) = &prefab.effect else {
         return Err(Refusal::Unknown);
@@ -458,7 +451,6 @@ fn check(
     }
     // The holder's tags are its own prefab's (FACT `FUN_1407a2200`) and its effects' (INFERRED,
     // ours: module docs).
-    let own = own_tags(store, mobs, holder, held);
     if let Some(tag) = effect.base.immunity.iter().find(|tag| {
         has_tag(own, tag.as_str())
             || store
@@ -493,14 +485,14 @@ pub(crate) fn can_apply(
 ) -> bool {
     let view = instance.effect_view();
     let key = prefab_key(prefab);
-    let Some(found) = view.content.effects.get(&key) else {
+    let Some(found) = view.content.prefabs.get(&key) else {
         return false;
     };
-    live(view.store, view.players, view.mobs, holder).is_some_and(|held| {
+    live(view.ents, view.players, view.mobs, holder).is_some_and(|held| {
         check(
             view.store,
             view.players,
-            view.mobs,
+            own_tags(view.ents, view.mobs, holder, held),
             holder,
             held,
             &key,
@@ -510,10 +502,40 @@ pub(crate) fn can_apply(
     })
 }
 
-/// Applies the effect `prefab` to `holder`, cast by `caster` with the source `source` (section 0
-/// f1, as the caller has it), as `via` says, at `now` (module docs): what became of it and of what
-/// it led to, and what the players are told, the start hits of the damage over time it added and
-/// what those led to among it: their events and their f16's spawns, not their f16's steps.
+impl Sim {
+    /// Applies the effect `prefab` to `holder`, cast by `caster` with the source `source` (section
+    /// 0 f1, as the caller has it), as `via` says, at `now` (module docs): what became of it and of
+    /// what it led to, and what the players are told, the start hits of the damage over time it
+    /// added and what those led to among it: their events and their f16's spawns, not their f16's
+    /// steps.
+    pub(crate) fn apply(
+        &mut self,
+        (holder, caster, source): (EntityId, EntityId, Option<i64>),
+        prefab: &str,
+        via: Via,
+        now: Instant,
+    ) -> Application {
+        let mut application = Application::default();
+        let ask = Ask {
+            holder,
+            caster,
+            source,
+            item_cast: false,
+        };
+        self.effect_parts()
+            .apply(ask, prefab, via, now, 0, &mut application);
+        // Step 5: the start hits of the damage over time it added land at once, with what they
+        // lead to: their events, and the spawns their f16 asks for.
+        let landed = self.land_effect_hits(now);
+        application.events.extend(landed.events);
+        application.spawns.extend(landed.spawns);
+        application
+    }
+}
+
+/// [`Sim::apply`] on `instance`'s sim: the unit tests' door, which goes when E8 moves their setup
+/// onto the stores (docs/ecs-plan.md).
+#[cfg(test)]
 pub(crate) fn apply(
     instance: &mut Instance,
     holder: EntityId,
@@ -523,26 +545,13 @@ pub(crate) fn apply(
     via: Via,
     now: Instant,
 ) -> Application {
-    let mut application = Application::default();
-    let ask = Ask {
-        holder,
-        caster,
-        source,
-        item_cast: false,
-    };
     instance
-        .effect_parts()
-        .apply(ask, prefab, via, now, 0, &mut application);
-    // Step 5: the start hits of the damage over time it added land at once, with what they lead
-    // to: their events, and the spawns their f16 asks for.
-    let landed = instance.land_effect_hits(now);
-    application.events.extend(landed.events);
-    application.spawns.extend(landed.spawns);
-    application
+        .sim
+        .apply((holder, caster, source), prefab, via, now)
 }
 
 /// Who an apply is for: its holder, its caster and its source, which every step it reaches keeps,
-/// and whether it is an item's own cast ([`apply_item_cast`]).
+/// and whether it is an item's own cast ([`Sim::apply_item_cast`]).
 #[derive(Clone, Copy, Debug)]
 struct Ask {
     holder: EntityId,
@@ -589,14 +598,14 @@ impl Parts<'_> {
         }
         let content = self.content;
         let Some(found) = content
-            .effects
+            .prefabs
             .get(&key)
             .filter(|found| found.effect.is_some())
         else {
             out.steps.push(step(Outcome::Refused(Refusal::Unknown)));
             return;
         };
-        let Some(held) = live(self.store, self.players, self.mobs, ask.holder) else {
+        let Some(held) = live(self.ents, self.players, self.mobs, ask.holder) else {
             out.steps.push(step(Outcome::Refused(Refusal::NoHolder)));
             return;
         };
@@ -608,7 +617,7 @@ impl Parts<'_> {
         if let Err(refusal) = check(
             self.store,
             self.players,
-            self.mobs,
+            own_tags(self.ents, self.mobs, ask.holder, held),
             ask.holder,
             held,
             &key,
@@ -677,7 +686,7 @@ impl Parts<'_> {
                 .on(ask.holder)
                 .filter_map(|held| {
                     let EffectDetail::Intercept(intercept) =
-                        &content.effects.get(&held.prefab)?.effect.as_ref()?.detail
+                        &content.prefabs.get(&held.prefab)?.effect.as_ref()?.detail
                     else {
                         return None;
                     };
@@ -767,7 +776,7 @@ impl Parts<'_> {
         &mut self,
         ask: Ask,
         key: &str,
-        found: &EffectPrefab,
+        found: &Prefab,
         held: Held,
         via: Via,
         now: Instant,
@@ -902,7 +911,7 @@ impl Parts<'_> {
         }
         // Step 5: a stun's, a damage over time's end.
         self.kind_ended(&effect, told, events);
-        match find(self.store, self.players, self.mobs, effect.holder) {
+        match find(self.ents, self.players, self.mobs, effect.holder) {
             Some(Held::Player(session)) => {
                 let Some(player) = self.players.get_mut(&session) else {
                     return;
@@ -912,7 +921,7 @@ impl Parts<'_> {
                 if told && !change.is_empty() {
                     let source = self
                         .content
-                        .effects
+                        .prefabs
                         .get(&effect.prefab)
                         .and_then(stat_effect)
                         .map_or(id, |stats| mods_source(stats, effect.holder, id));
@@ -990,7 +999,9 @@ impl Instance {
             .find(|candidate| candidate.view.entity == mob)
             .map(|found| &found.sheet)
     }
+}
 
+impl Sim {
     /// The effects' part of the tick at `now` (module docs): the effects of a dead mob or of a
     /// holder that is gone go silently, a dead player's end with their removals, then each effect
     /// whose end `now` is past ends with its removal, in id order, a damage over time's owed ticks
@@ -1004,7 +1015,7 @@ impl Instance {
         let mut dead = Vec::new();
         let mut due = Vec::new();
         for effect in parts.store.iter() {
-            match find(parts.store, parts.players, parts.mobs, effect.holder) {
+            match find(parts.ents, parts.players, parts.mobs, effect.holder) {
                 None => silent.push(effect.id),
                 Some(Held::Mob(index)) if parts.mobs[index].brain.dead() => silent.push(effect.id),
                 Some(Held::Player(session))
@@ -1049,26 +1060,6 @@ impl Instance {
             .collect();
         parts.end_all(held, true)
     }
-
-    /// Lets `entity`, which is neither a player nor a mob of the instance, hold effects from now on
-    /// (module docs), with `tags` its own prefab's tags (0xD4), which CanApply checks an
-    /// effect's immunity tags against (module docs): an ability entity at its birth, before the
-    /// effects it applies to itself ([`crate::ability_entities`]).
-    pub(crate) fn add_effect_holder(&mut self, entity: EntityId, tags: Vec<String>) {
-        let store = self.effect_parts().store;
-        store.holders.insert(entity);
-        if !tags.is_empty() {
-            store.holder_tags.insert(entity, tags);
-        }
-    }
-
-    /// `entity` holds effects no more, and those it held go, telling nothing (module docs): an
-    /// ability entity's removal ([`crate::ability_entities`]).
-    pub(crate) fn remove_effect_holder(&mut self, entity: EntityId) {
-        self.effect_parts().store.holders.remove(&entity);
-        self.effect_parts().store.holder_tags.remove(&entity);
-        self.drop_effects_of(entity);
-    }
 }
 
 // The follow-ups of docs/abilities-plan.md steps 3 and 4: the stun's check of a begin, which
@@ -1095,33 +1086,34 @@ pub(crate) fn from_item(effect: &Effect, item: i64) -> bool {
             && effect.caster.0 as i64 == item)
 }
 
-/// Applies `prefab` to `holder` as a 0x10E's self path with f20 false puts it on its caster: cast
-/// by the ability item `item` with the source 0 ([`crate::abilities::ITEM_CAST_SOURCE`]), as an
-/// applier, at `now`, as [`apply`] does, except that a held copy of the prefab with the source 0 is
-/// refreshed whatever item cast it (module docs): one copy per prefab, however many item ids a
-/// client sends.
-pub(crate) fn apply_item_cast(
-    instance: &mut Instance,
-    holder: EntityId,
-    item: EntityId,
-    prefab: &str,
-    now: Instant,
-) -> Application {
-    let mut application = Application::default();
-    let ask = Ask {
-        holder,
-        caster: item,
-        source: Some(crate::abilities::ITEM_CAST_SOURCE),
-        item_cast: true,
-    };
-    instance
-        .effect_parts()
-        .apply(ask, prefab, Via::Applier, now, 0, &mut application);
-    // As in `apply`: the start hits of the damage over time it added land at once.
-    let landed = instance.land_effect_hits(now);
-    application.events.extend(landed.events);
-    application.spawns.extend(landed.spawns);
-    application
+impl Sim {
+    /// Applies `prefab` to `holder` as a 0x10E's self path with f20 false puts it on its caster:
+    /// cast by the ability item `item` with the source 0 ([`crate::abilities::ITEM_CAST_SOURCE`]),
+    /// as an applier, at `now`, as [`Sim::apply`] does, except that a held copy of the prefab with
+    /// the source 0 is refreshed whatever item cast it (module docs): one copy per prefab, however
+    /// many item ids a client sends.
+    pub(crate) fn apply_item_cast(
+        &mut self,
+        holder: EntityId,
+        item: EntityId,
+        prefab: &str,
+        now: Instant,
+    ) -> Application {
+        let mut application = Application::default();
+        let ask = Ask {
+            holder,
+            caster: item,
+            source: Some(crate::abilities::ITEM_CAST_SOURCE),
+            item_cast: true,
+        };
+        self.effect_parts()
+            .apply(ask, prefab, Via::Applier, now, 0, &mut application);
+        // As in `apply`: the start hits of the damage over time it added land at once.
+        let landed = self.land_effect_hits(now);
+        application.events.extend(landed.events);
+        application.spawns.extend(landed.spawns);
+        application
+    }
 }
 
 mod show;
@@ -1135,6 +1127,6 @@ mod kinds;
 mod shield;
 mod stun;
 
-pub(crate) use dot::{EFFECT_HIT_FLAG, EffectHit, MAX_EFFECT_HITS, apply_queued};
+pub(crate) use dot::{EFFECT_HIT_FLAG, EffectHit, MAX_EFFECT_HITS};
 pub(crate) use shield::Incoming;
 pub(crate) use stun::ai_flags;

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    ClassInfo, Effect as Component, EffectBase, EffectDetail, EffectPrefab, Effects, Intercept,
-    InterceptEntry, StatEffect, prefab_key,
+    ClassInfo, Effect as Component, EffectBase, EffectDetail, Intercept, InterceptEntry, Prefab,
+    Prefabs, StatEffect, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -40,8 +40,8 @@ fn base(duration: f32) -> EffectBase {
     }
 }
 
-fn prefab(path: &str, component: u64, duration: f32, detail: EffectDetail) -> EffectPrefab {
-    EffectPrefab {
+fn prefab(path: &str, component: u64, duration: f32, detail: EffectDetail) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![component],
         effect: Some(Component {
@@ -49,7 +49,7 @@ fn prefab(path: &str, component: u64, duration: f32, detail: EffectDetail) -> Ef
             base: base(duration),
             detail,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
@@ -68,7 +68,7 @@ fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
 
 /// A snare with the holder as its mods' source, a two-mod ward with the effect as theirs, and an
 /// intercept, which is server-only.
-fn prefabs() -> [EffectPrefab; 3] {
+fn prefabs() -> [Prefab; 3] {
     let snare = prefab(
         SNARE,
         0x110,
@@ -133,7 +133,7 @@ impl Rig {
         };
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
-                .with_effects(Effects::from_prefabs(prefabs())),
+                .with_prefabs(Prefabs::from_prefabs(prefabs())),
         );
         let factory = FlatWorlds::new(&content.blocks).unwrap();
         let mut registry = Registry::new(

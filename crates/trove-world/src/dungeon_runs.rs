@@ -13,10 +13,10 @@
 //!   `portals`, or beside the chest when it has none. It stays cleared while the world is
 //!   loaded.
 //! - The chest breaks: each strike that reaches it takes biomes.yaml's `chest_per_hit` (1) of its
-//!   [`CHEST_HEALTH`], whatever its damage, and at 0 it plays its death and goes
-//!   `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits, its
-//!   removal 74 ms after the last). Its loot falls for the player who broke it
-//!   ([`crate::drops::of_chest`]).
+//!   prefab's health ([`crate::WorldContent::chest_health`]), whatever its damage, and at 0 it
+//!   plays its death and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1,
+//!   0 at three hits, its removal 74 ms after the last). Its loot falls for the player who broke
+//!   it ([`crate::drops::of_chest`]).
 //! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) stand while it is awake. Its tag-7
 //!   spots pair in order of height, the highest two, then the next two; each end of a pair takes
 //!   a player within `portal_reach` who uses it to the other (ours: 100 of the owner's 172
@@ -38,12 +38,6 @@ use crate::data::Dungeons;
 use crate::dungeons::{PlacedDungeon, Spot};
 use crate::events::EntityId;
 use crate::worlds::Biome;
-
-/// A chest's health: the hits it takes (FACT, its prefab's stat 2 is 3; OBSERVED, S1's chest
-/// spawned with health 3 and broke at the third hit). Its prefab's own current health is -1, so a
-/// spawn without one shows a dead chest, which the client does not draw (FACT, the prefab's 0x02
-/// field 22; OBSERVED on rig 2, 2026-10-27).
-pub const CHEST_HEALTH: u8 = 3;
 
 /// How long after their births a dungeon's mobs are activated (OBSERVED: 40 ms after `!spawn`'s
 /// official births, docs/flows.md section 4).
@@ -158,24 +152,29 @@ pub(crate) struct RunProp {
     pub(crate) entity: EntityId,
     pub(crate) prop: Prop,
     pub(crate) position: [f32; 3],
-    /// A chest's hits left ([`CHEST_HEALTH`]); 0 for a portal.
+    /// A chest's hits left ([`crate::WorldContent::chest_health`]); 0 for a portal.
     pub(crate) health: u8,
     /// Where a teleporter takes a player: its partner's spot.
     pub(crate) partner: Option<[f32; 3]>,
 }
 
 impl RunProp {
+    /// A portal or a teleporter, of no health.
     pub(crate) fn new(entity: EntityId, prop: Prop, position: [f32; 3]) -> Self {
-        let health = match prop {
-            Prop::Chest(_) => CHEST_HEALTH,
-            Prop::Completion | Prop::Teleporter => 0,
-        };
         Self {
             entity,
             prop,
             position,
-            health,
+            health: 0,
             partner: None,
+        }
+    }
+
+    /// The chest of `biome`, of `health` hits ([`crate::WorldContent::chest_health`]).
+    pub(crate) fn chest(entity: EntityId, biome: Biome, position: [f32; 3], health: u8) -> Self {
+        Self {
+            health,
+            ..Self::new(entity, Prop::Chest(biome), position)
         }
     }
 

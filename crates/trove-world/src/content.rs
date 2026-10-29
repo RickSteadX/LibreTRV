@@ -1,14 +1,15 @@
 //! The game content the world needs: the block palette, the items that place objects, the class
 //! table with each class's level records, the item catalog, the power rank table, the gem
-//! tiers, and the class abilities' uses with the effects and ability entities they reach.
+//! tiers, the class abilities' uses, and the one table of prefabs with what the world reads of
+//! them: the attacks, the mobs' kinds and the props' health.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use trove_content::Install;
 
 use trove_content::tables::{
-    self, AbilityUses, ClassGear, Effects, GemSlots, GemTiers, ItemCatalog, LanguageTable,
-    MasteryTable, PowerRankTable,
+    self, AbilityUses, BlockAttacks, ClassGear, GemSlots, GemTiers, ItemCatalog, LanguageTable,
+    MasteryTable, PowerRankTable, Prefabs,
 };
 
 use crate::block::BlockCatalog;
@@ -48,19 +49,23 @@ pub struct WorldContent {
     /// language table; empty unless given ([`WorldContent::find_items`] then matches prefabs
     /// alone).
     pub names: BTreeMap<String, String>,
-    /// What the host knows of each kind of mob by its name (troved: its prefab's attack, body
-    /// and a boss's moves, [`crate::mobs::MobKind`]); empty unless given, when every mob is born
-    /// a plain melee mob.
-    pub mob_kinds: BTreeMap<String, crate::mobs::MobKind>,
+    /// What each mob of the data's roster is from its prefab ([`crate::mobs::MobKind::of`]),
+    /// for those whose prefab is a creature's; empty unless read from the install, when every mob
+    /// is born a plain melee mob.
+    pub mob_kinds: BTreeMap<crate::data::MobId, crate::mobs::MobKind>,
     /// What each class ability does when used, and whether the engine can run all of it
-    /// ([`AbilityUses`], docs/abilities-plan.md step 1, assessed against [`WorldContent::effects`]
+    /// ([`AbilityUses`], docs/abilities-plan.md step 1, assessed against [`WorldContent::prefabs`]
     /// when loaded), which the ability engine runs on the world's tick. Read from the install
     /// ([`WorldContent::from_install`]) or given ([`WorldContent::with_abilities`]); empty
     /// otherwise, when no ability is engine-ready.
     pub abilities: AbilityUses,
-    /// The effects and ability entities the class abilities reach ([`Effects`]); read or given
-    /// with [`WorldContent::abilities`].
-    pub effects: Effects,
+    /// The one table of prefabs ([`Prefabs`]): every ability prefab and what it reaches, and
+    /// the prefabs of the roster, the dungeon props, the community chests and the allies; read
+    /// with [`WorldContent::abilities`] or given.
+    pub prefabs: Prefabs,
+    /// What the abilities' attacks do ([`BlockAttacks::of`]), which a boss's moves are weighed
+    /// by; empty unless read.
+    pub attacks: BlockAttacks,
     /// The mobs, biomes and tiers of the data files ([`crate::data`]): the built-in ones.
     pub data: Arc<crate::data::Data>,
 }
@@ -71,7 +76,7 @@ impl WorldContent {
     /// ([`WorldContent::with_items`]), no gem tiers ([`WorldContent::with_gem_tiers`]), no class
     /// gear tables ([`WorldContent::with_class_gear`]), no power rank table
     /// ([`WorldContent::with_power_ranks`]) and no ability tables
-    /// ([`WorldContent::with_abilities`], [`WorldContent::with_effects`]).
+    /// ([`WorldContent::with_abilities`], [`WorldContent::with_prefabs`]).
     pub fn new(blocks: BlockCatalog, classes: ClassCatalog) -> Self {
         Self {
             blocks,
@@ -86,7 +91,8 @@ impl WorldContent {
             names: BTreeMap::new(),
             mob_kinds: BTreeMap::new(),
             abilities: AbilityUses::default(),
-            effects: Effects::default(),
+            prefabs: Prefabs::default(),
+            attacks: BlockAttacks::default(),
             data: Arc::clone(crate::data::Data::builtin()),
         }
     }
@@ -98,18 +104,30 @@ impl WorldContent {
         self
     }
 
-    /// This content with `effects` as the prefabs the class abilities reach.
+    /// This content with `prefabs` as its table of prefabs.
     #[must_use]
-    pub fn with_effects(mut self, effects: Effects) -> Self {
-        self.effects = effects;
+    pub fn with_prefabs(mut self, prefabs: Prefabs) -> Self {
+        self.prefabs = prefabs;
         self
     }
 
-    /// This content with `kinds` as what it knows of each kind of mob.
+    /// The hits a dungeon's chest takes: its prefab's MaxHealth (FACT, the chest's stat 2 is 3;
+    /// OBSERVED, S1's chest broke at the third hit); 0 when the table lacks it.
     #[must_use]
-    pub fn with_mob_kinds(mut self, kinds: BTreeMap<String, crate::mobs::MobKind>) -> Self {
-        self.mob_kinds = kinds;
-        self
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to u8 first
+    pub fn chest_health(&self) -> u8 {
+        let prefab = self.prefabs.get(self.data.prop_prefab(CHEST));
+        let most = prefab.and_then(tables::Prefab::max_health).unwrap_or(0.0);
+        most.clamp(0.0, f32::from(u8::MAX)) as u8
+    }
+
+    /// How many slots a community chest holds: as many as its prefab's FlatInventory (0x16 f0;
+    /// FACT, the install: 16), where the ServiceInventory it uses has no size of its own (ours,
+    /// `crate::chests`); 0 when the table lacks its prefab.
+    #[must_use]
+    pub fn chest_slots(&self) -> usize {
+        let chest = self.prefabs.get(crate::chests::COMMUNITY_CHESTS[0]);
+        chest.and_then(|prefab| prefab.slots).unwrap_or(0)
     }
 
     /// The seed of the data's mob `kind` of `rank` at zone level `level`: its tier's health,
@@ -121,9 +139,9 @@ impl WorldContent {
         level: u8,
         rank: crate::mobs::MobRank,
     ) -> crate::mobs::MobSeed {
-        let kind = self.data.mob(kind).name.as_str();
-        let seed = crate::mobs::MobSeed::of_tier(kind, &self.data, level, rank);
-        match self.mob_kinds.get(kind) {
+        let name = self.data.mob(kind).name.as_str();
+        let seed = crate::mobs::MobSeed::of_tier(name, &self.data, level, rank);
+        match self.mob_kinds.get(&kind) {
             Some(known) => seed.with_kind(known),
             None => seed,
         }
@@ -200,10 +218,10 @@ impl WorldContent {
     /// (`prefabs/gems/meta/gem_gemuserinfo.binfab`, [`GemSlots::load`]), the classes' gear tables
     /// ([`tables::load_class_gear`]) and the power rank table
     /// (`prefabs/meta/powerrank.binfab`, [`PowerRankTable::load`]) and the Trove mastery track
-    /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]) and the class abilities' uses with
-    /// the prefabs they reach (`prefabs/class/*.binfab`, `prefabs/abilities/**`,
-    /// [`AbilityUses::load`]) from the user's install. Only archive files are read, through
-    /// trove-content.
+    /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]), the class abilities' uses with the
+    /// one table of prefabs (`prefabs/class/*.binfab`, `prefabs/abilities/**` and the world's
+    /// mobs and props, [`AbilityUses::load`]), and from that table the attacks and the mobs'
+    /// kinds, from the user's install. Only archive files are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -231,7 +249,10 @@ impl WorldContent {
         let class_gear = tables::load_class_gear(install)?;
         let power_ranks = PowerRankTable::load(install)?;
         let mastery = MasteryTable::load(install)?;
-        let (abilities, effects) = AbilityUses::load(install)?;
+        let data = Arc::clone(crate::data::Data::builtin());
+        let (abilities, prefabs) = AbilityUses::load(install, world_prefabs(&data, &catalog))?;
+        let attacks = BlockAttacks::of(&prefabs, abilities.bar());
+        let mob_kinds = crate::mobs::MobKind::all(&data, &prefabs, &attacks);
         tracing::info!(
             palette = blocks.palette_len(),
             blocks = blocks.len(),
@@ -242,13 +263,14 @@ impl WorldContent {
             gem_tiers = gem_tiers.len(),
             power_ranks = power_ranks.len(),
             abilities = abilities.len(),
-            ability_prefabs = effects.len(),
-            ability_prefabs_missing = effects.missing().count() + abilities.missing().count(),
-            ability_prefabs_unreadable = effects.unreadable().count(),
+            prefabs = prefabs.len(),
+            prefabs_missing = prefabs.missing().count() + abilities.missing().count(),
+            prefabs_unreadable = prefabs.unreadable().count(),
             abilities_engine_ready = abilities.engine_ready_count(),
+            mob_kinds = mob_kinds.len(),
             "world content loaded from the install"
         );
-        Ok(Self {
+        let content = Self {
             blocks,
             classes,
             objects,
@@ -259,10 +281,43 @@ impl WorldContent {
             power_ranks,
             mastery,
             names,
-            mob_kinds: BTreeMap::new(),
+            mob_kinds,
             abilities,
-            effects,
-            data: Arc::clone(crate::data::Data::builtin()),
-        })
+            prefabs,
+            attacks,
+            data,
+        };
+        let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());
+        if chest_health == 0 || chest_slots == 0 {
+            tracing::warn!(
+                chest_health,
+                chest_slots,
+                "a chest's prefab is not in the install: a dungeon chest of no health is born \
+                 dead, a community chest of no slots holds nothing"
+            );
+        }
+        Ok(content)
     }
+}
+
+/// A dungeon's chest: one prefab for every biome (biomes.yaml).
+const CHEST: crate::dungeon_runs::Prop =
+    crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea);
+
+/// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
+/// community chests and the allies of the item catalog.
+fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String> {
+    use crate::dungeon_runs::Prop;
+    let props = [CHEST, Prop::Completion, Prop::Teleporter];
+    data.roster()
+        .map(|(_, mob)| mob.prefab.clone())
+        .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
+        .chain(crate::chests::COMMUNITY_CHESTS.map(str::to_owned))
+        .chain(
+            catalog
+                .items
+                .iter()
+                .filter_map(|item| item.ally_npc.clone()),
+        )
+        .collect()
 }

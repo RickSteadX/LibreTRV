@@ -284,9 +284,10 @@ pub fn mob(kind: &str, health: f64) -> trove_world::MobSeed {
     trove_world::MobSeed::new(kind, trove_world::data::Data::builtin(), health)
 }
 
-/// The firefly's attack: its shot from the data, its prefab's numbers.
+/// The firefly's attack: its shot from the data, its prefabs' numbers.
 pub fn firefly_attack() -> trove_world::Ranged {
     let firefly = trove_world::data::Data::builtin().named("firefly").unwrap();
     let shooter = trove_world::ShooterBasic::FIREFLY;
-    trove_world::Ranged::of(firefly.shot.as_ref().unwrap(), &shooter)
+    let speed = trove_world::mobs::FIREFLY_SHOT_SPEED;
+    trove_world::Ranged::of(firefly.shot.as_ref().unwrap(), &shooter, speed)
 }

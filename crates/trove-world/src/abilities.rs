@@ -1166,8 +1166,7 @@ impl Instance {
                     events.extend(self.apply_effect(who, effect, Via::Applier, now));
                 } else {
                     let item = EntityId(cast.item);
-                    let applied =
-                        crate::effects::apply_item_cast(self, cast.owner, item, effect, now);
+                    let applied = self.sim.apply_item_cast(cast.owner, item, effect, now);
                     events.extend(applied.events);
                     // What the item hands on is its player's (module docs).
                     let spawns = applied

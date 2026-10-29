@@ -8,9 +8,9 @@
 //! when one is at hand; the counts below are that check's, over the ice mage's window from its
 //! class switch on. The encoders take plain values (ids as `u64`, positions as `[f32; 3]`, paths
 //! as `&str`) and the small structs below; trove-world decides what happens, and the world host's
-//! encode table (a later step) turns its events into these forms and picks the recipients (note
-//! section 3.1: the owner alone gets energy, cooldowns and `OnDamageDealt`; everyone who sees an
-//! entity gets its spawns, removals, 0x102 and 0x0E changes and its hit events).
+//! encode table (`WorldHost::encode`) turns its events into these forms and picks the recipients
+//! (note section 3.1: the owner alone gets energy, cooldowns and `OnDamageDealt`; everyone who sees
+//! an entity gets its spawns, removals, 0x102 and 0x0E changes and its hit events).
 //!
 //! | Form | Encoder | Fields | Basis |
 //! |---|---|---|---|
@@ -20,7 +20,8 @@
 //! | effects | [`effects_update`] | 0x102 f0, f1 or f2, a big map by effect id in the op-byte form: op 1 {f0 the effect as a prefab reference of that id, over it the effect component's section 0 {f0 holder, f1 source, f5 start}, 0x138's s1 f7, 0xD4 {f1 [`transient`]}, 0x0C {f0 caster, f1 team, f2 the entity it came from}}, op 2 {f0 a patch of the effect component's f1 and f5}, op 3 | OBSERVED for the ice mage's effects 79 op 1 in updates: 27 in f0 without a source, 52 in f1 (51 with one, 50 `transient`, the passive's bare 0x1D2 without 0x0C), in the 78 with 0x0C {the ice mage, 1, the ice mage}; 27 held from their birth by the impact entities (the lava converter, 0x0C f2 its holder); in all the reference's id the key and f0 the holder; 48 op 2 (f0's {f5}, f1's {f1 f5}), 32 op 3 |
 //! | effect refresh | [`effect_refresh_rpc`] | `ReceiveEffectRPC (i64 effect, "ResetActivationTime", int component index, "\0")`, field 4 129 | OBSERVED 729 of 729 on the ice mage's connection in this form, 633 in the frame of their patch (note 3.6); 48 for its own effects, index 136 |
 //! | modifiers | [`modifiers_update`] | 0x0E f1, the map of `ModData` by key: op 1 {f0 stat, f1 op, f2 amount, f3 label, f5 flags, each left out at its default, f4 source}, op 3; the count the map's size | OBSERVED 100 of the ice mage's on mobs (`stuneffect`, `icemagebasic`) and on the own player (iceward's four, the icicledrop cast slow): 52 {f0 to f4}, 26 {f0 f1 f3 f4}, 22 {f0 f1 f2 f4}; a mob's `npcmovement` slow {f0 to f5}, f4 −1 and f5 51 (s8-mob-motion section 3.3) |
-//! | an effect's hit | [`effect_damage_received`], [`set_hit_invincibility`] | `DamageReceived (0, attacker, 0, 1)` and `SetHitInvincibility (uint 2)`, both field 4 1 | FACT the 0x138 path sets flags bit 0 and leaves rec+0x38 at 0 (`FUN_1406699a0`, note 3.8); OBSERVED 61 such hits of the ice mage, each with a `SetHitInvincibility` on its target in the frame; 66 `SetHitInvincibility` in the window, the other 5 in frames without the ice mage's effect hit on their target |
+//! | an effect's hit | [`effect_damage_received`], [`set_hit_invincibility`] | `DamageReceived (0, attacker, rec+0x38, flags)`, rec+0x38 the attacker when the effect's caster holds it itself, else 0, and while it is 0 `SetHitInvincibility (uint 2)`, both field 4 1 | FACT the 0x138 path sets flags bit 0 and rec+0x38 (`FUN_1406699a0`, note 3.8); OBSERVED 61 such hits (0, P, 0, 1) of the ice mage, each with a `SetHitInvincibility` on its target in the frame; 66 `SetHitInvincibility` in the window, the other 5 in frames without the ice mage's effect hit on their target; (0, X, 0, 3) twice from the `damage_shield` mob affix on the own player (note 4.4) |
+//! | a mob's AI flags | [`mob_ai_flags`] | `WORLD_ENTITY_UPDATE {0: mob, 1: <0x56 {17: flags}>}`, in an update of its own | FACT `FUN_14079dda0` sets f17 bit 2 for a stun, replicated (0x56 f17 an int of flags 0xA0 in the component schema); OBSERVED f17 2 at 13 of 20 first hits of the iceshards stun, in the 0x56 delta of the hit's aggro (note 4.1) |
 //! | a hit that took nothing | [`nothing_dealt`] | `OnDamageDealt (target, 0)`, field 4 1, alone | FACT `DamageReceived` goes out only when health or energy was taken (note 3.8); OBSERVED 28 to the owner |
 //! | a player's bullet | [`super::bullet_spawn_of`] | form A with f6 the owner and f7 the draw; 0x2E {f0 origin, f1 velocity, f6 rotation}, 0xAE {f1 clock, f2 life}, 0x0C {f0 owner, f1 1}, 0x28 {f0 true} | OBSERVED 112 of 112 `iceshards_bullet` spawns; f7 by the value rule, the 54 draws above `i64::MAX` as wire 2 and the 58 below as wire 3 |
 //! | an ability entity | [`ability_entity_spawn`] | form A without f6 or f7: 0x2E {f0, f6}, 0xAE {f1} for what flies, 0x4A {f0} and 0x178 {f4, f5} for a model, 0x0C {f0 caster, f2 parent}, 0x0E f0 the inherited stats, 0x102 f1 the effects it holds at its birth; then an update {0x2E f4 scale, 0xAE f6 mask} where its spawner sets them | OBSERVED 108, 0x0C f0 the ice mage in all: 54 explosions, 27 icicles, 27 impact entities; each icicle's update in its spawn's frame, 0xAE f6 1 (27 of 27) |
@@ -71,15 +72,7 @@ pub(crate) const TRANSIENT_TAG: &str = "transient";
 /// `FUN_1408c2380`); what 2 means is UNKNOWN.
 pub(crate) const HIT_INVINCIBILITY: u64 = 2;
 
-/// The flags of an effect's hit, `DamageReceived`'s last int: bit 0, set by the 0x138 path
-/// (FACT `FUN_1406699a0`; OBSERVED 61 of 61).
-pub(crate) const EFFECT_HIT_FLAGS: i64 = 1;
-
-/// The team a player's entity, its bullets and its effects carry in 0x0C f1 (OBSERVED: every
-/// official player entity, 112 of 112 `iceshards_bullet` spawns, every effect add with a 0x0C; a
-/// mob's carry [`super::MOB_TEAM`]). At the default 0 the own client's predicted bullets hit their
-/// own shooter (FACT `FUN_1408d9500`). Public, as [`super::MOB_TEAM`] is.
-pub const PLAYER_TEAM: i64 = 1;
+pub use trove_world::PLAYER_TEAM;
 
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the body's fields are in the component schema, of their types";
@@ -505,8 +498,8 @@ pub fn modifiers_delta(added: &[ModifierEntry<'_>], removed: &[u64], size: u64) 
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x0E>}` of [`modifiers_delta`], to everyone who sees the
-/// entity (0x0E f1 is not owner-only, FACT its flags). `mob_pace` and `mob_cast` keep their own
-/// forms until the mob's sheet takes their slows (docs/abilities-plan.md step 4).
+/// entity (0x0E f1 is not owner-only, FACT its flags). A mob's slows go as [`super::mob_pace`] and
+/// [`super::mob_cast`], with the sheet's count.
 #[must_use]
 pub fn modifiers_update(
     entity: u64,
@@ -519,20 +512,38 @@ pub fn modifiers_update(
     entity_update(entity, &[run.bytes()])
 }
 
-/// `DamageReceived {0: target, 1: (int 0, i64 attacker, i64 0, int 1), 4: 1}`: a hit of an
-/// effect, a damage over time's start hit or tick. FACT: the 0x138 path (`FUN_1406699a0`) sets
-/// flags bit 0 and leaves rec+0x38 at 0; OBSERVED 61 of 61 such hits, each with
-/// [`set_hit_invincibility`] on the target in the frame (note section 3.8).
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x56 {17: flags}>}`: the mob's AI flags as they now stand,
+/// in an update of their own (module docs).
 #[must_use]
-pub fn effect_damage_received(target: u64, attacker: u64) -> RawMessage {
+pub fn mob_ai_flags(mob: u64, flags: i64) -> RawMessage {
+    let mut ai = Body::new(wires::AI).expect(IN_SCHEMA);
+    ai.set(17, Val::Int(flags)).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push(&ai);
+    entity_update(mob, &[run.bytes()])
+}
+
+/// `DamageReceived {0: target, 1: (int 0, i64 attacker, i64 named, int flags), 4: 1}`: a hit of
+/// an effect, a damage over time's start hit or tick, `named` the attacker when `names_attacker`
+/// (the effect's caster holds it itself), else 0. FACT: the 0x138 path (`FUN_1406699a0`) sets
+/// flags bit 0 and rec+0x38; while rec+0x38 is 0 the target also gets [`set_hit_invincibility`]
+/// in the frame. OBSERVED 61 of 61 such hits (0, P, 0, 1), each with that window (note 3.8).
+#[must_use]
+pub fn effect_damage_received(
+    target: u64,
+    attacker: u64,
+    names_attacker: bool,
+    flags: i64,
+) -> RawMessage {
+    let attacker = signed(attacker);
     action_event(
         target,
         net_event::DAMAGE_RECEIVED,
         &[
             Param::Int(0),
-            Param::Int64(signed(attacker)),
-            Param::Int64(0),
-            Param::Int(EFFECT_HIT_FLAGS),
+            Param::Int64(attacker),
+            Param::Int64(if names_attacker { attacker } else { 0 }),
+            Param::Int(flags),
         ],
         HEALTH_COMPONENT_ID,
     )

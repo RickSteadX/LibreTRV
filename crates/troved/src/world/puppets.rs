@@ -62,12 +62,16 @@ use tracing::{debug, info};
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
+use trove_content::tables::{SHOOTER_USE, SUMMON_USE, UseKind, prefab_key};
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
-use trove_world::{EntityId, MobState, SessionId};
+use trove_world::{EntityId, MobState, ObjectCatalog, SessionId};
 
-use super::actions::{FIRST_SWING, SWING_PERIOD};
+use super::actions::{
+    self, Actions, Answer, Context, EngineAbilities, FIRST_SWING, SWING_PERIOD, WorldClock,
+};
 use super::host::{self, Join, Seat, Strike, TickGate};
+use super::inbox::Inbox;
 use super::net_event::{self, MovementUpdate, Param};
 use super::walker::{Inputs, Pilot, TURN_STEP, Walker};
 use crate::chat;
@@ -124,6 +128,13 @@ const FIGHT_RANGE: f32 = 40.0;
 
 /// A shot leaves this high above the puppet's feet, in blocks; ours.
 const SHOT_HEIGHT: f32 = 1.5;
+
+/// A summon used by path without an aim aims this far ahead of the puppet, in blocks; ours.
+const AIM_AHEAD: f32 = 5.0;
+
+/// The barrel of a shooter's `SetProjectileOrigin` (OBSERVED: 2 in 116 of 116 of the ice mage's,
+/// docs/research/abilities-icemage.md section 3.3).
+const BARREL: i64 = 2;
 
 /// Most message names a puppet counts; more are counted as `(other)`; ours.
 const MAX_NAMES: usize = 256;
@@ -182,8 +193,13 @@ pub(crate) enum PuppetAction {
     Stop,
     /// Hold the basic attack for a while, swinging where it faces.
     Attack { seconds: f32 },
-    /// Use a class ability once.
-    Ability,
+    /// Use a class ability once: without a path the bar's class ability, struck at once; with
+    /// the path of an ability on its bar, the inputs a real client sends for it, aimed at `aim`
+    /// or ahead ([`Routing`]).
+    Ability {
+        path: Option<String>,
+        aim: Option<[f32; 3]>,
+    },
     /// Shoot once where it faces.
     Shoot,
     /// Seek the nearest living mob it was shown and fight it, then the next, until told to stop.
@@ -291,7 +307,7 @@ impl fmt::Display for PuppetAction {
             Self::Face { .. } => "face",
             Self::Stop => "stop",
             Self::Attack { .. } => "attack",
-            Self::Ability => "ability",
+            Self::Ability { .. } => "ability",
             Self::Shoot => "shoot",
             Self::Fight => "fight",
             Self::Follow { .. } => "follow",
@@ -426,12 +442,14 @@ impl Puppets {
                     .map(|health| health.max)
                     .ok_or_else(|| "the puppet is not in its world".to_owned())?;
                 let bar = world.ability_bar(session).unwrap_or_default();
-                Ok((target, direct, position, max_health, bar))
+                let ability_inbox = world.inbox(session);
+                Ok((target, direct, position, max_health, bar, ability_inbox))
             })
             .await
             .map_err(|_| PuppetError::Gone)?
             .map_err(PuppetError::Refused)?;
-        let (world, direct, position, max_health, bar) = joined;
+        let (world, direct, position, max_health, bar, ability_inbox) = joined;
+        let engine = EngineAbilities::of(&shared.world_content.abilities, &actions::ENGINE_CLASSES);
         let view = Arc::new(Mutex::new(View::new(position, max_health)));
         let now = Instant::now();
         {
@@ -457,6 +475,7 @@ impl Puppets {
             told_at: now,
             started: now,
             bar,
+            routing: Routing::new(entity, engine, ability_inbox),
             shown: None,
             shown_until: None,
             jumps: 0,
@@ -989,6 +1008,8 @@ struct Puppet {
     /// Its ability bar: each ability's path and the id its entity gives it
     /// ([`super::host::WorldHost::ability_bar`]).
     bar: Vec<(String, u64)>,
+    /// The game connection's routing its abilities used by path go through ([`Routing`]).
+    routing: Routing,
     /// The ability whose `BeginInteraction` the others were shown last, until its end.
     shown: Option<u64>,
     /// When a shown ability or shot ends, outside the attacking and fighting modes.
@@ -1036,6 +1057,229 @@ fn class_ability(bar: &[(String, u64)]) -> Option<u64> {
         })
         .map(|(_, id)| *id)
         .or(basic)
+}
+
+/// The game connection's routing a puppet's abilities used by path go through: each event a real
+/// client sends for a use goes to [`Actions::on_event`] with the puppet's context, and each answer
+/// is carried out as the game connection carries it out ([`Actions::carry_out`]). So an ability
+/// the engine runs ([`EngineAbilities`] of [`actions::ENGINE_CLASSES`]) reaches the puppet's
+/// inbox, and any other takes a client's path for its kind (a class ability's strike, a shot).
+struct Routing {
+    /// The puppet's entity id.
+    entity: u64,
+    actions: Actions,
+    engine: EngineAbilities,
+    /// A game connection's world clock, which none of these events reads.
+    clock: WorldClock,
+    /// Its ability inbox, which the world host drains (`crate::world::inbox`).
+    inbox: Option<Inbox>,
+    /// Its last interaction counter: from 1, up by 1 with each use, as a client's on a world
+    /// connection (OBSERVED, s7-net-events section 3.4).
+    counter: i64,
+}
+
+/// The item RPC a use sends between its begin and its end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum UseRpc {
+    /// A shooter's (0xBA): `SetProjectileOrigin (vec3f origin, vec3f direction, int barrel)`.
+    Shot {
+        origin: [f32; 3],
+        direction: [f32; 3],
+    },
+    /// A summon's (0x16E): `SetDirection (vec3f horizontal direction, vec3f target point)`.
+    Aim {
+        direction: [f32; 3],
+        target: [f32; 3],
+    },
+}
+
+impl Routing {
+    fn new(entity: u64, engine: EngineAbilities, inbox: Option<Inbox>) -> Self {
+        Self {
+            entity,
+            actions: Actions::default(),
+            engine,
+            clock: WorldClock::new(std::time::Instant::now()),
+            inbox,
+            counter: 0,
+        }
+    }
+
+    /// The answer to the event `name` with `params` at `now`, as the game connection asks it.
+    fn route(
+        &mut self,
+        objects: &ObjectCatalog,
+        now: Instant,
+        name: &str,
+        params: &[Param],
+    ) -> Option<Answer> {
+        let context = Context {
+            entity: self.entity,
+            clock: &self.clock,
+            home: None,
+            now,
+            objects,
+            engine: &self.engine,
+        };
+        self.actions.on_event(&context, name, params)
+    }
+
+    /// Routes its client's `SetInput (f32 0, f32 yaw, int keys, f32 1, f32 0)` (OBSERVED,
+    /// s7-net-events section 5.3), so that its strikes go where it faces, as a client's do. The
+    /// answer, its facing and keys for the others, is dropped: the puppet shows those itself
+    /// ([`Puppet::send_inputs`]).
+    fn face(&mut self, yaw: f32, keys: i64, objects: &ObjectCatalog, now: Instant) {
+        let input = [
+            Param::F32(0.0),
+            Param::F32(yaw),
+            Param::Int(keys),
+            Param::F32(1.0),
+            Param::F32(0.0),
+        ];
+        self.route(objects, now, net_event::SET_INPUT, &input);
+    }
+
+    /// One use of the ability `path` of `bar`: its interaction counter, and the answers to its
+    /// begin on the bar's item, then `rpc`, then its end ([`use_events`]). An error when `path` is
+    /// not on the bar.
+    fn use_ability(
+        &mut self,
+        bar: &[(String, u64)],
+        path: &str,
+        rpc: Option<UseRpc>,
+        objects: &ObjectCatalog,
+        now: Instant,
+    ) -> Result<(i64, Vec<Answer>), String> {
+        let key = prefab_key(path);
+        let Some((held, item)) = bar.iter().find(|(held, _)| prefab_key(held) == key) else {
+            return Err(format!("the puppet's bar has no {path}"));
+        };
+        self.counter += 1;
+        // The id's eight bytes as they are, as the routing reads them back.
+        let events = use_events(*item as i64, self.counter, held, rpc);
+        let answers = events
+            .iter()
+            .filter_map(|(name, params)| self.route(objects, now, name, params))
+            .collect();
+        Ok((self.counter, answers))
+    }
+
+    /// Carries out `answer` as the game connection does ([`Actions::carry_out`]), with the
+    /// puppet's inbox; the puppet's own frames back.
+    async fn carry_out(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        answer: Answer,
+        now: Instant,
+    ) -> Vec<Vec<RawMessage>> {
+        let inbox = self.inbox.as_ref();
+        self.actions
+            .carry_out(shared, session, inbox, answer, now)
+            .await
+    }
+
+    /// Posts the strikes of its uses that fell due by `now`, as the game connection posts a
+    /// client's, facing `yaw` with `keys` ([`Routing::face`]); nothing before its first use.
+    fn post_due(&mut self, shared: &Shared, session: SessionId, yaw: f32, keys: i64, now: Instant) {
+        if self.counter == 0 {
+            return;
+        }
+        self.face(yaw, keys, &shared.world_content.objects, now);
+        let attacks = self.actions.attacks(now);
+        self.actions.post_strikes(shared, session, attacks);
+    }
+}
+
+/// The events a real client sends for one use of the bar item `item` at `path` on interaction
+/// `counter`: `BeginOrQueueInteraction (i64 item, i64 counter, string path)`, the RPC as
+/// `ReceiveItemRPCFromClient (i64 item, string rpc, int component, i64 counter, string
+/// payload·00)` on the component's index (its type halved), then `EndOrQueueInteraction (i64
+/// counter, string path)` (OBSERVED, s7-net-events sections 3.1, 7.1 and 9.1;
+/// docs/research/abilities-icemage.md section 3.3). Field 4 (none, none, 202 for the bar) is not
+/// among the parameters the routing reads.
+fn use_events(
+    item: i64,
+    counter: i64,
+    path: &str,
+    rpc: Option<UseRpc>,
+) -> Vec<(&'static str, Vec<Param>)> {
+    let mut events = vec![(
+        net_event::BEGIN_OR_QUEUE_INTERACTION,
+        vec![Param::Int64(item), Param::Int64(counter), Param::text(path)],
+    )];
+    if let Some(rpc) = rpc {
+        let (name, component, params) = match rpc {
+            UseRpc::Shot { origin, direction } => (
+                net_event::SET_PROJECTILE_ORIGIN,
+                SHOOTER_USE / 2,
+                vec![
+                    Param::Vec3f(origin),
+                    Param::Vec3f(direction),
+                    Param::Int(BARREL),
+                ],
+            ),
+            UseRpc::Aim { direction, target } => (
+                net_event::SET_DIRECTION,
+                SUMMON_USE / 2,
+                vec![Param::Vec3f(direction), Param::Vec3f(target)],
+            ),
+        };
+        let mut payload = net_event::encode_params(&params);
+        payload.push(0x00);
+        events.push((
+            net_event::RECEIVE_ITEM_RPC_FROM_CLIENT,
+            vec![
+                Param::Int64(item),
+                Param::text(name),
+                Param::Int(i64::try_from(component).unwrap_or(0)),
+                Param::Int64(counter),
+                Param::text(payload),
+            ],
+        ));
+    }
+    events.push((
+        net_event::END_OR_QUEUE_INTERACTION,
+        vec![Param::Int64(counter), Param::text(path)],
+    ));
+    events
+}
+
+/// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
+/// shooter's shot from [`SHOT_HEIGHT`], along its facing or towards `aim`; a summon's aim, its
+/// facing or the way to `aim` on the ground plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its
+/// feet's height; none for another use.
+fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
+    let [x, y, z] = position;
+    let facing = [yaw.sin(), 0.0, yaw.cos()];
+    match kind {
+        UseKind::Shooter(_) => {
+            let origin = [x, y + SHOT_HEIGHT, z];
+            let direction = aim
+                .and_then(|[ax, ay, az]| normalized([ax - x, ay - origin[1], az - z]))
+                .unwrap_or(facing);
+            Some(UseRpc::Shot { origin, direction })
+        }
+        UseKind::Summon(_) => {
+            let direction = aim
+                .and_then(|[ax, _, az]| normalized([ax - x, 0.0, az - z]))
+                .unwrap_or(facing);
+            let ahead = [
+                x + direction[0] * AIM_AHEAD,
+                y,
+                z + direction[2] * AIM_AHEAD,
+            ];
+            let target = aim.unwrap_or(ahead);
+            Some(UseRpc::Aim { direction, target })
+        }
+        _ => None,
+    }
+}
+
+/// `v` scaled to length 1; `None` for a vector too short to give a direction.
+fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
+    let length = v.iter().map(|c| c * c).sum::<f32>().sqrt();
+    (length.is_finite() && length > 1e-6).then(|| v.map(|c| c / length))
 }
 
 impl Puppet {
@@ -1169,7 +1413,16 @@ impl Puppet {
                 self.send_inputs(inputs);
                 self.show_begin(basic_attack(&self.bar));
             }
-            PuppetAction::Ability => {
+            PuppetAction::Ability {
+                path: Some(path),
+                aim,
+            } => return self.use_ability(&path, aim, now).await.map(Some),
+            // trove-admin's check refuses it first; a guard.
+            PuppetAction::Ability {
+                path: None,
+                aim: Some(_),
+            } => return Err("an aim goes with an ability's path".to_owned()),
+            PuppetAction::Ability { path: None, .. } => {
                 self.show_begin(class_ability(&self.bar));
                 self.shown_until = Some(now + ABILITY_SHOWN);
                 let hits = self.strike(Strike::Ability).await;
@@ -1291,6 +1544,42 @@ impl Puppet {
             }
         }
         Ok(None)
+    }
+
+    /// `ability <path>`: the inputs of the ability `path` of its bar, aimed at `aim` or ahead
+    /// ([`use_rpc`]), facing where it does, through the game connection's routing ([`Routing`]);
+    /// its own frames read as its client reads them. A note of the interaction, or why it was
+    /// refused.
+    async fn use_ability(
+        &mut self,
+        path: &str,
+        aim: Option<[f32; 3]>,
+        now: Instant,
+    ) -> Result<String, String> {
+        let content = &self.shared.world_content;
+        let walker = &self.pilot.walker;
+        let rpc = content
+            .abilities
+            .get(path)
+            .and_then(|ability| use_rpc(&ability.kind, walker.position, walker.yaw, aim));
+        self.routing
+            .face(walker.yaw, self.keys, &content.objects, now);
+        let (counter, answers) =
+            self.routing
+                .use_ability(&self.bar, path, rpc, &content.objects, now)?;
+        // The others see the use as the routing shows it, not as one shown before.
+        self.end_shown();
+        for answer in answers {
+            let own = self
+                .routing
+                .carry_out(&self.shared, self.session, answer, now)
+                .await;
+            let mut view = lock(&self.view);
+            for message in own.iter().flatten() {
+                view.perceive(message, self.entity, now);
+            }
+        }
+        Ok(format!("used {path} on interaction {counter}"))
     }
 
     /// Says `text` to the real players it is shown to (module docs); a note of how many.
@@ -1475,6 +1764,10 @@ impl Puppet {
             return;
         }
         self.advance(now).await;
+        // The strikes of its uses by path that fell due, where it faces now.
+        let yaw = self.pilot.walker.yaw;
+        self.routing
+            .post_due(&self.shared, self.session, yaw, self.keys, now);
         if self.jump_key.is_some_and(|due| now >= due) {
             self.jump_key = None;
             self.relay(vec![protocol::jump_end_relay(self.entity, self.jumps)]);
@@ -1746,6 +2039,83 @@ mod tests {
             .unwrap();
         let spawn = protocol::object_spawn(70_000, &data.mob(fae).prefab, birth, at);
         view.perceive(&spawn, 41, now);
+    }
+
+    /// With the engine running both (injected: production keeps `ENGINE_CLASSES`), the routing
+    /// answers a shooter's use by path with the begin, the shot and the end for the inbox on one
+    /// counter, and a summon's with the begin, the aim and the end on the next. A path not on the
+    /// bar is refused, and a use the engine does not run strikes where the last `SetInput` faced.
+    #[test]
+    fn an_ability_by_path_is_routed_as_a_clients_inputs_on_one_counter() {
+        use trove_world::abilities::AbilityInput;
+        const SHARDS: &str = "abilities/test/engine_shards";
+        const CRASH: &str = "abilities/test/engine_crash";
+        const BASIC: &str = "abilities/test/basic_attack";
+        let bar = vec![
+            (SHARDS.to_owned(), 4_242),
+            (CRASH.to_owned(), 4_243),
+            (BASIC.to_owned(), 4_244),
+        ];
+        let engine = EngineAbilities::from_paths([SHARDS, CRASH]);
+        let mut routing = Routing::new(41, engine, None);
+        let objects = ObjectCatalog::default();
+        let now = Instant::now();
+        let mut inputs = |path: &str, rpc: UseRpc| -> Vec<AbilityInput> {
+            let (_, answers) = routing
+                .use_ability(&bar, path, Some(rpc), &objects, now)
+                .unwrap();
+            answers.into_iter().flat_map(|a| a.inputs).collect()
+        };
+        let (origin, direction) = ([1.0, 2.5, 3.0], [0.0, 0.0, 1.0]);
+        let path = SHARDS.to_owned();
+        assert_eq!(
+            inputs(SHARDS, UseRpc::Shot { origin, direction }),
+            [
+                AbilityInput::Begin {
+                    item: 4_242,
+                    counter: 1,
+                    path: path.clone(),
+                },
+                AbilityInput::Shot {
+                    counter: 1,
+                    origin,
+                    direction,
+                },
+                AbilityInput::End { counter: 1, path },
+            ]
+        );
+        let (direction, target) = ([1.0, 0.0, 0.0], [6.0, 1.0, 3.0]);
+        let path = CRASH.to_owned();
+        assert_eq!(
+            inputs(CRASH, UseRpc::Aim { direction, target }),
+            [
+                AbilityInput::Begin {
+                    item: 4_243,
+                    counter: 2,
+                    path: path.clone(),
+                },
+                AbilityInput::Aim {
+                    counter: 2,
+                    direction,
+                    target,
+                },
+                AbilityInput::End { counter: 2, path },
+            ]
+        );
+        let refused = routing.use_ability(&bar, "abilities/test/other", None, &objects, now);
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("the puppet's bar has no abilities/test/other")
+        );
+        routing.face(1.25, 0, &objects, now);
+        let (counter, _) = routing
+            .use_ability(&bar, BASIC, None, &objects, now)
+            .unwrap();
+        assert_eq!(counter, 3, "a refused use takes no counter");
+        assert_eq!(
+            routing.actions.strikes(now + FIRST_SWING),
+            [Strike::Swing { yaw: Some(1.25) }]
+        );
     }
 
     #[test]

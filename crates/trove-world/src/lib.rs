@@ -226,6 +226,7 @@ pub mod dungeons;
 mod edits;
 pub mod effects;
 pub mod energy;
+mod entities;
 mod error;
 mod events;
 pub mod explored;
@@ -273,6 +274,7 @@ pub use combat::{HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::WorldContent;
 pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE};
 pub use edits::FlushPolicy;
+pub use effects::{MOB_TEAM, PLAYER_TEAM};
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 pub use events::{BlockChange, EntityId, EntityIds, Outgoing, PlayerView, SessionId, WorldEvent};
 pub use gear::EquipRefusal;
@@ -333,6 +335,5 @@ mod tests {
         assert_send::<abilities::UseOutcomes>();
         assert_send::<effects::EffectStore>();
         assert_send::<mobs::sheet::MobSheet>();
-        assert_send::<ability_entities::AbilityEntities>();
     }
 }

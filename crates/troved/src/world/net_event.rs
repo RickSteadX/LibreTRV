@@ -309,6 +309,10 @@ pub const CONFIRM_BLOCK_DESTRUCTION: &str = "ConfirmBlockDestruction";
 /// The item RPC of the block the block tool aims at, `(vec3)` in its payload; no answer
 /// (OBSERVED).
 pub const SET_TARGET: &str = "SetTarget";
+/// The item RPC of a summon's aim, `(vec3f horizontal direction, vec3f target point)` in its
+/// payload, on 0x16E (FACT, its handler `FUN_14079efd0`; OBSERVED 56 for the ice mage's 28
+/// icicledrops, docs/research/abilities-icemage.md section 3.3).
+pub const SET_DIRECTION: &str = "SetDirection";
 /// The item the player removes blocks with: its interaction carries `DamageBlocks`,
 /// `ConfirmBlockDestruction` and `SetTarget` (OBSERVED, s7-net-events section 7.1).
 pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";
@@ -389,8 +393,13 @@ pub const START_EMOTE: &str = "StartEmote";
 /// Field 4 of `StartEmote`: 44, the locomotion component 0x58, the set's component of it.
 pub const EMOTE_COMPONENT_ID: u32 = component(START_EMOTE);
 
+/// The client reseeds its shot generator, `(i64 seed)`, on the combat input 0x6A (FACT, its sender
+/// `FUN_1402772e0` and the authority's handler `FUN_140767070`; no golden holds one,
+/// docs/research/abilities-icemage.md section 3.7).
+pub const RESYNC_RNG: &str = "ResyncRNG";
+
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
-pub const ACTION_EVENTS: [&str; 16] = [
+pub const ACTION_EVENTS: [&str; 17] = [
     PING,
     FINISH_PING,
     SET_INPUT,
@@ -407,6 +416,7 @@ pub const ACTION_EVENTS: [&str; 16] = [
     SET_MODE,
     START_EMOTE,
     REQUEST_IMMEDIATE_RESPAWN,
+    RESYNC_RNG,
 ];
 
 #[cfg(test)]

@@ -54,7 +54,7 @@
 //! - liveness: the clock ping answering the AS keepalives, the map-data ping echo;
 //! - movement and entity layouts: `MovementUpdate`, and what the client takes from the transform
 //!   and class components of entities and updates, which it reads through trove-entity;
-//! - net events: `SetClass` and its three replies.
+//! - net events: `SetClass` and its three replies, interactions and item RPCs.
 //!
 //! # Using it
 //!

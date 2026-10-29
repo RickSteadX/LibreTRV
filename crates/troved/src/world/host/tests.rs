@@ -1106,6 +1106,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         &WorldEvent::LootCollected(cube.clone()),
         SessionId(1),
         &Default::default(),
+        None,
     );
     assert_eq!(frames.len(), 1);
     let (messages, via) = &frames[0];
@@ -1129,6 +1130,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         &WorldEvent::LootSpawned(waiting.clone()),
         SessionId(1),
         &Default::default(),
+        None,
     );
     assert_eq!(
         spawned[0].0,
@@ -1145,6 +1147,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         },
         SessionId(1),
         &Default::default(),
+        None,
     );
     assert_eq!(
         picked[0].0,
@@ -1158,6 +1161,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         },
         SessionId(1),
         &Default::default(),
+        None,
     );
     assert_eq!(gone[0].0, [protocol::object_despawn(70_000, at)]);
     let items = vec![("$prefabs_item_crafting_ore_zq_item_name".to_owned(), 2)];
@@ -1167,6 +1171,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         },
         SessionId(1),
         &Default::default(),
+        None,
     );
     assert_eq!(noticed[0].0, [protocol::queued_text(41, &items)]);
 }
@@ -1536,9 +1541,8 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     );
 
     // A mob whose prefab the install lacks is refused, and nobody is told.
-    let empty = tempfile::tempdir().unwrap();
-    let install = trove_content::Install::open(empty.path()).unwrap();
-    let without = MobCatalog::load(&install, trove_world::data::Data::builtin());
+    let none = trove_content::tables::Prefabs::default();
+    let without = MobCatalog::of(&none, trove_world::data::Data::builtin());
     assert!(matches!(
         without.prefab(tortoise),
         Err(MobRefusal::Missing { .. })
@@ -1996,7 +2000,7 @@ fn an_ally_follows_its_player_for_everyone_and_goes_when_taken_off() {
     let spawn = f.spawn;
     f.moved(1, [spawn[0], spawn[1], spawn[2] + 10.0]);
     drain(&mut to_bob);
-    f.host.think(Instant::now());
+    f.host.think(&mut f.store, Instant::now());
     let moving = drain_frames(&mut to_bob)
         .iter()
         .flatten()
@@ -2505,9 +2509,10 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
         0
     );
-    f.host.think(now + combat.remove_after_death / 2);
+    f.host
+        .think(&mut f.store, now + combat.remove_after_death / 2);
     assert!(drain(&mut to_alice).is_empty());
-    f.host.think(now + combat.remove_after_death);
+    f.host.think(&mut f.store, now + combat.remove_after_death);
     for reader in [&mut to_alice, &mut to_bob] {
         let gone: Vec<u64> = drain(reader)
             .iter()
@@ -2731,7 +2736,8 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     );
     f.host.respawn(SessionId(2));
     assert!(drain(&mut to_bob).is_empty());
-    f.host.think(now + tuning().combat.respawn_delay);
+    f.host
+        .think(&mut f.store, now + tuning().combat.respawn_delay);
     let opened = drain_frames(&mut to_bob);
     assert_eq!(opened.len(), 1);
     assert_eq!(names(&opened[0]), [update.as_str()]);
@@ -2855,7 +2861,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     let mut healths = Vec::new();
     while now < start + Duration::from_secs(3) {
         now += mobs::TICK;
-        f.host.think(now);
+        f.host.think(&mut f.store, now);
         for frame in drain_frames(&mut to_alice) {
             let at = names(&frame);
             if let Some((41, health)) = frame.first().and_then(set_health) {
@@ -2881,7 +2887,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     let until = now + tuning().combat.regen_period * 20;
     while now < until {
         now += mobs::TICK;
-        f.host.think(now);
+        f.host.think(&mut f.store, now);
         regen.extend(
             drain(&mut to_alice)
                 .iter()
@@ -2967,7 +2973,7 @@ fn a_hidden_puppet_is_shown_to_puppets_only() {
     let mut robot_hit = false;
     while now < start + Duration::from_secs(2) {
         now += mobs::TICK;
-        f.host.think(now);
+        f.host.think(&mut f.store, now);
         robot_hit |= drain(&mut to_robot)
             .iter()
             .filter_map(set_health)
@@ -3226,12 +3232,14 @@ fn damaged_blocks_regrow_unless_they_go() {
     for session in [1, 2] {
         assert_eq!(damaged(&mut f, session).len(), 1);
     }
-    f.host.think(start + tuning().wear.regrow_after);
+    f.host
+        .think(&mut f.store, start + tuning().wear.regrow_after);
     assert!(
         damaged(&mut f, 1).is_empty(),
         "five seconds after the last hit"
     );
-    f.host.think(later + tuning().wear.regrow_after);
+    f.host
+        .think(&mut f.store, later + tuning().wear.regrow_after);
     let regrowth = (stone, -2 * tool_damage(), None, None);
     for session in [1, 2] {
         assert_eq!(damaged(&mut f, session), [regrowth]);
@@ -3252,7 +3260,8 @@ fn damaged_blocks_regrow_unless_they_go() {
         later,
     );
     damaged(&mut f, 1);
-    f.host.think(later + 2 * tuning().wear.regrow_after);
+    f.host
+        .think(&mut f.store, later + 2 * tuning().wear.regrow_after);
     assert!(damaged(&mut f, 1).is_empty());
     assert_eq!(changed(&mut f, 2).len(), 1, "Bob saw it go");
 }
@@ -4386,7 +4395,7 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
     let mut slowed = [[0, 0], [0, 0]];
     while now < start + Duration::from_secs(4) && gone < 2 {
         now += mobs::TICK;
-        f.host.think(now);
+        f.host.think(&mut f.store, now);
         for (reader, to_her) in [(&mut to_alice, true), (&mut to_bob, false)] {
             for message in drain(reader) {
                 if let Some(shown) = reading::parse_object_spawn(&message)
@@ -4402,7 +4411,7 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
                     && Some(entity) == bullet
                 {
                     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    assert!(speed <= f32::from(firefly_shot.speed) + 1e-3);
+                    assert!(speed <= mobs::FIREFLY_SHOT_SPEED + 1e-3);
                     stopped += 1;
                 }
                 if bullet.is_some() && reading::parse_object_despawn(&message) == bullet {
@@ -4842,7 +4851,7 @@ fn a_community_chest_is_shared_and_shown_with_what_it_holds() {
     let Some(trove_entity::Val::List(slots)) = held.get(0, 0) else {
         panic!("its slots");
     };
-    assert_eq!(slots.len(), trove_world::chests::CHEST_SLOTS);
+    assert_eq!(slots.len(), tables::placeholder().chest_slots());
     // Its interaction stands; another world entity's is cancelled for the player and the others.
     drain(&mut to_alice);
     drain(&mut to_bob);
@@ -5453,4 +5462,182 @@ fn a_swing_on_a_bone_sweeps_the_variant_the_client_plays() {
     // And the next plan goes on from it.
     assert_eq!(plan(&mut f, ms(5500)).start, 0);
     drain(&mut to_alice);
+}
+
+// ----- the ability engine through the inbox (docs/abilities-plan.md step 8) ----------------------
+
+/// A self-cast costing 10 with a cooldown of 0.5 s, its ready VFX and sound made up.
+fn engine_cast(path: &str) -> trove_content::tables::AbilityUse {
+    use trove_content::tables::{AbilityUse, SELF_CAST_USE, SelfCast, UseKind, prefab_key};
+    AbilityUse {
+        path: prefab_key(path),
+        components: vec![SELF_CAST_USE],
+        kind: UseKind::SelfCast(SelfCast {
+            state: "shield".into(),
+            effects: Vec::new(),
+            cooldown: 0.5,
+            cooldown_vfx: "$VFX_TEST_READY".into(),
+            cooldown_sound: "$SFX_TEST_READY".into(),
+            cost: 10,
+            field_8: true,
+            deferred: false,
+            field_11: false,
+            weapon_check: false,
+            field_16: false,
+            field_17: false,
+            field_19: f64::MIN,
+            field_20: true,
+            charges: 1,
+        }),
+        ..AbilityUse::default()
+    }
+}
+
+/// A host whose content runs the first ability of a new player's bar on the engine as
+/// [`engine_cast`], with Alice (session 1, entity 41) and Bob (session 2) in the hub: the
+/// fixture, their outboxes and the ability's item id and path.
+fn engine_fixture() -> (Fixture, OutboxReader, OutboxReader, u64, String) {
+    use trove_content::tables::{AbilityUses, Prefabs};
+    let mut probe = Fixture::new();
+    let alice = probe.account("Alice");
+    probe.join(1, alice, 41);
+    let (path, item) = probe.host.ability_bar(SessionId(1)).unwrap()[0].clone();
+    let mut content = (*tables::placeholder()).clone();
+    content.abilities =
+        AbilityUses::from_uses([engine_cast(&path)]).with_readiness(&Prefabs::default());
+    assert!(content.abilities.engine_ready(&path));
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    (f, to_alice, to_bob, item, path)
+}
+
+/// `input` arrived at `at` in Alice's inbox.
+fn push(f: &Fixture, input: trove_world::abilities::AbilityInput, at: Instant) {
+    assert!(f.host.inbox(SessionId(1)).unwrap().push(input, at));
+}
+
+/// A begin of `item` at `path` with `counter`.
+fn begin(item: u64, counter: i64, path: &str) -> trove_world::abilities::AbilityInput {
+    trove_world::abilities::AbilityInput::Begin {
+        item,
+        counter,
+        path: path.to_owned(),
+    }
+}
+
+/// The 0x112 start of the ability at `path` as [`engine_cast`] makes it: 0.5 s, its one charge
+/// spent, the map holding it alone.
+fn cast_cooldown_started(path: &str) -> RawMessage {
+    let path = trove_content::tables::prefab_key(path);
+    let entry = protocol::CooldownEntry {
+        path: &path,
+        duration: 0.5,
+        vfx: "$VFX_TEST_READY",
+        sound: "$SFX_TEST_READY",
+        remaining: 0.5,
+        charges: 0,
+        max_charges: 1,
+        no_reduction: false,
+    };
+    protocol::cooldowns_update(41, &[protocol::CooldownChange::Started(entry)], 1)
+}
+
+#[test]
+fn an_engine_begin_spends_energy_and_starts_a_cooldown_that_completes() {
+    let (mut f, mut to_alice, mut to_bob, item, path) = engine_fixture();
+    let t0 = Instant::now();
+    push(&f, begin(item, 1, &path), t0);
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    // The owner alone gets its energy, the whole number after the cost, and its cooldown's
+    // whole entry; the others see the interaction begin.
+    let told = drain(&mut to_alice);
+    assert!(told.contains(&protocol::set_combat_energy_local(41, 90)));
+    assert!(told.contains(&cast_cooldown_started(&path)));
+    let seen = drain(&mut to_bob);
+    assert!(seen.contains(&protocol::begin_interaction(41, item as i64)));
+    assert!(!seen.contains(&protocol::set_combat_energy_local(41, 90)));
+    // At the first tick past its 0.5 s: the ready VFX and sound, then the entry gone.
+    let mut at = t0;
+    while at < t0 + Duration::from_millis(480) {
+        f.host.think(&mut f.store, at);
+        at += Duration::from_millis(40);
+    }
+    let path_key = trove_content::tables::prefab_key(&path);
+    let complete = protocol::cooldown_complete(
+        41,
+        bytes::Bytes::from(path_key.clone()),
+        "$VFX_TEST_READY",
+        "$SFX_TEST_READY",
+    );
+    assert!(
+        !drain(&mut to_alice).contains(&complete),
+        "not before its end"
+    );
+    f.host.think(&mut f.store, t0 + Duration::from_millis(520));
+    let removed =
+        protocol::cooldowns_update(41, &[protocol::CooldownChange::Removed(&path_key)], 0);
+    let told = drain(&mut to_alice);
+    let at = told
+        .iter()
+        .position(|message| *message == complete)
+        .unwrap();
+    assert_eq!(told.get(at + 1), Some(&removed));
+    assert!(!drain(&mut to_bob).contains(&complete));
+}
+
+#[test]
+fn an_engine_begin_during_its_cooldown_is_refused_at_its_deadline() {
+    let (mut f, mut to_alice, _to_bob, item, path) = engine_fixture();
+    let t0 = Instant::now();
+    f.host.think(&mut f.store, t0);
+    push(&f, begin(item, 1, &path), t0);
+    let end = trove_world::abilities::AbilityInput::End {
+        counter: 1,
+        path: path.clone(),
+    };
+    push(&f, end, t0);
+    // 0.1 s later, with 0.4 s of the cooldown left: queued, its deadline 0.2 s on.
+    push(&f, begin(item, 2, &path), t0 + Duration::from_millis(100));
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    let cancel = protocol::cancel_interaction(41, 2);
+    let mut at = t0 + Duration::from_millis(40);
+    while at <= t0 + Duration::from_millis(280) {
+        f.host.think(&mut f.store, at);
+        at += Duration::from_millis(40);
+    }
+    assert!(
+        !drain(&mut to_alice).contains(&cancel),
+        "still within its deadline"
+    );
+    f.host.think(&mut f.store, t0 + Duration::from_millis(320));
+    assert!(drain(&mut to_alice).contains(&cancel));
+}
+
+#[test]
+fn the_inbox_drains_in_order_after_a_dropped_post_and_a_begin_off_the_bar_is_cancelled() {
+    let (mut f, mut to_alice, _to_bob, item, path) = engine_fixture();
+    let t0 = Instant::now();
+    // The first post was dropped (the relay bound full): its input waits in the inbox. It names
+    // an item that is not the ability on the bar.
+    push(&f, begin(item + 77, 5, &path), t0);
+    // The next one comes, and its drain takes both, in their order.
+    push(&f, begin(item, 6, &path), t0 + Duration::from_millis(10));
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    let told = drain(&mut to_alice);
+    let cancel = told
+        .iter()
+        .position(|message| *message == protocol::cancel_interaction(41, 5));
+    let spent = told
+        .iter()
+        .position(|message| *message == protocol::set_combat_energy_local(41, 90));
+    assert!(cancel.is_some() && spent.is_some());
+    assert!(
+        cancel < spent,
+        "the cancel of the first, then the second's start"
+    );
+    assert!(f.host.inbox(SessionId(1)).unwrap().take().is_empty());
 }

@@ -12,7 +12,8 @@
 //!   (docs/research/s6-content-census.md section 4) without display names, so class numbers mean
 //!   the same as with that build's own table. Its palette has four made-up blocks, and two
 //!   made-up items place objects ([`PLACEHOLDER_OBJECTS`]); its ability tables are empty, so no
-//!   ability is engine-ready. Never for play: blocks and objects saved under it name placeholder
+//!   ability is engine-ready, and its prefabs stand in for the install's mobs and chests
+//!   ([`placeholder`]). Never for play: blocks and objects saved under it name placeholder
 //!   paths that a real install does not have.
 //!
 //! [`crate::ServerBuilder`] uses the placeholder unless it is given content
@@ -24,8 +25,15 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use trove_content::Install;
-use trove_content::tables::{ClassInfo, PlacementMaterial};
-use trove_world::{BlockCatalog, BlockKey, ClassCatalog, ObjectCatalog, WorldContent, WorldError};
+use trove_content::tables::{
+    Behaviour, ClassInfo, PlacementMaterial, Prefab, Prefabs, Shooter, prefab_key,
+};
+use trove_world::data::Data;
+use trove_world::mobs::{CREATURE_KIND, FIREFLY_SHOT_SPEED};
+use trove_world::{
+    BlockCatalog, BlockKey, ClassCatalog, MobKind, ObjectCatalog, ShooterBasic, WorldContent,
+    WorldError,
+};
 
 /// The language whose display names the class table carries (only logs show them).
 pub const LOCALE: &str = "en";
@@ -143,19 +151,70 @@ pub fn placeholder() -> Arc<WorldContent> {
     ));
     let classes = ClassCatalog::from_classes(&classes);
     match (blocks, classes) {
-        (Ok(blocks), Ok(classes)) => Arc::new(
-            WorldContent::new(blocks, classes).with_objects(ObjectCatalog::from_pairs(
-                PLACEHOLDER_OBJECTS
-                    .iter()
-                    .map(|(item, spawn)| ((*item).to_owned(), (*spawn).to_owned())),
-            )),
-        ),
+        (Ok(blocks), Ok(classes)) => {
+            let mut content =
+                WorldContent::new(blocks, classes).with_objects(ObjectCatalog::from_pairs(
+                    PLACEHOLDER_OBJECTS
+                        .iter()
+                        .map(|(item, spawn)| ((*item).to_owned(), (*spawn).to_owned())),
+                ));
+            content.prefabs = stand_ins(&content.data);
+            content.mob_kinds = MobKind::all(&content.data, &content.prefabs, &content.attacks);
+            Arc::new(content)
+        }
         // The constants are valid; an empty content would only fail later and louder.
         _ => Arc::new(WorldContent::new(
             BlockCatalog::default(),
             ClassCatalog::default(),
         )),
     }
+}
+
+/// The placeholder's prefabs, stand-ins for what the install's hold (FACT, theirs): a creature
+/// for each mob of `data`'s roster, a shooting one with the firefly's `shooterBasic` and its
+/// ability with the firefly's bullet speed, so that each has its kind as on the install; the
+/// dungeon chest of MaxHealth 3; and the community chest of 16 slots, its FlatInventory.
+fn stand_ins(data: &Data) -> Prefabs {
+    let firefly = ShooterBasic::FIREFLY;
+    let shooter = Behaviour {
+        class: "shooterBasic".to_owned(),
+        near: firefly.keep_away,
+        reach: firefly.range,
+        give_up: firefly.give_up,
+        back_away: firefly.back_away,
+    };
+    let mobs = data.roster().flat_map(|(_, mob)| {
+        let shoots = mob.shot.is_some();
+        let body = Prefab {
+            path: prefab_key(&mob.prefab),
+            kind: CREATURE_KIND,
+            behaviour: shoots.then(|| shooter.clone()),
+            ..Prefab::default()
+        };
+        let ability = shoots.then(|| Prefab {
+            path: prefab_key(&mob.ability),
+            shooter: Some(Shooter {
+                speed: FIREFLY_SHOT_SPEED,
+                ..Shooter::default()
+            }),
+            ..Prefab::default()
+        });
+        std::iter::once(body).chain(ability)
+    });
+    let chest = trove_world::dungeon_runs::Prop::Chest(trove_world::worlds::Biome::Sea);
+    let chests = [
+        Prefab {
+            path: prefab_key(data.prop_prefab(chest)),
+            stats: Some(vec![0.0, 0.0, 3.0]),
+            ..Prefab::default()
+        },
+        Prefab {
+            path: trove_world::chests::COMMUNITY_CHESTS[0].to_owned(),
+            slots: Some(16),
+            ..Prefab::default()
+        },
+    ];
+    Prefabs::from_prefabs(mobs.chain(chests))
 }
 
 /// Reads the palette, the class table and the class abilities' tables from the install at

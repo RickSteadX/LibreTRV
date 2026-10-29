@@ -71,8 +71,9 @@ use trove_store::{AccountId, mask_glyph_id};
 use trove_world::{EntityId, SessionId};
 use zeroize::Zeroize;
 
-use super::actions::{self, Actions};
+use super::actions::{self, Actions, EngineAbilities};
 use super::host::{self, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate};
+use super::inbox::Inbox;
 use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
@@ -246,6 +247,10 @@ struct Entry {
     events_seen: HashSet<String>,
     /// The game actions' state ([`super::actions`]).
     actions: Actions,
+    /// The abilities the engine runs, of the world's content ([`actions::EngineAbilities`]).
+    engine: EngineAbilities,
+    /// The player's ability inbox, from its entry on (`crate::world::inbox`).
+    inbox: Option<Inbox>,
     /// The player's active class, as its entry gave it and its switches changed it.
     class: Option<i64>,
     /// The global inventory slot of the block the player chose with `EquipItem`.
@@ -295,7 +300,10 @@ async fn in_game(
     let (outbox, mut inbox) = host::outbox();
     let fell_behind = inbox.fell_behind().clone();
     let mut outbox = Some(outbox);
-    let mut entry = Entry::default();
+    let mut entry = Entry {
+        engine: EngineAbilities::of(&shared.world_content.abilities, &actions::ENGINE_CLASSES),
+        ..Entry::default()
+    };
     loop {
         let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
         let joined = entry.joined;
@@ -360,6 +368,12 @@ async fn in_game(
         info!(
             dropped = entry.actions.dropped_relays(),
             "action relays were dropped on this connection while the world was busy"
+        );
+    }
+    if let Some(dropped) = entry.inbox.as_ref().map(Inbox::dropped).filter(|n| *n > 0) {
+        info!(
+            dropped,
+            "ability inputs were dropped on this connection: its inbox was full"
         );
     }
     conn.log_unparsed();
@@ -479,12 +493,13 @@ async fn enter(
         .shared
         .store
         .call_world(move |store, world| {
-            world
-                .join(store, join)
-                .map(|present| (present, world.player_profile(store, session)))
+            world.join(store, join).map(|present| {
+                let profile = world.player_profile(store, session);
+                (present, profile, world.inbox(session))
+            })
         })
         .await;
-    let (present, profile) = match joined {
+    let (present, profile, inbox) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             info!(%error, "the world refused the player");
@@ -497,6 +512,7 @@ async fn enter(
     };
     // From here on leaving must be reported, whatever happens to the sends below.
     entry.joined = true;
+    entry.inbox = inbox;
     player.instance.clock.entered();
     entry
         .actions
@@ -635,48 +651,23 @@ async fn game_action(
         }
     };
     let objects = &player.shared.world_content.objects;
-    let context = actions::Context::new(player.instance, objects, player.entity.0, Instant::now());
+    let context = actions::Context::new(
+        player.instance,
+        objects,
+        &entry.engine,
+        player.entity.0,
+        Instant::now(),
+    );
     let Some(answer) = entry.actions.on_event(&context, &event.event_name, &params) else {
         note_event(entry, name, "game action in another layout; ignored");
         return Ok(());
     };
-    if let Some((counter, path)) = answer.swing_begin.clone() {
-        // How its swings fall: the world host knows the ability's swings and the player's attack
-        // speed (actions::SwingPlan); until it answers, nothing swings.
-        let session = player.session;
-        let now = context.now.into_std();
-        let plan = player
-            .shared
-            .store
-            .call_world(move |_, world| world.swing_plan(session, &path, now))
-            .await
-            .ok()
-            .flatten();
-        entry.actions.set_plan(counter, plan);
-    }
-    entry
+    let (shared, session, now) = (player.shared, player.session, context.now);
+    let own = entry
         .actions
-        .post(player.shared, player.session, answer.others, answer.facing);
-    entry
-        .actions
-        .post_strikes(player.shared, player.session, answer.strikes);
-    entry
-        .actions
-        .post_builds(player.shared, player.session, answer.builds);
-    if answer.respawn {
-        entry.actions.post_respawn(player.shared, player.session);
-    }
-    if let Some(interaction) = answer.interactive {
-        entry
-            .actions
-            .post_interactive(player.shared, player.session, interaction);
-    }
-    if let Some(mask) = answer.weapon_hidden {
-        entry
-            .actions
-            .post_weapon_hidden(player.shared, player.session, mask);
-    }
-    for frame in &answer.own {
+        .carry_out(shared, session, entry.inbox.as_ref(), answer, now)
+        .await;
+    for frame in &own {
         conn.send_frame(frame).await?;
     }
     // Leaving build mode puts the chosen block away: no Placeable is bound outside build mode, as
@@ -721,7 +712,13 @@ async fn actions_due(
         .actions
         .post_strikes(player.shared, player.session, strikes);
     let objects = &player.shared.world_content.objects;
-    let context = actions::Context::new(player.instance, objects, player.entity.0, now);
+    let context = actions::Context::new(
+        player.instance,
+        objects,
+        &entry.engine,
+        player.entity.0,
+        now,
+    );
     for frame in entry.actions.due(&context) {
         conn.send_frame(&frame).await?;
     }
@@ -1431,7 +1428,7 @@ fn note_event(entry: &mut Entry, name: &str, what: &'static str) {
 
 /// Logs a net event troved does not handle as [`note_event`] does, with the kinds of its
 /// parameters the first time ([`net_event::describe_kinds`]: kinds only, never a value), so that
-/// the log shows the form of an event such as `ResyncRNG` (s7-net-events section 16).
+/// the log shows its form (`SetAimDirection`, for one).
 fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
     let first =
         entry.events_seen.len() < EVENT_NAMES_AT_INFO && entry.events_seen.insert(name.to_owned());

@@ -7,13 +7,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    ApplyEffects, BlockPalette, ClassInfo, Effect as Component, EffectBase, EffectDetail,
-    EffectPrefab, Effects, Intercept, InterceptEntry, Modifier, PaletteEntry, Shield, SpawnPrefabs,
+    ApplyEffects, AtSpawn, BlockPalette, ClassInfo, Effect as Component, EffectBase, EffectDetail,
+    Intercept, InterceptEntry, Modifier, PaletteEntry, Prefab, Prefabs, Shield, SpawnPrefabs,
     StatEffect, Stun, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId, WorldKind};
 
 use super::*;
+use crate::ability_entities::EntitySpawn;
+use crate::entities::Birth;
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, WALK_SLOW_KEY};
 use crate::mobs::{MobAttack, MobSeed, firefly_attack};
 use crate::registry::Registry;
@@ -45,8 +47,8 @@ fn base(duration: f32) -> EffectBase {
 /// A duration that never ends: the base's default, −FLT_MAX.
 const NEVER: f32 = f32::MIN;
 
-fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> EffectPrefab {
-    EffectPrefab {
+fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![component],
         effect: Some(Component {
@@ -54,28 +56,28 @@ fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) ->
             base,
             detail,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
-fn tagged(mut prefab: EffectPrefab, tags: &[&str]) -> EffectPrefab {
+fn tagged(mut prefab: Prefab, tags: &[&str]) -> Prefab {
     prefab.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
     prefab
 }
 
 /// A bare effect (0x1D2) of `duration`.
-fn bare(path: &str, duration: f32) -> EffectPrefab {
+fn bare(path: &str, duration: f32) -> Prefab {
     prefab(path, 0x1D2, base(duration), EffectDetail::Bare)
 }
 
-fn unique(mut prefab: EffectPrefab) -> EffectPrefab {
+fn unique(mut prefab: Prefab) -> Prefab {
     if let Some(effect) = &mut prefab.effect {
         effect.base.unique = true;
     }
     prefab
 }
 
-fn immune(mut prefab: EffectPrefab, tags: &[&str]) -> EffectPrefab {
+fn immune(mut prefab: Prefab, tags: &[&str]) -> Prefab {
     if let Some(effect) = &mut prefab.effect {
         effect.base.immunity = tags.iter().map(|tag| (*tag).to_owned()).collect();
     }
@@ -96,12 +98,7 @@ fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
 }
 
 /// A stat effect (0x110) of `duration` with `modifiers`.
-fn stats(
-    path: &str,
-    duration: f32,
-    modifiers: Vec<Modifier>,
-    holder_is_source: bool,
-) -> EffectPrefab {
+fn stats(path: &str, duration: f32, modifiers: Vec<Modifier>, holder_is_source: bool) -> Prefab {
     prefab(
         path,
         0x110,
@@ -114,7 +111,7 @@ fn stats(
 }
 
 /// A snare: MovementSpeed × `factor` for `duration`, the holder its mods' source.
-fn snare(path: &str, duration: f32, factor: f32) -> EffectPrefab {
+fn snare(path: &str, duration: f32, factor: f32) -> Prefab {
     stats(
         path,
         duration,
@@ -124,7 +121,7 @@ fn snare(path: &str, duration: f32, factor: f32) -> EffectPrefab {
 }
 
 /// A 0x5C applying `list`.
-fn applier(path: &str, list: &[&str]) -> EffectPrefab {
+fn applier(path: &str, list: &[&str]) -> Prefab {
     prefab(
         path,
         0x5C,
@@ -145,7 +142,7 @@ fn intercept(
     same_caster: bool,
     removes: bool,
     entries: &[(&str, &str)],
-) -> EffectPrefab {
+) -> Prefab {
     prefab(
         path,
         0x1B4,
@@ -172,7 +169,7 @@ fn intercept(
 }
 
 /// A spawn-prefabs effect (0x11A) spawning a made-up explosion at its holder.
-fn spawner(path: &str) -> EffectPrefab {
+fn spawner(path: &str) -> Prefab {
     prefab(
         path,
         0x11A,
@@ -201,7 +198,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(prefabs: impl IntoIterator<Item = EffectPrefab>) -> Self {
+    fn new(prefabs: impl IntoIterator<Item = Prefab>) -> Self {
         let mut store = Store::open_in_memory().unwrap();
         // The integration tests' palette: a plaza block mobs fall through and stone they stand
         // on.
@@ -233,7 +230,7 @@ impl Rig {
         };
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
-                .with_effects(Effects::from_prefabs(prefabs)),
+                .with_prefabs(Prefabs::from_prefabs(prefabs)),
         );
         // The hub's flat ground about the origin, its spawn on it (as the integration tests lay it
         // out), so that mobs stand where they are born.
@@ -324,6 +321,31 @@ impl Rig {
         self.instance().tick_effects(now)
     }
 
+    /// Makes `entity`, whose id the test drew, an ability entity that holds effects, as the birth
+    /// of a 0x140 prefab does: no id drawn and no one told (rule 3 of `entities.rs`).
+    fn hold(&mut self, entity: EntityId) {
+        let prefab = Prefab {
+            path: prefab_key("abilities/test/holder"),
+            components: vec![0x140],
+            at_spawn: Some(AtSpawn::default()),
+            ..Prefab::default()
+        };
+        let spawn = EntitySpawn::new(&prefab.path, [0.0; 3], entity);
+        let birth = Birth::Ability {
+            spawn: &spawn,
+            team: PLAYER_TEAM,
+            stats: None,
+            told: Vec::new(),
+            born: self.at(0),
+        };
+        self.instance().sim.ents.spawn(entity, &prefab, birth);
+    }
+
+    /// Takes the entity `entity` away, as its removal does, telling no one: no one was told of it.
+    fn despawn(&mut self, entity: EntityId) {
+        assert!(self.instance().sim.despawn(entity).is_empty());
+    }
+
     /// The prefabs `holder` holds, in id order.
     fn held(&self, holder: EntityId) -> Vec<String> {
         self.effects()
@@ -411,6 +433,37 @@ fn an_immunity_tag_among_the_holders_effects_refuses_an_effect() {
         rig.apply(mobs[1], alice, None, "abilities/test/calm", Via::Hit, 30)
             .outcome(),
         Some(&Outcome::Refused(Refusal::Immune("transient".into())))
+    );
+}
+
+/// Plan test 3 (docs/ecs-plan.md): a mob of a kind whose prefab carries a tag refuses an effect
+/// immune to it, through its kind ([`crate::mobs::MobKind::of`]); a mob of no prefab takes it.
+#[test]
+fn a_mob_whose_prefab_tag_makes_it_immune_refuses_that_effect() {
+    use trove_content::tables::BlockAttacks;
+    let mut rig = Rig::new([immune(bare("abilities/test/warded", 5.0), &["testward"])]);
+    let alice = rig.join(1);
+    let data = Data::builtin();
+    let (_, entry) = data.roster().next().unwrap();
+    let prefab = tagged(Prefab::default(), &["TestWard"]);
+    let kind = crate::MobKind::of(
+        entry,
+        &prefab,
+        &Prefabs::default(),
+        &BlockAttacks::default(),
+        data,
+    );
+    let seed = || MobSeed::new("testmob", data, 1000.0);
+    let warded = rig.mobs(1, seed().with_kind(&kind), 1)[0];
+    let plain = rig.mobs(1, seed(), 1)[0];
+    assert_eq!(
+        rig.apply(warded, alice, None, "abilities/test/warded", Via::Hit, 0)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::Immune("testward".into())))
+    );
+    added(
+        rig.apply(plain, alice, None, "abilities/test/warded", Via::Hit, 0)
+            .outcome(),
     );
 }
 
@@ -786,7 +839,7 @@ const SHARD_SNARE: &str = "abilities/test/shard_snare";
 /// applying a counter, a stun, the stun's guard and a snare; two counters that each turn the next
 /// spawner from their caster into what follows; a guard that blocks the stun for ever; a spawner
 /// of an explosion.
-fn shard_chain() -> Vec<EffectPrefab> {
+fn shard_chain() -> Vec<Prefab> {
     let stun = prefab(
         STUN,
         0x1E4,
@@ -1399,8 +1452,7 @@ fn an_ability_entity_holds_effects_once_told_and_its_0x11a_asks_for_its_spawn() 
             .outcome(),
         Some(&Outcome::Refused(Refusal::NoHolder))
     );
-    rig.instance().add_effect_holder(impact, Vec::new());
-    assert!(rig.effects().is_holder(impact));
+    rig.hold(impact);
     let spawned = rig.apply(impact, alice, Some(7), BLAST, Via::Applier, 10);
     assert_eq!(spawned.outcome(), Some(&Outcome::Spawn));
     assert_eq!(
@@ -1446,9 +1498,8 @@ fn an_ability_entity_holds_effects_once_told_and_its_0x11a_asks_for_its_spawn() 
     ));
     assert_eq!(rig.held(impact), [prefab_key(MARK)]);
     // Its removal drops what it holds, telling nothing, and it holds no more.
-    rig.instance().remove_effect_holder(impact);
+    rig.despawn(impact);
     assert!(rig.effects().is_empty());
-    assert!(!rig.effects().is_holder(impact));
     assert!(rig.tick_effects(1_100).is_empty());
     assert_eq!(
         rig.apply(impact, alice, None, MARK, Via::Applier, 1_200)

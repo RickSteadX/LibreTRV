@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     AbilityUse, AbilityUses, AtSpawn, BlockPalette, ClassGear, ClassInfo, DamageInfo,
-    DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, EffectPrefab,
-    Effects, Explosion, Finder, InlineEffect, MeleeShape, PaletteEntry, Projectile, SELF_CAST_USE,
+    DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
+    Finder, InlineEffect, MeleeShape, PaletteEntry, Prefab, Prefabs, Projectile, SELF_CAST_USE,
     SelfCast, Shield, Shooter, SpawnPrefabs, Spawner, StatEffect, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
@@ -28,8 +28,8 @@ use crate::mobs::{MobSeed, TICK};
 use crate::progress::Progress;
 use crate::registry::Registry;
 use crate::{
-    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed,
-    Position, RegistryOptions, Rotation,
+    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EntityIds, FlatWorlds, Instance,
+    PlayerSeed, Position, RegistryOptions, Rotation,
 };
 
 // ----- made-up prefabs -----
@@ -101,8 +101,8 @@ fn projectile(
     shape: Option<MeleeShape>,
     hit: DamageParameters,
     gravity: f32,
-) -> EffectPrefab {
-    EffectPrefab {
+) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![0x2E, 0xAE],
         projectile: Some(Projectile {
@@ -115,13 +115,13 @@ fn projectile(
             field_19: -1,
         }),
         gravity: Some(gravity),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
 /// [`BULLET`]: a straight projectile with a hit sphere of `radius`, 100 damage, its effect
 /// `on_hit`.
-fn bullet(radius: f32, on_hit: &str) -> EffectPrefab {
+fn bullet(radius: f32, on_hit: &str) -> Prefab {
     projectile(
         BULLET,
         0x40F,
@@ -133,7 +133,7 @@ fn bullet(radius: f32, on_hit: &str) -> EffectPrefab {
 
 /// [`ICICLE`]: a projectile of no shape and no damage that falls at 24 blocks/s² and spawns
 /// [`IMPACT`] with two of its caster's stats where it lands.
-fn icicle() -> EffectPrefab {
+fn icicle() -> Prefab {
     let mut icicle = projectile(
         ICICLE,
         0x40F,
@@ -156,24 +156,24 @@ fn icicle() -> EffectPrefab {
 }
 
 /// [`IMPACT`]: it goes after `lifetime` seconds and applies `at_spawn` at its birth.
-fn impact(lifetime: f64, at_spawn: Option<AtSpawn>) -> EffectPrefab {
-    EffectPrefab {
+fn impact(lifetime: f64, at_spawn: Option<AtSpawn>) -> Prefab {
+    Prefab {
         path: prefab_key(IMPACT),
         components: vec![0x2E, 0x142, 0x140],
         lifetime: Some(lifetime),
         at_spawn,
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
 /// An explosion of a sphere of `radius`, 50 damage, at most `most` targets.
-fn blast(path: &str, radius: f32, most: i64) -> EffectPrefab {
+fn blast(path: &str, radius: f32, most: i64) -> Prefab {
     blast_with(path, radius, most, "")
 }
 
 /// [`blast`] with the hit's effect `on_hit` (none for "").
-fn blast_with(path: &str, radius: f32, most: i64, on_hit: &str) -> EffectPrefab {
-    EffectPrefab {
+fn blast_with(path: &str, radius: f32, most: i64, on_hit: &str) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![0x2E, 0xB2],
         explosion: Some(Explosion {
@@ -181,16 +181,16 @@ fn blast_with(path: &str, radius: f32, most: i64, on_hit: &str) -> EffectPrefab 
             shape: Some(MeleeShape::Sphere { radius }),
             max_targets: most,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
 /// [`WARD`]: an entity that neither flies nor explodes and has no timed removal.
-fn ward() -> EffectPrefab {
-    EffectPrefab {
+fn ward() -> Prefab {
+    Prefab {
         path: prefab_key(WARD),
         components: vec![0x2E],
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
@@ -201,8 +201,8 @@ fn effect(
     duration: f32,
     immunity: &[&str],
     detail: EffectDetail,
-) -> EffectPrefab {
-    EffectPrefab {
+) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![component],
         effect: Some(Component {
@@ -217,18 +217,18 @@ fn effect(
             },
             detail,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
 /// A bare effect (0x1D2) of `duration`.
-fn bare(path: &str, duration: f32) -> EffectPrefab {
+fn bare(path: &str, duration: f32) -> Prefab {
     effect(path, 0x1D2, duration, &[], EffectDetail::Bare)
 }
 
 /// A spawn-prefabs effect (0x11A) that spawns `spawns` at its holder, owner, team and stats
 /// handed on, refused on a holder with one of `immunity`.
-fn spawner(path: &str, spawns: &str, immunity: &[&str]) -> EffectPrefab {
+fn spawner(path: &str, spawns: &str, immunity: &[&str]) -> Prefab {
     effect(
         path,
         0x11A,
@@ -282,17 +282,13 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(uses: Vec<AbilityUse>, prefabs: Vec<EffectPrefab>) -> Self {
+    fn new(uses: Vec<AbilityUse>, prefabs: Vec<Prefab>) -> Self {
         Self::preferring(uses, prefabs, None)
     }
 
     /// [`Rig::new`] with its one class's gear table preferring the damage type `preferred` (f18;
     /// none for no table at all).
-    fn preferring(
-        uses: Vec<AbilityUse>,
-        prefabs: Vec<EffectPrefab>,
-        preferred: Option<i64>,
-    ) -> Self {
+    fn preferring(uses: Vec<AbilityUse>, prefabs: Vec<Prefab>, preferred: Option<i64>) -> Self {
         let mut store = Store::open_in_memory().unwrap();
         // The integration tests' palette: stone (index 3) is what bodies collide with.
         let paths = [
@@ -321,7 +317,7 @@ impl Rig {
             display_name: None,
             is_variant: false,
         };
-        let effects = Effects::from_prefabs(prefabs);
+        let effects = Prefabs::from_prefabs(prefabs);
         let gear = preferred.map(|preferred| {
             (
                 "knight".to_owned(),
@@ -334,7 +330,7 @@ impl Rig {
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
                 .with_abilities(AbilityUses::from_uses(uses).with_readiness(&effects))
-                .with_effects(effects)
+                .with_prefabs(effects)
                 .with_class_gear(gear.into_iter().collect::<BTreeMap<_, _>>()),
         );
         let mut factory = FlatWorlds::new(&content.blocks).unwrap();
@@ -444,10 +440,6 @@ impl Rig {
 
     fn view(&self) -> &Instance {
         self.registry.instance(self.world).unwrap()
-    }
-
-    fn entities(&self) -> &AbilityEntities {
-        self.view().ability_entities()
     }
 
     /// `session`'s ability input `input` at `ms`, through the registry.
@@ -612,7 +604,6 @@ fn a_bullet_hits_a_mob_in_its_path_at_the_right_tick_and_misses_one_behind_a_wal
     assert_eq!(entity, open);
     assert!(near(at[0], 2.75), "{at:?}");
     assert!(mobs_hit(&second).is_empty());
-    assert!(rig.entities().is_empty());
 }
 
 #[test]
@@ -677,7 +668,6 @@ fn a_bullet_past_its_life_is_gone_at_the_first_tick_past_it() {
     assert_eq!(entity, shot);
     // Where its life ended: 0.1 s at 30 blocks/s.
     assert!(near(at[2], 3.5), "{at:?}");
-    assert!(rig.entities().is_empty());
 }
 
 #[test]
@@ -687,11 +677,9 @@ fn a_player_fires_one_bullet_per_tenth_of_a_second_at_most() {
     let from = [0.5, 33.2, 0.5];
     fired(&rig.fire(alice, from, [0.0, 0.0, 1.0], 1, 0));
     assert!(rig.fire(alice, from, [0.0, 0.0, 1.0], 2, 50).is_empty());
-    assert_eq!(rig.entities().len(), 1);
     // Another player's cap is its own; the first's ends 0.1 s after its bullet.
     fired(&rig.fire(bob, from, [0.0, 0.0, 1.0], 3, 50));
     fired(&rig.fire(alice, from, [0.0, 0.0, 1.0], 4, 100));
-    assert_eq!(rig.entities().len(), 3);
     // No bullet for a shooter the content does not hold, or a shot of no direction.
     let none = rig.outside(300, |instance, now| {
         let aim = (from, [1.0, 0.0, 0.0]);
@@ -814,7 +802,6 @@ fn a_leaving_player_takes_its_bullets_with_it() {
     ));
     // The leaver, told of its birth, is gone and told nothing.
     assert!(gone(&left.events).is_empty(), "{:?}", left.events);
-    assert!(rig.entities().is_empty());
 }
 
 #[test]
@@ -970,7 +957,6 @@ fn an_explosion_hits_the_3_of_4_mobs_within_3_2_from_the_tick_after_its_birth_an
     let second = rig.tick(120);
     assert!(mobs_hit(&second).is_empty());
     assert_eq!(gone(&second), [(blast, [1.5, GROUND, 0.5])]);
-    assert!(rig.entities().is_empty());
 }
 
 #[test]
@@ -1124,7 +1110,12 @@ fn an_entitys_birth_effects_are_held_while_it_lives_and_dropped_silently_at_its_
             .any(|event| matches!(event, WorldEvent::EffectRemoved { .. }))
     );
     assert_eq!(rig.view().effects().on(id).count(), 0);
-    assert!(!rig.view().effects().is_holder(id));
+    assert!(
+        rig.outside(240, |instance, now| {
+            instance.apply_effect((id, alice, None), OTHER, Via::Applier, now)
+        })
+        .is_empty()
+    );
 }
 
 #[test]
@@ -1160,7 +1151,7 @@ fn a_holder_tagged_pinata_abuse_prevention_gets_no_explosion_spawner() {
         )))
     );
     assert!(refused.spawns.is_empty());
-    assert!(rig.entities().is_empty());
+    assert!(born(&refused.events).is_empty());
     // Any other mob gets the explosion, at itself, named its parent.
     let spawned = rig.outside(0, |instance, now| {
         instance.apply_effect((mob, alice, None), BLAST_SPAWNER, Via::Hit, now)
@@ -1202,7 +1193,7 @@ fn an_entity_that_never_goes_goes_with_its_mob_caster_and_stays_with_a_player() 
     let players = born(&rig.spawn(spawn(WARD, alice), 0))[0].entity;
     // The mob dies of a bullet at the tick at 40 ms and goes 80 ms later.
     fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 0));
-    let mut removed = None;
+    let (mut removed, mut went) = (None, Vec::new());
     for ms in (1..=8).map(|k| 40 * k) {
         let events = rig.tick(ms);
         let left: Vec<EntityId> = gone(&events)
@@ -1217,11 +1208,14 @@ fn an_entity_that_never_goes_goes_with_its_mob_caster_and_stays_with_a_player() 
         if mob_gone {
             removed = Some(ms);
         }
+        went.extend(left);
     }
     assert!(removed.is_some(), "the mob stayed");
     // What runs out its time stays until then; what a player cast stays with the player.
-    assert!(rig.entities().get(timed).is_some() && rig.entities().get(players).is_some());
-    assert!(rig.entities().get(mobs).is_none());
+    assert!(
+        !went.contains(&timed) && !went.contains(&players),
+        "{went:?}"
+    );
 }
 
 // ----- the finder -----
@@ -1303,7 +1297,7 @@ fn typed(on_hit: &str) -> DamageParameters {
 }
 
 /// [`SHIELD`]: a shield (0x106) of 5 s that takes every hit to nothing once, then goes.
-fn shield() -> EffectPrefab {
+fn shield() -> Prefab {
     effect(
         SHIELD,
         0x106,
@@ -1332,7 +1326,7 @@ fn shield() -> EffectPrefab {
 
 /// [`BURN`]: a damage over time (0x138) of 1 s, its start and end hits of nothing, a tick of
 /// `tick` every `interval` seconds.
-fn burn(interval: f64, tick: DamageParameters) -> EffectPrefab {
+fn burn(interval: f64, tick: DamageParameters) -> Prefab {
     effect(
         BURN,
         0x138,
@@ -1380,13 +1374,11 @@ fn a_shot_through_the_registry_fires_its_running_shooters_bullet_which_hits_its_
     // The shot the interaction let through is handed off at once: the bullet, with the draw its
     // Shot took, and nothing kept for a later step.
     let draw = Prediction::new(alice.0).next_u64();
-    let bullet = fired(&fire);
     assert!(matches!(
         to(&fire, 1)[..],
         [WorldEvent::BulletFired { owner, draw: d, .. }] if *owner == alice && *d == draw
     ));
     assert!(rig.instance().use_outcomes().as_slice().is_empty());
-    assert_eq!(rig.entities().get(bullet).and_then(|e| e.draw), Some(draw));
     // It meets the mob in the steps the tick at 40 ms sweeps, through the target's side every hit
     // takes: the direct form, the shot's kind.
     let hit = rig.tick(40);
@@ -1467,8 +1459,8 @@ fn in_a_pvp_world_a_shield_on_the_player_takes_a_bullet_and_only_its_shooter_is_
 }
 
 /// An explosion of a sphere of 3.2 with the hit `hit`, all targets.
-fn explosion(path: &str, hit: DamageParameters) -> EffectPrefab {
-    EffectPrefab {
+fn explosion(path: &str, hit: DamageParameters) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![0x2E, 0xB2],
         explosion: Some(Explosion {
@@ -1476,7 +1468,7 @@ fn explosion(path: &str, hit: DamageParameters) -> EffectPrefab {
             shape: Some(MeleeShape::Sphere { radius: 3.2 }),
             max_targets: 100,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
@@ -1551,7 +1543,7 @@ fn a_damage_over_times_tick_at_the_tick_makes_the_spawn_its_hits_effect_asks_for
         })
         .unwrap_or_else(|| panic!("{told:?}"));
     assert!(hit < spawned);
-    assert_eq!(rig.entities().len(), 1);
+    assert_eq!(born(&ticked).len(), 1);
 }
 
 #[test]
@@ -2082,5 +2074,4 @@ fn an_item_cast_self_casts_explosion_is_its_players_who_it_passes_whose_class_it
         "{:?}",
         left.events
     );
-    assert!(rig.entities().is_empty());
 }

@@ -258,7 +258,7 @@ fn the_installs_terrain_blocks_give_block_items() {
             data: 0,
             light: 0,
         };
-        let items = trove_world::drops::of_cell(cell, &content.blocks);
+        let items = trove_world::drops::of_cell(cell, &content.blocks, &content.items);
         assert_eq!(items.len(), 1, "kind {kind}");
         let def = content
             .items

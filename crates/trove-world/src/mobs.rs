@@ -39,12 +39,16 @@
 //!
 //! Research: docs/research/s8-mob-motion.md and docs/research/s8-mob-attacks.md.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::DamageInfo;
+use trove_content::tables::{
+    Behaviour, BlockAttacks, DamageInfo, PROJECTILE_COMPONENT, Prefab, Prefabs, SHOOTER_COMPONENT,
+    Sequence,
+};
 
 use crate::combat::CombatStats;
-use crate::data::{Ai, Data, Shot};
+use crate::data::{Ai, Data, MobId, MoveTuning, Shot};
 use crate::events::EntityId;
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
@@ -54,10 +58,6 @@ pub mod sheet;
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
 /// s8-mob-motion section 1). troved runs [`crate::Registry::tick`] this often.
 pub const TICK: Duration = Duration::from_millis(40);
-
-/// A mob swings at a target this near, in blocks (INFERRED from the prefab's `meleeBasic` f1 = 2.0,
-/// s8-mob-attacks section 8).
-pub const ATTACK_REACH: f32 = 2.0;
 
 /// How long after a swing its hit lands: 0.32 s from `UseItemInSlot` to the damage in the one melee
 /// hit the PS4 server stub measured (INFERRED for PC, docs/research/ps4-stub.md section 3; S1 caught
@@ -116,7 +116,7 @@ pub const CIRCLE_DECAY: f32 = 0.7;
 /// How a mob attacks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MobAttack {
-    /// It runs at its target and swings at it within [`ATTACK_REACH`] (`meleeBasic`; module docs).
+    /// It runs at its target and swings at it within its reach ([`MobSeed::reach`]; module docs).
     Melee,
     /// It shoots at its target from afar (`shooterBasic`; module docs).
     Ranged(Ranged),
@@ -141,7 +141,8 @@ pub struct Ranged {
     pub period: Duration,
     /// From the shot to its bullet's spawn (OBSERVED: the firefly's 0.525 to 0.528 s).
     pub wind_up: Duration,
-    /// The bullet's speed, in blocks per second (OBSERVED: 45.0 for each of the firefly's).
+    /// The bullet's speed, in blocks per second: its ability's shooter's, 0xBA s1 f0 (FACT, the
+    /// install: the firefly's 45; OBSERVED, each of its bullets in S1).
     pub speed: f32,
     /// How long a bullet flies at most (FACT: the client removes a projectile its lifetime plus 1 s
     /// after its spawn, and the firefly's bullets get a lifetime of 1 s).
@@ -173,21 +174,36 @@ pub struct ShooterBasic {
     pub back_away: f32,
 }
 
+/// The firefly's bullet speed, 0xBA s1 f0 of `abilities/npc/firefly_shoot` (FACT, the install),
+/// for content of no install: tests and troved's placeholder, as [`ShooterBasic::FIREFLY`].
+pub const FIREFLY_SHOT_SPEED: f32 = 45.0;
+
 impl ShooterBasic {
-    /// The firefly's (OBSERVED in its prefab: 8, 12, 10.0 and 0.2), also for a field a prefab
-    /// lacks.
+    /// The firefly's (FACT, its prefab: 8, 12, 10.0 and 0.2), for content of no install.
     pub const FIREFLY: Self = Self {
         keep_away: 8.0,
         range: 12.0,
         give_up: 10.0,
         back_away: 0.2,
     };
+
+    /// The numbers of a prefab's `behaviour` when it is `shooterBasic`; `None` for any other.
+    #[must_use]
+    pub fn of(behaviour: &Behaviour) -> Option<Self> {
+        behaviour.is("shooterBasic").then_some(Self {
+            keep_away: behaviour.near,
+            range: behaviour.reach,
+            give_up: behaviour.give_up,
+            back_away: behaviour.back_away,
+        })
+    }
 }
 
 impl Ranged {
-    /// A mob that fires `shot` with its prefab's `shooterBasic` numbers.
+    /// A mob that fires `shot` with its prefab's `shooterBasic` numbers, its bullet flying at
+    /// `speed`.
     #[must_use]
-    pub fn of(shot: &Shot, shooter: &ShooterBasic) -> Self {
+    pub fn of(shot: &Shot, shooter: &ShooterBasic, speed: f32) -> Self {
         Self {
             range: shooter.range,
             keep_away: shooter.keep_away,
@@ -195,7 +211,7 @@ impl Ranged {
             give_up: Duration::from_secs_f64(shooter.give_up.max(0.0)),
             period: Duration::from_millis(shot.period_ms),
             wind_up: Duration::from_millis(shot.wind_up_ms),
-            speed: f32::from(shot.speed),
+            speed,
             flight: Duration::from_millis(shot.lifetime_ms) + Duration::from_secs(1),
             walk_slow: shot.walk_slow,
             cast: Duration::from_millis(shot.cast_ms),
@@ -204,11 +220,12 @@ impl Ranged {
     }
 }
 
-/// The firefly's attack, for tests: its shot from the data, its prefab's numbers.
+/// The firefly's attack, for tests: its shot from the data, its prefabs' numbers.
 #[cfg(test)]
 pub(crate) fn firefly_attack() -> Ranged {
     let firefly = Data::builtin().named("firefly").unwrap();
-    Ranged::of(firefly.shot.as_ref().unwrap(), &ShooterBasic::FIREFLY)
+    let shot = firefly.shot.as_ref().unwrap();
+    Ranged::of(shot, &ShooterBasic::FIREFLY, FIREFLY_SHOT_SPEED)
 }
 
 /// What kind of mob [`crate::Registry::spawn_mobs`] brings into being.
@@ -228,6 +245,9 @@ pub struct MobSeed {
     pub gravity: f32,
     /// How it attacks ([`MobAttack::Melee`] unless the host says it shoots).
     pub attack: MobAttack,
+    /// It swings at a target this near, in blocks: its prefab's `meleeBasic` f1, else the
+    /// constructor's 2 ([`Behaviour::DEFAULT`]; FACT s8-mob-attacks section 8.1).
+    pub reach: f32,
     /// Its stats in a hit, as attacker and as target ([`crate::combat::damage_dealt`],
     /// [`crate::combat::damage_taken`]; [`base_stats`] unless a tier's are given, [`TierStats`]).
     pub stats: CombatStats,
@@ -245,10 +265,8 @@ pub struct MobSeed {
     /// Its prefab's own tags, 0xD4 f0 and f1, which an effect's immunity tags are checked against
     /// beside the tags of the effects it holds (FACT `FUN_1407a2200`; [`crate::effects`]): a
     /// piñata's `pinata_abuse_prevention` keeps the iceshards explosion off it (INFERRED,
-    /// docs/research/abilities-icemage.md section 4.1). Empty by [`MobSeed::new`]: trove-content
-    /// does not read a mob's prefab, troved's mob catalog does
-    /// (`crates/troved/src/world/content/mobs.rs`), and it is to give them through
-    /// [`MobSeed::with_tags`] (docs/abilities-plan.md step 8; [`MobKind`] carries none yet).
+    /// docs/research/abilities-icemage.md section 4.1). Empty by [`MobSeed::new`]; its kind
+    /// gives them ([`MobKind::of`]).
     pub tags: Vec<String>,
 }
 
@@ -311,8 +329,8 @@ pub struct BossMove {
 /// Most moves a boss keeps (ours: the boss prefabs hold up to four sequences).
 pub const MAX_BOSS_MOVES: usize = 8;
 
-/// What the host knows of a kind of mob beyond its tier (troved: its prefab's), which every birth
-/// of the kind takes ([`MobSeed::with_kind`]).
+/// What a kind of mob is beyond its tier, from its prefab ([`MobKind::of`]), which every birth of
+/// the kind takes ([`MobSeed::with_kind`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobKind {
     /// How it attacks.
@@ -321,8 +339,148 @@ pub struct MobKind {
     pub bounds: [f32; 3],
     /// Its gravity.
     pub gravity: f32,
+    /// Its melee reach ([`MobSeed::reach`]).
+    pub reach: f32,
     /// A boss's moves ([`BossMove`]); empty for any other mob.
     pub moves: Vec<BossMove>,
+    /// Its prefab's tags ([`MobSeed::tags`]).
+    pub tags: Vec<String>,
+}
+
+/// The thrower component, which a boss's thrown move's ability holds (FACT, the install:
+/// `abilities/NPC/spike_bomb`).
+const THROWER: u64 = 0x72;
+
+/// The entity kind of a creature's prefab, a mob's among them (OBSERVED: 1,619 of the 1,629 npc
+/// prefabs, and every full-form npc spawn, docs/research/s7-mob-assets.md sections 1.3 and 2).
+pub const CREATURE_KIND: u8 = 0x58;
+
+impl MobKind {
+    /// The kind of each mob of `data`'s roster whose prefab in `prefabs` is a creature's: the
+    /// mobs the world spawns. troved's births check more of a prefab (its components and counts),
+    /// and its startup warns of a mob of a kind whose birth it refuses, which no player would see.
+    #[must_use]
+    pub fn all(data: &Data, prefabs: &Prefabs, attacks: &BlockAttacks) -> BTreeMap<MobId, Self> {
+        data.roster()
+            .filter_map(|(id, mob)| {
+                let prefab = prefabs
+                    .get(&mob.prefab)
+                    .filter(|p| p.kind == CREATURE_KIND)?;
+                Some((id, Self::of(mob, prefab, prefabs, attacks, data)))
+            })
+            .collect()
+    }
+
+    /// The kind of `mob` born from `prefab`: its attack, from afar ([`Ranged::of`]) when the data
+    /// gives it a shot, its prefab's behaviour is `shooterBasic` and its ability's shooter a speed,
+    /// else in melee; its box and gravity ([`MOB_BOUNDS`] and [`MOB_GRAVITY`] where the prefab has
+    /// no bounds or transform; a transform without f3 gives the schema's −10, as the client reads
+    /// it); its `meleeBasic` reach, its tags and, for a prefab of more than one ability sequence, a
+    /// boss's moves ([`BossMove`]).
+    #[must_use]
+    pub fn of(
+        mob: &crate::data::Mob,
+        prefab: &Prefab,
+        prefabs: &Prefabs,
+        attacks: &BlockAttacks,
+        data: &Data,
+    ) -> Self {
+        let behaviour = prefab.behaviour.as_ref();
+        let reach = behaviour
+            .filter(|behaviour| behaviour.is("meleeBasic"))
+            .map_or(Behaviour::DEFAULT.reach, |melee| melee.reach);
+        let moves = if prefab.sequences.len() > 1 {
+            boss_moves(&prefab.sequences, reach, prefabs, attacks, data)
+        } else {
+            Vec::new()
+        };
+        let speed = prefabs
+            .get(&mob.ability)
+            .and_then(|ability| ability.shooter.as_ref())
+            .map(|shooter| shooter.speed)
+            .filter(|speed| speed.is_finite() && *speed > 0.0);
+        let attack = match (
+            mob.shot.as_ref(),
+            behaviour.and_then(ShooterBasic::of),
+            speed,
+        ) {
+            (Some(shot), Some(shooter), Some(speed)) => {
+                MobAttack::Ranged(Ranged::of(shot, &shooter, speed))
+            }
+            _ => MobAttack::Melee,
+        };
+        Self {
+            attack,
+            bounds: prefab.bounds.unwrap_or(MOB_BOUNDS),
+            gravity: prefab.gravity.unwrap_or(MOB_GRAVITY),
+            reach,
+            moves,
+            tags: prefab.tags.clone(),
+        }
+    }
+}
+
+/// A boss's moves from its prefab's ability sequences ([`BossMove`]): sequence `i` in slot `i`,
+/// its int its weight, the first its basic attack (its melee `reach`, the area and delay of its
+/// hit, docs/worlds-plan.md step W12); the others thrown when their first ability's prefab throws
+/// or shoots (a thrower 0x72, a shooter 0xBA or a projectile 0xAE, FACT the install), else strong
+/// (`data`'s boss moves); each move's power its ability's damage against the basic attack's,
+/// where `attacks` gives both, else the data's, within 0.5 to 4.
+fn boss_moves(
+    sequences: &[Sequence],
+    reach: f32,
+    prefabs: &Prefabs,
+    attacks: &BlockAttacks,
+    data: &Data,
+) -> Vec<BossMove> {
+    let basic = MoveTuning {
+        reach,
+        area: data.tuning().ai.hit_reach,
+        delay: HIT_DELAY,
+        power: 1.0,
+    };
+    let moves = data.boss_moves();
+    let share = |path: &str| {
+        attacks
+            .damage(path)
+            .map(|info| info.health_share)
+            .filter(|share| share.is_finite() && *share > 0.0)
+    };
+    let throws = |path: &str| {
+        let parts = [THROWER, SHOOTER_COMPONENT, PROJECTILE_COMPONENT];
+        prefabs
+            .get(path)
+            .is_some_and(|prefab| parts.iter().any(|&wire| prefab.has(wire)))
+    };
+    let base = sequences
+        .first()
+        .and_then(|first| share(&first.abilities[0]));
+    sequences
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, sequence)| {
+            let slot = u8::try_from(slot).ok()?;
+            let thrown = throws(&sequence.abilities[0]);
+            let tuning = match (slot, thrown) {
+                (_, true) => moves.thrown,
+                (0, false) => basic,
+                (_, false) => moves.strong,
+            };
+            let power = match (base, share(&sequence.abilities[0])) {
+                (Some(base), Some(own)) if slot > 0 => (own / base).clamp(0.5, 4.0),
+                _ => tuning.power,
+            };
+            Some(BossMove {
+                slot,
+                weight: sequence.weight,
+                reach: tuning.reach,
+                area: tuning.area,
+                delay: tuning.delay,
+                thrown,
+                power,
+            })
+        })
+        .collect()
 }
 
 /// A mob's place in a dungeon, which its tier's stats scale by ([`TierStats::of`]).
@@ -390,6 +548,7 @@ impl MobSeed {
             bounds: MOB_BOUNDS,
             gravity: MOB_GRAVITY,
             attack: MobAttack::Melee,
+            reach: Behaviour::DEFAULT.reach,
             stats: base_stats(),
             swing: mob_swing(data),
             ai: data.tuning().ai,
@@ -399,13 +558,15 @@ impl MobSeed {
         }
     }
 
-    /// This seed with what the host knows of its kind: its attack, its body and a boss's moves
-    /// (at most [`MAX_BOSS_MOVES`]).
+    /// This seed with its kind: its attack, its body, its reach, its tags and a boss's moves (at
+    /// most [`MAX_BOSS_MOVES`]).
     #[must_use]
     pub fn with_kind(self, kind: &MobKind) -> Self {
         let mut seed = self
             .with_body(kind.bounds, kind.gravity)
-            .with_attack(kind.attack);
+            .with_attack(kind.attack)
+            .with_tags(kind.tags.iter().cloned());
+        seed.reach = kind.reach;
         seed.moves = kind.moves.iter().take(MAX_BOSS_MOVES).copied().collect();
         seed
     }
@@ -646,9 +807,10 @@ pub(crate) struct Brain {
     engaged: Instant,
     /// Its place around its target while others chase the same one ([`surround_offset`]).
     place: Option<[f32; 2]>,
-    /// Its collision box and gravity ([`MobSeed`]).
+    /// Its collision box, gravity and melee reach ([`MobSeed`]).
     bounds: [f32; 3],
     gravity: f32,
+    reach: f32,
     /// Whether it stands on the ground; it falls when not.
     grounded: bool,
     /// Since when a block stops its move altogether, while one does.
@@ -719,6 +881,7 @@ impl Brain {
             told_speed: 0.0,
             bounds: seed.bounds,
             gravity: seed.gravity,
+            reach: seed.reach,
             grounded: true,
             held: None,
             health: max_health,
@@ -1234,7 +1397,7 @@ impl Brain {
             if self.boss_move(now, here, at, target, players, acts) {
                 return;
             }
-        } else if away <= ATTACK_REACH && level && now >= self.next_swing {
+        } else if away <= self.reach && level && now >= self.next_swing {
             self.face(now, here, at, acts);
             self.next_swing = now + self.ai.attack_period;
             self.engaged = now;
@@ -1738,7 +1901,7 @@ mod tests {
             "{end:?}"
         );
         assert!(!brain.moving());
-        assert!(distance(end, player) <= ATTACK_REACH);
+        assert!(distance(end, player) <= Behaviour::DEFAULT.reach);
         assert!(acts.iter().any(|(_, act)| matches!(act, Act::Swing { .. })));
     }
 
@@ -2416,6 +2579,8 @@ mod tests {
             attack: MobAttack::Melee,
             bounds: MOB_BOUNDS,
             gravity: MOB_GRAVITY,
+            reach: Behaviour::DEFAULT.reach,
+            tags: Vec::new(),
             moves: vec![
                 mv(0, 5, 2.0, 3.0, 320, false, 1.0),
                 mv(1, 1, 3.5, 4.5, 900, false, 2.0),

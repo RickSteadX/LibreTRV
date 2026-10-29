@@ -1589,7 +1589,7 @@ fn abilities_hit_blocks_mobs_and_players_with_their_damage_parameters() {
     if !gear_pinned(install) {
         return;
     }
-    let attacks = tables::BlockAttacks::load(install).expect("attacks");
+    let attacks = attacks_of(install);
     let attack = |path: &str| {
         attacks
             .get(path)
@@ -1715,7 +1715,7 @@ fn every_melee_class_swings_its_own_volume() {
     if !gear_pinned(install) {
         return;
     }
-    let attacks = tables::BlockAttacks::load(install).expect("attacks");
+    let attacks = attacks_of(install);
     let volume = |path: &str| {
         let volume = attacks.melee(path).unwrap_or_else(|| panic!("{path}"));
         (volume.shape, volume.bone.clone())
@@ -1804,4 +1804,10 @@ fn every_melee_class_swings_its_own_volume() {
     ] {
         assert!(attacks.melee(path).is_none(), "{path}");
     }
+}
+
+/// The install's attacks, read as the world content reads them.
+fn attacks_of(install: &Install) -> tables::BlockAttacks {
+    let (uses, prefabs) = tables::AbilityUses::load(install, Vec::new()).expect("abilities");
+    tables::BlockAttacks::of(&prefabs, uses.bar())
 }

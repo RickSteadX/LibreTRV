@@ -6,9 +6,18 @@
 //! by them with its own ([`crate::mobs`]), both over the cells a world shows its players
 //! ([`crate::Instance::blocks`]).
 
+use std::collections::BTreeMap;
+
+use trove_content::kiwi::Cell;
+use trove_store::AccountId;
+
+use crate::block::{Block, BlockCatalog};
 use crate::block_kinds;
+use crate::columns::{block_cell, open_cell};
+use crate::cornerstone::PlacedCornerstone;
+use crate::edits::EditLayer;
 use crate::geom::BlockPos;
-use crate::instance::Instance;
+use crate::terrain::TerrainGenerator;
 
 /// How high a step a box climbs as it moves into it, in blocks: the client lifts the box by
 /// 1.00001, moves it on and sets it down on what it finds (FACT, `FUN_1408d8420`).
@@ -139,11 +148,87 @@ pub fn climb(
     found.then_some([up[0], up[1] + down, up[2]])
 }
 
-/// The blocks of an instance as its players are shown them ([`Instance::blocks`]).
+/// The blocks of an instance as its players are shown them ([`crate::Instance::blocks`]), borrowed
+/// from its block fields alone (`Blocks::new`), so that its sim changes beside them
+/// (`crate::instance::Sim`).
 #[derive(Clone, Copy)]
 pub struct Blocks<'a> {
-    pub(crate) instance: &'a Instance,
-    pub(crate) open: bool,
+    bounds: &'a trove_store::Aabb,
+    generator: &'a dyn TerrainGenerator,
+    edits: &'a EditLayer,
+    cornerstones: &'a BTreeMap<AccountId, PlacedCornerstone>,
+    catalog: &'a BlockCatalog,
+    /// Whether the open variant of the map columns is in force (the protection switch is off): the
+    /// variant [`Terrain::solid`] collides with, while [`Blocks::cell_at`] is told its own.
+    open: bool,
+}
+
+impl<'a> Blocks<'a> {
+    /// The blocks of the world within `bounds` that `generator` makes and `placed`, its edits and
+    /// its cornerstones, change, their cells from `catalog`, the open variant when `open`.
+    pub(crate) fn new(
+        bounds: &'a trove_store::Aabb,
+        generator: &'a dyn TerrainGenerator,
+        placed: (&'a EditLayer, &'a BTreeMap<AccountId, PlacedCornerstone>),
+        catalog: &'a BlockCatalog,
+        open: bool,
+    ) -> Self {
+        let (edits, cornerstones) = placed;
+        Self {
+            bounds,
+            generator,
+            edits,
+            cornerstones,
+            catalog,
+            open,
+        }
+    }
+
+    /// The block visible at `pos` ([`crate::Instance::block_at`]).
+    pub(crate) fn block_at(&self, pos: BlockPos) -> Block {
+        if !pos.is_in(self.bounds) {
+            return Block::Air;
+        }
+        if let Some(block) = self
+            .cornerstones
+            .values()
+            .find_map(|cornerstone| cornerstone.get(pos))
+        {
+            return block;
+        }
+        self.world_block_at(pos)
+    }
+
+    /// The world's own block at `pos`: its persisted edit, else the generated terrain.
+    pub(crate) fn world_block_at(&self, pos: BlockPos) -> Block {
+        self.edits
+            .get(pos)
+            .unwrap_or_else(|| self.generator.block_at(pos))
+    }
+
+    /// Whether the block visible at `pos` is the generated terrain's
+    /// ([`crate::Instance::is_generated`]).
+    pub(crate) fn is_generated(&self, pos: BlockPos) -> bool {
+        self.edits.get(pos).is_none()
+            && self
+                .cornerstones
+                .values()
+                .all(|cornerstone| cornerstone.get(pos).is_none())
+    }
+
+    /// The cell the client is shown at `pos`, the open variant when `open`, whichever variant
+    /// these blocks hold in force ([`crate::Instance::cell_at`]).
+    pub(crate) fn cell_at(&self, pos: BlockPos, open: bool) -> Option<Cell> {
+        if self.is_generated(pos)
+            && let Some(cell) = self
+                .generator
+                .columns()
+                .and_then(|terrain| terrain.cell_at(pos))
+        {
+            return Some(if open { open_cell(cell) } else { cell });
+        }
+        block_cell(self.catalog, self.block_at(pos))
+    }
 }
 
 impl Terrain for Blocks<'_> {
@@ -152,7 +237,6 @@ impl Terrain for Blocks<'_> {
     fn solid(&self, [x, y, z]: [i32; 3]) -> bool {
         y < 0
             || self
-                .instance
                 .cell_at(BlockPos::new(x, y, z), self.open)
                 .is_some_and(|cell| block_kinds::collides(cell.kind))
     }

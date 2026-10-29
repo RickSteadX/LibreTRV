@@ -5,9 +5,10 @@
 //! The storage belongs to the placed object, not to a player. OBSERVED on the rig (2026-10-27):
 //! the client's chest window shows, and its `GiveTo` names, the chest entity's `ServiceInventory`
 //! (0x822, registry index 1041), not the prefab's FlatInventory (0x16, FACT the install); troved
-//! keeps [`CHEST_SLOTS`] slots there. The client moves items in with `GiveTo` naming the object's
-//! entity and that index, and out with `TakeFrom` naming it as the source (the parameter layouts
-//! are FACT, crates/troved/src/world/inventory.rs). The client opens the window only for a
+//! keeps as many slots there as that FlatInventory holds (ours,
+//! [`crate::WorldContent::chest_slots`]). The client moves items in with `GiveTo` naming the
+//! object's entity and that index, and out with `TakeFrom` naming it as the source (the parameter
+//! layouts are FACT, crates/troved/src/world/inventory.rs). The client opens the window only for a
 //! player who meets the object's 0x1DE requirements (`MetaLevel` 20 and `PrivilegeLevel` 400,
 //! staff, in 103-457; FACT the install and `FUN_1407354b0`) and whose `WORLD_PERMISSION_STATE`
 //! opens chests (FACT `FUN_14026c0c0`). The registry
@@ -49,10 +50,6 @@ pub enum ChestError {
 
 /// The community chests' prefab (FACT, the install: the one community chest object).
 pub const COMMUNITY_CHESTS: [&str; 1] = ["placeable/chest_community_interactive"];
-
-/// How many slots a community chest holds (ours: its prefab's FlatInventory's 16, FACT the
-/// install; the ServiceInventory it uses has no size of its own in the install).
-pub const CHEST_SLOTS: usize = 16;
 
 /// Whether the placed object of prefab `path` is a community chest.
 #[must_use]
@@ -96,9 +93,19 @@ pub enum ChestMove {
 pub(crate) struct Chests {
     held: BTreeMap<ObjectId, Container>,
     unsaved: BTreeMap<ObjectId, BTreeSet<usize>>,
+    /// How many slots each holds.
+    slots: usize,
 }
 
 impl Chests {
+    /// No chest loaded yet, each of `slots` slots ([`crate::WorldContent::chest_slots`]).
+    pub(crate) fn new(slots: usize) -> Self {
+        Self {
+            slots,
+            ..Self::default()
+        }
+    }
+
     /// The chest of `object`, loaded from the store the first time.
     fn load(
         &mut self,
@@ -107,7 +114,7 @@ impl Chests {
         ids: &crate::events::EntityIds,
     ) -> Result<&mut Container, trove_store::StoreError> {
         if let std::collections::btree_map::Entry::Vacant(vacant) = self.held.entry(object) {
-            let mut chest = Container::new(ContainerKind::Service, CHEST_SLOTS);
+            let mut chest = Container::new(ContainerKind::Service, self.slots);
             for row in store.chest_items().load(object)? {
                 let Ok(at) = usize::try_from(row.slot) else {
                     continue;

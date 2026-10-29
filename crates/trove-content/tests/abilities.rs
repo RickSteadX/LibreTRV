@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use trove_content::fingerprint;
-use trove_content::tables::{
-    AbilityUses, EffectDetail, EffectPrefab, Effects, MeleeShape, UseKind,
-};
+use trove_content::tables::{AbilityUses, EffectDetail, MeleeShape, Prefab, Prefabs, UseKind};
 use trove_content::{Install, tables};
 
 /// The builds these tests run on: the note's 103-457, whose figures they hold, and the two
@@ -37,8 +35,8 @@ fn install_root() -> PathBuf {
 
 /// The install of one of [`BUILDS`] with its abilities and effects, read once, or `None` (after
 /// a note on stderr) when there is none or it is another build.
-fn tables() -> Option<&'static (Install, AbilityUses, Effects)> {
-    static TABLES: OnceLock<Option<(Install, AbilityUses, Effects)>> = OnceLock::new();
+fn tables() -> Option<&'static (Install, AbilityUses, Prefabs)> {
+    static TABLES: OnceLock<Option<(Install, AbilityUses, Prefabs)>> = OnceLock::new();
     TABLES
         .get_or_init(|| {
             let root = install_root();
@@ -58,7 +56,7 @@ fn tables() -> Option<&'static (Install, AbilityUses, Effects)> {
                 return None;
             }
             let install = Install::open(&root).expect("open install");
-            let (uses, effects) = AbilityUses::load(&install).expect("abilities");
+            let (uses, effects) = AbilityUses::load(&install, Vec::new()).expect("abilities");
             Some((install, uses, effects))
         })
         .as_ref()
@@ -74,7 +72,7 @@ macro_rules! require_tables {
 }
 
 /// The ice mage's prefab `name` among the reached ones.
-fn icemage<'a>(effects: &'a Effects, name: &str) -> &'a EffectPrefab {
+fn icemage<'a>(effects: &'a Prefabs, name: &str) -> &'a Prefab {
     effects
         .get(&format!("abilities/icemage/{name}"))
         .unwrap_or_else(|| panic!("{name} is not reached"))
@@ -249,7 +247,7 @@ fn the_ice_mage_bullets_and_snares_hold_the_notes_numbers() {
     let projectile = bullet.projectile.as_ref().unwrap();
     let hit = projectile.hit.hit;
     assert_eq!((hit.flat, hit.factor, hit.damage_type), (350, 2.25, 1));
-    assert_eq!((hit.power, hit.block_damage), (200, 20));
+    assert_eq!((hit.power, hit.block_damage), (Some(200), 20));
     assert_eq!(
         (hit.knockback, hit.knockback_factor, hit.knockback_min),
         (0.5, 1.0, 0.1)
@@ -414,7 +412,7 @@ fn the_ice_mage_explosions_and_their_spawners_hold_the_notes_numbers() {
             (hit.flat, hit.factor, hit.knockback),
             (25, factor, knockback)
         );
-        assert_eq!((hit.power, hit.block_damage), (200, 10));
+        assert_eq!((hit.power, hit.block_damage), (Some(200), 10));
         assert_eq!(explosion.shape, Some(MeleeShape::Sphere { radius: 3.2 }));
         assert_eq!(explosion.max_targets, 100);
     }
@@ -567,6 +565,8 @@ fn the_knights_redirect_spawner_finds_its_friends_within_eight_blocks() {
 #[test]
 fn three_ice_mage_prefabs_are_dead() {
     let (install, uses, effects) = require_tables!();
+    // The table holds every ability prefab; these are reached from no class ability.
+    let reached = effects.reach(uses.iter().flat_map(|ability| ability.reaches()));
     for name in [
         "iceshards_npc_effect_snare",
         "active_halestorm_aoe_npc",
@@ -577,7 +577,9 @@ fn three_ice_mage_prefabs_are_dead() {
             install.entry(&format!("prefabs/{path}.binfab")).is_some(),
             "{name} is in the install"
         );
-        assert!(effects.get(&path).is_none(), "{name} is reached");
+        assert!(effects.get(&path).is_some(), "{name} is in the table");
+        let found = reached.prefabs.iter().any(|prefab| prefab.path == path);
+        assert!(!found, "{name} is reached");
         assert!(uses.get(&path).is_none(), "{name} is an ability");
     }
     // The snare names a prefab the install does not hold.

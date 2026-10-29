@@ -740,7 +740,10 @@ fn puppet_action(action: trove_admin::PuppetAction) -> Result<PuppetAction, Worl
         Admin::Face { yaw_degrees } => PuppetAction::Face { yaw_degrees },
         Admin::Stop => PuppetAction::Stop,
         Admin::Attack { seconds } => PuppetAction::Attack { seconds },
-        Admin::Ability => PuppetAction::Ability,
+        Admin::Ability { path, aim } => PuppetAction::Ability {
+            path: path.map(String::from),
+            aim,
+        },
         Admin::Shoot => PuppetAction::Shoot,
         Admin::Fight => PuppetAction::Fight,
         Admin::Follow { entity } => PuppetAction::Follow {
@@ -2344,7 +2347,16 @@ mod tests {
                 Admin::Attack { seconds: 3.0 },
                 PuppetAction::Attack { seconds: 3.0 },
             ),
-            (Admin::Ability, PuppetAction::Ability),
+            (
+                Admin::Ability {
+                    path: None,
+                    aim: None,
+                },
+                PuppetAction::Ability {
+                    path: None,
+                    aim: None,
+                },
+            ),
             (Admin::Shoot, PuppetAction::Shoot),
             (Admin::Fight, PuppetAction::Fight),
             (

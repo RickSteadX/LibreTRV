@@ -288,7 +288,7 @@ pub enum WorldEvent {
         prop: crate::dungeon_runs::Prop,
         /// Where it stands.
         position: [f32; 3],
-        /// A chest's hits left ([`crate::dungeon_runs::CHEST_HEALTH`]); 0 for a portal.
+        /// A chest's hits left ([`crate::WorldContent::chest_health`]); 0 for a portal.
         health: u8,
     },
     /// A player's strike reached a dungeon's chest: it lost one hit, and at 0 it broke

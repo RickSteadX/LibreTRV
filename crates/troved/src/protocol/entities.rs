@@ -314,10 +314,7 @@ pub fn ally_spawn(
     object_spawn(ally, npc, run.bytes(), position)
 }
 
-/// The team every mob's bullet carries in 0x0C f1 (OBSERVED: 2 in all 31 mob bullets of S1), and
-/// every mob troved births, from its prefab or from its birth
-/// ([`crate::world::content::MobCatalog::birth`]).
-pub const MOB_TEAM: i64 = 2;
+pub use trove_world::MOB_TEAM;
 
 /// A bullet as its spawn carries it, a mob's or a player's ([`bullet_spawn_of`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -964,32 +961,28 @@ pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x0E slow>}`: a shooting mob runs, its walking slow off (as at a
-/// chase), or walks, the slow on at `slow`; the map's size after the change counts a shot's slow
-/// too while `casting` ([`mob_cast`]). The client moves a creature at the speed its modifiers give
+/// chase), or walks, the slow on at `slow`; the sheet holds `size` modifiers after the change, its
+/// effects' entries and a shot's slow ([`mob_cast`]) counted. The client moves a creature at the speed its modifiers give
 /// (INFERRED, docs/research/s8-mob-attacks.md section 8.2); the official server changed the
 /// firefly's modifiers in its fight (OBSERVED, 0x0E updates of the S1 fireflies).
 #[must_use]
-pub fn mob_pace(entity: u64, slow: Option<f32>, casting: bool) -> RawMessage {
+pub fn mob_pace(entity: u64, slow: Option<f32>, size: u64) -> RawMessage {
     let mut stats = walk_slow(slow);
-    stats
-        .map_count(1, u64::from(slow.is_some()) + u64::from(casting))
-        .expect(IN_SCHEMA);
+    stats.map_count(1, size).expect(IN_SCHEMA);
     let mut run = UpdateBuilder::new();
     run.push_delta(&stats);
     entity_update(entity, &[run.bytes()])
 }
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x0E>}`: a shooting mob's shot slows it, its ability
-/// `ability` the slow's source, or stops slowing it (`None`); the map's size after the change counts
-/// the walking slow too while `walking` ([`mob_pace`]). The official server sent these at each of
+/// `ability` the slow's source, or stops slowing it (`None`); the sheet holds `size` modifiers after
+/// the change, the walking slow ([`mob_pace`]) counted. The official server sent these at each of
 /// the firefly's shots and 0.85 s later, `ce 01 ae 02 <key 1 or 3> 00 10 10 08 24 <0.6> 46 <ability>
 /// 1e 08 1e` and `ce 01 ae 01 <its key, removed> 08 1e` (OBSERVED, s8-mob-attacks section 8.2).
 #[must_use]
-pub fn mob_cast(entity: u64, ability: u64, slow: Option<f32>, walking: bool) -> RawMessage {
+pub fn mob_cast(entity: u64, ability: u64, slow: Option<f32>, size: u64) -> RawMessage {
     let mut stats = cast_slow(ability, slow);
-    stats
-        .map_count(1, u64::from(slow.is_some()) + u64::from(walking))
-        .expect(IN_SCHEMA);
+    stats.map_count(1, size).expect(IN_SCHEMA);
     let mut run = UpdateBuilder::new();
     run.push_delta(&stats);
     entity_update(entity, &[run.bytes()])

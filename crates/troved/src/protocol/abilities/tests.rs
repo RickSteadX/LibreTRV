@@ -456,7 +456,7 @@ fn a_mobs_sheet_carries_its_walking_slow_and_an_effects_snare_in_one_delta() {
 
 #[test]
 fn an_effects_hit_sends_the_effect_form_and_the_hit_window() {
-    let (name, actor, component, params) = event(&effect_damage_received(MOB, OWN));
+    let (name, actor, component, params) = event(&effect_damage_received(MOB, OWN, false, 1));
     assert_eq!(
         (name.as_str(), actor, component),
         ("DamageReceived", MOB, Some(1))

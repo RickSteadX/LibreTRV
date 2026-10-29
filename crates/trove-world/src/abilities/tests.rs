@@ -7,9 +7,8 @@
 
 use trove_content::tables::{
     BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters, Effect as Component,
-    EffectBase, EffectDetail, EffectPrefab, Effects, FINDER_COMPONENT, Finder, MeleeShape,
-    NamedModifier, Projectile, SelfCast, Shooter, SpawnPrefabs, StatEffect, Stun, Summon,
-    prefab_key,
+    EffectBase, EffectDetail, FINDER_COMPONENT, Finder, MeleeShape, NamedModifier, Prefab, Prefabs,
+    Projectile, SelfCast, Shooter, SpawnPrefabs, StatEffect, Stun, Summon, prefab_key,
 };
 use trove_store::{AccountId, Actor, Store, WorldId};
 
@@ -193,14 +192,8 @@ fn guard() -> AbilityUse {
 }
 
 /// An effect prefab of `component` lasting `duration` seconds, `unique` or not.
-fn effect(
-    path: &str,
-    component: u64,
-    duration: f32,
-    unique: bool,
-    detail: EffectDetail,
-) -> EffectPrefab {
-    EffectPrefab {
+fn effect(path: &str, component: u64, duration: f32, unique: bool, detail: EffectDetail) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![component],
         effect: Some(Component {
@@ -215,7 +208,7 @@ fn effect(
             },
             detail,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
@@ -243,8 +236,8 @@ fn haste_mods() -> Vec<Modifier> {
 
 /// [`SHARDS_BULLET`]: a projectile of no shape and no collision mask, which meets nothing and
 /// flies its shooter's 0.25 s out.
-fn shards_bullet() -> EffectPrefab {
-    EffectPrefab {
+fn shards_bullet() -> Prefab {
+    Prefab {
         path: prefab_key(SHARDS_BULLET),
         components: vec![0x2E, 0xAE],
         projectile: Some(Projectile {
@@ -260,12 +253,12 @@ fn shards_bullet() -> EffectPrefab {
             shape: None,
             field_19: -1,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
 /// The effects the abilities reach, and a stun of 0.5 s that none does.
-fn effects() -> Effects {
+fn effects() -> Prefabs {
     let spawn = SpawnPrefabs {
         spawn_type: 0,
         rank: 0,
@@ -276,7 +269,7 @@ fn effects() -> Effects {
         field_18: Vec::new(),
         flags: [true, true, true, false, false, false],
     };
-    Effects::from_prefabs([
+    Prefabs::from_prefabs([
         shards_bullet(),
         effect(
             WARD_EFFECT,
@@ -333,7 +326,7 @@ fn effects() -> Effects {
 }
 
 /// The abilities and the effects they reach, each assessed as the install's are.
-fn content() -> (AbilityUses, Effects) {
+fn content() -> (AbilityUses, Prefabs) {
     let effects = effects();
     let roll = AbilityUse {
         path: prefab_key(ROLL),
@@ -429,7 +422,7 @@ impl Rig {
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&classes).unwrap())
                 .with_abilities(abilities)
-                .with_effects(effects),
+                .with_prefabs(effects),
         );
         let factory = FlatWorlds::new(&content.blocks).unwrap();
         let mut registry = Registry::new(

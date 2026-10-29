@@ -773,6 +773,7 @@ impl Registry {
         ids: EntityIds,
     ) -> Self {
         Self {
+            chests: crate::chests::Chests::new(content.chest_slots()),
             content,
             factory,
             options,
@@ -783,7 +784,6 @@ impl Registry {
             pending_saves: BTreeMap::new(),
             ids,
             dice: Dice::default(),
-            chests: crate::chests::Chests::default(),
             deaths: true,
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
@@ -2299,9 +2299,9 @@ impl Registry {
         let (world, instance) = self.located(session)?;
         let cell = instance.cell_at(pos, false);
         let mut applied = self.located_mut(session)?.break_block(session, pos, tool)?;
-        let blocks = &self.content.blocks;
+        let (blocks, catalog) = (&self.content.blocks, &self.content.items);
         let items = cell
-            .map(|cell| crate::drops::of_cell(cell, blocks))
+            .map(|cell| crate::drops::of_cell(cell, blocks, catalog))
             .unwrap_or_default();
         if applied.change.is_some() && !items.is_empty() {
             let drop = crate::loot::LootDrop {

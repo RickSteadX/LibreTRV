@@ -52,6 +52,7 @@
 //! | any | `WORLD_XC_CHALLENGE` ends the session: our server never challenges | docs/03 §2.5, task brief |
 //! | world | movement: the `MovementUpdate` net event (position, velocity, clock, interval), field 4 = 28 | game §3.1 (see [`NetEvent::movement_update`]) |
 //! | world | class switch: `SetClass (int class, uint 0)`, field 4 = 10; the replies `PlayInitSound`, `OnClassChangeComplete`, `OnSubclassChangeComplete` | game §4 (see [`class_reply`]) |
+//! | world | interactions and item RPCs, field 4 of an RPC the item's container | s7-net-events §7.1, §9.1 (see [`NetEvent::begin_interaction`], [`NetEvent::item_rpc`]) |
 //! | world | non-player entities arrive by `WORLD_SPAWN_ENTITY` and leave by `WORLD_ENTITY_POSITION`; players arrive by `WORLD_PLAYER_FULL_DATA`, their entity zlib-compressed in it, and leave by `WORLD_PLAYER_REMOVED` | game §5, §12.1 (see [`player_position`]) |
 //! | world | others move through `WORLD_ENTITY_UPDATE` component 0x2E; another player's class is its component 0x14 field 2 | game §3.2, §12.3 (see [`update_transform`], [`update_active_class`]) |
 //! | world | entities and update runs are read through trove-entity, against the component schema read from the 103-457 client: an entity's bodies whole, an update's and a form-A spawn's as deltas; a body that does not read fails only itself, and the framing must read to its end | `protocol/components/p1-103-457.yaml` (see [`entity_transform`]) |
@@ -1369,6 +1370,19 @@ pub fn class_number(name: &str) -> Option<i64> {
         .map(|(number, _)| *number)
 }
 
+/// The begin of an interaction ([`NetEvent::begin_interaction`]).
+pub const BEGIN_OR_QUEUE_INTERACTION: &str = "BeginOrQueueInteraction";
+
+/// The end of a held interaction ([`NetEvent::end_interaction`]).
+pub const END_OR_QUEUE_INTERACTION: &str = "EndOrQueueInteraction";
+
+/// An item RPC ([`NetEvent::item_rpc`]).
+pub const RECEIVE_ITEM_RPC_FROM_CLIENT: &str = "ReceiveItemRPCFromClient";
+
+/// Field 4 of an item RPC of a bar ability: 202, the index of the ability bar 0x194 (OBSERVED in
+/// 116 of 116 of the ice mage's `SetProjectileOrigin`, docs/research/abilities-icemage.md §3.3).
+pub const ABILITY_BAR_CONTAINER: u32 = 202;
+
 /// One parameter of a `NetEventParams` blob (msg §1.11, `blobs.yaml`, game §3.3): the codec
 /// troved and trove-tools use too, [`trove_codec::netevent`], with its limits. A text is a
 /// [`trove_codec::Secret`], which `Debug` never shows.
@@ -1420,6 +1434,64 @@ impl NetEvent {
                 NetParam::F32(interval),
             ],
             constant: Some(MOVEMENT_UPDATE_CONSTANT),
+        }
+    }
+
+    /// `BeginOrQueueInteraction (i64 subject, i64 counter, string path)`, no field 4: the subject
+    /// is the item (a bar ability's entity id) or the world entity, the path the item's prefab
+    /// path, empty for a world entity; the counter starts at 1 on each world connection and goes
+    /// up by 1 with each interaction (OBSERVED, s7-net-events §7.1 and §3.4).
+    #[must_use]
+    pub fn begin_interaction(subject: i64, counter: i64, path: &str) -> Self {
+        Self {
+            name: BEGIN_OR_QUEUE_INTERACTION.to_owned(),
+            params: vec![
+                NetParam::Int64(subject),
+                NetParam::Int64(counter),
+                NetParam::text(path),
+            ],
+            constant: None,
+        }
+    }
+
+    /// `ReceiveItemRPCFromClient (i64 item, string rpc, int component, i64 counter, string
+    /// payload)` with field 4 `container`: the payload is `params` as a parameter blob followed by
+    /// one `00`, the component the index of the item's component that handles the RPC (its type
+    /// halved: 93 for the shooter 0xBA, 183 for the summon 0x16E), and the counter the open
+    /// interaction's, or 0 (OBSERVED, s7-net-events §3.1, §3.4 and §9.1;
+    /// docs/research/abilities-icemage.md §3.3).
+    #[must_use]
+    pub fn item_rpc(
+        container: u32,
+        item: i64,
+        rpc: &str,
+        component: i64,
+        counter: i64,
+        params: &[NetParam],
+    ) -> Self {
+        let mut payload = trove_codec::netevent::encode_params(params);
+        payload.push(0x00);
+        Self {
+            name: RECEIVE_ITEM_RPC_FROM_CLIENT.to_owned(),
+            params: vec![
+                NetParam::Int64(item),
+                NetParam::text(rpc),
+                NetParam::Int(component),
+                NetParam::Int64(counter),
+                NetParam::text(payload),
+            ],
+            constant: Some(container),
+        }
+    }
+
+    /// `EndOrQueueInteraction (i64 counter, string path)`, no field 4, the path the begin's or
+    /// the ability variant used (OBSERVED, s7-net-events §7.1).
+    #[must_use]
+    pub fn end_interaction(counter: i64, path: &str) -> Self {
+        Self {
+            name: END_OR_QUEUE_INTERACTION.to_owned(),
+            params: vec![NetParam::Int64(counter), NetParam::text(path)],
+            constant: None,
         }
     }
 }
@@ -2285,6 +2357,74 @@ mod tests {
         assert_eq!(class_number("GunSlinger"), Some(1));
         assert_eq!(class_number("solarion"), Some(17));
         assert_eq!(class_number("dracolyte_ultimate"), None, "not in the enum");
+    }
+
+    /// The name, field 4 and parameters of `event` as the server reads them back.
+    fn read_back(event: &NetEvent) -> (String, Option<u32>, Vec<NetParam>) {
+        let typed = msgs::WorldNetEvent::from_raw(&net_event(4242, event)).expect("typed");
+        assert_eq!(typed.entity_id, 4242);
+        let params = trove_codec::netevent::parse_params(&typed.params.bytes).expect("params");
+        (typed.event_name, typed.event_constant, params)
+    }
+
+    #[test]
+    fn begin_interaction_reads_back_as_the_observed_event() {
+        let event = NetEvent::begin_interaction(70_001, 3, "abilities/icemage/basic_attack");
+        let expected = vec![
+            NetParam::Int64(70_001),
+            NetParam::Int64(3),
+            NetParam::text("abilities/icemage/basic_attack"),
+        ];
+        let read = (BEGIN_OR_QUEUE_INTERACTION.to_owned(), None, expected);
+        assert_eq!(read_back(&event), read);
+    }
+
+    #[test]
+    fn item_rpc_reads_back_with_its_payload_and_the_closing_zero() {
+        let shot = [
+            NetParam::Vec3f([1.0, 2.5, -3.0]),
+            NetParam::Vec3f([0.0, 0.0, 1.0]),
+            NetParam::Int(2),
+        ];
+        let event = NetEvent::item_rpc(
+            ABILITY_BAR_CONTAINER,
+            70_001,
+            "SetProjectileOrigin",
+            93,
+            3,
+            &shot,
+        );
+        let (name, container, params) = read_back(&event);
+        assert_eq!(name, RECEIVE_ITEM_RPC_FROM_CLIENT);
+        assert_eq!(container, Some(ABILITY_BAR_CONTAINER));
+        let [item, rpc, component, counter, NetParam::Text(payload)] = &params[..] else {
+            panic!("five parameters, the payload a text: {params:?}");
+        };
+        assert_eq!(
+            [item, rpc, component, counter],
+            [
+                &NetParam::Int64(70_001),
+                &NetParam::text("SetProjectileOrigin"),
+                &NetParam::Int(93),
+                &NetParam::Int64(3)
+            ]
+        );
+        let inner = payload
+            .expose()
+            .strip_suffix(&[0x00])
+            .expect("the closing 00");
+        assert_eq!(trove_codec::netevent::parse_params(inner).unwrap(), shot);
+    }
+
+    #[test]
+    fn end_interaction_reads_back_as_the_observed_event() {
+        let event = NetEvent::end_interaction(3, "abilities/icemage/basic_attack");
+        let expected = vec![
+            NetParam::Int64(3),
+            NetParam::text("abilities/icemage/basic_attack"),
+        ];
+        let read = (END_OR_QUEUE_INTERACTION.to_owned(), None, expected);
+        assert_eq!(read_back(&event), read);
     }
 
     #[test]

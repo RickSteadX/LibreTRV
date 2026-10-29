@@ -24,7 +24,7 @@
 //! game side (players and their health, protected areas, edits, the block tool's hits and the wear
 //! of damaged blocks, cornerstones, classes, spawned mobs and combat) is trove-world's instance of
 //! the same world in the host's registry, whose events the host turns into messages in one table
-//! (the `host::encode` module's docs, "Events on the wire").
+//! (`host::WorldHost::encode`).
 
 mod actions;
 pub(crate) mod build;
@@ -33,6 +33,7 @@ pub mod columns;
 pub mod content;
 mod game;
 pub(crate) mod host;
+mod inbox;
 mod inventory;
 mod mapdata;
 pub mod net_event;

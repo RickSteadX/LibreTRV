@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     BlockPalette, ClassGear, ClassInfo, DamageInfo, DamageOverTime, DamageParameters,
-    Effect as Component, EffectBase, EffectDetail, EffectPrefab, Effects, Modifier, PaletteEntry,
-    Shield, SpawnPrefabs, StatEffect, Stun, prefab_key,
+    Effect as Component, EffectBase, EffectDetail, Modifier, PaletteEntry, Prefab, Prefabs, Shield,
+    SpawnPrefabs, StatEffect, Stun, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -55,8 +55,8 @@ fn base(duration: f32) -> EffectBase {
     }
 }
 
-fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> EffectPrefab {
-    EffectPrefab {
+fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> Prefab {
+    Prefab {
         path: prefab_key(path),
         components: vec![component],
         effect: Some(Component {
@@ -64,12 +64,12 @@ fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) ->
             base,
             detail,
         }),
-        ..EffectPrefab::default()
+        ..Prefab::default()
     }
 }
 
 /// A stun (0x1E4) of `duration`, × `player_factor` on a player.
-fn stun(path: &str, duration: f32, player_factor: f32) -> EffectPrefab {
+fn stun(path: &str, duration: f32, player_factor: f32) -> Prefab {
     prefab(
         path,
         0x1E4,
@@ -98,7 +98,7 @@ fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
 }
 
 /// A stat effect (0x110) of `duration` with `modifiers`, the effect their source.
-fn stats(path: &str, duration: f32, modifiers: Vec<Modifier>) -> EffectPrefab {
+fn stats(path: &str, duration: f32, modifiers: Vec<Modifier>) -> Prefab {
     prefab(
         path,
         0x110,
@@ -111,7 +111,7 @@ fn stats(path: &str, duration: f32, modifiers: Vec<Modifier>) -> EffectPrefab {
 }
 
 /// A root: MovementSpeed × 0 for `duration`.
-fn root(path: &str, duration: f32) -> EffectPrefab {
+fn root(path: &str, duration: f32) -> Prefab {
     stats(
         path,
         duration,
@@ -145,7 +145,7 @@ fn dot(
     start: DamageParameters,
     tick: DamageParameters,
     end: DamageParameters,
-) -> EffectPrefab {
+) -> Prefab {
     prefab(
         path,
         0x138,
@@ -177,7 +177,7 @@ fn shield(uses: i64, threshold: f32, consumed: bool) -> Shield {
 }
 
 /// A stat effect with a shield (0x106) of `duration`: `mods` and `shield`.
-fn ward(path: &str, duration: f32, mods: Vec<Modifier>, shield: Shield) -> EffectPrefab {
+fn ward(path: &str, duration: f32, mods: Vec<Modifier>, shield: Shield) -> Prefab {
     prefab(
         path,
         0x106,
@@ -222,7 +222,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(prefabs: impl IntoIterator<Item = EffectPrefab>, preferred: Option<i64>) -> Self {
+    fn new(prefabs: impl IntoIterator<Item = Prefab>, preferred: Option<i64>) -> Self {
         let mut store = Store::open_in_memory().unwrap();
         // The integration tests' palette: a plaza block mobs fall through and stone they stand
         // on.
@@ -261,7 +261,7 @@ impl Rig {
         )]);
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
-                .with_effects(Effects::from_prefabs(prefabs))
+                .with_prefabs(Prefabs::from_prefabs(prefabs))
                 .with_class_gear(gear),
         );
         let mut factory = FlatWorlds::new(&content.blocks).unwrap();

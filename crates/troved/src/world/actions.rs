@@ -2,11 +2,10 @@
 //! players of it (docs/research/s7-net-events.md sections 5 to 8, ranked in section 15;
 //! docs/research/s7-action-content.md for the game data behind them).
 //!
-//! The game connection (`crate::world::game`) hands every client event of
-//! [`net_event::ACTION_EVENTS`] to [`Actions::on_event`] and sends what comes back: the player's
-//! frames at once, the others' through the world host ([`super::host::WorldHost::relay`]), which
-//! delivers them to the players within trove-world's interest radius. Answers due later (a
-//! cooldown, a teleport, the world clock) come from [`Actions::due`] at [`Actions::next_due`].
+//! The game connection (`crate::world::game`) hands each client event of [`net_event::ACTION_EVENTS`]
+//! to [`Actions::on_event`] and sends the player's frames at once, the others' through the world
+//! host ([`super::host::WorldHost::relay`]) and the ability inputs through the player's inbox
+//! ([`super::inbox`]). Answers due later come from [`Actions::due`] at [`Actions::next_due`].
 //!
 //! | Client event | To the player | To the others in range |
 //! |---|---|---|
@@ -19,55 +18,28 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: swings (below); another class ability: its strikes at its animation's hits ([`SwingPlan`]), else one strike after [`FIRST_SWING`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once | `BeginInteraction (subject)`, and the cancel |
-//! | `EndOrQueueInteraction (counter, path)` | stops the teleport, or the swings, the counter names | `EndInteraction ()` |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `SetProjectileOrigin (origin, direction)`: a shot (below); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]): nothing, the begin goes to the inbox; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names | `EndInteraction ()`, but for an engine-run counter |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
+//! | `ResyncRNG (i64 seed)` | nothing: the inbox, which reseeds the player's shot generator | nothing |
 //! | `FinishPing`, `FinishTeleport` | nothing | nothing |
 //!
-//! # Attacks
+//! Class abilities (docs/abilities-plan.md step 8): one trove-world's engine runs goes to the inbox
+//! with its ends, shots and aims in the client's order; the world host checks its item against the
+//! bar and tells everyone what the engine does. Every other ability keeps today's swings and
+//! strikes ([`Swings`], [`AbilityStrike`]), which the world host resolves as [`Strike`]s. No class
+//! is listed until step 9 ([`ENGINE_CLASSES`]).
 //!
-//! The official server works out every hit itself: no client message names the mob
-//! (docs/research/s8-combat.md section 3). A class basic attack held down swings as the client
-//! animates it when its ability's swings were read from the install ([`SwingPlan`], the world
-//! host's answer to the begin): one swing after another at the player's attack speed, each the
-//! next variant, a strike at each of its hit windows and single hits, and no new swing after the
-//! end (FACT, the animations and their set; OBSERVED on rig 2 against the client's own hit events,
-//! docs/research/w13c-granny-swings.md section 4.1). Any other basic attack swings
-//! [`FIRST_SWING`] after its begin and then every [`SWING_PERIOD`] until its end (OBSERVED
-//! cadence), and the official server did not cancel it; a click, whose end comes before its first
-//! swing, swings once ([`SWING_GRACE`]). Each swing, class ability and shot goes to
-//! the world host as a [`Strike`] ([`super::host::WorldHost::strike`]), which finds the mobs it
-//! hits from the player's position and the facing of its last `SetInput`. The host answers the
-//! player and the others itself, through their outboxes.
-//!
-//! The forms, who gets them and the delays are OBSERVED in S1 and s1b (s7-net-events). INFERRED
-//! here: answering at once where the official server took about 100 ms, the echoed ping time, the
-//! quaternion of a yaw, the cancel as a refusal the client does not hang on, and which subjects
-//! troved serves. Not sent although the official server does: the 0x50, 0x102, 0x0E and 0x194
-//! deltas of a conveyance, `ReceiveEffectRPC` after a jump, the landing of a glide (the server
-//! resets 0xA2 on landing; troved waits for the next `DisableWingsMovement`), store pages and item
-//! RPCs (s7-net-events section 15, items 4 and 6).
-//!
-//! The actor field of a client event is not trusted: the connection knows its player. Parameters
-//! are never logged. Relays run on the store thread: a connection has at most
-//! [`RELAYS_IN_FLIGHT`] waiting there and drops the rest, counting them, as it does movement
-//! ([`super::host::TICKS_IN_FLIGHT`]).
-//!
-//! # The world clock
-//!
-//! `MovementUpdate`'s f64, which `Confirm` repeats, is the world clock in seconds, and the server
-//! sends it again every 60 s; the official entry carries its starting value, in a message that is
-//! UNKNOWN (s7-net-events section 5.2). [`WorldClock`] keeps one per instance. It runs from
-//! troved's start. When a player enters an empty world, the clock continues instead from that
-//! client's first `MovementUpdate`, which shows the clock its entry gave it ("the first
-//! `MovementUpdate`'s f64, plus the elapsed time", s7-net-events section 15 item 2), so the first
-//! player's clock is never contradicted; later players get the world's clock, as the official
-//! server gives one clock per world.
+//! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
+//! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
+//! actor field of a client event is not trusted, and parameters are never logged. A connection
+//! has at most [`RELAYS_IN_FLIGHT`] relays and drains waiting on the store thread and drops the
+//! rest, counting the relays, as it does movement ([`super::host::TICKS_IN_FLIGHT`]).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -76,12 +48,15 @@ use bytes::Bytes;
 use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
+use trove_content::tables::{AbilityUses, UseKind, prefab_key};
 use trove_store::WorldKind;
+use trove_world::abilities::AbilityInput;
 use trove_world::{ObjectCatalog, SessionId};
 
 use super::Instance;
 use super::build::{self, BuildRequest};
 use super::host::{Delivery, Strike};
+use super::inbox::Inbox;
 use super::net_event::{self, Param};
 use crate::net::lock;
 use crate::protocol;
@@ -186,9 +161,73 @@ pub(crate) const MAX_HELD: usize = 8;
 /// The largest quick-slot mode (`KQuickSlotMode` Discovery, 3).
 const MAX_QUICK_SLOT_MODE: i64 = 3;
 
+// ----- the abilities trove-world's engine runs ---------------------------------------------------
+
+/// The classes whose abilities go to trove-world's engine, by class file stem: none until step 9
+/// lists the ice mage, since until then the engine drops Ice Crash's release and The Big Chill's
+/// cast and its bullets hit no chest (docs/abilities-plan.md, "Rules for every step" and step 9).
+/// Every class not listed keeps today's path.
+pub(crate) const ENGINE_CLASSES: [&str; 0] = [];
+
+/// The f13 of a summon the engine begins: 1, it summons on release (FACT `FUN_14079ed30`;
+/// trove-world's own copy is crate-private, docs/abilities-plan.md step 3).
+const RELEASE_ON_END: i64 = 1;
+
+/// The abilities whose interactions trove-world's engine runs, by [`prefab_key`]: those of the
+/// listed classes the engine can run in full (`AbilityUses::engine_ready`) and begins (a shooter,
+/// a self-cast, a summon released at its end), the begins trove-world takes as its own rather
+/// than as an `Other`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EngineAbilities(BTreeSet<String>);
+
+impl EngineAbilities {
+    /// The engine-run abilities of `classes` (the game connection's are [`ENGINE_CLASSES`]) in
+    /// `abilities`.
+    pub(crate) fn of(abilities: &AbilityUses, classes: &[&str]) -> Self {
+        Self(
+            classes
+                .iter()
+                .flat_map(|stem| abilities.class_abilities(stem))
+                .filter(|path| engine_begins(abilities, path))
+                .map(prefab_key)
+                .collect(),
+        )
+    }
+
+    /// These abilities, for tests.
+    #[cfg(test)]
+    pub(crate) fn from_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(paths.into_iter().map(prefab_key).collect())
+    }
+
+    /// Whether the ability at `path`, as a begin names it, runs on the engine.
+    fn runs(&self, path: &[u8]) -> bool {
+        path.len() <= MAX_PATH
+            && std::str::from_utf8(path).is_ok_and(|path| self.0.contains(&prefab_key(path)))
+    }
+}
+
+/// Whether the engine runs all of the ability at `path` and begins it.
+fn engine_begins(abilities: &AbilityUses, path: &str) -> bool {
+    abilities.engine_ready(path)
+        && abilities
+            .get(path)
+            .is_some_and(|ability| match &ability.kind {
+                UseKind::Shooter(_) | UseKind::SelfCast(_) => true,
+                UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
+                UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
+            })
+}
+
 // ----- the world clock ---------------------------------------------------------------------------
 
-/// One world's clock (module docs), shared by the game connections of its instance.
+/// One world's clock, shared by the game connections of its instance. `MovementUpdate`'s f64, which
+/// `Confirm` repeats, is the world clock in seconds, and the server sends it again every 60 s; the
+/// official entry carries its starting value, in a message that is UNKNOWN (s7-net-events section
+/// 5.2). It runs from troved's start. When a player enters an empty world, the clock continues
+/// instead from that client's first `MovementUpdate`, which shows the clock its entry gave it
+/// (s7-net-events section 15 item 2), so the first player's clock is never contradicted; later
+/// players get the world's clock, as the official server gives one clock per world.
 #[derive(Debug)]
 pub(crate) struct WorldClock {
     state: Mutex<ClockState>,
@@ -223,7 +262,8 @@ impl WorldClock {
         self.at(std::time::Instant::now())
     }
 
-    fn at(&self, at: std::time::Instant) -> f64 {
+    /// The world's seconds at `at`, as an effect's start or a bullet's spawn carries them.
+    pub(crate) fn at(&self, at: std::time::Instant) -> f64 {
         let state = lock(&self.state);
         state.base + at.saturating_duration_since(state.origin).as_secs_f64()
     }
@@ -346,6 +386,8 @@ pub(super) struct Answer {
     /// A held basic attack began (its counter and ability): the game connection asks the world
     /// host how its swings fall ([`Actions::set_plan`]).
     pub(super) swing_begin: Option<(i64, Bytes)>,
+    /// Ability inputs for the player's inbox, in order ([`Actions::post_inputs`]).
+    pub(super) inputs: Vec<AbilityInput>,
 }
 
 impl Answer {
@@ -373,6 +415,14 @@ impl Answer {
         self.weapon_hidden = other.weapon_hidden.or(self.weapon_hidden);
         self.interactive = other.interactive.or(self.interactive);
         self.swing_begin = other.swing_begin.or(self.swing_begin.take());
+        self.inputs.extend(other.inputs);
+    }
+
+    fn for_inbox(input: AbilityInput) -> Self {
+        Self {
+            inputs: vec![input],
+            ..Self::default()
+        }
     }
 }
 
@@ -389,12 +439,15 @@ pub(super) struct Context<'a> {
     pub(super) now: Instant,
     /// The held items that place objects (`trove_world::WorldContent::objects`).
     pub(super) objects: &'a ObjectCatalog,
+    /// The abilities the engine runs.
+    pub(super) engine: &'a EngineAbilities,
 }
 
 impl<'a> Context<'a> {
     pub(super) fn new(
         instance: &'a Instance,
         objects: &'a ObjectCatalog,
+        engine: &'a EngineAbilities,
         entity: u64,
         now: Instant,
     ) -> Self {
@@ -410,6 +463,7 @@ impl<'a> Context<'a> {
             home,
             now,
             objects,
+            engine,
         }
     }
 }
@@ -473,7 +527,17 @@ enum Timing {
     },
 }
 
-/// A held basic attack's swings (module docs).
+/// A held basic attack's swings. The official server works out every hit itself: no client
+/// message names the mob (docs/research/s8-combat.md section 3). A class basic attack held down
+/// swings as the client animates it when its ability's swings were read from the install
+/// ([`SwingPlan`], the world host's answer to the begin): one swing after another at the player's
+/// attack speed, each the next variant, a strike at each of its hit windows and single hits, and no
+/// new swing after the end (FACT, the animations and their set; OBSERVED on rig 2,
+/// docs/research/w13c-granny-swings.md section 4.1). Any other basic attack swings [`FIRST_SWING`]
+/// after its begin and then every [`SWING_PERIOD`] until its end (OBSERVED cadence); a click,
+/// whose end comes before its first swing, swings once ([`SWING_GRACE`]). Each swing, class ability
+/// and shot goes to the world host as a [`Strike`] ([`super::host::WorldHost::strike`]), which
+/// finds the mobs it hits from the player's position and the facing of its last `SetInput`.
 #[derive(Debug, Clone)]
 struct Swings {
     /// The interaction's counter, which its end names.
@@ -515,7 +579,7 @@ impl Timing {
     }
 }
 
-/// A class ability's strikes (module docs): one [`FIRST_SWING`] after its begin, or, with a
+/// A class ability's strikes: one [`FIRST_SWING`] after its begin, or, with a
 /// [`SwingPlan`] from the world host, one at each hit window and single hit of its swing's
 /// animation at the player's attack speed (the knight's smash at 0.8 s of its slam, the candy
 /// barbarian's whirlwind at the end of its window), whatever the button does: the client plays
@@ -676,14 +740,14 @@ pub(super) struct Actions {
     in_flight: Arc<AtomicUsize>,
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
     dropped_relays: u64,
-    /// What the last [`MAX_HELD`] block and block-tool interactions hold, by counter, oldest
-    /// first.
+    /// What the last [`MAX_HELD`] block, block-tool and engine-run interactions hold, by counter,
+    /// oldest first.
     held: VecDeque<(i64, Held)>,
     /// The quick-slot mode from the last `SetMode` (0 adventure, 1 build).
     mode: i64,
 }
 
-/// What an interaction holds, for its block RPCs (`crate::world::build`).
+/// What an interaction holds, for its block RPCs (`crate::world::build`) and the inbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Held {
     /// A block item, by its prefab path.
@@ -692,6 +756,12 @@ enum Held {
     Object(Bytes),
     /// `ability_delete_block`, or a class ability (mining).
     BlockTool,
+    /// An ability the engine runs, begun with the item `item`: its block RPCs are the block
+    /// tool's, its end, shots and aims go to the inbox.
+    Engine {
+        /// The item's entity id, as the begin named it.
+        item: i64,
+    },
 }
 
 impl Actions {
@@ -755,6 +825,11 @@ impl Actions {
                 respawn: true,
                 ..Answer::default()
             }),
+            net_event::RESYNC_RNG => {
+                // The seed's eight bytes as they are.
+                let seed = params.first()?.as_i64()? as u64;
+                Some(Answer::for_inbox(AbilityInput::Resync { seed }))
+            }
             // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
             _ => Some(Answer::default()),
         };
@@ -983,7 +1058,8 @@ impl Actions {
 
     /// `BeginOrQueueInteraction (i64 subject, i64 counter, string path)`: the others see it begin;
     /// troved serves conveyances and the recall to the hub, and cancels everything else (module
-    /// docs).
+    /// docs). An ability the engine runs goes to the inbox alone ([`Actions::engine_begin`]); every
+    /// other begin also goes there, as an `Other`.
     fn begin_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let [subject, counter, path, ..] = params else {
             return None;
@@ -991,6 +1067,9 @@ impl Actions {
         let (subject, counter) = (subject.as_i64()?, counter.as_i64()?);
         let path = path.as_text()?;
         let entity = context.entity;
+        if context.engine.runs(path) {
+            return Some(self.engine_begin(subject, counter, path));
+        }
         let mut answer = Answer::for_others(
             vec![protocol::begin_interaction(entity, subject)],
             Delivery::Lossy,
@@ -1067,14 +1146,58 @@ impl Actions {
             answer.own.push(vec![cancel.clone()]);
             answer.others.push((vec![cancel], Delivery::Lossy));
         }
+        // It interrupts what the engine runs and takes the counter (docs/abilities-plan.md step
+        // 3), whatever troved answered: the client began it on its own.
+        answer.inputs.push(AbilityInput::Other { counter });
         Some(answer)
+    }
+
+    /// The begin of an ability the engine runs, of the item `item`: to the inbox, with no swing,
+    /// strike or relay of its own (module docs). Its interaction holds [`Held::Engine`], whose
+    /// block RPCs are the block tool's, as a class ability's are.
+    fn engine_begin(&mut self, item: i64, counter: i64, path: &[u8]) -> Answer {
+        self.hold(counter, Held::Engine { item });
+        Answer::for_inbox(AbilityInput::Begin {
+            // The id's eight bytes as they are.
+            item: item as u64,
+            counter,
+            path: String::from_utf8_lossy(path).into_owned(),
+        })
+    }
+
+    /// Whether the interaction `counter` is one the engine runs, of the last [`MAX_HELD`].
+    fn engine_runs(&self, counter: i64) -> bool {
+        matches!(self.held(Some(counter)), Some(Held::Engine { .. }))
+    }
+
+    /// Whether an item RPC of `item` with `counter` belongs to an ability the engine runs: its
+    /// counter is one, or its item began one, since the client sends counter 0 when the combat
+    /// input is not on the item (docs/research/abilities-icemage.md section 3.3).
+    fn engine_item(&self, item: Option<i64>, counter: i64) -> bool {
+        self.engine_runs(counter)
+            || self.held.iter().any(
+                |(_, held)| matches!(held, Held::Engine { item: began } if Some(*began) == item),
+            )
     }
 
     /// `EndOrQueueInteraction (i64 counter, string path)`: a teleport waiting for the end of the
     /// channel `counter` names is called off, the swings of the basic attack it names stop after
-    /// [`SWING_GRACE`], and the others see the interaction end.
+    /// [`SWING_GRACE`], and the others see the interaction end. The end of an interaction the
+    /// engine runs goes to the inbox alone.
     fn end_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let counter = params.first()?.as_i64()?;
+        if self.engine_runs(counter) {
+            // trove-world keeps the path but never reads it: one longer than a path goes empty.
+            let path = params
+                .get(1)
+                .and_then(Param::as_text)
+                .filter(|path| path.len() <= MAX_PATH)
+                .unwrap_or_default();
+            return Some(Answer::for_inbox(AbilityInput::End {
+                counter,
+                path: String::from_utf8_lossy(path).into_owned(),
+            }));
+        }
         self.timers.retain(|timer| {
             !matches!(
                 timer.due,
@@ -1105,19 +1228,44 @@ impl Actions {
     /// payload)`: a `SetProjectileOrigin` whose payload reads `(vec3f origin, vec3f direction, ...)`
     /// is a shot (module docs) when a class ability's interaction is open, at most
     /// [`SHOTS_PER_SECOND`]; the swings or strike of its interaction are dropped, since the shot
-    /// is how that ability hits. Every other RPC gets nothing, its name logged once.
+    /// is how that ability hits. A `SetProjectileOrigin` or a `SetDirection (vec3f direction,
+    /// vec3f target)` of an ability the engine runs ([`Actions::engine_item`]) goes to the inbox
+    /// instead, as a shot or an aim, and never strikes. Every other RPC gets nothing, its name
+    /// logged once.
     fn item_rpc(&mut self, context: &Context<'_>, params: &[Param]) -> Answer {
-        let [_, rpc, _, counter, payload, ..] = params else {
+        let [item, rpc, _, counter, payload, ..] = params else {
             return Answer::default();
         };
         let (Some(rpc), Some(payload)) = (rpc.as_text(), payload.as_text()) else {
             return Answer::default();
         };
-        if rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes() {
-            // The payload is parameters of its own, then one 0x00 (s7-net-events section 3.1).
-            let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
-            if let Ok(inner) = net_event::parse_params(inner)
-                && let [Param::Vec3f(origin), Param::Vec3f(direction), ..] = inner[..]
+        let shot = rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes();
+        let aim = rpc[..] == *net_event::SET_DIRECTION.as_bytes();
+        if (shot || aim)
+            && let Some(counter) = counter.as_i64()
+            && self.engine_item(item.as_i64(), counter)
+        {
+            // FACT, both layouts (docs/research/abilities-icemage.md section 3.3); one in another
+            // layout is dropped.
+            let input = two_vectors(payload).map(|(first, second)| {
+                if shot {
+                    AbilityInput::Shot {
+                        counter,
+                        origin: first,
+                        direction: second,
+                    }
+                } else {
+                    AbilityInput::Aim {
+                        counter,
+                        direction: first,
+                        target: second,
+                    }
+                }
+            });
+            return input.map_or_else(Answer::default, Answer::for_inbox);
+        }
+        if shot {
+            if let Some((origin, direction)) = two_vectors(payload)
                 && self.take_shot(context.now)
             {
                 if let Some(counter) = counter.as_i64() {
@@ -1188,12 +1336,12 @@ impl Actions {
                 _ => None,
             },
             net_event::DAMAGE_BLOCKS => match held {
-                Some(Held::BlockTool) => build::damaged_blocks(payload)
+                Some(Held::BlockTool | Held::Engine { .. }) => build::damaged_blocks(payload)
                     .map(|positions| BuildRequest::Damage { positions }),
                 _ => None,
             },
             net_event::CONFIRM_BLOCK_DESTRUCTION => match held {
-                Some(Held::BlockTool) => {
+                Some(Held::BlockTool | Held::Engine { .. }) => {
                     build::target_block(payload).map(|pos| BuildRequest::Destroy { pos })
                 }
                 _ => None,
@@ -1436,6 +1584,60 @@ impl Actions {
         frames
     }
 
+    /// Carries out `answer`, to an event of `session`'s player arrived at `at`: asks the world
+    /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the inputs in its
+    /// `inbox` and posts the relays, strikes, builds, respawn, world interaction and weapon's hide
+    /// mask. The player's own frames come back, for its client.
+    pub(super) async fn carry_out(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        inbox: Option<&Inbox>,
+        answer: Answer,
+        at: Instant,
+    ) -> Vec<Vec<RawMessage>> {
+        let Answer {
+            own,
+            others,
+            strikes,
+            builds,
+            facing,
+            respawn,
+            weapon_hidden,
+            interactive,
+            swing_begin,
+            inputs,
+        } = answer;
+        if let Some((counter, path)) = swing_begin {
+            // The world host knows the ability's swings and the player's attack speed
+            // (SwingPlan); until it answers, nothing swings.
+            let now = at.into_std();
+            let plan = shared
+                .store
+                .call_world(move |_, world| world.swing_plan(session, &path, now))
+                .await
+                .ok()
+                .flatten();
+            self.set_plan(counter, plan);
+        }
+        if let Some(inbox) = inbox {
+            self.post_inputs(shared, session, inbox, inputs, at);
+        }
+        self.post(shared, session, others, facing);
+        self.post_strikes(shared, session, strikes);
+        self.post_builds(shared, session, builds);
+        if respawn {
+            self.post_respawn(shared, session);
+        }
+        if let Some(interaction) = interactive {
+            self.post_interactive(shared, session, interaction);
+        }
+        if let Some(mask) = weapon_hidden {
+            self.post_weapon_hidden(shared, session, mask);
+        }
+        own
+    }
+
     /// Hands `relays` to the world host for the others in range of `session`'s player, and a new
     /// `facing` to keep (module docs).
     pub(super) fn post(
@@ -1496,6 +1698,39 @@ impl Actions {
         });
         if !posted {
             trace!("the world host is gone; strike dropped");
+        }
+    }
+
+    /// Puts `inputs`, arrived at `at`, in `session`'s player's `inbox`, then posts the world host
+    /// a drain of it under the same bound as the relays ([`super::host::WorldHost::drain_inbox`]).
+    /// A drain the bound drops loses nothing: the next one, or the world's tick, takes the inputs
+    /// in order ([`super::inbox`]).
+    pub(super) fn post_inputs(
+        &mut self,
+        shared: &Shared,
+        session: SessionId,
+        inbox: &Inbox,
+        inputs: Vec<AbilityInput>,
+        at: Instant,
+    ) {
+        if inputs.is_empty() {
+            return;
+        }
+        for input in inputs {
+            if !inbox.push(input, at.into_std()) {
+                trace!("the ability inbox is full; an input dropped");
+            }
+        }
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            trace!("the world is busy; the inbox waits for the next drain");
+            return;
+        };
+        let posted = shared.store.post_world(move |store, world| {
+            let _slot = slot;
+            world.drain_inbox(store, session);
+        });
+        if !posted {
+            trace!("the world host is gone; an inbox drain dropped");
         }
     }
 
@@ -1605,6 +1840,17 @@ impl Actions {
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
     pub(super) fn dropped_relays(&self) -> u64 {
         self.dropped_relays
+    }
+}
+
+/// The two vectors an item RPC's payload leads with, `(vec3f, vec3f, ..)`: a shot's origin and
+/// direction, an aim's direction and target; `None` for another layout. The payload is parameters
+/// of its own, then one 0x00 (s7-net-events section 3.1).
+fn two_vectors(payload: &[u8]) -> Option<([f32; 3], [f32; 3])> {
+    let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
+    match net_event::parse_params(inner).ok()?[..] {
+        [Param::Vec3f(first), Param::Vec3f(second), ..] => Some((first, second)),
+        _ => None,
     }
 }
 
@@ -1907,12 +2153,16 @@ mod tests {
     /// The one held item of the fixture's catalog that places an object.
     const STATION_ITEM: &str = "placeable/crafting/workbench";
 
+    /// The one ability of the fixture's that the engine runs.
+    const ENGINE_ABILITY: &str = "abilities/test/engine_shards";
+
     /// One connection's actions in the hub, with its world's clock and a clock of its own.
     struct Fixture {
         actions: Actions,
         clock: WorldClock,
         now: Instant,
         objects: ObjectCatalog,
+        engine: EngineAbilities,
     }
 
     impl Fixture {
@@ -1925,6 +2175,7 @@ mod tests {
                     STATION_ITEM.to_owned(),
                     format!("{STATION_ITEM}_interactive"),
                 )]),
+                engine: EngineAbilities::from_paths([ENGINE_ABILITY]),
             }
         }
 
@@ -1941,6 +2192,7 @@ mod tests {
                 home,
                 now: self.now,
                 objects: &self.objects,
+                engine: &self.engine,
             };
             self.actions.on_event(&context, name, params)
         }
@@ -1957,6 +2209,7 @@ mod tests {
                 home: Some(HOME),
                 now: self.now,
                 objects: &self.objects,
+                engine: &self.engine,
             };
             self.actions.due(&context)
         }
@@ -2352,6 +2605,118 @@ mod tests {
             Param::Int64(counter),
             Param::text(bytes),
         ]
+    }
+
+    #[test]
+    fn an_engine_run_begin_goes_to_the_inbox_with_no_swings_and_no_relay() {
+        let mut f = Fixture::new();
+        let begin = [Param::Int64(4_242), Param::Int64(17), text(ENGINE_ABILITY)];
+        let answer = f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &begin).unwrap();
+        assert!(answer.own.is_empty() && answer.others.is_empty());
+        assert!(answer.strikes.is_empty() && answer.swing_begin.is_none());
+        let path = ENGINE_ABILITY.to_owned();
+        assert_eq!(
+            answer.inputs,
+            [AbilityInput::Begin {
+                item: 4_242,
+                counter: 17,
+                path: path.clone(),
+            }]
+        );
+        assert_eq!(f.actions.next_due(), None, "no swing waits");
+        // Its shots and aims go the same way, never as strikes, on its counter or on its item
+        // with counter 0 ...
+        let (origin, direction) = ([1.0, 86.5, 2.0], [0.0, 0.0, 1.0]);
+        let shot = [Param::Vec3f(origin), Param::Vec3f(direction), Param::Int(2)];
+        let name = net_event::RECEIVE_ITEM_RPC_FROM_CLIENT;
+        for counter in [17, 0] {
+            let rpc = item_rpc_params("SetProjectileOrigin", 93, counter, &shot);
+            let answer = f.on(name, &rpc).unwrap();
+            assert!(answer.strikes.is_empty());
+            let shot = AbilityInput::Shot {
+                counter,
+                origin,
+                direction,
+            };
+            assert_eq!(answer.inputs, [shot]);
+        }
+        let aim = [
+            Param::Vec3f([1.0, 0.0, 0.0]),
+            Param::Vec3f([5.0, 85.0, 2.0]),
+        ];
+        let answer = f
+            .on(name, &item_rpc_params("SetDirection", 183, 17, &aim))
+            .unwrap();
+        let aim = AbilityInput::Aim {
+            counter: 17,
+            direction: [1.0, 0.0, 0.0],
+            target: [5.0, 85.0, 2.0],
+        };
+        assert_eq!(answer.inputs, [aim]);
+        // ... and its end, with no `EndInteraction` relayed.
+        let end = [Param::Int64(17), text(ENGINE_ABILITY)];
+        let answer = f.on(net_event::END_OR_QUEUE_INTERACTION, &end).unwrap();
+        assert!(answer.others.is_empty());
+        assert_eq!(answer.inputs, [AbilityInput::End { counter: 17, path }]);
+        // A reseed goes to the inbox too.
+        let answer = f.on(net_event::RESYNC_RNG, &[Param::Int64(-2)]).unwrap();
+        let seed = u64::MAX - 1;
+        assert_eq!(answer.inputs, [AbilityInput::Resync { seed }]);
+    }
+
+    /// Install-gated, counts only: no ability the engine would run is another class's too, so
+    /// only the listed classes' abilities change route (docs/abilities-plan.md, "Rules for every
+    /// step"). [`ENGINE_CLASSES`] is empty until step 9: the ice mage, which step 9 lists, stands
+    /// in for it.
+    #[test]
+    fn only_the_engine_classes_abilities_go_to_the_engine() {
+        let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+            eprintln!("TROVE_INSTALL is not set: skipped");
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        if !root.join("manifest.txt").is_file() {
+            eprintln!("no Trove install at {}: skipped", root.display());
+            return;
+        }
+        let install = trove_content::Install::open(root).expect("the install opens");
+        let (abilities, _) = AbilityUses::load(&install, Vec::new()).expect("the abilities load");
+        let listed = ["icemage"];
+        let engine = EngineAbilities::of(&abilities, &listed);
+        let others: BTreeSet<String> = abilities
+            .classes()
+            .filter(|class| !listed.contains(class))
+            .flat_map(|class| abilities.class_abilities(class))
+            .map(prefab_key)
+            .collect();
+        assert!(
+            !engine.0.is_empty(),
+            "the ice mage has engine-run abilities"
+        );
+        assert!(engine.0.is_disjoint(&others));
+        eprintln!(
+            "engine-run: {} of the ice mage's abilities, none of the other classes' {}",
+            engine.0.len(),
+            others.len()
+        );
+    }
+
+    #[test]
+    fn an_other_follows_a_dodge() {
+        let mut f = Fixture::new();
+        let begin = [Param::Int64(4_243), Param::Int64(18), text("ability_dodge")];
+        let answer = f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &begin).unwrap();
+        // Today's answer: shown to the others, never cancelled ...
+        assert!(answer.own.is_empty());
+        let begun = vec![protocol::begin_interaction(ENTITY, 4_243)];
+        assert_eq!(answer.others, [(begun, Delivery::Lossy)]);
+        // ... and an Other for the engine, which interrupts what it runs.
+        assert_eq!(answer.inputs, [AbilityInput::Other { counter: 18 }]);
+        // Its end keeps today's relay and goes nowhere else.
+        let end = [Param::Int64(18), text("ability_dodge")];
+        let answer = f.on(net_event::END_OR_QUEUE_INTERACTION, &end).unwrap();
+        assert!(answer.inputs.is_empty());
+        assert_eq!(answer.others.len(), 1);
     }
 
     #[test]

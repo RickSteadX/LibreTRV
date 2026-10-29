@@ -123,7 +123,7 @@ impl Instance {
                 }
                 let source = view
                     .content
-                    .effects
+                    .prefabs
                     .get(&effect.prefab)
                     .and_then(stat_effect)
                     .map_or(effect.id, |stats| {

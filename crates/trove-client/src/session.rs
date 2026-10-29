@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use trove_codec::{Anomaly, FieldsError, RawMessage, split_messages_hinted_with};
 use trove_frame::{FrameConfig, FrameError, FramingKeys, Segment, Strictness};
 
-use crate::choices::{self, Logout, Movement, NetEvent, Vec3, WorldAddress};
+use crate::choices::{self, Logout, Movement, NetEvent, NetParam, Vec3, WorldAddress};
 use crate::config::{ClientConfig, Limits, Timeouts};
 use crate::conn::Connection;
 use crate::error::ClientError;
@@ -554,6 +554,54 @@ impl Session {
     /// As [`Session::send_net_event`].
     pub async fn switch_class(&mut self, class: i64) -> Result<(), ClientError> {
         self.send_net_event(&NetEvent::set_class(class)).await
+    }
+
+    /// Begins an interaction with `subject`, an item (a bar ability's entity id) or a world entity,
+    /// as `counter`, the path the item's prefab path or empty for a world entity
+    /// ([`NetEvent::begin_interaction`]). The real client counts interactions from 1 on each world
+    /// connection; the caller keeps the count.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn begin_interaction(
+        &mut self,
+        subject: i64,
+        counter: i64,
+        path: &str,
+    ) -> Result<(), ClientError> {
+        self.send_net_event(&NetEvent::begin_interaction(subject, counter, path))
+            .await
+    }
+
+    /// Sends the item RPC `rpc` of `item` with the parameters `params` as its payload, on the
+    /// component `component` and the interaction `counter`, field 4 the item's `container`
+    /// ([`NetEvent::item_rpc`]; [`choices::ABILITY_BAR_CONTAINER`] for a bar ability).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn item_rpc(
+        &mut self,
+        container: u32,
+        item: i64,
+        rpc: &str,
+        component: i64,
+        counter: i64,
+        params: &[NetParam],
+    ) -> Result<(), ClientError> {
+        let event = NetEvent::item_rpc(container, item, rpc, component, counter, params);
+        self.send_net_event(&event).await
+    }
+
+    /// Ends the held interaction `counter` begun on `path` ([`NetEvent::end_interaction`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn end_interaction(&mut self, counter: i64, path: &str) -> Result<(), ClientError> {
+        self.send_net_event(&NetEvent::end_interaction(counter, path))
+            .await
     }
 
     /// Joins an atlas item, as the atlas's enter button does: `SD_ATLAS_JOIN` on the AS

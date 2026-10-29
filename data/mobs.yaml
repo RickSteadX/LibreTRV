@@ -35,7 +35,6 @@ roster:
       lifetime_ms: 1000                                        # OBSERVED: the wire's, over the prefab's 10 s
       period_ms: 2000                                          # OBSERVED: shots 1.94 to 2.03 s apart
       wind_up_ms: 525                                          # OBSERVED: shot to bullet
-      speed: 45                                                # OBSERVED: blocks a second
       walk_slow: 0.4                                           # OBSERVED: round or away from its target
       cast_ms: 850                                             # OBSERVED: each shot's slow
       cast_slow: 0.6                                           # OBSERVED

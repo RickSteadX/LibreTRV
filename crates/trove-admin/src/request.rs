@@ -982,8 +982,16 @@ pub enum PuppetAction {
         /// How long, [`PUPPET_ATTACK_MIN_SECONDS`] to [`PUPPET_ATTACK_MAX_SECONDS`].
         seconds: f32,
     },
-    /// Use a class ability once.
-    Ability,
+    /// Use a class ability once: without a path, the bar's class ability, struck at once; with
+    /// one, the inputs a real client sends for that ability of its bar.
+    Ability {
+        /// The ability's prefab path, as its bar names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<PrefabPath>,
+        /// Where it aims, `[x, y, z]`; ahead of it when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aim: Option<[f32; 3]>,
+    },
     /// Shoot once where it faces.
     Shoot,
     /// Seek the nearest living mob it was shown and fight it, then the next, until told to stop.
@@ -1101,7 +1109,12 @@ enum ActionWire {
     Attack {
         seconds: f32,
     },
-    Ability {},
+    Ability {
+        #[serde(default)]
+        path: Option<PrefabPath>,
+        #[serde(default)]
+        aim: Option<[f32; 3]>,
+    },
     Shoot {},
     Fight {},
     Follow {
@@ -1163,7 +1176,7 @@ impl From<ActionWire> for PuppetAction {
             ActionWire::Face { yaw_degrees } => Self::Face { yaw_degrees },
             ActionWire::Stop {} => Self::Stop,
             ActionWire::Attack { seconds } => Self::Attack { seconds },
-            ActionWire::Ability {} => Self::Ability,
+            ActionWire::Ability { path, aim } => Self::Ability { path, aim },
             ActionWire::Shoot {} => Self::Shoot,
             ActionWire::Fight {} => Self::Fight,
             ActionWire::Follow { entity } => Self::Follow { entity },
@@ -1195,7 +1208,7 @@ impl PuppetAction {
             Self::Face { .. } => "face",
             Self::Stop => "stop",
             Self::Attack { .. } => "attack",
-            Self::Ability => "ability",
+            Self::Ability { .. } => "ability",
             Self::Shoot => "shoot",
             Self::Fight => "fight",
             Self::Follow { .. } => "follow",
@@ -1220,14 +1233,23 @@ impl PuppetAction {
     /// Checks the ranges the types cannot express: finite coordinates within
     /// [`PUPPET_COORDINATE_MAX`] of 0, a finite yaw, an attack of [`PUPPET_ATTACK_MIN_SECONDS`]
     /// to [`PUPPET_ATTACK_MAX_SECONDS`], a spawn of 1 to [`PUPPET_SPAWN_MAX`] mobs, a wander
-    /// radius above 0 and at most [`PUPPET_WANDER_MAX`].
+    /// radius above 0 and at most [`PUPPET_WANDER_MAX`], an ability's aim only with its path.
     ///
     /// # Errors
     ///
     /// The violated rule, without the value.
     pub fn check(&self) -> Result<(), InvalidValue> {
         match self {
-            Self::Goto { x, y, z } | Self::Teleport { x, y, z } => {
+            Self::Ability {
+                path: None,
+                aim: Some(_),
+            } => Err(InvalidValue::new("an aim goes with an ability's path")),
+            Self::Goto { x, y, z }
+            | Self::Teleport { x, y, z }
+            | Self::Ability {
+                aim: Some([x, y, z]),
+                ..
+            } => {
                 for (axis, value) in [("x", x), ("y", y), ("z", z)] {
                     if !(value.is_finite() && value.abs() <= PUPPET_COORDINATE_MAX) {
                         return Err(InvalidValue::new(format!(
@@ -2579,7 +2601,14 @@ mod tests {
                 PuppetAction::Attack { seconds: 3.0 },
                 json!({"kind": "attack", "seconds": 3.0}),
             ),
-            (PuppetAction::Ability, json!({"kind": "ability"})),
+            (
+                PuppetAction::Ability {
+                    path: Some(PrefabPath::new("abilities/icemage/icicledrop").unwrap()),
+                    aim: Some([1.5, 64.0, -2.0]),
+                },
+                json!({"kind": "ability", "path": "abilities/icemage/icicledrop",
+                       "aim": [1.5, 64.0, -2.0]}),
+            ),
             (PuppetAction::Shoot, json!({"kind": "shoot"})),
             (PuppetAction::Fight, json!({"kind": "fight"})),
             (
@@ -2694,6 +2723,20 @@ mod tests {
             assert!(names.insert(kind), "{kind} sampled twice");
         }
         assert_eq!(names.len(), 24, "every action is sampled");
+
+        // An ability without a path or an aim is the bar's class ability, as before.
+        let bare = PuppetAction::Ability {
+            path: None,
+            aim: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            json!({"kind": "ability"})
+        );
+        assert_eq!(
+            serde_json::from_value::<PuppetAction>(json!({"kind": "ability"})).unwrap(),
+            bare
+        );
 
         // A player to follow by name.
         assert_eq!(
@@ -2878,6 +2921,13 @@ mod tests {
         }
 
         for (bad, rule) in [
+            (
+                act(PuppetAction::Ability {
+                    path: None,
+                    aim: Some([0.0; 3]),
+                }),
+                "an aim goes with",
+            ),
             (act(PuppetAction::Wander { radius: 0.0 }), "radius"),
             (act(PuppetAction::Wander { radius: 32.5 }), "radius"),
             (act(PuppetAction::Wander { radius: f32::NAN }), "radius"),

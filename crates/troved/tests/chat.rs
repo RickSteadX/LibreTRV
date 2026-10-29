@@ -329,11 +329,10 @@ async fn spawning_needs_the_installs_prefab_of_the_mob() {
     admin.world.stays_open(Duration::from_millis(100)).await;
 
     // A catalog from an install without the mobs' prefabs: `!spawn` names the one it lacks.
-    let empty = tempfile::tempdir().unwrap();
-    let install = trove_content::Install::open(empty.path()).unwrap();
+    let none = trove_content::tables::Prefabs::default();
     let harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        mobs: Some(Arc::new(MobCatalog::load(&install, Data::builtin()))),
+        mobs: Some(Arc::new(MobCatalog::of(&none, Data::builtin()))),
         ..Options::default()
     })
     .await;
@@ -535,14 +534,15 @@ async fn the_installs_mobs_are_born_well_formed() {
         eprintln!("no Trove install at {}: skipped", root.display());
         return;
     }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let mobs = Arc::new(MobCatalog::load(&install, Data::builtin()));
+    let content = troved::world::tables::from_install(&root).expect("the install's content loads");
+    let mobs = Arc::new(MobCatalog::of(&content.prefabs, &content.data));
     for (mob, refusal) in mobs.refused() {
         eprintln!("{}: {refusal}", mob.name);
     }
     let harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
         mobs: Some(mobs),
+        world_content: Some(content),
         ..Options::default()
     })
     .await;

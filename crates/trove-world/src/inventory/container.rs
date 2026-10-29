@@ -205,7 +205,8 @@ impl ContainerKind {
             | Self::PersonalChest6 => 50,
             Self::Deleted => 100,
             Self::Overflow => 1,
-            Self::Service => crate::chests::CHEST_SLOTS,
+            // A community chest's: as many as its prefab holds (`crate::chests`).
+            Self::Service => 0,
         }
     }
 

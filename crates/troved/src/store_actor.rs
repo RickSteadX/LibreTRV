@@ -223,7 +223,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>) {
         }
         if now >= next_think {
             if let Some(world) = core.world.as_mut()
-                && catch_unwind(AssertUnwindSafe(|| world.think(now))).is_err()
+                && catch_unwind(AssertUnwindSafe(|| world.think(&mut core.store, now))).is_err()
             {
                 error!("the mobs' thinking panicked; they think again next time");
             }

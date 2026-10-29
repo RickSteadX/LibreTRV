@@ -1601,8 +1601,8 @@ fn a_mobs_pace_is_the_slow_of_its_chase_or_its_give_up() {
         let view = UpdateView::parse(&run).unwrap();
         view.component(wires::STATS).unwrap().body().to_vec()
     };
-    for (slow, casting) in [(None, false), (Some(0.4), true)] {
-        let run = run_of(&mob_pace(9, slow, casting));
+    for (slow, size) in [(None, 0), (Some(0.4), 2)] {
+        let run = run_of(&mob_pace(9, slow, size));
         let view = UpdateView::parse(&run).unwrap();
         assert_eq!(view.wires().collect::<Vec<_>>(), [wires::STATS]);
     }
@@ -1610,18 +1610,18 @@ fn a_mobs_pace_is_the_slow_of_its_chase_or_its_give_up() {
     let chase = mob_state(9, MobState::Chase { target: 7 });
     let slow = walk_slow();
     let give_up = mob_state(9, MobState::GiveUp { slow });
-    assert_eq!(stats(&mob_pace(9, None, false)), stats(&chase));
-    assert_eq!(stats(&mob_pace(9, Some(slow), false)), stats(&give_up));
+    assert_eq!(stats(&mob_pace(9, None, 0)), stats(&chase));
+    assert_eq!(stats(&mob_pace(9, Some(slow), 1)), stats(&give_up));
     // A shooter's ×0.4 (`cd cc cc 3e`) beside a shot's slow: the map holds two after it, as the
     // official server's did.
     let mut walking = SLOW_ON.to_vec();
     walking[2..4].copy_from_slice(&[0xae, 0x02]);
     walking[10..14].copy_from_slice(&0.4f32.to_le_bytes());
     assert_eq!(&walking[10..14], &[0xcd, 0xcc, 0xcc, 0x3e]);
-    assert_eq!(stats(&mob_pace(9, Some(0.4), true)), walking);
+    assert_eq!(stats(&mob_pace(9, Some(0.4), 2)), walking);
     // Running in a shot: the walking slow goes, the shot's stays.
     assert_eq!(
-        stats(&mob_pace(9, None, true)),
+        stats(&mob_pace(9, None, 1)),
         [0xce, 0x01, 0xae, 0x01, 0x06, 0x08, 0x1e]
     );
 }
@@ -1642,18 +1642,18 @@ fn a_shot_slows_its_mob_from_its_ability_as_the_official_server_sent_it() {
     on.extend(ability.to_le_bytes());
     on.extend([0x1e, 0x08, 0x1e]);
     assert_eq!(&on[10..14], &[0x9a, 0x99, 0x19, 0x3f]);
-    assert_eq!(stats(&mob_cast(9, ability, Some(0.6), true)), on);
+    assert_eq!(stats(&mob_cast(9, ability, Some(0.6), 2)), on);
     // Removed with the walking slow left: `ce 01 ae 01 16 08 1e`, as 0.85 s after each shot.
     assert_eq!(
-        stats(&mob_cast(9, ability, None, true)),
+        stats(&mob_cast(9, ability, None, 1)),
         [0xce, 0x01, 0xae, 0x01, 0x16, 0x08, 0x1e]
     );
     // Without the walking slow the map holds one, then none.
     let mut alone = on.clone();
     alone[3] = 0x01;
-    assert_eq!(stats(&mob_cast(9, ability, Some(0.6), false)), alone);
+    assert_eq!(stats(&mob_cast(9, ability, Some(0.6), 1)), alone);
     assert_eq!(
-        stats(&mob_cast(9, ability, None, false)),
+        stats(&mob_cast(9, ability, None, 0)),
         [0xce, 0x01, 0x2e, 0x16, 0x08, 0x1e]
     );
 }

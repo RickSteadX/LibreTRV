@@ -1,6 +1,6 @@
 //! The swings of the class abilities' melee components: per class ability whose melee component
 //! names an animation state (field 7), the animations that state plays, their hit events, and,
-//! for a shape on a bone ([`super::melee_volume`]), the bone's path through each in the attacker's
+//! for a shape on a bone ([`super::Prefab::melee`]), the bone's path through each in the attacker's
 //! frame (docs/research/w13c-granny-swings.md). A shape on the attacker itself (no bone: the
 //! knight's smash, the bard's swing) stands still at the feet; its swing gives only the timing.
 //!
@@ -651,7 +651,8 @@ mod tests {
                 // the window: its distance along the ground, its angle off the facing (+ to the
                 // attacker's left) and its height.
                 let prefab = install.read(&format!("prefabs/{ability}.binfab")).unwrap();
-                let shape = super::super::melee_volume(&prefab).unwrap().shape;
+                let prefab = super::super::Prefab::read(ability, &prefab).unwrap();
+                let shape = prefab.melee.unwrap().shape;
                 let length = match shape {
                     super::super::MeleeShape::Lengthwise { radius, length } => length + radius,
                     other => other.extent(),

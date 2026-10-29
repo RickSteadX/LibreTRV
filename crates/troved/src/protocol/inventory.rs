@@ -798,7 +798,7 @@ mod tests {
 
     #[test]
     fn a_chest_spawns_with_what_it_holds_and_its_change_reads_back() {
-        let mut chest = Container::new(ContainerKind::Service, trove_world::chests::CHEST_SLOTS);
+        let mut chest = Container::new(ContainerKind::Service, 16);
         // Empty: the plain object spawn.
         let empty = chest_spawn(700, "placeable/zq_chest", [1, 2, 3], 0, &chest).unwrap();
         assert_eq!(

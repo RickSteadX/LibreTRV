@@ -1,0 +1,490 @@
+== mobs and a firefly
+    0 s5 Joined { world: WorldId(1), kind: Hub, entity: EntityId(1), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 }, class: ClassId(0) }
+    0 s7 Joined { world: WorldId(1), kind: Hub, entity: EntityId(2), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 }, class: ClassId(0) }
+    0 s7 PlayerSpawned(PlayerView { entity: EntityId(1), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+    0 s5 PlayerSpawned(PlayerView { entity: EntityId(2), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+    0 s5 MobSpawned(MobView { entity: EntityId(3), ability: EntityId(4), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+    0 s7 MobSpawned(MobView { entity: EntityId(3), ability: EntityId(4), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+    0 s5 MobSpawned(MobView { entity: EntityId(5), ability: EntityId(6), kind: _, position: [3.50000, 32.00000, 2.50000], home: [3, 32, 2], yaw: -2.15880, max_health: 100.00%, slots: [] })
+    0 s7 MobSpawned(MobView { entity: EntityId(5), ability: EntityId(6), kind: _, position: [3.50000, 32.00000, 2.50000], home: [3, 32, 2], yaw: -2.15880, max_health: 100.00%, slots: [] })
+    0 s5 MobSpawned(MobView { entity: EntityId(7), ability: EntityId(8), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+    0 s7 MobSpawned(MobView { entity: EntityId(7), ability: EntityId(8), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+  280 s5 MobState { mob: EntityId(3), state: Chase { target: EntityId(1) } }
+  280 s7 MobState { mob: EntityId(3), state: Chase { target: EntityId(1) } }
+  280 s5 MobMoved { mob: EntityId(3), position: [3.50000, 32.00000, 0.50000], yaw: -1.57080, look: -1.57080, velocity: [-6.80000, 0.00000, 0.00000] }
+  280 s7 MobMoved { mob: EntityId(3), position: [3.50000, 32.00000, 0.50000], yaw: -1.57080, look: -1.57080, velocity: [-6.80000, 0.00000, 0.00000] }
+  280 s5 MobState { mob: EntityId(5), state: Chase { target: EntityId(1) } }
+  280 s7 MobState { mob: EntityId(5), state: Chase { target: EntityId(1) } }
+  280 s5 MobMoved { mob: EntityId(5), position: [3.50000, 32.00000, 2.50000], yaw: -2.15880, look: -2.15880, velocity: [-5.65794, 0.00000, -3.77196] }
+  280 s7 MobMoved { mob: EntityId(5), position: [3.50000, 32.00000, 2.50000], yaw: -2.15880, look: -2.15880, velocity: [-5.65794, 0.00000, -3.77196] }
+  280 s5 MobState { mob: EntityId(7), state: Chase { target: EntityId(1) } }
+  280 s7 MobState { mob: EntityId(7), state: Chase { target: EntityId(1) } }
+  280 s5 MobAttack { mob: EntityId(7), target: EntityId(1), slot: 0 }
+  280 s7 MobAttack { mob: EntityId(7), target: EntityId(1), slot: 0 }
+  280 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: false, size: 1 }
+  280 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: false, size: 1 }
+  400 s5 MobMoved { mob: EntityId(3), position: [2.68400, 32.00000, 0.50000], yaw: -1.03389, look: -1.03389, velocity: [-5.84319, 0.00000, 3.47809] }
+  400 s7 MobMoved { mob: EntityId(3), position: [2.68400, 32.00000, 0.50000], yaw: -1.03389, look: -1.03389, velocity: [-5.84319, 0.00000, 3.47809] }
+  400 s5 MobMoved { mob: EntityId(5), position: [2.82105, 32.00000, 2.04736], yaw: -2.64342, look: -2.64342, velocity: [-3.24918, 0.00000, -5.97351] }
+  400 s7 MobMoved { mob: EntityId(5), position: [2.82105, 32.00000, 2.04736], yaw: -2.64342, look: -2.64342, velocity: [-3.24918, 0.00000, -5.97351] }
+  440 s5 MobMoved { mob: EntityId(3), position: [2.45027, 32.00000, 0.63912], yaw: -1.64201, look: -1.64201, velocity: [0.00000, 0.00000, 0.00000] }
+  440 s7 MobMoved { mob: EntityId(3), position: [2.45027, 32.00000, 0.63912], yaw: -1.64201, look: -1.64201, velocity: [0.00000, 0.00000, 0.00000] }
+  440 s5 MobAttack { mob: EntityId(3), target: EntityId(1), slot: 0 }
+  440 s7 MobAttack { mob: EntityId(3), target: EntityId(1), slot: 0 }
+  480 s5 MobMoved { mob: EntityId(3), position: [2.45027, 32.00000, 0.63912], yaw: -1.03389, look: -1.03389, velocity: [-5.84319, 0.00000, 3.47809] }
+  480 s7 MobMoved { mob: EntityId(3), position: [2.45027, 32.00000, 0.63912], yaw: -1.03389, look: -1.03389, velocity: [-5.84319, 0.00000, 3.47809] }
+  560 s5 MobMoved { mob: EntityId(5), position: [2.30118, 32.00000, 1.09160], yaw: -1.88815, look: -1.88815, velocity: [0.00000, 0.00000, 0.00000] }
+  560 s7 MobMoved { mob: EntityId(5), position: [2.30118, 32.00000, 1.09160], yaw: -1.88815, look: -1.88815, velocity: [0.00000, 0.00000, 0.00000] }
+  560 s5 MobAttack { mob: EntityId(5), target: EntityId(1), slot: 0 }
+  560 s7 MobAttack { mob: EntityId(5), target: EntityId(1), slot: 0 }
+  560 s5 MobPace { mob: EntityId(7), slow: Some(0.40000), casting: true, size: 2 }
+  560 s7 MobPace { mob: EntityId(7), slow: Some(0.40000), casting: true, size: 2 }
+  560 s5 MobMoved { mob: EntityId(7), position: [3.50000, 32.00000, 0.50000], yaw: -0.07500, look: -1.57080, velocity: [-0.12229, 0.00000, 1.62741] }
+  560 s7 MobMoved { mob: EntityId(7), position: [3.50000, 32.00000, 0.50000], yaw: -0.07500, look: -1.57080, velocity: [-0.12229, 0.00000, 1.62741] }
+  600 s5 MobMoved { mob: EntityId(5), position: [2.30118, 32.00000, 1.09160], yaw: -2.64342, look: -2.64342, velocity: [-3.24918, 0.00000, -5.97351] }
+  600 s7 MobMoved { mob: EntityId(5), position: [2.30118, 32.00000, 1.09160], yaw: -2.64342, look: -2.64342, velocity: [-3.24918, 0.00000, -5.97351] }
+  600 s5 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Ability, health_after: 58.18%, died: false, provoked: false, amount: 41.82%, critical: true, yaw: -1.03389, stopped: None, form: Direct }
+  600 s7 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Ability, health_after: 58.18%, died: false, provoked: false, amount: 41.82%, critical: true, yaw: -1.03389, stopped: None, form: Direct }
+  600 s5 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Ability, health_after: 58.18%, died: false, provoked: false, amount: 41.82%, critical: true, yaw: -2.64342, stopped: None, form: Direct }
+  600 s7 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Ability, health_after: 58.18%, died: false, provoked: false, amount: 41.82%, critical: true, yaw: -2.64342, stopped: None, form: Direct }
+  600 s5 MobHit { mob: EntityId(7), attacker: EntityId(1), kind: Ability, health_after: 99.95%, died: false, provoked: false, amount: 0.05%, critical: false, yaw: -0.07500, stopped: None, form: Direct }
+  600 s7 MobHit { mob: EntityId(7), attacker: EntityId(1), kind: Ability, health_after: 99.95%, died: false, provoked: false, amount: 0.05%, critical: false, yaw: -0.07500, stopped: None, form: Direct }
+  600 s5 MobHit { mob: EntityId(7), attacker: EntityId(1), kind: Ability, health_after: 99.91%, died: false, provoked: false, amount: 0.05%, critical: false, yaw: -0.07500, stopped: None, form: Direct }
+  600 s7 MobHit { mob: EntityId(7), attacker: EntityId(1), kind: Ability, health_after: 99.91%, died: false, provoked: false, amount: 0.05%, critical: false, yaw: -0.07500, stopped: None, form: Direct }
+  760 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(3), kind: Mob, health_after: 97.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+  760 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(3), kind: Mob, health_after: 97.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+  800 s5 MobMoved { mob: EntityId(3), position: [0.58045, 32.00000, 1.75211], yaw: -3.07743, look: -3.07743, velocity: [0.00000, 0.00000, 0.00000] }
+  800 s7 MobMoved { mob: EntityId(3), position: [0.58045, 32.00000, 1.75211], yaw: -3.07743, look: -3.07743, velocity: [0.00000, 0.00000, 0.00000] }
+  800 s5 MobMoved { mob: EntityId(5), position: [1.65134, 32.00000, -0.10310], yaw: -1.08827, look: -1.08827, velocity: [0.00000, 0.00000, 0.00000] }
+  800 s7 MobMoved { mob: EntityId(5), position: [1.65134, 32.00000, -0.10310], yaw: -1.08827, look: -1.08827, velocity: [0.00000, 0.00000, 0.00000] }
+  840 s5 MobMoved { mob: EntityId(7), position: [3.46576, 32.00000, 0.95568], yaw: -0.22745, look: -1.72325, velocity: [-0.36801, 0.00000, 1.58997] }
+  840 s7 MobMoved { mob: EntityId(7), position: [3.46576, 32.00000, 0.95568], yaw: -0.22745, look: -1.72325, velocity: [-0.36801, 0.00000, 1.58997] }
+  840 s5 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(9), position: [3.46576, 32.66900, 0.95568], velocity: [-44.44313, -1.78326, -6.82848] }
+  840 s7 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(9), position: [3.46576, 32.66900, 0.95568], velocity: [-44.44313, -1.78326, -6.82848] }
+  880 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(5), kind: Mob, health_after: 94.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+  880 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(5), kind: Mob, health_after: 94.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+  880 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(7), kind: Mob, health_after: 91.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+  880 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(7), kind: Mob, health_after: 91.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+  880 s5 BulletStopped { bullet: EntityId(9), velocity: [-29.70088, -1.19173, -4.56340] }
+  880 s7 BulletStopped { bullet: EntityId(9), velocity: [-29.70088, -1.19173, -4.56340] }
+  920 s5 BulletGone { bullet: EntityId(9), position: [0.50000, 32.55000, 0.50000] }
+  920 s7 BulletGone { bullet: EntityId(9), position: [0.50000, 32.55000, 0.50000] }
+ 1120 s5 MobMoved { mob: EntityId(7), position: [3.36272, 32.00000, 1.40087], yaw: -0.37988, look: -1.87567, velocity: [-0.60516, 0.00000, 1.51565] }
+ 1120 s7 MobMoved { mob: EntityId(7), position: [3.36272, 32.00000, 1.40087], yaw: -0.37988, look: -1.87567, velocity: [-0.60516, 0.00000, 1.51565] }
+ 1160 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: true, size: 1 }
+ 1160 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: true, size: 1 }
+ 1160 s5 MobMoved { mob: EntityId(7), position: [3.33851, 32.00000, 1.46149], yaw: -0.40160, look: -1.89740, velocity: [-1.06323, 0.00000, 2.50359] }
+ 1160 s7 MobMoved { mob: EntityId(7), position: [3.33851, 32.00000, 1.46149], yaw: -0.40160, look: -1.89740, velocity: [-1.06323, 0.00000, 2.50359] }
+ 1200 s5 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Swing, health_after: 37.27%, died: false, provoked: false, amount: 20.91%, critical: true, yaw: -3.07743, stopped: None, form: Direct }
+ 1200 s7 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Swing, health_after: 37.27%, died: false, provoked: false, amount: 20.91%, critical: true, yaw: -3.07743, stopped: None, form: Direct }
+ 1200 s5 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Swing, health_after: 16.36%, died: false, provoked: false, amount: 20.91%, critical: true, yaw: -3.07743, stopped: None, form: Direct }
+ 1200 s7 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Swing, health_after: 16.36%, died: false, provoked: false, amount: 20.91%, critical: true, yaw: -3.07743, stopped: None, form: Direct }
+ 1200 s5 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Swing, health_after: 37.27%, died: false, provoked: false, amount: 20.91%, critical: false, yaw: -1.08827, stopped: None, form: Direct }
+ 1200 s7 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Swing, health_after: 37.27%, died: false, provoked: false, amount: 20.91%, critical: false, yaw: -1.08827, stopped: None, form: Direct }
+ 1200 s5 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Swing, health_after: 16.36%, died: false, provoked: false, amount: 20.91%, critical: false, yaw: -1.08827, stopped: None, form: Direct }
+ 1200 s7 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Swing, health_after: 16.36%, died: false, provoked: false, amount: 20.91%, critical: false, yaw: -1.08827, stopped: None, form: Direct }
+ 1360 s5 MobMoved { mob: EntityId(7), position: [3.12587, 32.00000, 1.96221], yaw: -0.58309, look: -2.07888, velocity: [-1.49764, 0.00000, 2.27057] }
+ 1360 s7 MobMoved { mob: EntityId(7), position: [3.12587, 32.00000, 1.96221], yaw: -0.58309, look: -2.07888, velocity: [-1.49764, 0.00000, 2.27057] }
+ 1560 s5 MobMoved { mob: EntityId(7), position: [2.82634, 32.00000, 2.41632], yaw: -0.76406, look: -2.25985, velocity: [-1.88185, 0.00000, 1.96394] }
+ 1560 s7 MobMoved { mob: EntityId(7), position: [2.82634, 32.00000, 2.41632], yaw: -0.76406, look: -2.25985, velocity: [-1.88185, 0.00000, 1.96394] }
+ 1760 s5 MobMoved { mob: EntityId(7), position: [2.44997, 32.00000, 2.80911], yaw: -0.94452, look: -2.44032, velocity: [-2.20379, 0.00000, 1.59427] }
+ 1760 s7 MobMoved { mob: EntityId(7), position: [2.44997, 32.00000, 2.80911], yaw: -0.94452, look: -2.44032, velocity: [-2.20379, 0.00000, 1.59427] }
+ 1800 s5 MobAttack { mob: EntityId(3), target: EntityId(1), slot: 0 }
+ 1800 s7 MobAttack { mob: EntityId(3), target: EntityId(1), slot: 0 }
+ 1840 s5 HealthRegenerated { entity: EntityId(1), health: 92.00%, full: false }
+ 1840 s7 HealthRegenerated { entity: EntityId(1), health: 92.00%, full: false }
+ 1920 s5 MobAttack { mob: EntityId(5), target: EntityId(1), slot: 0 }
+ 1920 s7 MobAttack { mob: EntityId(5), target: EntityId(1), slot: 0 }
+ 1960 s5 MobMoved { mob: EntityId(7), position: [2.00921, 32.00000, 3.12796], yaw: -1.12450, look: -2.62029, velocity: [-2.45358, 0.00000, 1.17403] }
+ 1960 s7 MobMoved { mob: EntityId(7), position: [2.00921, 32.00000, 3.12796], yaw: -1.12450, look: -2.62029, velocity: [-2.45358, 0.00000, 1.17403] }
+ 2120 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(3), kind: Mob, health_after: 89.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 2120 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(3), kind: Mob, health_after: 89.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 2160 s5 MobMoved { mob: EntityId(7), position: [1.51849, 32.00000, 3.36277], yaw: -1.30399, look: -2.79979, velocity: [-2.62376, 0.00000, 0.71714] }
+ 2160 s7 MobMoved { mob: EntityId(7), position: [1.51849, 32.00000, 3.36277], yaw: -1.30399, look: -2.79979, velocity: [-2.62376, 0.00000, 0.71714] }
+ 2240 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(5), kind: Mob, health_after: 86.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 2240 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(5), kind: Mob, health_after: 86.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 2280 s5 MobAttack { mob: EntityId(7), target: EntityId(1), slot: 0 }
+ 2280 s7 MobAttack { mob: EntityId(7), target: EntityId(1), slot: 0 }
+ 2280 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: true, size: 2 }
+ 2280 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: true, size: 2 }
+ 2280 s5 MobMoved { mob: EntityId(7), position: [1.20364, 32.00000, 3.44883], yaw: -1.41156, look: -2.90736, velocity: [-1.61135, 0.00000, 0.25878] }
+ 2280 s7 MobMoved { mob: EntityId(7), position: [1.20364, 32.00000, 3.44883], yaw: -1.41156, look: -2.90736, velocity: [-1.61135, 0.00000, 0.25878] }
+ 2400 s5 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Ability, health_after: 0.00%, died: true, provoked: false, amount: 454.55%, critical: false, yaw: -3.07743, stopped: None, form: Direct }
+ 2400 s7 MobHit { mob: EntityId(3), attacker: EntityId(1), kind: Ability, health_after: 0.00%, died: true, provoked: false, amount: 454.55%, critical: false, yaw: -3.07743, stopped: None, form: Direct }
+ 2400 s5 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Ability, health_after: 0.00%, died: true, provoked: false, amount: 454.55%, critical: false, yaw: -1.08827, stopped: None, form: Direct }
+ 2400 s7 MobHit { mob: EntityId(5), attacker: EntityId(1), kind: Ability, health_after: 0.00%, died: true, provoked: false, amount: 454.55%, critical: false, yaw: -1.08827, stopped: None, form: Direct }
+ 2400 s5 MobHit { mob: EntityId(7), attacker: EntityId(1), kind: Ability, health_after: 99.41%, died: false, provoked: false, amount: 0.50%, critical: false, yaw: -1.41156, stopped: None, form: Direct }
+ 2400 s7 MobHit { mob: EntityId(7), attacker: EntityId(1), kind: Ability, health_after: 99.41%, died: false, provoked: false, amount: 0.50%, critical: false, yaw: -1.41156, stopped: None, form: Direct }
+ 2400 s5 ExperienceGained
+ 2400 s7 ExperienceGained
+ 2480 s5 MobRemoved { mob: EntityId(3), position: [0.58045, 32.00000, 1.75211] }
+ 2480 s7 MobRemoved { mob: EntityId(3), position: [0.58045, 32.00000, 1.75211] }
+ 2480 s5 MobRemoved { mob: EntityId(5), position: [1.65134, 32.00000, -0.10310] }
+ 2480 s7 MobRemoved { mob: EntityId(5), position: [1.65134, 32.00000, -0.10310] }
+ 2560 s5 MobMoved { mob: EntityId(7), position: [0.75246, 32.00000, 3.52129], yaw: -1.56243, look: -3.05822, velocity: [-1.63194, 0.00000, 0.01366] }
+ 2560 s7 MobMoved { mob: EntityId(7), position: [0.75246, 32.00000, 3.52129], yaw: -1.56243, look: -3.05822, velocity: [-1.63194, 0.00000, 0.01366] }
+ 2840 s5 MobMoved { mob: EntityId(7), position: [0.29552, 32.00000, 3.52511], yaw: 4.56990, look: 3.07410, velocity: [-1.61546, 0.00000, -0.23176] }
+ 2840 s7 MobMoved { mob: EntityId(7), position: [0.29552, 32.00000, 3.52511], yaw: 4.56990, look: 3.07410, velocity: [-1.61546, 0.00000, -0.23176] }
+ 2840 s5 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(10), position: [0.29552, 32.66900, 3.52511], velocity: [3.03249, -1.76479, -44.86301] }
+ 2840 s7 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(10), position: [0.29552, 32.66900, 3.52511], velocity: [3.03249, -1.76479, -44.86301] }
+ 2880 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(7), kind: Mob, health_after: 83.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 2880 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(7), kind: Mob, health_after: 83.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 2880 s5 BulletStopped { bullet: EntityId(10), velocity: [2.07952, -1.21020, -30.76473] }
+ 2880 s7 BulletStopped { bullet: EntityId(10), velocity: [2.07952, -1.21020, -30.76473] }
+ 2920 s5 BulletGone { bullet: EntityId(10), position: [0.50000, 32.55000, 0.50000] }
+ 2920 s7 BulletGone { bullet: EntityId(10), position: [0.50000, 32.55000, 0.50000] }
+ 2920 s5 HealthRegenerated { entity: EntityId(1), health: 84.00%, full: false }
+ 2920 s7 HealthRegenerated { entity: EntityId(1), health: 84.00%, full: false }
+== a bullet, icicles, blasts
+ 3040 s5 MobSpawned(MobView { entity: EntityId(11), ability: EntityId(12), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+ 3040 s7 MobSpawned(MobView { entity: EntityId(11), ability: EntityId(12), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+ 3040 s5 MobSpawned(MobView { entity: EntityId(13), ability: EntityId(14), kind: _, position: [3.50000, 32.00000, 2.50000], home: [3, 32, 2], yaw: -2.15880, max_health: 100.00%, slots: [] })
+ 3040 s7 MobSpawned(MobView { entity: EntityId(13), ability: EntityId(14), kind: _, position: [3.50000, 32.00000, 2.50000], home: [3, 32, 2], yaw: -2.15880, max_health: 100.00%, slots: [] })
+ 3120 s5 MobMoved { mob: EntityId(7), position: [-0.15681, 32.00000, 3.46022], yaw: 4.41905, look: 2.92325, velocity: [-1.56229, 0.00000, -0.47190] }
+ 3120 s7 MobMoved { mob: EntityId(7), position: [-0.15681, 32.00000, 3.46022], yaw: 4.41905, look: 2.92325, velocity: [-1.56229, 0.00000, -0.47190] }
+ 3160 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: true, size: 1 }
+ 3160 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: true, size: 1 }
+ 3160 s5 MobMoved { mob: EntityId(7), position: [-0.21930, 32.00000, 3.44134], yaw: 4.39755, look: 2.90175, velocity: [-2.58630, 0.00000, -0.84229] }
+ 3160 s7 MobMoved { mob: EntityId(7), position: [-0.21930, 32.00000, 3.44134], yaw: 4.39755, look: 2.90175, velocity: [-2.58630, 0.00000, -0.84229] }
+ 3200 s7 InteractionStarted { player: EntityId(1), item: 77 }
+ 3210 s5 BulletFired { bullet: EntityId(15), owner: EntityId(1), team: 1, draw: 14267502652519959041, prefab: bullet, origin: [0.50000, 33.20000, 0.50000], velocity: [30.00000, 0.00000, 0.00000], yaw: 1.57080, life: 1.00000s, start: t3210.0 }
+ 3210 s7 BulletFired { bullet: EntityId(15), owner: EntityId(1), team: 1, draw: 14267502652519959041, prefab: bullet, origin: [0.50000, 33.20000, 0.50000], velocity: [30.00000, 0.00000, 0.00000], yaw: 1.57080, life: 1.00000s, start: t3210.0 }
+ 3240 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 90.91%, died: false, provoked: true, amount: 9.09%, critical: false, yaw: -1.57080, stopped: None, form: Direct }
+ 3240 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 90.91%, died: false, provoked: true, amount: 9.09%, critical: false, yaw: -1.57080, stopped: None, form: Direct }
+ 3240 s5 EffectAdded { holder: EntityId(11), effect: EntityId(17), map: F0, prefab: burn, component: 312, source: Some(16), caster: EntityId(1), team: 1, start: t3240.0, transient: false, next_tick: Some(t3740.0), from: EntityId(1) }
+ 3240 s7 EffectAdded { holder: EntityId(11), effect: EntityId(17), map: F0, prefab: burn, component: 312, source: Some(16), caster: EntityId(1), team: 1, start: t3240.0, transient: false, next_tick: Some(t3740.0), from: EntityId(1) }
+ 3240 s5 NothingDealt { attacker: EntityId(1), target: EntityId(11) }
+ 3280 s5 AbilityEntityGone { entity: EntityId(15), position: [2.75000, 33.20000, 0.50000] }
+ 3280 s7 AbilityEntityGone { entity: EntityId(15), position: [2.75000, 33.20000, 0.50000] }
+ 3320 s5 MobMoved { mob: EntityId(11), position: [3.50000, 32.00000, 0.50000], yaw: -1.97970, look: -1.97970, velocity: [-6.23938, 0.00000, -2.70373] }
+ 3320 s7 MobMoved { mob: EntityId(11), position: [3.50000, 32.00000, 0.50000], yaw: -1.97970, look: -1.97970, velocity: [-6.23938, 0.00000, -2.70373] }
+ 3320 s5 MobState { mob: EntityId(13), state: Chase { target: EntityId(1) } }
+ 3320 s7 MobState { mob: EntityId(13), state: Chase { target: EntityId(1) } }
+ 3320 s5 MobMoved { mob: EntityId(13), position: [3.50000, 32.00000, 2.50000], yaw: -2.15880, look: -2.15880, velocity: [-5.65794, 0.00000, -3.77196] }
+ 3320 s7 MobMoved { mob: EntityId(13), position: [3.50000, 32.00000, 2.50000], yaw: -2.15880, look: -2.15880, velocity: [-5.65794, 0.00000, -3.77196] }
+ 3360 s5 MobMoved { mob: EntityId(7), position: [-0.73656, 32.00000, 3.27288], yaw: 4.21791, look: 2.72211, velocity: [-2.39419, 0.00000, -1.29084] }
+ 3360 s7 MobMoved { mob: EntityId(7), position: [-0.73656, 32.00000, 3.27288], yaw: 4.21791, look: 2.72211, velocity: [-2.39419, 0.00000, -1.29084] }
+ 3480 s5 MobMoved { mob: EntityId(11), position: [2.50170, 32.00000, 0.06740], yaw: -1.81409, look: -1.81409, velocity: [-6.59973, 0.00000, -1.63815] }
+ 3480 s7 MobMoved { mob: EntityId(11), position: [2.50170, 32.00000, 0.06740], yaw: -1.81409, look: -1.81409, velocity: [-6.59973, 0.00000, -1.63815] }
+ 3520 s5 MobMoved { mob: EntityId(11), position: [2.23771, 32.00000, 0.00188], yaw: -1.29163, look: -1.29163, velocity: [0.00000, 0.00000, 0.00000] }
+ 3520 s7 MobMoved { mob: EntityId(11), position: [2.23771, 32.00000, 0.00188], yaw: -1.29163, look: -1.29163, velocity: [0.00000, 0.00000, 0.00000] }
+ 3520 s5 MobAttack { mob: EntityId(11), target: EntityId(1), slot: 0 }
+ 3520 s7 MobAttack { mob: EntityId(11), target: EntityId(1), slot: 0 }
+ 3560 s5 MobMoved { mob: EntityId(7), position: [-1.21540, 32.00000, 3.01472], yaw: 4.03875, look: 2.54295, velocity: [-2.12583, 0.00000, -1.69683] }
+ 3560 s7 MobMoved { mob: EntityId(7), position: [-1.21540, 32.00000, 3.01472], yaw: 4.03875, look: 2.54295, velocity: [-2.12583, 0.00000, -1.69683] }
+ 3560 s5 MobMoved { mob: EntityId(11), position: [2.23771, 32.00000, 0.00188], yaw: -1.81409, look: -1.81409, velocity: [-6.59973, 0.00000, -1.63815] }
+ 3560 s7 MobMoved { mob: EntityId(11), position: [2.23771, 32.00000, 0.00188], yaw: -1.81409, look: -1.81409, velocity: [-6.59973, 0.00000, -1.63815] }
+ 3560 s5 MobMoved { mob: EntityId(13), position: [2.14209, 32.00000, 1.59473], yaw: -2.15880, look: -2.15880, velocity: [0.00000, 0.00000, 0.00000] }
+ 3560 s7 MobMoved { mob: EntityId(13), position: [2.14209, 32.00000, 1.59473], yaw: -2.15880, look: -2.15880, velocity: [0.00000, 0.00000, 0.00000] }
+ 3560 s5 MobAttack { mob: EntityId(13), target: EntityId(1), slot: 0 }
+ 3560 s7 MobAttack { mob: EntityId(13), target: EntityId(1), slot: 0 }
+ 3600 s5 MobMoved { mob: EntityId(13), position: [2.14209, 32.00000, 1.59473], yaw: -2.13322, look: -2.13322, velocity: [-5.75255, 0.00000, -3.62605] }
+ 3600 s7 MobMoved { mob: EntityId(13), position: [2.14209, 32.00000, 1.59473], yaw: -2.13322, look: -2.13322, velocity: [-5.75255, 0.00000, -3.62605] }
+ 3640 s5 MobMoved { mob: EntityId(11), position: [1.70973, 32.00000, -0.12918], yaw: -1.09120, look: -1.09120, velocity: [0.00000, 0.00000, 0.00000] }
+ 3640 s7 MobMoved { mob: EntityId(11), position: [1.70973, 32.00000, -0.12918], yaw: -1.09120, look: -1.09120, velocity: [0.00000, 0.00000, 0.00000] }
+ 3760 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Ability, health_after: 90.00%, died: false, provoked: false, amount: 0.91%, critical: false, yaw: -1.09120, stopped: None, form: Effect { names_attacker: false, flags: 1 } }
+ 3760 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Ability, health_after: 90.00%, died: false, provoked: false, amount: 0.91%, critical: false, yaw: -1.09120, stopped: None, form: Effect { names_attacker: false, flags: 1 } }
+ 3760 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Ability, health_after: 89.09%, died: false, provoked: false, amount: 0.91%, critical: false, yaw: -1.09120, stopped: None, form: Effect { names_attacker: false, flags: 1 } }
+ 3760 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Ability, health_after: 89.09%, died: false, provoked: false, amount: 0.91%, critical: false, yaw: -1.09120, stopped: None, form: Effect { names_attacker: false, flags: 1 } }
+ 3760 s5 MobMoved { mob: EntityId(7), position: [-1.64056, 32.00000, 2.67535], yaw: 3.86005, look: 2.36425, velocity: [-1.79037, 0.00000, -2.04768] }
+ 3760 s7 MobMoved { mob: EntityId(7), position: [-1.64056, 32.00000, 2.67535], yaw: 3.86005, look: 2.36425, velocity: [-1.79037, 0.00000, -2.04768] }
+ 3760 s5 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(18), prefab: icicle, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: Some(EntityId(11)), flies: true, start: t3760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1] }), effects: [] })
+ 3760 s7 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(18), prefab: icicle, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: Some(EntityId(11)), flies: true, start: t3760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1] }), effects: [] })
+ 3760 s5 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(20), prefab: blast, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: None, flies: false, start: t3760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1, 7] }), effects: [] })
+ 3760 s7 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(20), prefab: blast, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: None, flies: false, start: t3760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1, 7] }), effects: [] })
+ 3800 s5 AbilityEntityGone { entity: EntityId(18), position: [1.70973, 32.00000, -0.12918] }
+ 3800 s7 AbilityEntityGone { entity: EntityId(18), position: [1.70973, 32.00000, -0.12918] }
+ 3800 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 84.55%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 3800 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 84.55%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 3800 s5 EffectAdded { holder: EntityId(11), effect: EntityId(21), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t3800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 3800 s7 EffectAdded { holder: EntityId(11), effect: EntityId(21), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t3800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 3800 s5 MobHit { mob: EntityId(13), attacker: EntityId(1), kind: Shot, health_after: 95.45%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -2.13322, stopped: None, form: Direct }
+ 3800 s7 MobHit { mob: EntityId(13), attacker: EntityId(1), kind: Shot, health_after: 95.45%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -2.13322, stopped: None, form: Direct }
+ 3800 s5 EffectAdded { holder: EntityId(13), effect: EntityId(22), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t3800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 3800 s7 EffectAdded { holder: EntityId(13), effect: EntityId(22), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t3800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 3840 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(11), kind: Mob, health_after: 81.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 3840 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(11), kind: Mob, health_after: 81.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 3840 s5 AbilityEntityGone { entity: EntityId(20), position: [1.70973, 32.00000, -0.12918] }
+ 3840 s7 AbilityEntityGone { entity: EntityId(20), position: [1.70973, 32.00000, -0.12918] }
+ 3880 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(13), kind: Mob, health_after: 78.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 3880 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(13), kind: Mob, health_after: 78.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 3960 s5 MobMoved { mob: EntityId(7), position: [-1.99864, 32.00000, 2.26581], yaw: 3.68181, look: 2.18601, velocity: [-1.39895, 0.00000, -2.33267] }
+ 3960 s7 MobMoved { mob: EntityId(7), position: [-1.99864, 32.00000, 2.26581], yaw: 3.68181, look: 2.18601, velocity: [-1.39895, 0.00000, -2.33267] }
+ 4000 s5 HealthRegenerated { entity: EntityId(1), health: 79.00%, full: false }
+ 4000 s7 HealthRegenerated { entity: EntityId(1), health: 79.00%, full: false }
+ 4040 s5 MobMoved { mob: EntityId(13), position: [-0.38903, 32.00000, -0.00073], yaw: 1.05785, look: 1.05785, velocity: [0.00000, 0.00000, 0.00000] }
+ 4040 s7 MobMoved { mob: EntityId(13), position: [-0.38903, 32.00000, -0.00073], yaw: 1.05785, look: 1.05785, velocity: [0.00000, 0.00000, 0.00000] }
+ 4160 s5 MobMoved { mob: EntityId(7), position: [-2.27843, 32.00000, 1.79928], yaw: 3.50401, look: 2.00822, velocity: [-0.96434, 0.00000, -2.54331] }
+ 4160 s7 MobMoved { mob: EntityId(7), position: [-2.27843, 32.00000, 1.79928], yaw: 3.50401, look: 2.00822, velocity: [-0.96434, 0.00000, -2.54331] }
+ 4240 s5 NothingDealt { attacker: EntityId(1), target: EntityId(11) }
+ 4240 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Ability, health_after: 83.64%, died: false, provoked: false, amount: 0.91%, critical: false, yaw: -1.09120, stopped: None, form: Effect { names_attacker: false, flags: 1 } }
+ 4240 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Ability, health_after: 83.64%, died: false, provoked: false, amount: 0.91%, critical: false, yaw: -1.09120, stopped: None, form: Effect { names_attacker: false, flags: 1 } }
+ 4240 s5 EffectRemoved { holder: EntityId(11), effect: EntityId(21), map: F0 }
+ 4240 s7 EffectRemoved { holder: EntityId(11), effect: EntityId(21), map: F0 }
+ 4240 s5 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(23), prefab: icicle, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: Some(EntityId(11)), flies: true, start: t4240.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1] }), effects: [] })
+ 4240 s7 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(23), prefab: icicle, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: Some(EntityId(11)), flies: true, start: t4240.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1] }), effects: [] })
+ 4240 s5 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(25), prefab: blast, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: None, flies: false, start: t4240.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1, 7] }), effects: [] })
+ 4240 s7 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(25), prefab: blast, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: None, flies: false, start: t4240.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1, 7] }), effects: [] })
+ 4280 s5 MobAttack { mob: EntityId(7), target: EntityId(1), slot: 0 }
+ 4280 s7 MobAttack { mob: EntityId(7), target: EntityId(1), slot: 0 }
+ 4280 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: true, size: 2 }
+ 4280 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: true, size: 2 }
+ 4280 s5 MobMoved { mob: EntityId(7), position: [-2.39415, 32.00000, 1.49408], yaw: 3.39745, look: 1.90165, velocity: [-0.41301, 0.00000, -1.57887] }
+ 4280 s7 MobMoved { mob: EntityId(7), position: [-2.39415, 32.00000, 1.49408], yaw: 3.39745, look: 1.90165, velocity: [-0.41301, 0.00000, -1.57887] }
+ 4280 s5 AbilityEntityGone { entity: EntityId(23), position: [1.70973, 32.00000, -0.12918] }
+ 4280 s7 AbilityEntityGone { entity: EntityId(23), position: [1.70973, 32.00000, -0.12918] }
+ 4280 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 79.09%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4280 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 79.09%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4280 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 74.55%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4280 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 74.55%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4280 s5 EffectAdded { holder: EntityId(11), effect: EntityId(26), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4280.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4280 s7 EffectAdded { holder: EntityId(11), effect: EntityId(26), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4280.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4280 s5 NothingDealt { attacker: EntityId(1), target: EntityId(13) }
+ 4280 s5 MobHit { mob: EntityId(13), attacker: EntityId(1), kind: Shot, health_after: 90.91%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: 1.05785, stopped: None, form: Direct }
+ 4280 s7 MobHit { mob: EntityId(13), attacker: EntityId(1), kind: Shot, health_after: 90.91%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: 1.05785, stopped: None, form: Direct }
+ 4280 s5 EffectRemoved { holder: EntityId(13), effect: EntityId(22), map: F0 }
+ 4280 s7 EffectRemoved { holder: EntityId(13), effect: EntityId(22), map: F0 }
+ 4280 s5 EffectAdded { holder: EntityId(13), effect: EntityId(27), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4280.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4280 s7 EffectAdded { holder: EntityId(13), effect: EntityId(27), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4280.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4320 s5 AbilityEntityGone { entity: EntityId(25), position: [1.70973, 32.00000, -0.12918] }
+ 4320 s7 AbilityEntityGone { entity: EntityId(25), position: [1.70973, 32.00000, -0.12918] }
+ 4600 s5 MobMoved { mob: EntityId(7), position: [-2.52631, 32.00000, 0.98884], yaw: 3.22674, look: 1.73094, velocity: [-0.13879, 0.00000, -1.62609] }
+ 4600 s7 MobMoved { mob: EntityId(7), position: [-2.52631, 32.00000, 0.98884], yaw: 3.22674, look: 1.73094, velocity: [-0.13879, 0.00000, -1.62609] }
+ 4760 s5 NothingDealt { attacker: EntityId(1), target: EntityId(11) }
+ 4760 s5 EffectRemoved { holder: EntityId(11), effect: EntityId(26), map: F0 }
+ 4760 s7 EffectRemoved { holder: EntityId(11), effect: EntityId(26), map: F0 }
+ 4760 s5 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(28), prefab: icicle, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: Some(EntityId(11)), flies: true, start: t4760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1] }), effects: [] })
+ 4760 s7 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(28), prefab: icicle, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: Some(EntityId(11)), flies: true, start: t4760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1] }), effects: [] })
+ 4760 s5 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(30), prefab: blast, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: None, flies: false, start: t4760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1, 7] }), effects: [] })
+ 4760 s7 AbilityEntitySpawned(AbilityEntityView { entity: EntityId(30), prefab: blast, position: [1.70973, 32.00000, -0.12918], yaw: Some(-1.09120), caster: EntityId(1), team: 1, parent: None, flies: false, start: t4760.0, scale: None, mask: None, stats: Some(InheritedStats { values: _, listed: [1, 7] }), effects: [] })
+ 4800 s5 AbilityEntityGone { entity: EntityId(28), position: [1.70973, 32.00000, -0.12918] }
+ 4800 s7 AbilityEntityGone { entity: EntityId(28), position: [1.70973, 32.00000, -0.12918] }
+ 4800 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 70.00%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4800 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 70.00%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4800 s5 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 65.45%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4800 s7 MobHit { mob: EntityId(11), attacker: EntityId(1), kind: Shot, health_after: 65.45%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: -1.09120, stopped: None, form: Direct }
+ 4800 s5 EffectAdded { holder: EntityId(11), effect: EntityId(31), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4800 s7 EffectAdded { holder: EntityId(11), effect: EntityId(31), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4800 s5 NothingDealt { attacker: EntityId(1), target: EntityId(13) }
+ 4800 s5 MobHit { mob: EntityId(13), attacker: EntityId(1), kind: Shot, health_after: 86.36%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: 1.05785, stopped: None, form: Direct }
+ 4800 s7 MobHit { mob: EntityId(13), attacker: EntityId(1), kind: Shot, health_after: 86.36%, died: false, provoked: false, amount: 4.55%, critical: false, yaw: 1.05785, stopped: None, form: Direct }
+ 4800 s5 EffectRemoved { holder: EntityId(13), effect: EntityId(27), map: F0 }
+ 4800 s7 EffectRemoved { holder: EntityId(13), effect: EntityId(27), map: F0 }
+ 4800 s5 EffectAdded { holder: EntityId(13), effect: EntityId(32), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4800 s7 EffectAdded { holder: EntityId(13), effect: EntityId(32), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 4840 s5 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(33), position: [-2.55962, 32.66900, 0.59858], velocity: [44.94271, -1.74798, -1.44806] }
+ 4840 s7 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(33), position: [-2.55962, 32.66900, 0.59858], velocity: [44.94271, -1.74798, -1.44806] }
+ 4840 s5 AbilityEntityGone { entity: EntityId(30), position: [1.70973, 32.00000, -0.12918] }
+ 4840 s7 AbilityEntityGone { entity: EntityId(30), position: [1.70973, 32.00000, -0.12918] }
+ 4880 s5 MobAttack { mob: EntityId(11), target: EntityId(1), slot: 0 }
+ 4880 s7 MobAttack { mob: EntityId(11), target: EntityId(1), slot: 0 }
+ 4880 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(7), kind: Mob, health_after: 76.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 4880 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(7), kind: Mob, health_after: 76.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 4880 s5 BulletStopped { bullet: EntityId(33), velocity: [31.54789, -1.22701, -1.01648] }
+ 4880 s7 BulletStopped { bullet: EntityId(33), velocity: [31.54789, -1.22701, -1.01648] }
+ 4920 s5 MobMoved { mob: EntityId(7), position: [-2.57073, 32.00000, 0.46849], yaw: 3.05633, look: 1.56054, velocity: [0.13898, 0.00000, -1.62607] }
+ 4920 s7 MobMoved { mob: EntityId(7), position: [-2.57073, 32.00000, 0.46849], yaw: 3.05633, look: 1.56054, velocity: [0.13898, 0.00000, -1.62607] }
+ 4920 s5 MobAttack { mob: EntityId(13), target: EntityId(1), slot: 0 }
+ 4920 s7 MobAttack { mob: EntityId(13), target: EntityId(1), slot: 0 }
+ 4920 s5 BulletGone { bullet: EntityId(33), position: [0.50000, 32.55000, 0.50000] }
+ 4920 s7 BulletGone { bullet: EntityId(33), position: [0.50000, 32.55000, 0.50000] }
+ 5080 s5 HealthRegenerated { entity: EntityId(1), health: 77.00%, full: false }
+ 5080 s7 HealthRegenerated { entity: EntityId(1), health: 77.00%, full: false }
+ 5160 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: true, size: 1 }
+ 5160 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: true, size: 1 }
+ 5160 s5 MobMoved { mob: EntityId(7), position: [-2.53737, 32.00000, 0.07824], yaw: 2.92862, look: 1.43282, velocity: [0.57492, 0.00000, -2.65855] }
+ 5160 s7 MobMoved { mob: EntityId(7), position: [-2.53737, 32.00000, 0.07824], yaw: 2.92862, look: 1.43282, velocity: [0.57492, 0.00000, -2.65855] }
+ 5200 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(11), kind: Mob, health_after: 74.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 5200 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(11), kind: Mob, health_after: 74.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 5240 s5 PlayerHurt { victim: EntityId(1), attacker: EntityId(13), kind: Mob, health_after: 71.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 5240 s7 PlayerHurt { victim: EntityId(1), attacker: EntityId(13), kind: Mob, health_after: 71.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 5280 s5 EffectRemoved { holder: EntityId(11), effect: EntityId(17), map: F0 }
+ 5280 s7 EffectRemoved { holder: EntityId(11), effect: EntityId(17), map: F0 }
+ 5280 s5 NothingDealt { attacker: EntityId(1), target: EntityId(11) }
+ 5280 s5 NothingDealt { attacker: EntityId(1), target: EntityId(11) }
+ 5280 s5 EffectRemoved { holder: EntityId(11), effect: EntityId(31), map: F0 }
+ 5280 s7 EffectRemoved { holder: EntityId(11), effect: EntityId(31), map: F0 }
+ 5360 s5 MobMoved { mob: EntityId(7), position: [-2.42239, 32.00000, -0.45347], yaw: 2.75122, look: 1.25542, velocity: [1.03506, 0.00000, -2.51536] }
+ 5360 s7 MobMoved { mob: EntityId(7), position: [-2.42239, 32.00000, -0.45347], yaw: 2.75122, look: 1.25542, velocity: [1.03506, 0.00000, -2.51536] }
+ 5560 s5 MobMoved { mob: EntityId(7), position: [-2.21538, 32.00000, -0.95654], yaw: 2.57425, look: 1.07845, velocity: [1.46172, 0.00000, -2.29386] }
+ 5560 s7 MobMoved { mob: EntityId(7), position: [-2.21538, 32.00000, -0.95654], yaw: 2.57425, look: 1.07845, velocity: [1.46172, 0.00000, -2.29386] }
+ 5760 s5 MobMoved { mob: EntityId(7), position: [-1.92303, 32.00000, -1.41532], yaw: 2.39769, look: 0.90190, velocity: [1.84188, 0.00000, -2.00147] }
+ 5760 s7 MobMoved { mob: EntityId(7), position: [-1.92303, 32.00000, -1.41532], yaw: 2.39769, look: 0.90190, velocity: [1.84188, 0.00000, -2.00147] }
+ 5960 s5 MobMoved { mob: EntityId(7), position: [-1.55466, 32.00000, -1.81561], yaw: 2.22155, look: 0.72576, velocity: [2.16410, 0.00000, -1.64775] }
+ 5960 s7 MobMoved { mob: EntityId(7), position: [-1.55466, 32.00000, -1.81561], yaw: 2.22155, look: 0.72576, velocity: [2.16410, 0.00000, -1.64775] }
+== a boss and its chest
+ 6000 s7 PlayerDespawned { entity: EntityId(1) }
+ 6000 s5 Joined { world: WorldId(2), kind: Adventure, entity: EntityId(34), position: Position { x: 0.50000, y: 85.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 }, class: ClassId(0) }
+ 6000 s5 Explored
+ 6000 s5 Explored
+ 6040 s7 MobState { mob: EntityId(7), state: GiveUp }
+ 6040 s7 MobMoved { mob: EntityId(7), position: [-1.38153, 32.00000, -1.94743], yaw: 1.10606, look: 1.10606, velocity: [1.82363, 0.00000, 0.91431] }
+ 6040 s7 MobState { mob: EntityId(11), state: GiveUp }
+ 6040 s7 MobMoved { mob: EntityId(11), position: [1.70973, 32.00000, -0.12918], yaw: 1.23284, look: 1.23284, velocity: [1.92460, 0.00000, 0.67639] }
+ 6040 s7 MobState { mob: EntityId(13), state: GiveUp }
+ 6040 s7 MobMoved { mob: EntityId(13), position: [-0.38903, 32.00000, -0.00073], yaw: 0.99934, look: 0.99934, velocity: [1.71587, 0.00000, 1.10335] }
+ 6040 s5 MobSpawned(MobView { entity: EntityId(35), ability: EntityId(36), kind: _, position: [211.50000, 103.00000, -346.50000], home: [211, 103, -347], yaw: 0.00000, max_health: 100.00%, slots: [] })
+ 6040 s5 MobSpawned(MobView { entity: EntityId(37), ability: EntityId(38), kind: _, position: [204.50000, 103.00000, -339.50000], home: [204, 103, -340], yaw: 0.00000, max_health: 100.00%, slots: [] })
+ 6040 s5 MobSpawned(MobView { entity: EntityId(39), ability: EntityId(40), kind: _, position: [218.50000, 103.00000, -339.50000], home: [218, 103, -340], yaw: 0.00000, max_health: 100.00%, slots: [] })
+ 6040 s5 MobSpawned(MobView { entity: EntityId(41), ability: EntityId(42), kind: _, position: [211.50000, 103.00000, -332.50000], home: [211, 103, -333], yaw: 0.00000, max_health: 100.00%, slots: [] })
+ 6040 s5 MobSpawned(MobView { entity: EntityId(43), ability: EntityId(44), kind: _, position: [204.50000, 103.00000, -332.50000], home: [204, 103, -333], yaw: 0.00000, max_health: 100.00%, slots: [] })
+ 6040 s5 MobSpawned(MobView { entity: EntityId(45), ability: EntityId(46), kind: _, position: [223.50000, 103.00000, -322.50000], home: [223, 103, -323], yaw: 2.22499, max_health: 100.00%, slots: [] })
+ 6040 s5 MobSpawned(MobView { entity: EntityId(47), ability: EntityId(48), kind: _, position: [255.50000, 102.00000, -382.50000], home: [255, 102, -383], yaw: 1.08155, max_health: 100.00%, slots: [] })
+ 6040 s5 MobSpawned(MobView { entity: EntityId(49), ability: EntityId(50), kind: _, position: [253.50000, 105.00000, -374.50000], home: [253, 105, -375], yaw: 1.45686, max_health: 100.00%, slots: [] })
+ 6080 s5 MobActivated { mob: EntityId(35) }
+ 6080 s5 MobActivated { mob: EntityId(37) }
+ 6080 s5 MobActivated { mob: EntityId(39) }
+ 6080 s5 MobActivated { mob: EntityId(41) }
+ 6080 s5 MobActivated { mob: EntityId(43) }
+ 6080 s5 MobActivated { mob: EntityId(45) }
+ 6080 s5 MobActivated { mob: EntityId(47) }
+ 6080 s5 MobActivated { mob: EntityId(49) }
+ 6160 s5 HealthRegenerated { entity: EntityId(34), health: 72.00%, full: false }
+ 6320 s5 MobState { mob: EntityId(35), state: Chase { target: EntityId(34) } }
+ 6320 s5 MobTurned { mob: EntityId(35), yaw: 1.57080 }
+ 6320 s5 MobAttack { mob: EntityId(35), target: EntityId(34), slot: 0 }
+ 6320 s5 MobState { mob: EntityId(37), state: Chase { target: EntityId(34) } }
+ 6320 s5 MobMoved { mob: EntityId(37), position: [204.50000, 103.00000, -339.50000], yaw: 2.25972, look: 2.25972, velocity: [5.24913, 0.00000, -4.32281] }
+ 6320 s5 MobState { mob: EntityId(39), state: Chase { target: EntityId(34) } }
+ 6320 s5 MobMoved { mob: EntityId(39), position: [218.50000, 103.00000, -339.50000], yaw: -2.47562, look: -2.47562, velocity: [-4.20119, 0.00000, -5.34696] }
+ 6360 s5 MobMoved { mob: EntityId(35), position: [211.50000, 103.00000, -346.50000], yaw: 0.85671, look: 0.85671, velocity: [5.13871, 0.00000, 4.45350] }
+ 6640 s5 MobMoved { mob: EntityId(35), position: [212.93884, 103.00000, -345.25302], yaw: 3.09259, look: 3.09259, velocity: [0.00000, 0.00000, 0.00000] }
+ 6640 s5 PlayerHurt { victim: EntityId(34), attacker: EntityId(35), kind: Mob, health_after: 54.80%, amount: 17.20%, critical: false, killed: false, form: Direct }
+ 6760 s5 MobPosition { mob: EntityId(37), position: [206.80962, 104.00000, -341.40204], velocity: [5.24913, 0.00000, -4.32281], yaw: 2.25972 }
+ 6880 s5 MobPosition { mob: EntityId(39), position: [216.14734, 104.00000, -342.49429], velocity: [-4.20119, 0.00000, -5.34696], yaw: -2.47562 }
+ 6960 s7 MobMoved { mob: EntityId(11), position: [3.50000, 32.00000, 0.50000], yaw: 1.23284, look: 1.23284, velocity: [0.00000, 0.00000, 0.00000] }
+ 6960 s7 MobState { mob: EntityId(11), state: Idle }
+ 6960 s7 MobHealed { mob: EntityId(11), health: 100.00% }
+ 7000 s7 MobState { mob: EntityId(11), state: Chase { target: EntityId(2) } }
+ 7000 s7 MobMoved { mob: EntityId(11), position: [3.50000, 32.00000, 0.50000], yaw: -1.57080, look: -1.57080, velocity: [-6.80000, 0.00000, 0.00000] }
+ 7120 s7 MobPosition { mob: EntityId(7), position: [0.58799, 32.00000, -0.95998], velocity: [1.82363, 0.00000, 0.91431], yaw: 1.10606 }
+ 7120 s7 MobPosition { mob: EntityId(13), position: [1.46412, 32.00000, 1.19088], velocity: [1.71587, 0.00000, 1.10335], yaw: 0.99934 }
+ 7160 s7 MobMoved { mob: EntityId(11), position: [2.41200, 32.00000, 0.50000], yaw: -1.57080, look: -1.57080, velocity: [0.00000, 0.00000, 0.00000] }
+ 7160 s7 MobAttack { mob: EntityId(11), target: EntityId(2), slot: 0 }
+ 7200 s7 MobMoved { mob: EntityId(11), position: [2.41200, 32.00000, 0.50000], yaw: -1.57080, look: -1.57080, velocity: [-6.80000, 0.00000, 0.00000] }
+ 7200 s5 MobHit { mob: EntityId(35), attacker: EntityId(34), kind: Ability, health_after: 0.00%, died: true, provoked: false, amount: 189.39%, critical: false, yaw: 3.09259, stopped: None, form: Direct }
+ 7200 s5 MobHit { mob: EntityId(39), attacker: EntityId(34), kind: Ability, health_after: 0.00%, died: true, provoked: false, amount: 2272.73%, critical: false, yaw: -2.47562, stopped: Some([214.80296, 104.00000, -344.20532]), form: Direct }
+ 7200 s5 ExperienceGained
+ 7200 s5 StatsChanged
+ 7200 s5 PowerRankChanged
+ 7240 s5 HealthRegenerated { entity: EntityId(34), health: 55.80%, full: false }
+ 7280 s7 MobMoved { mob: EntityId(11), position: [1.86800, 32.00000, 0.50000], yaw: -1.57080, look: -1.57080, velocity: [0.00000, 0.00000, 0.00000] }
+ 7280 s5 MobRemoved { mob: EntityId(35), position: [212.93884, 103.00000, -345.25302] }
+ 7280 s5 MobRemoved { mob: EntityId(39), position: [214.80296, 104.00000, -344.20532] }
+ 7400 s5 MobMoved { mob: EntityId(43), position: [204.50000, 103.00000, -332.50000], yaw: 2.28747, look: 2.28747, velocity: [1.53815, 0.00000, -1.34004] }
+ 7400 s5 MobMoved { mob: EntityId(45), position: [223.50000, 103.00000, -322.50000], yaw: -0.98175, look: -0.98175, velocity: [-1.69620, 0.00000, 1.13336] }
+ 7400 s5 MobHit { mob: EntityId(37), attacker: EntityId(34), kind: Ability, health_after: 0.00%, died: true, provoked: false, amount: 2272.73%, critical: false, yaw: 2.25972, stopped: Some([210.16905, 104.00000, -344.16864]), form: Direct }
+ 7400 s5 ExperienceGained
+ 7480 s7 PlayerHurt { victim: EntityId(2), attacker: EntityId(11), kind: Mob, health_after: 97.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 7480 s5 MobRemoved { mob: EntityId(37), position: [210.16905, 104.00000, -344.16864] }
+ 7600 s5 PropSpawned { entity: EntityId(51), prop: Chest(Highlands), position: [212.93884, 103.00000, -345.25302], health: 100.00% }
+ 7600 s5 PropSpawned { entity: EntityId(52), prop: Completion, position: [214.50000, 103.00000, -346.50000], health: NaN% }
+ 7600 s5 DungeonsCleared
+ 7800 s5 PropHit { entity: EntityId(51), attacker: EntityId(34), kind: Swing, health_after: 66.67% }
+ 8200 s7 MobPosition { mob: EntityId(7), position: [2.55752, 32.00000, 0.02747], velocity: [1.82363, 0.00000, 0.91431], yaw: 1.10606 }
+ 8200 s7 MobPosition { mob: EntityId(13), position: [3.31726, 32.00000, 2.38250], velocity: [1.71587, 0.00000, 1.10335], yaw: 0.99934 }
+ 8200 s5 PropHit { entity: EntityId(51), attacker: EntityId(34), kind: Swing, health_after: 33.33% }
+ 8280 s7 MobMoved { mob: EntityId(13), position: [3.50000, 32.00000, 2.50000], yaw: 0.99934, look: 0.99934, velocity: [0.00000, 0.00000, 0.00000] }
+ 8280 s7 MobState { mob: EntityId(13), state: Idle }
+ 8280 s7 MobHealed { mob: EntityId(13), health: 100.00% }
+ 8320 s7 MobState { mob: EntityId(13), state: Chase { target: EntityId(2) } }
+ 8320 s7 MobMoved { mob: EntityId(13), position: [3.50000, 32.00000, 2.50000], yaw: -2.15880, look: -2.15880, velocity: [-5.65794, 0.00000, -3.77196] }
+ 8320 s5 HealthRegenerated { entity: EntityId(34), health: 56.80%, full: false }
+ 8360 s7 MobMoved { mob: EntityId(11), position: [1.86800, 32.00000, 0.50000], yaw: -0.81088, look: -0.81088, velocity: [-4.92928, 0.00000, 4.68425] }
+ 8440 s7 MobMoved { mob: EntityId(13), position: [2.82105, 32.00000, 2.04736], yaw: -2.45768, look: -2.45768, velocity: [-4.29646, 0.00000, -5.27072] }
+ 8480 s5 MobPosition { mob: EntityId(43), position: [206.16119, 103.00000, -333.94724], velocity: [1.53815, 0.00000, -1.34004], yaw: 2.28747 }
+ 8480 s5 MobPosition { mob: EntityId(45), position: [221.66811, 103.00000, -321.27597], velocity: [-1.69620, 0.00000, 1.13336], yaw: -0.98175 }
+ 8520 s7 MobMoved { mob: EntityId(11), position: [1.07932, 32.00000, 1.24948], yaw: -2.48356, look: -2.48356, velocity: [0.00000, 0.00000, 0.00000] }
+ 8520 s7 MobAttack { mob: EntityId(11), target: EntityId(2), slot: 0 }
+ 8560 s7 MobMoved { mob: EntityId(11), position: [1.07932, 32.00000, 1.24948], yaw: -0.81088, look: -0.81088, velocity: [-4.92928, 0.00000, 4.68425] }
+ 8560 s7 HealthRegenerated { entity: EntityId(2), health: 98.00%, full: false }
+ 8600 s7 MobMoved { mob: EntityId(13), position: [2.13361, 32.00000, 1.20405], yaw: -1.97772, look: -1.97772, velocity: [0.00000, 0.00000, 0.00000] }
+ 8600 s7 MobAttack { mob: EntityId(13), target: EntityId(2), slot: 0 }
+ 8600 s5 PropHit { entity: EntityId(51), attacker: EntityId(34), kind: Swing, health_after: 0.00% }
+ 8640 s7 MobMoved { mob: EntityId(11), position: [0.68497, 32.00000, 1.62422], yaw: -2.97852, look: -2.97852, velocity: [0.00000, 0.00000, 0.00000] }
+ 8640 s7 MobMoved { mob: EntityId(13), position: [2.13361, 32.00000, 1.20405], yaw: -2.45768, look: -2.45768, velocity: [-4.29646, 0.00000, -5.27072] }
+ 8680 s7 MobMoved { mob: EntityId(7), position: [3.50000, 32.00000, 0.50000], yaw: 1.10606, look: 1.10606, velocity: [0.00000, 0.00000, 0.00000] }
+ 8680 s7 MobState { mob: EntityId(7), state: Idle }
+ 8680 s7 MobHealed { mob: EntityId(7), health: 100.00% }
+ 8680 s5 PropRemoved { entity: EntityId(51), position: [212.93884, 103.00000, -345.25302] }
+ 8720 s7 MobState { mob: EntityId(7), state: Chase { target: EntityId(2) } }
+ 8720 s7 MobAttack { mob: EntityId(7), target: EntityId(2), slot: 0 }
+ 8720 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: false, size: 1 }
+ 8760 s7 MobMoved { mob: EntityId(11), position: [0.68497, 32.00000, 1.62422], yaw: 2.65400, look: 2.65400, velocity: [3.18578, 0.00000, -6.00756] }
+ 8760 s7 MobMoved { mob: EntityId(13), position: [1.61804, 32.00000, 0.57156], yaw: -1.88192, look: -1.88192, velocity: [-6.47353, 0.00000, -2.08170] }
+ 8760 s5 MobMoved { mob: EntityId(43), position: [206.59187, 103.00000, -334.32245], yaw: 2.28747, look: 2.28747, velocity: [0.00000, 0.00000, 0.00000] }
+ 8760 s5 MobMoved { mob: EntityId(45), position: [221.19318, 103.00000, -320.95862], yaw: -0.98175, look: -0.98175, velocity: [0.00000, 0.00000, 0.00000] }
+ 8840 s7 PlayerHurt { victim: EntityId(2), attacker: EntityId(11), kind: Mob, health_after: 95.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 8920 s7 PlayerHurt { victim: EntityId(2), attacker: EntityId(13), kind: Mob, health_after: 92.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 9000 s7 MobTurned { mob: EntityId(7), yaw: -1.57080 }
+== a late join, a transfer back
+ 9040 s2 Joined { world: WorldId(1), kind: Hub, entity: EntityId(53), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 }, class: ClassId(0) }
+ 9040 s2 PlayerSpawned(PlayerView { entity: EntityId(2), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+ 9040 s7 PlayerSpawned(PlayerView { entity: EntityId(53), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+ 9040 s2 MobSpawned(MobView { entity: EntityId(7), ability: EntityId(8), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+ 9040 s2 MobActivated { mob: EntityId(7) }
+ 9040 s2 MobState { mob: EntityId(7), state: Chase { target: EntityId(2) } }
+ 9040 s2 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: false, size: 1 }
+ 9040 s2 MobSpawned(MobView { entity: EntityId(11), ability: EntityId(12), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+ 9040 s2 MobActivated { mob: EntityId(11) }
+ 9040 s2 MobMoved { mob: EntityId(11), position: [1.57699, 32.00000, -0.05790], yaw: 2.65400, look: 2.65400, velocity: [3.18578, 0.00000, -6.00756] }
+ 9040 s2 MobState { mob: EntityId(11), state: Chase { target: EntityId(2) } }
+ 9040 s2 MobSpawned(MobView { entity: EntityId(13), ability: EntityId(14), kind: _, position: [3.50000, 32.00000, 2.50000], home: [3, 32, 2], yaw: -2.15880, max_health: 100.00%, slots: [] })
+ 9040 s2 MobActivated { mob: EntityId(13) }
+ 9040 s2 EffectAdded { holder: EntityId(13), effect: EntityId(32), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 9040 s2 MobMoved { mob: EntityId(13), position: [-0.19455, 32.00000, -0.01131], yaw: -1.88192, look: -1.88192, velocity: [-6.47353, 0.00000, -2.08170] }
+ 9040 s2 MobState { mob: EntityId(13), state: Chase { target: EntityId(2) } }
+ 9080 s5 Joined { world: WorldId(1), kind: Hub, entity: EntityId(54), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 }, class: ClassId(0) }
+ 9080 s5 PlayerSpawned(PlayerView { entity: EntityId(53), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+ 9080 s5 PlayerSpawned(PlayerView { entity: EntityId(2), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+ 9080 s2 PlayerSpawned(PlayerView { entity: EntityId(54), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+ 9080 s7 PlayerSpawned(PlayerView { entity: EntityId(54), account: _, name: None, class: ClassId(0), position: Position { x: 0.50000, y: 32.00000, z: 0.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } })
+ 9080 s5 MobSpawned(MobView { entity: EntityId(7), ability: EntityId(8), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+ 9080 s5 MobActivated { mob: EntityId(7) }
+ 9080 s5 MobState { mob: EntityId(7), state: Chase { target: EntityId(2) } }
+ 9080 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: Some(0.60000), walking: false, size: 1 }
+ 9080 s5 MobSpawned(MobView { entity: EntityId(11), ability: EntityId(12), kind: _, position: [3.50000, 32.00000, 0.50000], home: [3, 32, 0], yaw: -1.57080, max_health: 100.00%, slots: [] })
+ 9080 s5 MobActivated { mob: EntityId(11) }
+ 9080 s5 MobMoved { mob: EntityId(11), position: [1.70442, 32.00000, -0.29820], yaw: 2.65400, look: 2.65400, velocity: [3.18578, 0.00000, -6.00756] }
+ 9080 s5 MobState { mob: EntityId(11), state: Chase { target: EntityId(2) } }
+ 9080 s5 MobSpawned(MobView { entity: EntityId(13), ability: EntityId(14), kind: _, position: [3.50000, 32.00000, 2.50000], home: [3, 32, 2], yaw: -2.15880, max_health: 100.00%, slots: [] })
+ 9080 s5 MobActivated { mob: EntityId(13) }
+ 9080 s5 EffectAdded { holder: EntityId(13), effect: EntityId(32), map: F0, prefab: shield, component: 262, source: None, caster: EntityId(1), team: 1, start: t4800.0, transient: false, next_tick: None, from: EntityId(1) }
+ 9080 s5 MobMoved { mob: EntityId(13), position: [-0.45349, 32.00000, -0.09458], yaw: -1.88192, look: -1.88192, velocity: [-6.47353, 0.00000, -2.08170] }
+ 9080 s5 MobState { mob: EntityId(13), state: Chase { target: EntityId(2) } }
+ 9080 s2 MobMoved { mob: EntityId(11), position: [1.70442, 32.00000, -0.29820], yaw: -0.98553, look: -0.98553, velocity: [0.00000, 0.00000, 0.00000] }
+ 9080 s5 MobMoved { mob: EntityId(11), position: [1.70442, 32.00000, -0.29820], yaw: -0.98553, look: -0.98553, velocity: [0.00000, 0.00000, 0.00000] }
+ 9080 s7 MobMoved { mob: EntityId(11), position: [1.70442, 32.00000, -0.29820], yaw: -0.98553, look: -0.98553, velocity: [0.00000, 0.00000, 0.00000] }
+ 9080 s2 MobMoved { mob: EntityId(13), position: [-0.45349, 32.00000, -0.09458], yaw: 1.01322, look: 1.01322, velocity: [0.00000, 0.00000, 0.00000] }
+ 9080 s5 MobMoved { mob: EntityId(13), position: [-0.45349, 32.00000, -0.09458], yaw: 1.01322, look: 1.01322, velocity: [0.00000, 0.00000, 0.00000] }
+ 9080 s7 MobMoved { mob: EntityId(13), position: [-0.45349, 32.00000, -0.09458], yaw: 1.01322, look: 1.01322, velocity: [0.00000, 0.00000, 0.00000] }
+ 9280 s2 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(55), position: [3.50000, 32.66900, 0.50000], velocity: [-44.96464, -1.78359, 0.00000] }
+ 9280 s5 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(55), position: [3.50000, 32.66900, 0.50000], velocity: [-44.96464, -1.78359, 0.00000] }
+ 9280 s7 MobShot { mob: EntityId(7), kind: _, bullet: EntityId(55), position: [3.50000, 32.66900, 0.50000], velocity: [-44.96464, -1.78359, 0.00000] }
+ 9320 s2 PlayerHurt { victim: EntityId(2), attacker: EntityId(7), kind: Mob, health_after: 89.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 9320 s5 PlayerHurt { victim: EntityId(2), attacker: EntityId(7), kind: Mob, health_after: 89.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 9320 s7 PlayerHurt { victim: EntityId(2), attacker: EntityId(7), kind: Mob, health_after: 89.00%, amount: 3.00%, critical: false, killed: false, form: Direct }
+ 9320 s2 BulletStopped { bullet: EntityId(55), velocity: [-30.03536, -1.19140, 0.00000] }
+ 9320 s5 BulletStopped { bullet: EntityId(55), velocity: [-30.03536, -1.19140, 0.00000] }
+ 9320 s7 BulletStopped { bullet: EntityId(55), velocity: [-30.03536, -1.19140, 0.00000] }
+ 9360 s2 BulletGone { bullet: EntityId(55), position: [0.50000, 32.55000, 0.50000] }
+ 9360 s5 BulletGone { bullet: EntityId(55), position: [0.50000, 32.55000, 0.50000] }
+ 9360 s7 BulletGone { bullet: EntityId(55), position: [0.50000, 32.55000, 0.50000] }
+ 9400 s2 HealthRegenerated { entity: EntityId(54), health: 57.80%, full: false }
+ 9400 s5 HealthRegenerated { entity: EntityId(54), health: 57.80%, full: false }
+ 9400 s7 HealthRegenerated { entity: EntityId(54), health: 57.80%, full: false }
+ 9600 s2 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: false, size: 0 }
+ 9600 s5 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: false, size: 0 }
+ 9600 s7 MobCast { mob: EntityId(7), ability: EntityId(8), slow: None, walking: false, size: 0 }
+ 9640 s2 HealthRegenerated { entity: EntityId(2), health: 90.00%, full: false }
+ 9640 s5 HealthRegenerated { entity: EntityId(2), health: 90.00%, full: false }
+ 9640 s7 HealthRegenerated { entity: EntityId(2), health: 90.00%, full: false }
+ 9840 s2 EffectRemoved { holder: EntityId(13), effect: EntityId(32), map: F0 }
+ 9840 s5 EffectRemoved { holder: EntityId(13), effect: EntityId(32), map: F0 }
+ 9840 s7 EffectRemoved { holder: EntityId(13), effect: EntityId(32), map: F0 }
+ 9880 s2 MobAttack { mob: EntityId(11), target: EntityId(2), slot: 0 }
+ 9880 s5 MobAttack { mob: EntityId(11), target: EntityId(2), slot: 0 }
+ 9880 s7 MobAttack { mob: EntityId(11), target: EntityId(2), slot: 0 }
+ 9960 s2 MobAttack { mob: EntityId(13), target: EntityId(2), slot: 0 }
+ 9960 s5 MobAttack { mob: EntityId(13), target: EntityId(2), slot: 0 }
+ 9960 s7 MobAttack { mob: EntityId(13), target: EntityId(2), slot: 0 }

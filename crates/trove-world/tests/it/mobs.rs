@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use trove_world::mobs::{ATTACK_REACH, TICK, distance, mob_place};
+use trove_world::mobs::{TICK, distance, mob_place};
 use trove_world::{
     EntityId, MobSeed, MobState, MobView, Position, Rotation, SessionId, Strike, WorldError,
     WorldEvent,
@@ -292,7 +292,8 @@ fn mobs_that_chase_one_player_stand_apart_around_it() {
         .collect();
     assert_eq!(places.len(), 5);
     for (i, a) in places.iter().enumerate() {
-        assert!(distance(*a, her) <= ATTACK_REACH, "{a:?} within reach");
+        let reach = trove_content::tables::Behaviour::DEFAULT.reach;
+        assert!(distance(*a, her) <= reach, "{a:?} within reach");
         for b in &places[i + 1..] {
             assert!(distance(*a, *b) >= 1.0, "{a:?} and {b:?} apart");
         }
