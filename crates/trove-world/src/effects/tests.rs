@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    ApplyEffects, AtSpawn, BlockPalette, ClassInfo, Effect as Component, EffectBase, EffectDetail,
-    Intercept, InterceptEntry, Modifier, PaletteEntry, Prefab, Prefabs, Shield, SpawnPrefabs,
-    StatEffect, Stun, prefab_key,
+    ApplyEffects, AtSpawn, BlockPalette, ClassInfo, DamageInfo, Effect as Component, EffectBase,
+    EffectDetail, Intercept, InterceptEntry, Modifier, PaletteEntry, Prefab, Prefabs, Shield,
+    SpawnPrefabs, StatEffect, Stun, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId, WorldKind};
 
@@ -21,8 +21,8 @@ use crate::mobs::{MobAttack, MobSeed, firefly_attack};
 use crate::registry::Registry;
 use crate::stats::op;
 use crate::{
-    BlockCatalog, ClassCatalog, FlatWorlds, PlayerSeed, Position, RegistryOptions, Rotation,
-    Strike, WorldTarget,
+    BlockCatalog, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed, Position, RegistryOptions,
+    Rotation, SessionId, Strike, WorldContent, WorldTarget,
 };
 
 /// The built-in data's chase speed (data/mobs.yaml's stat 8 x 0.1).
@@ -313,12 +313,14 @@ impl Rig {
         ms: u64,
     ) -> Application {
         let now = self.at(ms);
-        apply(self.instance(), holder, caster, source, prefab, via, now)
+        self.instance()
+            .sim
+            .apply((holder, caster, source), prefab, via, now)
     }
 
     fn tick_effects(&mut self, ms: u64) -> Vec<Outgoing> {
         let now = self.at(ms);
-        self.instance().tick_effects(now)
+        self.instance().sim.tick_effects(now)
     }
 
     /// Makes `entity`, whose id the test drew, an ability entity that holds effects, as the birth
@@ -1535,13 +1537,19 @@ fn a_players_death_ends_its_effects_with_their_removals() {
         )
         .outcome(),
     );
-    let died = rig.at(50);
-    let player = rig.registry.player_mut(SessionId(1)).unwrap();
-    player.health.now = 0.0;
-    player.death = Some(crate::instance::Death {
-        at: died,
-        allowed: false,
-    });
+    // The second player's lethal hit in a PvP hub at 50 ms.
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    rig.registry
+        .set_pvp(&mut rig.store, admin, rig.world, true, None)
+        .unwrap();
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let now = rig.at(50);
+    rig.registry
+        .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
+        .unwrap();
     let ended = rig.tick_effects(80);
     for session in [1, 2] {
         let told = to(&ended, session);
@@ -1581,13 +1589,23 @@ fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_w
     let alice = rig.join(1);
     rig.join(2);
     let before = rig.registry.stats(SessionId(1)).unwrap().values();
-    let max = |rig: &Rig| rig.registry.player(SessionId(1)).unwrap().health.max;
-    let unhasted = max(&rig);
+    let health = |rig: &Rig| rig.registry.player_health(SessionId(1)).unwrap();
+    let unhasted = health(&rig).max;
     rig.apply(alice, alice, None, "abilities/test/haste", Via::Applier, 0);
     assert_ne!(rig.registry.stats(SessionId(1)).unwrap().values(), before);
-    // The doubled maximum health, the health with it.
-    assert!((max(&rig) - 2.0 * unhasted).abs() < 1e-6);
-    rig.registry.player_mut(SessionId(1)).unwrap().health.now = 2.0 * unhasted;
+    // The doubled maximum health, and the health regenerated up to it.
+    assert!((health(&rig).max - 2.0 * unhasted).abs() < 1e-6);
+    let period = rig.registry.content().data.tuning().combat.regen_period;
+    let full = (1..=200u32).any(|tick| {
+        let events = rig.registry.tick(rig.t0 + period * tick);
+        events.iter().any(|out| {
+            matches!(
+                out.event,
+                WorldEvent::HealthRegenerated { entity, full: true, .. } if entity == alice
+            )
+        })
+    });
+    assert!(full);
     rig.registry
         .create_world(&mut rig.store, "adventure-1", WorldKind::Adventure, Some(7))
         .unwrap();
@@ -1612,9 +1630,9 @@ fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_w
     let stats = rig.registry.stats(SessionId(1)).unwrap();
     assert_eq!(stats.values(), before);
     // Its health comes within the maximum its stats give without the effect.
-    let health = &rig.registry.player(SessionId(1)).unwrap().health;
-    assert!((health.max - unhasted).abs() < 1e-6);
-    assert!((health.now - unhasted).abs() < 1e-6);
+    let after = health(&rig);
+    assert!((after.max - unhasted).abs() < 1e-6);
+    assert!((after.now - unhasted).abs() < 1e-6);
     assert!(
         rig.registry
             .instance(decision.to)

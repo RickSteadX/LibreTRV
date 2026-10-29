@@ -1,21 +1,25 @@
 //! Combat and the tick (docs/refactor.md step 5.2): players' strikes wear mobs down and kill them,
 //! in a PvP world players hit each other down to a death, mobs' swings cost players health that
-//! comes back and can kill them, a dead player is out of the fight until its respawn, and worn
-//! blocks regrow. troved turns these events into messages; the tests read
-//! the events.
+//! comes back and can kill them, a dead player is out of the fight until its respawn (in its next
+//! world too, after a transfer), and worn blocks regrow. troved turns these events into messages;
+//! the tests read the events.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trove_store::WorldId;
+use trove_content::tables::DamageInfo;
+use trove_store::{WorldId, WorldKind};
+use trove_world::combat::{CRITICAL_HIT_CHANCE, DOUBLE_HIT_CHANCE};
 use trove_world::mobs::TICK;
 use trove_world::progress::Progress;
 use trove_world::{
-    BlockPos, EntityId, HitKind, Position, RespawnRefusal, Rotation, SessionId, Strike, WorldEvent,
+    BlockPos, EntityId, Health, HitKind, PlayerSeed, Position, RespawnRefusal, Rotation, SessionId,
+    Strike, WorldEvent, WorldTarget,
 };
 
 use crate::common::{
-    Harness, SURFACE, firefly_attack, install_root, mob, recipients, server, to, tuning,
+    Harness, SURFACE, firefly_attack, install_root, joined_entity, mob, recipients, server, to,
+    tuning,
 };
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
@@ -580,6 +584,130 @@ fn with_deaths_off_a_hit_to_0_is_a_knockout() {
         }
     }
     panic!("no knockout within twelve hits");
+}
+
+#[test]
+fn a_hit_that_leaves_a_player_less_than_1_kills_it() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    // Alice never hits critically or twice; Bob's most is half a point over a whole number.
+    let mut sure = PlayerSeed::new(alice);
+    sure.base_stats[CRITICAL_HIT_CHANCE] = 0.0;
+    sure.base_stats[DOUBLE_HIT_CHANCE] = 0.0;
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), sure)
+        .unwrap();
+    let bob_seed = PlayerSeed::new(bob).with_max_health(1_000.5);
+    t.registry
+        .join_hub(&mut t.store, SessionId(2), bob_seed)
+        .unwrap();
+    let spawn = t.hub().spawn();
+    step(&mut t, 2, [spawn.x + 2.0, spawn.y, spawn.z]);
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, server(), hub, true, None)
+        .unwrap();
+    // A blow of 1,000 leaves him half a point: below 1, so it kills him.
+    let blow = DamageInfo {
+        flat: 1_000,
+        ..DamageInfo::DEFAULT
+    };
+    let hit = t
+        .registry
+        .strike(
+            SessionId(1),
+            Strike::Ability,
+            Some(&blow),
+            Instant::now(),
+            &everyone,
+        )
+        .unwrap();
+    let killed = matches!(
+        to(&hit.events, 2)[..],
+        [
+            WorldEvent::PlayerHurt {
+                health_after,
+                killed: true,
+                ..
+            },
+            WorldEvent::PlayerDied { .. },
+        ] if health_after == 0.0
+    );
+    assert!(killed, "the blow did not kill Bob");
+    assert!(t.registry.is_dead(SessionId(2)));
+}
+
+#[test]
+fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
+    let combat = tuning().combat;
+    assert!(combat.regen_period * 2 < combat.respawn_delay);
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let spawn = t.hub().spawn();
+    step(&mut t, 2, [spawn.x + 2.0, spawn.y, spawn.z]);
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, server(), hub, true, None)
+        .unwrap();
+    let max = t.registry.player_health(SessionId(2)).unwrap().max;
+    // Alice's one lethal hit kills Bob.
+    let died = Instant::now();
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    t.registry
+        .strike(
+            SessionId(1),
+            Strike::Ability,
+            Some(&lethal),
+            died,
+            &everyone,
+        )
+        .unwrap();
+    assert!(t.registry.is_dead(SessionId(2)));
+
+    // He arrives in an adventure world dead, at 0 health.
+    let adventure = t
+        .registry
+        .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, None)
+        .unwrap()
+        .id;
+    let decision = t
+        .registry
+        .request_world_change(&mut t.store, SessionId(2), &WorldTarget::Id(adventure))
+        .unwrap();
+    let moved = t.registry.transfer(&mut t.store, &decision).unwrap();
+    let entity = joined_entity(&moved.events, 2);
+    assert!(t.registry.is_dead(SessionId(2)));
+    assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
+
+    // Nothing heals him there, and his respawn waits for the delay counted from his death.
+    let early = t.registry.tick(died + combat.regen_period * 2);
+    assert!(!early.iter().any(|o| match o.event {
+        WorldEvent::HealthRegenerated { entity: healed, .. } => healed == entity,
+        WorldEvent::RespawnAllowed { .. } => true,
+        _ => false,
+    }));
+    let allowed: Vec<_> = t
+        .registry
+        .tick(died + combat.respawn_delay)
+        .into_iter()
+        .filter(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
+        .map(|o| (o.to, o.event))
+        .collect();
+    assert_eq!(
+        allowed,
+        [(SessionId(2), WorldEvent::RespawnAllowed { entity })]
+    );
+    // He respawns there whole.
+    t.registry.respawn(SessionId(2)).unwrap();
+    assert_eq!(
+        t.registry.player_health(SessionId(2)),
+        Some(Health::full(max))
+    );
 }
 
 #[test]

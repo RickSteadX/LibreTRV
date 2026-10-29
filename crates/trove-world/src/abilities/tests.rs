@@ -15,11 +15,10 @@ use trove_store::{AccountId, Actor, Store, WorldId};
 use super::*;
 use crate::ability_entities::PROJECTILE_SPEED;
 use crate::effects::EffectMap;
-use crate::instance::Death;
 use crate::stats::{ENERGY_REGEN, MAX_ENERGY, op};
 use crate::{
     BlockCatalog, BlockKey, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed, RegistryOptions,
-    WorldContent,
+    Strike, WorldContent,
 };
 
 const CRASH: &str = "abilities/test/crash";
@@ -593,11 +592,8 @@ impl Rig {
         let now = self.at(millis);
         let hub = self.hub;
         let instance = self.registry.instance_mut(hub).unwrap();
-        let applied = crate::effects::apply(
-            instance,
-            OWNER_ENTITY,
-            OWNER_ENTITY,
-            source,
+        let applied = instance.sim.apply(
+            (OWNER_ENTITY, OWNER_ENTITY, source),
             prefab,
             Via::Applier,
             now,
@@ -970,13 +966,19 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     // A second summon waits for the cooldown.
     assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
-    let dead_at = rig.at(30);
-    let player = rig.player();
-    player.health.now = 0.0;
-    player.death = Some(Death {
-        at: dead_at,
-        allowed: false,
-    });
+    // The viewer's lethal hit in a PvP hub; its events are the strike's own.
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    rig.registry
+        .set_pvp(&mut rig.store, admin, rig.hub, true, None)
+        .unwrap();
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let now = rig.at(30);
+    rig.registry
+        .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
+        .unwrap();
     let events = rig.tick(40);
     // The slow goes to every player and the queued begin's cancel to the owner (ours); no end,
     // no summon, no cancel of the live one.

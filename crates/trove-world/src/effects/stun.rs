@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use trove_content::tables::{Modifier, StatEffect};
 
-use super::{Effect, Held, Parts, find};
+use super::Effect;
 use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::instance::Sim;
 use crate::mobs::sheet::MOVEMENT_SPEED;
 
 /// The label of the stun's own mod (FACT: the stun's constructor `FUN_14079d970` adds it; OBSERVED
@@ -39,50 +40,39 @@ fn stun_effect() -> StatEffect {
     }
 }
 
-impl Parts<'_> {
-    /// The start of the stun `id` on the holder at `held`, at `now`: `stuneffect` on it with the
-    /// stun as its source, and on a mob its mind stopped, the stun bit told when no stun held it
-    /// before.
+impl Sim {
+    /// The start of the stun `id` on `holder`, at `now`: `stuneffect` on it with the stun as its
+    /// source, and on a mob its mind stopped, the stun bit told when no stun held it before.
     pub(super) fn start_stun(
         &mut self,
         id: EntityId,
-        held: Held,
+        holder: EntityId,
         now: Instant,
         events: &mut Vec<Outgoing>,
     ) {
-        self.put_mods(id, held, id, &stun_effect(), events);
-        let Held::Entity(mob) = held else {
-            return;
-        };
-        let Some(mind) = self.ents.brain.get_mut(&mob) else {
+        self.put_mods(id, holder, id, &stun_effect(), events);
+        let Some(mind) = self.ents.brain.get_mut(&holder) else {
             return;
         };
         let was = mind.ai.stunned();
         mind.ai.stun(now);
         if !was {
             let event = WorldEvent::MobAiFlags {
-                mob,
+                mob: holder,
                 flags: ai_flags(true),
             };
-            self.tell(&event, events);
+            events.extend(self.to_all(&event));
         }
     }
 
     /// The end of the stun `effect`, already out of the store, told or silent: on a mob that holds
     /// no other stun its mind goes on, the bit's clearing told with a told end. Its `stuneffect`
-    /// goes with the effect's mods (the parent's `end`).
+    /// goes with the effect's mods (the parent's `end_effect`).
     pub(super) fn end_stun(&mut self, effect: &Effect, told: bool, events: &mut Vec<Outgoing>) {
-        if self
-            .store
-            .on(effect.holder)
-            .any(|other| other.state.stunned)
-        {
+        if self.effects.holds_stun(effect.holder) {
             return;
         }
-        let Some(Held::Entity(mob)) = find(self.ents, self.players, effect.holder) else {
-            return;
-        };
-        let Some(mind) = self.ents.brain.get_mut(&mob) else {
+        let Some(mind) = self.ents.brain.get_mut(&effect.holder) else {
             return;
         };
         if !mind.ai.stunned() {
@@ -91,10 +81,10 @@ impl Parts<'_> {
         mind.ai.release_stun();
         if told {
             let event = WorldEvent::MobAiFlags {
-                mob,
+                mob: effect.holder,
                 flags: ai_flags(false),
             };
-            self.tell(&event, events);
+            events.extend(self.to_all(&event));
         }
     }
 }

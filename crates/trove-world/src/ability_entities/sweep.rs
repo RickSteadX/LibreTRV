@@ -22,11 +22,11 @@
 //!   (`FUN_140786630`); there is no floor.
 //!
 //! Bodies: a mob's capsule from its prefab's 0x0A, unscaled ([`Capsule::of_prefab`]), or the
-//! commonest roster body for a mob without one ([`Body::MOB`], ours); a player's by code
-//! ([`Body::PLAYER`]). The candidates are the hostile live ones where troved holds them at the
-//! sweep (`View::targets`): the exe's once-a-tick broadphase box leaves out at most what gravity
-//! drops in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's
-//! has none.
+//! commonest roster body for a mob without one ([`Body::MOB`], ours); a player's
+//! [`Body::PLAYER`], from its birth. The candidates are the hostile live ones where troved holds
+//! them at the sweep (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at most
+//! what gravity drops in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN;
+//! troved's has none.
 //!
 //! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; the
 //! convex sweep of 0xAE f22 and f23 (the NPCs' bullets, E10); bounce (f11 to f13, 0 in every

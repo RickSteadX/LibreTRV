@@ -9,7 +9,7 @@ use trove_content::tables::{
     DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, DamageParameters, EffectDetail, Prefab,
 };
 
-use super::{Application, Ask, Effect, EffectStore, Parts, Via, live};
+use super::{Application, Ask, Effect, EffectStore, Via};
 use crate::content::WorldContent;
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
@@ -93,10 +93,10 @@ impl EffectStore {
     }
 }
 
-impl Parts<'_> {
+impl Sim {
     /// The start of the damage over time `effect`, just added: its start hit waits to land.
     pub(super) fn start_damage(&mut self, effect: &Effect) {
-        self.store.hits.push(EffectHit {
+        self.effects.hits.push(EffectHit {
             effect: effect.id,
             prefab: effect.prefab.clone(),
             part: DotPart::Start,
@@ -109,10 +109,10 @@ impl Parts<'_> {
     /// land at a told end of a live holder; a dead holder's (FACT `FUN_14066a210`: skipped when
     /// its +0x58 is set) and a silent end give none.
     pub(super) fn end_damage(&mut self, effect: &Effect, told: bool) {
-        if !told || live(self.ents, self.players, effect.holder).is_none() {
+        if !told || !self.live(effect.holder) {
             return;
         }
-        self.store.hits.push(EffectHit {
+        self.effects.hits.push(EffectHit {
             effect: effect.id,
             prefab: effect.prefab.clone(),
             part: DotPart::End,
@@ -120,9 +120,7 @@ impl Parts<'_> {
             caster: effect.caster,
         });
     }
-}
 
-impl Sim {
     /// [`Sim::apply`] without landing what it queued: a hit's f16 during a landing, which lands
     /// the hits its effects queue itself, after the hit (`crate::instance`'s hit application).
     pub(crate) fn apply_queued(
@@ -139,13 +137,10 @@ impl Sim {
             source,
             item_cast: false,
         };
-        self.effect_parts()
-            .apply(ask, prefab, via, now, 0, &mut application);
+        self.apply_step(ask, prefab, via, now, 0, &mut application);
         application
     }
-}
 
-impl Parts<'_> {
     /// Queues the ticks each damage over time among `ids` owes at `now`: one for each point of its
     /// grid that `now` reached before its end, a live holder's, its grid moved on; one whose
     /// caster is missing ticks no more.
@@ -154,19 +149,17 @@ impl Parts<'_> {
         let mut moved = Vec::new();
         let mut stopped = Vec::new();
         for &id in ids {
-            let Some(effect) = self.store.get(id) else {
+            let Some(effect) = self.effects.get(id) else {
                 continue;
             };
             let Some(mut next) = effect.state.next_tick else {
                 continue;
             };
-            if next > now || live(self.ents, self.players, effect.holder).is_none() {
+            if next > now || !self.live(effect.holder) {
                 continue;
             }
-            let present = self
-                .players
-                .values()
-                .any(|player| player.entity == effect.caster)
+            // Its caster is a player or a mob of the instance.
+            let present = self.ents.session.contains_key(&effect.caster)
                 || self.ents.brain.contains_key(&effect.caster);
             let step = self
                 .content
@@ -194,31 +187,28 @@ impl Parts<'_> {
             moved.push((id, next));
         }
         for (id, next) in moved {
-            if let Some(effect) = self.store.effects.get_mut(&id) {
+            if let Some(effect) = self.effects.get_mut(id) {
                 effect.state.next_tick = Some(next);
             }
         }
         for id in stopped {
-            if let Some(effect) = self.store.effects.get_mut(&id) {
+            if let Some(effect) = self.effects.get_mut(id) {
                 debug!(holder = %effect.holder, effect = %id, prefab = %effect.prefab, "a damage over time's caster is missing: its ticks stop");
                 effect.state.next_tick = None;
             }
         }
-        self.store.hits.extend(due);
+        self.effects.hits.extend(due);
     }
-}
 
-impl Sim {
     /// The damage over time's part of the tick at `now`, after the effects' ends: the ticks each
-    /// held 0x138 owes ([`Parts::owe_ticks`]), then every hit waiting lands, in order, the ends'
+    /// held 0x138 owes ([`Sim::owe_ticks`]), then every hit waiting lands, in order, the ends'
     /// among them after the ticks their effects owed.
     pub(crate) fn tick_damage(&mut self, now: Instant) -> Landed {
-        let mut parts = self.effect_parts();
-        if parts.store.is_empty() && parts.store.hits.is_empty() {
+        if self.effects.is_empty() && self.effects.hits.is_empty() {
             return Landed::default();
         }
-        let held: Vec<EntityId> = parts.store.iter().map(|effect| effect.id).collect();
-        parts.owe_ticks(&held, now);
+        let held: Vec<EntityId> = self.effects.iter().map(|effect| effect.id).collect();
+        self.owe_ticks(&held, now);
         self.land_effect_hits(now)
     }
 }

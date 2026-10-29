@@ -64,7 +64,7 @@ use crate::wear::BlockTool;
 
 // docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
 mod hits;
-pub(crate) use hits::{Dealer, HitPath, Landed, Vitals, preferred_type};
+pub(crate) use hits::{Dealer, Hit, HitPath, Landed, Rolls, Vitals, preferred_type};
 // docs/ecs-plan.md step E5: what the cascade reads and writes, apart from the world's blocks.
 mod sim;
 pub(crate) use sim::Sim;
@@ -176,7 +176,8 @@ impl fmt::Debug for InstanceSetup {
     }
 }
 
-/// A player's health while it is in a world ([`crate::Registry::player_health`]).
+/// A player's health while it is in a world ([`crate::Registry::player_health`]), built from the
+/// player's vitals and its regeneration clock.
 ///
 /// The registry changes it with the hits it works out ([`crate::Registry::strike`] in a PvP world,
 /// a mob's swing in [`crate::Registry::tick`]) and with the regeneration of its tick
@@ -211,11 +212,16 @@ pub(crate) struct Player {
     pub(crate) class: ClassId,
     pub(crate) position: Position,
     pub(crate) rotation: Rotation,
-    pub(crate) health: Health,
+    /// When its health next comes back ([`Health::regen_at`]); its vitals are its entity's.
+    pub(crate) regen_at: Option<Instant>,
     /// Whether it receives map columns ([`crate::PlayerSeed::columns`]).
     pub(crate) columns: bool,
-    /// Its death, while it is dead ([`crate::combat`]).
+    /// Its death, while it is dead ([`crate::combat`]), which is exactly while its vitals are at 0:
+    /// `Sim::wound` begins it, a transfer carries it and only the respawn ends it.
     pub(crate) death: Option<Death>,
+    /// When the Shots of its last bullets arrived, at most
+    /// [`crate::ability_entities::SHOTS_PER_SPACING`], the oldest first.
+    pub(crate) last_fired: Vec<Instant>,
     /// Its progress in each class it has any in ([`crate::progress`]); a class without an entry
     /// is at [`Progress::START`].
     pub(crate) progress: BTreeMap<ClassId, Progress>,
@@ -250,11 +256,12 @@ impl Player {
         self.death.is_none() && !self.loading
     }
 
-    /// Its energy brought up to `now` for a check or a set: regenerated while its health is above
-    /// 0 (FACT, `FUN_1408c2810`), its clock stopped otherwise ([`crate::energy`]).
+    /// Its energy brought up to `now` for a check or a set: regenerated while it lives (FACT
+    /// `FUN_1408c2810`: while its health is above 0, which is while it lives), its clock stopped
+    /// otherwise ([`crate::energy`]).
     pub(crate) fn energy(&mut self, now: Instant) -> &mut Energy {
         let stats = self.energy_stats();
-        let alive = self.health.now > 0.0;
+        let alive = self.death.is_none();
         self.energy.regenerate(now, stats, alive);
         &mut self.energy
     }
@@ -302,97 +309,6 @@ pub(crate) struct Death {
 /// ([`crate::combat::StrikeOutcome::broken_chests`]).
 pub type BrokenChest = ([f32; 3], crate::worlds::Biome, u8);
 
-/// What a hit did to a player ([`wound`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Wounded {
-    /// It lives on.
-    Hurt,
-    /// It died.
-    Killed,
-    /// With deaths off, it was knocked out: whole again.
-    KnockedOut,
-}
-
-/// Takes `amount` of `player`'s health from it at `now` ([`crate::combat`]): its health before and
-/// after as the hit shows it, and what the hit did. A hit that would leave it below 1 kills it
-/// (its health is 0, its regeneration stops and its death begins), or with `deaths` off knocks it
-/// out (the hit shows 1 and it is whole again). Its regeneration starts `regen` after a hit.
-fn wound(
-    player: &mut Player,
-    amount: f64,
-    now: Instant,
-    deaths: bool,
-    regen: std::time::Duration,
-) -> (f64, f64, Wounded) {
-    let before = player.health.now;
-    let after = before - amount;
-    if after < 1.0 && !deaths {
-        player.health.now = player.health.max;
-        return (before, 1.0, Wounded::KnockedOut);
-    }
-    if after < 1.0 {
-        player.health.now = 0.0;
-        player.health.regen_at = None;
-        player.death = Some(Death {
-            at: now,
-            allowed: false,
-        });
-        return (before, 0.0, Wounded::Killed);
-    }
-    player.health.now = after;
-    if player.health.regen_at.is_none_or(|at| at <= now) {
-        player.health.regen_at = Some(now + regen);
-    }
-    (before, after, Wounded::Hurt)
-}
-
-/// What follows a [`WorldEvent::PlayerHurt`] of `player` hit from `from` by `killer`, as `wounded`
-/// says: its death, or its knockout to `spawn`.
-fn after_hurt(
-    wounded: Wounded,
-    player: &Player,
-    killer: EntityId,
-    from: [f32; 3],
-    spawn: Position,
-) -> Option<WorldEvent> {
-    match wounded {
-        Wounded::Hurt => None,
-        Wounded::Killed => Some(WorldEvent::PlayerDied {
-            victim: player.entity,
-            killer,
-            away: away(from, player.position.to_array()),
-        }),
-        Wounded::KnockedOut => Some(WorldEvent::Knockout {
-            victim: player.entity,
-            health: player.health.max,
-            spawn,
-        }),
-    }
-}
-
-/// `hurt`, then `died` (a death or a knockout) after it, to every player of `sessions`, in session
-/// order.
-fn tell(sessions: &[SessionId], hurt: WorldEvent, died: Option<WorldEvent>) -> Vec<Outgoing> {
-    sessions
-        .iter()
-        .flat_map(|&to| {
-            std::iter::once(Outgoing::new(to, hurt.clone()))
-                .chain(died.clone().map(|event| Outgoing::new(to, event)))
-        })
-        .collect()
-}
-
-/// The unit vector on the ground plane from `from` to `to`; +z when they stand on one spot.
-fn away(from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
-    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
-    let length = (dx * dx + dz * dz).sqrt();
-    if length < 1e-4 {
-        [0.0, 0.0, 1.0]
-    } else {
-        [dx / length, 0.0, dz / length]
-    }
-}
-
 impl Player {
     fn view(&self) -> PlayerView {
         PlayerView {
@@ -416,6 +332,8 @@ pub(crate) struct Arrival {
     pub(crate) entity: Option<EntityId>,
     /// Its health on arrival: full for a join, as it was for a transfer.
     pub(crate) health: Health,
+    /// Its death: none at a join, as it was for a transfer.
+    pub(crate) death: Option<Death>,
     /// Whether it receives map columns ([`crate::PlayerSeed::columns`]).
     pub(crate) columns: bool,
     /// Its progress in its classes ([`crate::PlayerSeed::progress`]).
@@ -1047,11 +965,6 @@ impl Instance {
         &mut self.use_outcomes
     }
 
-    /// The parts the effects read ([`Sim::effect_view`]).
-    pub(crate) fn effect_view(&self) -> crate::effects::View<'_> {
-        self.sim.effect_view()
-    }
-
     /// The registry's entity ids.
     pub(crate) fn ids(&self) -> &EntityIds {
         &self.sim.ids
@@ -1121,11 +1034,7 @@ impl Instance {
             // and the registry's own ids continue above it, so the two sources cannot collide.
             Some(entity) => {
                 if entity.0 < provisional::FIRST_ENTITY_ID
-                    || self
-                        .sim
-                        .players
-                        .values()
-                        .any(|player| player.entity == entity)
+                    || self.sim.ents.session.contains_key(&entity)
                 {
                     return Err(WorldError::EntityInUse { world, entity });
                 }
@@ -1140,7 +1049,8 @@ impl Instance {
         };
 
         // Its effects stayed in the world it left (crate::effects).
-        let (stats, health) = crate::effects::without_effects(arrival.stats, arrival.health);
+        let arriving = Vitals::arriving(&arrival.health);
+        let (stats, vitals) = crate::effects::without_effects(arrival.stats, arriving);
         let energy = Energy::full(EnergyStats::of(&stats));
         let player = Player {
             entity,
@@ -1149,9 +1059,10 @@ impl Instance {
             class: arrival.class,
             position: self.generator.spawn(),
             rotation: Rotation::default(),
-            health,
+            regen_at: arrival.health.regen_at,
             columns: arrival.columns,
-            death: None,
+            death: arrival.death,
+            last_fired: Vec::new(),
             progress: arrival.progress,
             inventory: arrival.inventory,
             stats,
@@ -1210,7 +1121,7 @@ impl Instance {
             "player joined"
         );
         let (account, at) = (player.account, player.position.to_array());
-        self.sim.players.insert(session, player);
+        self.sim.add_player(session, player, vitals);
         events.extend(self.explore(session, account, at, true));
         if arrival.columns && self.keeps_views() {
             let entry = self.entry_origins();
@@ -1232,7 +1143,7 @@ impl Instance {
 
     /// Removes a player and tells the others. `None` when the session is not here.
     pub(crate) fn remove_player(&mut self, session: SessionId) -> Option<(Player, Vec<Outgoing>)> {
-        let player = self.sim.players.remove(&session)?;
+        let player = self.sim.take_player(session)?;
         self.sim.drop_effects_of(player.entity);
         self.in_range.retain(|&(a, b)| a != session && b != session);
         self.views.close(session);
@@ -1716,12 +1627,7 @@ impl Instance {
             return None;
         }
         let open = sent.unwrap_or(self.is_open());
-        let joined = self
-            .sim
-            .players
-            .iter()
-            .find(|(_, player)| player.entity == entity)
-            .map(|(&session, _)| session);
+        let joined = self.sim.ents.session.get(&entity).copied();
         let Some(session) = joined else {
             self.views.record(entity, open);
             return Some((open, None));
@@ -2714,35 +2620,26 @@ impl Instance {
             .collect();
         trace!(session = %session, ?strike, ?at, ?near, "a strike's reach");
         // In a PvP world, the other living players the attacker sees are targets too.
-        let players: Vec<(SessionId, EntityId, [f32; 3])> = if self.sim.pvp {
+        let players: Vec<(EntityId, [f32; 3])> = if self.sim.pvp {
             self.sim
                 .players
                 .iter()
                 .filter(|&(&other, player)| {
                     other != session && player.death.is_none() && sees(player.entity)
                 })
-                .map(|(&other, player)| (other, player.entity, player.position.to_array()))
+                .map(|(_, player)| (player.entity, player.position.to_array()))
                 .collect()
         } else {
             Vec::new()
         };
-        let mobs_where = |hits: &dyn Fn([f32; 3]) -> bool| -> Vec<EntityId> {
-            mobs.iter()
-                .filter(|(_, position)| hits(*position))
-                .map(|(id, _)| *id)
-                .collect()
+        let within = |list: &[(EntityId, [f32; 3])], reaches: &dyn Fn([f32; 3]) -> bool| {
+            let reached = list.iter().filter(|(_, position)| reaches(*position));
+            reached.map(|(id, _)| *id).collect::<Vec<EntityId>>()
         };
-        let players_where = |hits: &dyn Fn([f32; 3]) -> bool| -> Vec<SessionId> {
-            players
-                .iter()
-                .filter(|(_, _, position)| hits(*position))
-                .map(|(other, _, _)| *other)
-                .collect()
-        };
-        let (hit, victims): (Vec<EntityId>, Vec<SessionId>) = match strike {
+        let (hit, victims): (Vec<EntityId>, Vec<EntityId>) = match strike {
             Strike::Swing { .. } | Strike::Ability | Strike::Melee { .. } => {
                 let reaches = |target: [f32; 3]| strike_reaches(&strike, at, target);
-                (mobs_where(&reaches), players_where(&reaches))
+                (within(&mobs, &reaches), within(&players, &reaches))
             }
             Strike::Shot { origin, direction } => {
                 let [dx, dy, dz] = [origin[0] - at[0], origin[1] - at[1], origin[2] - at[2]];
@@ -2751,26 +2648,13 @@ impl Instance {
                     return Ok(StrikeOutcome::default());
                 }
                 let mob = shot_hits(origin, direction, mobs.iter().copied());
-                let player = shot_hits(
-                    origin,
-                    direction,
-                    players
-                        .iter()
-                        .map(|(_, entity, position)| (*entity, *position)),
-                );
+                let player = shot_hits(origin, direction, players.iter().copied());
                 // A shot stops at the first target along its line.
-                let victim = |entity: EntityId| -> Vec<SessionId> {
-                    players
-                        .iter()
-                        .filter(|(_, target, _)| *target == entity)
-                        .map(|(other, _, _)| *other)
-                        .collect()
-                };
                 match (mob, player) {
                     (Some((to_mob, mob)), Some((to_player, _))) if to_mob <= to_player => {
                         (vec![mob], Vec::new())
                     }
-                    (_, Some((_, player))) => (Vec::new(), victim(player)),
+                    (_, Some((_, player))) => (Vec::new(), vec![player]),
                     (Some((_, mob)), None) => (vec![mob], Vec::new()),
                     (None, None) => (Vec::new(), Vec::new()),
                 }
@@ -2790,14 +2674,14 @@ impl Instance {
             preferred: preferred_type(&self.content, attacker_class),
             path: HitPath::Today,
         };
+        let blow = Hit {
+            dealer,
+            damage: *damage,
+            form: HitForm::Direct,
+        };
         for &mob in &hit {
             // Today's dealer deals every hit, so each lands.
-            let Some(landing) =
-                self.sim
-                    .hit_mob(mob, &dealer, damage, HitForm::Direct, now, &mut || {
-                        dice.unit()
-                    })
-            else {
+            let Some(landing) = self.sim.land(mob, &blow, now, Rolls::With(&mut *dice)) else {
                 continue;
             };
             kills += landing.kills;
@@ -2807,13 +2691,9 @@ impl Instance {
         // ten kills' worth), the engine's kills' rule too.
         events.extend(self.sim.kill_experience(session, kills));
         for &victim in &victims {
-            events.extend(
-                self.sim
-                    .hit_player(victim, &dealer, damage, HitForm::Direct, now, &mut || {
-                        dice.unit()
-                    })
-                    .unwrap_or_default(),
-            );
+            if let Some(landing) = self.sim.land(victim, &blow, now, Rolls::With(&mut *dice)) {
+                events.extend(landing.events);
+            }
         }
         // The dungeons' chests it reaches; a shot only when it met no mob or player first.
         let shot = match strike {
@@ -2909,8 +2789,8 @@ impl Instance {
     /// its respawn is allowed.
     pub(crate) fn respawn(&mut self, session: SessionId) -> Result<Vec<Outgoing>, RespawnRefusal> {
         let spawn = self.spawn();
-        let player = self
-            .sim
+        let sim = &mut self.sim;
+        let player = sim
             .players
             .get_mut(&session)
             .ok_or(RespawnRefusal::NotInWorld)?;
@@ -2919,12 +2799,18 @@ impl Instance {
             Some(death) if !death.allowed => return Err(RespawnRefusal::TooSoon),
             Some(_) => {}
         }
+        let vitals = sim
+            .ents
+            .vitals
+            .get_mut(&player.entity)
+            .ok_or(RespawnRefusal::NotInWorld)?;
         player.death = None;
-        player.health = Health::full(player.health.max);
+        player.regen_at = None;
+        *vitals = Vitals::full(vitals.max);
         player.position = spawn;
         let event = WorldEvent::PlayerRespawned {
             entity: player.entity,
-            health: player.health.max,
+            health: vitals.max,
             spawn,
         };
         debug!(player = %player.entity, "a dead player respawned at the spawn");
@@ -3240,15 +3126,12 @@ impl Sim {
                 swing.flat = (swing.flat as f32 * power) as i64;
             }
         }
-        let Some(victim) = self
-            .players
-            .iter()
-            .find(|(session, player)| player.entity == target && sessions.contains(session))
-            .filter(|(_, player)| player.in_play())
-            .map(|(&session, _)| session)
-        else {
+        let in_play = self.ents.session.get(&target).is_some_and(|session| {
+            sessions.contains(session) && self.players.get(session).is_some_and(Player::in_play)
+        });
+        if !in_play {
             return Vec::new();
-        };
+        }
         // docs/abilities-plan.md step 5: its hit's target side is `hits`', on today's path
         // (crate::combat).
         let dealer = Dealer {
@@ -3260,9 +3143,15 @@ impl Sim {
             preferred: PreferredType::Classless,
             path: HitPath::Today,
         };
+        let blow = Hit {
+            dealer,
+            damage: swing,
+            form: HitForm::Direct,
+        };
         // The mob's swing through the client's formula with its stats and the player's (seam 3):
         // a mob rolls no critical or double hit. Today's dealer deals every hit.
-        self.hit_player(victim, &dealer, &swing, HitForm::Direct, now, &mut || 1.0)
+        self.land(target, &blow, now, Rolls::Never)
+            .map(|landing| landing.events)
             .unwrap_or_default()
     }
 }
@@ -3276,21 +3165,24 @@ impl Instance {
     fn regenerate(&mut self, now: Instant) -> Vec<Outgoing> {
         let combat = self.content.data.tuning().combat;
         let mut healed = Vec::new();
-        for player in self.sim.players.values_mut() {
+        let sim = &mut self.sim;
+        for player in sim.players.values_mut() {
             player.energy(now);
             if player.death.is_some() {
                 continue;
             }
-            let health = &mut player.health;
-            if health.now >= health.max || health.regen_at.is_some_and(|at| at > now) {
+            let Some(vitals) = sim.ents.vitals.get_mut(&player.entity) else {
+                continue;
+            };
+            if vitals.now() >= vitals.max || player.regen_at.is_some_and(|at| at > now) {
                 continue;
             }
-            health.now = (health.now + health.max * combat.regen_share).min(health.max);
-            health.regen_at = Some(now + combat.regen_period);
+            let health = vitals.regen(combat.regen_share);
+            player.regen_at = Some(now + combat.regen_period);
             healed.push(WorldEvent::HealthRegenerated {
                 entity: player.entity,
-                health: health.now,
-                full: health.now >= health.max,
+                health,
+                full: health >= vitals.max,
             });
         }
         healed

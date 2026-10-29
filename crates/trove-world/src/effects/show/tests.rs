@@ -12,7 +12,7 @@ use trove_content::tables::{
 use trove_store::{Actor, Store, WorldId};
 
 use super::*;
-use crate::effects::{EffectMap, Via, apply};
+use crate::effects::{EffectMap, Via};
 use crate::mobs::sheet::FIRST_EFFECT_KEY;
 use crate::mobs::{MobAttack, MobSeed, firefly_attack};
 use crate::registry::Registry;
@@ -200,7 +200,10 @@ impl Rig {
     ) -> Vec<Outgoing> {
         let now = self.at(ms);
         let instance = self.registry.instance_mut(self.world).unwrap();
-        apply(instance, holder, caster, source, prefab, via, now).events
+        instance
+            .sim
+            .apply((holder, caster, source), prefab, via, now)
+            .events
     }
 }
 

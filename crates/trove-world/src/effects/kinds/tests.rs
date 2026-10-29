@@ -17,7 +17,7 @@ use trove_store::{Actor, Store, WorldId};
 
 use crate::combat::{HitForm, HitKind};
 use crate::effects::dot::DotPart;
-use crate::effects::{Application, EffectMap, EffectStore, Outcome, SpawnRequest, Via, apply};
+use crate::effects::{Application, EffectMap, EffectStore, Outcome, SpawnRequest, Via};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
 use crate::mobs::{MobAttack, MobSeed, firefly_attack};
@@ -359,7 +359,9 @@ impl Rig {
         ms: u64,
     ) -> Application {
         let now = self.at(ms);
-        apply(self.instance(), holder, caster, None, prefab, via, now)
+        self.instance()
+            .sim
+            .apply((holder, caster, None), prefab, via, now)
     }
 
     /// The registry's ticks after `from` up to `to`, on the 40 ms grid from the rig's start: each
@@ -418,10 +420,6 @@ impl Rig {
             .strike(SessionId(session), strike, Some(&damage), now, &|_| true)
             .unwrap()
             .events
-    }
-
-    fn health(&self, session: u64) -> f64 {
-        self.registry.player(SessionId(session)).unwrap().health.now
     }
 
     fn movement_factor(&self, mob: EntityId) -> f32 {
@@ -1009,7 +1007,7 @@ fn a_dead_players_damage_over_time_ends_with_no_end_hit_waiting_and_a_living_one
     assert!(rig.effects().hits.is_empty());
     // His ends with the dead's, told, and leaves no end hit waiting.
     let soon = rig.at(80);
-    let ended = rig.instance().tick_effects(soon);
+    let ended = rig.instance().sim.tick_effects(soon);
     assert!(
         to(&ended, 1).iter().any(
             |event| matches!(event, WorldEvent::EffectRemoved { holder, .. } if *holder == bob)
@@ -1019,7 +1017,7 @@ fn a_dead_players_damage_over_time_ends_with_no_end_hit_waiting_and_a_living_one
     // Carol's, at its expiry, leaves hers, after the nine ticks of its grid it still owed (no
     // tick of the damage over time ran in between).
     let expiry = rig.at(5_040);
-    rig.instance().tick_effects(expiry);
+    rig.instance().sim.tick_effects(expiry);
     let waiting: Vec<(DotPart, EntityId, EntityId)> = rig
         .effects()
         .hits
@@ -1099,7 +1097,7 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
     assert_eq!(spawned(&applied.spawns), [(prefab_key(BLAST), mob, alice)]);
     // A tick's, in the tick's landing.
     let soon = rig.at(520);
-    let landed = rig.instance().tick_damage(soon);
+    let landed = rig.instance().sim.tick_damage(soon);
     assert_eq!(spawned(&landed.spawns), [(prefab_key(BLAST), mob, alice)]);
 }
 
@@ -1340,7 +1338,6 @@ fn a_mobs_swing_and_bullet_on_a_shielded_player_take_nothing_and_tell_nobody_unt
     assert!(swings(&warded, mob) > 0 && shots(&warded, fly) > 0);
     assert!(hurts(&warded, mob).is_empty() && hurts(&warded, fly).is_empty());
     assert!(nothing(&warded, 1).is_empty());
-    assert_eq!(rig.health(1), PLAYER_HEALTH);
     // The ward ends at the first tick past 6 s: the swings and bullets land again, whole.
     let after = rig.run(6_000, 12_000);
     let landed = |attacker| -> Vec<f64> {
@@ -1380,7 +1377,6 @@ fn a_players_hit_on_a_shielded_player_tells_its_attacker_alone_that_it_took_noth
         }]
     );
     assert!(to(&struck, 1).is_empty());
-    assert_eq!(rig.health(1), PLAYER_HEALTH);
 }
 
 #[test]

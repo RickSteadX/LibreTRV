@@ -1,43 +1,42 @@
-//! The target's side of every hit on a mob or a player, and the effects' hits
-//! (docs/abilities-plan.md step 5; [`crate::combat`]).
+//! The target's side of every hit, and the effects' hits (docs/abilities-plan.md step 5;
+//! [`crate::combat`]).
 //!
-//! A strike's hits on mobs and, in a PvP world, on players, a mob's swing or bullet on a player, a
-//! damage over time's hits ([`crate::effects`]) and the hits of a player's bullets and of the
-//! ability entities ([`crate::ability_entities`]) all land here, each with its damage as its dealer
-//! deals it ([`Dealer::deals`], which the hit asks itself): the formula's two halves, then each
-//! landing (two on a double hit) through the target's shields ([`crate::effects`]), then its health
-//! and its events. The shields a landing used up go after the hit, with their removals. A hit its
-//! dealer deals nothing of lands nothing, and `Sim::hit_mob` and `Sim::hit_player` answer
-//! `None` for it.
+//! [`Sim::land`] lands one hit on anything with vitals, a mob or a player, and the target's kind
+//! picks the tail. Its callers are a strike, on mobs and in a PvP world on players; a mob's swing
+//! or bullet on a player; a damage over time's hits ([`crate::effects`]); and the hits of a
+//! player's bullets and of the ability entities ([`crate::ability_entities`]). [`Rolls`] says whose
+//! dice roll its critical and double hits: a strike rolls the registry's, the engine's hits the
+//! instance's own (ours: one per instance, as the deaths switch), a mob none.
 //!
-//! A dealer is on one of two paths ([`HitPath`]). On the engine's, an effect's hit and a bullet's
-//! or an explosion's, damage type 4 takes the dealer's class's
-//! ([`crate::combat::class_preferred`]), and a landing that takes nothing tells only the attacker's
-//! player ([`WorldEvent::NothingDealt`]) and leaves the target as it was, unprovoked. On today's, a
-//! strike's and a mob's swing or bullet, both stay as they were before step 5 (the plan's rule that
-//! every ability the engine does not run keeps today's path): type 4 as it is, and a landing of 0
-//! lands as a hit of 0, unless a shield took it to nothing.
+//! The damage is the dealer's ([`Dealer::deals`], which the hit asks itself): the formula's two
+//! halves, then each landing (two on a double hit) through the target's shields
+//! ([`crate::effects`]), then its health and its events. The shields a landing used up go after
+//! the hit, with their removals. A hit its dealer deals nothing of (type 4 without a class), or on
+//! a target that is neither kind (ours: an ability entity has no health here; E9's chest will land
+//! here), lands nothing: `land` answers `None`, and neither its f16 nor a spawn follows.
 //!
-//! An effect's hit takes its caster as its attacker: a player of the instance (its class's
-//! preferred type, [`HitKind::Ability`]) or one of its mobs until its removal (no class,
-//! [`HitKind::Mob`]). Every hit on a player reads the instance's deaths switch, which the
-//! registry sets on every instance (`Instance::set_deaths`). Its f16 is applied to the target
-//! after the hit (INFERRED: the order inside `FUN_1408bfb90` was not read), also when the hit took
-//! nothing, as a hit's ([`crate::effects::Via::Hit`], no source). What that apply leads to comes
-//! with the landing ([`Landed`]): its events, the hits of the damage over time it adds, landed
-//! after it, and the spawns a 0x11A among it asks for, which the landing's caller hands to
-//! `Instance::run_spawns`; its steps stay its own.
+//! A mob lives while its health is above 0, and every player present is told of each landing on
+//! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 kills it, or
+//! with the instance's deaths switch off (`Instance::set_deaths`) knocks it out, whole again.
+//! [`Sim::wound`] is the only maker of either, and every player is told, player by player, of the
+//! hurt and what followed it. A hurt starts the player's regeneration `combat.regen_period_ms` on,
+//! unless one is due sooner.
 //!
-//! The engine's hits, an effect's and a bullet's or an explosion's, land through
-//! `Sim::engine_hit`: on a mob of the instance through `Sim::hit_mob`, on a player
-//! through `Sim::hit_player`, rolling the instance's own dice (ours: one per instance, as the
-//! deaths switch; they land at its tick or in a chain of its, outside a strike, which rolls the
-//! registry's). A bullet's or an explosion's dealer is its caster's `Sim::dealer` as a shot's
-//! (`Dealer { kind: HitKind::Shot, ..dealer }`, so that troved writes the projectile form
-//! (0, P, P, 0) and not an ability's; [`crate::ability_entities`]), in [`HitForm::Direct`]. A hit
-//! on a target that is neither a player nor a mob of the instance lands nothing (ours: an ability
-//! entity has no health here), and neither does a hit its dealer deals nothing of: `engine_hit`
-//! answers `None` for both, and neither applies its f16 nor spawns.
+//! A dealer is on one of two paths ([`HitPath`]). On the engine's, damage type 4 takes the dealer's
+//! class's ([`crate::combat::class_preferred`]), and a landing that takes nothing tells only the
+//! dealer's player ([`WorldEvent::NothingDealt`]) and leaves the target as it was, unprovoked. On
+//! today's, a strike's and a mob's swing or bullet, both stay as they were before step 5: type 4
+//! as it is, and a landing of 0 lands as a hit of 0, unless a shield took it to nothing.
+//!
+//! An engine hit's dealer is [`Sim::dealer_of`]'s: its caster, a player of the instance (its
+//! class's type, [`HitKind::Ability`]) or one of its mobs until its removal ([`HitKind::Mob`]),
+//! as [`HitKind::Shot`] for a bullet's or an explosion's (troved writes the projectile form). A
+//! caster that is neither deals an ability entity's hit with the stats the entity inherited.
+//!
+//! Its f16 is applied to the target after the hit (INFERRED: the order inside `FUN_1408bfb90` was
+//! not read), also when the hit took nothing, as a hit's ([`crate::effects::Via::Hit`], no
+//! source). What that leads to comes with the landing ([`Landed`]): its events, the damage over
+//! time's hits, landed after it, and the spawns for `Instance::run_spawns`.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -45,14 +44,16 @@ use std::time::Instant;
 use tracing::debug;
 use trove_content::tables::DamageInfo;
 
-use super::{Sim, Wounded, after_hurt, tell, wound};
+use super::{Death, Health, Sim};
+use crate::ability_entities::root_of;
 use crate::class::ClassId;
 use crate::combat::{
-    CombatStats, HitForm, HitKind, PreferredType, class_preferred, damage_dealt, damage_taken,
+    CombatStats, Dice, HitForm, HitKind, PreferredType, class_preferred, damage_dealt, damage_taken,
 };
 use crate::content::WorldContent;
 use crate::effects::{EFFECT_HIT_FLAG, EffectHit, Incoming, MAX_EFFECT_HITS, SpawnRequest, Via};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::mobs::base_stats;
 
 /// The preferred damage type of `class`, its class prefab's f18 ([`class_preferred`]):
 /// [`PreferredType::Unknown`] where the content holds no gear table for it, or the table no f18.
@@ -76,12 +77,13 @@ pub(crate) enum HitPath {
     Engine,
 }
 
-/// Who deals a hit, as its target's side reads it ([`Sim::dealer`]).
+/// Who deals a hit, as its target's side reads it ([`Sim::dealer_of`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Dealer {
     /// Its entity, the attacker the events name.
     pub(crate) entity: EntityId,
-    /// Its player's session, which a landing that took nothing tells; `None` for a mob.
+    /// Its player's session, which a landing that took nothing tells; `None` for a mob, or a
+    /// caster that is neither.
     pub(crate) session: Option<SessionId>,
     /// Its stats.
     pub(crate) stats: CombatStats,
@@ -96,10 +98,9 @@ pub(crate) struct Dealer {
 }
 
 impl Dealer {
-    /// `info` as this dealer deals it (module docs), which `Sim::hit_mob` and
-    /// `Sim::hit_player` ask: on the engine's path damage type 4 resolved to its class's
-    /// ([`class_preferred`]), `None` for a type-4 hit without a class, which lands nothing at all;
-    /// on today's, `info` as it is.
+    /// `info` as this dealer deals it (module docs), which [`Sim::land`] asks: on the engine's
+    /// path damage type 4 resolved to its class's ([`class_preferred`]), `None` for a type-4 hit
+    /// without a class, which lands nothing at all; on today's, `info` as it is.
     fn deals(&self, info: &DamageInfo) -> Option<DamageInfo> {
         let dealt = self.resolves(info);
         if dealt.is_none() {
@@ -144,9 +145,16 @@ impl Landed {
     }
 }
 
+/// The least health a mob lives at: anything above 0 ([`Vitals::lower`]).
+const MOB_LEAST: f64 = 0.0;
+/// The least health a player lives at: a hit that leaves it below 1 kills it or knocks it out.
+const PLAYER_LEAST: f64 = 1.0;
+
 /// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
-/// above 0. `now` is private to this module and `heal` only raises it to `max`, so the death tail
-/// (`Sim::mob_dies`) alone writes 0.
+/// above 0. `now` is written only here: a birth sets it (`full`, `arriving`), a hit lowers it, the
+/// two death tails (`Sim::mob_dies`, `Sim::wound`) write 0, a knockout and a respawn make it the
+/// most, `heal` and `regen` raise it and `follow` clamps it. `max` is written by the birth,
+/// `follow` and the respawn alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vitals {
     now: f64,
@@ -156,8 +164,21 @@ pub(crate) struct Vitals {
 impl Vitals {
     /// Whole: `max` now.
     pub(crate) fn full(max: f64) -> Self {
-        debug_assert!(max > 0.0, "born dead: {max}");
+        debug_assert!(max > 0.0, "born dead");
         Self { now: max, max }
+    }
+
+    /// As a player arrives: its health as it left its last world (0 when it arrives dead), or
+    /// full at a join.
+    pub(crate) fn arriving(health: &Health) -> Self {
+        debug_assert!(
+            health.max > 0.0 && (0.0..=health.max).contains(&health.now),
+            "arrives outside 0 to its most"
+        );
+        Self {
+            now: health.now,
+            max: health.max,
+        }
     }
 
     /// Its health now.
@@ -170,11 +191,29 @@ impl Vitals {
         self.now > 0.0
     }
 
-    /// `amount` (none below 0) off `now`: what is left, `None` for a killing hit, which leaves
-    /// `now` to the death tail.
-    fn lower(&mut self, amount: f64) -> Option<f64> {
-        let left = (self.now - amount.max(0.0)).max(0.0);
-        (left > 0.0).then(|| {
+    /// Its most follows `max`, stat 2 of a sheet, and `now` stays within it. A `max` that is not
+    /// finite and above 0 changes nothing (a restat's rule and the effects', which were one).
+    pub(crate) fn follow(&mut self, max: f64) {
+        if max.is_finite() && max > 0.0 {
+            self.max = max;
+            self.now = self.now.min(max);
+        }
+    }
+
+    /// Raises `now` by `share` of its most, up to it: a player's regeneration. Only while it lives.
+    pub(crate) fn regen(&mut self, share: f64) -> f64 {
+        debug_assert!(self.alive());
+        self.now = (self.now + self.max * share).min(self.max);
+        debug_assert!(self.alive(), "regenerated to 0 or less");
+        self.now
+    }
+
+    /// `amount` (none below 0) off `now`: what is left while it lives, which is above 0 and at
+    /// least `least` ([`MOB_LEAST`], [`PLAYER_LEAST`]). `None` for a hit that would leave less:
+    /// `now` is then the death tail's to write.
+    fn lower(&mut self, amount: f64, least: f64) -> Option<f64> {
+        let left = self.now - amount.max(0.0);
+        (left > 0.0 && left >= least).then(|| {
             self.now = left;
             left
         })
@@ -189,49 +228,138 @@ impl Vitals {
     }
 }
 
-/// What a hit did to a mob.
+/// One hit as its target's side reads it ([`Sim::land`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hit {
+    /// Who deals it.
+    pub(crate) dealer: Dealer,
+    /// What it deals, before its dealer's rules ([`Dealer::deals`]).
+    pub(crate) damage: DamageInfo,
+    /// Its form in the events.
+    pub(crate) form: HitForm,
+}
+
+/// Whose dice a hit's critical and double rolls come from (module docs).
+pub(crate) enum Rolls<'a> {
+    /// These: a strike's, the registry's.
+    With(&'a mut Dice),
+    /// The instance's own ([`Sim::dice`]): the engine's hits.
+    Own,
+    /// None, every roll 1.0: a mob's swing or bullet.
+    Never,
+}
+
+impl Rolls<'_> {
+    /// One roll: from its dice, from `own` (the instance's), or 1.0.
+    fn unit(&mut self, own: &mut Dice) -> f32 {
+        match self {
+            Self::With(dice) => dice.unit(),
+            Self::Own => own.unit(),
+            Self::Never => 1.0,
+        }
+    }
+}
+
+/// What one hit did ([`Sim::land`]).
 #[derive(Debug, Default)]
-pub(crate) struct MobLanding {
-    /// What every player present, and the attacker's player for what took nothing, is told.
+pub(crate) struct Landing {
+    /// What every player present, and the dealer's player for what took nothing, is told.
     pub(crate) events: Vec<Outgoing>,
     /// The kills it made, a boss's counting as tuning.yaml's `xp.boss_kill_share`.
     pub(crate) kills: u32,
 }
 
+/// What every landing of one hit shares.
+struct Struck<'h> {
+    target: EntityId,
+    hit: &'h Hit,
+    critical: bool,
+    /// The target's feet as the hit came.
+    feet: [f32; 3],
+    /// Every player present as the hit came, in session order.
+    sessions: Vec<SessionId>,
+    /// When it came.
+    now: Instant,
+}
+
+/// What a hit did to a player ([`Sim::wound`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wounded {
+    /// It lives on.
+    Hurt,
+    /// It died.
+    Killed,
+    /// With deaths off, it was knocked out: whole again.
+    KnockedOut,
+}
+
+/// `hurt`, then `died` (a death or a knockout) after it, to every player of `sessions`, in session
+/// order.
+fn tell(sessions: &[SessionId], hurt: WorldEvent, died: Option<WorldEvent>) -> Vec<Outgoing> {
+    sessions
+        .iter()
+        .flat_map(|&to| {
+            std::iter::once(Outgoing::new(to, hurt.clone()))
+                .chain(died.clone().map(|event| Outgoing::new(to, event)))
+        })
+        .collect()
+}
+
+/// The unit vector on the ground plane from `from` to `to`; +z when they stand on one spot.
+fn away(from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let length = (dx * dx + dz * dz).sqrt();
+    if length < 1e-4 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [dx / length, 0.0, dz / length]
+    }
+}
+
 impl Sim {
-    /// The dealer of an engine's hit whose attacker is `caster` at `now`: an effect's caster, and
-    /// the caster of a bullet or an ability entity ([`crate::ability_entities`], which sets
-    /// [`HitKind::Shot`]). A player of the instance, with its class's preferred type and
-    /// [`HitKind::Ability`], or one of its mobs until its removal, without a class and with
-    /// [`HitKind::Mob`]; `None` for one that is missing.
-    pub(crate) fn dealer(&self, caster: EntityId, now: Instant) -> Option<Dealer> {
-        if let Some((&session, player)) = self
-            .players
-            .iter()
-            .find(|(_, player)| player.entity == caster)
-        {
+    /// The dealer of an engine's hit by `caster` at `now`, through `by`, the ability entity whose
+    /// hit it is, if any (module docs): a player's or a mob's of the instance, dead or not, a
+    /// shot's through an entity. Else, through an entity only: `by`'s inherited stats (a mob's
+    /// neutral ones without), type 4 from its chain's player (FACT `FUN_140931d80`; ours further
+    /// back) and no player to tell. `None` skips an effect's hit whose caster is neither.
+    pub(crate) fn dealer_of(
+        &self,
+        caster: EntityId,
+        by: Option<EntityId>,
+        now: Instant,
+    ) -> Option<Dealer> {
+        if let Some(stats) = self.combat_stats(caster) {
+            let player = self.player_of(caster);
+            let (own, preferred) = match player {
+                Some((_, player)) => (
+                    HitKind::Ability,
+                    preferred_type(&self.content, player.class),
+                ),
+                None => (HitKind::Mob, PreferredType::Classless),
+            };
             return Some(Dealer {
                 entity: caster,
-                session: Some(session),
-                stats: CombatStats::of(&player.stats),
-                at: Some(player.position.to_array()),
-                kind: HitKind::Ability,
-                preferred: preferred_type(&self.content, player.class),
+                session: player.map(|(session, _)| session),
+                stats,
+                at: self.at(caster, now),
+                kind: if by.is_some() { HitKind::Shot } else { own },
+                preferred,
                 path: HitPath::Engine,
             });
         }
-        let (mind, &stats) = self
-            .ents
-            .brain
-            .get(&caster)
-            .zip(self.ents.stats.get(&caster))?;
+        let by = by?;
+        let preferred = self
+            .player_of(root_of(&self.ents, caster))
+            .map_or(PreferredType::Classless, |(_, player)| {
+                preferred_type(&self.content, player.class)
+            });
         Some(Dealer {
             entity: caster,
             session: None,
-            stats,
-            at: Some(mind.ai.position(now)),
-            kind: HitKind::Mob,
-            preferred: PreferredType::Classless,
+            stats: self.ents.stats.get(&by).copied().unwrap_or_else(base_stats),
+            at: self.at(caster, now).or_else(|| self.at(by, now)),
+            kind: HitKind::Shot,
+            preferred,
             path: HitPath::Engine,
         })
     }
@@ -254,94 +382,123 @@ impl Sim {
             .collect()
     }
 
-    /// `dealer`'s hit of `damage`, as it deals it ([`Dealer::deals`]), on the mob `target` at
-    /// `now`, in the form `form`, its rolls from `roll` (module docs): it loses health, chases the
-    /// attacker or dies, every player present told; a dead mob takes nothing. `None` when its
-    /// dealer deals nothing of it, which lands nothing.
-    pub(crate) fn hit_mob(
+    /// `hit` on `target` at `now`, its rolls from `rolls` (module docs). It lands on a mob by its
+    /// id or a player by its session (E9: anything with vitals), and the kind picks the tail. A
+    /// dead target takes nothing. `None` for a target that is neither, or for a hit its dealer
+    /// deals nothing of; either lands nothing, f16 and spawns included.
+    pub(crate) fn land(
         &mut self,
         target: EntityId,
-        dealer: &Dealer,
-        damage: &DamageInfo,
-        form: HitForm,
+        hit: &Hit,
         now: Instant,
-        roll: &mut dyn FnMut() -> f32,
-    ) -> Option<MobLanding> {
-        let damage = &dealer.deals(damage)?;
-        let mut landing = MobLanding::default();
-        if self.ents.dead(target) {
-            return Some(landing);
-        }
-        let ents = &self.ents;
-        let (Some(mind), Some(vitals), Some(&target_stats)) = (
-            ents.brain.get(&target),
-            ents.vitals.get(&target),
-            ents.stats.get(&target),
-        ) else {
+        mut rolls: Rolls<'_>,
+    ) -> Option<Landing> {
+        // A mob first, as the engine's hits always asked (`None` below means a mob); else a player
+        // by its session; anything else lands nothing. E9: a thing with vitals lands here too.
+        let player = if self.ents.brain.contains_key(&target) {
+            None
+        } else {
+            Some(*self.ents.session.get(&target)?)
+        };
+        let dealer = &hit.dealer;
+        let damage = &dealer.deals(&hit.damage)?;
+        let mut landing = Landing::default();
+        let max = match self.ents.vitals.get(&target) {
+            Some(vitals) if vitals.alive() => vitals.max,
+            _ => return Some(landing),
+        };
+        let (Some(stats), Some(feet)) = (self.combat_stats(target), self.at(target, now)) else {
             return Some(landing);
         };
-        let (at, max) = (mind.ai.position(now), vitals.max);
-        let sessions: Vec<SessionId> = self.players.keys().copied().collect();
-        // The hit through the client's formula with the attacker's stats and the mob's (seam 3).
+        // The hit through the client's formula with the dealer's stats and the target's (seam 3).
+        let attacker = Some(&dealer.stats);
         #[allow(clippy::cast_possible_truncation)]
-        let dealt = damage_dealt(Some(&dealer.stats), damage, max as i64, roll);
-        let amount = damage_taken(&dealt, Some(&dealer.stats), Some(&target_stats));
+        let dealt = damage_dealt(attacker, damage, max as i64, &mut || {
+            rolls.unit(&mut self.dice)
+        });
+        let amount = damage_taken(&dealt, attacker, Some(&stats));
+        let sessions = self.players.keys().copied().collect();
+        let struck = Struck {
+            target,
+            hit,
+            critical: dealt.critical,
+            feet,
+            sessions,
+            now,
+        };
         let mut spent = Vec::new();
         for _ in 0..if dealt.double { 2 } else { 1 } {
-            let incoming = Incoming::of(damage, amount, dealer.at, at, max);
+            let incoming = Incoming::of(damage, amount, dealer.at, feet, max);
             let shielded = self.effects.shield(&self.content, target, &incoming);
             spent.extend(shielded.spent);
             if dealer.took_nothing(amount, shielded.amount) {
                 landing.events.extend(Self::nothing_dealt(dealer, target));
                 continue;
             }
+            // A guard: a landing that kills ends the hit itself, and neither tail may lower a dead
+            // target (`wound` would begin a second death).
+            if self.ents.dead(target) {
+                break;
+            }
             #[allow(clippy::cast_precision_loss)]
             let amount = shielded.amount as f64;
-            let Some(mind) = self.ents.brain.get_mut(&target) else {
-                break;
+            let ended = match player {
+                Some(session) => self.player_hurt(session, &struck, amount, &mut landing),
+                None => self.mob_hurt(&struck, amount, &mut landing),
             };
-            let was_moving = mind.ai.moving();
-            let found = self.ents.vitals.get_mut(&target);
-            let Some(vitals) = found.filter(|vitals| vitals.alive()) else {
-                break;
-            };
-            let (health_after, died, provoked) = match vitals.lower(amount) {
-                Some(left) => (left, false, mind.ai.provoke(dealer.entity, now)),
-                None => {
-                    landing.kills += self.mob_dies(target, now);
-                    (0.0, true, false)
-                }
-            };
-            // The mind again: `mob_dies` took the whole sim.
-            let Some(mind) = self.ents.brain.get_mut(&target) else {
-                break;
-            };
-            // A mob that dies stops where it fell rather than slide on until its removal.
-            let stopped = (died && was_moving).then(|| mind.ai.position(now));
-            let mut event = WorldEvent::MobHit {
-                mob: target,
-                attacker: dealer.entity,
-                kind: dealer.kind,
-                health_after,
-                died,
-                provoked,
-                amount,
-                critical: dealt.critical,
-                yaw: mind.ai.yaw(),
-                stopped,
-                form,
-            };
-            // A provoking hit takes the walking slow off its sheet (crate::mobs::sheet).
-            mind.sheet.follow(&mut event);
-            landing
-                .events
-                .extend(sessions.iter().map(|&to| Outgoing::new(to, event.clone())));
-            if died {
+            if ended {
                 break;
             }
         }
         landing.events.extend(self.end_spent_shields(spent));
         Some(landing)
+    }
+
+    /// A landing of `amount` of `struck` on its mob, every player present told: it loses health
+    /// and chases the dealer, or dies ([`Sim::mob_dies`]). Whether the hit ends there.
+    fn mob_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
+        let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
+        let Some(mind) = self.ents.brain.get_mut(&target) else {
+            return true;
+        };
+        let was_moving = mind.ai.moving();
+        let Some(vitals) = self.ents.vitals.get_mut(&target) else {
+            return true;
+        };
+        let (health_after, died, provoked) = match vitals.lower(amount, MOB_LEAST) {
+            Some(left) => (left, false, mind.ai.provoke(dealer.entity, now)),
+            None => {
+                out.kills += self.mob_dies(target, now);
+                (0.0, true, false)
+            }
+        };
+        // The mind again: `mob_dies` took the whole sim.
+        let Some(mind) = self.ents.brain.get_mut(&target) else {
+            return true;
+        };
+        // A mob that dies stops where it fell rather than slide on until its removal.
+        let stopped = (died && was_moving).then(|| mind.ai.position(now));
+        let mut event = WorldEvent::MobHit {
+            mob: target,
+            attacker: dealer.entity,
+            kind: dealer.kind,
+            health_after,
+            died,
+            provoked,
+            amount,
+            critical: struck.critical,
+            yaw: mind.ai.yaw(),
+            stopped,
+            form: struck.hit.form,
+        };
+        // A provoking hit takes the walking slow off its sheet (crate::mobs::sheet).
+        mind.sheet.follow(&mut event);
+        let told = struck
+            .sessions
+            .iter()
+            .map(|&to| Outgoing::new(to, event.clone()));
+        out.events.extend(told);
+        died
     }
 
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
@@ -363,83 +520,97 @@ impl Sim {
         }
     }
 
-    /// `dealer`'s hit of `damage`, as it deals it ([`Dealer::deals`]), on the player of `victim`
-    /// at `now`, in the form `form`, its rolls from `roll` (module docs): it loses health, and a
-    /// hit that would leave it below 1 kills it, or with the instance's deaths switch off knocks it
-    /// out; every player present is told. A dead player takes nothing. `None` when its dealer
-    /// deals nothing of it, which lands nothing.
-    pub(crate) fn hit_player(
+    /// A landing of `amount` of `struck` on the player of `session`, every player present told:
+    /// it loses health ([`Sim::wound`]), and a death or a knockout follows ([`Sim::fell`]).
+    /// Whether the hit ends there.
+    fn player_hurt(
         &mut self,
-        victim: SessionId,
-        dealer: &Dealer,
-        damage: &DamageInfo,
-        form: HitForm,
-        now: Instant,
-        roll: &mut dyn FnMut() -> f32,
-    ) -> Option<Vec<Outgoing>> {
-        let damage = &dealer.deals(damage)?;
-        let (spawn, deaths) = (self.spawn, self.deaths);
-        let Some(player) = self
-            .players
-            .get(&victim)
-            .filter(|player| player.death.is_none())
-        else {
-            return Some(Vec::new());
+        session: SessionId,
+        struck: &Struck<'_>,
+        amount: f64,
+        out: &mut Landing,
+    ) -> bool {
+        let dealer = &struck.hit.dealer;
+        let Some((before, after, wounded)) = self.wound(session, amount, struck.now) else {
+            return true;
         };
-        let target_stats = CombatStats::of(&player.stats);
-        let (entity, at, max) = (player.entity, player.position.to_array(), player.health.max);
-        let sessions: Vec<SessionId> = self.players.keys().copied().collect();
-        let regen = self.content.data.tuning().combat.regen_period;
-        #[allow(clippy::cast_possible_truncation)]
-        let dealt = damage_dealt(Some(&dealer.stats), damage, max as i64, roll);
-        let amount = damage_taken(&dealt, Some(&dealer.stats), Some(&target_stats));
-        let mut told = Vec::new();
-        let mut spent = Vec::new();
-        for _ in 0..if dealt.double { 2 } else { 1 } {
-            let incoming = Incoming::of(damage, amount, dealer.at, at, max);
-            let shielded = self.effects.shield(&self.content, entity, &incoming);
-            spent.extend(shielded.spent);
-            if dealer.took_nothing(amount, shielded.amount) {
-                told.extend(Self::nothing_dealt(dealer, entity));
-                continue;
-            }
-            let Some(player) = self
-                .players
-                .get_mut(&victim)
-                .filter(|player| player.death.is_none())
-            else {
-                break;
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let (before, after, wounded) =
-                wound(player, shielded.amount as f64, now, deaths, regen);
-            if wounded != Wounded::Hurt && dealer.kind != HitKind::Mob {
-                debug!(attacker = %dealer.entity, victim = %entity, ?wounded, "a player's hit to 0");
-            }
-            let hurt = WorldEvent::PlayerHurt {
-                victim: entity,
-                attacker: dealer.entity,
-                kind: dealer.kind,
-                health_after: after,
-                amount: before - after,
-                critical: dealt.critical,
-                killed: wounded == Wounded::Killed,
-                form,
-            };
-            let died = after_hurt(
-                wounded,
-                player,
-                dealer.entity,
-                dealer.at.unwrap_or(at),
-                spawn,
-            );
-            told.extend(tell(&sessions, hurt, died));
-            if wounded != Wounded::Hurt {
-                break;
-            }
+        if wounded != Wounded::Hurt && dealer.kind != HitKind::Mob {
+            debug!(attacker = %dealer.entity, victim = %struck.target, ?wounded, "a player's hit to 0");
         }
-        told.extend(self.end_spent_shields(spent));
-        Some(told)
+        let hurt = WorldEvent::PlayerHurt {
+            victim: struck.target,
+            attacker: dealer.entity,
+            kind: dealer.kind,
+            health_after: after,
+            amount: before - after,
+            critical: struck.critical,
+            killed: wounded == Wounded::Killed,
+            form: struck.hit.form,
+        };
+        let from = dealer.at.unwrap_or(struck.feet);
+        let died = self.fell(wounded, session, dealer.entity, from);
+        out.events.extend(tell(&struck.sessions, hurt, died));
+        wounded != Wounded::Hurt
+    }
+
+    /// `amount` off the player of `session` at `now` ([`crate::combat`]): its health before and
+    /// after as the hit shows it, and what the hit did. It is the only maker of a player's death
+    /// and knockout. Below 1 it dies (0, its regeneration stopped, its death begun), or with the
+    /// deaths switch off it is knocked out, whole again and shown at 1. A hurt starts its
+    /// regeneration `combat.regen_period_ms` on, unless one is due sooner. `None` for one not here.
+    fn wound(
+        &mut self,
+        session: SessionId,
+        amount: f64,
+        now: Instant,
+    ) -> Option<(f64, f64, Wounded)> {
+        let regen = self.content.data.tuning().combat.regen_period;
+        let deaths = self.deaths;
+        let player = self.players.get_mut(&session)?;
+        let vitals = self.ents.vitals.get_mut(&player.entity)?;
+        let before = vitals.now;
+        if let Some(after) = vitals.lower(amount, PLAYER_LEAST) {
+            if player.regen_at.is_none_or(|at| at <= now) {
+                player.regen_at = Some(now + regen);
+            }
+            return Some((before, after, Wounded::Hurt));
+        }
+        if !deaths {
+            vitals.now = vitals.max;
+            return Some((before, 1.0, Wounded::KnockedOut));
+        }
+        vitals.now = 0.0;
+        player.regen_at = None;
+        player.death = Some(Death {
+            at: now,
+            allowed: false,
+        });
+        Some((before, 0.0, Wounded::Killed))
+    }
+
+    /// What follows a hurt of the player of `session` by `killer` from `from`, as `wounded` says:
+    /// its death, or its knockout to the spawn.
+    fn fell(
+        &self,
+        wounded: Wounded,
+        session: SessionId,
+        killer: EntityId,
+        from: [f32; 3],
+    ) -> Option<WorldEvent> {
+        let player = self.players.get(&session)?;
+        match wounded {
+            Wounded::Hurt => None,
+            Wounded::Killed => Some(WorldEvent::PlayerDied {
+                victim: player.entity,
+                killer,
+                away: away(from, player.position.to_array()),
+            }),
+            Wounded::KnockedOut => Some(WorldEvent::Knockout {
+                victim: player.entity,
+                health: self.ents.vitals.get(&player.entity)?.max,
+                spawn: self.spawn,
+            }),
+        }
     }
 
     /// The kill experience of `kills` for the player of `session` (as a strike's, ours: × (1 +
@@ -476,37 +647,6 @@ impl Sim {
         })
     }
 
-    /// `dealer`'s engine hit of `damage` on `target` at `now`, in the form `form`, rolling the
-    /// instance's own dice (module docs): on a mob of the instance [`Sim::hit_mob`]'s, its
-    /// events and its kills, on a player [`Sim::hit_player`]'s events and no kill. `None` when
-    /// its dealer deals nothing of it, or `target` is neither, which lands nothing.
-    pub(crate) fn engine_hit(
-        &mut self,
-        target: EntityId,
-        dealer: &Dealer,
-        damage: &DamageInfo,
-        form: HitForm,
-        now: Instant,
-    ) -> Option<(Vec<Outgoing>, u32)> {
-        let mut dice = std::mem::take(&mut self.dice);
-        let landed = if self.ents.brain.contains_key(&target) {
-            self.hit_mob(target, dealer, damage, form, now, &mut || dice.unit())
-                .map(|landing| (landing.events, landing.kills))
-        } else if let Some(victim) = self
-            .players
-            .iter()
-            .find(|(_, player)| player.entity == target)
-            .map(|(&session, _)| session)
-        {
-            self.hit_player(victim, dealer, damage, form, now, &mut || dice.unit())
-                .map(|told| (told, 0))
-        } else {
-            None
-        };
-        self.dice = dice;
-        landed
-    }
-
     /// Lands every effect hit waiting in the store at `now`, in order, those their landings queue
     /// after them, at most [`MAX_EFFECT_HITS`] (module docs): what the players are told and the
     /// spawns their f16 asked for.
@@ -541,7 +681,7 @@ impl Sim {
         let Some(params) = hit.params(&content) else {
             return landed;
         };
-        let Some(dealer) = self.dealer(hit.caster, now) else {
+        let Some(dealer) = self.dealer_of(hit.caster, None, now) else {
             debug!(effect = %hit.effect, part = ?hit.part, "an effect's hit without its caster; skipped");
             return landed;
         };
@@ -553,12 +693,19 @@ impl Sim {
             names_attacker: hit.caster == hit.holder,
             flags: info.flags,
         };
-        let Some((told, kills)) = self.engine_hit(hit.holder, &dealer, &info, form, now) else {
+        let blow = Hit {
+            dealer,
+            damage: info,
+            form,
+        };
+        let Some(landing) = self.land(hit.holder, &blow, now, Rolls::Own) else {
             return landed;
         };
-        landed.events.extend(told);
+        landed.events.extend(landing.events);
         if let Some(session) = dealer.session {
-            landed.events.extend(self.kill_experience(session, kills));
+            landed
+                .events
+                .extend(self.kill_experience(session, landing.kills));
         }
         if !params.on_hit.is_empty() {
             let who = (hit.holder, hit.caster, None);

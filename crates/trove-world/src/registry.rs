@@ -814,7 +814,7 @@ impl Registry {
     /// registry changes it ([`Registry::strike`], [`Registry::tick`]).
     pub fn player_health(&self, session: SessionId) -> Option<Health> {
         let (_, instance) = self.located(session).ok()?;
-        instance.player_state(session).map(|player| player.health)
+        instance.sim.health(session)
     }
 
     /// The entity id the placed object `id` of `world` is shown with ([`ObjectView::entity`]): the
@@ -1516,6 +1516,7 @@ impl Registry {
                 class,
                 entity: seed.entity,
                 health: Health::full(max_health),
+                death: None,
                 columns: seed.columns,
                 progress: seed.progress,
                 inventory,
@@ -2483,7 +2484,8 @@ impl Registry {
     }
 
     /// Carries out a decision in one step for the same session: leaves the old world (with its
-    /// saves, as [`Registry::leave`]) and joins the new one with the same class, name and health.
+    /// saves, as [`Registry::leave`]) and joins the new one with the same class, name, health and
+    /// death.
     pub fn transfer(
         &mut self,
         store: &mut Store,
@@ -2511,11 +2513,14 @@ impl Registry {
         // removed before the stats carry over; the old world's players see the player go, so the
         // stats change is not sent.
         let _ = self.drop_interaction(session);
-        let player = self
-            .located(session)?
-            .1
+        let (_, instance) = self.located(session)?;
+        let player = instance
             .player_state(session)
             .cloned()
+            .ok_or(WorldError::UnknownSession(session))?;
+        let health = instance
+            .sim
+            .health(session)
             .ok_or(WorldError::UnknownSession(session))?;
         let departure = self.leave(store, session)?;
         let target = self
@@ -2531,7 +2536,8 @@ impl Registry {
                 name: player.name,
                 class: player.class,
                 entity: None,
-                health: player.health,
+                health,
+                death: player.death,
                 columns: player.columns,
                 progress: player.progress,
                 inventory: player.inventory,
@@ -3310,13 +3316,24 @@ mod tests {
         registry.tick(at(2));
         let player = registry.player_mut(SessionId(1)).unwrap();
         assert_eq!(player.energy(at(3)).integer(), 14);
-        // Dead, as a lethal hit leaves a player, nothing comes back, whatever stat 5 is.
+        // Dead, killed by a second player's hit, nothing comes back, whatever stat 5 is.
         player.stats = with_regen(&seed, 40.0);
-        player.health.now = 0.0;
-        player.death = Some(crate::instance::Death {
-            at: at(3),
-            allowed: true,
-        });
+        let bob = allowed(&mut store, "test-glyph-0004", "Bob");
+        registry
+            .join_hub(&mut store, SessionId(2), PlayerSeed::new(bob))
+            .unwrap();
+        let (admin, hub) = (Actor::Admin { uid: 1000, pid: 1 }, registry.hub().unwrap());
+        registry
+            .set_pvp(&mut store, admin, hub, true, None)
+            .unwrap();
+        let lethal = DamageInfo {
+            flat: 1_000_000,
+            ..DamageInfo::DEFAULT
+        };
+        let now = at(3);
+        registry
+            .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
+            .unwrap();
         registry.tick(at(4));
         registry.tick(at(8));
         let player = registry.player_mut(SessionId(1)).unwrap();

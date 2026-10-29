@@ -34,7 +34,6 @@ use std::time::Instant;
 use trove_content::tables::{DamageParameters, MeleeShape, Prefab, Projectile};
 
 use crate::block_kinds::PLANT_HARDNESS;
-use crate::effects::holds_tag;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Sim;
@@ -42,7 +41,7 @@ use crate::motion::Blocks;
 use crate::wear::BlockTool;
 
 use super::sweep::{self, Body, Contact, FALL_OUT_Y, Met};
-use super::{Flight, ShotHit, TERRAIN_MASK, Target, spare_of};
+use super::{Flight, ShotHit, TERRAIN_MASK, Target, root_of, spare_of};
 
 /// How far off its contact a stopped projectile rests, along the contact's normal (FACT
 /// `FUN_1408bd970`).
@@ -165,8 +164,7 @@ impl Sim {
         body: Body,
     ) -> (Vec<Outgoing>, Option<Stop>) {
         // Asked before the hit lands (module docs).
-        let pierces = flight.pierce & body.group != 0
-            || holds_tag(&self.effect_view(), target.entity, PIERCE_TAG);
+        let pierces = flight.pierce & body.group != 0 || self.holds_tag(target.entity, PIERCE_TAG);
         // Hit already: no second hit, and a bare stop unless it pierces.
         if flight.touched.bodies.contains(&target.entity) {
             return (Vec::new(), (!pierces).then(|| stop_at(contact, None)));
@@ -228,9 +226,7 @@ impl Sim {
         if attack.damage == 0 {
             return Vec::new();
         }
-        let root = self.entity_view().owner_of(walk.caster);
-        let Some((&session, player)) = self.players.iter().find(|(_, held)| held.entity == root)
-        else {
+        let Some((session, player)) = self.player_of(root_of(&self.ents, walk.caster)) else {
             return Vec::new();
         };
         let hitter = player.entity;

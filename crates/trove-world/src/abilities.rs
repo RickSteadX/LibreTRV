@@ -494,7 +494,7 @@ struct Asked {
     /// The 0x10E paths whose f2 effects do not all pass CanApply on the owner
     /// ([`Instance::cannot_apply`]).
     cannot_apply: BTreeSet<String>,
-    /// Whether the owner holds a stun ([`crate::effects::holds_stun`]).
+    /// Whether the owner holds a stun ([`crate::effects::EffectStore::holds_stun`]).
     stunned: bool,
 }
 
@@ -717,7 +717,7 @@ impl Player {
     /// The check, CanBegin as troved keeps it (module docs).
     fn may_begin(&mut self, scene: &Scene<'_>, ability: &AbilityUse) -> bool {
         // The stun, asked of the instance before the player was borrowed (module docs).
-        if self.death.is_some() || self.health.now <= 0.0 || scene.asked.stunned {
+        if self.death.is_some() || scene.asked.stunned {
             return false;
         }
         let now = scene.now;
@@ -983,7 +983,7 @@ impl Player {
     /// (module docs): the instance puts them on and runs the part again, which goes on with the
     /// queue and ticks the cooldowns once it runs to its end.
     fn tick_interaction(&mut self, scene: &mut Scene<'_>) -> bool {
-        if self.death.is_some() || self.health.now <= 0.0 {
+        if self.death.is_some() {
             self.end_by_death(scene);
         }
         if self.run_queue(scene) {
@@ -1151,7 +1151,7 @@ impl Instance {
     fn asked<'p>(&self, holder: EntityId, begins: impl IntoIterator<Item = &'p str>) -> Asked {
         Asked {
             cannot_apply: self.cannot_apply(holder, begins),
-            stunned: crate::effects::holds_stun(&self.effect_view(), holder),
+            stunned: self.sim.effects.holds_stun(holder),
         }
     }
 

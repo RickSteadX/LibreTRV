@@ -30,16 +30,17 @@
 
 use trove_content::tables::Modifier;
 
+use crate::entities::Entities;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
 use crate::mobs::Mind;
 use crate::mobs::sheet::{MobModifier, SheetChange};
 use crate::stats::{Source, StatChange};
 
-use super::{Effect, SERVER_ONLY, View, mods_source, stat_effect};
+use super::{Effect, EffectStore, SERVER_ONLY, mods_source, stat_effect};
 
 /// The add of the held `effect` as a newcomer is told it (module docs).
-fn added(view: &View<'_>, effect: &Effect) -> WorldEvent {
+fn added(ents: &Entities, effect: &Effect) -> WorldEvent {
     // A player's or a mob's effect came from its caster, as its own add said; an ability
     // entity's go with its spawn (module docs).
     WorldEvent::EffectAdded {
@@ -50,7 +51,7 @@ fn added(view: &View<'_>, effect: &Effect) -> WorldEvent {
         component: effect.component,
         source: effect.source,
         caster: effect.caster,
-        team: view.ents.team(effect.caster),
+        team: ents.team(effect.caster),
         start: effect.start,
         transient: effect.transient,
         next_tick: effect.state.next_tick,
@@ -59,8 +60,8 @@ fn added(view: &View<'_>, effect: &Effect) -> WorldEvent {
 }
 
 /// The effects `holder` holds that the players were told of, in id order.
-fn told<'a>(view: &'a View<'_>, holder: EntityId) -> impl Iterator<Item = &'a Effect> {
-    view.store
+fn told(store: &EffectStore, holder: EntityId) -> impl Iterator<Item = &Effect> {
+    store
         .on(holder)
         .filter(|effect| !SERVER_ONLY.contains(&effect.component))
 }
@@ -70,12 +71,12 @@ impl Instance {
     /// after its birth and its activation (module docs): each add, then the effects' entries of its
     /// sheet with their count. Nothing for a mob that holds none.
     pub(crate) fn shown_mob_effects(&self, entity: EntityId, mind: &Mind) -> Vec<WorldEvent> {
-        let view = self.effect_view();
-        let mut shown: Vec<WorldEvent> = told(&view, entity)
-            .map(|effect| added(&view, effect))
+        let sim = &self.sim;
+        let mut shown: Vec<WorldEvent> = told(&sim.effects, entity)
+            .map(|effect| added(&sim.ents, effect))
             .collect();
-        let mut entries: Vec<(u64, MobModifier)> = view
-            .store
+        let mut entries: Vec<(u64, MobModifier)> = sim
+            .effects
             .on(entity)
             .flat_map(|effect| mind.sheet.effect_keys(effect.id))
             .filter_map(|key| {
@@ -102,14 +103,14 @@ impl Instance {
     /// (module docs): per player in session order and per effect in id order, its add and its
     /// mods. `to`'s own player is left out.
     pub(crate) fn shown_player_effects(&self, to: SessionId) -> Vec<Outgoing> {
-        let view = self.effect_view();
+        let sim = &self.sim;
         let mut shown = Vec::new();
-        for (&session, player) in view.players {
+        for (&session, player) in &sim.players {
             if session == to {
                 continue;
             }
-            for effect in told(&view, player.entity) {
-                shown.push(Outgoing::new(to, added(&view, effect)));
+            for effect in told(&sim.effects, player.entity) {
+                shown.push(Outgoing::new(to, added(&sim.ents, effect)));
                 let sheet = &player.stats;
                 let entries: Vec<(u64, Modifier)> = sheet
                     .modifiers()
@@ -120,7 +121,7 @@ impl Instance {
                 if entries.is_empty() {
                     continue;
                 }
-                let source = view
+                let source = sim
                     .content
                     .prefabs
                     .get(&effect.prefab)

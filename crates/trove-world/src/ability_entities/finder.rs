@@ -25,10 +25,10 @@ use std::time::Instant;
 use tracing::debug;
 use trove_content::tables::Finder;
 
-use super::{Target, View};
+use super::Target;
 use crate::combat::{Dice, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
 use crate::events::EntityId;
-use crate::instance::Instance;
+use crate::instance::{Instance, Sim};
 
 /// The source class that finds candidates in the finder's shape about the caster (FACT, the
 /// install: every class ability's 0x1B0).
@@ -72,7 +72,7 @@ pub(crate) fn find(
     finder: &Finder,
     now: Instant,
 ) -> Vec<EntityId> {
-    let mut found = candidates(&instance.entity_view(), caster, finder, now);
+    let mut found = candidates(&instance.sim, caster, finder, now);
     match finder.sort.as_str() {
         RANDOM => shuffle(&mut found, &mut instance.sim.dice),
         NONE | "" => {}
@@ -89,22 +89,22 @@ pub(crate) fn find(
 
 /// The candidates of `finder` about `caster` that pass its filter, in the source's order (module
 /// docs).
-fn candidates(view: &View<'_>, caster: EntityId, finder: &Finder, now: Instant) -> Vec<EntityId> {
+fn candidates(sim: &Sim, caster: EntityId, finder: &Finder, now: Instant) -> Vec<EntityId> {
     if finder.source != CHUNK {
         debug!(source = %finder.source, "a finder's source the engine does not run; none found");
         return Vec::new();
     }
-    let (Some(shape), Some(at)) = (finder.shape, view.position(caster, now)) else {
+    let (Some(shape), Some(at)) = (finder.shape, sim.at(caster, now)) else {
         return Vec::new();
     };
-    let yaw = view.yaw(caster).unwrap_or(0.0);
+    let yaw = sim.yaw(caster).unwrap_or(0.0);
     let reach = MeleeReach {
         shape,
         on_bone: false,
         sweep: None,
     };
     let classes: Vec<&str> = finder.filters().collect();
-    view.targets(caster, now)
+    sim.targets(caster, now)
         .into_iter()
         .filter(|target| reach.reaches(at, Some(yaw), target.feet, TARGET_RADIUS, MOB_HEIGHT))
         .filter(|target| classes.iter().all(|class| passes(class, target)))

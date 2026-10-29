@@ -7,8 +7,9 @@ use std::time::Instant;
 
 use trove_content::tables::EffectDetail;
 
-use super::{Effect, Held, KindState, Parts};
+use super::{Effect, KindState};
 use crate::events::{EntityId, Outgoing};
+use crate::instance::Sim;
 
 impl KindState {
     /// The state of an effect of kind `detail` added at `start`: a damage over time's first tick
@@ -33,20 +34,14 @@ impl KindState {
     }
 }
 
-impl Parts<'_> {
-    /// The kind's start of the effect `id` just added to the holder at `held`, at `now`.
-    pub(super) fn kind_started(
-        &mut self,
-        id: EntityId,
-        held: Held,
-        now: Instant,
-        events: &mut Vec<Outgoing>,
-    ) {
-        let Some(effect) = self.store.get(id).cloned() else {
+impl Sim {
+    /// The kind's start of the effect `id` just added to its holder, at `now`.
+    pub(super) fn kind_started(&mut self, id: EntityId, now: Instant, events: &mut Vec<Outgoing>) {
+        let Some(effect) = self.effects.get(id).cloned() else {
             return;
         };
         if effect.state.stunned {
-            self.start_stun(id, held, now, events);
+            self.start_stun(id, effect.holder, now, events);
         }
         if effect.component == super::dot::DAMAGE_OVER_TIME {
             self.start_damage(&effect);

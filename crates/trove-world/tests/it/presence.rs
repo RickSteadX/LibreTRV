@@ -547,6 +547,15 @@ fn a_host_chosen_entity_id_is_used_and_checked() {
         to_alice.as_slice(),
         [WorldEvent::PlayerSpawned(view)] if view.entity == EntityId(7)
     ));
+
+    // A leave frees its id: a later join may choose it again.
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let dave = t.account("Dave");
+    let events = t
+        .registry
+        .join_hub(&mut t.store, SessionId(4), chosen(dave))
+        .unwrap();
+    assert_eq!(joined_entity(&events, 4), EntityId(1000));
 }
 
 #[test]

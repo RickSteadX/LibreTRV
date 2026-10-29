@@ -89,7 +89,7 @@ fn mob() -> (MobSeed, MobView) {
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 15] {
+fn sizes(ents: &Entities) -> [usize; 16] {
     let Entities {
         spawned,
         place,
@@ -106,6 +106,7 @@ fn sizes(ents: &Entities) -> [usize; 15] {
         told,
         body,
         brain,
+        session,
     } = ents;
     [
         spawned.len(),
@@ -123,6 +124,7 @@ fn sizes(ents: &Entities) -> [usize; 15] {
         told.len(),
         body.len(),
         brain.len(),
+        session.len(),
     ]
 }
 
@@ -137,7 +139,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     };
     ability(&mut ents, &every, Some(stats));
     // No birth gives a blast beside a projectile, where it stopped is what `flights` adds, and
-    // only a mob's birth gives a team, vitals, a body and a brain.
+    // the team, vitals, body, brain and session come from a mob's or a player's birth.
     let (seed, view) = mob();
     ents.team.insert(ID, 1);
     ents.vitals.insert(ID, Vitals::full(1.0));
@@ -146,7 +148,8 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     ents.body.insert(ID, Body::MOB);
     ents.brain
         .insert(ID, Mind::new(view.clone(), &seed, Instant::now()));
-    assert_eq!(sizes(&ents), [1; 15]);
+    ents.session.insert(ID, SessionId(1));
+    assert_eq!(sizes(&ents), [1; 16]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -156,7 +159,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             held: true,
         })
     );
-    assert_eq!(sizes(&ents), [0; 15]);
+    assert_eq!(sizes(&ents), [0; 16]);
     assert_eq!(ents.despawn(ID), None);
     // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
     // nothing.
@@ -169,9 +172,9 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             born,
         },
     );
-    assert_ne!(sizes(&ents), [0; 15]);
+    assert_ne!(sizes(&ents), [0; 16]);
     assert_eq!(ents.despawn(ID), None);
-    assert_eq!(sizes(&ents), [0; 15]);
+    assert_eq!(sizes(&ents), [0; 16]);
 }
 
 #[test]

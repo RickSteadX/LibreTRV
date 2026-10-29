@@ -1,23 +1,25 @@
 //! What an instance's hit and effects cascade reads and writes (docs/ecs-plan.md step E5): its
 //! entity ids and dice, its content, the zone level and the spawn a hit reads, the PvP and deaths
-//! switches, and today's holdings, its players, mob bullets, effects and entity stores.
+//! switches, and today's holdings, its players, mob bullets, effects and entity stores. A player
+//! is its entry in the player store, keyed by session, plus its entity's stores (`entities.rs`):
+//! [`Sim::add_player`] and [`Sim::take_player`] alone add and take one; [`Sim::player_of`] and
+//! [`Sim::health`] read both, and [`Sim::at`], [`Sim::yaw`] and [`Sim::combat_stats`] any kind.
 //!
 //! The cascade's methods are [`Sim`]'s, in the modules they belong to: the hits' in `hits`, the
 //! effects' in [`crate::effects`], the ability entities' in [`crate::ability_entities`] and the
 //! mobs' tick in `crate::instance`. Those that reach the world's blocks take them as a [`Blocks`],
-//! which borrows the instance's block fields alone, so that the sim changes beside them. The
-//! instance keeps its doors: what the registry, troved and the tests call on it forwards here.
+//! which borrows the instance's block fields alone, so that the sim changes beside them.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{Bullet, Instance, Player};
+use super::{Bullet, Health, Instance, Player, Vitals};
 use crate::ability_entities::EntitySpawn;
-use crate::combat::Dice;
+use crate::combat::{CombatStats, Dice};
 use crate::content::WorldContent;
 use crate::effects::EffectStore;
-use crate::entities::Entities;
+use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::motion::Blocks;
@@ -44,20 +46,16 @@ pub(crate) struct Sim {
     /// ([`crate::Registry::set_player_death`]), which it sets on every instance it holds and on
     /// each it opens ([`Instance::set_deaths`]), for every hit on a player.
     pub(crate) deaths: bool,
-    /// Its players, in session order.
+    /// Its players, in session order: the player store (module docs).
     pub(crate) players: BTreeMap<SessionId, Player>,
     /// The shooting mobs' bullets in flight (crate::mobs).
     pub(super) bullets: Vec<Bullet>,
     /// The effects its players, mobs and ability entities hold ([`crate::effects`]).
     pub(crate) effects: EffectStore,
     /// Its entities' component stores (`entities.rs`): its players' bullets and the ability
-    /// entities in it ([`crate::ability_entities`]), and its mobs, the dead ones not yet gone among
-    /// them ([`crate::mobs`]).
+    /// entities in it ([`crate::ability_entities`]), its mobs, the dead ones not yet gone among
+    /// them ([`crate::mobs`]), and its players' entities.
     pub(crate) ents: Entities,
-    /// When the Shots of each player's last bullets arrived, at most
-    /// `ability_entities::SHOTS_PER_SPACING`, the oldest first (`ability_entities::FIRE_SPACING`):
-    /// the player store's at E8.
-    pub(crate) last_fired: BTreeMap<EntityId, Vec<Instant>>,
     /// The damaged blocks, which the block tool and a projectile's block contacts wear
     /// ([`crate::wear`]).
     pub(crate) wear: BlockWear,
@@ -86,7 +84,6 @@ impl Sim {
             bullets: Vec::new(),
             effects: EffectStore::new(),
             ents: Entities::default(),
-            last_fired: BTreeMap::new(),
             wear: BlockWear::default(),
         }
     }
@@ -99,6 +96,90 @@ impl Sim {
             .collect()
     }
 
+    /// Adds `player` of `session` with `vitals`: its entity's birth ([`Birth::Player`]) and its
+    /// place in the player store, telling nobody. The join is its one caller.
+    pub(crate) fn add_player(&mut self, session: SessionId, player: Player, vitals: Vitals) {
+        let id = player.entity;
+        // Every mob holds vitals and every ability entity a birth record, from birth to despawn.
+        debug_assert!(
+            !self.ents.vitals.contains_key(&id) && !self.ents.spawned.contains_key(&id),
+            "{id} is taken"
+        );
+        debug_assert_eq!(vitals.alive(), player.death.is_none(), "two alive bits");
+        self.ents.spawn(id, Birth::Player { session, vitals });
+        self.players.insert(session, player);
+    }
+
+    /// Takes the player of `session` away (rule 4 of `entities.rs`), telling nobody: the player
+    /// store's entry, `None` for one not here. Its leave tells the rest.
+    pub(crate) fn take_player(&mut self, session: SessionId) -> Option<Player> {
+        let player = self.players.remove(&session)?;
+        self.ents.despawn(player.entity);
+        Some(player)
+    }
+
+    /// The player whose entity is `id`, and its session ([`Entities`]'s index).
+    pub(crate) fn player_of(&self, id: EntityId) -> Option<(SessionId, &Player)> {
+        let session = *self.ents.session.get(&id)?;
+        self.players.get(&session).map(|player| (session, player))
+    }
+
+    /// Where `id`, a player, a mob or an ability entity of the instance, stands at `now`.
+    pub(crate) fn at(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
+        if let Some((_, player)) = self.player_of(id) {
+            return Some(player.position.to_array());
+        }
+        if let Some(mind) = self.ents.brain.get(&id) {
+            return Some(mind.ai.position(now));
+        }
+        self.ents.place.get(&id).map(|place| place.at)
+    }
+
+    /// Which way `id` faces, when it does.
+    pub(crate) fn yaw(&self, id: EntityId) -> Option<f32> {
+        if let Some((_, player)) = self.player_of(id) {
+            return Some(player.rotation.yaw);
+        }
+        if let Some(mind) = self.ents.brain.get(&id) {
+            return Some(mind.ai.yaw());
+        }
+        self.ents.place.get(&id).and_then(|place| place.yaw)
+    }
+
+    /// The stats `id` hits with: a player's sheet, a mob's; an ability entity hands on none.
+    pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
+        if let Some((_, player)) = self.player_of(id) {
+            return Some(CombatStats::of(&player.stats));
+        }
+        self.ents
+            .brain
+            .get(&id)
+            .and(self.ents.stats.get(&id))
+            .copied()
+    }
+
+    /// The health of `session`'s player: its vitals and its regeneration clock.
+    pub(crate) fn health(&self, session: SessionId) -> Option<Health> {
+        let player = self.players.get(&session)?;
+        let vitals = self.ents.vitals.get(&player.entity)?;
+        Some(Health {
+            now: vitals.now(),
+            max: vitals.max,
+            regen_at: player.regen_at,
+        })
+    }
+
+    /// The most health of `session`'s player follows stat 2 of its sheet, its health within it
+    /// ([`Vitals::follow`]): a restat's and an effect's mods'.
+    pub(crate) fn follow_max_health(&mut self, session: SessionId) {
+        let Some(player) = self.players.get(&session) else {
+            return;
+        };
+        if let Some(vitals) = self.ents.vitals.get_mut(&player.entity) {
+            vitals.follow(player.stats.max_health());
+        }
+    }
+
     /// Takes the mob `id` away at `now` (rule 4 of `entities.rs`), telling nobody: where it was,
     /// `None` for one the instance does not keep. Each caller tells of the removal in its own
     /// order, and the mob's effects go silently at the next effects tick ([`crate::effects`]).
@@ -106,37 +187,6 @@ impl Sim {
         let position = self.ents.brain.get(&id)?.ai.position(now);
         self.ents.despawn(id);
         Some(position)
-    }
-
-    /// The parts the effects change, borrowed apart ([`crate::effects`]).
-    pub(crate) fn effect_parts(&mut self) -> crate::effects::Parts<'_> {
-        crate::effects::Parts {
-            store: &mut self.effects,
-            ents: &mut self.ents,
-            players: &mut self.players,
-            content: &self.content,
-            ids: &self.ids,
-        }
-    }
-
-    /// The parts the effects read ([`crate::effects`]).
-    pub(crate) fn effect_view(&self) -> crate::effects::View<'_> {
-        crate::effects::View {
-            store: &self.effects,
-            ents: &self.ents,
-            players: &self.players,
-            content: &self.content,
-        }
-    }
-
-    /// The parts the ability entities read ([`crate::ability_entities`]).
-    pub(crate) fn entity_view(&self) -> crate::ability_entities::View<'_> {
-        crate::ability_entities::View {
-            ents: &self.ents,
-            players: &self.players,
-            content: &self.content,
-            pvp: self.pvp,
-        }
     }
 }
 
@@ -151,11 +201,6 @@ impl Instance {
             self.is_open(),
         );
         (&mut self.sim, blocks)
-    }
-
-    /// The parts the ability entities read ([`Sim::entity_view`]).
-    pub(crate) fn entity_view(&self) -> crate::ability_entities::View<'_> {
-        self.sim.entity_view()
     }
 
     /// [`Sim::fire`] over the world's blocks.
@@ -205,18 +250,5 @@ impl Instance {
     /// [`Sim::end_item_effects`].
     pub(crate) fn end_item_effects(&mut self, holder: EntityId, items: &[i64]) -> Vec<Outgoing> {
         self.sim.end_item_effects(holder, items)
-    }
-}
-
-/// The unit tests' doors into the sim, which go when E8 moves those tests' setup onto the stores
-/// (docs/ecs-plan.md).
-#[cfg(test)]
-impl Instance {
-    pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
-        self.sim.tick_effects(now)
-    }
-
-    pub(crate) fn tick_damage(&mut self, now: Instant) -> super::Landed {
-        self.sim.tick_damage(now)
     }
 }

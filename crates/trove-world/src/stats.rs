@@ -1001,7 +1001,10 @@ impl Registry {
         }
         let gear = self.class_gear(player.class).cloned();
         let weapon = self.weapon_type(player.class, &player.inventory, &player.unbound);
-        let Some(player) = self.player_mut(session) else {
+        let Ok(instance) = self.located_mut(session) else {
+            return (StatChange::default(), None);
+        };
+        let Some(player) = instance.player_mut(session) else {
             return (StatChange::default(), None);
         };
         let before = player.stats.power_rank();
@@ -1014,12 +1017,8 @@ impl Registry {
         }
         let armor = armor_modifiers(gear.as_ref(), &player.stats, weapon);
         merge(&mut change, player.stats.set(Source::Armor, armor));
-        let max = player.stats.max_health();
-        if max.is_finite() && max > 0.0 {
-            player.health.max = max;
-            player.health.now = player.health.now.min(max);
-        }
         let after = player.stats.power_rank();
+        instance.sim.follow_max_health(session);
         (change, (after != before).then_some(after))
     }
 

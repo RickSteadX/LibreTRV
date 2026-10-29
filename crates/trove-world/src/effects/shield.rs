@@ -154,6 +154,6 @@ impl Sim {
         if spent.is_empty() {
             return Vec::new();
         }
-        self.effect_parts().end_all(spent, true)
+        self.end_effects(spent, true)
     }
 }

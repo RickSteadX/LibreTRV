@@ -22,7 +22,8 @@ use trove_store::{Actor, Store, WorldId};
 use super::finder::{self, CHUNK, FRIENDLY, HOSTILE, HURTABLE, NONE, RANDOM, SET_ALL};
 use super::*;
 use crate::abilities::{AbilityInput, Prediction};
-use crate::combat::{DOUBLE_HIT_CHANCE, Dice, PHYSICAL_DAMAGE, SPELL_DAMAGE};
+use crate::combat::{DOUBLE_HIT_CHANCE, Dice, HitKind, PHYSICAL_DAMAGE, SPELL_DAMAGE};
+use crate::content::WorldContent;
 use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
 use crate::mobs::{MobSeed, TICK};
 use crate::progress::Progress;
@@ -1177,15 +1178,10 @@ fn a_holder_tagged_pinata_abuse_prevention_gets_no_explosion_spawner() {
     };
     let pinata = rig.mobs(1, seed, 1)[0];
     let now = rig.at(0);
-    let refused = crate::effects::apply(
-        rig.instance(),
-        pinata,
-        alice,
-        None,
-        BLAST_SPAWNER,
-        Via::Hit,
-        now,
-    );
+    let refused = rig
+        .instance()
+        .sim
+        .apply((pinata, alice, None), BLAST_SPAWNER, Via::Hit, now);
     assert_eq!(
         refused.outcome(),
         Some(&Outcome::Refused(Refusal::Immune(
@@ -1204,15 +1200,10 @@ fn a_holder_tagged_pinata_abuse_prevention_gets_no_explosion_spawner() {
             if *parent == mob && *caster == alice && *position == [3.5, GROUND, 0.5]
     ));
     // So it does when the apply's spawns are run apart from it.
-    let asked = crate::effects::apply(
-        rig.instance(),
-        mob,
-        alice,
-        None,
-        BLAST_SPAWNER,
-        Via::Hit,
-        now,
-    );
+    let asked = rig
+        .instance()
+        .sim
+        .apply((mob, alice, None), BLAST_SPAWNER, Via::Hit, now);
     let spawned = rig.outside(0, |instance, now| instance.run_spawns(asked.spawns, now));
     assert!(matches!(
         born(&spawned)[..],
