@@ -18,7 +18,7 @@
 //! | 0xAE projectile, 0xB2 explosion, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
-//! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
+//! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
 //! | 0x56 brain, 0xDE behaviour host | 19 sequences; 0 the behaviour | [`Sequence`], [`Behaviour`] |
 //! | 0xBA shooter use, 0x6C melee | s1; its volume | [`super::Shooter`], [`super::MeleeVolume`] |
 //!
@@ -336,12 +336,25 @@ pub struct Prefab {
 }
 
 /// The rigid body 0x0A, each field at the schema's default when left out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RigidBody {
     /// Field 11 (default 209): the groups it collides with.
     pub mask: i64,
     /// Field 12 (default 8): its collision group.
     pub group: i64,
+    /// Field 4, its shape, when that is a capsule (kind 3); `None` for any other kind.
+    pub capsule: Option<BodyCapsule>,
+}
+
+/// A rigid body's capsule, built by `FUN_1407f2ec0` → `FUN_1409100b0` from its `KShape` of kind 3
+/// (FACT, the note's section 3.7). That builder takes f2 from tip to tip, where a melee shape's
+/// takes it between the caps' centres ([`MeleeShape::Upright`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyCapsule {
+    /// Field 1.
+    pub radius: f32,
+    /// Field 2, from tip to tip.
+    pub height: f32,
 }
 
 /// One ability sequence of a brain, 0x56 f19 (`AbilitySequence`, FACT `FUN_140779b00`): the
@@ -459,6 +472,7 @@ impl Prefab {
             rigid_body: first_of(RIGID_BODY).map(|object| RigidBody {
                 mask: whole(&object, 11).unwrap_or(209),
                 group: whole(&object, 12).unwrap_or(8),
+                capsule: object.get(4).and_then(Value::as_object).and_then(capsule),
             }),
             sequences: first_of(BRAIN)
                 .map(|object| sequences(&object))
@@ -513,6 +527,17 @@ impl Prefab {
         }
         out.retain(|path| !path.is_empty());
         out
+    }
+}
+
+/// The capsule of a rigid body's `KShape` ([`BodyCapsule`]); `None` for any other kind.
+fn capsule(object: &Object<'_>) -> Option<BodyCapsule> {
+    match shape(object)? {
+        MeleeShape::Upright { radius, length } => Some(BodyCapsule {
+            radius,
+            height: length,
+        }),
+        _ => None,
     }
 }
 
@@ -986,13 +1011,31 @@ pub struct Projectile {
     /// Field 5: its impact's sound (as [`Projectile::impact_vfx`]:
     /// `$SFX_ICEMAGE_GEM_ABLTY_ICICLE_HIT_SNARE` on `iceshards_bullet`).
     pub impact_sound: String,
-    /// Field 6 (default 0x40F): its collision mask (INFERRED: bit 0 the terrain).
+    /// Field 6 (default 0x40F): its collision mask, the groups it meets; bit 0 the blocks
+    /// (FACT `FUN_1408bd140`, `FUN_14090e690`; the note's section 3.7).
     pub mask: i64,
-    /// Field 18: its hit shape; `None` for kind 0 (the ice mage's icicle).
+    /// Field 7: the body groups it passes through (FACT `FUN_1407843d0`), bit 0 the blocks
+    /// (`FUN_1407842c0`); a shot's is its shooter's ([`super::Shooter::pierce`]).
+    pub pierce: i64,
+    /// Field 10 (default 0x40): its collision group, which a body's mask must hold (FACT
+    /// `FUN_14090e690`) and a block type's flags (`FUN_140900800`).
+    pub group: i64,
+    /// Field 14: it faces its flight, else its shooter's yaw (FACT `FUN_14078e3e0`).
+    pub faces_flight: bool,
+    /// Field 16: its impact goes at the body it stops on, else at the contact (FACT
+    /// `FUN_1407851a0`).
+    pub impact_at_target: bool,
+    /// Field 18: its hit shape, the area hit about a contact with a body; `None` for kind 0 (the
+    /// ice mage's icicle).
     pub shape: Option<MeleeShape>,
     /// Field 19 (default −1): an enum (INFERRED: an entity relation the shot ignores; 1 on
     /// `iceshards_bullet`).
     pub field_19: i64,
+    /// Field 20: it spawns its impact when it flies its life out (FACT `FUN_140785d00`).
+    pub impact_at_end: bool,
+    /// Field 27 (default true): it spawns its impact at the contact with a body it stops on,
+    /// when f16 does not put it at the body (FACT `FUN_1407851a0`).
+    pub impact_at_contact: bool,
 }
 
 impl Projectile {
@@ -1004,9 +1047,22 @@ impl Projectile {
             impact_vfx: text(object, 4),
             impact_sound: text(object, 5),
             mask: whole(object, 6).unwrap_or(0x40F),
+            pierce: whole(object, 7).unwrap_or(0),
+            group: whole(object, 10).unwrap_or(0x40),
+            faces_flight: boolean(object, 14, false),
+            impact_at_target: boolean(object, 16, false),
             shape: object.get(18).and_then(Value::as_object).and_then(shape),
             field_19: whole(object, 19).unwrap_or(-1),
+            impact_at_end: boolean(object, 20, false),
+            impact_at_contact: boolean(object, 27, true),
         }
+    }
+}
+
+impl Default for Projectile {
+    /// Each field at the schema's default.
+    fn default() -> Self {
+        Self::read(&Object::default())
     }
 }
 

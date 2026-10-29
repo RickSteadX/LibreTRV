@@ -165,7 +165,7 @@ pub struct DamageInfo {
     /// Field 27: the damage a hit must reach for its knockback to apply (FACT, `FUN_1408bfb90`,
     /// the note's section 3.8). Not used yet.
     pub knockback_from: i64,
-    /// Field 31: what one hit does to a block ([`BlockAttack::damage`]). Not used yet.
+    /// Field 31: what one hit does to a block ([`BlockAttack::damage`]).
     pub block_damage: i64,
     /// Field 33: the share of the target's stability the knockback ignores (INFERRED from its
     /// name in the note's section 2.1: 0.35 on the ice mage's icicle explosion). Not used yet.
@@ -196,6 +196,13 @@ impl DamageInfo {
         block_damage: 0,
         stability_ignored: 0.0,
     };
+
+    /// What one hit of it does to a block ([`BlockAttack`]); `None` without a power, or for one
+    /// below 0.
+    #[must_use]
+    pub fn block_attack(&self) -> Option<BlockAttack> {
+        block_attack(*self)
+    }
 
     /// Whether a hit of it deals anything before the attacker's critical hit: a share, a flat
     /// amount or a damage stat.

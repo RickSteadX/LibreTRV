@@ -274,6 +274,25 @@ pub fn collides(kind: u16) -> bool {
     COLLIDING.binary_search(&kind).is_ok()
 }
 
+/// The kinds that stop a player and not a bullet: their type flags 0x837 lack the bullets' bit 6
+/// (INFERRED, [`stops_bullets`]).
+const PLAYERS_ONLY: [u16; 4] = [109, 120, 121, 122];
+
+/// The kinds that stop a bullet and not a player: their type flags 0x851 or 0x871 hold bit 6 and
+/// none of the players' 0x40E (INFERRED, as [`PLAYERS_ONLY`]).
+const BULLETS_ONLY: [u16; 10] = [8, 9, 34, 59, 62, 63, 64, 106, 162, 171];
+
+/// Whether a block of `kind` stops a player's bullet: a projectile meets a cell whose type flags
+/// hold its 0xAE f10, 0x40 for every class bullet (FACT `FUN_140900800`, `FUN_1408bd140`), where
+/// a player's collision takes 0x40E ([`collides`]). Which kind each flag store of
+/// `FUN_14056eca0` belongs to is INFERRED (the pairing gives [`collides`]'s list back but for
+/// kind 12): the colliding kinds but `PLAYERS_ONLY`, and `BULLETS_ONLY`, the plants among
+/// them. Liquids stop neither (flags 0x1001 without 0xAE f21, which no class bullet sets).
+#[must_use]
+pub fn stops_bullets(kind: u16) -> bool {
+    BULLETS_ONLY.contains(&kind) || (collides(kind) && !PLAYERS_ONLY.contains(&kind))
+}
+
 /// The variant of a cell's data word: its material value, wire data bits 0 to 23 (FACT,
 /// docs/research/protocol-map/world.md section 2.1).
 #[must_use]

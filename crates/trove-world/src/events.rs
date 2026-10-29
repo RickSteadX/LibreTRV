@@ -60,10 +60,11 @@
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
 //! | a stun's start and end on a mob ([`crate::effects`]); a later arrival's show of a stunned mob | [`WorldEvent::MobAiFlags`], beside the stun's [`WorldEvent::EffectAdded`] and [`WorldEvent::MobSheetChanged`] | every player present; the arrival |
 //! | an effect hit's landing ([`crate::effects`]): at the tick, after the effects' ends, a damage over time's ticks and end hits; at an apply, the start hits of the damage over time it adds; at the first of the two, a class switch's end hits; at both, the start hits of the effects their f16 adds | [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] in the effect form, or [`WorldEvent::NothingDealt`]; [`WorldEvent::ExperienceGained`] for a kill; the effects their f16 applies; at the tick the births of the spawns their f16 asks for come after the mobs' events ([`WorldEvent::AbilityEntitySpawned`], the row "the tick: ability entities"), at an apply as its caller makes them (the rows below) | as for a strike |
-//! | a player's shot fired ([`crate::ability_entities`]): each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits below) | every player present, the owner included |
+//! | a player's shot fired ([`crate::ability_entities`]): each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits, block contacts and a fall below y −10, below) | every player present, the owner included |
 //! | an ability entity's birth (a 0x11A's spawn: a self-cast's effects', a hit's effect's, a damage over time's hit's at the tick, a birth effect's; a projectile's impact; a summon) | [`WorldEvent::AbilityEntitySpawned`] with the effects it holds from its birth, then what its birth's other effects and spawns tell, then a projectile's first sweep | every player present |
 //! | a projectile's sweep (at its birth and at the tick) or an explosion's hit (the tick) | per target [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] (with [`WorldEvent::PlayerDied`], or [`WorldEvent::Knockout`] with deaths off) of [`crate::HitKind::Shot`], the projectile's and the area hit's form, or [`WorldEvent::NothingDealt`], nothing for a hit of damage type −1, and nothing at all, nor its effect, for a type-4 hit of a classless caster; then what its effect (f16) and that effect's spawns tell; then a kill's [`WorldEvent::ExperienceGained`]; then a projectile's impact's birth. A level up is restatted after the tick's or the input's events ([`crate::Registry::tick`], [`crate::Registry::ability_input`]: [`WorldEvent::StatsChanged`], [`WorldEvent::PowerRankChanged`]) | every player present; [`WorldEvent::NothingDealt`] as above; the restat as the rows on stats say |
-//! | the tick: a bullet or an ability entity goes; its caster's leave | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
+//! | a projectile's block contact (its sweep) with `DamageParameters` f31 above 0, the block tool's gates letting it ([`crate::ability_entities`]) | [`WorldEvent::BlockDamaged`]; [`WorldEvent::BlockWornOut`] when it wore the block out | every player present; the worn-out block to the hitter's player alone |
+//! | the tick: a bullet or an ability entity goes; a projectile's sweep: it falls below y −10; its caster's leave | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.
@@ -584,6 +585,16 @@ pub enum WorldEvent {
         power: u32,
         /// The player entity that hit it.
         hitter: EntityId,
+    },
+    /// A projectile's block contact wore the block at `pos` out (`crate::ability_entities`): the
+    /// hitter's client, whose prediction reached the block's maximum, writes air there itself, so
+    /// the authority takes the block away from its own tally (docs/research/protocol-map/mining.md
+    /// section 1.3). troved's take of a worn-out block with `tool` does it (abilities plan step 8).
+    BlockWornOut {
+        /// The block.
+        pos: BlockPos,
+        /// The power and the hit that wore it.
+        tool: crate::wear::BlockTool,
     },
     /// A worn block that still stands regrew: the damage it had is gone
     /// (tuning.yaml's `wear.regrow_after_ms` after its last hit).

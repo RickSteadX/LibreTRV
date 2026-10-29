@@ -56,6 +56,17 @@ const LATER_ITEM: u64 = 9_010;
 const BURST_ITEM: u64 = 9_011;
 const BURST_BRAND_ITEM: u64 = 9_012;
 const HASTE_ITEM: u64 = 9_013;
+const VOLLEY_ITEM: u64 = 9_014;
+
+const VOLLEY: &str = "abilities/test/volley";
+/// The volley's bullets, in turn; the second faces its flight (0xAE f14).
+const VOLLEY_BULLETS: [&str; 5] = [
+    "abilities/test/volley_0",
+    "abilities/test/volley_1",
+    "abilities/test/volley_2",
+    "abilities/test/volley_3",
+    "abilities/test/volley_4",
+];
 
 const OWNER: SessionId = SessionId(1);
 const VIEWER: SessionId = SessionId(2);
@@ -122,14 +133,34 @@ fn shards() -> AbilityUse {
             bullets: vec![prefab_key(SHARDS_BULLET)],
             interruptible: true,
             keep_shooting: true,
-            field_17: false,
-            field_18: false,
+            pierces_bodies: false,
+            pierces_terrain: false,
             cooldown: 0.0,
             bone: "VFX_shoot".into(),
             field_28: 1,
         }),
         ..AbilityUse::default()
     }
+}
+
+/// [`shards`] with the five bullets of [`VOLLEY_BULLETS`].
+fn volley() -> AbilityUse {
+    let mut volley = shards();
+    volley.path = prefab_key(VOLLEY);
+    if let UseKind::Shooter(shooter) = &mut volley.kind {
+        shooter.bullets = VOLLEY_BULLETS.iter().map(|path| prefab_key(path)).collect();
+    }
+    volley
+}
+
+/// [`shards_bullet`] at `path`, facing its flight when `faces_flight`.
+fn volley_bullet(path: &str, faces_flight: bool) -> Prefab {
+    let mut bullet = shards_bullet();
+    bullet.path = prefab_key(path);
+    if let Some(projectile) = &mut bullet.projectile {
+        projectile.faces_flight = faces_flight;
+    }
+    bullet
 }
 
 /// A self-cast of `cost` and `cooldown`, applying `effects` at its begin.
@@ -252,6 +283,7 @@ fn shards_bullet() -> Prefab {
             mask: 0,
             shape: None,
             field_19: -1,
+            ..Projectile::default()
         }),
         ..Prefab::default()
     }
@@ -269,7 +301,11 @@ fn effects() -> Prefabs {
         field_18: Vec::new(),
         flags: [true, true, true, false, false, false],
     };
-    Prefabs::from_prefabs([
+    let volley = VOLLEY_BULLETS
+        .iter()
+        .enumerate()
+        .map(|(k, path)| volley_bullet(path, k == 1));
+    Prefabs::from_prefabs(volley.chain([
         shards_bullet(),
         effect(
             WARD_EFFECT,
@@ -322,7 +358,7 @@ fn effects() -> Prefabs {
                 field_3: false,
             }),
         ),
-    ])
+    ]))
 }
 
 /// The abilities and the effects they reach, each assessed as the install's are.
@@ -362,6 +398,7 @@ fn content() -> (AbilityUses, Prefabs) {
         crash(),
         hold(),
         shards(),
+        volley(),
         ward(),
         self_cast(STILL, 0, 0.0, Vec::new()),
         roll,
@@ -1895,21 +1932,78 @@ fn a_queue_run_fires_its_shot_before_the_self_cast_behind_it_puts_its_effects_on
 }
 
 #[test]
-fn the_shots_one_queue_run_releases_fire_as_they_arrived_a_tenth_of_a_second_apart() {
+fn the_shots_one_queue_run_releases_fire_by_their_arrivals_three_a_tenth_of_a_second() {
     let mut rig = Rig::new(100.0);
     let mut client = Prediction::new(OWNER_ENTITY.0);
     // The stun lasts until 520: the loop's begin at 400 waits for its end, its shots behind it.
     rig.put_on_owner(20, DAZE, None);
     assert!(rig.begin(400, SHARDS_ITEM, 1, SHARDS).is_empty());
-    for millis in [410, 520, 530] {
+    for millis in [410, 520, 521, 522, 530] {
         assert!(rig.shot(millis, 1).is_empty());
     }
-    let draws: Vec<u64> = (0..3).map(|_| client.next_u64()).collect();
+    let draws: Vec<u64> = (0..5).map(|_| client.next_u64()).collect();
     rig.ticks(440, 520);
     assert!(rig.fired().is_empty());
-    // The tick at 560 ends the stun and starts the loop, and its three shots run at once: the
-    // first two arrived 0.11 s apart and fire, the third, 10 ms after the second, does not.
+    // The tick at 560 ends the stun and starts the loop, and its five shots run at once: the
+    // first arrived 0.11 s before the next three, which fire, and the fifth, 10 ms after them,
+    // does not.
     let run = rig.tick(560);
     assert_eq!(starts(&run, VIEWER), [SHARDS_ITEM]);
-    assert_eq!(rig.fired(), draws[..2]);
+    assert_eq!(rig.fired(), draws[..4]);
+}
+
+#[test]
+fn a_shooter_of_five_bullets_fires_them_in_turn_starts_again_at_a_begin_lets_three_shots_of_a_millisecond_through_and_faces_them()
+ {
+    let mut rig = Rig::new(100.0);
+    let mut client = Prediction::new(OWNER_ENTITY.0);
+    // Shots along +x, the owner facing +z (yaw 0).
+    let shoot = |rig: &mut Rig, millis, counter| {
+        let input = AbilityInput::Shot {
+            counter,
+            origin: [1.0, 2.0, 3.0],
+            direction: [1.0, 0.0, 0.0],
+        };
+        let events = rig.input(millis, input);
+        events
+            .into_iter()
+            .filter(|out| out.to == OWNER)
+            .filter_map(|out| match out.event {
+                WorldEvent::BulletFired { prefab, yaw, .. } => Some((prefab, yaw)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut bullets = Vec::new();
+    rig.begin(0, VOLLEY_ITEM, 1, VOLLEY);
+    for millis in [0, 100, 200, 300, 400, 500] {
+        bullets.extend(shoot(&mut rig, millis, 1));
+    }
+    rig.end(510, 1, VOLLEY);
+    // A new hold starts at the first again. Of four Shots within 0.1 s three fire; the fourth
+    // fires none, and its turn and its draw go all the same.
+    rig.begin(600, VOLLEY_ITEM, 2, VOLLEY);
+    for millis in [600, 700, 700, 701, 750, 900] {
+        bullets.extend(shoot(&mut rig, millis, 2));
+    }
+    let turns: Vec<usize> = bullets
+        .iter()
+        .map(|(prefab, _)| {
+            VOLLEY_BULLETS
+                .iter()
+                .position(|path| prefab_key(path) == *prefab)
+        })
+        .map(Option::unwrap)
+        .collect();
+    assert_eq!(turns, [0, 1, 2, 3, 4, 0, 0, 1, 2, 3, 0]);
+    // The Shot at 750 ms (turn 4) is the fourth within 0.1 s: its draw, the 11th, fires nothing.
+    let mut draws: Vec<u64> = (0..12).map(|_| client.next_u64()).collect();
+    draws.remove(10);
+    assert_eq!(rig.fired(), draws);
+    // The shooter's yaw for a bullet that does not face its flight, its flight's for one that
+    // does.
+    assert_eq!(
+        bullets[..2].iter().map(|(_, yaw)| *yaw).collect::<Vec<_>>(),
+        [0.0, std::f32::consts::FRAC_PI_2]
+    );
 }

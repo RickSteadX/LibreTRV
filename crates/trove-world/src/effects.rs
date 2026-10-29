@@ -3,9 +3,9 @@
 //! (FACT), so [`EffectStore`] is troved's copy of what it holds, one per instance; each effect
 //! takes its id from the registry's counter ([`crate::EntityIds`]).
 //!
-//! A holder is a player of the instance, one of its live mobs, or an ability entity with a 0x140
-//! (`entities.rs`'s holder store). An entity's effects take no f7 and start no cooldown, their
-//! mods go nowhere, and the add of one names the entity as where it came from (OBSERVED).
+//! A holder is a player of the instance or one of `entities.rs`'s holder store: a live mob, or an
+//! ability entity with a 0x140, whose effects take no f7 and start no cooldown, whose mods go
+//! nowhere, and whose adds name the entity as where they came from (OBSERVED).
 //!
 //! `apply` takes one prefab to one holder in this order. The holder's intercepts (0x1B4) may catch
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
@@ -18,10 +18,10 @@
 //! `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
 //!
 //! A holder's tags are its own prefab's plus those of the effects it holds (INFERRED: a stun's
-//! `no attack` reads as its holder's), so a mob's [`crate::MobSeed::tags`] can keep an effect off
-//! it. Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal (INFERRED). Not
-//! checked: the requirements 0x1DE, f3's world flag, which no troved world sets, and a mob's
-//! cooldowns, which it does not hold.
+//! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
+//! effect off it. Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal
+//! (INFERRED). Not checked: the requirements 0x1DE, f3's world flag, which no troved world sets,
+//! and a mob's cooldowns, which it does not hold.
 //!
 //! An effect lasts f4 × f25 seconds, × f7 on a player, and a negative one never ends. It ends at
 //! the instance's first tick past its end. A stat effect (0x110, 0x106) puts its mods on a player's
@@ -49,7 +49,6 @@ use crate::content::WorldContent;
 use crate::entities::Entities;
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Health, Instance, Player, Sim};
-use crate::mobs::Mob;
 use crate::mobs::sheet::{MobModifier, MobSheet};
 use crate::stats::{Source, StatSheet};
 
@@ -314,9 +313,9 @@ impl EffectStore {
 /// The parts of an instance the effects change, borrowed apart ([`Sim::effect_parts`]).
 pub(crate) struct Parts<'a> {
     pub(crate) store: &'a mut EffectStore,
-    pub(crate) ents: &'a Entities,
+    /// The entity stores, mutable for the mobs' sheets, speed and stun (the brain store).
+    pub(crate) ents: &'a mut Entities,
     pub(crate) players: &'a mut BTreeMap<SessionId, Player>,
-    pub(crate) mobs: &'a mut Vec<Mob>,
     pub(crate) content: &'a WorldContent,
     pub(crate) ids: &'a EntityIds,
 }
@@ -326,53 +325,50 @@ pub(crate) struct View<'a> {
     pub(crate) store: &'a EffectStore,
     pub(crate) ents: &'a Entities,
     pub(crate) players: &'a BTreeMap<SessionId, Player>,
-    pub(crate) mobs: &'a [Mob],
     pub(crate) content: &'a WorldContent,
 }
 
 /// Where a holder is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 enum Held {
     /// The player of this session.
     Player(SessionId),
-    /// The mob at this index.
-    Mob(usize),
-    /// An entity of the holder store (module docs).
-    Entity,
+    /// This entity of the holder store, a mob or an ability entity (module docs).
+    Entity(EntityId),
 }
 
-/// Where the entity `holder` is among `players`, `mobs` and the holder store of `ents`, dead or
-/// alive.
-fn find(
-    ents: &Entities,
-    players: &BTreeMap<SessionId, Player>,
-    mobs: &[Mob],
-    holder: EntityId,
-) -> Option<Held> {
+/// Where the entity `holder` is among `players` and the holder store of `ents`, dead or alive.
+fn find(ents: &Entities, players: &BTreeMap<SessionId, Player>, holder: EntityId) -> Option<Held> {
     if let Some((&session, _)) = players.iter().find(|(_, player)| player.entity == holder) {
         return Some(Held::Player(session));
     }
-    if let Some(index) = mobs.iter().position(|mob| mob.view.entity == holder) {
-        return Some(Held::Mob(index));
-    }
-    ents.holder.contains_key(&holder).then_some(Held::Entity)
+    ents.holder
+        .contains_key(&holder)
+        .then_some(Held::Entity(holder))
 }
 
-/// Where the live holder `holder` is: a player not dead, a mob not dead, an entity of the holder
-/// store.
-fn live(
-    ents: &Entities,
-    players: &BTreeMap<SessionId, Player>,
-    mobs: &[Mob],
-    holder: EntityId,
-) -> Option<Held> {
-    find(ents, players, mobs, holder).filter(|held| match *held {
+/// Where the live holder `holder` is: a player not dead, a mob not dead, an ability entity of the
+/// holder store.
+fn live(ents: &Entities, players: &BTreeMap<SessionId, Player>, holder: EntityId) -> Option<Held> {
+    find(ents, players, holder).filter(|held| match *held {
         Held::Player(session) => players
             .get(&session)
             .is_some_and(|player| player.death.is_none()),
-        Held::Mob(index) => mobs.get(index).is_some_and(|mob| !mob.brain.dead()),
-        Held::Entity => true,
+        Held::Entity(id) => !ents.dead(id),
     })
+}
+
+/// Whether `holder` holds `tag`, among its own prefab's tags or an effect's it holds (FACT
+/// `FUN_1407a2350`, as CanApply's check reads them): a projectile's pierce reads it
+/// (`crate::ability_entities`).
+pub(crate) fn holds_tag(view: &View<'_>, holder: EntityId, tag: &str) -> bool {
+    let own =
+        find(view.ents, view.players, holder).map_or(&[][..], |held| own_tags(view.ents, held));
+    has_tag(own, tag)
+        || view
+            .store
+            .on(holder)
+            .any(|effect| has_tag(&effect.tags, tag))
 }
 
 /// Whether `tags` hold `tag`, compared without case (ours).
@@ -395,15 +391,6 @@ fn end_of(base: &EffectBase, on_player: bool, start: Instant) -> Option<Instant>
         .and_then(|duration| start.checked_add(duration))
 }
 
-/// The team of `caster`: [`MOB_TEAM`] for one of `mobs`, else [`PLAYER_TEAM`].
-pub(crate) fn team_of(mobs: &[Mob], caster: EntityId) -> i64 {
-    if mobs.iter().any(|mob| mob.view.entity == caster) {
-        MOB_TEAM
-    } else {
-        PLAYER_TEAM
-    }
-}
-
 /// The stat mods of an effect prefab's kind, 0x110's or 0x106's.
 fn stat_effect(prefab: &Prefab) -> Option<&StatEffect> {
     match &prefab.effect.as_ref()?.detail {
@@ -422,12 +409,11 @@ fn mods_source(stats: &StatEffect, holder: EntityId, effect: EntityId) -> Entity
     }
 }
 
-/// The own prefab tags of the holder at `held` (module docs): a mob's ([`crate::MobSeed::tags`]),
-/// an ability entity's from its prefab (the tags store), none for a player.
-fn own_tags<'a>(ents: &'a Entities, mobs: &'a [Mob], holder: EntityId, held: Held) -> &'a [String] {
+/// The own prefab tags of the holder at `held` (module docs): a mob's or an ability entity's from
+/// its prefab (the tags store), none for a player.
+fn own_tags(ents: &Entities, held: Held) -> &[String] {
     match held {
-        Held::Mob(index) => mobs.get(index).map_or(&[], |mob| mob.tags.as_slice()),
-        Held::Entity => ents.tags.get(&holder).map_or(&[], Vec::as_slice),
+        Held::Entity(id) => ents.tags.get(&id).map_or(&[], Vec::as_slice),
         Held::Player(_) => &[],
     }
 }
@@ -488,11 +474,11 @@ pub(crate) fn can_apply(
     let Some(found) = view.content.prefabs.get(&key) else {
         return false;
     };
-    live(view.ents, view.players, view.mobs, holder).is_some_and(|held| {
+    live(view.ents, view.players, holder).is_some_and(|held| {
         check(
             view.store,
             view.players,
-            own_tags(view.ents, view.mobs, holder, held),
+            own_tags(view.ents, held),
             holder,
             held,
             &key,
@@ -605,7 +591,7 @@ impl Parts<'_> {
             out.steps.push(step(Outcome::Refused(Refusal::Unknown)));
             return;
         };
-        let Some(held) = live(self.ents, self.players, self.mobs, ask.holder) else {
+        let Some(held) = live(self.ents, self.players, ask.holder) else {
             out.steps.push(step(Outcome::Refused(Refusal::NoHolder)));
             return;
         };
@@ -617,7 +603,7 @@ impl Parts<'_> {
         if let Err(refusal) = check(
             self.store,
             self.players,
-            own_tags(self.ents, self.mobs, ask.holder, held),
+            own_tags(self.ents, held),
             ask.holder,
             held,
             &key,
@@ -815,13 +801,13 @@ impl Parts<'_> {
                 component: effect.component,
                 source: effect.source,
                 caster: ask.caster,
-                team: team_of(self.mobs, ask.caster),
+                team: self.ents.team(ask.caster),
                 start: now,
                 transient,
                 next_tick: effect.state.next_tick,
                 // An ability entity holds effects from its birth alone (crate::ability_entities),
                 // whose f2 is the holder; any other's is the caster.
-                from: if held == Held::Entity {
+                from: if self.ents.owner.contains_key(&ask.holder) {
                     ask.holder
                 } else {
                     ask.caster
@@ -867,8 +853,9 @@ impl Parts<'_> {
                     self.tell(&event, events);
                 }
             }
-            Held::Mob(index) => {
-                let Some(mob) = self.mobs.get_mut(index) else {
+            // A mob's sheet; an ability entity keeps none here (module docs).
+            Held::Entity(mob) => {
+                let Some(mind) = self.ents.brain.get_mut(&mob) else {
                     return;
                 };
                 let entries = stats
@@ -880,18 +867,13 @@ impl Parts<'_> {
                         source: source.0 as i64,
                     })
                     .collect();
-                let change = mob.sheet.set_effect(id, entries);
-                mob.brain.set_speed_factor(mob.sheet.movement_factor());
+                let change = mind.sheet.set_effect(id, entries);
+                mind.ai.set_speed_factor(mind.sheet.movement_factor());
                 if !change.is_empty() {
-                    let event = WorldEvent::MobSheetChanged {
-                        mob: mob.view.entity,
-                        change,
-                    };
+                    let event = WorldEvent::MobSheetChanged { mob, change };
                     self.tell(&event, events);
                 }
             }
-            // An ability entity keeps no sheet here (module docs).
-            Held::Entity => {}
         }
     }
 
@@ -911,7 +893,7 @@ impl Parts<'_> {
         }
         // Step 5: a stun's, a damage over time's end.
         self.kind_ended(&effect, told, events);
-        match find(self.ents, self.players, self.mobs, effect.holder) {
+        match find(self.ents, self.players, effect.holder) {
             Some(Held::Player(session)) => {
                 let Some(player) = self.players.get_mut(&session) else {
                     return;
@@ -934,21 +916,18 @@ impl Parts<'_> {
                     self.tell(&event, events);
                 }
             }
-            Some(Held::Mob(index)) => {
-                let Some(mob) = self.mobs.get_mut(index) else {
+            Some(Held::Entity(mob)) => {
+                let Some(mind) = self.ents.brain.get_mut(&mob) else {
                     return;
                 };
-                let change = mob.sheet.set_effect(id, Vec::new());
-                mob.brain.set_speed_factor(mob.sheet.movement_factor());
+                let change = mind.sheet.set_effect(id, Vec::new());
+                mind.ai.set_speed_factor(mind.sheet.movement_factor());
                 if told && !change.is_empty() {
-                    let event = WorldEvent::MobSheetChanged {
-                        mob: mob.view.entity,
-                        change,
-                    };
+                    let event = WorldEvent::MobSheetChanged { mob, change };
                     self.tell(&event, events);
                 }
             }
-            Some(Held::Entity) | None => {}
+            None => {}
         }
     }
 
@@ -993,11 +972,7 @@ impl Instance {
     /// does not keep.
     #[must_use]
     pub fn mob_sheet(&self, mob: EntityId) -> Option<&MobSheet> {
-        self.effect_view()
-            .mobs
-            .iter()
-            .find(|candidate| candidate.view.entity == mob)
-            .map(|found| &found.sheet)
+        self.sim.ents.brain.get(&mob).map(|mind| &mind.sheet)
     }
 }
 
@@ -1015,9 +990,9 @@ impl Sim {
         let mut dead = Vec::new();
         let mut due = Vec::new();
         for effect in parts.store.iter() {
-            match find(parts.ents, parts.players, parts.mobs, effect.holder) {
+            match find(parts.ents, parts.players, effect.holder) {
                 None => silent.push(effect.id),
-                Some(Held::Mob(index)) if parts.mobs[index].brain.dead() => silent.push(effect.id),
+                Some(Held::Entity(id)) if parts.ents.dead(id) => silent.push(effect.id),
                 Some(Held::Player(session))
                     if parts
                         .players

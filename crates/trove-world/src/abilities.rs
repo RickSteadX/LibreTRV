@@ -21,7 +21,8 @@
 //!
 //! The engine begins a 0x16E summon with f13 1, a 0x10E self-cast and a 0xBA shooter. A shooter
 //! fires every Shot of its counter, after its End too (ours: troved runs no animation, so it owes
-//! no shots); the bullets' rate cap bounds what a client can make it fire.
+//! no shots), each Shot's number in its hold choosing its bullet; the bullets' rate cap bounds
+//! what a client can make it fire.
 //!
 //! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
@@ -48,6 +49,7 @@ use trove_content::tables::{
     AbilityUse, AbilityUses, Modifier, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, UseKind,
 };
 
+use crate::ability_entities::ShotHit;
 use crate::effects::{SpawnRequest, Via};
 use crate::energy::{EnergyRule, Spend};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
@@ -406,6 +408,13 @@ pub(crate) struct Fire {
     /// When its Shot arrived: the bullets' rate cap measures the arrivals, so the Shots one queue
     /// run releases fire as they came ([`crate::ability_entities`]).
     pub(crate) arrived: Instant,
+    /// Its number among its hold's Shots, from 0: which of the shooter's bullet prefabs it fires.
+    /// The client's index advances per bullet fired (FACT `FUN_14078d6f0`, `FUN_14078e3e0`);
+    /// troved counts every Shot it receives, fired here or not, to keep step with the client's
+    /// predicted bullets (INFERRED); each Begin starts again at 0 (ours).
+    pub(crate) shot: u32,
+    /// What its bullet's hits do.
+    pub(crate) hit: ShotHit,
 }
 
 /// What step 9 runs, recorded by the interactions and kept in the instance's list
@@ -945,6 +954,7 @@ impl Player {
                 },
                 RunningKind::ShotLoop { cost, shots },
             ) => {
+                let shot = *shots;
                 *shots = shots.saturating_add(1);
                 #[allow(clippy::cast_precision_loss)]
                 let cost = *cost as f32;
@@ -957,6 +967,8 @@ impl Player {
                         origin,
                         direction,
                         arrived,
+                        shot,
+                        hit: ShotHit::Full,
                     });
                 } else {
                     debug!(session = %scene.owner, "a shot the owner's energy cannot pay; not fired");

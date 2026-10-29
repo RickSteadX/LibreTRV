@@ -13,9 +13,10 @@ use trove_store::AccountId;
 
 use crate::block::{Block, BlockCatalog};
 use crate::block_kinds;
-use crate::columns::{block_cell, open_cell};
+use crate::columns::{ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin, open_cell};
 use crate::cornerstone::PlacedCornerstone;
 use crate::edits::EditLayer;
+use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::terrain::TerrainGenerator;
 
@@ -228,6 +229,52 @@ impl<'a> Blocks<'a> {
             return Some(if open { open_cell(cell) } else { cell });
         }
         block_cell(self.catalog, self.block_at(pos))
+    }
+
+    /// The hardness of the block at `pos` when it is one a player's bullet meets: one the client
+    /// is shown, in the variant in force, of a kind whose type holds the bullets' flag
+    /// ([`block_kinds::stops_bullets`]); `None` for any other, and outside the world's bounds
+    /// (`crate::ability_entities`).
+    pub(crate) fn bullet_block(&self, pos: BlockPos) -> Option<u32> {
+        if !pos.is_in(self.bounds) {
+            return None;
+        }
+        let cell = self.cell_at(pos, self.open)?;
+        block_kinds::stops_bullets(cell.kind)
+            .then(|| block_kinds::hardness(cell.kind, block_kinds::variant(cell.data)))
+    }
+
+    /// The maximum health of the block at `pos` when the client lets a hit of power `power` by
+    /// the player entity `hitter` damage it, `None` when one of its gates refuses (FACT,
+    /// docs/research/protocol-map/mining.md section 2.2): the cell the client is shown there, in
+    /// the variant in force, holds a block whose hardness the power reaches, its data word lacks
+    /// wire bit 30 ([`PROTECTED_CELL_BIT`]), and its column is owned by no entity or by `hitter`
+    /// (the open variant releases every owner). The maximum is its kind's
+    /// ([`block_kinds::max_health`]). The block tool's hits and a projectile's block contacts
+    /// share these gates (`crate::wear`).
+    pub(crate) fn tool_max_health(
+        &self,
+        pos: BlockPos,
+        hitter: EntityId,
+        power: u32,
+    ) -> Option<u32> {
+        let cell = self.cell_at(pos, self.open)?;
+        let variant = block_kinds::variant(cell.data);
+        let hard = block_kinds::hardness(cell.kind, variant) > power;
+        if !cell.is_solid() || hard || cell.data & PROTECTED_CELL_BIT != 0 {
+            return None;
+        }
+        let owner = self
+            .generator
+            .columns()
+            .and_then(ColumnTerrain::set)
+            .and_then(|set| set.column(column_origin(pos.x, pos.z)))
+            .filter(|column| column.applies_owner())
+            .map_or(0, |column| column.owner().unwrap_or(0));
+        if !self.open && owner != 0 && owner != hitter.0 {
+            return None;
+        }
+        Some(block_kinds::max_health(cell.kind, variant))
     }
 }
 

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use trove_world::mobs::{TICK, distance, mob_place};
 use trove_world::{
-    EntityId, MobSeed, MobState, MobView, Position, Rotation, SessionId, Strike, WorldError,
-    WorldEvent,
+    EntityId, MobSeed, MobState, MobView, PlayerSeed, Position, Rotation, SessionId, Strike,
+    WorldError, WorldEvent,
 };
 
 use crate::common::{Harness, firefly_attack, mob, recipients, to, tuning};
@@ -252,6 +252,52 @@ fn a_world_keeps_a_bounded_number_of_mobs() {
 }
 
 #[test]
+fn a_hurt_mob_that_gave_up_is_whole_again_at_home() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    // Bob's client still loads the world: he is told everything and never chased.
+    let bob = PlayerSeed::new(bob).with_loading(true);
+    t.registry
+        .join_hub(&mut t.store, SessionId(2), bob)
+        .unwrap();
+    let start = Instant::now();
+    let spawned = t
+        .registry
+        .spawn_mobs(SessionId(1), fae(), 1, start)
+        .unwrap();
+    let mob = spawned.mobs[0].clone();
+    // Alice hurts it and leaves: it gives up and walks home.
+    let hit = t
+        .registry
+        .strike(SessionId(1), Strike::Ability, None, start, &|_| true)
+        .unwrap();
+    assert!(matches!(
+        to(&hit.events, 2)[..],
+        [WorldEvent::MobHit { mob: id, died: false, .. }] if id == mob.entity
+    ));
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let mut told = Vec::new();
+    let mut now = start;
+    while now < start + Duration::from_secs(20) {
+        now += TICK;
+        told.extend(to(&t.registry.tick(now), 2));
+    }
+    let home = WorldEvent::MobState {
+        mob: mob.entity,
+        state: MobState::Idle,
+    };
+    let idle = told.iter().position(|event| *event == home).expect("home");
+    assert_eq!(
+        told.get(idle + 1),
+        Some(&WorldEvent::MobHealed {
+            mob: mob.entity,
+            health: mob.max_health,
+        })
+    );
+}
+
+#[test]
 fn mobs_that_chase_one_player_stand_apart_around_it() {
     // Owner check O5 of 2026-10-23: five mobs after one player bunched into one spot.
     let mut t = Harness::new();
@@ -359,4 +405,48 @@ fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
             },
         ]
     );
+}
+
+/// Install-gated (`TROVE_INSTALL`), counts and field values only: the roster mobs' 0x0A capsules
+/// and the class bullets' 0xAE f7, f10 and f14 hold the census's (docs/abilities-plan.md step 6b).
+#[test]
+fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0xae_fields() {
+    use trove_content::tables::UseKind;
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = trove_world::WorldContent::from_install(&install, "en").expect("its content");
+    let kinds = &content.mob_kinds;
+    let bodies: Vec<_> = kinds.values().filter_map(|kind| kind.body).collect();
+    assert_eq!((bodies.len(), kinds.len()), (41, 41));
+    assert!(
+        bodies
+            .iter()
+            .all(|body| (body.mask, body.group) == (208, 4))
+    );
+    let uses = &content.abilities;
+    let (mut bullets, mut unturned_bullets) = (0, 0);
+    for class in uses.classes() {
+        for path in uses.class_abilities(class) {
+            let Some(UseKind::Shooter(shooter)) = uses.get(path).map(|ability| &ability.kind)
+            else {
+                continue;
+            };
+            let unturned = path.contains("/icemage/") || path.ends_with("/basic_attack_bow");
+            for bullet in &shooter.bullets {
+                let prefab = content.prefabs.get(bullet);
+                let Some(projectile) = prefab.and_then(|prefab| prefab.projectile.as_ref()) else {
+                    continue;
+                };
+                bullets += 1;
+                unturned_bullets += usize::from(unturned);
+                assert_eq!((projectile.pierce, projectile.group), (0, 0x40), "{bullet}");
+                assert!(!(unturned && projectile.faces_flight), "{bullet}");
+            }
+        }
+    }
+    // The ice mage's two and the bow's five, among the class shooters' 30.
+    assert_eq!((unturned_bullets, bullets), (7, 30));
 }

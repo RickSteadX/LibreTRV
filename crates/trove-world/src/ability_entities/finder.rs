@@ -115,9 +115,9 @@ fn candidates(view: &View<'_>, caster: EntityId, finder: &Finder, now: Instant) 
 /// Whether `target` passes the filter class `class` (module docs).
 fn passes(class: &str, target: &Target) -> bool {
     match class {
-        HOSTILE => target.hostile,
-        FRIENDLY => target.friendly,
-        HURTABLE => target.hurtable,
+        // Ours: troved keeps no target its foe cannot hurt, so what is hostile is hurtable.
+        HOSTILE | HURTABLE => target.hostile,
+        FRIENDLY => !target.hostile,
         // A set with no class of its own passes all.
         SET_ALL => true,
         other => {

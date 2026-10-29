@@ -1,6 +1,6 @@
 //! What an instance's hit and effects cascade reads and writes (docs/ecs-plan.md step E5): its
 //! entity ids and dice, its content, the zone level and the spawn a hit reads, the PvP and deaths
-//! switches, and today's holdings, its players, mobs, mob bullets, effects and entity stores.
+//! switches, and today's holdings, its players, mob bullets, effects and entity stores.
 //!
 //! The cascade's methods are [`Sim`]'s, in the modules they belong to: the hits' in `hits`, the
 //! effects' in [`crate::effects`], the ability entities' in [`crate::ability_entities`] and the
@@ -20,9 +20,9 @@ use crate::effects::EffectStore;
 use crate::entities::Entities;
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
-use crate::mobs::Mob;
 use crate::motion::Blocks;
 use crate::terrain::TerrainGenerator;
+use crate::wear::BlockWear;
 
 /// What the hit and effects cascade reads and writes (module docs).
 pub(crate) struct Sim {
@@ -46,18 +46,21 @@ pub(crate) struct Sim {
     pub(crate) deaths: bool,
     /// Its players, in session order.
     pub(crate) players: BTreeMap<SessionId, Player>,
-    /// Spawned mobs, in spawn order, the dead ones not yet gone among them ([`crate::mobs`]).
-    pub(crate) mobs: Vec<Mob>,
     /// The shooting mobs' bullets in flight (crate::mobs).
     pub(super) bullets: Vec<Bullet>,
     /// The effects its players, mobs and ability entities hold ([`crate::effects`]).
     pub(crate) effects: EffectStore,
-    /// Its entities' component stores (`entities.rs`): since E6, its players' bullets and the
-    /// ability entities in it ([`crate::ability_entities`]).
+    /// Its entities' component stores (`entities.rs`): its players' bullets and the ability
+    /// entities in it ([`crate::ability_entities`]), and its mobs, the dead ones not yet gone among
+    /// them ([`crate::mobs`]).
     pub(crate) ents: Entities,
-    /// When the Shot of each player's last bullet arrived (`ability_entities::FIRE_SPACING`): the
-    /// player store's at E8.
-    pub(crate) last_fired: BTreeMap<EntityId, Instant>,
+    /// When the Shots of each player's last bullets arrived, at most
+    /// `ability_entities::SHOTS_PER_SPACING`, the oldest first (`ability_entities::FIRE_SPACING`):
+    /// the player store's at E8.
+    pub(crate) last_fired: BTreeMap<EntityId, Vec<Instant>>,
+    /// The damaged blocks, which the block tool and a projectile's block contacts wear
+    /// ([`crate::wear`]).
+    pub(crate) wear: BlockWear,
 }
 
 impl Sim {
@@ -80,11 +83,11 @@ impl Sim {
             pvp,
             deaths: true,
             players: BTreeMap::new(),
-            mobs: Vec::new(),
             bullets: Vec::new(),
             effects: EffectStore::new(),
             ents: Entities::default(),
             last_fired: BTreeMap::new(),
+            wear: BlockWear::default(),
         }
     }
 
@@ -96,13 +99,21 @@ impl Sim {
             .collect()
     }
 
+    /// Takes the mob `id` away at `now` (rule 4 of `entities.rs`), telling nobody: where it was,
+    /// `None` for one the instance does not keep. Each caller tells of the removal in its own
+    /// order, and the mob's effects go silently at the next effects tick ([`crate::effects`]).
+    pub(crate) fn remove_mob(&mut self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
+        let position = self.ents.brain.get(&id)?.ai.position(now);
+        self.ents.despawn(id);
+        Some(position)
+    }
+
     /// The parts the effects change, borrowed apart ([`crate::effects`]).
     pub(crate) fn effect_parts(&mut self) -> crate::effects::Parts<'_> {
         crate::effects::Parts {
             store: &mut self.effects,
-            ents: &self.ents,
+            ents: &mut self.ents,
             players: &mut self.players,
-            mobs: &mut self.mobs,
             content: &self.content,
             ids: &self.ids,
         }
@@ -114,7 +125,6 @@ impl Sim {
             store: &self.effects,
             ents: &self.ents,
             players: &self.players,
-            mobs: &self.mobs,
             content: &self.content,
         }
     }
@@ -124,7 +134,6 @@ impl Sim {
         crate::ability_entities::View {
             ents: &self.ents,
             players: &self.players,
-            mobs: &self.mobs,
             content: &self.content,
             pvp: self.pvp,
         }
@@ -203,10 +212,6 @@ impl Instance {
 /// (docs/ecs-plan.md).
 #[cfg(test)]
 impl Instance {
-    pub(crate) fn effect_parts(&mut self) -> crate::effects::Parts<'_> {
-        self.sim.effect_parts()
-    }
-
     pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
         self.sim.tick_effects(now)
     }

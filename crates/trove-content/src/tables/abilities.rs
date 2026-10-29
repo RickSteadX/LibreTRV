@@ -805,10 +805,12 @@ pub struct Shooter {
     /// Field 13 (default true): it shoots for as long as the button is held (FACT
     /// `FUN_14078ecd0`).
     pub keep_shooting: bool,
-    /// Field 17: with f18, the bullet's 0xAE f7 (FACT `FUN_14078e3e0`).
-    pub field_17: bool,
-    /// Field 18: see [`Shooter::field_17`].
-    pub field_18: bool,
+    /// Field 17: its bullets pierce bodies, 0x40E in their 0xAE f7 (FACT `FUN_14078e3e0`;
+    /// [`Shooter::pierce`]).
+    pub pierces_bodies: bool,
+    /// Field 18: its bullets pierce blocks, bit 0 of their 0xAE f7 (as
+    /// [`Shooter::pierces_bodies`]).
+    pub pierces_terrain: bool,
     /// Field 19: its cooldown in seconds at the begin.
     pub cooldown: f64,
     /// Field 24: the bone the shot leaves from (`VFX_shoot`).
@@ -820,6 +822,11 @@ pub struct Shooter {
 }
 
 impl Shooter {
+    /// The bodies a pierce of [`Shooter::pierces_bodies`] passes (FACT `FUN_14078e3e0`).
+    pub const PIERCES_BODIES: i64 = 0x40E;
+    /// The blocks' bit of a pierce (FACT `FUN_14078e3e0`, `FUN_1407842c0`).
+    pub const PIERCES_TERRAIN: i64 = 1;
+
     pub(super) fn read(object: &Object<'_>) -> Self {
         Self {
             speed: float(object, 0).unwrap_or(0.0),
@@ -829,12 +836,25 @@ impl Shooter {
             bullets: paths(object, 8),
             interruptible: boolean(object, 10, true),
             keep_shooting: boolean(object, 13, true),
-            field_17: boolean(object, 17, false),
-            field_18: boolean(object, 18, false),
+            pierces_bodies: boolean(object, 17, false),
+            pierces_terrain: boolean(object, 18, false),
             cooldown: double(object, 19).unwrap_or(0.0),
             bone: text(object, 24),
             field_28: whole(object, 28).unwrap_or(1),
         }
+    }
+
+    /// Its bullets' 0xAE f7, which the shot writes over their prefab's (FACT `FUN_14078e3e0`).
+    #[must_use]
+    pub fn pierce(&self) -> i64 {
+        let mut pierce = 0;
+        if self.pierces_bodies {
+            pierce |= Self::PIERCES_BODIES;
+        }
+        if self.pierces_terrain {
+            pierce |= Self::PIERCES_TERRAIN;
+        }
+        pierce
     }
 }
 
@@ -1140,8 +1160,8 @@ mod tests {
                 bullets: vec!["abilities/zq/bullet".into()],
                 interruptible: false,
                 keep_shooting: true,
-                field_17: true,
-                field_18: false,
+                pierces_bodies: true,
+                pierces_terrain: false,
                 cooldown: 1.25,
                 bone: "zq_bone".into(),
                 field_28: 1,

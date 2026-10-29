@@ -13,7 +13,8 @@
 //! goes with one last hit of the rest of its health ([`crate::Registry::break_block`]). The host
 //! names the tool ([`BlockTool`]: troved's has the power its prefab holds and does the amount the
 //! client works out from the hitter's stat 14) and turns the events into messages
-//! ([`crate::WorldEvent::BlockDamaged`]).
+//! ([`crate::WorldEvent::BlockDamaged`]). A projectile's block contacts wear blocks through the
+//! same gates into the same tally, which the instance's sim holds (`crate::ability_entities`).
 //!
 //! A block placed or taken away, or a placed object's cell, ends its wear without a regrowth
 //! ([`crate::Registry::forget_wear`]). Its `regrow_after` (tuning.yaml's `wear`) after its last
@@ -25,6 +26,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::events::{EntityId, WorldEvent};
 use crate::geom::BlockPos;
 
 /// Most damaged blocks one world keeps; a hit on another block beyond them does its damage but is
@@ -77,6 +79,28 @@ impl BlockWear {
         wear.damage += amount;
         wear.last_hit = now;
         amount
+    }
+
+    /// A hit of `tool` by `hitter` at `now` on the block at `pos` of maximum health `max`, the
+    /// block tool's or a projectile's (module docs): what every player is told, and whether it
+    /// wore the block out; `None` for a hit of 0, which the client takes as the end of the block's
+    /// crack. Neither meets a placed object's cell: objects stand in air, and no edit fills one.
+    pub(crate) fn strike(
+        &mut self,
+        pos: BlockPos,
+        max: u32,
+        tool: BlockTool,
+        hitter: EntityId,
+        now: Instant,
+    ) -> Option<(WorldEvent, bool)> {
+        let amount = self.hit(pos, max, tool.damage, now);
+        let damaged = WorldEvent::BlockDamaged {
+            pos,
+            amount,
+            power: tool.power,
+            hitter,
+        };
+        (amount > 0).then(|| (damaged, self.damage(pos) >= max))
     }
 
     /// The damage the block at `pos` has taken (0 when it is not worn, or the hit on it was not

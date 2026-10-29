@@ -6,45 +6,47 @@
 //!
 //! An entity is born from a prefab of [`trove_content::tables::Prefabs`], and its components say
 //! what it does. A 0xAE projectile flies under its gravity, swept in 1/30 s steps up to a tick
-//! ahead. A mask bit beside bit 0 lets it meet the bodies of hostile live entities (an upright
-//! column; ours), and bit 0 the blocks. At the first contact it stops, hits every body it met in
-//! that step, spawns its 0x146 impact, and is gone at the next tick; one that flies its life out
-//! goes with no impact. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, and
+//! ahead as the client sweeps it ([`sweep`]): a ray and a point probe against the bodies of
+//! hostile live entities and a walk of the blocks it crosses, their contacts handled in order
+//! until one stops it (`contact`). It rests there and is gone at the next tick; one that flies its
+//! life out goes, its impact spawned only with 0xAE f20; one that falls below y −10 goes with
+//! none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, and
 //! goes a tick later. A 0x142 removes its entity after f0 seconds. A 0x140 makes the entity an
 //! effect holder that applies its lists to itself. Any other entity stands until it is removed.
 //!
-//! `Instance::fire` fires a shot's bullet: the shooter's first bullet prefab at the client's
-//! direction × f0 × stat 27 for f1 seconds, from the client's origin unless that is too far from
-//! the owner (`ORIGIN_REACH`; troved keeps no bones). `FIRE_SPACING` caps a player at one bullet
-//! per 0.1 s of arrivals (ours). `Instance::run_spawns` spawns a 0x11A's prefabs at its holder,
-//! the holder as parent; its flags f3, f9 and f12 hand on the caster, the team and the stats
-//! (INFERRED; which is which is UNKNOWN). What an item casts is its player's (ours: troved keeps no
-//! item entities). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
+//! `Instance::fire` fires a shot's bullet: the shooter's 0xBA f8 prefabs in turn by the shot's
+//! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
+//! × stat 27 for f1 seconds, its mask 0x40F and its pierce from f17 and f18, facing the shooter's
+//! yaw or, with 0xAE f14, its flight (FACT `FUN_14078e3e0`), from the client's origin unless that
+//! is far from the owner (`ORIGIN_REACH`). `FIRE_SPACING` caps a player at three bullets per 0.1 s
+//! of arrivals. A `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8).
+//! `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, its flags handing on the caster,
+//! the team and the stats (INFERRED); an item's cast is its player's (ours). Spawn chains stop at
+//! `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
-//! on the live entities hostile to its chain's root (`View::hostile`). The caster deals it, or the
-//! stats the entity inherited ([`InheritedStats`]) when the caster is neither a player nor a mob.
-//! Its f16 goes on the target with a projectile's id + 1 as source (OBSERVED), even when it is of
-//! type −1 and lands nothing (`NEVER_APPLIED`). A kill gives the caster's player a strike's
-//! experience. Not run: knockback, hits on blocks, f20 and hit invincibility.
+//! on the live entities hostile to its chain's root (`View::hostile`), dealt by the caster or the
+//! stats the entity inherited ([`InheritedStats`]). Its f16 goes on the target with a projectile's
+//! id + 1 as source (OBSERVED), even for type −1, which lands nothing (`NEVER_APPLIED`). A kill
+//! gives the caster's player a strike's experience. Not run: knockback, hit invincibility, the f14
+//! bullets' pitch, lag compensation; explosions and the finder still reach an upright column
+//! (`MeleeReach`), their contact tests unread.
 //!
 //! The entities' part of the tick comes after the mobs'. Each entity, in id order, is gone when it
 //! stopped, ran out its time, or would never go and its caster has; else it flies or explodes. A
 //! projectile is also swept at its birth, so its first hits go in its spawn's frame. A leave takes
-//! the player's entities with it; a death leaves them flying.
-//!
-//! Research, "the note" below: docs/research/abilities-icemage.md, sections 2.1, 3.7, 3.8 and 4.1
-//! to 4.3.
-//!
-//! No position, stat or health value goes to a log.
+//! the player's entities with it; a death leaves them flying. Research, "the note" below:
+//! docs/research/abilities-icemage.md, sections 2.1, 3.7, 3.8 and 4.1 to 4.3. No position, stat
+//! or health value goes to a log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    DamageParameters, EffectDetail, INLINE_EFFECT_CLASSES, Prefab, UseKind, prefab_key,
+    DamageParameters, EffectDetail, INLINE_EFFECT_CLASSES, MeleeShape, Prefab, Projectile, UseKind,
+    prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -52,27 +54,39 @@ use crate::combat::{
     CombatStats, HitForm, HitKind, MOB_HEIGHT, MeleeReach, PreferredType, TARGET_RADIUS,
 };
 use crate::content::WorldContent;
-use crate::effects::{SERVER_ONLY, SpawnRequest, Via, team_of};
+use crate::effects::{SERVER_ONLY, SpawnRequest, Via};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::geom::BlockPos;
 use crate::instance::{Dealer, HitPath, Player, Sim, preferred_type};
-use crate::mobs::Mob;
-use crate::motion::{Blocks, Terrain};
+use crate::motion::Blocks;
 use crate::stats::STAT_COUNT;
 
+use contact::{Flown, Walk};
+use sweep::Body;
+
+mod contact;
 pub mod finder;
+pub mod sweep;
 
 /// A projectile's step, in seconds: 1/30 s (FACT `FUN_140787340`, `FUN_140786340`: steps of 1/30
 /// s on both sides, the note's section 3.7).
 pub(crate) const STEP_SECONDS: f32 = 1.0 / 30.0;
 
-/// The least time between the arrivals of the shots of two of a player's bullets (ours: under the
-/// fastest OBSERVED cadence, a shot every 0.223 s under Frozen Ward, the note's section 4.1). The
-/// arrivals are measured, not the fires, so the shots one queue run releases at once fire as they
-/// came; of two that the network bunches within it the second fires none, its predicted bullet
-/// never confirmed: at that cadence it takes a jitter of more than 0.12 s between two shots (the
-/// plan's rule, kept).
+/// The span within which a player's bullets fire at most [`SHOTS_PER_SPACING`], measured between
+/// their Shots' arrivals (ours: a pass of the shot loop fires up to three at once, the bow's bomb
+/// triple, OBSERVED within about 1 ms, and the fastest OBSERVED cadence is a pass every 0.223 s).
+/// The arrivals are measured, not the fires, so the shots one queue run releases at once fire as
+/// they came; a shot over the cap fires none, its predicted bullet never confirmed, and still
+/// draws.
 pub(crate) const FIRE_SPACING: Duration = Duration::from_millis(100);
+
+/// The most bullets a player fires within [`FIRE_SPACING`]: the shot events of one pass of the
+/// shot loop, 5, 6 and 7 (FACT `FUN_14078df20`).
+pub(crate) const SHOTS_PER_SPACING: usize = 3;
+
+/// The collision mask a shot gives its bullet over its prefab's (FACT `FUN_14078e3e0`).
+pub(crate) const SHOT_MASK: i64 = 0x40F;
 
 /// The exe replaces a shot's origin farther than this from the server's bone point, in blocks:
 /// √10 (FACT `FUN_14078e3e0`, on the authority only; the note's sections 1.1 and 4.1).
@@ -91,8 +105,9 @@ pub(crate) const ORIGIN_ALLOWANCE: f32 = 2.0;
 /// `FUN_14078e3e0`, the note's section 4.1).
 pub(crate) const PROJECTILE_SPEED: usize = 27;
 
-/// The collision mask's bit of the world's blocks (INFERRED: mask 1, which the spawn of Ice
-/// Crash's icicle sets, hits blocks alone, the note's section 4.2 and open question 8).
+/// The collision mask's bit of the world's blocks (FACT `FUN_1408bd140`, `FUN_14090e690`: a
+/// projectile walks the blocks with bit 0 and meets bodies with its other bits; mask 1, which the
+/// spawn of Ice Crash's icicle sets, meets blocks alone, the note's section 4.2).
 pub(crate) const TERRAIN_MASK: i64 = 1;
 
 /// The place class of a 0x11A that spawns at its holder (FACT, the install: the ice mage's two
@@ -104,21 +119,19 @@ pub(crate) const BASIC_PLACE: &str = "Basic";
 /// an explosion's, as a projectile's).
 pub(crate) const NEVER_APPLIED: i64 = -1;
 
-/// Most ability entities one instance holds (ours, against content that spawns without end).
+/// Most cast entities (the owner store) one instance holds, its mobs not among them (ours,
+/// against content that spawns without end).
 pub(crate) const MAX_ENTITIES: usize = 512;
 
 /// How deep one spawn's chain goes, an entity's birth spawning another's (ours: the ice mage's
 /// goes two deep, the impact entity's explosion).
 pub(crate) const MAX_SPAWN_DEPTH: u8 = 8;
 
-/// How finely a step is searched for the world's blocks, in blocks (ours, as a mob's bullet).
-pub(crate) const BLOCK_SAMPLE: f32 = 0.25;
-
-/// The halvings that find where a step first meets a body or a block (ours: a step of a bullet at
+/// The halvings that find where a step first meets a body (ours: a step of a bullet at
 /// 170 blocks/s is 5.7 blocks, which 24 halvings take below a millionth of a block).
 pub(crate) const SEARCH_HALVINGS: u32 = 24;
 
-/// A projectile's flight (module docs).
+/// A projectile's flight (module docs; its steps are [`sweep`]'s).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Flight {
     /// Where it was born.
@@ -129,88 +142,74 @@ pub(crate) struct Flight {
     pub gravity: f32,
     /// Its life in seconds.
     pub life: f32,
-    /// Its collision mask.
+    /// Its collision mask, 0xAE f6.
     pub mask: i64,
-    /// The radius of its hit sphere, its f18 shape's extent; `None` for no shape.
-    pub reach: Option<f32>,
+    /// Its collision group, 0xAE f10.
+    pub group: i64,
+    /// What it passes through, 0xAE f7: a shot's is its shooter's.
+    pub pierce: i64,
+    /// The area hit about a contact with a body, 0xAE f18; `None` for none.
+    pub area: Option<MeleeShape>,
+    /// What its hits do.
+    pub hit: ShotHit,
+    /// What it hit and the blocks it passed.
+    pub(crate) touched: Touched,
     /// How many of its steps are swept.
     pub(crate) steps: u32,
 }
 
 impl Flight {
-    /// Where it is `t` seconds after its birth.
-    #[must_use]
-    pub fn at(&self, t: f32) -> [f32; 3] {
-        [
-            self.origin[0] + self.velocity[0] * t,
-            self.origin[1] + self.velocity[1] * t + 0.5 * self.gravity * t * t,
-            self.origin[2] + self.velocity[2] * t,
-        ]
-    }
-
-    /// Whether it meets bodies: a shape, and a mask with bits beside the terrain's.
-    fn hits_bodies(&self) -> bool {
-        self.reach.is_some() && self.mask & !TERRAIN_MASK != 0
-    }
-
-    /// Whether it meets the world's blocks.
-    fn hits_blocks(&self) -> bool {
-        self.mask & TERRAIN_MASK != 0
-    }
-
-    /// Sweeps its steps not yet swept that begin before `ahead` seconds after its birth and before
-    /// its life ends (module docs), against the bodies of `targets` and the blocks of `terrain`:
-    /// where it stopped and what it hit, `None` while it flies on.
-    fn sweep(&mut self, ahead: f32, targets: &[Target], terrain: &impl Terrain) -> Option<Stop> {
-        let until = ahead.min(self.life);
-        loop {
-            #[allow(clippy::cast_precision_loss)]
-            let begin = self.steps as f32 * STEP_SECONDS;
-            if begin >= until {
-                return None;
-            }
-            let end = (begin + STEP_SECONDS).min(self.life);
-            self.steps += 1;
-            let (a, b) = (self.at(begin), self.at(end));
-            let block = if self.hits_blocks() {
-                first_solid(a, b, terrain)
-            } else {
-                None
-            };
-            let limit = block.map_or(1.0, |(along, _)| along);
-            let mut met: Vec<(f32, Target)> = match self.reach {
-                Some(reach) if self.hits_bodies() => targets
-                    .iter()
-                    .filter_map(|target| {
-                        first_touch(a, b, target.feet, reach + TARGET_RADIUS)
-                            .filter(|along| *along <= limit)
-                            .map(|along| (along, *target))
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            if !met.is_empty() {
-                met.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.entity.cmp(&y.1.entity)));
-                return Some(Stop {
-                    point: lerp(a, b, met[0].0),
-                    hits: met.into_iter().map(|(_, target)| target).collect(),
-                });
-            }
-            if let Some((_, point)) = block {
-                return Some(Stop {
-                    point,
-                    hits: Vec::new(),
-                });
-            }
+    /// The flight of `spawn` of `prefab`, whose 0xAE is `projectile`: the spawn's own values over
+    /// the prefab's, its life clamped to 0 and up.
+    pub(crate) fn new(prefab: &Prefab, projectile: &Projectile, spawn: &EntitySpawn) -> Self {
+        let life = spawn.life.unwrap_or(projectile.life);
+        Self {
+            origin: spawn.position,
+            velocity: spawn.velocity,
+            // No transform, no fall (ours).
+            gravity: prefab.gravity.filter(|g| g.is_finite()).unwrap_or(0.0),
+            life: if life.is_finite() { life.max(0.0) } else { 0.0 },
+            mask: spawn.mask.unwrap_or(projectile.mask),
+            group: projectile.group,
+            pierce: spawn.pierce.unwrap_or(projectile.pierce),
+            area: projectile.shape,
+            hit: spawn.hit,
+            touched: Touched::default(),
+            steps: 0,
         }
+    }
+
+    /// Whether it meets bodies: a mask with bits beside the terrain's.
+    fn hits_bodies(&self) -> bool {
+        self.mask & !TERRAIN_MASK != 0
     }
 }
 
-/// Where a projectile stopped, and the bodies it hit there.
-#[derive(Clone, Debug, PartialEq)]
-struct Stop {
-    point: [f32; 3],
-    hits: Vec<Target>,
+/// What a projectile met: each body it hit, once (FACT `FUN_140784ac0`, `FUN_140784a00`), and each
+/// block it passed (`FUN_140785650`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Touched {
+    pub(crate) bodies: BTreeSet<EntityId>,
+    pub(crate) blocks: BTreeSet<BlockPos>,
+}
+
+/// What a shot's hits do (module docs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ShotHit {
+    /// All its prefab says: the damage, its f16 and that effect's spawns, its impact.
+    #[default]
+    Full,
+    /// Its damage and its block wear alone, no f16 (`contact::landed`), no impact (`Sim::fly`)
+    /// and no birth effects (`Sim::spawn_at`): every class's basic shot until its class step (the
+    /// owner, docs/abilities-plan.md step 8; nothing routes one before then).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "every class's basic shots, docs/abilities-plan.md step 8"
+        )
+    )]
+    DamageOnly,
 }
 
 /// The stats an ability entity took from its caster at its birth (module docs).
@@ -312,6 +311,10 @@ pub(crate) struct EntitySpawn {
     pub(crate) inherit: Option<Vec<i64>>,
     /// A fired bullet's draw: its birth is a [`crate::WorldEvent::BulletFired`].
     pub(crate) draw: Option<u64>,
+    /// What it passes through, over the prefab's 0xAE f7: a shot's shooter's.
+    pub(crate) pierce: Option<i64>,
+    /// What its hits do.
+    pub(crate) hit: ShotHit,
 }
 
 impl EntitySpawn {
@@ -330,6 +333,8 @@ impl EntitySpawn {
             mask: None,
             inherit: None,
             draw: None,
+            pierce: None,
+            hit: ShotHit::Full,
         }
     }
 }
@@ -338,7 +343,6 @@ impl EntitySpawn {
 pub(crate) struct View<'a> {
     pub(crate) ents: &'a Entities,
     pub(crate) players: &'a BTreeMap<SessionId, Player>,
-    pub(crate) mobs: &'a [Mob],
     pub(crate) content: &'a WorldContent,
     pub(crate) pvp: bool,
 }
@@ -350,16 +354,12 @@ pub(crate) struct Target {
     pub(crate) entity: EntityId,
     /// Its feet.
     pub(crate) feet: [f32; 3],
-    /// Whether it is hostile to the caster.
+    /// Whether it is hostile to the caster, else on its side.
     pub(crate) hostile: bool,
-    /// Whether it is on the caster's side.
-    pub(crate) friendly: bool,
-    /// Whether the caster can hurt it (module docs; [`finder::HURTABLE`]): in troved the targets
-    /// hostile to the caster, a player caster's live mobs and PvP foes, a mob caster's players
-    /// (ours: troved keeps no target its foe cannot hurt).
-    pub(crate) hurtable: bool,
     /// What it is.
     pub(crate) who: Who,
+    /// What a sweep can touch of it; `None` for nothing.
+    pub(crate) body: Option<Body>,
 }
 
 /// What a target is.
@@ -379,12 +379,6 @@ enum Side {
 }
 
 impl<'a> View<'a> {
-    /// E6's adapter for the mobs, which E7 puts on the stores: the mob `id`, dead or not, until its
-    /// removal.
-    fn mob(&self, id: EntityId) -> Option<&'a Mob> {
-        self.mobs.iter().find(|mob| mob.view.entity == id)
-    }
-
     /// E6's adapter for the players, which E8 puts on the stores: the player `id`.
     fn player(&self, id: EntityId) -> Option<&'a Player> {
         self.players.values().find(|player| player.entity == id)
@@ -407,20 +401,20 @@ impl<'a> View<'a> {
     /// Whether `entity` is a player, a mob (dead or not) or an ability entity of the instance.
     fn present(&self, entity: EntityId) -> bool {
         self.player(entity).is_some()
-            || self.mob(entity).is_some()
+            || self.ents.brain.contains_key(&entity)
             || self.ents.spawned.contains_key(&entity)
     }
 
     /// The side of `owner`, a player or a mob: the mobs' for a mob, else the players'.
     fn side(&self, owner: EntityId) -> Side {
-        if self.mob(owner).is_some() {
+        if self.ents.brain.contains_key(&owner) {
             Side::Mobs
         } else {
             Side::Players
         }
     }
 
-    /// Whether what `caster` casts hurts `target` (docs/ecs-plan.md decision 3, still open): by
+    /// Whether what `caster` casts hurts `target` (docs/ecs-plan.md decision 3, the owner's): by
     /// the side of its chain's root, never by team, since every player is team 1. A mob's chain
     /// hurts players, a player's chain hurts mobs, and players only in a PvP world.
     fn hostile(&self, caster: EntityId, target: EntityId) -> bool {
@@ -437,8 +431,8 @@ impl<'a> View<'a> {
         if let Some(player) = self.player(entity) {
             return Some(player.position.to_array());
         }
-        if let Some(mob) = self.mob(entity) {
-            return Some(mob.brain.position(now));
+        if let Some(mind) = self.ents.brain.get(&entity) {
+            return Some(mind.ai.position(now));
         }
         self.ents.place.get(&entity).map(|place| place.at)
     }
@@ -448,45 +442,53 @@ impl<'a> View<'a> {
         if let Some(player) = self.player(entity) {
             return Some(player.rotation.yaw);
         }
-        if let Some(mob) = self.mob(entity) {
-            return Some(mob.brain.yaw());
+        if let Some(mind) = self.ents.brain.get(&entity) {
+            return Some(mind.ai.yaw());
         }
         self.ents.place.get(&entity).and_then(|place| place.yaw)
     }
 
-    /// The stats `entity` hits with: a player's sheet, a mob's seed's (module docs).
+    /// The stats `entity` hits with: a player's sheet, a mob's seed's (module docs); an ability
+    /// entity hands on none.
     fn stats_of(&self, entity: EntityId) -> Option<CombatStats> {
         if let Some(player) = self.player(entity) {
             return Some(CombatStats::of(&player.stats));
         }
-        self.mob(entity).map(|mob| mob.stats)
+        self.ents
+            .brain
+            .get(&entity)
+            .and(self.ents.stats.get(&entity))
+            .copied()
     }
 
     /// The live entities `caster` may take at `now` (module docs): the live mobs, in spawn order,
     /// then the players alive and done loading, in session order, never the caster or the one that
-    /// cast its chain, each marked hostile to it ([`View::hostile`]), else on its side, and
-    /// hurtable when hostile.
+    /// cast its chain, each marked hostile to it ([`View::hostile`]), else on its side.
     pub(crate) fn targets(&self, caster: EntityId, now: Instant) -> Vec<Target> {
         let owner = self.owner_of(caster);
         let other = |entity: EntityId| entity != caster && entity != owner;
         let target = |entity: EntityId, feet: [f32; 3], who: Who| {
             // Asked of the root, found once above: its chain is the caster's.
             let hostile = self.hostile(owner, entity);
+            // E6's adapter gives the players their code-made body until E8.
+            let body = match who {
+                Who::Mob => self.ents.body.get(&entity).copied(),
+                Who::Player(_) => Some(Body::PLAYER),
+            };
             Target {
                 entity,
                 feet,
                 hostile,
-                friendly: !hostile,
-                hurtable: hostile,
                 who,
+                body,
             }
         };
         let mobs = self
-            .mobs
+            .ents
+            .brain
             .iter()
-            .filter(|mob| mob.remove_at.is_none() && !mob.brain.dead())
-            .filter(|mob| other(mob.view.entity))
-            .map(|mob| target(mob.view.entity, mob.brain.position(now), Who::Mob));
+            .filter(|&(&id, _)| !self.ents.dead(id) && other(id))
+            .map(|(&id, mind)| target(id, mind.ai.position(now), Who::Mob));
         let players = self
             .players
             .iter()
@@ -508,7 +510,11 @@ impl Sim {
         let Some(shot) = self.aim_shot(&fire) else {
             return Vec::new();
         };
-        self.last_fired.insert(fire.owner, fire.arrived);
+        let arrivals = self.last_fired.entry(fire.owner).or_default();
+        arrivals.push(fire.arrived);
+        if arrivals.len() > SHOTS_PER_SPACING {
+            arrivals.remove(0);
+        }
         self.spawn_at(
             blocks,
             EntitySpawn {
@@ -520,6 +526,17 @@ impl Sim {
         )
     }
 
+    /// Whether `owner`'s bullets of the Shots that arrived within [`FIRE_SPACING`] before
+    /// `arrived` reach [`SHOTS_PER_SPACING`] (module docs).
+    fn capped(&self, owner: EntityId, arrived: Instant) -> bool {
+        self.last_fired.get(&owner).is_some_and(|arrivals| {
+            let near = arrivals
+                .iter()
+                .filter(|at| arrived.saturating_duration_since(**at) < FIRE_SPACING);
+            near.count() >= SHOTS_PER_SPACING
+        })
+    }
+
     /// The spawn of the bullet of `fire`, `None` when it fires none (module docs).
     fn aim_shot(&self, fire: &Fire) -> Option<EntitySpawn> {
         let Fire {
@@ -528,6 +545,8 @@ impl Sim {
             origin,
             direction,
             arrived,
+            shot,
+            hit,
             ..
         } = fire;
         let (owner, origin, direction) = (*owner, *origin, *direction);
@@ -540,12 +559,8 @@ impl Sim {
             debug!(owner = %owner, "a dead player's shot; no bullet");
             return None;
         }
-        if self
-            .last_fired
-            .get(&owner)
-            .is_some_and(|last| arrived.saturating_duration_since(*last) < FIRE_SPACING)
-        {
-            debug!(owner = %owner, "a shot within the rate cap of the last; no bullet");
+        if self.capped(owner, *arrived) {
+            debug!(owner = %owner, "a shot over the rate cap; no bullet");
             return None;
         }
         let Some(UseKind::Shooter(shooter)) = view
@@ -557,11 +572,13 @@ impl Sim {
             debug!(owner = %owner, "a shot of no shooter; no bullet");
             return None;
         };
-        let Some(prefab) = shooter
+        // Its prefabs in turn, by the shot's number in its hold (module docs).
+        let turn = usize::try_from(*shot).unwrap_or(0) % shooter.bullets.len().max(1);
+        let Some((prefab, projectile)) = shooter
             .bullets
-            .first()
+            .get(turn)
             .and_then(|bullet| view.content.prefabs.get(bullet))
-            .filter(|prefab| prefab.projectile.is_some())
+            .and_then(|prefab| Some((prefab, prefab.projectile.as_ref()?)))
         else {
             debug!(owner = %owner, "a shooter's bullet the content does not hold; no bullet");
             return None;
@@ -581,10 +598,19 @@ impl Sim {
         if !near {
             debug!(owner = %owner, "a shot's origin far from its owner; the owner's stands in");
         }
+        // Its shooter's yaw, or its flight's with 0xAE f14 (FACT `FUN_14078e3e0`).
+        let yaw = if projectile.faces_flight {
+            yaw_of(velocity)
+        } else {
+            player.rotation.yaw
+        };
         Some(EntitySpawn {
-            yaw: Some(yaw_of(velocity)),
+            yaw: Some(yaw),
             velocity,
             life: Some(shooter.life),
+            mask: Some(SHOT_MASK),
+            pierce: Some(shooter.pierce()),
+            hit: *hit,
             ..EntitySpawn::new(&prefab.path, if near { origin } else { bone }, owner)
         })
     }
@@ -619,9 +645,10 @@ impl Sim {
     }
 
     /// The ability entities' part of the tick at `now`, over `blocks` (module docs): one pass over
-    /// the entities there were before it, in id order (rule 1 of `entities.rs`).
+    /// the cast entities (the owner store, which holds no mob) there were before it, in id order
+    /// (rule 1 of `entities.rs`).
     pub(crate) fn flights(&mut self, blocks: &Blocks, now: Instant) -> Vec<Outgoing> {
-        let ids: Vec<EntityId> = self.ents.spawned.keys().copied().collect();
+        let ids: Vec<EntityId> = self.ents.owner.keys().copied().collect();
         let mut events = Vec::new();
         for id in ids {
             events.extend(self.step(blocks, id, now));
@@ -668,6 +695,7 @@ impl Sim {
     /// A projectile's sweep at `now`, at its birth `depth` spawns deep or at the tick (0)
     /// (module docs).
     fn fly(&mut self, blocks: &Blocks, id: EntityId, now: Instant, depth: u8) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
         let view = self.entity_view();
         let ents = view.ents;
         let (Some(spawned), Some(&caster), Some(flight)) = (
@@ -677,69 +705,80 @@ impl Sim {
         ) else {
             return Vec::new();
         };
+        let Some(prefab) = content.prefabs.get(&spawned.prefab) else {
+            return Vec::new();
+        };
+        let Some(projectile) = &prefab.projectile else {
+            return Vec::new();
+        };
         let elapsed = now.saturating_duration_since(spawned.born).as_secs_f32();
-        // The steps that begin before the next tick (module docs).
-        let ahead = elapsed + crate::mobs::TICK.as_secs_f32();
         let targets: Vec<Target> = if flight.hits_bodies() {
             view.targets(caster, now)
                 .into_iter()
-                .filter(|target| target.hostile)
+                .filter(|target| target.hostile && target.body.is_some())
                 .collect()
         } else {
             Vec::new()
         };
-        let mut flight = flight.clone();
-        let stop = flight.sweep(ahead, &targets, blocks);
-        let prefab = spawned.prefab.clone();
         let yaw = ents.place.get(&id).and_then(|place| place.yaw);
-        let expired = stop.is_none() && elapsed > flight.life;
-        let at = match &stop {
-            Some(stop) => stop.point,
-            None => flight.at(elapsed.min(flight.life)),
+        let mut flight = flight.clone();
+        let walk = Walk {
+            id,
+            caster,
+            depth,
+            now,
+            blocks,
+            targets: &targets,
+            prefab,
+            projectile,
         };
-        // Written back before any hit or spawn reads where it is.
+        let (mut events, end) = self.sweep_steps(&walk, &mut flight, elapsed);
+        let at = match end {
+            Flown::Stopped(stop) => stop.rest,
+            Flown::Fell(at) => at,
+            Flown::On | Flown::Expired => flight.at(elapsed.min(flight.life)),
+        };
+        let hit = flight.hit;
+        // Written back before any spawn reads where it is.
         if let Some(stored) = self.ents.projectile.get_mut(&id) {
             *stored = flight;
         }
         if let Some(place) = self.ents.place.get_mut(&id) {
             place.at = at;
         }
-        if stop.is_some() {
-            self.ents.stopped.insert(id, at);
-        }
-        if expired {
-            trace!(entity = %id, "a projectile flew its life out");
-            return self.despawn(id);
-        }
-        let Some(stop) = stop else {
-            return Vec::new();
+        let impact_at = match end {
+            Flown::Stopped(stop) => {
+                trace!(entity = %id, "a projectile stopped");
+                self.ents.stopped.insert(id, stop.rest);
+                stop.impact_at
+            }
+            Flown::Expired => {
+                trace!(entity = %id, "a projectile flew its life out");
+                projectile.impact_at_end.then_some(at)
+            }
+            Flown::On | Flown::Fell(_) => None,
         };
-        trace!(entity = %id, hits = stop.hits.len(), "a projectile stopped");
-        let content = Arc::clone(&self.content);
-        let Some(found) = content.prefabs.get(&prefab) else {
-            return Vec::new();
-        };
-        let mut events = Vec::new();
-        if let Some(projectile) = &found.projectile
-            && !stop.hits.is_empty()
-        {
-            events.extend(self.hit_targets(
-                blocks,
-                (id, caster, spare_of(id)),
-                (&stop.hits, &projectile.hit),
-                now,
-                depth,
-            ));
+        // A damage-only shot spawns no impact (module docs).
+        if let Some(point) = impact_at.filter(|_| hit == ShotHit::Full) {
+            events.extend(self.impact(&walk, yaw, point));
         }
-        if let Some(impact) = &found.spawner {
-            let spawn = EntitySpawn {
-                yaw,
-                inherit: (!impact.stats.is_empty()).then(|| impact.stats.clone()),
-                ..EntitySpawn::new(&impact.prefab, stop.point, caster)
-            };
-            events.extend(self.spawn_at(blocks, spawn, now, depth + 1));
+        if matches!(end, Flown::Expired | Flown::Fell(_)) {
+            events.extend(self.despawn(id));
         }
         events
+    }
+
+    /// The impact (0x146) of the projectile of `walk` facing `yaw`, spawned at `at` (module docs).
+    fn impact(&mut self, walk: &Walk<'_>, yaw: Option<f32>, at: [f32; 3]) -> Vec<Outgoing> {
+        let Some(impact) = &walk.prefab.spawner else {
+            return Vec::new();
+        };
+        let spawn = EntitySpawn {
+            yaw,
+            inherit: (!impact.stats.is_empty()).then(|| impact.stats.clone()),
+            ..EntitySpawn::new(&impact.prefab, at, walk.caster)
+        };
+        self.spawn_at(walk.blocks, spawn, walk.now, walk.depth + 1)
     }
 
     /// An explosion's part of the tick (module docs).
@@ -856,11 +895,7 @@ impl Sim {
             };
         }
         let view = self.entity_view();
-        let inherited = view
-            .ents
-            .stats
-            .get(&entity)
-            .map(|stats| CombatStats::from_values(*stats.values));
+        let inherited = view.ents.stats.get(&entity).copied();
         let preferred = view
             .player(view.owner_of(caster))
             .map_or(PreferredType::Classless, |player| {
@@ -912,10 +947,9 @@ impl Sim {
             } else {
                 request.holder
             };
-            let team = team_of(
-                view.mobs,
-                if team { request.caster } else { request.holder },
-            );
+            let team = view
+                .ents
+                .team(if team { request.caster } else { request.holder });
             let yaw = view.yaw(request.holder);
             for prefab in &spawn.prefabs {
                 let birth = EntitySpawn {
@@ -944,7 +978,7 @@ impl Sim {
             debug!(prefab = %spawn.prefab, "an ability entity the content does not hold; not spawned");
             return Vec::new();
         };
-        if depth > MAX_SPAWN_DEPTH || self.ents.spawned.len() >= MAX_ENTITIES {
+        if depth > MAX_SPAWN_DEPTH || self.ents.owner.len() >= MAX_ENTITIES {
             debug!(prefab = %spawn.prefab, depth, "too many ability entities; not spawned");
             return Vec::new();
         }
@@ -956,9 +990,7 @@ impl Sim {
             self.ids.next()
         };
         let view = self.entity_view();
-        let team = spawn
-            .team
-            .unwrap_or_else(|| team_of(view.mobs, spawn.caster));
+        let team = spawn.team.unwrap_or_else(|| view.ents.team(spawn.caster));
         let inherited = spawn.inherit.as_ref().and_then(|listed| {
             let stats = view.stats_of(spawn.caster)?;
             Some(InheritedStats {
@@ -968,17 +1000,20 @@ impl Sim {
         });
         let told: Vec<SessionId> = view.players.keys().copied().collect();
         let birth = Birth::Ability {
+            prefab,
             spawn: &spawn,
-            team,
             stats: inherited.clone(),
             told: told.clone(),
             born: now,
         };
-        self.ents.spawn(id, prefab, birth);
+        self.ents.spawn(id, birth);
         // The flight's life when it flies, as `Entities::spawn` clamped it.
         let life = self.ents.projectile.get(&id).map(|flight| flight.life);
         let flies = life.is_some();
-        let (later, spawns) = self.birth_effects(id, spawn.caster, prefab, now);
+        let (later, spawns) = match spawn.hit {
+            ShotHit::Full => self.birth_effects(id, spawn.caster, prefab, now),
+            ShotHit::DamageOnly => (Vec::new(), Vec::new()),
+        };
         let event = match spawn.draw {
             Some(draw) => WorldEvent::BulletFired {
                 bullet: id,
@@ -1066,7 +1101,6 @@ impl Sim {
 
     /// The effects the entity `id` holds, as its spawn carries them (module docs).
     fn held_from_birth(&self, id: EntityId) -> Vec<BirthEffect> {
-        let mobs = self.entity_view().mobs;
         self.effects
             .on(id)
             .filter(|effect| !SERVER_ONLY.contains(&effect.component))
@@ -1076,7 +1110,7 @@ impl Sim {
                 component: effect.component,
                 source: effect.source,
                 caster: effect.caster,
-                team: team_of(mobs, effect.caster),
+                team: self.ents.team(effect.caster),
                 from: id,
                 start: effect.start,
                 transient: effect.transient,
@@ -1085,10 +1119,14 @@ impl Sim {
             .collect()
     }
 
-    /// Takes the entity `id` away (rule 4 of `entities.rs`): its effects go silently, and the
-    /// players told of its birth who are still present are told it is gone where it stopped, else
-    /// where it was ([`crate::events`]).
+    /// Takes the cast entity `id` away (rule 4 of `entities.rs`), never a mob
+    /// (`Sim::remove_mob`): its effects go silently, and the players told of its birth who are
+    /// still present are told it is gone where it stopped, else where it was ([`crate::events`]).
     pub(crate) fn despawn(&mut self, id: EntityId) -> Vec<Outgoing> {
+        debug_assert!(
+            !self.ents.brain.contains_key(&id),
+            "{id} is a mob: Sim::remove_mob"
+        );
         let Some(gone) = self.ents.despawn(id) else {
             return Vec::new();
         };
@@ -1132,34 +1170,10 @@ fn unit(way: [f32; 3]) -> Option<[f32; 3]> {
     (length.is_finite() && length > f32::EPSILON).then(|| way.map(|axis| axis / length))
 }
 
-/// The yaw of `velocity` (0 faces +z, growing towards +x), as [`crate::mobs::yaw_to`]'s.
-fn yaw_of(velocity: [f32; 3]) -> f32 {
-    velocity[0].atan2(velocity[2])
-}
-
-/// How far `point` lies from the body standing on `feet`, an upright column
-/// [`crate::combat::MOB_HEIGHT`] tall (its width is the caller's).
-fn from_body(point: [f32; 3], feet: [f32; 3]) -> f32 {
-    let flat = (point[0] - feet[0]).hypot(point[2] - feet[2]);
-    let top = feet[1] + MOB_HEIGHT;
-    let up = if point[1] < feet[1] {
-        feet[1] - point[1]
-    } else if point[1] > top {
-        point[1] - top
-    } else {
-        0.0
-    };
-    flat.hypot(up)
-}
-
-/// Where along the way from `a` to `b` (0 to 1) a point first comes within `reach` of the body on
-/// `feet`; `None` when it never does. The distance along a straight way is convex, so its least
-/// is found by thirds and the first touch before it by halves (ours, [`SEARCH_HALVINGS`]).
-fn first_touch(a: [f32; 3], b: [f32; 3], feet: [f32; 3], reach: f32) -> Option<f32> {
-    let gap = |along: f32| from_body(lerp(a, b, along), feet);
-    if gap(0.0) <= reach {
-        return Some(0.0);
-    }
+/// Where along a step (0 to 1) a `gap` that is convex along it and above 0 at its start first
+/// reaches 0; `None` when it never does. Its least is found by thirds and the first touch before
+/// it by halves (ours, [`SEARCH_HALVINGS`]).
+fn first_touch(gap: impl Fn(f32) -> f32) -> Option<f32> {
     let (mut low, mut high) = (0.0f32, 1.0f32);
     for _ in 0..2 * SEARCH_HALVINGS {
         let (one, two) = (low + (high - low) / 3.0, high - (high - low) / 3.0);
@@ -1170,13 +1184,13 @@ fn first_touch(a: [f32; 3], b: [f32; 3], feet: [f32; 3], reach: f32) -> Option<f
         }
     }
     let nearest = (low + high) / 2.0;
-    if gap(nearest) > reach {
+    if gap(nearest) > 0.0 {
         return None;
     }
     let (mut free, mut touching) = (0.0f32, nearest);
     for _ in 0..SEARCH_HALVINGS {
         let middle = (free + touching) / 2.0;
-        if gap(middle) <= reach {
+        if gap(middle) <= 0.0 {
             touching = middle;
         } else {
             free = middle;
@@ -1185,43 +1199,9 @@ fn first_touch(a: [f32; 3], b: [f32; 3], feet: [f32; 3], reach: f32) -> Option<f
     Some(touching)
 }
 
-/// Where along the way from `a` to `b` (0 to 1) it first enters a block of `terrain`, and the
-/// last point before it: searched every [`BLOCK_SAMPLE`] and then by halves; `None` when it meets
-/// none. A way that starts in a block stops where it starts. The mobs' bullets keep their own
-/// search (`instance.rs`'s `first_block`), which gives the point alone and whose stops, and so
-/// their events, stay as they are; a step here needs the share along too, which its bodies are
-/// cut at.
-fn first_solid(a: [f32; 3], b: [f32; 3], terrain: &impl Terrain) -> Option<(f32, [f32; 3])> {
-    #[allow(clippy::cast_possible_truncation)]
-    let solid = |along: f32| terrain.solid(lerp(a, b, along).map(|axis| axis.floor() as i32));
-    if solid(0.0) {
-        return Some((0.0, a));
-    }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    let samples = (distance(a, b) / BLOCK_SAMPLE).ceil().clamp(1.0, 4096.0) as u32;
-    let mut free = 0.0f32;
-    for sample in 1..=samples {
-        #[allow(clippy::cast_precision_loss)]
-        let along = sample as f32 / samples as f32;
-        if solid(along) {
-            let mut inside = along;
-            for _ in 0..SEARCH_HALVINGS {
-                let middle = (free + inside) / 2.0;
-                if solid(middle) {
-                    inside = middle;
-                } else {
-                    free = middle;
-                }
-            }
-            return Some((free, lerp(a, b, free)));
-        }
-        free = along;
-    }
-    None
+/// The yaw of `velocity` (0 faces +z, growing towards +x), as [`crate::mobs::yaw_to`]'s.
+fn yaw_of(velocity: [f32; 3]) -> f32 {
+    velocity[0].atan2(velocity[2])
 }
 
 #[cfg(test)]

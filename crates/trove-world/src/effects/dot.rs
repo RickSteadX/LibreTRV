@@ -109,7 +109,7 @@ impl Parts<'_> {
     /// land at a told end of a live holder; a dead holder's (FACT `FUN_14066a210`: skipped when
     /// its +0x58 is set) and a silent end give none.
     pub(super) fn end_damage(&mut self, effect: &Effect, told: bool) {
-        if !told || live(self.ents, self.players, self.mobs, effect.holder).is_none() {
+        if !told || live(self.ents, self.players, effect.holder).is_none() {
             return;
         }
         self.store.hits.push(EffectHit {
@@ -160,14 +160,14 @@ impl Parts<'_> {
             let Some(mut next) = effect.state.next_tick else {
                 continue;
             };
-            if next > now || live(self.ents, self.players, self.mobs, effect.holder).is_none() {
+            if next > now || live(self.ents, self.players, effect.holder).is_none() {
                 continue;
             }
             let present = self
                 .players
                 .values()
                 .any(|player| player.entity == effect.caster)
-                || self.mobs.iter().any(|mob| mob.view.entity == effect.caster);
+                || self.ents.brain.contains_key(&effect.caster);
             let step = self
                 .content
                 .prefabs

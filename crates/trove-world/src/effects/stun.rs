@@ -51,17 +51,17 @@ impl Parts<'_> {
         events: &mut Vec<Outgoing>,
     ) {
         self.put_mods(id, held, id, &stun_effect(), events);
-        let Held::Mob(index) = held else {
+        let Held::Entity(mob) = held else {
             return;
         };
-        let Some(mob) = self.mobs.get_mut(index) else {
+        let Some(mind) = self.ents.brain.get_mut(&mob) else {
             return;
         };
-        let was = mob.brain.stunned();
-        mob.brain.stun(now);
+        let was = mind.ai.stunned();
+        mind.ai.stun(now);
         if !was {
             let event = WorldEvent::MobAiFlags {
-                mob: mob.view.entity,
+                mob,
                 flags: ai_flags(true),
             };
             self.tell(&event, events);
@@ -79,19 +79,19 @@ impl Parts<'_> {
         {
             return;
         }
-        let Some(Held::Mob(index)) = find(self.ents, self.players, self.mobs, effect.holder) else {
+        let Some(Held::Entity(mob)) = find(self.ents, self.players, effect.holder) else {
             return;
         };
-        let Some(mob) = self.mobs.get_mut(index) else {
+        let Some(mind) = self.ents.brain.get_mut(&mob) else {
             return;
         };
-        if !mob.brain.stunned() {
+        if !mind.ai.stunned() {
             return;
         }
-        mob.brain.release_stun();
+        mind.ai.release_stun();
         if told {
             let event = WorldEvent::MobAiFlags {
-                mob: mob.view.entity,
+                mob,
                 flags: ai_flags(false),
             };
             self.tell(&event, events);

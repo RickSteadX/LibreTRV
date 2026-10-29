@@ -144,6 +144,51 @@ impl Landed {
     }
 }
 
+/// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
+/// above 0. `now` is private to this module and `heal` only raises it to `max`, so the death tail
+/// (`Sim::mob_dies`) alone writes 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Vitals {
+    now: f64,
+    pub(crate) max: f64,
+}
+
+impl Vitals {
+    /// Whole: `max` now.
+    pub(crate) fn full(max: f64) -> Self {
+        debug_assert!(max > 0.0, "born dead: {max}");
+        Self { now: max, max }
+    }
+
+    /// Its health now.
+    pub(crate) fn now(&self) -> f64 {
+        self.now
+    }
+
+    /// Whether `now` is above 0.
+    pub(crate) fn alive(&self) -> bool {
+        self.now > 0.0
+    }
+
+    /// `amount` (none below 0) off `now`: what is left, `None` for a killing hit, which leaves
+    /// `now` to the death tail.
+    fn lower(&mut self, amount: f64) -> Option<f64> {
+        let left = (self.now - amount.max(0.0)).max(0.0);
+        (left > 0.0).then(|| {
+            self.now = left;
+            left
+        })
+    }
+
+    /// Whole again: its most, when it lives and was below it.
+    pub(crate) fn heal(&mut self) -> Option<f64> {
+        (self.alive() && self.now < self.max).then(|| {
+            self.now = self.max;
+            self.max
+        })
+    }
+}
+
 /// What a hit did to a mob.
 #[derive(Debug, Default)]
 pub(crate) struct MobLanding {
@@ -175,12 +220,16 @@ impl Sim {
                 path: HitPath::Engine,
             });
         }
-        let mob = self.mobs.iter().find(|mob| mob.view.entity == caster)?;
+        let (mind, &stats) = self
+            .ents
+            .brain
+            .get(&caster)
+            .zip(self.ents.stats.get(&caster))?;
         Some(Dealer {
             entity: caster,
             session: None,
-            stats: mob.stats,
-            at: Some(mob.brain.position(now)),
+            stats,
+            at: Some(mind.ai.position(now)),
             kind: HitKind::Mob,
             preferred: PreferredType::Classless,
             path: HitPath::Engine,
@@ -205,13 +254,13 @@ impl Sim {
             .collect()
     }
 
-    /// `dealer`'s hit of `damage`, as it deals it ([`Dealer::deals`]), on the mob at `index` at
+    /// `dealer`'s hit of `damage`, as it deals it ([`Dealer::deals`]), on the mob `target` at
     /// `now`, in the form `form`, its rolls from `roll` (module docs): it loses health, chases the
     /// attacker or dies, every player present told; a dead mob takes nothing. `None` when its
     /// dealer deals nothing of it, which lands nothing.
     pub(crate) fn hit_mob(
         &mut self,
-        index: usize,
+        target: EntityId,
         dealer: &Dealer,
         damage: &DamageInfo,
         form: HitForm,
@@ -220,15 +269,18 @@ impl Sim {
     ) -> Option<MobLanding> {
         let damage = &dealer.deals(damage)?;
         let mut landing = MobLanding::default();
-        let Some(mob) = self.mobs.get(index).filter(|mob| !mob.brain.dead()) else {
+        if self.ents.dead(target) {
+            return Some(landing);
+        }
+        let ents = &self.ents;
+        let (Some(mind), Some(vitals), Some(&target_stats)) = (
+            ents.brain.get(&target),
+            ents.vitals.get(&target),
+            ents.stats.get(&target),
+        ) else {
             return Some(landing);
         };
-        let (target, at, max) = (
-            mob.view.entity,
-            mob.brain.position(now),
-            mob.view.max_health,
-        );
-        let target_stats = mob.stats;
+        let (at, max) = (mind.ai.position(now), vitals.max);
         let sessions: Vec<SessionId> = self.players.keys().copied().collect();
         // The hit through the client's formula with the attacker's stats and the mob's (seam 3).
         #[allow(clippy::cast_possible_truncation)]
@@ -245,47 +297,70 @@ impl Sim {
             }
             #[allow(clippy::cast_precision_loss)]
             let amount = shielded.amount as f64;
-            let Some(mob) = self.mobs.get_mut(index) else {
+            let Some(mind) = self.ents.brain.get_mut(&target) else {
                 break;
             };
-            let was_moving = mob.brain.moving();
-            let Some(hurt) = mob.brain.hurt(amount, dealer.entity, now) else {
+            let was_moving = mind.ai.moving();
+            let found = self.ents.vitals.get_mut(&target);
+            let Some(vitals) = found.filter(|vitals| vitals.alive()) else {
+                break;
+            };
+            let (health_after, died, provoked) = match vitals.lower(amount) {
+                Some(left) => (left, false, mind.ai.provoke(dealer.entity, now)),
+                None => {
+                    landing.kills += self.mob_dies(target, now);
+                    (0.0, true, false)
+                }
+            };
+            // The mind again: `mob_dies` took the whole sim.
+            let Some(mind) = self.ents.brain.get_mut(&target) else {
                 break;
             };
             // A mob that dies stops where it fell rather than slide on until its removal.
-            let stopped = (hurt.died && was_moving).then(|| mob.brain.position(now));
-            if hurt.died {
-                mob.remove_at = Some(now + self.content.data.tuning().combat.remove_after_death);
-                landing.kills += if mob.brain.is_boss() {
-                    self.content.data.tuning().xp.boss_kill_share
-                } else {
-                    1
-                };
-            }
+            let stopped = (died && was_moving).then(|| mind.ai.position(now));
             let mut event = WorldEvent::MobHit {
                 mob: target,
                 attacker: dealer.entity,
                 kind: dealer.kind,
-                health_after: hurt.health,
-                died: hurt.died,
-                provoked: hurt.provoked,
+                health_after,
+                died,
+                provoked,
                 amount,
                 critical: dealt.critical,
-                yaw: mob.brain.yaw(),
+                yaw: mind.ai.yaw(),
                 stopped,
                 form,
             };
             // A provoking hit takes the walking slow off its sheet (crate::mobs::sheet).
-            mob.sheet.follow(&mut event);
+            mind.sheet.follow(&mut event);
             landing
                 .events
                 .extend(sessions.iter().map(|&to| Outgoing::new(to, event.clone())));
-            if hurt.died {
+            if died {
                 break;
             }
         }
         landing.events.extend(self.end_spent_shields(spent));
         Some(landing)
+    }
+
+    /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
+    /// vitals and its dead state: it stops where it fell, its body goes after tuning.yaml's
+    /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`).
+    fn mob_dies(&mut self, id: EntityId, now: Instant) -> u32 {
+        let tuning = self.content.data.tuning();
+        let found = (self.ents.vitals.get_mut(&id), self.ents.brain.get_mut(&id));
+        let (Some(vitals), Some(mind)) = found else {
+            return 0;
+        };
+        vitals.now = 0.0;
+        mind.ai.die(now);
+        mind.remove_at = Some(now + tuning.combat.remove_after_death);
+        if mind.ai.is_boss() {
+            tuning.xp.boss_kill_share
+        } else {
+            1
+        }
     }
 
     /// `dealer`'s hit of `damage`, as it deals it ([`Dealer::deals`]), on the player of `victim`
@@ -414,9 +489,8 @@ impl Sim {
         now: Instant,
     ) -> Option<(Vec<Outgoing>, u32)> {
         let mut dice = std::mem::take(&mut self.dice);
-        let landed = if let Some(index) = self.mobs.iter().position(|mob| mob.view.entity == target)
-        {
-            self.hit_mob(index, dealer, damage, form, now, &mut || dice.unit())
+        let landed = if self.ents.brain.contains_key(&target) {
+            self.hit_mob(target, dealer, damage, form, now, &mut || dice.unit())
                 .map(|landing| (landing.events, landing.kills))
         } else if let Some(victim) = self
             .players

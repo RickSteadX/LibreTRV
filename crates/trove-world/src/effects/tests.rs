@@ -332,13 +332,13 @@ impl Rig {
         };
         let spawn = EntitySpawn::new(&prefab.path, [0.0; 3], entity);
         let birth = Birth::Ability {
+            prefab: &prefab,
             spawn: &spawn,
-            team: PLAYER_TEAM,
             stats: None,
             told: Vec::new(),
             born: self.at(0),
         };
-        self.instance().sim.ents.spawn(entity, &prefab, birth);
+        self.instance().sim.ents.spawn(entity, birth);
     }
 
     /// Takes the entity `entity` away, as its removal does, telling no one: no one was told of it.
@@ -1402,18 +1402,22 @@ fn a_snared_mob_walks_slower_by_its_multiplier_and_at_full_speed_after_the_snare
 fn a_mobs_death_drops_its_effects_without_events() {
     let mut rig = Rig::new([snare(SNARE, 5.0, 0.5), bare(MARK, 5.0)]);
     let alice = rig.join(1);
-    let mob = rig.mob(1);
+    let mob = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1.0), 1)[0];
     rig.apply(mob, alice, None, SNARE, Via::Hit, 0);
     rig.apply(mob, alice, None, MARK, Via::Applier, 0);
     assert_eq!(rig.effects().on(mob).count(), 2);
-    let now = rig.at(100);
-    let parts = rig.instance().effect_parts();
-    let index = parts
-        .mobs
-        .iter()
-        .position(|found| found.view.entity == mob)
+    let struck = rig
+        .registry
+        .strike(SessionId(1), Strike::Ability, None, rig.at(100), &|_| true)
         .unwrap();
-    assert!(parts.mobs[index].brain.hurt(1e12, alice, now).unwrap().died);
+    assert!(
+        to(&struck.events, 1).iter().any(|event| matches!(
+            event,
+            WorldEvent::MobHit { mob: hit, died: true, .. } if *hit == mob
+        )),
+        "{:?}",
+        struck.events
+    );
     // Nothing more lands on it, and its effects go at the next tick, telling nothing.
     assert_eq!(
         rig.apply(mob, alice, None, MARK, Via::Hit, 110).outcome(),

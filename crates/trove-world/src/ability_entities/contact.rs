@@ -1,0 +1,294 @@
+//! What a projectile's steps meet do on the sim (FACT `FUN_1408bd970`; docs/research/
+//! abilities-icemage.md section 3.7): each step's contacts ([`super::sweep`]) are handled in
+//! order, and the first that stops it ends the walk. It rests at that contact, [`REST_OFFSET`] off
+//! along its normal (a zero normal leaves it on the contact: the fallback vector `DAT_1413e3810`
+//! is zeroed at 0x140056930); the contacts past it are never handled. [`Flown`] says how its
+//! steps ended.
+//!
+//! A body (`FUN_1407851a0`): the body's direct hit, then the area of the projectile's 0xAE f18
+//! about the contact point (`FUN_140784dc0`: the point the impact gets, turned by the bullet's
+//! rotation, identity by default): at most [`MAX_AREA_TARGETS`] hostile bodies the pair test
+//! passes, in target order, a sphere tested against their capsules, any other shape as a sphere
+//! of its extent (ours: which builder the area takes is UNKNOWN), in one landing, the direct
+//! target first. It is pierced when its group shares a bit with the projectile's 0xAE f7 or it
+//! holds the tag `pierce` (`FUN_1407843d0`), asked before the hit lands as the walk's listener
+//! asks it (`FUN_140783fb0`; the handler's second ask after the hit is taken as the same, ours),
+//! up to [`MAX_PIERCED`] (past it the stop is ours: the exe walks on, the projectile marked
+//! stopped); else the projectile stops, its impact at the body with 0xAE f16, else at the
+//! contact with f27, else none. Each body is hit once a projectile (its hit set): one hit
+//! already stops it bare when it does not pierce, and troved takes it away at the next tick (ours).
+//!
+//! A block (`FUN_140785650`): skipped when pierced already; worn when the hit's f31 is above 0,
+//! by the block tool's gates and its tally ([`crate::wear`]) with the hitter's stat 14
+//! (`FUN_140765c00`); pierced when f7 holds bit 0 (the world flag `FUN_14092d550` taken as clear,
+//! ours) or its hardness is a plant's (`FUN_1407842c0`), up to [`MAX_PIERCED`]; else the
+//! projectile stops, its impact at the contact.
+//!
+//! Left out: heals (0xAE f17, the chloromancer's class step); bounce (f11 to f13, 0 in all 484
+//! ability prefabs); f19 (−1 in 483 of 484, and iceshards' 1 names a 0x0C f2 no shot spawn
+//! carries); the wear of a projectile no player's chain owns (the manager's actor 0, E10's
+//! firefly bullets).
+
+use std::time::Instant;
+
+use trove_content::tables::{DamageParameters, MeleeShape, Prefab, Projectile};
+
+use crate::block_kinds::PLANT_HARDNESS;
+use crate::effects::holds_tag;
+use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::geom::BlockPos;
+use crate::instance::Sim;
+use crate::motion::Blocks;
+use crate::wear::BlockTool;
+
+use super::sweep::{self, Body, Contact, FALL_OUT_Y, Met};
+use super::{Flight, ShotHit, TERRAIN_MASK, Target, spare_of};
+
+/// How far off its contact a stopped projectile rests, along the contact's normal (FACT
+/// `FUN_1408bd970`).
+pub(crate) const REST_OFFSET: f32 = 0.001;
+
+/// A projectile pierces no more once its hit set or its pierced blocks hold more than this (FACT
+/// `FUN_1407851a0`, `FUN_140785650`).
+pub(crate) const MAX_PIERCED: usize = 99;
+
+/// The most bodies one area hit takes (FACT `FUN_140784dc0`).
+pub(crate) const MAX_AREA_TARGETS: usize = 100;
+
+/// The tag a body is pierced through (FACT `FUN_1407843d0`).
+pub(crate) const PIERCE_TAG: &str = "pierce";
+
+/// The stat a projectile's wear on a block adds by (FACT `FUN_140765c00`: 14, the exe's Mining).
+pub(crate) const MINING_STAT: usize = 14;
+
+/// One sweep of a projectile: what its walk reads beside the sim.
+pub(crate) struct Walk<'a> {
+    /// The projectile.
+    pub(crate) id: EntityId,
+    /// Its caster.
+    pub(crate) caster: EntityId,
+    /// How many spawns deep its birth is, 0 at the tick.
+    pub(crate) depth: u8,
+    /// The sweep's time.
+    pub(crate) now: Instant,
+    /// The world's blocks.
+    pub(crate) blocks: &'a Blocks<'a>,
+    /// The bodies it may meet: the hostile targets with a body.
+    pub(crate) targets: &'a [Target],
+    /// Its prefab.
+    pub(crate) prefab: &'a Prefab,
+    /// Its prefab's 0xAE.
+    pub(crate) projectile: &'a Projectile,
+}
+
+/// Where a projectile stopped (module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stop {
+    /// Where it rests.
+    pub(crate) rest: [f32; 3],
+    /// Where its impact goes; `None` for none.
+    pub(crate) impact_at: Option<[f32; 3]>,
+}
+
+/// How a projectile's sweep ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Flown {
+    /// It flies on.
+    On,
+    /// It flew its life out.
+    Expired,
+    /// It stopped.
+    Stopped(Stop),
+    /// A step ended below [`FALL_OUT_Y`], here.
+    Fell([f32; 3]),
+}
+
+impl Sim {
+    /// Sweeps the steps of `flight` that begin before the next tick, `elapsed` seconds after its
+    /// birth (module docs): what their contacts tell, and how it ended.
+    pub(crate) fn sweep_steps(
+        &mut self,
+        walk: &Walk<'_>,
+        flight: &mut Flight,
+        elapsed: f32,
+    ) -> (Vec<Outgoing>, Flown) {
+        let ahead = elapsed + crate::mobs::TICK.as_secs_f32();
+        let mut events = Vec::new();
+        while let Some(step) = flight.next_step(ahead) {
+            let contacts = sweep::contacts(&step, flight, walk.targets, walk.blocks);
+            let (told, stop) = self.handle_contacts(walk, flight, contacts);
+            events.extend(told);
+            if let Some(stop) = stop {
+                return (events, Flown::Stopped(stop));
+            }
+            if step.to[1] < FALL_OUT_Y {
+                return (events, Flown::Fell(step.to));
+            }
+        }
+        if elapsed > flight.life {
+            return (events, Flown::Expired);
+        }
+        (events, Flown::On)
+    }
+
+    /// Handles `contacts` of one step of `flight` in order (module docs): what they tell, and
+    /// where it stopped, `None` while it flies on.
+    fn handle_contacts(
+        &mut self,
+        walk: &Walk<'_>,
+        flight: &mut Flight,
+        contacts: Vec<Contact>,
+    ) -> (Vec<Outgoing>, Option<Stop>) {
+        let mut events = Vec::new();
+        for contact in contacts {
+            let (told, stop) = match contact.met {
+                Met::Body { target, body } => self.touch_body(walk, flight, &contact, target, body),
+                Met::Block { cell, hardness } => {
+                    self.touch_block(walk, flight, &contact, cell, hardness)
+                }
+            };
+            events.extend(told);
+            if stop.is_some() {
+                return (events, stop);
+            }
+        }
+        (events, None)
+    }
+
+    /// A contact with `body` of `target` (module docs).
+    fn touch_body(
+        &mut self,
+        walk: &Walk<'_>,
+        flight: &mut Flight,
+        contact: &Contact,
+        target: Target,
+        body: Body,
+    ) -> (Vec<Outgoing>, Option<Stop>) {
+        // Asked before the hit lands (module docs).
+        let pierces = flight.pierce & body.group != 0
+            || holds_tag(&self.effect_view(), target.entity, PIERCE_TAG);
+        // Hit already: no second hit, and a bare stop unless it pierces.
+        if flight.touched.bodies.contains(&target.entity) {
+            return (Vec::new(), (!pierces).then(|| stop_at(contact, None)));
+        }
+        // Where its hits are dealt from.
+        if let Some(place) = self.ents.place.get_mut(&walk.id) {
+            place.at = contact.point;
+        }
+        flight.touched.bodies.insert(target.entity);
+        let area = area_targets(walk, flight, contact.point);
+        flight
+            .touched
+            .bodies
+            .extend(area.iter().map(|hit| hit.entity));
+        let hits: Vec<Target> = std::iter::once(target).chain(area).collect();
+        let parameters = landed(walk.projectile, flight.hit);
+        let who = (walk.id, walk.caster, spare_of(walk.id));
+        let events = self.hit_targets(walk.blocks, who, (&hits, &parameters), walk.now, walk.depth);
+        if pierces && flight.touched.bodies.len() <= MAX_PIERCED {
+            return (events, None);
+        }
+        let projectile = walk.projectile;
+        let impact_at = if projectile.impact_at_target {
+            Some(target.feet)
+        } else {
+            projectile.impact_at_contact.then_some(contact.point)
+        };
+        (events, Some(stop_at(contact, impact_at)))
+    }
+
+    /// A contact with the block `cell` of `hardness` (module docs).
+    fn touch_block(
+        &mut self,
+        walk: &Walk<'_>,
+        flight: &mut Flight,
+        contact: &Contact,
+        cell: BlockPos,
+        hardness: u32,
+    ) -> (Vec<Outgoing>, Option<Stop>) {
+        if flight.touched.blocks.contains(&cell) {
+            return (Vec::new(), None);
+        }
+        let events = self.wear_at(walk, cell);
+        let pierces = flight.pierce & TERRAIN_MASK != 0 || hardness == PLANT_HARDNESS;
+        if pierces && flight.touched.blocks.len() <= MAX_PIERCED {
+            flight.touched.blocks.insert(cell);
+            return (events, None);
+        }
+        (events, Some(stop_at(contact, Some(contact.point))))
+    }
+
+    /// The wear of a block contact at `pos` (module docs): its [`WorldEvent::BlockDamaged`] to
+    /// every player present, and a [`WorldEvent::BlockWornOut`] to the hitter's player alone when
+    /// the block is worn out. Only a chain a player roots wears a block here.
+    fn wear_at(&mut self, walk: &Walk<'_>, pos: BlockPos) -> Vec<Outgoing> {
+        let Some(attack) = walk.projectile.hit.hit.block_attack() else {
+            return Vec::new();
+        };
+        if attack.damage == 0 {
+            return Vec::new();
+        }
+        let root = self.entity_view().owner_of(walk.caster);
+        let Some((&session, player)) = self.players.iter().find(|(_, held)| held.entity == root)
+        else {
+            return Vec::new();
+        };
+        let hitter = player.entity;
+        let tool = BlockTool {
+            power: attack.power,
+            damage: attack.hit(f64::from(player.stats.value(MINING_STAT))),
+        };
+        let Some(max) = walk.blocks.tool_max_health(pos, hitter, tool.power) else {
+            return Vec::new();
+        };
+        let Some((damaged, worn)) = self.wear.strike(pos, max, tool, hitter, walk.now) else {
+            return Vec::new();
+        };
+        let mut events = self.to_all(&damaged);
+        if worn {
+            let worn_out = WorldEvent::BlockWornOut { pos, tool };
+            events.push(Outgoing::new(session, worn_out));
+        }
+        events
+    }
+}
+
+/// The hostile bodies the area of `flight` about `centre` takes (module docs), none it has hit.
+fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Target> {
+    let Some(shape) = flight.area else {
+        return Vec::new();
+    };
+    let radius = match shape {
+        MeleeShape::Sphere { radius } => radius,
+        other => other.extent(),
+    };
+    walk.targets
+        .iter()
+        .filter(|target| {
+            target.body.is_some_and(|body| {
+                body.meets(flight.mask, flight.group)
+                    && body.capsule.gap(target.feet, centre) <= radius
+            })
+        })
+        .take(MAX_AREA_TARGETS)
+        .filter(|target| !flight.touched.bodies.contains(&target.entity))
+        .copied()
+        .collect()
+}
+
+/// The hit a contact lands of `projectile` for a shot of `hit` (module docs).
+fn landed(projectile: &Projectile, hit: ShotHit) -> DamageParameters {
+    match hit {
+        ShotHit::Full => projectile.hit.clone(),
+        ShotHit::DamageOnly => DamageParameters {
+            on_hit: String::new(),
+            ..projectile.hit.clone()
+        },
+    }
+}
+
+/// A stop at `contact`, its impact at `impact_at` (module docs).
+fn stop_at(contact: &Contact, impact_at: Option<[f32; 3]>) -> Stop {
+    let rest = [0, 1, 2].map(|axis| contact.point[axis] + REST_OFFSET * contact.normal[axis]);
+    Stop { rest, impact_at }
+}

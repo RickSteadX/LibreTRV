@@ -1,6 +1,7 @@
 //! docs/ecs-plan.md's tests 4 and 5 on made-up prefabs: a despawn leaves nothing behind, and
 //! presence decides inside the birth's list.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
@@ -8,6 +9,7 @@ use trove_content::tables::{
 };
 
 use super::*;
+use crate::data::Data;
 use crate::stats::STAT_COUNT;
 
 /// The id the tests' births take.
@@ -36,6 +38,7 @@ fn prefab(components: &[u64]) -> Prefab {
             mask: 1,
             shape: None,
             field_19: -1,
+            ..Projectile::default()
         }),
         explosion: has(0xB2).then(|| Explosion {
             hit: hit(),
@@ -52,22 +55,47 @@ fn prefab(components: &[u64]) -> Prefab {
 fn ability(ents: &mut Entities, prefab: &Prefab, stats: Option<InheritedStats>) {
     let spawn = EntitySpawn::new(&prefab.path, [1.0, 2.0, 3.0], EntityId(1));
     let birth = Birth::Ability {
+        prefab,
         spawn: &spawn,
-        team: 1,
         stats,
         told: vec![SessionId(1)],
         born: Instant::now(),
     };
-    ents.spawn(ID, prefab, birth);
+    ents.spawn(ID, birth);
+}
+
+/// A mob's seed, its prefab tagged, and its birth record at [`ID`].
+fn mob() -> (MobSeed, MobView) {
+    let prefab = Prefab {
+        path: prefab_key("npc/test/mob"),
+        tags: vec!["test_tag".into()],
+        ..Prefab::default()
+    };
+    let seed = MobSeed {
+        prefab: Some(Arc::new(prefab)),
+        ..MobSeed::new("testmob", Data::builtin(), 1.0)
+    };
+    let view = MobView {
+        entity: ID,
+        ability: EntityId(8),
+        kind: seed.kind.clone(),
+        position: [1.0, 2.0, 3.0],
+        home: [1, 2, 3],
+        yaw: 0.0,
+        max_health: seed.max_health,
+        slots: Vec::new(),
+    };
+    (seed, view)
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 12] {
+fn sizes(ents: &Entities) -> [usize; 15] {
     let Entities {
         spawned,
         place,
         owner,
         team,
+        vitals,
         stats,
         tags,
         holder,
@@ -76,12 +104,15 @@ fn sizes(ents: &Entities) -> [usize; 12] {
         lifetime,
         stopped,
         told,
+        body,
+        brain,
     } = ents;
     [
         spawned.len(),
         place.len(),
         owner.len(),
         team.len(),
+        vitals.len(),
         stats.len(),
         tags.len(),
         holder.len(),
@@ -90,6 +121,8 @@ fn sizes(ents: &Entities) -> [usize; 12] {
         lifetime.len(),
         stopped.len(),
         told.len(),
+        body.len(),
+        brain.len(),
     ]
 }
 
@@ -103,10 +136,17 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
         listed: Vec::new(),
     };
     ability(&mut ents, &every, Some(stats));
-    // No birth gives a blast beside a projectile, and where it stopped is what `flights` adds.
+    // No birth gives a blast beside a projectile, where it stopped is what `flights` adds, and
+    // only a mob's birth gives a team, vitals, a body and a brain.
+    let (seed, view) = mob();
+    ents.team.insert(ID, 1);
+    ents.vitals.insert(ID, Vitals::full(1.0));
     ents.blast.insert(ID, Blast { spent: true });
     ents.stopped.insert(ID, [4.0, 5.0, 6.0]);
-    assert_eq!(sizes(&ents), [1; 12]);
+    ents.body.insert(ID, Body::MOB);
+    ents.brain
+        .insert(ID, Mind::new(view.clone(), &seed, Instant::now()));
+    assert_eq!(sizes(&ents), [1; 15]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -116,8 +156,22 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             held: true,
         })
     );
-    assert_eq!(sizes(&ents), [0; 12]);
+    assert_eq!(sizes(&ents), [0; 15]);
     assert_eq!(ents.despawn(ID), None);
+    // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
+    // nothing.
+    let born = Instant::now();
+    ents.spawn(
+        ID,
+        Birth::Mob {
+            seed: &seed,
+            view,
+            born,
+        },
+    );
+    assert_ne!(sizes(&ents), [0; 15]);
+    assert_eq!(ents.despawn(ID), None);
+    assert_eq!(sizes(&ents), [0; 15]);
 }
 
 #[test]

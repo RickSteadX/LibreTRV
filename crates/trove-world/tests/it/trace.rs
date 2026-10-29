@@ -43,7 +43,8 @@ const SHOWN: &str = "Joined PlayerSpawned PlayerDespawned PlayerMoved MobSpawned
     MobState MobAttack MobHealed MobHealth MobHit MobRemoved PlayerHurt HealthRegenerated \
     PlayerDied Knockout RespawnAllowed PlayerRespawned PropSpawned PropHit PropRemoved \
     EffectAdded EffectRefreshed EffectRemoved NothingDealt MobAiFlags BulletFired \
-    AbilityEntitySpawned AbilityEntityGone InteractionStarted InteractionEnded";
+    AbilityEntitySpawned AbilityEntityGone InteractionStarted InteractionEnded AllySpawned \
+    AllyMoved AllyGone";
 
 #[test]
 #[ignore = "the ECS migration's trace, run by name (module docs)"]
@@ -53,6 +54,9 @@ fn the_run_matches_its_baseline() {
     run.bullet_icicles_and_blasts();
     run.boss_and_chest();
     run.late_join_and_transfer_back();
+    run.pvp_a_death_and_a_knockout();
+    run.an_ally_and_two_kills();
+    run.a_mob_kills_a_player();
     compare(&run.lines);
 }
 
@@ -66,16 +70,12 @@ impl Run {
         self.spawn(0, 5, mob("fae", 1100.0), 2);
         let shooting = mob("firefly", 1e6).with_attack(MobAttack::Ranged(firefly_attack()));
         self.spawn(0, 5, shooting, 1);
-        for ms in (40..=3_000).step_by(40) {
-            let events = self.registry.tick(self.at(ms));
-            self.note(ms, events);
-            match ms {
-                600 => self.strike(ms, Strike::Ability, None),
-                1_200 => self.strike(ms, Strike::Swing { yaw: None }, None),
-                2_400 => self.strike(ms, Strike::Ability, Some(&hit(5_000, "").hit)),
-                _ => {}
-            }
-        }
+        self.ticks(40, 3_000, |run, ms| match ms {
+            600 => run.strike(ms, Strike::Ability, None),
+            1_200 => run.strike(ms, Strike::Swing { yaw: None }, None),
+            2_400 => run.strike(ms, Strike::Ability, Some(&hit(5_000, "").hit)),
+            _ => {}
+        });
     }
 
     /// Two fae beside 5, whose bullet burns one. Each of the burn's ticks drops an icicle on it,
@@ -83,27 +83,11 @@ impl Run {
     fn bullet_icicles_and_blasts(&mut self) {
         self.lines.push("== a bullet, icicles, blasts".into());
         self.spawn(3_040, 5, mob("fae", 1100.0), 2);
-        for ms in (3_040..=6_000).step_by(40) {
-            let events = self.registry.tick(self.at(ms));
-            self.note(ms, events);
+        self.ticks(3_040, 6_000, |run, ms| {
             if ms == 3_200 {
-                let begin = AbilityInput::Begin {
-                    item: 77,
-                    counter: 1,
-                    path: SHOOTER.into(),
-                };
-                let shot = AbilityInput::Shot {
-                    counter: 1,
-                    origin: [0.5, 33.2, 0.5],
-                    direction: [1.0, 0.0, 0.0],
-                };
-                for (ms, input) in [(ms, begin), (ms + 10, shot)] {
-                    let (who, now) = (SessionId(5), self.at(ms));
-                    let events = self.registry.ability_input(who, input, now);
-                    self.note(ms, events);
-                }
+                run.shoot(ms, 1, [0.5, 33.2, 0.5]);
             }
-        }
+        });
     }
 
     /// 5 goes to the Adept world beside its dungeon's boss. Two blows fell what is near, the
@@ -112,7 +96,7 @@ impl Run {
         self.lines.push("== a boss and its chest".into());
         let adept = ZoneLevel::new(1).unwrap();
         let world = self.registry.tier_world(&mut self.store, adept).unwrap();
-        self.change_world(6_000, WorldTarget::Id(world));
+        self.change_world(6_000, 5, WorldTarget::Id(world));
         let row = self.store.worlds().get(world).unwrap().unwrap();
         let ground = ground(TierWorld::of_row(&row).unwrap());
         let spots = ground.mapped_dungeons().remove(0).1.spots();
@@ -122,26 +106,110 @@ impl Run {
         let moved = self.registry.move_player(who, to, Rotation::default());
         self.note(6_000, moved.unwrap());
         let blow = hit(100_000, "").hit;
-        for ms in (6_040..=9_000).step_by(40) {
-            let events = self.registry.tick(self.at(ms));
-            self.note(ms, events);
-            match ms {
-                7_200 | 7_400 => self.strike(ms, Strike::Ability, Some(&blow)),
-                7_800 | 8_200 | 8_600 | 9_000 => self.strike(ms, Strike::Swing { yaw: None }, None),
-                _ => {}
-            }
-        }
+        self.ticks(6_040, 9_000, |run, ms| match ms {
+            7_200 | 7_400 => run.strike(ms, Strike::Ability, Some(&blow)),
+            7_800 | 8_200 | 8_600 | 9_000 => run.strike(ms, Strike::Swing { yaw: None }, None),
+            _ => {}
+        });
     }
 
     /// Session 2, below 5 and 7, joins the hub and is shown what is there; 5 comes back.
     fn late_join_and_transfer_back(&mut self) {
         self.lines.push("== a late join, a transfer back".into());
         self.join(9_040, 2);
-        self.change_world(9_080, WorldTarget::Hub);
-        for ms in (9_080..=10_000).step_by(40) {
-            let events = self.registry.tick(self.at(ms));
-            self.note(ms, events);
-        }
+        self.change_world(9_080, 5, WorldTarget::Hub);
+        self.ticks(9_080, 10_000, |_, _| {});
+    }
+
+    /// 5 and 7 go to a flat world of their own and 2 leaves. With PvP on, 5's strike and shot hurt
+    /// 7; two fae come, a shot meets the one on 7's spot first, and a blow kills the other and 7.
+    /// 7 respawns once it may, and with deaths off the blow knocks it out. With PvP off neither
+    /// strike nor bullet touches 7; with it on, a strike leaves 7 weak and 5's bullet, its burn
+    /// and a blast finish it.
+    fn pvp_a_death_and_a_knockout(&mut self) {
+        self.lines.push("== PvP, a death, a knockout".into());
+        let (store, kind) = (&mut self.store, WorldKind::Adventure);
+        let arena = self.registry.create_world(store, "arena", kind, None);
+        let arena = arena.unwrap().id;
+        self.change_world(10_040, 5, WorldTarget::Id(arena));
+        self.change_world(10_040, 7, WorldTarget::Id(arena));
+        let gone = self.registry.leave(&mut self.store, SessionId(2)).unwrap();
+        self.note(10_040, gone.events);
+        let pvp = |run: &mut Self, on| {
+            let (registry, store) = (&mut run.registry, &mut run.store);
+            registry.set_pvp(store, admin(), arena, on, None).unwrap();
+        };
+        pvp(self, true);
+        self.walk(10_040, 7, [3.5, 0.5]);
+        let [poke, weaken, blow] = [100, 850, 100_000].map(|flat| hit(flat, "").hit);
+        let (origin, direction) = ([0.5, 33.2, 0.5], [1.0, 0.0, 0.0]);
+        let shot = Strike::Shot { origin, direction };
+        self.ticks(10_080, 17_400, |run, ms| match ms {
+            10_200 => run.strike(ms, Strike::Ability, Some(&poke)),
+            10_280 => run.strike(ms, shot.clone(), Some(&poke)),
+            10_320 => run.spawn(ms, 5, mob("fae", 50.0), 2),
+            10_360 => run.strike(ms, shot.clone(), Some(&poke)),
+            10_400 => run.strike(ms, Strike::Ability, Some(&blow)),
+            13_400 => {
+                run.respawn(ms, 7);
+                run.walk(ms, 7, [3.5, 0.5]);
+                run.registry.set_player_death(false);
+            }
+            13_600 => run.strike(ms, Strike::Ability, Some(&blow)),
+            13_760 => {
+                run.registry.set_player_death(true);
+                pvp(run, false);
+            }
+            13_800 => run.strike(ms, Strike::Ability, Some(&poke)),
+            14_000 => run.shoot(ms, 2, origin),
+            15_000 => pvp(run, true),
+            15_200 => run.strike(ms, Strike::Ability, Some(&weaken)),
+            15_400 => run.shoot(ms, 3, origin),
+            _ => {}
+        });
+    }
+
+    /// 5's ally comes beside it, follows it a few blocks and after a long walk is put back beside
+    /// it, where a fae falls to 5's bullet and another to the burn its bullet left, a kill that
+    /// levels 5 up; the ally goes.
+    fn an_ally_and_two_kills(&mut self) {
+        self.lines.push("== an ally and two kills".into());
+        let npc = Some("collections/pet/trace_npc".to_owned());
+        let ally = self.registry.set_ally(SessionId(5), npc, self.at(17_440));
+        self.note(17_440, ally.unwrap().1);
+        self.ticks(17_480, 20_800, |run, ms| match ms {
+            17_600 => run.walk(ms, 5, [0.5, -7.5]),
+            18_400 => run.walk(ms, 5, [0.5, 30.5]),
+            18_600 => run.spawn(ms, 5, mob("fae", 50.0), 1),
+            18_800 => run.shoot(ms, 4, [0.5, 33.2, 30.5]),
+            19_400 => run.spawn(ms, 5, mob("fae", 205.0), 1),
+            19_600 => run.shoot(ms, 5, [0.5, 33.2, 30.5]),
+            20_800 => {
+                let gone = run.registry.set_ally(SessionId(5), None, run.at(ms));
+                run.note(ms, gone.unwrap().1);
+            }
+            _ => {}
+        });
+    }
+
+    /// 7 respawns, a strike of 5's from a few blocks off leaves it weak, and a fae beside it,
+    /// nearer 7 than 5, kills it with a swing and gives up; it is taken away on its walk home.
+    fn a_mob_kills_a_player(&mut self) {
+        self.lines.push("== a mob kills a player".into());
+        let weaken = hit(980, "").hit;
+        self.ticks(20_840, 22_400, |run, ms| match ms {
+            20_840 => {
+                run.respawn(ms, 7);
+                run.walk(ms, 5, [0.5, -2.5]);
+                run.strike(ms, Strike::Ability, Some(&weaken));
+            }
+            20_880 => run.spawn(ms, 7, mob("fae", 1100.0), 1),
+            22_400 => {
+                let gone = run.registry.despawn_mobs(SessionId(5), run.at(ms));
+                run.note(ms, gone.unwrap().events);
+            }
+            _ => {}
+        });
     }
 }
 
@@ -221,13 +289,56 @@ impl Run {
         self.note(ms, shown.unwrap());
     }
 
-    /// Session 5 goes to `target` at `ms`.
-    fn change_world(&mut self, ms: u64, target: WorldTarget) {
+    /// `session` goes to `target` at `ms`.
+    fn change_world(&mut self, ms: u64, session: u64, target: WorldTarget) {
         let (store, registry) = (&mut self.store, &mut self.registry);
-        let decision = registry.request_world_change(store, SessionId(5), &target);
+        let decision = registry.request_world_change(store, SessionId(session), &target);
         let outcome = registry.transfer(store, &decision.unwrap()).unwrap();
         self.note(ms, outcome.departure.events);
-        self.arrived(ms, 5, outcome.events);
+        self.arrived(ms, session, outcome.events);
+    }
+
+    /// `session` walks to `x`, `z` on the ground at `ms`.
+    fn walk(&mut self, ms: u64, session: u64, [x, z]: [f32; 2]) {
+        let (who, to) = (SessionId(session), Position::new(x, 32.0, z));
+        let moved = self.registry.move_player(who, to, Rotation::default());
+        self.note(ms, moved.unwrap());
+    }
+
+    /// `session`'s respawn at `ms`; a refusal shows no line, so that the run goes on to differ.
+    fn respawn(&mut self, ms: u64, session: u64) {
+        let back = self.registry.respawn(SessionId(session));
+        self.note(ms, back.unwrap_or_default());
+    }
+
+    /// The ticks every 40 ms from `from` to `to`, `then` after each.
+    fn ticks(&mut self, from: u64, to: u64, mut then: impl FnMut(&mut Self, u64)) {
+        for ms in (from..=to).step_by(40) {
+            let events = self.registry.tick(self.at(ms));
+            self.note(ms, events);
+            then(self, ms);
+        }
+    }
+
+    /// Session 5's shooter at `ms`, a begin of `counter` and its shot from `origin` along +x.
+    fn shoot(&mut self, ms: u64, counter: i64, origin: [f32; 3]) {
+        let path = SHOOTER.into();
+        let begin = AbilityInput::Begin {
+            item: 77,
+            counter,
+            path,
+        };
+        let direction = [1.0, 0.0, 0.0];
+        let shot = AbilityInput::Shot {
+            counter,
+            origin,
+            direction,
+        };
+        for (ms, input) in [(ms, begin), (ms + 10, shot)] {
+            let (who, now) = (SessionId(5), self.at(ms));
+            let events = self.registry.ability_input(who, input, now);
+            self.note(ms, events);
+        }
     }
 
     fn spawn(&mut self, ms: u64, session: u64, seed: MobSeed, count: usize) {
@@ -443,6 +554,7 @@ fn projectile(path: &str, shape: Option<MeleeShape>, hit: DamageParameters, fall
             mask: 0x40F,
             shape,
             field_19: -1,
+            ..Projectile::default()
         }),
         gravity: Some(fall),
         ..Prefab::default()

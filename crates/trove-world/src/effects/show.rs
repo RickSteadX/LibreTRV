@@ -32,11 +32,11 @@ use trove_content::tables::Modifier;
 
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
-use crate::mobs::Mob;
+use crate::mobs::Mind;
 use crate::mobs::sheet::{MobModifier, SheetChange};
 use crate::stats::{Source, StatChange};
 
-use super::{Effect, SERVER_ONLY, View, mods_source, stat_effect, team_of};
+use super::{Effect, SERVER_ONLY, View, mods_source, stat_effect};
 
 /// The add of the held `effect` as a newcomer is told it (module docs).
 fn added(view: &View<'_>, effect: &Effect) -> WorldEvent {
@@ -50,7 +50,7 @@ fn added(view: &View<'_>, effect: &Effect) -> WorldEvent {
         component: effect.component,
         source: effect.source,
         caster: effect.caster,
-        team: team_of(view.mobs, effect.caster),
+        team: view.ents.team(effect.caster),
         start: effect.start,
         transient: effect.transient,
         next_tick: effect.state.next_tick,
@@ -66,21 +66,20 @@ fn told<'a>(view: &'a View<'_>, holder: EntityId) -> impl Iterator<Item = &'a Ef
 }
 
 impl Instance {
-    /// What a player who comes later is shown of the effects `mob` holds, after its birth and its
-    /// activation (module docs): each add, then the effects' entries of its sheet with their count.
-    /// Nothing for a mob that holds none.
-    pub(crate) fn shown_mob_effects(&self, mob: &Mob) -> Vec<WorldEvent> {
+    /// What a player who comes later is shown of the effects the mob `entity` of `mind` holds,
+    /// after its birth and its activation (module docs): each add, then the effects' entries of its
+    /// sheet with their count. Nothing for a mob that holds none.
+    pub(crate) fn shown_mob_effects(&self, entity: EntityId, mind: &Mind) -> Vec<WorldEvent> {
         let view = self.effect_view();
-        let entity = mob.view.entity;
         let mut shown: Vec<WorldEvent> = told(&view, entity)
             .map(|effect| added(&view, effect))
             .collect();
         let mut entries: Vec<(u64, MobModifier)> = view
             .store
             .on(entity)
-            .flat_map(|effect| mob.sheet.effect_keys(effect.id))
+            .flat_map(|effect| mind.sheet.effect_keys(effect.id))
             .filter_map(|key| {
-                let entry = mob.sheet.entries().get(key)?;
+                let entry = mind.sheet.entries().get(key)?;
                 Some((*key, entry.clone()))
             })
             .collect();
@@ -92,7 +91,7 @@ impl Instance {
                     added: entries,
                     removed: Vec::new(),
                     // The activation's walking slow and the effects' entries (module docs).
-                    size: mob.sheet.size_with(true, false),
+                    size: mind.sheet.size_with(true, false),
                 },
             });
         }

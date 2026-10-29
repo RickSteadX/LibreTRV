@@ -399,29 +399,6 @@ impl Rig {
             .unwrap();
     }
 
-    /// Where `mob` stands at `ms`.
-    fn mob_at(&mut self, mob: EntityId, ms: u64) -> [f32; 3] {
-        let now = self.at(ms);
-        let parts = self.instance().effect_parts();
-        let found = parts
-            .mobs
-            .iter()
-            .find(|found| found.view.entity == mob)
-            .unwrap();
-        found.brain.position(now)
-    }
-
-    /// Whom `mob` chases.
-    fn target_of(&mut self, mob: EntityId) -> Option<EntityId> {
-        let parts = self.instance().effect_parts();
-        let found = parts
-            .mobs
-            .iter()
-            .find(|found| found.view.entity == mob)
-            .unwrap();
-        found.brain.target()
-    }
-
     fn pvp(&mut self) {
         let admin = Actor::Admin { uid: 1000, pid: 1 };
         self.registry
@@ -506,6 +483,22 @@ fn moves(events: &[(u64, Outgoing)], mob: EntityId) -> Vec<[f32; 3]> {
         .collect()
 }
 
+/// The position and velocity of `mob`'s last move in `events` to session 1.
+fn last_move(events: &[(u64, Outgoing)], mob: EntityId) -> Option<([f32; 3], [f32; 3])> {
+    timed(events, 1)
+        .into_iter()
+        .rev()
+        .find_map(|(_, event)| match event {
+            WorldEvent::MobMoved {
+                mob: who,
+                position,
+                velocity,
+                ..
+            } if *who == mob => Some((*position, *velocity)),
+            _ => None,
+        })
+}
+
 /// The hits `attacker` made on players in `events` to session 1: victim, amount, form.
 fn hurts(events: &[(u64, Outgoing)], attacker: EntityId) -> Vec<(EntityId, f64, HitForm)> {
     timed(events, 1)
@@ -576,8 +569,10 @@ fn a_stunned_mob_neither_moves_nor_swings_for_its_duration_and_then_does_again()
     let before = rig.run(0, 3_000);
     assert!(swings(&before, mob) > 0);
     rig.apply(mob, alice, STUN, Via::Hit, 3_000);
-    // Alice circles it within its reach: a mob that was only rooted would turn to her and swing.
-    let [x, _, z] = rig.mob_at(mob, 3_000);
+    // Alice circles it within its reach where it stands swinging at her: a mob that was only
+    // rooted would turn to her and swing.
+    let ([x, _, z], velocity) = last_move(&before, mob).expect("a MobMoved before the stun");
+    assert_eq!(velocity, [0.0; 3]);
     let mut during = Vec::new();
     for (step, ms) in (3_000..5_000).step_by(200).enumerate() {
         #[allow(clippy::cast_precision_loss)]
@@ -1267,7 +1262,10 @@ fn todays_strike_that_takes_nothing_lands_as_a_hit_of_0_and_provokes_its_mob() {
         );
         assert!(nothing(&struck, session).is_empty());
     }
-    assert_eq!(rig.target_of(mob), Some(alice));
+    assert!(timed(&struck, 1).iter().any(|(_, event)| matches!(
+        event,
+        WorldEvent::MobHit { mob: hit, attacker, provoked: true, .. } if *hit == mob && *attacker == alice
+    )));
 }
 
 #[test]
@@ -1289,7 +1287,6 @@ fn an_effects_hit_that_takes_nothing_tells_its_attacker_alone_and_leaves_the_mob
     assert_eq!(nothing(&told, 1), [(10, alice, mob)]);
     assert!(nothing(&told, 2).is_empty());
     assert!(mob_hits(&told, 1, mob).is_empty() && mob_hits(&told, 2, mob).is_empty());
-    assert_eq!(rig.target_of(mob), None);
 }
 
 #[test]

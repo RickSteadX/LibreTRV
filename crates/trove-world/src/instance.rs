@@ -30,11 +30,9 @@ use crate::block::Block;
 use trove_content::tables::DamageInfo;
 
 use crate::abilities::{Interaction, Prediction, UseOutcomes};
-use crate::block_kinds;
 use crate::class::ClassId;
 use crate::columns::{
-    COLUMN_EDGE, ColumnTerrain, EncodedColumn, PROTECTED_CELL_BIT, block_cell, column_index,
-    column_origin,
+    COLUMN_EDGE, ColumnTerrain, EncodedColumn, block_cell, column_index, column_origin,
 };
 use crate::combat::{
     CombatStats, Dice, HitForm, HitKind, PreferredType, RespawnRefusal, SHOT_ORIGIN_SLACK, Strike,
@@ -53,7 +51,7 @@ use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
 use crate::inventory::Inventory;
 use crate::loot::LootClock;
-use crate::mobs::{Act, Brain, Mob, MobAttack, MobSeed, MobView, mob_place, settle};
+use crate::mobs::{Act, MobAttack, MobSeed, MobView, mob_place, settle};
 use crate::motion::{Blocks, Terrain};
 use crate::objects::{self, MAX_WORLD_OBJECTS, ObjectSpec, ObjectView};
 use crate::progress::Progress;
@@ -62,11 +60,11 @@ use crate::registry::{MobsSpawned, ToolHits};
 use crate::stats::StatSheet;
 use crate::stream::{ColumnViews, MAX_STREAM_RADIUS, StreamSettings};
 use crate::terrain::TerrainGenerator;
-use crate::wear::{BlockTool, BlockWear};
+use crate::wear::BlockTool;
 
 // docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
 mod hits;
-pub(crate) use hits::{Dealer, HitPath, Landed, preferred_type};
+pub(crate) use hits::{Dealer, HitPath, Landed, Vitals, preferred_type};
 // docs/ecs-plan.md step E5: what the cascade reads and writes, apart from the world's blocks.
 mod sim;
 pub(crate) use sim::Sim;
@@ -523,8 +521,6 @@ pub struct Instance {
     in_range: BTreeSet<(SessionId, SessionId)>,
     /// What the hit and effects cascade reads and writes, its players and mobs among it ([`Sim`]).
     pub(crate) sim: Sim,
-    /// The damaged blocks ([`crate::wear`]).
-    wear: BlockWear,
     /// Which map columns each player holds, and the entries sent before a join
     /// ([`crate::stream`]).
     views: ColumnViews,
@@ -556,7 +552,7 @@ impl fmt::Debug for Instance {
             .field("cornerstones", &self.cornerstones.len())
             .field("objects", &self.objects.len())
             .field("players", &self.sim.players.len())
-            .field("mobs", &self.sim.mobs.len())
+            .field("mobs", &self.mob_count())
             .finish_non_exhaustive()
     }
 }
@@ -678,7 +674,6 @@ impl Instance {
             object_cells,
             in_range: BTreeSet::new(),
             sim,
-            wear: BlockWear::default(),
             views,
             loot: LootClock::default(),
             allies,
@@ -823,23 +818,23 @@ impl Instance {
     /// The spawned mobs as they were born, in spawn order; a dead one counts until it goes
     /// (tuning.yaml's `combat.remove_after_death_ms`).
     pub fn mobs(&self) -> impl Iterator<Item = &MobView> + '_ {
-        self.sim.mobs.iter().map(|mob| &mob.view)
+        self.sim.ents.brain.values().map(|mind| &mind.view)
     }
 
     /// The spawned mob `entity`, as it was born.
     pub fn mob(&self, entity: EntityId) -> Option<&MobView> {
-        self.mobs().find(|view| view.entity == entity)
+        self.sim.ents.brain.get(&entity).map(|mind| &mind.view)
     }
 
     /// Number of spawned mobs, a dead one counting until it goes.
     pub fn mob_count(&self) -> usize {
-        self.sim.mobs.len()
+        self.sim.ents.brain.len()
     }
 
     /// The damage the block at `pos` has taken from the block tool and still bears (0 when it is
     /// not worn; [`crate::wear`]).
     pub fn block_wear(&self, pos: BlockPos) -> u32 {
-        self.wear.damage(pos)
+        self.sim.wear.damage(pos)
     }
 
     /// Number of positions with a persisted world edit (saved or not).
@@ -1893,7 +1888,7 @@ impl Instance {
             .get(&session)
             .map(|player| player.position)
             .ok_or(WorldError::UnknownSession(session))?;
-        let held = self.sim.mobs.len();
+        let held = self.mob_count();
         let data = Arc::clone(&self.content.data);
         let offsets = &data.tuning().admin_spawn.offsets;
         let count = count.min(offsets.len());
@@ -1957,15 +1952,12 @@ impl Instance {
             max_health: seed.max_health,
             slots,
         };
-        self.sim.mobs.push(Mob {
+        let birth = crate::entities::Birth::Mob {
+            seed,
             view: view.clone(),
-            brain: Brain::new(entity, position, yaw, seed, now),
-            stats: seed.stats,
-            swing: seed.swing,
-            remove_at: None,
-            sheet: crate::mobs::sheet::MobSheet::new(&seed.ai),
-            tags: seed.tags.clone(),
-        });
+            born: now,
+        };
+        self.sim.ents.spawn(entity, birth);
         view
     }
 
@@ -2086,7 +2078,7 @@ impl Instance {
             ));
         }
         let max = self.content.data.tuning().world.max_mobs;
-        let room = max.saturating_sub(self.sim.mobs.len());
+        let room = max.saturating_sub(self.mob_count());
         wanted.truncate(room);
         let mut boss = None;
         let mut mobs = Vec::new();
@@ -2183,10 +2175,11 @@ impl Instance {
         // A resident whose mob is gone, not put to sleep, was killed (or taken away).
         let alive: BTreeMap<EntityId, [f32; 3]> = self
             .sim
-            .mobs
+            .ents
+            .brain
             .iter()
-            .filter(|mob| mob.remove_at.is_none())
-            .map(|mob| (mob.view.entity, mob.brain.position(now)))
+            .filter(|&(&id, _)| !self.sim.ents.dead(id))
+            .map(|(&id, mind)| (id, mind.ai.position(now)))
             .collect();
         let killed: Vec<EntityId> = self
             .spawner
@@ -2261,7 +2254,7 @@ impl Instance {
         let mut events = Vec::new();
         for &(mob, position) in &asleep {
             self.spawner.settle(mob, State::Asleep);
-            self.sim.mobs.retain(|kept| kept.view.entity != mob);
+            self.sim.remove_mob(mob, now);
             events.extend(self.to_all(&WorldEvent::MobRemoved { mob, position }));
         }
         // The sleeping ones a player came near wake, the nearest columns first.
@@ -2294,7 +2287,7 @@ impl Instance {
         }
         let mut born = Vec::new();
         for (origin, index) in waking {
-            if self.spawner.awake.len() >= tuning.awake_cap || self.sim.mobs.len() >= max_mobs {
+            if self.spawner.awake.len() >= tuning.awake_cap || self.mob_count() >= max_mobs {
                 break;
             }
             let Some((resident, _)) = self
@@ -2441,7 +2434,7 @@ impl Instance {
             .partition(|(at, _)| *at <= now);
         self.runs.activations = later;
         due.into_iter()
-            .filter(|(_, mob)| self.sim.mobs.iter().any(|kept| kept.view.entity == *mob))
+            .filter(|(_, mob)| self.sim.ents.brain.contains_key(mob))
             .flat_map(|(_, mob)| self.to_all(&WorldEvent::MobActivated { mob }))
             .collect()
     }
@@ -2456,9 +2449,9 @@ impl Instance {
         let Some(boss) = run.boss else {
             return Vec::new();
         };
-        let fell = match self.sim.mobs.iter().find(|mob| mob.view.entity == boss) {
-            Some(mob) if mob.remove_at.is_none() => return Vec::new(),
-            Some(mob) => mob.brain.position(now),
+        let fell = match self.sim.ents.brain.get(&boss) {
+            Some(_) if !self.sim.ents.dead(boss) => return Vec::new(),
+            Some(mind) => mind.ai.position(now),
             // Gone since its death, or taken away by an admin (then no chest).
             None => match self.runs.fallen.iter().find(|(mob, _)| *mob == boss) {
                 Some(&(_, at)) => at,
@@ -2505,17 +2498,20 @@ impl Instance {
         let Some(run) = self.runs.runs.remove(&origin) else {
             return Vec::new();
         };
+        let ours: Vec<EntityId> = self
+            .sim
+            .ents
+            .brain
+            .keys()
+            .copied()
+            .filter(|&mob| run.mobs.contains(&mob) && !self.sim.ents.dead(mob))
+            .collect();
         let mut gone = Vec::new();
-        self.sim.mobs.retain(|mob| {
-            let ours = run.mobs.contains(&mob.view.entity);
-            if ours && mob.remove_at.is_none() {
-                gone.push(WorldEvent::MobRemoved {
-                    mob: mob.view.entity,
-                    position: mob.brain.position(now),
-                });
+        for mob in ours {
+            if let Some(position) = self.sim.remove_mob(mob, now) {
+                gone.push(WorldEvent::MobRemoved { mob, position });
             }
-            !(ours && mob.remove_at.is_none())
-        });
+        }
         gone.extend(run.props.iter().map(|prop| WorldEvent::PropRemoved {
             entity: prop.entity,
             position: prop.position,
@@ -2551,9 +2547,10 @@ impl Instance {
     pub(crate) fn activate_mobs(&self, mobs: &[EntityId], told: &[SessionId]) -> Vec<Outgoing> {
         let activated: Vec<EntityId> = self
             .sim
-            .mobs
-            .iter()
-            .map(|mob| mob.view.entity)
+            .ents
+            .brain
+            .keys()
+            .copied()
             .filter(|entity| mobs.contains(entity))
             .collect();
         told.iter()
@@ -2574,31 +2571,31 @@ impl Instance {
     /// fighting shooter's slows, and its health when it is hurt.
     pub(crate) fn show_mobs(&self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        for mob in self.sim.mobs.iter().filter(|mob| mob.remove_at.is_none()) {
-            let entity = mob.view.entity;
+        let ents = &self.sim.ents;
+        for (&entity, mind) in ents.brain.iter().filter(|&(&id, _)| !ents.dead(id)) {
             let mut show = |event| events.push(Outgoing::new(session, event));
-            show(WorldEvent::MobSpawned(mob.view.clone()));
+            show(WorldEvent::MobSpawned(mind.view.clone()));
             show(WorldEvent::MobActivated { mob: entity });
             // The effects it holds and their entries, before its slows (crate::effects::show).
-            for event in self.shown_mob_effects(mob) {
+            for event in self.shown_mob_effects(entity, mind) {
                 show(event);
             }
-            let position = mob.brain.position(now);
-            if mob.brain.moving() || position != mob.view.position {
+            let position = mind.ai.position(now);
+            if mind.ai.moving() || position != mind.view.position {
                 show(WorldEvent::MobMoved {
                     mob: entity,
                     position,
-                    yaw: mob.brain.yaw(),
-                    look: mob.brain.look(),
-                    velocity: mob.brain.velocity(),
+                    yaw: mind.ai.yaw(),
+                    look: mind.ai.look(),
+                    velocity: mind.ai.velocity(),
                 });
             }
-            if let Some(state) = mob.brain.shown_state() {
+            if let Some(state) = mind.ai.shown_state() {
                 show(WorldEvent::MobState { mob: entity, state });
             }
             // docs/abilities-plan.md step 5: a stunned mob's AI bit; its stun and stuneffect came
             // with the effects shown after its activation.
-            if mob.brain.stunned() {
+            if mind.ai.stunned() {
                 show(WorldEvent::MobAiFlags {
                     mob: entity,
                     flags: crate::effects::ai_flags(true),
@@ -2606,29 +2603,29 @@ impl Instance {
             }
             // A fighting shooter's slows, after the chase's state took its walking slow off, each
             // with the sheet's count once it is on, the effects' mods counted (crate::mobs::sheet).
-            if let Some((walk, cast)) = mob.brain.shown_slows() {
+            if let Some((walk, cast)) = mind.ai.shown_slows() {
                 if walk.is_some() {
                     show(WorldEvent::MobPace {
                         mob: entity,
                         slow: walk,
                         casting: false,
-                        size: mob.sheet.size_with(true, false),
+                        size: mind.sheet.size_with(true, false),
                     });
                 }
                 if cast.is_some() {
                     show(WorldEvent::MobCast {
                         mob: entity,
-                        ability: mob.view.ability,
+                        ability: mind.view.ability,
                         slow: cast,
                         walking: walk.is_some(),
-                        size: mob.sheet.size_with(walk.is_some(), true),
+                        size: mind.sheet.size_with(walk.is_some(), true),
                     });
                 }
             }
-            if mob.brain.health() < mob.view.max_health {
+            if let Some(vitals) = ents.vitals.get(&entity).filter(|v| v.now() < v.max) {
                 show(WorldEvent::MobHealth {
                     mob: entity,
-                    health: mob.brain.health(),
+                    health: vitals.now(),
                 });
             }
         }
@@ -2639,17 +2636,20 @@ impl Instance {
     /// Takes every spawned mob away, the dead ones not yet gone among them, and tells every player
     /// present where each was at `now`. Returns how many there were.
     pub(crate) fn despawn_mobs(&mut self, now: Instant) -> (usize, Vec<Outgoing>) {
-        let mobs = std::mem::take(&mut self.sim.mobs);
+        let ids: Vec<EntityId> = self.sim.ents.brain.keys().copied().collect();
+        let mut removed = Vec::new();
+        for &mob in &ids {
+            if let Some(position) = self.sim.remove_mob(mob, now) {
+                removed.push(WorldEvent::MobRemoved { mob, position });
+            }
+        }
         let gone: Vec<WorldEvent> = std::mem::take(&mut self.sim.bullets)
             .iter()
             .map(|bullet| WorldEvent::BulletGone {
                 bullet: bullet.entity,
                 position: bullet.at(now),
             })
-            .chain(mobs.iter().map(|mob| WorldEvent::MobRemoved {
-                mob: mob.view.entity,
-                position: mob.brain.position(now),
-            }))
+            .chain(removed)
             .collect();
         let events = self
             .sim
@@ -2660,8 +2660,8 @@ impl Instance {
                     .map(move |event| Outgoing::new(to, event.clone()))
             })
             .collect();
-        debug!(world = %self.world.id, mobs = mobs.len(), "mobs despawned");
-        (mobs.len(), events)
+        debug!(world = %self.world.id, mobs = ids.len(), "mobs despawned");
+        (ids.len(), events)
     }
 
     // ----- combat (crate::combat) -----
@@ -2673,7 +2673,7 @@ impl Instance {
     }
 
     /// A strike of the player of `session` at `now` with the attack `damage` (crate::combat): the
-    /// live mobs it reaches lose health, chase the attacker or die, each in index order with the
+    /// live mobs it reaches lose health, chase the attacker or die, each in id order with the
     /// rolls of `dice` for a critical and a double hit; in a PvP world the other players it
     /// reaches and `sees` are hurt after them, each with its rolls. A shot whose origin lies
     /// farther than [`SHOT_ORIGIN_SLACK`] from the attacker hits nothing and rolls nothing.
@@ -2698,14 +2698,19 @@ impl Instance {
             debug!(session = %session, "a strike of a dead player; ignored");
             return Ok(StrikeOutcome::default());
         }
-        // The live mobs near, for the log: where a strike was aimed from and what stood by.
-        let near: Vec<(&str, [f32; 3])> = self
-            .sim
-            .mobs
+        // The live mobs and where they stand, in id order.
+        let ents = &self.sim.ents;
+        let mobs: Vec<(EntityId, [f32; 3])> = ents
+            .brain
             .iter()
-            .filter(|mob| mob.remove_at.is_none())
-            .map(|mob| (mob.view.kind.as_str(), mob.brain.position(now)))
+            .filter(|&(&id, _)| !ents.dead(id))
+            .map(|(&id, mind)| (id, mind.ai.position(now)))
+            .collect();
+        // Those near, for the log: where a strike was aimed from and what stood by.
+        let near: Vec<(&str, [f32; 3])> = mobs
+            .iter()
             .filter(|(_, position)| crate::mobs::distance(at, *position) <= 12.0)
+            .map(|(id, position)| (ents.brain[id].view.kind.as_str(), *position))
             .collect();
         trace!(session = %session, ?strike, ?at, ?near, "a strike's reach");
         // In a PvP world, the other living players the attacker sees are targets too.
@@ -2721,13 +2726,10 @@ impl Instance {
         } else {
             Vec::new()
         };
-        let mobs = &self.sim.mobs;
-        let mobs_where = |hits: &dyn Fn([f32; 3]) -> bool| -> Vec<usize> {
+        let mobs_where = |hits: &dyn Fn([f32; 3]) -> bool| -> Vec<EntityId> {
             mobs.iter()
-                .enumerate()
-                .filter(|(_, mob)| mob.remove_at.is_none())
-                .filter(|(_, mob)| hits(mob.brain.position(now)))
-                .map(|(index, _)| index)
+                .filter(|(_, position)| hits(*position))
+                .map(|(id, _)| *id)
                 .collect()
         };
         let players_where = |hits: &dyn Fn([f32; 3]) -> bool| -> Vec<SessionId> {
@@ -2737,7 +2739,7 @@ impl Instance {
                 .map(|(other, _, _)| *other)
                 .collect()
         };
-        let (hit, victims): (Vec<usize>, Vec<SessionId>) = match strike {
+        let (hit, victims): (Vec<EntityId>, Vec<SessionId>) = match strike {
             Strike::Swing { .. } | Strike::Ability | Strike::Melee { .. } => {
                 let reaches = |target: [f32; 3]| strike_reaches(&strike, at, target);
                 (mobs_where(&reaches), players_where(&reaches))
@@ -2748,13 +2750,7 @@ impl Instance {
                     debug!(session = %session, "a shot from away from its shooter; refused");
                     return Ok(StrikeOutcome::default());
                 }
-                let mob = shot_hits(
-                    origin,
-                    direction,
-                    mobs.iter()
-                        .filter(|mob| mob.remove_at.is_none())
-                        .map(|mob| (mob.view.entity, mob.brain.position(now))),
-                );
+                let mob = shot_hits(origin, direction, mobs.iter().copied());
                 let player = shot_hits(
                     origin,
                     direction,
@@ -2763,12 +2759,6 @@ impl Instance {
                         .map(|(_, entity, position)| (*entity, *position)),
                 );
                 // A shot stops at the first target along its line.
-                let mob_index = |entity: EntityId| -> Vec<usize> {
-                    mobs.iter()
-                        .position(|mob| mob.view.entity == entity)
-                        .into_iter()
-                        .collect()
-                };
                 let victim = |entity: EntityId| -> Vec<SessionId> {
                     players
                         .iter()
@@ -2778,10 +2768,10 @@ impl Instance {
                 };
                 match (mob, player) {
                     (Some((to_mob, mob)), Some((to_player, _))) if to_mob <= to_player => {
-                        (mob_index(mob), Vec::new())
+                        (vec![mob], Vec::new())
                     }
                     (_, Some((_, player))) => (Vec::new(), victim(player)),
-                    (Some((_, mob)), None) => (mob_index(mob), Vec::new()),
+                    (Some((_, mob)), None) => (vec![mob], Vec::new()),
                     (None, None) => (Vec::new(), Vec::new()),
                 }
             }
@@ -2800,11 +2790,11 @@ impl Instance {
             preferred: preferred_type(&self.content, attacker_class),
             path: HitPath::Today,
         };
-        for &index in &hit {
+        for &mob in &hit {
             // Today's dealer deals every hit, so each lands.
             let Some(landing) =
                 self.sim
-                    .hit_mob(index, &dealer, damage, HitForm::Direct, now, &mut || {
+                    .hit_mob(mob, &dealer, damage, HitForm::Direct, now, &mut || {
                         dice.unit()
                     })
             else {
@@ -2950,14 +2940,16 @@ impl Instance {
 impl Sim {
     /// The mobs' part of the tick over `blocks`: what each mob does, in spawn order, to every
     /// player present (they think with the players where they are at the tick's start), the
-    /// removals due, then the swings that land; and the mobs removed, with where they fell.
+    /// removals due, then the swings that land; and the mobs removed, with where they fell. It
+    /// walks the brain store twice with events, as the order needs: every mob thinks first, and
+    /// the dead whose time is up go after the shots.
     fn tick_mobs(
         &mut self,
         blocks: &Blocks,
         now: Instant,
     ) -> (Vec<Outgoing>, Vec<(EntityId, [f32; 3])>) {
         // A bullet flies on after its mob is gone.
-        if self.mobs.is_empty() && self.bullets.is_empty() {
+        if self.ents.brain.is_empty() && self.bullets.is_empty() {
             return (Vec::new(), Vec::new());
         }
         // The dead are out of the fight, and so is a player whose client still loads the world:
@@ -2972,24 +2964,23 @@ impl Sim {
         // The mobs that chase each player at the tick's start, in spawn order, which is the order
         // of their entity ids: each gets its place around the player (crate::mobs::surround_offset).
         let mut chasers: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
-        for mob in &self.mobs {
-            if let Some(target) = mob.brain.target() {
-                chasers.entry(target).or_default().push(mob.view.entity);
+        for (&id, mind) in &self.ents.brain {
+            if let Some(target) = mind.ai.target() {
+                chasers.entry(target).or_default().push(id);
             }
         }
         let mut told = Vec::new();
         let mut hits = Vec::new();
         let mut shots = Vec::new();
         let surround = self.content.data.tuning().ai.surround_radius;
-        for mob in &mut self.mobs {
-            let entity = mob.view.entity;
-            let place = mob.brain.target().and_then(|target| {
+        for (&entity, mind) in &mut self.ents.brain {
+            let place = mind.ai.target().and_then(|target| {
                 let together = chasers.get(&target)?;
                 let index = together.iter().position(|&other| other == entity)?;
                 crate::mobs::surround_offset(index, together.len(), surround)
             });
-            mob.brain.surround(place);
-            for act in mob.brain.think(now, &players, blocks) {
+            mind.ai.surround(place);
+            for act in mind.ai.think(now, &players, blocks) {
                 let mut event = match act {
                     Act::Hit { target, power } => {
                         hits.push((entity, target, power));
@@ -3000,7 +2991,7 @@ impl Sim {
                         from,
                         velocity,
                     } => {
-                        shots.push((entity, mob.view.kind.clone(), target, from, velocity));
+                        shots.push((entity, mind.view.kind.clone(), target, from, velocity));
                         continue;
                     }
                     Act::Move {
@@ -3025,7 +3016,7 @@ impl Sim {
                     },
                     Act::Cast { slow, walking } => WorldEvent::MobCast {
                         mob: entity,
-                        ability: mob.view.ability,
+                        ability: mind.view.ability,
                         slow,
                         walking,
                         // The sheet's follow, below, writes it.
@@ -3048,9 +3039,9 @@ impl Sim {
                     Act::State(state) => WorldEvent::MobState { mob: entity, state },
                     Act::Swing { target, slot } if slot > 0 => {
                         debug!(
-                            kind = %mob.view.kind,
+                            kind = %mind.view.kind,
                             slot,
-                            at = ?mob.brain.position(now),
+                            at = ?mind.ai.position(now),
                             "a mob's move"
                         );
                         WorldEvent::MobAttack {
@@ -3064,14 +3055,20 @@ impl Sim {
                         target,
                         slot,
                     },
-                    Act::Healed { health } => WorldEvent::MobHealed {
-                        mob: entity,
-                        health,
-                    },
+                    Act::Home => {
+                        let vitals = self.ents.vitals.get_mut(&entity);
+                        let Some(health) = vitals.and_then(Vitals::heal) else {
+                            continue;
+                        };
+                        WorldEvent::MobHealed {
+                            mob: entity,
+                            health,
+                        }
+                    }
                 };
                 // Its sheet follows the slows its players are told, and a slow's event takes the
                 // sheet's count then (crate::mobs::sheet).
-                mob.sheet.follow(&mut event);
+                mind.sheet.follow(&mut event);
                 told.push(event);
             }
         }
@@ -3081,10 +3078,10 @@ impl Sim {
         for (mob, kind, target, from, velocity) in shots {
             let bullet = self.ids.next();
             let flight = self
-                .mobs
-                .iter()
-                .find(|candidate| candidate.view.entity == mob)
-                .and_then(|candidate| match candidate.brain.attack() {
+                .ents
+                .brain
+                .get(&mob)
+                .and_then(|mind| match mind.ai.attack() {
                     MobAttack::Ranged(ranged) => Some(ranged.flight),
                     MobAttack::Melee => None,
                 })
@@ -3109,18 +3106,20 @@ impl Sim {
             });
         }
         let mut fallen = Vec::new();
-        self.mobs.retain(|mob| match mob.remove_at {
-            Some(at) if at <= now => {
-                let position = mob.brain.position(now);
-                told.push(WorldEvent::MobRemoved {
-                    mob: mob.view.entity,
-                    position,
-                });
-                fallen.push((mob.view.entity, position));
-                false
-            }
-            _ => true,
-        });
+        let due: Vec<EntityId> = self
+            .ents
+            .brain
+            .iter()
+            .filter(|(_, mind)| mind.remove_at.is_some_and(|at| at <= now))
+            .map(|(&id, _)| id)
+            .collect();
+        for mob in due {
+            let Some(position) = self.remove_mob(mob, now) else {
+                continue;
+            };
+            told.push(WorldEvent::MobRemoved { mob, position });
+            fallen.push((mob, position));
+        }
         let mut events: Vec<Outgoing> = told
             .iter()
             .flat_map(|event| {
@@ -3220,16 +3219,11 @@ impl Sim {
         now: Instant,
     ) -> Vec<Outgoing> {
         let attacker = self
-            .mobs
-            .iter()
-            .find(|candidate| candidate.view.entity == mob)
-            .map(|candidate| {
-                (
-                    candidate.brain.position(now),
-                    candidate.stats,
-                    candidate.swing,
-                )
-            });
+            .ents
+            .brain
+            .get(&mob)
+            .zip(self.ents.stats.get(&mob))
+            .map(|(mind, &stats)| (mind.ai.position(now), stats, mind.swing));
         let from = attacker.map(|(at, _, _)| at);
         let (mob_stats, mut swing) = attacker.map_or(
             (
@@ -3314,6 +3308,7 @@ impl Instance {
     /// every player present is told.
     fn regrow(&mut self, now: Instant) -> Vec<Outgoing> {
         let due = self
+            .sim
             .wear
             .regrown(now, self.content.data.tuning().wear.regrow_after);
         self.sim
@@ -3343,41 +3338,18 @@ impl Instance {
     /// A hit of `damage` at `now` on the block at `pos`, whose maximum health is `max`: the damage
     /// it does, at most what the block has left.
     pub(crate) fn wear_block(&mut self, pos: BlockPos, max: u32, damage: u32, now: Instant) -> u32 {
-        self.wear.hit(pos, max, damage, now)
+        self.sim.wear.hit(pos, max, damage, now)
     }
 
     /// The block at `pos` was placed or taken away: its wear ends without a regrowth.
     pub(crate) fn forget_wear(&mut self, pos: BlockPos) {
-        self.wear.forget(pos);
+        self.sim.wear.forget(pos);
     }
 
     /// The maximum health of the block at `pos` when the client lets the block tool of power
-    /// `power` in the hands of the player entity `hitter` hit it, `None` when one of its gates
-    /// refuses (FACT, docs/research/protocol-map/mining.md section 2.2): the cell the client is
-    /// shown there ([`Instance::cell_at`], in the variant the protection switch puts in force)
-    /// holds a block whose hardness the tool's power reaches, its data word lacks wire bit 30
-    /// ([`PROTECTED_CELL_BIT`]), and its column is owned by no entity or by `hitter` (the open
-    /// variant releases every owner). The maximum is its kind's ([`block_kinds::max_health`]).
+    /// `power` in the hands of the player entity `hitter` hit it ([`Blocks::tool_max_health`]).
     fn tool_max_health(&self, pos: BlockPos, hitter: EntityId, power: u32) -> Option<u32> {
-        let open = self.is_open();
-        let cell = self.cell_at(pos, open)?;
-        let hard = block_kinds::hardness(cell.kind, block_kinds::variant(cell.data)) > power;
-        if !cell.is_solid() || hard || cell.data & PROTECTED_CELL_BIT != 0 {
-            return None;
-        }
-        let owner = self
-            .column_terrain()
-            .and_then(ColumnTerrain::set)
-            .and_then(|set| set.column(column_origin(pos.x, pos.z)))
-            .filter(|column| column.applies_owner())
-            .map_or(0, |column| column.owner().unwrap_or(0));
-        if !open && owner != 0 && owner != hitter.0 {
-            return None;
-        }
-        Some(block_kinds::max_health(
-            cell.kind,
-            block_kinds::variant(cell.data),
-        ))
+        self.blocks().tool_max_health(pos, hitter, power)
     }
 
     /// `events` to every player present, player by player, each player's in their order.
@@ -3424,18 +3396,11 @@ impl Instance {
         let mut hits = Vec::new();
         let mut worn_out = Vec::new();
         for (pos, max) in targets {
-            let amount = self.wear.hit(pos, max, tool.damage, now);
-            // Never 0: the client takes a hit of 0 as the end of the block's crack.
-            if amount == 0 {
+            let Some((hit, worn)) = self.sim.wear.strike(pos, max, tool, hitter, now) else {
                 continue;
-            }
-            hits.push(WorldEvent::BlockDamaged {
-                pos,
-                amount,
-                power: tool.power,
-                hitter,
-            });
-            if self.wear.damage(pos) >= max {
+            };
+            hits.push(hit);
+            if worn {
                 worn_out.push(pos);
             }
         }
@@ -3505,8 +3470,8 @@ impl Instance {
                 continue;
             }
             let max = self.content.data.tuning().wear.object_max_health;
-            let amount = self.wear.hit(pos, max, tool.damage, now);
-            if self.wear.damage(pos) >= max {
+            let amount = self.sim.wear.hit(pos, max, tool.damage, now);
+            if self.sim.wear.damage(pos) >= max {
                 worn_out.push(pos);
             }
             if amount > 0 {
@@ -3538,12 +3503,12 @@ impl Instance {
         // What the block has left, while it still stands.
         let rest = self
             .tool_max_health(pos, hitter, tool.power)
-            .map(|max| max.saturating_sub(self.wear.damage(pos)));
+            .map(|max| max.saturating_sub(self.sim.wear.damage(pos)));
         let applied = self.edit(session, pos, Block::Air)?;
         if applied.change.is_none() {
             return Ok(applied);
         }
-        self.wear.forget(pos);
+        self.sim.wear.forget(pos);
         let mut events = match rest {
             Some(amount) if amount > 0 => self.to_all(&WorldEvent::BlockDamaged {
                 pos,

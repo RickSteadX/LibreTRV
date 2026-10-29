@@ -4,7 +4,7 @@
 //! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s. The registry decides every
 //! hit itself, as the official server did: no client message names the mob. A hit takes what the
 //! formula gives, makes the mob chase the attacker and kills it at 0; the mob goes away
-//! `remove_after_death` later (data/tuning.yaml's `combat`). With PvP on
+//! `remove_after_death_ms` later (data/tuning.yaml's `combat`). With PvP on
 //! ([`crate::Registry::set_pvp`]) the other players the attacker sees are hit too, with the
 //! victim's stats. A mob's swing costs a player `mob_hit_share` of its maximum, and a hurt player
 //! gets `regen_share` back every `regen_period`.

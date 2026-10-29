@@ -27,10 +27,13 @@ use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
 use crate::mobs::{MobSeed, TICK};
 use crate::progress::Progress;
 use crate::registry::Registry;
+use crate::wear::BlockTool;
 use crate::{
     Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EntityIds, FlatWorlds, Instance,
     PlayerSeed, Position, RegistryOptions, Rotation,
 };
+use contact::REST_OFFSET;
+use sweep::{Body, Capsule};
 
 // ----- made-up prefabs -----
 
@@ -47,12 +50,17 @@ const OTHER: &str = "abilities/test/other";
 const SHUNNED: &str = "abilities/test/shunned";
 const SHARD: &str = "abilities/test/shard";
 const WARD: &str = "abilities/test/ward";
+const PIERCER: &str = "abilities/test/piercer";
 
 /// The tag of [`IMPACT`]'s prefab in the birth-effects test, which [`SHUNNED`] is immune to.
 const IMPACT_TAG: &str = "test_impact_tag";
 
 /// The top of the hub's ground: a player and a mob stand at this y.
 const GROUND: f32 = 32.0;
+
+/// The rig's stone and its grass tuft.
+const STONE: BlockId = BlockId(3);
+const PLANT: BlockId = BlockId(4);
 
 /// A hit of `flat` physical damage, its effect `on_hit` (none for "").
 fn hit(flat: i64, on_hit: &str) -> DamageParameters {
@@ -84,8 +92,8 @@ fn shooter(speed: f32, life: f32) -> AbilityUse {
             bullets: vec![prefab_key(BULLET)],
             interruptible: true,
             keep_shooting: true,
-            field_17: false,
-            field_18: false,
+            pierces_bodies: false,
+            pierces_terrain: false,
             cooldown: 0.0,
             bone: String::new(),
             field_28: 1,
@@ -108,11 +116,9 @@ fn projectile(
         projectile: Some(Projectile {
             life: 9.0,
             hit,
-            impact_vfx: String::new(),
-            impact_sound: String::new(),
             mask,
             shape,
-            field_19: -1,
+            ..Projectile::default()
         }),
         gravity: Some(gravity),
         ..Prefab::default()
@@ -129,6 +135,11 @@ fn bullet(radius: f32, on_hit: &str) -> Prefab {
         hit(100, on_hit),
         0.0,
     )
+}
+
+/// [`BULLET`] with the area `area` about its body contacts, none for its ray alone, 100 damage.
+fn bullet_with(area: Option<MeleeShape>) -> Prefab {
+    projectile(BULLET, 0x40F, area, hit(100, ""), 0.0)
 }
 
 /// [`ICICLE`]: a projectile of no shape and no damage that falls at 24 blocks/s² and spawns
@@ -310,6 +321,16 @@ impl Rig {
                 })
                 .collect(),
         };
+        // A grass tuft (kind 8) beside them, a plant bullets pass.
+        let mut palette = palette;
+        palette.entries.push(PaletteEntry {
+            index: 4,
+            path: "placeable/block/test/plant_01".to_owned(),
+            block_type: None,
+            flags: None,
+            value: None,
+            raw: [Some(16), Some(0), Some(0)],
+        });
         let blocks = BlockCatalog::from_palette(&palette).unwrap();
         let knight = ClassInfo {
             id: "knight".into(),
@@ -414,20 +435,28 @@ impl Rig {
     }
 
     fn mob(&mut self, session: u64) -> EntityId {
-        self.mobs(session, MobSeed::new("testmob", Data::builtin(), 1000.0), 1)[0]
+        self.mobs(session, testmob(), 1)[0]
     }
 
     /// A stone block in each of `cells`.
     fn wall(&mut self, cells: &[[i32; 3]]) {
+        self.blocks(cells, STONE);
+    }
+
+    /// A block of `block` in each of `cells`.
+    fn blocks(&mut self, cells: &[[i32; 3]], block: BlockId) {
         for &[x, y, z] in cells {
             self.registry
-                .edit_block(
-                    SessionId(1),
-                    BlockPos::new(x, y, z),
-                    Block::Palette(BlockId(3)),
-                )
+                .edit_block(SessionId(1), BlockPos::new(x, y, z), Block::Palette(block))
                 .unwrap();
         }
+    }
+
+    /// One mob of `seed` at (`x`, ground, `z`), a block's centre: born beside session 2's player,
+    /// moved for it.
+    fn mob_at(&mut self, seed: MobSeed, x: f32, z: f32) -> EntityId {
+        self.place(2, x - 3.0, z);
+        self.mobs(2, seed, 1)[0]
     }
 
     fn at(&self, ms: u64) -> Instant {
@@ -503,6 +532,8 @@ fn shot(
         origin,
         direction,
         arrived,
+        shot: 0,
+        hit: ShotHit::Full,
     }
 }
 
@@ -581,9 +612,10 @@ fn a_bullet_hits_a_mob_in_its_path_at_the_right_tick_and_misses_one_behind_a_wal
     ));
     // The other meets the wall at x 2, 0.05 s on, in a step its birth sweeps: it stops there.
     let walled = fired(&rig.fire(bob, [0.5, 33.2, 2.5], [1.0, 0.0, 0.0], 8, 0));
-    // The open bullet's sphere (0.25) meets the mob's body (0.5) at x 2.75, 0.075 s on: in the
-    // step from 2/30 s, which begins before the tick after the one at 40 ms, so that one sweeps
-    // it. The walled bullet is gone at it, where it stopped, its mob behind the wall unhit.
+    // The open bullet's ray enters the mob's capsule (the default body, radius 0.8 about a core
+    // up to 1.04 above its feet) at x 2.716, 0.074 s on: in the step from 2/30 s, which begins
+    // before the tick after the one at 40 ms, so that one sweeps it. The walled bullet is gone at
+    // it, resting 0.001 off the wall's face, its mob behind the wall unhit.
     let first = rig.tick(40);
     assert_eq!(mobs_hit(&first), [mobs[0]]);
     assert!(matches!(
@@ -595,14 +627,15 @@ fn a_bullet_hits_a_mob_in_its_path_at_the_right_tick_and_misses_one_behind_a_wal
         panic!("{first:?}");
     };
     assert_eq!(entity, walled);
-    assert!(near(at[0], 2.0) && near(at[2], 2.5), "{at:?}");
-    // The hit bullet is gone a tick after its hit, where it stopped.
+    assert!(near(at[0], 2.0 - REST_OFFSET) && near(at[2], 2.5), "{at:?}");
+    // The hit bullet is gone a tick after its hit, where it rests: its entry, 0.001 out along
+    // the capsule's normal.
     let second = rig.tick(80);
     let [(entity, at)] = gone(&second)[..] else {
         panic!("{second:?}");
     };
     assert_eq!(entity, open);
-    assert!(near(at[0], 2.75), "{at:?}");
+    assert!(near(at[0], 2.715_18) && near(at[1], 33.200_2), "{at:?}");
     assert!(mobs_hit(&second).is_empty());
 }
 
@@ -613,7 +646,7 @@ fn a_fast_bullet_stops_at_a_wall_and_spares_the_mob_behind_it_in_the_same_step()
     rig.mob(1);
     rig.wall(&[[2, 33, 0]]);
     // At 170 blocks/s a step is 5.7 blocks: the wall's face at x 2 and the mob's body, met from
-    // x 2.75, lie in its first step, which its birth sweeps.
+    // x 2.72, lie in its first step, which its birth sweeps.
     let shot = rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 0);
     let bullet = fired(&shot);
     let next = rig.tick(40);
@@ -623,7 +656,7 @@ fn a_fast_bullet_stops_at_a_wall_and_spares_the_mob_behind_it_in_the_same_step()
     };
     assert_eq!(entity, bullet);
     assert!(
-        near(at[0], 2.0) && near(at[1], 33.2) && near(at[2], 0.5),
+        near(at[0], 2.0 - REST_OFFSET) && near(at[1], 33.2) && near(at[2], 0.5),
         "{at:?}"
     );
     assert!(mobs_hit(&rig.tick(80)).is_empty());
@@ -646,7 +679,7 @@ fn a_bullet_flies_at_f0_times_its_owners_stat_27_and_hits_in_its_spawn_frame_wit
         panic!("{told:?}");
     };
     assert_eq!(*velocity, [60.0, 0.0, 0.0]);
-    // At 60 blocks/s it meets the mob's body at x 2.75 0.0375 s on, in its second step, which
+    // At 60 blocks/s it meets the mob's body at x 2.72 0.037 s on, in its second step, which
     // begins within a tick of its birth: the hit goes with its spawn.
     assert_eq!(mobs_hit(&shot), [mob]);
     let [(entity, _)] = gone(&rig.tick(40))[..] else {
@@ -671,15 +704,17 @@ fn a_bullet_past_its_life_is_gone_at_the_first_tick_past_it() {
 }
 
 #[test]
-fn a_player_fires_one_bullet_per_tenth_of_a_second_at_most() {
+fn a_player_fires_three_bullets_per_tenth_of_a_second_at_most() {
     let mut rig = Rig::new(vec![shooter(30.0, 1.0)], vec![bullet(0.25, "")]);
     let (alice, bob) = (rig.join(1), rig.join(2));
     let from = [0.5, 33.2, 0.5];
-    fired(&rig.fire(alice, from, [0.0, 0.0, 1.0], 1, 0));
-    assert!(rig.fire(alice, from, [0.0, 0.0, 1.0], 2, 50).is_empty());
-    // Another player's cap is its own; the first's ends 0.1 s after its bullet.
-    fired(&rig.fire(bob, from, [0.0, 0.0, 1.0], 3, 50));
-    fired(&rig.fire(alice, from, [0.0, 0.0, 1.0], 4, 100));
+    for (draw, ms) in [(1, 0), (2, 0), (3, 1)] {
+        fired(&rig.fire(alice, from, [0.0, 0.0, 1.0], draw, ms));
+    }
+    assert!(rig.fire(alice, from, [0.0, 0.0, 1.0], 4, 50).is_empty());
+    // Another player's cap is its own; the first's frees a bullet 0.1 s after each.
+    fired(&rig.fire(bob, from, [0.0, 0.0, 1.0], 5, 50));
+    fired(&rig.fire(alice, from, [0.0, 0.0, 1.0], 6, 100));
     // No bullet for a shooter the content does not hold, or a shot of no direction.
     let none = rig.outside(300, |instance, now| {
         let aim = (from, [1.0, 0.0, 0.0]);
@@ -879,7 +914,7 @@ fn a_falling_icicle_lands_on_the_block_below_after_about_the_root_of_2h_over_24(
         panic!("the icicle stayed");
     };
     assert_eq!(entity, falling);
-    assert!(near(at[1], GROUND));
+    assert!(near(at[1], GROUND + REST_OFFSET));
 }
 
 #[test]
@@ -896,12 +931,12 @@ fn a_shaped_projectile_spawned_with_mask_1_falls_through_a_mobs_body_onto_the_bl
     );
     let alice = rig.join(1);
     let mob = rig.mob(1);
-    // Straight down through the mob's column at (3.5, 0.5), from 5 blocks above its feet at 30
-    // blocks/s: the ground at 1/6 s.
+    // Straight down through the mob's body at (3.5, 0.5), from 3 blocks above its feet at 30
+    // blocks/s: the ground at 0.1 s.
     let drop = |mask: Option<i64>| EntitySpawn {
         velocity: [0.0, -30.0, 0.0],
         mask,
-        ..EntitySpawn::new(SHARD, [3.5, GROUND + 5.0, 0.5], alice)
+        ..EntitySpawn::new(SHARD, [3.5, GROUND + 3.0, 0.5], alice)
     };
     let birth = rig.spawn(drop(Some(TERRAIN_MASK)), 0);
     let shard = born(&birth)[0].entity;
@@ -915,8 +950,11 @@ fn a_shaped_projectile_spawned_with_mask_1_falls_through_a_mobs_body_onto_the_bl
         panic!("{events:?}");
     };
     assert_eq!(entity, shard);
-    assert!(near(at[1], GROUND) && near(at[0], 3.5), "{at:?}");
-    // Its own mask meets the mob on the same way.
+    assert!(
+        near(at[1], GROUND + REST_OFFSET) && near(at[0], 3.5),
+        "{at:?}"
+    );
+    // Its own mask meets the mob on the same way, in a step its birth sweeps.
     assert_eq!(mobs_hit(&rig.spawn(drop(None), 200)), [mob]);
 }
 
@@ -1129,11 +1167,15 @@ fn a_holder_tagged_pinata_abuse_prevention_gets_no_explosion_spawner() {
     );
     let alice = rig.join(1);
     let mob = rig.mob(1);
-    let pinata = rig.mobs(
-        1,
-        MobSeed::new("testpinata", Data::builtin(), 1000.0).with_tags(["pinata_abuse_prevention"]),
-        1,
-    )[0];
+    let tagged = Prefab {
+        tags: vec!["pinata_abuse_prevention".into()],
+        ..Prefab::default()
+    };
+    let seed = MobSeed {
+        prefab: Some(Arc::new(tagged)),
+        ..MobSeed::new("testpinata", Data::builtin(), 1000.0)
+    };
+    let pinata = rig.mobs(1, seed, 1)[0];
     let now = rig.at(0);
     let refused = crate::effects::apply(
         rig.instance(),
@@ -1191,9 +1233,11 @@ fn an_entity_that_never_goes_goes_with_its_mob_caster_and_stays_with_a_player() 
     let mobs = born(&rig.spawn(spawn(WARD, mob), 0))[0].entity;
     let timed = born(&rig.spawn(spawn(IMPACT, mob), 0))[0].entity;
     let players = born(&rig.spawn(spawn(WARD, alice), 0))[0].entity;
-    // The mob dies of a bullet at the tick at 40 ms and goes 80 ms later.
-    fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 0));
-    let (mut removed, mut went) = (None, Vec::new());
+    // The mob dies of a bullet at the tick at 40 ms and goes 80 ms later. A second bullet on the
+    // same line crosses it at 80 ms, dead and not yet gone, and flies on through it.
+    let (from, toward) = ([0.5, 33.2, 0.5], [1.0, 0.0, 0.0]);
+    fired(&rig.fire(alice, from, toward, 1, 0));
+    let (mut removed, mut went, mut second) = (None, Vec::new(), None);
     for ms in (1..=8).map(|k| 40 * k) {
         let events = rig.tick(ms);
         let left: Vec<EntityId> = gone(&events)
@@ -1208,14 +1252,52 @@ fn an_entity_that_never_goes_goes_with_its_mob_caster_and_stays_with_a_player() 
         if mob_gone {
             removed = Some(ms);
         }
+        if ms > 40 {
+            assert!(!mobs_hit(&events).contains(&mob), "{ms}: {events:?}");
+        }
         went.extend(left);
+        if ms == 40 {
+            second = Some(fired(&rig.fire(alice, from, toward, 2, ms)));
+        }
     }
-    assert!(removed.is_some(), "the mob stayed");
+    assert!(
+        removed.is_some_and(|ms| ms > 80),
+        "the mob stayed or went before the second bullet: {removed:?}"
+    );
+    assert!(!went.contains(&second.unwrap()), "{went:?}");
     // What runs out its time stays until then; what a player cast stays with the player.
     assert!(
         !went.contains(&timed) && !went.contains(&players),
         "{went:?}"
     );
+}
+
+#[test]
+fn mobs_take_no_room_from_the_entity_cap() {
+    let mut rig = Rig::new(vec![], vec![ward()]);
+    let alice = rig.join(1);
+    // Mobs born of a prefab, as every kind's are.
+    let seed = MobSeed {
+        prefab: Some(Arc::default()),
+        ..testmob()
+    };
+    let mobs = rig.mobs(1, seed, 3);
+    // The cap's worth of entities is each born and told beside them, and the next one is not.
+    let place = [0.5, GROUND, 3.5];
+    let told: Vec<usize> = (0..=MAX_ENTITIES)
+        .map(|_| born(&rig.spawn(EntitySpawn::new(WARD, place, alice), 0)).len())
+        .collect();
+    assert_eq!(told, [vec![1; MAX_ENTITIES], vec![0]].concat());
+    // Taken away, each mob is told gone.
+    let removed = rig.registry.despawn_mobs(SessionId(1), rig.at(40)).unwrap();
+    let gone: Vec<EntityId> = to(&removed.events, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobRemoved { mob, .. } => Some(*mob),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gone, mobs);
 }
 
 // ----- the finder -----
@@ -1835,12 +1917,6 @@ fn an_explosion_of_nothing_tells_only_its_casters_player_and_puts_its_effect_on_
         }]
     );
     assert!(told_of(&nothing, 2, dealt).is_empty());
-    let target = |rig: &Rig| {
-        let view = rig.view().entity_view();
-        let found = view.mobs.iter().find(|found| found.view.entity == mob);
-        found.and_then(|found| found.brain.target())
-    };
-    assert_eq!(target(&rig), None);
     // Type −1, 50 in it: never applied, so nothing is told; its f16 goes on all the same.
     rig.spawn(EntitySpawn::new(SMALL_BLAST, at, alice), 40);
     let never = rig.tick(80);
@@ -1852,7 +1928,6 @@ fn an_explosion_of_nothing_tells_only_its_casters_player_and_puts_its_effect_on_
         .map(|effect| effect.prefab.clone())
         .collect();
     assert_eq!(held, [prefab_key(MARK), prefab_key(OTHER)]);
-    assert_eq!(target(&rig), None);
 }
 
 #[test]
@@ -1895,9 +1970,6 @@ fn a_shield_on_a_mob_takes_a_bullets_hit_and_an_explosions_and_only_their_shoote
             );
         }
         assert!(rig.view().effects().on(mob).next().is_none(), "{by}");
-        let view = rig.view().entity_view();
-        let found = view.mobs.iter().find(|found| found.view.entity == mob);
-        assert_eq!(found.and_then(|found| found.brain.target()), None, "{by}");
     }
 }
 
@@ -2074,4 +2146,246 @@ fn an_item_cast_self_casts_explosion_is_its_players_who_it_passes_whose_class_it
         "{:?}",
         left.events
     );
+}
+
+// ----- bullets as the client flies them (docs/abilities-plan.md step 6b) -----
+
+/// A mob of 1,000 health of the default body.
+fn testmob() -> MobSeed {
+    MobSeed::new("testmob", Data::builtin(), 1000.0)
+}
+
+/// [`testmob`] whose body is `body`.
+fn bodied(body: Body) -> MobSeed {
+    MobSeed { body, ..testmob() }
+}
+
+#[test]
+fn a_bullet_stops_where_its_ray_enters_a_mobs_capsule_and_grazes_past_one_beyond_its_radius() {
+    // A shapeless bullet, which meets bodies by its ray alone, at 170 blocks/s: both mobs lie in
+    // the steps its birth sweeps.
+    let mut rig = Rig::new(vec![shooter(170.0, 1.0)], vec![bullet_with(None)]);
+    let alice = rig.join(1);
+    rig.join(2);
+    // Two made-up capsules of radius 1.25, whose cores' tops stand 1.3 and 1.2 below the ray at
+    // y 35 (h − 1.21 above the feet).
+    let capsule = |height| Body {
+        capsule: Capsule::of_prefab(1.25, height),
+        ..Body::MOB
+    };
+    rig.mob_at(bodied(capsule(2.91)), 3.5, 0.5);
+    let met = rig.mob_at(bodied(capsule(3.01)), 6.5, 0.5);
+    let shot = rig.fire(alice, [0.5, 35.0, 0.5], [1.0, 0.0, 0.0], 1, 0);
+    assert_eq!(mobs_hit(&shot), [met]);
+    // It entered 0.35 before the second mob's axis, and rests 0.001 out along the normal
+    // (−0.28, 0.96, 0).
+    let [(_, at)] = gone(&rig.tick(40))[..] else {
+        panic!("not gone");
+    };
+    let rest = [6.15 - 0.000_28, 35.000_96, 0.5];
+    assert!(
+        (0..3).all(|axis| (at[axis] - rest[axis]).abs() < 1e-4),
+        "{at:?}"
+    );
+}
+
+#[test]
+fn a_bullet_born_inside_a_mobs_body_hits_it_at_its_birth_and_one_born_behind_a_mob_flies_away_untouched()
+ {
+    let mut rig = Rig::new(vec![shooter(30.0, 1.0)], vec![bullet(0.25, "")]);
+    let alice = rig.join(1);
+    let mobs = rig.mobs(1, testmob(), 2);
+    // Inside the first mob's body: the probe at its first step's start, in its spawn's frame.
+    let inside = rig.fire(alice, [3.5, 33.0, 0.5], [1.0, 0.0, 0.0], 1, 0);
+    assert_eq!(mobs_hit(&inside), [mobs[0]]);
+    let [(_, at)] = gone(&rig.tick(40))[..] else {
+        panic!("not gone");
+    };
+    // Where it was born, 0.001 back against its flight.
+    assert!(
+        near(at[0], 3.5 - REST_OFFSET) && near(at[1], 33.0),
+        "{at:?}"
+    );
+    // 0.1 outside the second's, flying away: its ray never comes nearer.
+    let mut away = rig.fire(alice, [4.4, 33.0, 2.5], [1.0, 0.0, 0.0], 2, 100);
+    for ms in [120, 160, 200] {
+        away.extend(rig.tick(ms));
+    }
+    assert!(mobs_hit(&away).is_empty(), "{away:?}");
+}
+
+#[test]
+fn a_bullet_hits_the_first_mob_on_its_way_and_those_its_area_reaches_there_each_once_and_not_a_mob_farther_in_the_same_step()
+ {
+    let sphere = Some(MeleeShape::Sphere { radius: 0.5 });
+    let mut rig = Rig::new(vec![shooter(170.0, 1.0)], vec![bullet_with(sphere)]);
+    let alice = rig.join(1);
+    rig.join(2);
+    // The default bodies, radius 0.8: the ray at y 33 enters the first at x 2.7; the second,
+    // 1.0 off the ray, is 0.22 from that point; the third, on the ray in the same step, 1.0.
+    let first = rig.mob_at(testmob(), 3.5, 0.5);
+    let beside = rig.mob_at(testmob(), 2.5, 1.5);
+    rig.mob_at(testmob(), 4.5, 0.5);
+    let mut events = rig.fire(alice, [0.5, 33.0, 0.5], [1.0, 0.0, 0.0], 1, 0);
+    for ms in [40, 80] {
+        events.extend(rig.tick(ms));
+    }
+    assert_eq!(mobs_hit(&events), [first, beside]);
+}
+
+/// [`SHOOTER`]'s twin at `PIERCER`, whose f17 makes its bullets pierce bodies.
+fn piercer(speed: f32, life: f32) -> AbilityUse {
+    let mut piercer = shooter(speed, life);
+    piercer.path = prefab_key(PIERCER);
+    if let UseKind::Shooter(shooter) = &mut piercer.kind {
+        shooter.pierces_bodies = true;
+    }
+    piercer
+}
+
+#[test]
+fn a_shooter_with_f17_pierces_every_mob_on_its_way_and_stops_at_the_stone_and_one_without_stops_at_the_first()
+ {
+    let uses = vec![shooter(170.0, 1.0), piercer(170.0, 1.0)];
+    let mut rig = Rig::new(uses, vec![bullet(0.25, "")]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let (first, second) = (
+        rig.mob_at(testmob(), 3.5, 0.5),
+        rig.mob_at(testmob(), 5.5, 0.5),
+    );
+    rig.wall(&[[7, 33, 0]]);
+    let aim = ([0.5, 33.0, 0.5], [1.0, 0.0, 0.0]);
+    let pierced = rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, PIERCER, 1, aim, now), now)
+    });
+    assert_eq!(mobs_hit(&pierced), [first, second]);
+    let stopped = rig.fire(alice, aim.0, aim.1, 2, 1);
+    assert_eq!(mobs_hit(&stopped), [first]);
+    // The piercing one rests 0.001 off the stone's face, the other off the first mob's capsule.
+    let rests: Vec<[f32; 3]> = gone(&rig.tick(40)).into_iter().map(|(_, at)| at).collect();
+    let [through, held] = rests[..] else {
+        panic!("{rests:?}");
+    };
+    assert!(near(through[0], 7.0 - REST_OFFSET), "{through:?}");
+    assert!(near(held[0], 2.7 - REST_OFFSET), "{held:?}");
+}
+
+#[test]
+fn a_piercing_bullet_hits_a_mob_its_area_took_once_when_its_ray_meets_that_mob_later() {
+    let sphere = Some(MeleeShape::Sphere { radius: 1.2 });
+    let mut rig = Rig::new(vec![piercer(170.0, 1.0)], vec![bullet_with(sphere)]);
+    let alice = rig.join(1);
+    rig.join(2);
+    // The ray enters the first at x 2.7, where the area takes the second, 1.0 farther on the ray.
+    let (first, second) = (
+        rig.mob_at(testmob(), 3.5, 0.5),
+        rig.mob_at(testmob(), 4.5, 0.5),
+    );
+    let aim = ([0.5, 33.0, 0.5], [1.0, 0.0, 0.0]);
+    let shot = rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, PIERCER, 1, aim, now), now)
+    });
+    assert_eq!(mobs_hit(&shot), [first, second]);
+}
+
+#[test]
+fn a_bullet_passes_a_plant_wearing_it_out_and_stops_at_the_stone_behind_it() {
+    // A hit of power 200 that does 20 to a block: the tuft (hardness 100, 1 health) wears out,
+    // the stone (200, 600) takes 20.
+    let mut wearing = bullet_with(None);
+    if let Some(projectile) = &mut wearing.projectile {
+        projectile.hit.hit.power = Some(200);
+        projectile.hit.hit.block_damage = 20;
+    }
+    let mut rig = Rig::new(vec![shooter(170.0, 1.0)], vec![wearing]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let (tuft, stone) = (BlockPos::new(2, 32, 0), BlockPos::new(4, 32, 0));
+    rig.blocks(&[[2, 32, 0]], PLANT);
+    rig.wall(&[[4, 32, 0]]);
+    let shot = rig.fire(alice, [0.5, 32.5, 0.5], [1.0, 0.0, 0.0], 1, 0);
+    let damaged = |pos, amount| WorldEvent::BlockDamaged {
+        pos,
+        amount,
+        power: 200,
+        hitter: alice,
+    };
+    let worn = WorldEvent::BlockWornOut {
+        pos: tuft,
+        tool: BlockTool {
+            power: 200,
+            damage: 20,
+        },
+    };
+    // After the BulletFired, its sweep's block contacts.
+    let blocky = |session| -> Vec<WorldEvent> {
+        to(&shot, session)[1..]
+            .iter()
+            .map(|&event| event.clone())
+            .collect()
+    };
+    assert_eq!(blocky(1), [damaged(tuft, 1), worn, damaged(stone, 20)]);
+    assert_eq!(blocky(2), [damaged(tuft, 1), damaged(stone, 20)]);
+    let [(_, at)] = gone(&rig.tick(40))[..] else {
+        panic!("not gone");
+    };
+    assert!(
+        near(at[0], 4.0 - REST_OFFSET) && near(at[1], 32.5),
+        "{at:?}"
+    );
+}
+
+#[test]
+fn a_damage_only_bullet_deals_its_damage_and_puts_on_no_effect_and_spawns_no_impact_where_a_full_one_does_both()
+ {
+    let mut chilling = bullet(0.25, CHILL);
+    chilling.spawner = icicle().spawner;
+    let prefabs = vec![chilling, bare(CHILL, 2.0), impact(1.0, None)];
+    let mut rig = Rig::new(vec![shooter(170.0, 1.0)], prefabs);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let aim = ([0.5, 33.0, 0.5], [1.0, 0.0, 0.0]);
+    let damage_only = rig.outside(0, |instance, now| {
+        let fire = Fire {
+            hit: ShotHit::DamageOnly,
+            ..shot(alice, SHOOTER, 1, aim, now)
+        };
+        instance.fire(fire, now)
+    });
+    let full = rig.fire(alice, aim.0, aim.1, 2, 1);
+    let effects = |events: &[Outgoing]| {
+        let told = to(events, 1);
+        told.iter()
+            .filter(|event| matches!(event, WorldEvent::EffectAdded { .. }))
+            .count()
+    };
+    assert_eq!(mobs_hit(&damage_only), [mob]);
+    assert_eq!((effects(&damage_only), born(&damage_only).len()), (0, 0));
+    assert_eq!(mobs_hit(&full), [mob]);
+    assert_eq!(effects(&full), 1);
+    let impacts: Vec<&str> = born(&full)
+        .iter()
+        .map(|view| view.prefab.as_str())
+        .collect();
+    assert_eq!(impacts, [prefab_key(IMPACT)]);
+}
+
+#[test]
+fn a_projectile_over_the_void_falls_below_minus_10_and_goes_without_its_impact() {
+    let mut rig = Rig::new(vec![], vec![icicle(), impact(1.0, None)]);
+    let alice = rig.join(1);
+    // Beyond the world's bounds (x 255 at most): air all the way down, and no floor at y 0.
+    let birth = rig.spawn(EntitySpawn::new(ICICLE, [300.5, GROUND, 0.5], alice), 0);
+    let falling = born(&birth)[0].entity;
+    let mut events = Vec::new();
+    for ms in (40..=2_400).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    let [(entity, at)] = gone(&events)[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(entity, falling);
+    assert!(at[1] < sweep::FALL_OUT_Y, "{at:?}");
+    assert!(born(&events).is_empty(), "{events:?}");
 }
