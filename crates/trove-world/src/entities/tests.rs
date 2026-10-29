@@ -9,7 +9,9 @@ use trove_content::tables::{
 };
 
 use super::*;
+use crate::ability_entities::{EntitySpawn, InheritedStats};
 use crate::data::Data;
+use crate::mobs::{MobSeed, MobView};
 use crate::stats::STAT_COUNT;
 
 /// The id the tests' births take.
