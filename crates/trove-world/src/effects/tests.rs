@@ -1364,6 +1364,7 @@ fn a_snared_mob_walks_slower_by_its_multiplier_and_at_full_speed_after_the_snare
             SessionId(1),
             Position::new(here.x - 8.0, here.y, here.z),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     let speeds = |events: &[Outgoing]| -> Vec<f32> {

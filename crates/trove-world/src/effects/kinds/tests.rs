@@ -385,6 +385,7 @@ impl Rig {
                 SessionId(session),
                 Position::new(here.x + dx, here.y, here.z + dz),
                 Rotation::default(),
+                [0.0; 3],
             )
             .unwrap();
     }
@@ -397,6 +398,7 @@ impl Rig {
                 SessionId(session),
                 Position::new(x, here.y, z),
                 Rotation::default(),
+                [0.0; 3],
             )
             .unwrap();
     }

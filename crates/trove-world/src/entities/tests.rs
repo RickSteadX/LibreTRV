@@ -73,6 +73,7 @@ fn follow() -> Follow {
         npc: prefab_key("collections/pet/test_npc"),
         velocity: [0.0; 3],
         since: Instant::now(),
+        pace: crate::allies::Pace::Walk,
     }
 }
 

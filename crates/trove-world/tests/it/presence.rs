@@ -62,7 +62,7 @@ fn two_players_see_each_other_and_each_others_movement() {
     let (position, rotation) = (Position::new(10.5, 32.0, -3.25), Rotation::new(1.5, -0.25));
     let moved = t
         .registry
-        .move_player(SessionId(1), position, rotation)
+        .move_player(SessionId(1), position, rotation, [0.0; 3])
         .unwrap();
     assert_eq!(
         moved,
@@ -78,7 +78,7 @@ fn two_players_see_each_other_and_each_others_movement() {
     // Bob turns on the spot: Alice sees it.
     let turned = t
         .registry
-        .move_player(SessionId(2), spawn(), Rotation::new(3.0, 0.0))
+        .move_player(SessionId(2), spawn(), Rotation::new(3.0, 0.0), [0.0; 3])
         .unwrap();
     assert_eq!(recipients(&turned), [1].into());
     assert!(matches!(
@@ -109,20 +109,20 @@ fn movement_reaches_only_players_within_the_interest_radius() {
     let far = Position::new(200.5, 32.0, 0.5);
     let leaving = t
         .registry
-        .move_player(SessionId(1), far, Rotation::default())
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
         .unwrap();
     assert_eq!(recipients(&leaving), [2].into());
     let farther = Position::new(210.5, 32.0, 0.5);
     let silent = t
         .registry
-        .move_player(SessionId(1), farther, Rotation::default())
+        .move_player(SessionId(1), farther, Rotation::default(), [0.0; 3])
         .unwrap();
     assert!(silent.is_empty(), "{silent:?}");
     // Bob moves while Alice is far: Alice hears nothing.
     let bob_spot = Position::new(-20.5, 32.0, 4.5);
     let unheard = t
         .registry
-        .move_player(SessionId(2), bob_spot, Rotation::default())
+        .move_player(SessionId(2), bob_spot, Rotation::default(), [0.0; 3])
         .unwrap();
     assert!(unheard.is_empty(), "{unheard:?}");
 
@@ -130,7 +130,7 @@ fn movement_reaches_only_players_within_the_interest_radius() {
     let back = Position::new(5.5, 32.0, 0.5);
     let returning = t
         .registry
-        .move_player(SessionId(1), back, Rotation::default())
+        .move_player(SessionId(1), back, Rotation::default(), [0.0; 3])
         .unwrap();
     assert_eq!(recipients(&returning), [1, 2].into());
     assert_eq!(
@@ -148,6 +148,7 @@ fn movement_reaches_only_players_within_the_interest_radius() {
             SessionId(1),
             Position::new(6.5, 32.0, 0.5),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     assert_eq!(recipients(&step), [2].into());
@@ -165,6 +166,7 @@ fn spawns_and_despawns_reach_the_whole_instance() {
             SessionId(2),
             Position::new(250.0, 32.0, 250.0),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     let joined = t.join(3, carol);
@@ -237,6 +239,7 @@ fn events_never_cross_instances() {
                 SessionId(1),
                 Position::new(3.0, 32.0, 3.0),
                 Rotation::default(),
+                [0.0; 3],
             )
             .unwrap(),
     );
@@ -260,6 +263,7 @@ fn events_never_cross_instances() {
                 SessionId(3),
                 Position::new(1.0, 32.0, 1.0),
                 Rotation::default(),
+                [0.0; 3],
             )
             .unwrap(),
     );
@@ -370,7 +374,7 @@ fn moves_must_be_finite_and_near_the_world() {
         assert!(
             matches!(
                 t.registry
-                    .move_player(SessionId(1), position, Rotation::default()),
+                    .move_player(SessionId(1), position, Rotation::default(), [0.0; 3]),
                 Err(WorldError::InvalidPosition(_))
             ),
             "{position:?}"
@@ -380,7 +384,8 @@ fn moves_must_be_finite_and_near_the_world() {
         t.registry.move_player(
             SessionId(1),
             Position::new(0.0, 32.0, 0.0),
-            Rotation::new(f32::NAN, 0.0)
+            Rotation::new(f32::NAN, 0.0),
+            [0.0; 3]
         ),
         Err(WorldError::InvalidPosition(_))
     ));
@@ -390,13 +395,15 @@ fn moves_must_be_finite_and_near_the_world() {
             SessionId(1),
             Position::new(0.0, -margin, 0.0),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     assert!(matches!(
         t.registry.move_player(
             SessionId(9),
             Position::new(0.0, 32.0, 0.0),
-            Rotation::default()
+            Rotation::default(),
+            [0.0; 3]
         ),
         Err(WorldError::UnknownSession(SessionId(9)))
     ));
@@ -474,7 +481,7 @@ fn turning_on_the_spot_keeps_the_position() {
     t.join(2, bob);
     let position = Position::new(7.5, 32.0, 7.5);
     t.registry
-        .move_player(SessionId(1), position, Rotation::default())
+        .move_player(SessionId(1), position, Rotation::default(), [0.0; 3])
         .unwrap();
     let turned = t
         .registry

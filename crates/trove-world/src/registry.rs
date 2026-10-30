@@ -1640,16 +1640,18 @@ impl Registry {
         })
     }
 
-    /// A player moved or turned. Positions must be finite and within
+    /// A player moved or turned, going at `velocity` (troved: its `MovementUpdate`'s; a velocity
+    /// not finite counts as 0). Positions must be finite and within
     /// [`InstanceConfig::movement_margin`] of the world's bounds.
     pub fn move_player(
         &mut self,
         session: SessionId,
         position: Position,
         rotation: Rotation,
+        velocity: [f32; 3],
     ) -> Result<Vec<Outgoing>, WorldError> {
         self.located_mut(session)?
-            .move_player(session, position, rotation)
+            .move_player(session, position, rotation, velocity)
     }
 
     /// A player turned on the spot: [`Registry::move_player`] at the player's current position, for
@@ -1661,11 +1663,11 @@ impl Registry {
         rotation: Rotation,
     ) -> Result<Vec<Outgoing>, WorldError> {
         let instance = self.located_mut(session)?;
-        let position = instance
+        let (position, velocity) = instance
             .player_state(session)
-            .map(|player| player.position)
+            .map(|player| (player.position, player.velocity))
             .ok_or(WorldError::UnknownSession(session))?;
-        instance.move_player(session, position, rotation)
+        instance.move_player(session, position, rotation, velocity)
     }
 
     /// The client of `session`'s player has loaded its world ([`PlayerSeed::loading`]): mobs may

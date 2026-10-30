@@ -420,6 +420,7 @@ impl Rig {
                 SessionId(session),
                 Position::new(x, GROUND, z),
                 Rotation::default(),
+                [0.0; 3],
             )
             .unwrap();
     }

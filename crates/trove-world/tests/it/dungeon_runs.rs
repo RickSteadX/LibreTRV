@@ -207,6 +207,7 @@ fn step(t: &mut Harness, at: [f32; 3]) {
             SessionId(1),
             Position::new(at[0], at[1], at[2]),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
 }
@@ -633,13 +634,13 @@ fn an_adventure_world_tells_its_player_what_it_has_seen() {
     // Standing still tells nothing; going 600 blocks tells the regions it saw anew.
     let moved = t
         .registry
-        .move_player(SessionId(1), spawn, Rotation::default())
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
         .unwrap();
     assert!(seen(&to(&moved, 1)).is_empty());
     let far = Position::new(spawn.x + 600.0, spawn.y, spawn.z);
     let moved = t
         .registry
-        .move_player(SessionId(1), far, Rotation::default())
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
         .unwrap();
     let next = seen(&to(&moved, 1));
     assert!(!next.is_empty());
@@ -768,7 +769,7 @@ fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
     // Far away, those left behind go to sleep, and the residents there wake.
     let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
     t.registry
-        .move_player(SessionId(1), far, Rotation::default())
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
         .unwrap();
     let later = start + spawn_check * 7;
     let (_, slept) = residents_over(&mut t, later, 2, &born);
@@ -777,7 +778,7 @@ fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
     assert_eq!(slept, born.len());
     // Back at the spawn, the same residents wake at their homes, and no others.
     t.registry
-        .move_player(SessionId(1), spawn, Rotation::default())
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
         .unwrap();
     let back = later + sleep_after * 3;
     let (woke, _) = residents_over(&mut t, back, 3, &[]);
@@ -792,7 +793,7 @@ fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
 fn kill(t: &mut Harness, world: WorldId, victim: &MobView, mut now: Instant) -> Instant {
     let on = Position::new(victim.position[0], victim.position[1], victim.position[2]);
     t.registry
-        .move_player(SessionId(1), on, Rotation::default())
+        .move_player(SessionId(1), on, Rotation::default(), [0.0; 3])
         .unwrap();
     let everyone = |_| true;
     let died = (0..40).any(|_| {
@@ -845,13 +846,13 @@ fn a_killed_resident_never_comes_back() {
     // Away until the others sleep, then back: the others wake, the killed one does not.
     let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
     t.registry
-        .move_player(SessionId(1), far, Rotation::default())
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
         .unwrap();
     let later = now + spawn_check;
     residents_over(&mut t, later, 2, &[]);
     residents_over(&mut t, later + sleep_after + spawn_check, 2, &[]);
     t.registry
-        .move_player(SessionId(1), spawn, Rotation::default())
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
         .unwrap();
     let (woke, _) = residents_over(&mut t, later + sleep_after * 3, 3, &[]);
     assert_eq!(woke.len(), born.len() - 1, "{woke:?}");
@@ -944,13 +945,13 @@ fn a_world_reset_brings_the_killed_residents_back() {
     // Away until the others sleep, then back: every resident wakes, the killed ones too.
     let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
     t.registry
-        .move_player(SessionId(1), far, Rotation::default())
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
         .unwrap();
     let later = now + spawn_check;
     residents_over(&mut t, later, 2, &[]);
     residents_over(&mut t, later + sleep_after + spawn_check, 2, &[]);
     t.registry
-        .move_player(SessionId(1), spawn, Rotation::default())
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
         .unwrap();
     let (woke, _) = residents_over(&mut t, later + sleep_after * 3, 3, &[]);
     assert_eq!(homes(&woke), homes(&born));
@@ -993,7 +994,7 @@ fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_
     #[allow(clippy::cast_precision_loss)]
     let floor = Position::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
     t.registry
-        .move_player(SessionId(1), floor, Rotation::default())
+        .move_player(SessionId(1), floor, Rotation::default(), [0.0; 3])
         .unwrap();
     let start = Instant::now();
     let mut born = Vec::new();

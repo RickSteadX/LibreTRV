@@ -212,6 +212,9 @@ pub(crate) struct Player {
     pub(crate) class: ClassId,
     pub(crate) position: Position,
     pub(crate) rotation: Rotation,
+    /// Its velocity, as its last move gave it ([`crate::Registry::move_player`]): its ally
+    /// matches its speed ([`crate::allies`]).
+    pub(crate) velocity: [f32; 3],
     /// When its health next comes back ([`Health::regen_at`]); its vitals are its entity's.
     pub(crate) regen_at: Option<Instant>,
     /// Whether it receives map columns ([`crate::PlayerSeed::columns`]).
@@ -1048,6 +1051,7 @@ impl Instance {
             class: arrival.class,
             position: self.generator.spawn(),
             rotation: Rotation::default(),
+            velocity: [0.0; 3],
             regen_at: arrival.health.regen_at,
             columns: arrival.columns,
             death: arrival.death,
@@ -1161,6 +1165,7 @@ impl Instance {
         session: SessionId,
         position: Position,
         rotation: Rotation,
+        velocity: [f32; 3],
     ) -> Result<Vec<Outgoing>, WorldError> {
         let world = self.world.id;
         let valid = position.is_finite()
@@ -1176,6 +1181,11 @@ impl Instance {
         }
         mover.position = position;
         mover.rotation = rotation;
+        mover.velocity = if velocity.iter().all(|v| v.is_finite()) {
+            velocity
+        } else {
+            [0.0; 3]
+        };
         let entity = mover.entity;
         let account = mover.account;
         let moved = WorldEvent::PlayerMoved {

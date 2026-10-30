@@ -591,7 +591,7 @@ mod presence {
                     Op::Move(s, x, z) => {
                         let events = t
                             .registry
-                            .move_player(SessionId(s), Position::new(x, 32.0, z), Rotation::default())
+                            .move_player(SessionId(s), Position::new(x, 32.0, z), Rotation::default(), [0.0; 3])
                             .unwrap();
                         views.apply(&events);
                     }
@@ -693,7 +693,7 @@ mod isolation {
                     Op::Move(_, x) => {
                         let events = t
                             .registry
-                            .move_player(SessionId(s), Position::new(x, 32.0, 3.0), Rotation::default())
+                            .move_player(SessionId(s), Position::new(x, 32.0, 3.0), Rotation::default(), [0.0; 3])
                             .unwrap();
                         prop_assert!(all_in(&t, &events, world), "{:?}", op);
                     }

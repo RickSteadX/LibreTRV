@@ -103,7 +103,9 @@ impl Run {
         let (_, boss) = spots.iter().find(|(spot, _)| *spot == Spot::Boss).unwrap();
         let here = stand(*boss);
         let (who, to) = (SessionId(5), Position::new(here[0] + 1.5, here[1], here[2]));
-        let moved = self.registry.move_player(who, to, Rotation::default());
+        let moved = self
+            .registry
+            .move_player(who, to, Rotation::default(), [0.0; 3]);
         self.note(6_000, moved.unwrap());
         let blow = hit(100_000, "").hit;
         self.ticks(6_040, 9_000, |run, ms| match ms {
@@ -301,7 +303,9 @@ impl Run {
     /// `session` walks to `x`, `z` on the ground at `ms`.
     fn walk(&mut self, ms: u64, session: u64, [x, z]: [f32; 2]) {
         let (who, to) = (SessionId(session), Position::new(x, 32.0, z));
-        let moved = self.registry.move_player(who, to, Rotation::default());
+        let moved = self
+            .registry
+            .move_player(who, to, Rotation::default(), [0.0; 3]);
         self.note(ms, moved.unwrap());
     }
 

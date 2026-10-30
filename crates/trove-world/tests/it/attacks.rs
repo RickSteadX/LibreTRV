@@ -95,6 +95,7 @@ fn stand(t: &mut Harness, at: [f32; 3]) {
             SessionId(1),
             Position::new(at[0], at[1], at[2]),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
 }

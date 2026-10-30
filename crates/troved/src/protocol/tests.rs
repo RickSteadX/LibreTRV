@@ -2020,14 +2020,17 @@ fn a_world_change_takes_the_official_forms() {
 }
 
 #[test]
-fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_its_health() {
-    let health = trove_world::data::Data::builtin().tuning().allies.health;
+fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_a_mobs_stats() {
+    use trove_entity::Change;
+    let data = trove_world::data::Data::builtin();
+    let health = data.tuning().allies.health;
     let spawn = round_trip(&ally_spawn(
         70_020,
         41,
         "collections/pet/zq_npc",
         [65.0, 85.0, 64.5],
         0.5,
+        data.birth_stats(),
         health,
     ));
     assert_eq!(
@@ -2041,6 +2044,89 @@ fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_its_health() {
     let component = |wire| overrides.component(wire).unwrap();
     assert_eq!(component(0x0c).field(0), Some(Val::I64(41)));
     assert_eq!(component(0x02).field(22), Some(Val::F64(f64::from(health))));
+    // MovementSpeed, which caps its speed, is a mob's.
+    let stats = component(0x0e).patch(0, 0).unwrap().entries;
+    let speed = data.birth_stats()[&8];
+    assert!(
+        stats.contains(&(8, Change::Update(Val::F32(speed)))),
+        "{stats:?}"
+    );
+}
+
+/// An ally's pace changes write only what changes of its MovementSpeed modifiers, in the official
+/// shapes (gear-items.md section 6.3): key 0 the walking slow (×0 with its amount left out), key 1
+/// its player's speed set, the map's size the count.
+#[test]
+fn an_allys_pace_changes_its_modifiers_as_the_official_server_did() {
+    use trove_world::allies::Pace;
+    /// The entries' keys and amounts, the keys removed and the count.
+    type Shape = (Vec<(u64, Option<Val>)>, Vec<u64>, u64);
+    let slow = walk_slow();
+    let patch = |was, pace| -> Option<trove_entity::Patch> {
+        let message = round_trip(&ally_pace(70_020, was, pace, slow)?);
+        let run = message.field(1).unwrap().value.as_bytes().unwrap();
+        let view = UpdateView::parse(run).unwrap();
+        view.component(wires::STATS).unwrap().patch(0, 1)
+    };
+    let shape = |was, pace| -> Option<Shape> {
+        let patch = patch(was, pace)?;
+        let entries = patch.entries.iter().map(|(key, change)| {
+            let trove_entity::Change::Replace(Val::Obj(entry)) = change else {
+                panic!("{change:?}");
+            };
+            (*key, entry.get(0, 2).cloned())
+        });
+        Some((entries.collect(), patch.removed, patch.count))
+    };
+    let matched = Some(Val::F32(70.0));
+    let walk = Some(Val::F32(slow));
+    assert_eq!(
+        shape(Pace::Walk, Pace::Match(7.0)),
+        Some((vec![(1, matched.clone())], vec![], 2))
+    );
+    assert_eq!(
+        shape(Pace::Match(7.0), Pace::Walk),
+        Some((vec![], vec![1], 1))
+    );
+    assert_eq!(
+        shape(Pace::Walk, Pace::Stand),
+        Some((vec![(0, None)], vec![], 1))
+    );
+    assert_eq!(
+        shape(Pace::Match(7.0), Pace::Stand),
+        Some((vec![(0, None)], vec![1], 1))
+    );
+    assert_eq!(
+        shape(Pace::Stand, Pace::Match(7.0)),
+        Some((vec![(0, walk.clone()), (1, matched)], vec![], 2))
+    );
+    assert_eq!(
+        shape(Pace::Stand, Pace::Walk),
+        Some((vec![(0, walk)], vec![], 1))
+    );
+    assert_eq!(
+        shape(Pace::Match(7.0), Pace::Match(8.0)),
+        Some((vec![(1, Some(Val::F32(80.0)))], vec![], 2))
+    );
+    assert_eq!(shape(Pace::Walk, Pace::Walk), None);
+    assert_eq!(shape(Pace::Match(7.0), Pace::Match(7.0)), None);
+    // Key 1 in full: on MovementSpeed, a Set labelled MatchOwnerSpeed, the ally its source, in the
+    // ally's context.
+    let set = patch(Pace::Walk, Pace::Match(7.0)).unwrap();
+    let [(1, trove_entity::Change::Replace(Val::Obj(entry)))] = &set.entries[..] else {
+        panic!("{:?}", set.entries);
+    };
+    assert_eq!(entry.get(0, 0), Some(&Val::Int(8)));
+    assert_eq!(
+        entry.get(0, 1),
+        Some(&Val::Int(trove_world::stats::op::SET))
+    );
+    assert_eq!(
+        entry.get(0, 3),
+        Some(&Val::Str("MatchOwnerSpeed".to_owned()))
+    );
+    assert_eq!(entry.get(0, 4), Some(&Val::I64(70_020)));
+    assert_eq!(entry.get(0, 5), Some(&Val::Int(51)));
 }
 
 #[test]

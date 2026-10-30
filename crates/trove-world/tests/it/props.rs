@@ -129,7 +129,7 @@ proptest! {
         prop_assert_eq!(t.hub().chunk_blocks(chunk)[index as usize], RED);
         let _ = t.registry.place_cornerstone(&mut t.store, SessionId(1), pos);
         let _ = t.edit(1, pos.offset(1, 1, 1).unwrap_or(pos), Block::Air);
-        let moved = t.registry.move_player(SessionId(1), Position::new(fx, fy, fz), Rotation::new(fx, fy));
+        let moved = t.registry.move_player(SessionId(1), Position::new(fx, fy, fz), Rotation::new(fx, fy), [0.0; 3]);
         if !(fx.is_finite() && fy.is_finite() && fz.is_finite()) {
             prop_assert!(matches!(moved, Err(WorldError::InvalidPosition(_))));
         }

@@ -103,11 +103,11 @@ player:
 # A player's allies (trove_world::allies).
 allies:
   health: 1000.0              # their stat 2 and health at the spawn; ours
-  follow_speed: 9.5           # blocks a second; STUB, gear-items.md section 6.3
-  keep_near: 2.0              # one this near its player stops; STUB: 1 to 4 away
-  start_after: 4.0            # one farther than this sets off; STUB
-  catch_up: 24.0              # one farther than this is put back beside it; ours
-  beside: [1.5, 0.0]          # where it is put, off its player on the ground plane; ours
+  keep_near: 1.0              # one this near its player stops; OBSERVED p50 0.93 and 1.04, gear-items.md 6.3
+  start_after: 1.5            # one farther than this sets off; OBSERVED p50 1.46 and 1.81
+  speed_step: 0.5             # blocks a second: a slower player counts as standing, a bigger change starts a new leg; ours
+  catch_up: 24.0              # one farther than this is put back beside it; OBSERVED p50 24
+  beside: [1.0, 0.0]          # where it is put, off its player on the ground plane, inside start_after; ours
   turn: 0.35                  # a smaller turn keeps its heading, in radians; ours
 
 # Loot cubes and the community chests (trove_world::loot, trove_world::chests).

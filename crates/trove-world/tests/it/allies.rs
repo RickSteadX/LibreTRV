@@ -1,8 +1,10 @@
-//! Allies through the registry (`trove_world::allies`): one comes beside its player, follows it,
-//! stops, catches up and goes, and allies follow in their players' session order.
+//! Allies through the registry (`trove_world::allies`): one comes beside its player, follows it
+//! at its pace, stops, catches up and goes, and allies follow in their players' session order.
 
 use std::time::{Duration, Instant};
 
+use trove_world::allies::{Pace, walk_speed};
+use trove_world::data::Data;
 use trove_world::{Outgoing, Position, Rotation, SessionId, WorldEvent};
 
 use crate::common::{Harness, to, tuning};
@@ -22,16 +24,26 @@ fn ally_events(events: Vec<Outgoing>) -> Vec<Outgoing> {
         .collect()
 }
 
-/// Player `session` goes to `at`.
-fn stand(t: &mut Harness, session: u64, [x, y, z]: [f32; 3]) {
+/// Player `session` goes to `at` at `velocity`.
+fn go(t: &mut Harness, session: u64, [x, y, z]: [f32; 3], velocity: [f32; 3]) {
     let at = Position::new(x, y, z);
     t.registry
-        .move_player(SessionId(session), at, Rotation::default())
+        .move_player(SessionId(session), at, Rotation::default(), velocity)
         .unwrap();
 }
 
+/// Player `session` stands at `at`.
+fn stand(t: &mut Harness, session: u64, at: [f32; 3]) {
+    go(t, session, at, [0.0; 3]);
+}
+
+/// The horizontal speed of `velocity`.
+fn speed(velocity: [f32; 3]) -> f32 {
+    velocity[0].hypot(velocity[2])
+}
+
 #[test]
-fn an_ally_comes_beside_its_player_follows_it_stops_and_catches_up() {
+fn an_ally_comes_beside_its_player_keeps_its_pace_stops_and_catches_up() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("alice"), t.account("bob"));
     t.join(1, alice);
@@ -46,32 +58,73 @@ fn an_ally_comes_beside_its_player_follows_it_stops_and_catches_up() {
     let [WorldEvent::AllySpawned(view)] = &to(&spawned, 1)[..] else {
         panic!("a spawn: {spawned:?}");
     };
-    assert_eq!(view.position, [11.5, 40.0, 10.0]);
+    assert_eq!(view.position, [11.0, 40.0, 10.0]);
     // Standing near: nothing to do.
     assert!(ally_events(t.registry.tick(now)).is_empty());
-    // The player walks ten blocks along +z: the ally sets off towards it at its follow speed.
-    stand(&mut t, 1, [10.0, 40.0, 20.0]);
+    // The player walks ten blocks along +z at 7 blocks a second: the ally sets off towards it at
+    // its speed, from its spawn's walk.
+    go(&mut t, 1, [10.0, 40.0, 20.0], [0.0, 0.0, 7.0]);
     let set_off = ally_events(t.registry.tick(now));
     assert_eq!(set_off.len(), 2, "both players told");
-    let WorldEvent::AllyMoved { velocity, .. } = set_off[0].event else {
+    let WorldEvent::AllyMoved {
+        velocity,
+        pace,
+        was,
+        ..
+    } = set_off[0].event
+    else {
         panic!("a move");
     };
-    let speed = velocity[0].hypot(velocity[2]);
-    assert!(
-        (speed - tuning().allies.follow_speed).abs() < 1e-3,
-        "{speed}"
-    );
-    // On its way the same heading is not told again; within its keep-near it stops.
+    assert_eq!((pace, was), (Pace::Match(7.0), Pace::Walk));
+    assert!((speed(velocity) - 7.0).abs() < 1e-3, "{velocity:?}");
+    // On its way the same heading and a speed within `speed_step` of its pace are not told
+    // again; a bigger change of its player's speed is.
+    go(&mut t, 1, [10.0, 40.0, 20.0], [0.0, 0.0, 7.3]);
     let on_its_way = t.registry.tick(now + Duration::from_millis(300));
     assert!(ally_events(on_its_way).is_empty());
-    let arrived = ally_events(t.registry.tick(now + Duration::from_secs(1)));
+    go(&mut t, 1, [10.0, 40.0, 20.0], [0.0, 0.0, 9.0]);
+    let faster = ally_events(t.registry.tick(now + Duration::from_millis(400)));
+    assert_eq!(faster.len(), 2, "both players told");
+    assert!(
+        matches!(
+            faster[0].event,
+            WorldEvent::AllyMoved {
+                pace: Pace::Match(9.0),
+                was: Pace::Match(7.0),
+                ..
+            }
+        ),
+        "{faster:?}"
+    );
+    // Its player stops short of it: it walks on, at a mob's walk, and stops within its keep-near.
+    stand(&mut t, 1, [10.0, 40.0, 20.0]);
+    let walking = ally_events(t.registry.tick(now + Duration::from_secs(1)));
+    let WorldEvent::AllyMoved {
+        velocity,
+        pace: Pace::Walk,
+        was: Pace::Match(_),
+        ..
+    } = walking[0].event
+    else {
+        panic!("a walk: {walking:?}");
+    };
+    let walk = walk_speed(Data::builtin());
+    assert!((speed(velocity) - walk).abs() < 1e-3, "{velocity:?}");
+    let arrived = ally_events(t.registry.tick(now + Duration::from_millis(1_600)));
     assert!(matches!(
         arrived[0].event,
         WorldEvent::AllyMoved {
             velocity: [0.0, 0.0, 0.0],
+            pace: Pace::Stand,
+            was: Pace::Walk,
             ..
         }
     ));
+    let WorldEvent::AllyMoved { position, .. } = arrived[0].event else {
+        unreachable!()
+    };
+    let away = speed([position[0] - 10.0, 0.0, position[2] - 20.0]);
+    assert!(away <= tuning().allies.keep_near, "{away}");
     // Both players teleport far away: each ally is put back beside its player at once, in their
     // sessions' order, not by id.
     stand(&mut t, 1, [200.0, 50.0, 20.0]);
@@ -80,7 +133,8 @@ fn an_ally_comes_beside_its_player_follows_it_stops_and_catches_up() {
     assert!(matches!(
         caught[0].event,
         WorldEvent::AllyMoved {
-            position: [201.5, 50.0, 20.0],
+            position: [201.0, 50.0, 20.0],
+            pace: Pace::Stand,
             ..
         }
     ));

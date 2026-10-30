@@ -34,7 +34,7 @@ use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Blob, Message, RawField, RawMessage, RawValue};
 
 use super::entities::{
-    entity_update, mob_locomotion, mob_motion_component, mob_position, yaw_quaternion,
+    ally_pace, entity_update, mob_locomotion, mob_motion_component, mob_position, yaw_quaternion,
 };
 use crate::world::net_event::{self, Param};
 
@@ -363,6 +363,26 @@ pub fn mob_motion(
         ),
         mob_position(entity, position, velocity, yaw),
     ]
+}
+
+/// An ally sets off from `position` facing `yaw` at `velocity`, turns, changes its pace from `was`
+/// to `pace` or stops there, in one frame: a mob's motion ([`mob_motion`]) with the pace's change
+/// of its modifiers ([`ally_pace`], `walk_slow` its walk's factor) after the net events, as every
+/// official frame that held an ally's `SetVelocity` and its 0x0E had them (OBSERVED, S1 and the
+/// hub-world golden, docs/research/gear-items.md section 6.3).
+#[must_use]
+pub fn ally_motion(
+    ally: u64,
+    position: [f32; 3],
+    yaw: f32,
+    velocity: [f32; 3],
+    was: trove_world::allies::Pace,
+    pace: trove_world::allies::Pace,
+    walk_slow: f32,
+) -> Vec<RawMessage> {
+    let mut frame = mob_motion(ally, position, yaw, yaw, velocity);
+    frame.splice(2..2, ally_pace(ally, was, pace, walk_slow));
+    frame
 }
 
 /// `UseItemInSlot {0: mob, 1: (uint slot)}`, no field 4: the mob uses the ability of its slot

@@ -55,7 +55,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     t.join(2, bob);
     let at = Position::new(1.5, 32.0, -0.5);
     t.registry
-        .move_player(SessionId(1), at, Rotation::default())
+        .move_player(SessionId(1), at, Rotation::default(), [0.0; 3])
         .unwrap();
 
     // Two mobs beside Alice, on block centres facing her, told to both players. Their ids are the
@@ -310,6 +310,7 @@ fn mobs_that_chase_one_player_stand_apart_around_it() {
             SessionId(1),
             Position::new(her[0], her[1], her[2]),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     let spawned = t

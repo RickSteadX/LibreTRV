@@ -10,6 +10,7 @@
 //! here has a fixed shape whatever the builder's input, so a refusal of the schema is a bug here,
 //! which the tests catch (`builders_reproduce_the_observed_bytes`).
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use trove_codec::generated::exe_103_457 as wire;
@@ -273,10 +274,11 @@ const STAT_COUNT: u64 = 47;
 /// (OBSERVED, docs/research/gear-items.md section 6.3). The overrides over its prefab, in their
 /// order: the transform 0x2E {0: position, 6: rotation}; the team 0x0C {0: its player} (OBSERVED
 /// in 205 of 263: a player of the world); the tags 0xD4 {1: [[`ALLY_TAG`]]} (STUB); its stats 0x0E
-/// f0's stat 2 and its health 0x02 f22 at `health`, as a mob's birth gives its health in both
-/// (OBSERVED, s7-spawn-and-chat section 3.2): an NPC whose prefab leaves them at the constructor's
-/// is not alive to the client (FACT, the alive rule of
-/// docs/research/protocol-map/alive-and-stats.md section 4).
+/// f0, a mob's `birth_stats` with stat 2 and its health 0x02 f22 at `health`, as a mob's birth
+/// gives them (OBSERVED, s7-spawn-and-chat section 3.2; every official ally spawn carried a mob's
+/// stats). An NPC whose prefab leaves its health at the constructor's is not alive to the client
+/// (FACT, the alive rule of docs/research/protocol-map/alive-and-stats.md section 4), and one whose
+/// MovementSpeed is its prefab's 0 cannot walk (FACT, gear-items.md section 6.3).
 #[must_use]
 pub fn ally_spawn(
     ally: u64,
@@ -284,6 +286,7 @@ pub fn ally_spawn(
     npc: &str,
     position: [f32; 3],
     yaw: f32,
+    birth_stats: &BTreeMap<u64, f32>,
     health: f32,
 ) -> RawMessage {
     let mut moved = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
@@ -298,9 +301,13 @@ pub fn ally_spawn(
     tags.set(1, Val::List(vec![Val::Str(ALLY_TAG.to_owned())]))
         .expect(IN_SCHEMA);
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
-    stats
-        .set_index(0, STAT_COUNT, 2, Val::F32(health))
-        .expect(IN_SCHEMA);
+    let mut sheet = birth_stats.clone();
+    sheet.insert(2, health);
+    for (index, value) in sheet {
+        stats
+            .set_index(0, STAT_COUNT, index, Val::F32(value))
+            .expect(IN_SCHEMA);
+    }
     let mut current = Body::new(wires::HEALTH).expect(IN_SCHEMA);
     current
         .set(22, Val::F64(f64::from(health)))
@@ -312,6 +319,83 @@ pub fn ally_spawn(
         .push_delta(&stats)
         .push(&current);
     object_spawn(ally, npc, run.bytes(), position)
+}
+
+/// `WORLD_ENTITY_UPDATE {0: ally, 1: 0x58 standing, 0x26 {1: 0}, 0x0E the walking slow}`: the
+/// ally's activation, in its spawn's frame, as 78 of the 94 official form-A ally spawns had it
+/// (OBSERVED, docs/research/gear-items.md section 6.3): a mob's activation (`MobCatalog::activation`,
+/// `world/content/mobs.rs`'s `build_activation`, whose parts these are and must stay) without
+/// 0x76, which an ally NPC prefab does not hold (FACT, the install), and without the official
+/// 0x9E, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`). Its pace is then
+/// [`trove_world::allies::SPAWN_PACE`], the walk: ×`slow` on MovementSpeed, the data's
+/// `walk_slow`.
+#[must_use]
+pub fn ally_activation(ally: u64, slow: f32) -> RawMessage {
+    let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
+    ground.set(1, Val::Int(0)).expect(IN_SCHEMA);
+    entity_update(
+        ally,
+        &[
+            mob_motion_component(8),
+            framed(&ground),
+            framed_delta(&walk_slow(Some(slow))),
+        ],
+    )
+}
+
+/// The key of an ally's `MatchOwnerSpeed` in its stats map (0x0E f1), the walking slow's being
+/// [`WALK_SLOW_KEY`] (OBSERVED).
+const MATCH_KEY: u64 = 1;
+
+/// `WORLD_ENTITY_UPDATE {0: ally, 1: <0x0E>}`: what changes of the ally's MovementSpeed modifiers
+/// from the pace `was` to `pace`, `None` when nothing does. The official server kept the walking
+/// slow, key 0, at ×`walk_slow` or ×0 (f2 left out: a stop), and key 1, its player's speed set as
+/// `MatchOwnerSpeed` {f1 2 Set, f2 10 × the speed, f4 the ally}, there only while it matched it, and
+/// wrote only what changed, the map's size after it as its count (OBSERVED, every pace change of
+/// S1's and the hub-world golden's allies, docs/research/gear-items.md section 6.3). The client
+/// moves the ally no faster than a tenth of the Set, else of MovementSpeed times the slow (FACT,
+/// the same section).
+#[must_use]
+pub fn ally_pace(
+    ally: u64,
+    was: trove_world::allies::Pace,
+    pace: trove_world::allies::Pace,
+    walk_slow: f32,
+) -> Option<RawMessage> {
+    use trove_world::allies::Pace;
+    use trove_world::stats::op;
+    let slow = |pace| (pace != Pace::Stand).then_some(walk_slow);
+    let matched = |pace| match pace {
+        Pace::Match(speed) => Some(speed),
+        _ => None,
+    };
+    if slow(was) == slow(pace) && matched(was) == matched(pace) {
+        return None;
+    }
+    let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
+    if slow(was) != slow(pace) {
+        let modifier = speed_modifier(op::MULTIPLY, slow(pace), "npcmovement", -1);
+        stats
+            .insert_entry(1, WALK_SLOW_KEY, Val::Obj(modifier))
+            .expect(IN_SCHEMA);
+    }
+    match (matched(was), matched(pace)) {
+        (_, Some(speed)) => {
+            // The id's eight bytes as they are.
+            let source = ally as i64;
+            let modifier = speed_modifier(op::SET, Some(speed * 10.0), "MatchOwnerSpeed", source);
+            stats
+                .insert_entry(1, MATCH_KEY, Val::Obj(modifier))
+                .expect(IN_SCHEMA);
+        }
+        (Some(_), None) => {
+            stats.remove_entry(1, MATCH_KEY).expect(IN_SCHEMA);
+        }
+        (None, None) => {}
+    }
+    let size = if matched(pace).is_some() { 2 } else { 1 };
+    stats.map_count(1, size).expect(IN_SCHEMA);
+    Some(entity_update(ally, &[framed_delta(&stats)]))
 }
 
 pub use trove_world::MOB_TEAM;
@@ -870,15 +954,12 @@ const MOVEMENT_SPEED: i64 = 8;
 pub(crate) fn walk_slow(factor: Option<f32>) -> Delta {
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
     if let Some(factor) = factor {
-        // A `ModData`: f0 the stat, f1 4, f2 the factor, f3 the slow's name, f4 -1 and f5 51, as
-        // the official server sent them (the meanings of f1, f4 and f5 UNKNOWN).
-        let modifier = Obj::new()
-            .with(0, Val::Int(MOVEMENT_SPEED))
-            .with(1, Val::Int(4))
-            .with(2, Val::F32(factor))
-            .with(3, Val::Str("npcmovement".to_owned()))
-            .with(4, Val::I64(-1))
-            .with(5, Val::Int(51));
+        let modifier = speed_modifier(
+            trove_world::stats::op::MULTIPLY,
+            Some(factor),
+            "npcmovement",
+            -1,
+        );
         stats
             .insert_entry(1, WALK_SLOW_KEY, Val::Obj(modifier))
             .expect(IN_SCHEMA);
@@ -886,6 +967,24 @@ pub(crate) fn walk_slow(factor: Option<f32>) -> Delta {
         stats.remove_entry(1, WALK_SLOW_KEY).expect(IN_SCHEMA);
     }
     stats
+}
+
+/// A `ModData` on MovementSpeed as the official server wrote a mob's and an ally's: f0 the stat,
+/// f1 `op` (`trove_world::stats::op`), f2 `amount` (left out for `None`, which a fresh entry reads
+/// as 0), f3 `label`, f4 `source` (−1 for none) and f5 51 (OBSERVED, s8-mob-motion section 3.3 and
+/// gear-items.md section 6.3), flags an ally's and a mob's context counts (FACT, the
+/// `trove_world::stats` module).
+fn speed_modifier(op: i64, amount: Option<f32>, label: &str, source: i64) -> Obj {
+    let mut modifier = Obj::new()
+        .with(0, Val::Int(MOVEMENT_SPEED))
+        .with(1, Val::Int(op));
+    if let Some(amount) = amount {
+        modifier.put(0, 2, Val::F32(amount));
+    }
+    modifier
+        .with(3, Val::Str(label.to_owned()))
+        .with(4, Val::I64(source))
+        .with(5, Val::Int(51))
 }
 
 /// The slow of a shot (×`factor` on `MovementSpeed`), added with its source, the mob's ability

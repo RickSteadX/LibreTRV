@@ -76,6 +76,7 @@ fn a_world_change_moves_the_player_between_instances() {
             SessionId(1),
             Position::new(3.0, 32.0, 3.0),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     assert!(moved.is_empty());

@@ -227,9 +227,9 @@ pub struct Combat {
 #[serde(deny_unknown_fields)]
 pub struct Allies {
     pub health: f32,
-    pub follow_speed: f32,
     pub keep_near: f32,
     pub start_after: f32,
+    pub speed_step: f32,
     pub catch_up: f32,
     pub beside: [f32; 2],
     pub turn: f32,
@@ -495,8 +495,8 @@ impl Data {
 
     /// The first problem: a mob name `!spawn` could not take or that comes twice, a number not
     /// above 0, a birth stat the client lacks or that is the health, a player's base stat the
-    /// client lacks, an aggro that reaches past the spawn's clear ground, no `!spawn` offset, or no
-    /// chest rarity.
+    /// client lacks, a walk speed that is not the chase speed times the walking slow, an aggro
+    /// that reaches past the spawn's clear ground, no `!spawn` offset, or no chest rarity.
     fn check(&self) -> Result<(), DataError> {
         let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         for (index, mob) in self.mobs.iter().enumerate() {
@@ -535,6 +535,13 @@ impl Data {
         if let Some(stat) = stats.keys().find(|&&stat| stat >= STAT_COUNT as u64) {
             let what = format!("tuning.yaml: player.base_stats.{stat} is not a stat");
             return Err(DataError(what));
+        }
+        // A mob walks and an ally keeps its walk at this speed, which the client gives both from
+        // MovementSpeed and the slow (crate::allies::walk_speed).
+        let ai = &tuning.ai;
+        if (ai.walk_speed - ai.chase_speed() * ai.walk_slow).abs() > 1e-3 {
+            let what = "tuning.yaml: ai.walk_speed is not the chase speed times ai.walk_slow";
+            return Err(DataError(what.to_owned()));
         }
         if tuning.ai.aggro_radius >= SPAWN_CLEAR {
             let what =

@@ -8,20 +8,21 @@
 //! one away ([`WorldEvent::AllyGone`]), and so does its player's leaving the world, the ally
 //! taken where it stood at the world's last tick.
 //!
-//! OBSERVED in S1 (147 ally NPCs): the official server moved allies as it moved mobs, with
-//! `SetVelocity`, `SetRotationLocal` and transform updates, and their team 0x0C named their
-//! player. How it moved them is not in a capture: the follow here is ours with the PS4 stub's
-//! numbers (STUB: about `follow_speed` blocks a second, keeping 1 to 4 blocks away;
-//! data/tuning.yaml's `allies`). At each tick ([`crate::Registry::tick`]) an ally farther than
-//! `start_after` from its player sets off towards it at `follow_speed` on the ground plane at its
-//! player's height, turns when its player moved off its line, stops within `keep_near`, and one
-//! farther than `catch_up` (a teleport, a fast mount) is put back beside it at once; each start,
-//! turn and stop is a [`WorldEvent::AllyMoved`] to every player present. Allies never fight or
-//! get hit: they follow and give their stats (the owner, 2026-10-30).
+//! A client moves an ally no faster than its MovementSpeed, stat 8, over 10, and every ally NPC
+//! prefab holds 0 there (FACT, `FUN_140775c10`, the install). OBSERVED in S1 and the hub-world
+//! golden: the official server gave its allies a mob's stats and moved them as mobs, their speed
+//! set by their modifiers, their [`Pace`]: their player's speed while it moved, a mob's walk while
+//! it stood, none at a stop. At each tick ([`crate::Registry::tick`]) an ally farther than
+//! `start_after` from its player (data/tuning.yaml's `allies`) sets off towards it at that pace on
+//! the ground plane at its player's height, turns when its player moved off its line, re-paces when
+//! its player's speed changed by more than `speed_step`, stops within `keep_near`, and one farther
+//! than `catch_up` (a teleport, a fast mount) is put back beside it at once; each is a
+//! [`WorldEvent::AllyMoved`] to every player present. Allies never fight or get hit: they follow
+//! and give their stats (the owner, 2026-10-30).
 //!
 //! An ally lives on its instance's component stores (`entities.rs`, the ally birth): its place,
 //! where its leg began and its facing; its team, its NPC prefab's, else the players' 1; and its
-//! follow state (`Follow`), its NPC prefab and its leg's velocity and start, from which it is
+//! follow state (`Follow`), its NPC prefab and its leg's velocity, start and pace, from which it is
 //! dead-reckoned. Its player's entry names it, so allies follow in their players' session order.
 //! It holds no owner entry, birth record, vitals, holder or body: it is never flown, capped, hit
 //! or given effects.
@@ -29,9 +30,33 @@
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
+use crate::data::Data;
 use crate::entities::{Birth, Place};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Sim;
+
+/// How fast an ally's clients let it go from a [`WorldEvent::AllyMoved`] on (module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pace {
+    /// Its player's speed, in blocks a second.
+    Match(f32),
+    /// A mob's walk ([`walk_speed`]), its pace from its spawn ([`SPAWN_PACE`]).
+    Walk,
+    /// None: it stands.
+    Stand,
+}
+
+/// An ally's pace at its spawn, which its activation gives its clients (troved's
+/// `protocol::ally_activation`): a [`WorldEvent::AllyMoved`] changes it from this.
+pub const SPAWN_PACE: Pace = Pace::Walk;
+
+/// An ally's walk, in blocks a second: a mob's stat 8 (data/mobs.yaml's birth stats, which
+/// troved's ally spawn gives it) times the walking slow, over 10.
+#[must_use]
+pub fn walk_speed(data: &Data) -> f32 {
+    let ai = data.tuning().ai;
+    ai.chase_speed() * ai.walk_slow
+}
 
 /// An ally as the players see it.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +84,8 @@ pub(crate) struct Follow {
     pub(crate) velocity: [f32; 3],
     /// When its leg began.
     pub(crate) since: Instant,
+    /// Its leg's pace.
+    pub(crate) pace: Pace,
 }
 
 impl Follow {
@@ -130,6 +157,7 @@ impl Sim {
                 npc,
                 velocity: [0.0; 3],
                 since: now,
+                pace: SPAWN_PACE,
             };
             self.ents.spawn(id, Birth::Ally { prefab, at, follow });
             events.push(WorldEvent::AllySpawned(view));
@@ -158,6 +186,7 @@ impl Sim {
     /// changed goes to every player present.
     pub(crate) fn follow_allies(&mut self, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().allies;
+        let walk = walk_speed(&self.content.data);
         let mut changed = Vec::new();
         for player in self.players.values() {
             let Some(id) = player.ally else {
@@ -175,29 +204,41 @@ impl Sim {
             if !away.is_finite() {
                 continue;
             }
-            // The next leg, if any: where it begins (None: where it is now) and its velocity.
+            // The next leg, if any: where it begins (None: where it is now), its velocity and pace.
             let leg = if away > tuning.catch_up {
-                Some((Some(beside(target, tuning.beside)), [0.0; 3]))
+                Some((Some(beside(target, tuning.beside)), [0.0; 3], Pace::Stand))
             } else if away > tuning.start_after || (follow.moving() && away > tuning.keep_near) {
-                let speed = tuning.follow_speed;
+                let going = player.velocity[0].hypot(player.velocity[2]);
+                let (pace, speed) = if going > tuning.speed_step {
+                    (Pace::Match(going), going)
+                } else {
+                    (Pace::Walk, walk)
+                };
                 let velocity = [dx / away * speed, 0.0, dz / away * speed];
                 let heading = velocity[0].atan2(velocity[2]);
                 let yaw = place.yaw.unwrap_or_default();
                 let turned = (heading - yaw + PI).rem_euclid(TAU) - PI;
                 let off_height = (here[1] - target[1]).abs() > 0.5;
+                let repaced = match (follow.pace, pace) {
+                    (Pace::Match(old), Pace::Match(new)) => (old - new).abs() > tuning.speed_step,
+                    (old, new) => old != new,
+                };
                 let from = [here[0], target[1], here[2]];
-                (!follow.moving() || turned.abs() > tuning.turn || off_height)
-                    .then_some((Some(from), velocity))
+                (!follow.moving() || turned.abs() > tuning.turn || off_height || repaced)
+                    .then_some((Some(from), velocity, pace))
             } else {
-                follow.moving().then_some((None, [0.0; 3]))
+                follow.moving().then_some((None, [0.0; 3], Pace::Stand))
             };
-            if let Some((from, velocity)) = leg {
+            if let Some((from, velocity, pace)) = leg {
+                let was = std::mem::replace(&mut follow.pace, pace);
                 follow.go(place, now, from, velocity);
                 changed.push(WorldEvent::AllyMoved {
                     ally: id,
                     position: place.at,
                     velocity,
                     yaw: place.yaw.unwrap_or_default(),
+                    pace,
+                    was,
                 });
             }
         }
@@ -222,12 +263,24 @@ impl Sim {
         })
     }
 
-    /// Every ally as it is at `now`, in its player's session order.
-    pub(crate) fn ally_views(&self, now: Instant) -> Vec<AllyView> {
-        self.players
-            .keys()
-            .filter_map(|&session| self.ally_of(session, now))
-            .collect()
+    /// Every ally as `to` is shown it at `now`, in its player's session order: its spawn where it
+    /// is, then for one on its way its leg from there, its pace changed from [`SPAWN_PACE`].
+    pub(crate) fn show_allies(&self, to: SessionId, now: Instant) -> Vec<Outgoing> {
+        let mut shown = Vec::new();
+        for view in self.players.keys().filter_map(|&s| self.ally_of(s, now)) {
+            let on_its_way = self.ents.ally.get(&view.ally).filter(|f| f.moving());
+            let leg = on_its_way.map(|follow| WorldEvent::AllyMoved {
+                ally: view.ally,
+                position: view.position,
+                velocity: view.velocity,
+                yaw: view.yaw,
+                pace: follow.pace,
+                was: SPAWN_PACE,
+            });
+            shown.push(Outgoing::new(to, WorldEvent::AllySpawned(view)));
+            shown.extend(leg.map(|leg| Outgoing::new(to, leg)));
+        }
+        shown
     }
 }
 
@@ -259,13 +312,20 @@ impl crate::Registry {
         Ok((entity, told))
     }
 
-    /// The allies of `world` as they are at `now`, for a player who joins it; none for a world
-    /// not loaded.
-    #[must_use]
-    pub fn allies(&self, world: trove_store::WorldId, now: Instant) -> Vec<AllyView> {
-        self.instance(world)
-            .map(|instance| instance.sim.ally_views(now))
-            .unwrap_or_default()
+    /// The allies of the world of `session`'s player as it is shown them at `now` (troved: at its
+    /// join, after the mobs): each one's [`WorldEvent::AllySpawned`], then for one on its way its
+    /// [`WorldEvent::AllyMoved`] from where it is.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    pub fn show_allies(
+        &self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, crate::WorldError> {
+        let (_, instance) = self.located(session)?;
+        Ok(instance.sim.show_allies(session, now))
     }
 
     /// The ally of `session`'s player as it is at `now`, if it has one.

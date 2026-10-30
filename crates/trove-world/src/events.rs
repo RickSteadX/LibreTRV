@@ -40,7 +40,7 @@
 //! | loot given | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
 //! | loot given that waits (gear, gems, no room) | [`WorldEvent::LootSpawned`] per cube | every player present, the owner included |
 //! | a player's ally chosen or taken away ([`crate::Registry::set_ally`]), its player's leaving | [`WorldEvent::AllyGone`] of the old one, [`WorldEvent::AllySpawned`] of the new | every player present |
-//! | an ally follows its player (the tick) | [`WorldEvent::AllyMoved`] at each start, turn and stop | every player present |
+//! | an ally follows its player (the tick) | [`WorldEvent::AllyMoved`] at each start, turn, change of pace, stop and catch-up | every player present |
 //! | a player's `Loot` ([`crate::Registry::loot`]) | [`WorldEvent::LootPickedUp`] per cube looted, then [`WorldEvent::InventoryChanged`] as for loot given | every player present; the change as for loot given |
 //! | a loot cube's flight is over, or a waiting cube's lifetime or its owner's presence (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
 //! | a player's collected loot, tuning.yaml's `loot.notice_after_ms` after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
@@ -639,7 +639,8 @@ pub enum WorldEvent {
     },
     /// A player's ally came into being beside it ([`crate::allies`]).
     AllySpawned(crate::allies::AllyView),
-    /// An ally set off, turned or stopped at `position`.
+    /// An ally set off, turned, changed its pace, stopped or was put back beside its player at
+    /// `position`: at each start, turn, change of pace, stop and catch-up.
     AllyMoved {
         /// The ally.
         ally: EntityId,
@@ -649,6 +650,10 @@ pub enum WorldEvent {
         velocity: [f32; 3],
         /// The way it faces.
         yaw: f32,
+        /// How fast the clients let it go from now.
+        pace: crate::allies::Pace,
+        /// How fast they let it go until now.
+        was: crate::allies::Pace,
     },
     /// An ally went away from `position`: its player chose another or none, or left.
     AllyGone {

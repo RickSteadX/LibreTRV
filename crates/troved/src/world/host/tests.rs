@@ -1914,10 +1914,83 @@ fn a_collectable_taken_away_empties_its_bar_slot_in_place_and_is_stored() {
     assert!(profile.unowned.contains(&second));
 }
 
-/// An ally chosen comes beside its player for everyone, follows it, adds its power rank under
-/// `Pet`, is shown to a newcomer, is replaced by another and goes when taken off or when its
-/// player leaves (docs/gear-plan.md step 15). The two made-up allies' NPC prefabs and power rank
-/// key are made up.
+/// The fastest a client lets `ally` move after the spawn and updates among `messages`: its stat 8,
+/// MovementSpeed, as the client computes it ([`trove_world::stats::StatSheet::value`], FACT
+/// `FUN_1408f35b0`) from the ally's 0x0E as its updates leave it, times 0.1 (FACT
+/// `FUN_140775c10`). The base is its prefab's, 0 in every ally NPC prefab (FACT, the install),
+/// unless a spawn sets it, and the context the schema's default, which an ally's spawn leaves.
+fn ally_top_speed(messages: &[RawMessage], ally: u64) -> f32 {
+    use trove_content::tables::Modifier;
+    use trove_entity::{Change, ComponentView, Val};
+    use trove_world::stats::{STAT_COUNT, Source, StatSheet};
+    let mut base = 0.0;
+    let mut modifiers: BTreeMap<u64, Modifier> = BTreeMap::new();
+    let about = |m: &&RawMessage| m.field(0).and_then(|f| f.value.as_int()) == Some(ally.into());
+    for message in messages.iter().filter(about) {
+        let spawned = message.type_id == wire::WorldSpawnEntity::TYPE_ID;
+        if !spawned && message.type_id != wire::WorldEntityUpdate::TYPE_ID {
+            continue;
+        }
+        for (_, body) in update_components(message)
+            .into_iter()
+            .filter(|(w, _)| *w == 0x0E)
+        {
+            let stats = ComponentView::parse_delta(0x0E, &body).unwrap();
+            let stat = stats.patch(0, 0).into_iter().flat_map(|p| p.entries);
+            if let Some((_, Change::Update(Val::F32(speed)))) = stat.into_iter().find(|e| e.0 == 8)
+            {
+                base = speed;
+            }
+            let Some(changed) = stats.patch(0, 1) else {
+                continue;
+            };
+            for key in changed.removed {
+                modifiers.remove(&key);
+            }
+            for (key, change) in changed.entries {
+                let Change::Replace(Val::Obj(entry)) = change else {
+                    panic!("a fresh modifier: {change:?}");
+                };
+                let int = |field, default| match entry.get(0, field) {
+                    Some(Val::Int(value)) => *value,
+                    _ => default,
+                };
+                let label = match entry.get(0, 3) {
+                    Some(Val::Str(label)) => label.clone(),
+                    _ => String::new(),
+                };
+                let amount = match entry.get(0, 2) {
+                    Some(Val::F32(amount)) => *amount,
+                    _ => 0.0,
+                };
+                let modifier = Modifier {
+                    stat: int(0, 0),
+                    op: int(1, 0),
+                    amount,
+                    label,
+                    flags: int(5, Modifier::DEFAULT_FLAGS),
+                    depth_factor: 0.0,
+                    depth_mode: 0,
+                    added: 0.0,
+                };
+                modifiers.insert(key, modifier);
+            }
+        }
+    }
+    let mut stats = [0.0; STAT_COUNT];
+    stats[8] = base;
+    let mut sheet = StatSheet::new(stats);
+    for (key, modifier) in modifiers {
+        // An effect's source holds its modifier as it is, unmerged.
+        sheet.set(Source::Effect(key), vec![modifier]);
+    }
+    sheet.value(8) * 0.1
+}
+
+/// An ally chosen comes beside its player for everyone, follows it as fast as its player goes,
+/// which the clients are told, adds its power rank under `Pet`, is shown to a newcomer, is
+/// replaced by another and goes when taken off or when its player leaves (docs/gear-plan.md step
+/// 15). The two made-up allies' NPC prefabs and power rank key are made up.
 #[test]
 fn an_ally_follows_its_player_for_everyone_and_goes_when_taken_off() {
     use crate::world::content::{ALLY_KIND, SYNTHETIC_MARK};
@@ -1985,7 +2058,8 @@ fn an_ally_follows_its_player_for_everyone_and_goes_when_taken_off() {
     f.host
         .equip(&mut f.store, SessionId(1), ALLY_KIND, &pet(1))
         .unwrap();
-    let seen = spawned_npc(&drain_frames(&mut to_bob));
+    let seen_by_bob = drain_frames(&mut to_bob);
+    let seen = spawned_npc(&seen_by_bob);
     let [(ally, path)] = &seen[..] else {
         panic!("one ally spawn: {seen:?}");
     };
@@ -1996,20 +2070,50 @@ fn an_ally_follows_its_player_for_everyone_and_goes_when_taken_off() {
         Some(before + 20),
         "its power rank under Pet"
     );
-    // Alice walks off: Bob sees her ally set off after her.
+    // Alice walks off at 7 blocks a second: her ally is sent after her at her speed, and Bob's
+    // client lets it go that fast, as Carol's does at her join.
     let spawn = f.spawn;
-    f.moved(1, [spawn[0], spawn[1], spawn[2] + 10.0]);
-    drain(&mut to_bob);
+    f.moved_at(1, [spawn[0], spawn[1], spawn[2] + 10.0], [0.0, 0.0, 7.0]);
     f.host.think(&mut f.store, Instant::now());
-    let moving = drain_frames(&mut to_bob)
-        .iter()
-        .flatten()
-        .filter(|m| m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(*ally)))
-        .count();
-    assert!(moving > 0, "the ally's motion");
-    // A newcomer is shown it at its join.
+    let mut bobs: Vec<RawMessage> = seen_by_bob.into_iter().flatten().collect();
+    bobs.extend(drain(&mut to_bob));
     let (_, direct) = f.join(3, carol, 43);
-    assert!(spawned_npc(&[direct]).iter().any(|(id, _)| id == ally));
+    assert!(
+        spawned_npc(std::slice::from_ref(&direct))
+            .iter()
+            .any(|(id, _)| id == ally)
+    );
+    for messages in [&bobs, &direct] {
+        let top = ally_top_speed(messages, *ally);
+        let sent = messages
+            .iter()
+            .filter_map(set_velocity_of)
+            .filter(|(entity, _)| entity == ally)
+            .map(|(_, [x, _, z])| x.hypot(z))
+            .next_back();
+        assert!(
+            sent.is_some_and(|sent| (sent - top).abs() < 1e-3 && (sent - 7.0).abs() < 1e-3),
+            "sent {sent:?}, the client's top speed {top}"
+        );
+    }
+    // Alice stops short of it: it walks on at a mob's walk, which Bob's client lets it go only
+    // with the mob's MovementSpeed its spawn gave it.
+    f.moved_at(1, [spawn[0], spawn[1], spawn[2] + 10.0], [0.0; 3]);
+    f.host
+        .think(&mut f.store, Instant::now() + Duration::from_millis(50));
+    bobs.extend(drain(&mut to_bob));
+    let top = ally_top_speed(&bobs, *ally);
+    let walked = bobs
+        .iter()
+        .filter_map(set_velocity_of)
+        .filter(|(entity, _)| entity == ally)
+        .map(|(_, [x, _, z])| x.hypot(z))
+        .next_back();
+    let walk = trove_world::allies::walk_speed(Data::builtin());
+    assert!(
+        walked.is_some_and(|walked| (walked - top).abs() < 1e-3 && (walked - walk).abs() < 1e-3),
+        "walked {walked:?}, the client's top speed {top}"
+    );
     // Another ally replaces it; taking that one off leaves none.
     drain(&mut to_bob);
     f.host

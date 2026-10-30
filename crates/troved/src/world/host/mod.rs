@@ -25,9 +25,10 @@
 //! The real client moves with the `MovementUpdate` net event (OBSERVED,
 //! docs/research/s1-gameplay-messages.md section 3.1). Its game connection reads the position and
 //! velocity ([`crate::world::net_event::movement_update`]) and posts them as a [`Tick`];
-//! trove-world keeps the position (refusing one that is not finite or lies outside the world),
-//! applies its interest radius and names who should hear of it. Those players get a transform
-//! update of the mover ([`protocol::transform_update`]), the form S1 shows, after a
+//! trove-world keeps the position (refusing one that is not finite or lies outside the world)
+//! and the velocity, whose speed its ally matches, applies its interest radius and names who
+//! should hear of it. Those players get a transform update of the mover
+//! ([`protocol::transform_update`]), the form S1 shows, after a
 //! `SetVelocity` of the mover ([`protocol::set_velocity`]) with every update while it moves and
 //! once at its stop, as the official server relayed a player's movement (OBSERVED,
 //! docs/research/s7-net-events.md section 3.5): the client's transform component takes the
@@ -40,9 +41,9 @@
 //! another gets that player's position the same way (a catch-up, the encode table's
 //! `PlayerMoved` row, in the `encode` module's docs), and its velocity while it moves, as does a
 //! player entering a world of those that move there. The mover's own update relays its
-//! movement, so the tick builds it ([`WorldHost::tick`]) with what trove-world does not keep: the
-//! client's velocity, which goes along only when it is finite and at most [`MAX_SPEED`]
-//! (otherwise the update carries the position alone), and a turn, once. A tick holds no bytes of
+//! movement, so the tick builds it ([`WorldHost::tick`]) with the client's velocity, which goes
+//! along only when it is finite and at most [`MAX_SPEED`] (otherwise the update carries the
+//! position alone, and trove-world is given 0), and a turn, once. A tick holds no bytes of
 //! the frame it came in.
 //!
 //! # Block edits
@@ -1138,13 +1139,10 @@ impl WorldHost {
             Err(error) => debug!(session = %join.session, %error, "no mobs shown at the join"),
         }
         // The others' allies as they are, then its own, which every player present is shown.
-        let allies: Vec<Outgoing> = self
-            .registry
-            .allies(join.world, now)
-            .into_iter()
-            .map(|ally| Outgoing::new(join.session, WorldEvent::AllySpawned(ally)))
-            .collect();
-        direct.extend(self.route(allies, Some(join.session)));
+        match self.registry.show_allies(join.session, now) {
+            Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
+            Err(error) => debug!(session = %join.session, %error, "no allies shown at the join"),
+        }
         let own = self.ally_events(store, join.session);
         direct.extend(self.route(own, Some(join.session)));
         Ok(direct)
@@ -1614,7 +1612,12 @@ impl WorldHost {
         // MovementUpdate carries no facing (s1-gameplay-messages section 3.1): the one
         // `SetInput` gave ([`WorldHost::face`]).
         let rotation = self.current_rotation(session).unwrap_or_default();
-        let events = match self.registry.move_player(session, position, rotation) {
+        let events = match self.registry.move_player(
+            session,
+            position,
+            rotation,
+            velocity.unwrap_or_default(),
+        ) {
             Ok(events) => events,
             Err(error) => {
                 debug!(session = %session, %error, "movement refused by the world");

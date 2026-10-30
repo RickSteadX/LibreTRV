@@ -581,18 +581,16 @@
 16960 s5 HealthRegenerated { entity: EntityId(56), health: 64.80%, full: false }
 16960 s7 HealthRegenerated { entity: EntityId(56), health: 64.80%, full: false }
 == an ally and two kills
-17440 s5 AllySpawned(AllyView { ally: EntityId(70), owner: EntityId(56), npc: trace_npc, position: [2.00000, 32.00000, 0.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: 0.00000 })
-17440 s7 AllySpawned(AllyView { ally: EntityId(70), owner: EntityId(56), npc: trace_npc, position: [2.00000, 32.00000, 0.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: 0.00000 })
+17440 s5 AllySpawned(AllyView { ally: EntityId(70), owner: EntityId(56), npc: trace_npc, position: [1.50000, 32.00000, 0.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: 0.00000 })
+17440 s7 AllySpawned(AllyView { ally: EntityId(70), owner: EntityId(56), npc: trace_npc, position: [1.50000, 32.00000, 0.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: 0.00000 })
 17600 s7 PlayerMoved { entity: EntityId(56), position: Position { x: 0.50000, y: 32.00000, z: -7.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } }
-17640 s5 AllyMoved { ally: EntityId(70), position: [2.00000, 32.00000, 0.50000], velocity: [-1.75074, 0.00000, -9.33729], yaw: -2.95624 }
-17640 s7 AllyMoved { ally: EntityId(70), position: [2.00000, 32.00000, 0.50000], velocity: [-1.75074, 0.00000, -9.33729], yaw: -2.95624 }
+17640 s5 AllyMoved { ally: EntityId(70), position: [1.50000, 32.00000, 0.50000], velocity: [-0.25303, 0.00000, -2.02425], yaw: -3.01724, pace: Walk, was: Walk }
+17640 s7 AllyMoved { ally: EntityId(70), position: [1.50000, 32.00000, 0.50000], velocity: [-0.25303, 0.00000, -2.02425], yaw: -3.01724, pace: Walk, was: Walk }
 18040 s5 HealthRegenerated { entity: EntityId(56), health: 65.80%, full: false }
 18040 s7 HealthRegenerated { entity: EntityId(56), health: 65.80%, full: false }
-18320 s5 AllyMoved { ally: EntityId(70), position: [0.80950, 32.00000, -5.84935], velocity: [0.00000, 0.00000, 0.00000], yaw: -2.95624 }
-18320 s7 AllyMoved { ally: EntityId(70), position: [0.80950, 32.00000, -5.84935], velocity: [0.00000, 0.00000, 0.00000], yaw: -2.95624 }
 18400 s7 PlayerMoved { entity: EntityId(56), position: Position { x: 0.50000, y: 32.00000, z: 30.50000 }, rotation: Rotation { yaw: 0.00000, pitch: 0.00000 } }
-18440 s5 AllyMoved { ally: EntityId(70), position: [2.00000, 32.00000, 30.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: -2.95624 }
-18440 s7 AllyMoved { ally: EntityId(70), position: [2.00000, 32.00000, 30.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: -2.95624 }
+18440 s5 AllyMoved { ally: EntityId(70), position: [1.50000, 32.00000, 30.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: -3.01724, pace: Stand, was: Walk }
+18440 s7 AllyMoved { ally: EntityId(70), position: [1.50000, 32.00000, 30.50000], velocity: [0.00000, 0.00000, 0.00000], yaw: -3.01724, pace: Stand, was: Walk }
 18600 s5 MobSpawned(MobView { entity: EntityId(71), ability: EntityId(72), kind: _, position: [3.50000, 32.00000, 30.50000], home: [3, 32, 30], yaw: -1.57080, max_health: 100.00%, slots: [] })
 18600 s7 MobSpawned(MobView { entity: EntityId(71), ability: EntityId(72), kind: _, position: [3.50000, 32.00000, 30.50000], home: [3, 32, 30], yaw: -1.57080, max_health: 100.00%, slots: [] })
 18800 s7 InteractionStarted { player: EntityId(56), item: 77 }
@@ -645,8 +643,8 @@
 20200 s7 HealthRegenerated { entity: EntityId(56), health: 67.80%, full: false }
 20240 s5 MobRemoved { mob: EntityId(75), position: [1.86800, 32.00000, 30.50000] }
 20240 s7 MobRemoved { mob: EntityId(75), position: [1.86800, 32.00000, 30.50000] }
-20800 s5 AllyGone { ally: EntityId(70), position: [2.00000, 32.00000, 30.50000] }
-20800 s7 AllyGone { ally: EntityId(70), position: [2.00000, 32.00000, 30.50000] }
+20800 s5 AllyGone { ally: EntityId(70), position: [1.50000, 32.00000, 30.50000] }
+20800 s7 AllyGone { ally: EntityId(70), position: [1.50000, 32.00000, 30.50000] }
 == a mob kills a player
 20840 s5 PlayerRespawned { entity: EntityId(57), health: 100.00%, spawn: Position { x: 0.50000, y: 32.00000, z: 0.50000 } }
 20840 s7 PlayerRespawned { entity: EntityId(57), health: 100.00%, spawn: Position { x: 0.50000, y: 32.00000, z: 0.50000 } }

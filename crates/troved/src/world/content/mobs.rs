@@ -523,6 +523,8 @@ fn prefab_path(mob: &Mob) -> String {
     format!("prefabs/{}.binfab", mob.prefab)
 }
 
+/// A mob's activation (module docs); an ally's is these parts without 0x76
+/// (`protocol::ally_activation`), which must stay with them.
 fn build_activation(walk_slow: f32) -> Result<Vec<u8>, BuildError> {
     let mut locomotion = Delta::new(wires::LOCOMOTION)?;
     // Never written by the client (flag 0x1); the official server sent it here and at every stop

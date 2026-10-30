@@ -379,6 +379,7 @@ fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
             SessionId(1),
             Position::new(here.x + 4.0, here.y, here.z),
             trove_world::Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     let looted = t
@@ -1228,7 +1229,7 @@ fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
     let near = Position::new(40.5, surface as f32 + 1.0, 42.5);
     for session in [1, 2] {
         t.registry
-            .move_player(SessionId(session), near, Rotation::default())
+            .move_player(SessionId(session), near, Rotation::default(), [0.0; 3])
             .unwrap();
     }
     let cell = BlockPos::new(40, surface + 1, 40);
@@ -1297,6 +1298,7 @@ fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
             SessionId(2),
             Position::new(90.5, surface as f32 + 1.0, 90.5),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
     assert!(matches!(

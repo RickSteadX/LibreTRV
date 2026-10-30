@@ -74,6 +74,7 @@ fn step(t: &mut Harness, session: u64, dx: f32, dz: f32) {
             SessionId(session),
             Position::new(spawn.x + dx, spawn.y, spawn.z + dz),
             Rotation::default(),
+            [0.0; 3],
         )
         .unwrap();
 }

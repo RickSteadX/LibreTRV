@@ -323,8 +323,8 @@ impl WorldHost {
     /// | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
     /// | `LootCollected` | in one frame, the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 at where the loot fell ([`protocol::loot_cube_spawn`]), its toss `SetVelocity` ([`protocol::set_velocity`]) and its collection by its owner, a `WORLD_ENTITY_UPDATE` of its own section's collector and flight time ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED forms (every cube of a mined ore in the capture of 2026-10-26; docs/research/gear-inventory.md section 5.5); one toss where the official server streamed a few, ours |
     /// | `ChestChanged` | `WORLD_ENTITY_UPDATE` of the chest with its FlatInventory's (0x16) changed slots ([`protocol::chest_update`]) | world, reliable | ours (no golden holds a community chest; the slot form is a player container's, OBSERVED) |
-    /// | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C and the ally tag ([`protocol::ally_spawn`]) | world, reliable | OBSERVED form (S1's 94 form-A ally spawns; the tag STUB) |
-    /// | `AllyMoved` | as a mob's start or stop ([`protocol::mob_motion`]) | world, reliable | OBSERVED (S1's allies moved as mobs) |
+    /// | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C, the ally tag and a mob's stats ([`protocol::ally_spawn`]), then its activation ([`protocol::ally_activation`]), in one frame | world, reliable | OBSERVED forms (S1's 94 form-A ally spawns, 78 with the activation in their frame; the tag STUB); the official activation's 0x9E left out, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`) |
+    /// | `AllyMoved` | a mob's start or stop with the change of its pace's modifiers ([`protocol::ally_motion`]) | world, reliable | OBSERVED (S1's and the hub-world golden's allies, gear-items.md section 6.3) |
     /// | `AllyGone` | `WORLD_ENTITY_POSITION` with its cell ([`protocol::object_despawn`]) | world, reliable | INFERRED (a mob's removal) |
     /// | `LootSpawned` | the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 with its own section's field 7 false and its item's own values ([`protocol::loot_cube_spawn`]) and its toss `SetVelocity` | world, reliable | OBSERVED forms (S1's 57 cubes that did not collect themselves; gear-inventory.md section 5.2) |
     /// | `LootPickedUp` | the cube's collection by its looter, as for `LootCollected` ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED (S1: 1.75 to 11.75 s after the spawn, once the player looted) |
@@ -782,26 +782,40 @@ impl WorldHost {
                 }
                 vec![(frame, world)]
             }
-            // An ally comes from its NPC prefab beside its player, moves as mobs move and goes
-            // from where it is.
-            WorldEvent::AllySpawned(ally) => one(
-                protocol::ally_spawn(
-                    ally.ally.0,
-                    ally.owner.0,
-                    &ally.npc,
-                    ally.position,
-                    ally.yaw,
-                    data.tuning().allies.health,
-                ),
+            // An ally comes from its NPC prefab beside its player, moves as mobs move at its pace
+            // and goes from where it is.
+            WorldEvent::AllySpawned(ally) => vec![(
+                vec![
+                    protocol::ally_spawn(
+                        ally.ally.0,
+                        ally.owner.0,
+                        &ally.npc,
+                        ally.position,
+                        ally.yaw,
+                        data.birth_stats(),
+                        data.tuning().allies.health,
+                    ),
+                    protocol::ally_activation(ally.ally.0, data.tuning().ai.walk_slow),
+                ],
                 world,
-            ),
+            )],
             WorldEvent::AllyMoved {
                 ally,
                 position,
                 velocity,
                 yaw,
+                pace,
+                was,
             } => vec![(
-                protocol::mob_motion(ally.0, *position, *yaw, *yaw, *velocity),
+                protocol::ally_motion(
+                    ally.0,
+                    *position,
+                    *yaw,
+                    *velocity,
+                    *was,
+                    *pace,
+                    data.tuning().ai.walk_slow,
+                ),
                 world,
             )],
             WorldEvent::AllyGone { ally, position } => {
