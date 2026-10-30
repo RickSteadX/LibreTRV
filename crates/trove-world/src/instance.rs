@@ -29,7 +29,7 @@ use crate::attack::{self, AttackReach};
 use crate::block::Block;
 use trove_content::tables::DamageInfo;
 
-use crate::abilities::{Interaction, Prediction, UseOutcomes};
+use crate::abilities::{Interaction, Prediction};
 use crate::class::ClassId;
 use crate::columns::{
     COLUMN_EDGE, ColumnTerrain, EncodedColumn, block_cell, column_index, column_origin,
@@ -51,8 +51,8 @@ use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
 use crate::inventory::Inventory;
 use crate::loot::LootClock;
-use crate::mobs::{Act, MobAttack, MobSeed, MobView, mob_place, settle};
-use crate::motion::{Blocks, Terrain};
+use crate::mobs::{Act, MobSeed, MobView, mob_place, settle};
+use crate::motion::Blocks;
 use crate::objects::{self, MAX_WORLD_OBJECTS, ObjectSpec, ObjectView};
 use crate::progress::Progress;
 use crate::provisional;
@@ -253,9 +253,9 @@ pub(crate) struct Player {
     interaction: Interaction,
     /// Its ally's entity ([`crate::allies`]): none at its join, a transfer's too.
     pub(crate) ally: Option<EntityId>,
-    /// The items it wears, each one's id and the path of its 0x12A ability, whose effects it holds
-    /// while it lives ([`crate::Registry::wear`]): none at its join, a transfer's too.
-    pub(crate) worn: Vec<(u64, String)>,
+    /// The items it wears, whose effects it holds while it lives ([`crate::Registry::wear`]): none
+    /// at its join, a transfer's too.
+    pub(crate) worn: Vec<crate::abilities::Worn>,
 }
 
 impl Player {
@@ -455,9 +455,6 @@ pub struct Instance {
     explored: BTreeMap<AccountId, crate::explored::Explored>,
     /// The residents of its open ground ([`crate::spawner`]).
     spawner: crate::spawner::Spawner,
-    /// What its players' interactions recorded for step 9 to run, a summon's release and a cast
-    /// ([`crate::abilities`]; docs/abilities-plan.md step 3).
-    use_outcomes: UseOutcomes,
     /// When it last ticked: the time its leave's removals take; no wall clock on an event path.
     last_tick: Option<Instant>,
 }
@@ -600,7 +597,6 @@ impl Instance {
             runs: crate::dungeon_runs::Runs::default(),
             explored: BTreeMap::new(),
             spawner,
-            use_outcomes: UseOutcomes::default(),
             last_tick: None,
         })
     }
@@ -960,12 +956,6 @@ impl Instance {
     /// The shared content tables.
     pub(crate) fn content(&self) -> &Arc<WorldContent> {
         &self.content
-    }
-
-    /// What its players' interactions recorded for step 9 to run
-    /// ([`crate::abilities::UseOutcomes`]).
-    pub(crate) fn use_outcomes(&mut self) -> &mut UseOutcomes {
-        &mut self.use_outcomes
     }
 
     /// The registry's entity ids.
@@ -2524,32 +2514,25 @@ impl Instance {
     }
 
     /// Takes every spawned mob away, the dead ones not yet gone among them, and tells every player
-    /// present where each was at `now`. Returns how many there were.
+    /// present where each was at `now`, after the entities each cast went as at a leave
+    /// ([`crate::ability_entities`]). Returns how many there were.
     pub(crate) fn despawn_mobs(&mut self, now: Instant) -> (usize, Vec<Outgoing>) {
         let ids: Vec<EntityId> = self.sim.ents.brain.keys().copied().collect();
+        let mut events: Vec<Outgoing> = Vec::new();
+        for &mob in &ids {
+            events.extend(self.sim.drop_ability_entities_of(mob));
+        }
         let mut removed = Vec::new();
         for &mob in &ids {
             if let Some(position) = self.sim.remove_mob(mob, now) {
                 removed.push(WorldEvent::MobRemoved { mob, position });
             }
         }
-        let gone: Vec<WorldEvent> = std::mem::take(&mut self.sim.bullets)
-            .iter()
-            .map(|bullet| WorldEvent::BulletGone {
-                bullet: bullet.entity,
-                position: bullet.at(now),
-            })
-            .chain(removed)
-            .collect();
-        let events = self
-            .sim
-            .players
-            .keys()
-            .flat_map(|&to| {
-                gone.iter()
-                    .map(move |event| Outgoing::new(to, event.clone()))
-            })
-            .collect();
+        events.extend(self.sim.players.keys().flat_map(|&to| {
+            removed
+                .iter()
+                .map(move |event| Outgoing::new(to, event.clone()))
+        }));
         debug!(world = %self.world.id, mobs = ids.len(), "mobs despawned");
         (ids.len(), events)
     }
@@ -2715,8 +2698,8 @@ impl Instance {
 
     /// The tick at `now` (crate::mobs, crate::combat, crate::wear): every mob thinks and the
     /// players are told what it does, dead mobs whose time is up go away, mobs' swings land, the
-    /// spawns the damage over time's hits asked for are born and the players' bullets and ability
-    /// entities fly, hit and go ([`crate::ability_entities`]), hurt players heal, worn blocks
+    /// spawns the damage over time's hits asked for are born and the bullets and ability entities
+    /// fly, hit and go ([`crate::ability_entities`]), hurt players heal, worn blocks
     /// regrow and dead players learn that they may respawn; last, the players' interactions run
     /// their queues, the shots they let through firing their bullets, and their cooldowns tick
     /// ([`crate::abilities`]). The effects' hits and the entities' roll the instance's own dice and
@@ -2815,14 +2798,13 @@ impl Instance {
             spawn,
         };
         debug!(player = %player.entity, "a dead player respawned at the spawn");
-        let (holder, worn) = (player.entity, player.worn.clone());
         let mut events: Vec<Outgoing> = self
             .sim
             .players
             .keys()
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
-        events.extend(self.put_on_worn(holder, &worn, now));
+        events.extend(self.put_on_worn(session, |_| true, now));
         Ok(events)
     }
 }
@@ -2830,16 +2812,15 @@ impl Instance {
 impl Sim {
     /// The mobs' part of the tick over `blocks`: what each mob does, in spawn order, to every
     /// player present (they think with the players where they are at the tick's start), the
-    /// removals due, then the swings that land; and the mobs removed, with where they fell. It
-    /// walks the brain store twice with events, as the order needs: every mob thinks first, and
-    /// the dead whose time is up go after the shots.
+    /// bullets they shoot ([`Sim::mob_shot`]), the removals due, then the swings that land; and
+    /// the mobs removed, with where they fell. It walks the brain store twice with events, as the
+    /// order needs: every mob thinks first, and the dead whose time is up go after the shots.
     fn tick_mobs(
         &mut self,
         blocks: &Blocks,
         now: Instant,
     ) -> (Vec<Outgoing>, Vec<(EntityId, [f32; 3])>) {
-        // A bullet flies on after its mob is gone.
-        if self.ents.brain.is_empty() && self.bullets.is_empty() {
+        if self.ents.brain.is_empty() {
             return (Vec::new(), Vec::new());
         }
         // The dead are out of the fight, and so is a player whose client still loads the world:
@@ -2876,12 +2857,8 @@ impl Sim {
                         hits.push((entity, target, power));
                         continue;
                     }
-                    Act::Shoot {
-                        target,
-                        from,
-                        velocity,
-                    } => {
-                        shots.push((entity, mind.view.kind.clone(), target, from, velocity));
+                    Act::Shoot { from, velocity } => {
+                        shots.push((entity, from, velocity));
                         continue;
                     }
                     Act::Move {
@@ -2962,39 +2939,21 @@ impl Sim {
                 told.push(event);
             }
         }
-        // Last tick's bullets fly on before this tick's leave their mobs.
-        let mut stops = Vec::new();
-        told.extend(self.fly_bullets(blocks, now, &mut hits, &mut stops));
-        for (mob, kind, target, from, velocity) in shots {
-            let bullet = self.ids.next();
-            let flight = self
-                .ents
-                .brain
-                .get(&mob)
-                .and_then(|mind| match mind.ai.attack() {
-                    MobAttack::Ranged(ranged) => Some(ranged.flight),
-                    MobAttack::Melee => None,
+        let fan_out = |events: &[WorldEvent]| -> Vec<Outgoing> {
+            events
+                .iter()
+                .flat_map(|event| {
+                    sessions
+                        .iter()
+                        .map(move |&to| Outgoing::new(to, event.clone()))
                 })
-                .unwrap_or_default();
-            self.bullets.push(Bullet {
-                entity: bullet,
-                mob,
-                target,
-                from,
-                velocity,
-                spawned: now,
-                checked: now,
-                flight,
-                gone: None,
-            });
-            told.push(WorldEvent::MobShot {
-                mob,
-                kind,
-                bullet,
-                position: from,
-                velocity,
-            });
+                .collect()
+        };
+        let mut events = fan_out(&told);
+        for shot in shots {
+            events.extend(self.mob_shot(blocks, shot, now));
         }
+        let mut removed = Vec::new();
         let mut fallen = Vec::new();
         let due: Vec<EntityId> = self
             .ents
@@ -3007,91 +2966,14 @@ impl Sim {
             let Some(position) = self.remove_mob(mob, now) else {
                 continue;
             };
-            told.push(WorldEvent::MobRemoved { mob, position });
+            removed.push(WorldEvent::MobRemoved { mob, position });
             fallen.push((mob, position));
         }
-        let mut events: Vec<Outgoing> = told
-            .iter()
-            .flat_map(|event| {
-                sessions
-                    .iter()
-                    .map(move |&to| Outgoing::new(to, event.clone()))
-            })
-            .collect();
+        events.extend(fan_out(&removed));
         for (mob, target, power) in hits {
             events.extend(self.mob_hits(&sessions, mob, target, power, now));
         }
-        // A stopping bullet's last velocity after its hit, as the official frame had it.
-        events.extend(stops.into_iter().flat_map(|event: WorldEvent| {
-            sessions
-                .iter()
-                .map(move |&to| Outgoing::new(to, event.clone()))
-        }));
         (events, fallen)
-    }
-
-    /// The bullets' part of the tick (crate::mobs). Each one's way is checked a tick ahead, from
-    /// where the last check ended: one whose path passes within the AI's `bullet_reach` of its
-    /// target's middle hits it now (`hits`, landing as a swing does), and one that meets a block
-    /// stops there; either is told the velocity that takes it to that point in a tick (`stops`,
-    /// [`WorldEvent::BulletStopped`]), and one that flew its time out stops where it is. A bullet
-    /// that stopped last tick is gone now. So the official server did it: the hit's frame held the
-    /// bullet's `SetVelocity` along its way, scaled down to the impact (5 of 5 of the firefly's
-    /// bullets), and its removal came in the next frame (OBSERVED, docs/research/s8-mob-attacks.md
-    /// section 8.2).
-    fn fly_bullets(
-        &mut self,
-        blocks: &Blocks,
-        now: Instant,
-        hits: &mut Vec<(EntityId, EntityId, f32)>,
-        stops: &mut Vec<WorldEvent>,
-    ) -> Vec<WorldEvent> {
-        if self.bullets.is_empty() {
-            return Vec::new();
-        }
-        let targets: HashMap<EntityId, [f32; 3]> = self
-            .players
-            .values()
-            .filter(|player| player.in_play())
-            .map(|player| (player.entity, player.position.to_array()))
-            .collect();
-        let ai = self.content.data.tuning().ai;
-        let mut told = Vec::new();
-        self.bullets.retain_mut(|bullet| {
-            if let Some(position) = bullet.gone {
-                told.push(WorldEvent::BulletGone {
-                    bullet: bullet.entity,
-                    position,
-                });
-                return false;
-            }
-            let ahead = now + crate::mobs::TICK;
-            let (from, to) = (bullet.at(bullet.checked), bullet.at(ahead));
-            bullet.checked = ahead;
-            let mut stop = |bullet: &mut Bullet, at: [f32; 3]| {
-                bullet.gone = Some(at);
-                stops.push(WorldEvent::BulletStopped {
-                    bullet: bullet.entity,
-                    velocity: bullet.velocity_to(now, at),
-                });
-            };
-            if let Some(feet) = targets.get(&bullet.target) {
-                let middle = [feet[0], feet[1] + ai.aim_height, feet[2]];
-                let (near, nearest) = nearest_on(from, to, middle);
-                if near <= ai.bullet_reach {
-                    hits.push((bullet.mob, bullet.target, 1.0));
-                    stop(bullet, nearest);
-                    return true;
-                }
-            }
-            if let Some(at) = first_block(from, to, blocks) {
-                stop(bullet, at);
-            } else if now.saturating_duration_since(bullet.spawned) >= bullet.flight {
-                bullet.gone = Some(bullet.at(now));
-            }
-            true
-        });
-        told
     }
 
     /// The swing of the mob `mob` lands on the player entity `target` (crate::combat): it costs
@@ -3114,14 +2996,9 @@ impl Sim {
             .get(&mob)
             .zip(self.ents.stats.get(&mob))
             .map(|(mind, &stats)| (mind.ai.position(now), stats, mind.swing));
-        let from = attacker.map(|(at, _, _)| at);
-        let (mob_stats, mut swing) = attacker.map_or(
-            (
-                crate::mobs::base_stats(),
-                crate::mobs::mob_swing(&self.content.data),
-            ),
-            |(_, stats, swing)| (stats, swing),
-        );
+        let Some((from, mob_stats, mut swing)) = attacker else {
+            return Vec::new();
+        };
         // A boss's move hits with its share of the boss's swing (crate::mobs::BossMove).
         if power.is_finite() && power > 0.0 && (power - 1.0).abs() > f32::EPSILON {
             swing.health_share *= power;
@@ -3142,7 +3019,7 @@ impl Sim {
             entity: mob,
             session: None,
             stats: mob_stats,
-            at: from,
+            at: Some(from),
             kind: HitKind::Mob,
             preferred: PreferredType::Classless,
             path: HitPath::Today,
@@ -3496,96 +3373,6 @@ impl Instance {
     pub(crate) fn cornerstones_mut(&mut self) -> impl Iterator<Item = &mut PlacedCornerstone> {
         self.cornerstones.values_mut()
     }
-}
-
-/// A shooting mob's bullet in flight (crate::mobs).
-#[derive(Debug, Clone)]
-struct Bullet {
-    /// Its entity id, from the registry's counter.
-    entity: EntityId,
-    /// The mob that shot it, and the player entity it was shot at.
-    mob: EntityId,
-    target: EntityId,
-    /// Where it left the mob, and how fast it flies.
-    from: [f32; 3],
-    velocity: [f32; 3],
-    /// When it left the mob, and up to when its way is checked.
-    spawned: Instant,
-    checked: Instant,
-    /// How long it flies at most ([`crate::mobs::Ranged::flight`]).
-    flight: std::time::Duration,
-    /// Where it stopped, when it did: it is gone at the next tick.
-    gone: Option<[f32; 3]>,
-}
-
-impl Bullet {
-    /// Where it is at `at`.
-    fn at(&self, at: Instant) -> [f32; 3] {
-        let seconds = at.saturating_duration_since(self.spawned).as_secs_f32();
-        [
-            self.from[0] + self.velocity[0] * seconds,
-            self.from[1] + self.velocity[1] * seconds,
-            self.from[2] + self.velocity[2] * seconds,
-        ]
-    }
-
-    /// The velocity along its way that takes it from where it is at `now` to `stop` in a tick
-    /// ([`crate::mobs::TICK`]); none when it is there or past it already.
-    fn velocity_to(&self, now: Instant, stop: [f32; 3]) -> [f32; 3] {
-        let here = self.at(now);
-        let left = [stop[0] - here[0], stop[1] - here[1], stop[2] - here[2]];
-        let square = self.velocity.iter().map(|axis| axis * axis).sum::<f32>();
-        if square <= f32::EPSILON {
-            return [0.0; 3];
-        }
-        let along = self
-            .velocity
-            .iter()
-            .zip(left)
-            .map(|(axis, left)| axis * left)
-            .sum::<f32>()
-            / square;
-        let share = along.max(0.0) / crate::mobs::TICK.as_secs_f32();
-        self.velocity.map(|axis| axis * share)
-    }
-}
-
-/// How near the segment from `a` to `b` passes `point`, and its point nearest to it.
-fn nearest_on(a: [f32; 3], b: [f32; 3], point: [f32; 3]) -> (f32, [f32; 3]) {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let ap = [point[0] - a[0], point[1] - a[1], point[2] - a[2]];
-    let length = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    let t = if length > 0.0 {
-        ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let nearest = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
-    let gap = [
-        point[0] - nearest[0],
-        point[1] - nearest[1],
-        point[2] - nearest[2],
-    ];
-    (
-        (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt(),
-        nearest,
-    )
-}
-
-/// The first point of the segment from `a` to `b`, in steps of a quarter block, inside a block of
-/// `terrain`; `None` when it meets none.
-fn first_block(a: [f32; 3], b: [f32; 3], terrain: &impl Terrain) -> Option<[f32; 3]> {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let length = (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]).sqrt();
-    // A bullet flies a few blocks a tick, so the steps are few.
-    let steps = (length / 0.25).ceil().max(1.0) as u32;
-    (1..=steps).find_map(|step| {
-        let t = step as f32 / steps as f32;
-        let at = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
-        terrain
-            .solid(at.map(|axis| axis.floor() as i32))
-            .then_some(at)
-    })
 }
 
 /// The open ground of an adventure world as [`crate::spawner::populate`] reads it.

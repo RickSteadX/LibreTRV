@@ -9,7 +9,7 @@ use trove_content::tables::{
     DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, DamageParameters, EffectDetail, Prefab,
 };
 
-use super::{Application, Ask, Effect, EffectStore, Via};
+use super::{Application, Ask, Effect, EffectStore, Refresh, Via};
 use crate::content::WorldContent;
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
@@ -135,7 +135,7 @@ impl Sim {
             holder,
             caster,
             source,
-            item_cast: false,
+            refresh: Refresh::Caster,
         };
         self.apply_step(ask, prefab, via, now, 0, &mut application);
         application

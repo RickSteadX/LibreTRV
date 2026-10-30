@@ -9,7 +9,7 @@
 //!
 //! | Component | Fields | Source |
 //! |---|---|---|
-//! | 0x2E transform | 0 position, 3 gravity, 4 scale, 6 rotation | the player's place and facing; the official players' gravity and scale ([`PLAYER_GRAVITY`], [`PLAYER_SCALE`]) |
+//! | 0x2E transform | 0 position, 3 gravity, 4 scale, 6 rotation | the player's place and facing; the official players' gravity and scale ([`PLAYER_GRAVITY`], [`trove_world::data::Data::player_scale`]) |
 //! | 0x2A bounds | 0 size | the official players' collision box ([`PLAYER_BOUNDS`]) |
 //! | 0x22 character motion | 2 | 2, as the official players had it ([`MOTION_MODE`]) |
 //! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
@@ -233,11 +233,6 @@ const PLAYER_KIND: u8 = 0;
 /// official relay's falls gained 29 blocks per second each second (OBSERVED, s10 section 5); the
 /// client's default, -10, made troved's players fall at a third of that speed.
 pub const PLAYER_GRAVITY: f32 = -29.0;
-
-/// A player's scale: the transform's field 4, at which the client draws the player (FACT,
-/// `FUN_14027c260` takes it for the model's node). 0.5 in every player entity of the goldens but
-/// one of 0.75 (OBSERVED); the client's default is 1.
-pub const PLAYER_SCALE: f32 = 0.5;
 
 /// A player's collision box, its width, height and depth in blocks, standing on its position:
 /// component 0x2A field 0, the box the client's movement sweeps against the blocks (FACT,
@@ -1367,12 +1362,24 @@ impl PlayerBuilder {
         self.bar_at(class, START_LEVEL.unsigned_abs(), ids)
     }
 
-    /// [`PlayerBuilder::bar`] of a player at `level`: the class's abilities up to its level.
+    /// [`PlayerBuilder::bar`] of a player at `level`: every class ability at its slot, the locked
+    /// ones too.
     #[must_use]
     pub fn bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
         self.layout(class, level, self.chosen(None), ids)
             .bar
             .into_iter()
+            .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
+            .collect()
+    }
+
+    /// [`PlayerBuilder::bar_at`] without the items `level` has not unlocked: what the player can
+    /// begin and wear.
+    #[must_use]
+    pub fn usable_bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
+        let Layout { bar, locked } = self.layout(class, level, self.chosen(None), ids);
+        bar.into_iter()
+            .filter(|(slot, _, _)| !locked.contains(slot))
             .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
             .collect()
     }
@@ -2066,10 +2073,11 @@ fn ends(sections: usize) -> Vec<u8> {
 
 /// The transform: position, gravity, scale and facing.
 fn transform(position: [f32; 3], yaw: f32) -> Result<Body, BuildError> {
+    let scale = trove_world::data::Data::builtin().player_scale();
     let mut body = Body::new(0x2e)?;
     body.set(0, Val::Floats(position.to_vec()))?
         .set(3, Val::F32(PLAYER_GRAVITY))?
-        .set(4, Val::F32(PLAYER_SCALE))?
+        .set(4, Val::F32(scale))?
         .set(6, Val::Floats(protocol::yaw_quaternion(yaw).to_vec()))?;
     Ok(body)
 }

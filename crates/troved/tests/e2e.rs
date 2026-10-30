@@ -19,6 +19,8 @@
 //! on the live world, through block edits made with troved's world operations (block edits have
 //! no wire message yet). [`a_silent_p1_like_client_stays_connected`] holds troved to its idle
 //! policy, and [`a_logout_ends_the_session`] to the client's logout notice.
+//! [`an_ice_mage_snares_a_spawned_mob_drops_an_icicle_on_it_and_wards_itself`] plays a made-up ice
+//! mage on the ability engine.
 //!
 //! Every value is obviously fake: Glyph account ids from `900_000_000_001_000` up, placeholder
 //! emails under `example.invalid`, tickets minted by trove-codec.
@@ -37,11 +39,17 @@ use trove_admin::{
     DisplayName, GlyphAccountId, ImportSkipParams, ImportState, PendingToken, Request, WorldName,
     WorldParams, WorldProtectParams, WorldRef, WorldResetParams, WorldUnprotectParams,
 };
-use trove_client::{ClientError, Conn, Event, FrameKind, Logout, Movement, Stage, Trace, Vec3};
+use trove_client::{
+    ClientError, Conn, Event, FrameKind, Logout, Movement, NetParam, Stage, Trace, Vec3,
+};
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
+use trove_entity::{Change, EntityView, UpdateView, Val};
 use trove_frame::Flag;
-use troved::trove_world::{Block, BlockId, BlockPos, RejectReason, WorldError, provisional};
+use troved::reading::ShownObject;
+use troved::trove_world::{
+    Block, BlockId, BlockPos, RejectReason, WorldContent, WorldError, provisional,
+};
 use troved::world::classes::CLASS_NUMBERS;
 use troved::{ClassNumbering, Timeouts, WorldOpError, protocol};
 
@@ -1292,4 +1300,398 @@ async fn a_logout_ends_the_session() {
     // The account logs in again at once.
     let again = login(&harness, glyph_a).await;
     assert!(again.is_in_game());
+}
+
+/// The made-up ice mage of the test below, the starter class (wire 6, keyed `icemage`): a shot at
+/// slot type 17 whose bullet snares, a summon at slot type 1 costing 15 whose icicle lands as an
+/// explosion that snares, and a ward at slot type 3 whose shield holds four mods. The hub entry
+/// with its players, and the world content.
+fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, ClassLook, DamageInfo, DamageParameters, Effect, EffectBase,
+        EffectDetail, Explosion, MeleeShape, Modifier, Prefab, Prefabs, Projectile, SELF_CAST_USE,
+        SHOOTER_USE, SUMMON_USE, SelfCast, Shield, Shooter, Skin, Spawner, StatEffect, Summon,
+        UseKind, prefab_key,
+    };
+    use troved::world::content::{BaseStats, ClassBody, Equippable, PlayerBuilder};
+    let skin = Skin {
+        skeleton: "zqmage.skeleton.gr2".into(),
+        ..Skin::default()
+    };
+    let bar = [(ICE_SHOT, 17), (ICE_CRASH, 1), (ICE_WARD, 3)];
+    let item = |path: &str, slot| Equippable {
+        path: path.into(),
+        slot_type: Some(slot),
+    };
+    let class = ClassBody {
+        look: ClassLook {
+            skeleton: skin.skeleton.clone(),
+            animation_set: "zqmage.gsf".into(),
+            starter_items: Vec::new(),
+            skins: [(1, "zqmage_lvl1".to_owned())].into(),
+            abilities: [(1, vec![ICE_SHOT.to_owned()])].into(),
+        },
+        skins: [("zqmage_lvl1".to_owned(), skin)].into(),
+        abilities: bar.map(|(path, slot)| (1, item(path, slot))).into(),
+        weapon: None,
+    };
+    let base = BaseStats::of(troved::trove_world::data::Data::builtin());
+    let players = PlayerBuilder::from_parts([(6, class)].into(), Vec::new(), Vec::new(), base);
+    let entry = troved::HubEntry::synthetic_with(players, Some(6)).unwrap();
+
+    let hit = |damage_type, on_hit: &str| DamageParameters {
+        hit: DamageInfo {
+            flat: 10,
+            damage_type,
+            ..DamageInfo::DEFAULT
+        },
+        on_hit: prefab_key(on_hit),
+        second_effect: String::new(),
+    };
+    let flying = |path: &str, hit, gravity| Prefab {
+        path: prefab_key(path),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(Projectile {
+            life: 9.0,
+            hit,
+            mask: 0x40F,
+            ..Projectile::default()
+        }),
+        gravity: Some(gravity),
+        ..Prefab::default()
+    };
+    let effect = |path: &str, component, duration, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    // The icicle's own hit, of type -1, does nothing; it lands as the explosion.
+    let mut icicle = flying(ICE_ICICLE, hit(-1, ""), -24.0);
+    let spawner = |path| Spawner {
+        prefab: prefab_key(path),
+        ..Spawner::default()
+    };
+    icicle.spawner = Some(spawner(ICE_BLAST));
+    let blast = Prefab {
+        path: prefab_key(ICE_BLAST),
+        components: vec![0x2E, 0xB2],
+        explosion: Some(Explosion {
+            hit: hit(0, ICE_SNARE),
+            shape: Some(MeleeShape::Sphere { radius: 6.0 }),
+            max_targets: 100,
+        }),
+        ..Prefab::default()
+    };
+    let modifier = |stat| Modifier {
+        stat,
+        op: 1,
+        amount: 1.0,
+        ..Modifier::read(&Default::default())
+    };
+    let stats = StatEffect {
+        modifiers: [7, 22, 45, 46].map(modifier).into(),
+        holder_is_source: false,
+    };
+    // Every hit it clamps takes nothing.
+    let shield = Shield {
+        uses: -1,
+        threshold: 0.0,
+        field_6: String::new(),
+        field_7: -1.0,
+        consumed: false,
+        field_11: false,
+        clamp_min: 0.0,
+        clamp_max: 0.0,
+        min_distance: 0,
+        max_distance: 0,
+    };
+    let ward = EffectDetail::Shield { stats, shield };
+    let made_up = [
+        flying(ICE_BULLET, hit(0, ICE_SNARE), 0.0),
+        icicle,
+        blast,
+        effect(ICE_SNARE, 0x1D2, 3.5, EffectDetail::Bare),
+        effect(ICE_SHIELD, 0x106, 6.0, ward),
+    ];
+
+    let shot = UseKind::Shooter(Shooter {
+        speed: 60.0,
+        life: 1.0,
+        bullets: vec![prefab_key(ICE_BULLET)],
+        ..Shooter::default()
+    });
+    let crash = UseKind::Summon(Summon {
+        count: 1,
+        range: 5.0,
+        width: 0.0,
+        cost: 15.0,
+        cooldown: 1.0,
+        cast_modifiers: Vec::new(),
+        release: 1,
+        end_state: String::new(),
+        height: 4.5,
+        aim_marker: String::new(),
+        use_target: true,
+        scale: true,
+        charges: 1,
+    });
+    let ward = UseKind::SelfCast(SelfCast {
+        state: "shield".into(),
+        effects: vec![prefab_key(ICE_SHIELD)],
+        cooldown: 1.0,
+        cooldown_vfx: String::new(),
+        cooldown_sound: String::new(),
+        cost: 10,
+        field_8: true,
+        deferred: false,
+        field_11: false,
+        weapon_check: false,
+        field_16: false,
+        field_17: false,
+        field_19: f64::MIN,
+        field_20: true,
+        charges: 1,
+    });
+    let uses = [
+        (bar[0], vec![SHOOTER_USE], shot, None),
+        (bar[1], vec![SUMMON_USE, 0x146], crash, Some(ICE_ICICLE)),
+        (bar[2], vec![SELF_CAST_USE], ward, None),
+    ]
+    .map(|((path, slot), components, kind, spawns)| AbilityUse {
+        path: prefab_key(path),
+        components,
+        slot_type: i64::try_from(slot).ok(),
+        kind,
+        spawner: spawns.map(spawner),
+        ..AbilityUse::default()
+    });
+    let placeholder = troved::world::tables::placeholder();
+    let prefabs = Prefabs::from_prefabs(placeholder.prefabs.iter().cloned().chain(made_up));
+    let abilities = AbilityUses::from_uses(uses)
+        .with_class("icemage", bar.map(|(path, _)| path))
+        .with_readiness(&prefabs);
+    assert!(bar.iter().all(|(path, _)| abilities.engine_ready(path)));
+    let content = Arc::unwrap_or_clone(placeholder)
+        .with_abilities(abilities)
+        .with_prefabs(prefabs);
+    (Arc::new(entry), Arc::new(content))
+}
+
+const ICE_SHOT: &str = "abilities/zqmage/shot";
+const ICE_BULLET: &str = "abilities/zqmage/shot_bullet";
+const ICE_SNARE: &str = "abilities/zqmage/snare";
+const ICE_CRASH: &str = "abilities/zqmage/crash";
+const ICE_ICICLE: &str = "abilities/zqmage/icicle";
+const ICE_BLAST: &str = "abilities/zqmage/blast";
+const ICE_WARD: &str = "abilities/zqmage/ward";
+const ICE_SHIELD: &str = "abilities/zqmage/ward_shield";
+
+/// What `read` finds in `message` when it is an update of `entity`.
+fn in_update<T>(
+    message: &RawMessage,
+    entity: u64,
+    read: impl FnOnce(&UpdateView<'_>) -> Option<T>,
+) -> Option<T> {
+    let update = wire::WorldEntityUpdate::from_raw(message).ok()?;
+    let view = UpdateView::parse(&update.state).ok()?;
+    (update.entity_or_container_id as u64 == entity).then(|| read(&view))?
+}
+
+/// The prefabs `messages` add to `holder`'s effect map `map` (0x102 f0, f1).
+fn effects_added(messages: &[RawMessage], holder: u64, map: u64) -> Vec<String> {
+    let patch = |m| in_update(m, holder, |view| view.component(0x102)?.patch(0, map));
+    let entries = messages
+        .iter()
+        .filter_map(patch)
+        .flat_map(|patch| patch.entries);
+    let added = entries.filter_map(|(_, change)| match change {
+        Change::Replace(Val::Obj(entry)) => match entry.get(0, 0)? {
+            Val::Prefab { path, .. } => Some(path.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    added.collect()
+}
+
+/// The place among `messages` of the first spawn of a prefab under `path`, and what it shows.
+fn spawned(messages: &[RawMessage], path: &str) -> Option<(usize, ShownObject)> {
+    messages.iter().enumerate().find_map(|(at, message)| {
+        let shown = troved::reading::parse_object_spawn(message)?;
+        (shown.asset_path.as_deref()?.starts_with(path)).then_some((at, shown))
+    })
+}
+
+/// What `found` finds in the world messages troved sent through `tap`, waiting up to [`TIMEOUT`].
+async fn sent<T>(tap: &Tap, what: &str, found: impl Fn(&[RawMessage]) -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        if let Some(it) = found(&tap.messages(Leg::World, Dir::ToClient)) {
+            return it;
+        }
+        let waited = tokio::time::Instant::now() < deadline;
+        assert!(waited, "troved never sent {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The real `ENGINE_CLASSES` runs a client's ice mage against a mob `mob.spawn` brings beside it
+/// (docs/abilities-plan.md step 9), through trove-client's interactions: the shot's bullet the
+/// client predicted, its hit and snare; Ice Crash's energy, icicle, explosion and hit; the ward's
+/// own effect and mods; and a begin of a wrong item cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ice_mage_snares_a_spawned_mob_drops_an_icicle_on_it_and_wards_itself() {
+    use NetParam::Vec3f;
+    use troved::world::net_event::{SET_DIRECTION, SET_PROJECTILE_ORIGIN};
+    let (entry, world) = ice_mage();
+    let harness = Harness::start_with(Options {
+        content: Some(entry),
+        world_content: Some(world),
+        mobs: Some(Arc::new(troved::world::content::MobCatalog::synthetic())),
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_001_141;
+    let account = harness.allow_and_skip(glyph, "Frosty").await;
+    let tap = Tap::start(&harness, untouched()).await;
+    let mut session = login_with(tap.as_addr(), client_config(glyph)).await;
+    let own = session.own_entity_id().unwrap();
+    let at = session.own_position().unwrap();
+    // Her bar's items by path, from her own entity's 0x194.
+    let loaded = wire::WorldLocalPlayerLoaded::TYPE_ID;
+    let loaded = tap.first(Leg::World, Dir::ToClient, loaded).unwrap();
+    let field = loaded.field(2).unwrap();
+    let entity = EntityView::parse_lenient(field.value.as_bytes().unwrap()).unwrap();
+    let Some(Val::List(bar)) = entity.component(0x194).unwrap().get(0, 0) else {
+        panic!("no bar");
+    };
+    let item = |path: &'static str| {
+        let id = |slot: &Val| match slot {
+            Val::Obj(slot) => match slot.get(0, 0)? {
+                Val::Prefab { path: held, id, .. } => (held == path).then_some(*id),
+                _ => None,
+            },
+            _ => None,
+        };
+        (bar.iter().find_map(id).unwrap(), path)
+    };
+    let spawn = trove_admin::MobSpawnParams {
+        account: AccountRef::Id(AccountId(account)),
+        mob: trove_admin::MobName::new("fae").unwrap(),
+        count: 1,
+    };
+    let mut admin = harness.admin().await;
+    let _: serde_json::Value = admin.call(&Request::MobSpawn(spawn)).await.unwrap();
+    let (_, mob) = sent(&tap, "the mob", |messages| spawned(messages, "npc/")).await;
+    let [x, y, z] = mob.position.unwrap();
+    let event = |message: &RawMessage| {
+        (message.type_id == wire::WorldNetEvent::TYPE_ID).then(|| server_event(message))
+    };
+    let told = |messages: &[RawMessage], what: &RawMessage| {
+        let what = server_event(what);
+        messages.iter().filter_map(event).any(|told| told == what)
+    };
+    let hits = |messages: &[RawMessage]| {
+        let hit =
+            |(actor, name, _): &(u64, String, _)| *actor == mob.entity && name == "DamageReceived";
+        messages.iter().filter_map(event).filter(hit).count()
+    };
+
+    // The shot from her chest at the mob's middle: the bullet the client predicted, f6 her and f7
+    // the first draw of her generator, then the hit and the snare in the mob's f0.
+    let from = [at.x, at.y + 1.0, at.z];
+    let way = [x - from[0], y + 0.9 - from[1], z - from[2]];
+    let length = way.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+    let way = way.map(|axis| axis / length);
+    let origin = [Vec3f(from), Vec3f(way), NetParam::Int(0)];
+    let (shot, rpc) = (item(ICE_SHOT), (SET_PROJECTILE_ORIGIN, 93, &origin[..]));
+    use_item(&mut session, shot, 1, Some(rpc)).await;
+    let (bullet_at, _) = sent(&tap, "the bullet", |messages| spawned(messages, ICE_BULLET)).await;
+    let messages = tap.messages(Leg::World, Dir::ToClient);
+    let bullet = wire::WorldSpawnEntity::from_raw(&messages[bullet_at]);
+    let draw = troved::trove_world::abilities::Prediction::new(own).next_u64();
+    let predicted = bullet.map(|bullet| (bullet.owner_entity_id, bullet.unknown_7));
+    assert_eq!(predicted.ok(), Some((Some(own), Some(draw as i64))));
+    sent(&tap, "the shot's hit and snare", |messages| {
+        let snared = effects_added(messages, mob.entity, 0) == [ICE_SNARE];
+        (hits(messages) == 1 && snared).then_some(())
+    })
+    .await;
+
+    // Ice Crash aimed at the mob: 15 of her 100 energy, the icicle over it of her scale and mask
+    // 1, then where it lands the explosion and its hit.
+    let aim = [Vec3f([1.0, 0.0, 0.0]), Vec3f([x, y, z])];
+    let (crash, rpc) = (item(ICE_CRASH), (SET_DIRECTION, 183, &aim[..]));
+    use_item(&mut session, crash, 2, Some(rpc)).await;
+    let (_, icicle) = sent(&tap, "the icicle", |messages| spawned(messages, ICE_ICICLE)).await;
+    let [icicle_x, _, icicle_z] = icicle.position.unwrap();
+    assert_eq!((icicle_x, icicle_z), (x, z));
+    let messages = tap.messages(Leg::World, Dir::ToClient);
+    assert!(told(&messages, &protocol::set_combat_energy_local(own, 85)));
+    let raised = |view: &UpdateView<'_>| {
+        let field = |wire, num| view.component(wire)?.get(0, num);
+        Some((field(0x2E, 4)?, field(0xAE, 6)?))
+    };
+    let raised = messages
+        .iter()
+        .find_map(|m| in_update(m, icicle.entity, raised));
+    assert_eq!(raised, Some((Val::F32(0.5), Val::Int(1))));
+    sent(&tap, "the explosion and its hit", |messages| {
+        let (blast, _) = spawned(messages, ICE_BLAST)?;
+        (hits(&messages[blast..]) == 1).then_some(())
+    })
+    .await;
+
+    // The ward: its shield in her own f1, and its four mods in her 0x0E in the effect form, no f5.
+    use_item(&mut session, item(ICE_WARD), 3, None).await;
+    sent(&tap, "the ward's shield and mods", |messages| {
+        let shielded = effects_added(messages, own, 1) == [ICE_SHIELD];
+        let mods = |view: &UpdateView<'_>| Some(view.component(0x0E)?.patch(0, 1)?.entries);
+        let effect_form = |(_, change): &(_, Change)| {
+            matches!(change, Change::Replace(Val::Obj(entry)) if entry.get(0, 5).is_none())
+        };
+        let mut mods = messages.iter().filter_map(|m| in_update(m, own, mods));
+        let modded = mods.any(|mods| mods.len() == 4 && mods.iter().all(effect_form));
+        (shielded && modded).then_some(())
+    })
+    .await;
+
+    // A begin naming an item that is not the shot on her bar is cancelled.
+    let wrong = shot.0 + 1_000;
+    session.begin_interaction(wrong, 4, ICE_SHOT).await.unwrap();
+    let cancel = protocol::cancel_interaction(own, 4);
+    sent(&tap, "the cancel", |m| told(m, &cancel).then_some(())).await;
+}
+
+/// One use of the bar item `item` (its id and path) on interaction `counter`, as the client sends
+/// it: the begin, then the RPC (its name, component index and parameters) when there is one, and
+/// the end.
+async fn use_item(
+    session: &mut trove_client::Session,
+    (item, path): (i64, &str),
+    counter: i64,
+    rpc: Option<(&str, i64, &[NetParam])>,
+) {
+    session
+        .begin_interaction(item, counter, path)
+        .await
+        .unwrap();
+    if let Some((name, index, params)) = rpc {
+        let bar = trove_client::choices::ABILITY_BAR_CONTAINER;
+        let sending = session.item_rpc(bar, item, name, index, counter, params);
+        sending.await.unwrap();
+    }
+    session.end_interaction(counter, path).await.unwrap();
 }

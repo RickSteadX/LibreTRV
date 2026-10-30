@@ -37,13 +37,12 @@ pub struct Mob {
     pub shot: Option<Shot>,
 }
 
-/// What a mob that shoots fires (mobs.yaml).
+/// How a mob that shoots fires (mobs.yaml); its bullet and life are its ability's shooter's
+/// ([`crate::Ranged::of`]).
 #[allow(missing_docs)] // mobs.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
-    pub bullet: String,
-    pub lifetime_ms: u64,
     pub period_ms: u64,
     pub wind_up_ms: u64,
     pub walk_slow: f32,
@@ -134,7 +133,6 @@ pub struct Ai {
     pub place_reached: f32,
     pub muzzle_height: f32,
     pub aim_height: f32,
-    pub bullet_reach: f32,
     #[serde(rename = "engage_ms", deserialize_with = "millis")]
     pub engage: Duration,
     pub birth_rise: f32,
@@ -259,10 +257,12 @@ pub struct Xp {
     pub boss_kill_share: u32,
 }
 
-/// troved's player base stats (tuning.yaml's `player`, [`Data::player_base_stats`]).
+/// A player's scale and troved's player base stats (tuning.yaml's `player`,
+/// [`Data::player_scale`], [`Data::player_base_stats`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Player {
+    scale: f32,
     #[serde(deserialize_with = "unique")]
     base_stats: BTreeMap<u64, f32>,
 }
@@ -512,7 +512,6 @@ impl Data {
             above_zero("mobs.yaml", &format!("roster.{name}.health"), health)?;
             if let Some(shot) = &mob.shot {
                 for (key, value) in [
-                    ("lifetime_ms", shot.lifetime_ms as f64),
                     ("period_ms", shot.period_ms as f64),
                     ("wind_up_ms", shot.wind_up_ms as f64),
                     ("walk_slow", f64::from(shot.walk_slow)),
@@ -636,6 +635,13 @@ impl Data {
             base[stat as usize] = value;
         }
         base
+    }
+
+    /// A player's scale: the transform's (0x2E) field 4, at which the client draws it (FACT,
+    /// `FUN_14027c260` takes it for the model's node); the client's default is 1.
+    #[must_use]
+    pub fn player_scale(&self) -> f32 {
+        self.tuning.player.scale
     }
 
     /// What one hit takes from a dungeon's chest.

@@ -441,7 +441,7 @@ impl Puppets {
                     .player_health(session)
                     .map(|health| health.max)
                     .ok_or_else(|| "the puppet is not in its world".to_owned())?;
-                let bar = world.ability_bar(session).unwrap_or_default();
+                let bar = world.usable_bar(session).unwrap_or_default();
                 let ability_inbox = world.inbox(session);
                 Ok((target, direct, position, max_health, bar, ability_inbox))
             })
@@ -1009,8 +1009,8 @@ struct Puppet {
     /// When its position last went to the world.
     told_at: Instant,
     started: Instant,
-    /// Its ability bar: each ability's path and the id its entity gives it
-    /// ([`super::host::WorldHost::ability_bar`]).
+    /// Its ability bar, the unlocked items: each ability's path and the id its entity gives it
+    /// ([`super::host::WorldHost::usable_bar`]).
     bar: Vec<(String, u64)>,
     /// The game connection's routing its abilities used by path go through ([`Routing`]).
     routing: Routing,
@@ -1665,7 +1665,7 @@ impl Puppet {
                         false,
                     ),
                 };
-                Ok::<_, String>((switch.changed, granted, host.ability_bar(session)))
+                Ok::<_, String>((switch.changed, granted, host.usable_bar(session)))
             })
             .await
             .map_err(|_| "troved is shutting down".to_owned())??;

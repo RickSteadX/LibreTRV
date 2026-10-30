@@ -12,17 +12,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    AbilityUse, AbilityUses, AtSpawn, BlockPalette, ClassGear, ClassInfo, DamageInfo,
+    AbilityUse, AbilityUses, ApplyEffects, AtSpawn, BlockPalette, ClassGear, ClassInfo, DamageInfo,
     DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
-    Finder, InlineEffect, MeleeShape, PaletteEntry, Prefab, Prefabs, Projectile, SELF_CAST_USE,
-    SWAP_COMPONENT, SelfCast, Shield, Shooter, SpawnPrefabs, Spawner, StatEffect, UseKind,
-    prefab_key,
+    FINDER_COMPONENT, Finder, InlineEffect, MeleeShape, PaletteEntry, Prefab, Prefabs, Projectile,
+    SELF_CAST_USE, SUMMON_USE, SWAP_COMPONENT, SelfCast, Shield, Shooter, SpawnPrefabs, Spawner,
+    StatEffect, Summon, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
 use super::finder::{self, CHUNK, FRIENDLY, HOSTILE, HURTABLE, NONE, RANDOM, SET_ALL};
 use super::*;
-use crate::abilities::{AbilityInput, Prediction};
+use crate::abilities::{AbilityInput, Aim, Prediction};
 use crate::combat::{DOUBLE_HIT_CHANCE, Dice, HitKind, PHYSICAL_DAMAGE, SPELL_DAMAGE};
 use crate::content::WorldContent;
 use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
@@ -168,11 +168,13 @@ fn icicle() -> Prefab {
     icicle
 }
 
-/// [`IMPACT`]: it goes after `lifetime` seconds and applies `at_spawn` at its birth.
+/// [`IMPACT`]: it goes after `lifetime` seconds and applies `at_spawn` at its birth. Its 0x0E
+/// makes it take only the stats its spawner lists.
 fn impact(lifetime: f64, at_spawn: Option<AtSpawn>) -> Prefab {
     Prefab {
         path: prefab_key(IMPACT),
-        components: vec![0x2E, 0x142, 0x140],
+        components: vec![0x2E, 0x0E, 0x142, 0x140],
+        stats: Some(Vec::new()),
         lifetime: Some(lifetime),
         at_spawn,
         ..Prefab::default()
@@ -509,7 +511,10 @@ impl Rig {
 
     /// Spawns `spawn` at `ms`.
     fn spawn(&mut self, spawn: EntitySpawn, ms: u64) -> Vec<Outgoing> {
-        self.outside(ms, |instance, now| instance.spawn_entity(spawn, now))
+        self.outside(ms, |instance, now| {
+            let (sim, blocks) = instance.sim_and_blocks();
+            sim.spawn_at(&blocks, spawn, now, 0)
+        })
     }
 
     /// The entities `finder` picks about `caster` at `ms`.
@@ -961,6 +966,178 @@ fn a_shaped_projectile_spawned_with_mask_1_falls_through_a_mobs_body_onto_the_bl
     assert_eq!(mobs_hit(&rig.spawn(drop(None), 200)), [mob]);
 }
 
+// ----- a summon's release (Ice Crash) -----
+
+const CRASH: &str = "abilities/test/crash";
+
+/// [`CRASH`]: a summon of one [`ICICLE`] at the client's target (f17) within 5 blocks and 4.5
+/// above it, of its caster's scale (f19), released at its end and costing nothing; its spawner
+/// lists two stats.
+fn crash() -> AbilityUse {
+    AbilityUse {
+        path: prefab_key(CRASH),
+        components: vec![SUMMON_USE, 0x146],
+        kind: UseKind::Summon(Summon {
+            count: 1,
+            range: 5.0,
+            width: 0.0,
+            cost: 0.0,
+            cooldown: 0.0,
+            cast_modifiers: Vec::new(),
+            release: 1,
+            end_state: String::new(),
+            height: 4.5,
+            aim_marker: String::new(),
+            use_target: true,
+            scale: true,
+            charges: 1,
+        }),
+        spawner: Some(Spawner {
+            prefab: prefab_key(ICICLE),
+            stats: vec![1, 7],
+            ..Spawner::default()
+        }),
+        ..AbilityUse::default()
+    }
+}
+
+/// A rig of [`crash`], whose [`ICICLE`] lands as [`BLAST`], which puts [`CHILL`] on what it hits.
+fn crash_rig() -> Rig {
+    let mut falling = icicle();
+    falling.spawner = Some(Spawner {
+        prefab: prefab_key(BLAST),
+        ..Spawner::default()
+    });
+    let chill = blast_with(BLAST, 3.2, 100, CHILL);
+    Rig::new(vec![crash()], vec![falling, chill, bare(CHILL, 2.0)])
+}
+
+/// Player 1's Ice Crash at `ms`, aimed at `aim` unless `None`: what its end tells.
+fn ice_crash(rig: &mut Rig, ms: u64, aim: Option<Aim>) -> Vec<Outgoing> {
+    let path = CRASH.to_owned();
+    let begin = AbilityInput::Begin {
+        item: 88,
+        counter: 1,
+        path: path.clone(),
+        hit: ShotHit::Full,
+    };
+    rig.input(1, ms, begin);
+    if let Some(Aim { direction, target }) = aim {
+        let aim = AbilityInput::Aim {
+            counter: 1,
+            direction,
+            target,
+        };
+        rig.input(1, ms, aim);
+    }
+    rig.input(1, ms, AbilityInput::End { counter: 1, path })
+}
+
+#[test]
+fn ice_crash_summons_over_its_clamped_point_and_its_chain_lands_in_order() {
+    let aim = |target: [f32; 3]| {
+        let direction = [1.0, 0.0, 0.0];
+        Some(Aim { direction, target })
+    };
+    let pillar = vec![[3, 32, 0], [3, 33, 0], [3, 34, 0]];
+    // The caster stands at (0.5, 32, 0.5): each aim, the stone set, where the icicle is born.
+    let rows = [
+        // In range the target keeps its own y; past 5 blocks and within 1 it moves to 5 and to
+        // 1, at the caster's y. Then 4.5 up.
+        (aim([3.5, 32.5, 0.5]), vec![], [3.5, 37.0, 0.5]),
+        (aim([8.5, 32.5, 0.5]), vec![], [5.5, 36.5, 0.5]),
+        (aim([1.0, 32.5, 0.5]), vec![], [1.5, 36.5, 0.5]),
+        // The target's own cell the bottom of a pillar of 3: stepped up 3, then 4.5.
+        (aim([3.5, GROUND, 0.5]), pillar, [3.5, 39.5, 0.5]),
+        // A ceiling 2 above: 1 below its face.
+        (aim([3.5, GROUND, 0.5]), vec![[3, 34, 0]], [3.5, 33.0, 0.5]),
+        // No aim: the caster's x and z.
+        (None, vec![], [0.5, 36.5, 0.5]),
+    ];
+    for (aim, cells, at) in rows {
+        let mut rig = crash_rig();
+        rig.join(1);
+        rig.wall(&cells);
+        let released = ice_crash(&mut rig, 0, aim);
+        let [view] = born(&released)[..] else {
+            panic!("{released:?}");
+        };
+        let place = view.position;
+        assert!(
+            (0..3).all(|axis| near(place[axis], at[axis])),
+            "{place:?}, not {at:?}"
+        );
+    }
+    // One cast's chain, beside the caster's ally.
+    let mut rig = crash_rig();
+    let alice = rig.join(1);
+    let npc = Some("collections/pet/test_npc".to_owned());
+    let (ally, _) = rig.registry.set_ally(SessionId(1), npc, rig.t0).unwrap();
+    let ally = ally.unwrap();
+    let mut told = ice_crash(&mut rig, 0, aim([3.5, 32.5, 0.5]));
+    let icicle = born(&told)[0].clone();
+    let scale = Data::builtin().player_scale();
+    let (prefab, mask) = (prefab_key(ICICLE), Some(TERRAIN_MASK));
+    assert_eq!(
+        (&icicle.prefab, icicle.caster, icicle.parent, icicle.yaw),
+        (&prefab, alice, None, Some(0.0))
+    );
+    assert_eq!((icicle.mask, icicle.scale), (mask, Some(scale)));
+    // Its prefab holds no 0x0E: its caster's whole sheet.
+    assert_eq!(icicle.stats.map(|stats| stats.listed), Some(vec![]));
+    // Three mobs about the target, born late enough to sleep through the fall of about 0.65 s.
+    for ms in (40..=480).step_by(40) {
+        told.extend(rig.tick(ms));
+    }
+    let spawned = rig
+        .registry
+        .spawn_mobs(SessionId(1), testmob(), 3, rig.at(480));
+    let mobs: Vec<EntityId> = spawned.unwrap().mobs.iter().map(|mob| mob.entity).collect();
+    for ms in (520..=800).step_by(40) {
+        told.extend(rig.tick(ms));
+    }
+    // It lands as the explosion and goes; the explosion hits the three in the order they were
+    // born, nearest first here, each snared in map f0, and goes a tick later.
+    let [_, explosion] = born(&told)[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(explosion.prefab, prefab_key(BLAST));
+    let mut chain = vec![
+        ("born", icicle.entity),
+        ("born", explosion.entity),
+        ("gone", icicle.entity),
+    ];
+    chain.extend(mobs.iter().flat_map(|&mob| [("hit", mob), ("snared", mob)]));
+    chain.push(("gone", explosion.entity));
+    let story: Vec<(&str, EntityId)> = to(&told, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some(("born", view.entity)),
+            WorldEvent::AbilityEntityGone { entity, .. } => Some(("gone", *entity)),
+            WorldEvent::MobHit { mob, .. } => Some(("hit", *mob)),
+            WorldEvent::EffectAdded {
+                holder,
+                map: EffectMap::F0,
+                prefab,
+                ..
+            } if *prefab == prefab_key(CHILL) => Some(("snared", *holder)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(story, chain);
+    // The ally within 3.2 of it is named by no event.
+    let now = rig.at(800);
+    let beside = rig.registry.ally_of(SessionId(1), now).unwrap().position;
+    assert!(distance(beside, explosion.position) < 3.2, "{beside:?}");
+    let named = format!("{ally:?}");
+    assert!(
+        !told
+            .iter()
+            .any(|out| format!("{:?}", out.event).contains(&named)),
+        "{told:?}"
+    );
+}
+
 // ----- explosions -----
 
 /// Whether `events` tell session 1 of a player hurt.
@@ -1118,9 +1295,10 @@ fn an_entitys_birth_effects_are_held_while_it_lives_and_dropped_silently_at_its_
         ),
         (prefab_key(BLAST).as_str(), Some(id), alice, place)
     );
+    // Its prefab holds no 0x0E: it takes its caster's whole sheet.
     assert_eq!(
         explosion.stats.as_ref().map(|stats| stats.listed.clone()),
-        Some(vec![1])
+        Some(vec![])
     );
     let held: Vec<String> = rig
         .view()
@@ -1266,6 +1444,78 @@ fn an_entity_that_never_goes_goes_with_its_mob_caster_and_stays_with_a_player() 
 }
 
 #[test]
+fn a_mobs_bullet_passes_mobs_and_allies_and_hits_the_first_player_in_its_way() {
+    use crate::mobs::{MobAttack, firefly_attack, firefly_bullet};
+
+    let mut rig = Rig::new(vec![], vec![firefly_bullet()]);
+    rig.join(1);
+    let bob = rig.join(2);
+    // On one line at z 0.5: the shooter at x 9.5, a live mob at 5.5, Bob at 2.5 with his ally
+    // beside him at 3.5, and Alice at the spawn's 0.5. PvP is off.
+    let shooting = testmob().with_attack(MobAttack::Ranged(firefly_attack()));
+    let shooter = rig.mob_at(shooting.clone(), 9.5, 0.5);
+    let mob = rig.mob_at(testmob(), 5.5, 0.5);
+    rig.place(2, 2.5, 0.5);
+    let npc = Some("collections/pet/test_npc".to_owned());
+    let (ally, _) = rig.registry.set_ally(SessionId(2), npc, rig.t0).unwrap();
+    let ally = ally.unwrap();
+    let beside = rig.registry.ally_of(SessionId(2), rig.t0).unwrap().position;
+    assert!(near(beside[0], 3.5) && near(beside[2], 0.5), "{beside:?}");
+    // It shoots along −x at the players' middle and is taken away at once; its bullet flies on.
+    let (middle, speed) = (GROUND + 0.55, firefly_attack().speed);
+    let mut told = rig.outside(0, |instance, now| {
+        let (sim, blocks) = instance.sim_and_blocks();
+        let way = (shooter, [9.5, middle, 0.5], [-speed, 0.0, 0.0]);
+        let shot = sim.mob_shot(&blocks, way, now);
+        assert!(sim.remove_mob(shooter, now).is_some());
+        shot
+    });
+    let bullet = fired(&told);
+    for ms in (1..=5).map(|k| 40 * k) {
+        told.extend(rig.tick(ms));
+    }
+    // It passes the mob and the ally and hurts Bob alone, as its shooter would have.
+    let hurt: Vec<(EntityId, EntityId, HitKind)> = to(&told, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::PlayerHurt {
+                victim,
+                attacker,
+                kind,
+                ..
+            } => Some((*victim, *attacker, *kind)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hurt, [(bob, shooter, HitKind::Mob)]);
+    assert!(!mobs_hit(&told).contains(&mob), "{told:?}");
+    let named = format!("EntityId({})", ally.0);
+    let names = |out: &Outgoing| format!("{:?}", out.event).contains(&named);
+    assert!(!told.iter().any(names), "{told:?}");
+    // It goes on Bob's body, 0.001 off its surface.
+    let [(entity, rest)] = gone(&told)[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(entity, bullet);
+    let gap = Body::PLAYER.capsule.gap([2.5, GROUND, 0.5], rest);
+    assert!(gap.abs() <= REST_OFFSET + 1e-3, "{gap}");
+    // `!despawn` takes a second shooter's bullet in flight with it, and it hurts no one.
+    let shooter = rig.mob_at(shooting, 9.5, 0.5);
+    rig.place(2, 2.5, 0.5);
+    let bullet = fired(&rig.outside(200, |instance, now| {
+        let (sim, blocks) = instance.sim_and_blocks();
+        let way = (shooter, [9.5, middle, 0.5], [-speed, 0.0, 0.0]);
+        sim.mob_shot(&blocks, way, now)
+    }));
+    let now = rig.at(200);
+    let removed = rig.registry.despawn_mobs(SessionId(1), now).unwrap().events;
+    assert_eq!(gone(&removed).first().map(|went| went.0), Some(bullet));
+    let after: Vec<Outgoing> = (6..=10).flat_map(|k| rig.tick(40 * k)).collect();
+    let hurt = |out: &Outgoing| matches!(out.event, WorldEvent::PlayerHurt { .. });
+    assert!(!after.iter().any(hurt), "{after:?}");
+}
+
+#[test]
 fn mobs_take_no_room_from_the_entity_cap() {
     let mut rig = Rig::new(vec![], vec![ward()]);
     let alice = rig.join(1);
@@ -1346,6 +1596,122 @@ fn in_a_pvp_world_a_finder_about_an_ability_entity_never_takes_its_caster() {
     assert_eq!(rig.find(entity, &hostile, 0), [bob]);
     let friendly = finder_of(-1, 6.0, &[FRIENDLY], NONE);
     assert!(rig.find(entity, &friendly, 0).is_empty());
+}
+
+const BIG_CHILL: &str = "abilities/test/big_chill";
+const FROST_SPAWNER: &str = "abilities/test/frost_spawner";
+const FROST: &str = "abilities/test/frost";
+const FREEZE: &str = "abilities/test/freeze";
+
+/// [`BIG_CHILL`]: a self-cast with f20 whose finder takes 5 hostile entities within 6 at random,
+/// its f2 a 0x5C that applies [`FROST`], a damage over time whose start hit puts [`FREEZE`] on.
+fn big_chill_rig() -> Rig {
+    let mut chill = item_burst(FROST_SPAWNER);
+    if let UseKind::SelfCast(cast) = &mut chill.kind {
+        cast.field_20 = true;
+    }
+    let chill = AbilityUse {
+        path: prefab_key(BIG_CHILL),
+        components: vec![SELF_CAST_USE, FINDER_COMPONENT],
+        finder: Some(finder_of(5, 6.0, &[HOSTILE, HURTABLE], RANDOM)),
+        ..chill
+    };
+    let list = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(FROST)],
+        field_7: Vec::new(),
+    });
+    let frost = EffectDetail::Damage(Box::new(DamageOverTime {
+        start: hit(10, FREEZE),
+        end: hit(0, ""),
+        tick: hit(0, ""),
+        interval: 0.5,
+    }));
+    let prefabs = vec![
+        effect(FROST_SPAWNER, 0x5C, 0.0, &[], list),
+        effect(FROST, 0x138, 3.5, &[], frost),
+        bare(FREEZE, 3.5),
+    ];
+    Rig::new(vec![chill], prefabs)
+}
+
+#[test]
+fn the_big_chill_takes_five_of_seven_foes_in_reach_and_never_an_ally() {
+    let mut rig = big_chill_rig();
+    let alice = rig.join(1);
+    rig.join(2);
+    let mut near = rig.mobs(1, testmob(), 5);
+    near.push(rig.mob_at(testmob(), 1.5, 4.5));
+    near.push(rig.mob_at(testmob(), 1.5, -3.5));
+    let far = rig.mob_at(testmob(), 7.5, 0.5);
+    let npc = Some("collections/pet/test_npc".to_owned());
+    let (ally, _) = rig.registry.set_ally(SessionId(1), npc, rig.t0).unwrap();
+    let ally = ally.unwrap();
+    let beside = rig.registry.ally_of(SessionId(1), rig.t0).unwrap().position;
+    assert!(distance(beside, [0.5, GROUND, 0.5]) < 6.0, "{beside:?}");
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: BIG_CHILL.into(),
+        hit: ShotHit::Full,
+    };
+    let told = rig.input(1, 0, begin);
+    // Each target in the finder's order: the damage over time in map f1 as an applier's, its
+    // caster the player and its source −1, then its start hit, then the effect that hit puts in
+    // map f0.
+    let mut targets = Vec::new();
+    let story: Vec<(&str, EntityId)> = to(&told, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::EffectAdded {
+                holder,
+                map,
+                prefab,
+                source,
+                caster,
+                transient,
+                ..
+            } if *prefab == prefab_key(FROST) => {
+                assert_eq!((*map, *source, *caster), (EffectMap::F1, Some(-1), alice));
+                assert!(*transient);
+                targets.push(*holder);
+                Some(("frost", *holder))
+            }
+            WorldEvent::MobHit { mob, attacker, .. } if *attacker == alice => Some(("hit", *mob)),
+            WorldEvent::EffectAdded {
+                holder,
+                map: EffectMap::F0,
+                prefab,
+                ..
+            } if *prefab == prefab_key(FREEZE) => Some(("freeze", *holder)),
+            _ => None,
+        })
+        .collect();
+    let chain: Vec<(&str, EntityId)> = targets
+        .iter()
+        .flat_map(|&target| [("frost", target), ("hit", target), ("freeze", target)])
+        .collect();
+    assert_eq!(story, chain);
+    // 5 of the 7 within 6, never the mob at 7 nor the ally beside the caster.
+    let mut distinct = targets.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 5, "{targets:?}");
+    assert!(targets.iter().all(|target| near.contains(target)));
+    assert!(!targets.contains(&far));
+    let named = format!("{ally:?}");
+    assert!(
+        !told
+            .iter()
+            .any(|out| format!("{:?}", out.event).contains(&named)),
+        "{told:?}"
+    );
+    // The dice could leave a listed ally or far mob out: the finder's own candidates never
+    // hold them, under the hostile filter or the friendly one (the owner, 2026-10-30).
+    let all = finder_of(-1, 6.0, &[HOSTILE, HURTABLE], NONE);
+    let candidates = rig.find(alice, &all, 0);
+    assert!(!candidates.contains(&ally) && !candidates.contains(&far));
+    let friendly = finder_of(-1, 6.0, &[FRIENDLY], NONE);
+    assert!(!rig.find(alice, &friendly, 0).contains(&ally));
 }
 
 // ----- the interactions' hand-off and the target's side (instance/hits.rs) -----
@@ -1448,13 +1814,12 @@ fn a_shot_through_the_registry_fires_its_running_shooters_bullet_which_hits_its_
     };
     let fire = rig.input(1, 10, shot);
     // The shot the interaction let through is handed off at once: the bullet, with the draw its
-    // Shot took, and nothing kept for a later step.
+    // Shot took.
     let draw = Prediction::new(alice.0).next_u64();
     assert!(matches!(
         to(&fire, 1)[..],
         [WorldEvent::BulletFired { owner, draw: d, .. }] if *owner == alice && *d == draw
     ));
-    assert!(rig.instance().use_outcomes().as_slice().is_empty());
     // It meets the mob in the steps the tick at 40 ms sweeps, through the target's side every hit
     // takes: the direct form, the shot's kind.
     let hit = rig.tick(40);

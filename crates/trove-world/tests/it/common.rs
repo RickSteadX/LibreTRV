@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use trove_content::tables::{BlockPalette, ClassInfo, PaletteEntry};
+use trove_content::tables::{BlockPalette, ClassInfo, PaletteEntry, Prefabs};
 use trove_store::{AccountId, Actor, Store, WorldId};
 use trove_world::{
     Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EditApplied, EntityId, EntityIds,
@@ -123,11 +123,16 @@ pub fn class_table() -> Vec<ClassInfo> {
         .collect()
 }
 
+/// The fixture content: the palette, the classes and the firefly's bullet.
 pub fn content() -> Arc<WorldContent> {
-    Arc::new(WorldContent::new(
-        BlockCatalog::from_palette(&palette()).unwrap(),
-        ClassCatalog::from_classes(&class_table()).unwrap(),
-    ))
+    let bullet = trove_world::mobs::firefly_bullet();
+    Arc::new(
+        WorldContent::new(
+            BlockCatalog::from_palette(&palette()).unwrap(),
+            ClassCatalog::from_classes(&class_table()).unwrap(),
+        )
+        .with_prefabs(Prefabs::from_prefabs([bullet])),
+    )
 }
 
 pub fn options() -> RegistryOptions {
@@ -287,7 +292,7 @@ pub fn mob(kind: &str, health: f64) -> trove_world::MobSeed {
 /// The firefly's attack: its shot from the data, its prefabs' numbers.
 pub fn firefly_attack() -> trove_world::Ranged {
     let firefly = trove_world::data::Data::builtin().named("firefly").unwrap();
-    let shooter = trove_world::ShooterBasic::FIREFLY;
-    let speed = trove_world::mobs::FIREFLY_SHOT_SPEED;
-    trove_world::Ranged::of(firefly.shot.as_ref().unwrap(), &shooter, speed)
+    let basic = trove_world::ShooterBasic::FIREFLY;
+    let shooter = trove_world::mobs::firefly_shooter();
+    trove_world::Ranged::of(firefly.shot.as_ref().unwrap(), &basic, &shooter).unwrap()
 }

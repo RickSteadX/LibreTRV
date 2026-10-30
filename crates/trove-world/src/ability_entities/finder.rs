@@ -9,7 +9,8 @@
 //! knight's `shield_heal_redirect_spawner`: `Chunk` within radius 8, `Friendly`, `None`, f0 −4
 //! (FACT, the install). [`trove_content::tables::Finder`] holds those fields.
 //!
-//! `find (instance, caster, finder, now)` runs them so:
+//! `find (instance, caster, finder, now)`, which a finder's cast calls at the hand-off
+//! (`Instance::cast`), runs them so:
 //!
 //! | Part | What troved does | Basis |
 //! |---|---|---|
@@ -59,13 +60,6 @@ pub const NONE: &str = "None";
 /// The entities `finder` picks about `caster`, a player, a mob or an ability entity of
 /// `instance`, at `now` (module docs), in the finder's order; none for a caster the instance
 /// does not hold. A random sort rolls the instance's own dice (`Sim::dice`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The Big Chill's targets and an effect's finder, docs/abilities-plan.md step 9"
-    )
-)]
 pub(crate) fn find(
     instance: &mut Instance,
     caster: EntityId,

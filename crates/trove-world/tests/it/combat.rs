@@ -780,207 +780,122 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
 }
 
 #[test]
-fn a_shooting_mobs_bullet_hits_its_target_and_goes() {
-    use trove_world::MobAttack;
+fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
+    use trove_world::ability_entities::sweep::Body;
+    use trove_world::mobs::firefly_shooter;
+    use trove_world::{MOB_TEAM, MobAttack};
 
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
     let firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
-    let mob = t
-        .registry
-        .spawn_mobs(SessionId(1), firefly, 1, start)
-        .unwrap()
-        .mobs[0]
-        .entity;
-    let her = t
-        .registry
-        .instance(t.hub)
-        .unwrap()
-        .player(SessionId(1))
-        .unwrap()
-        .position;
-    // Beside her it shoots; the bullet leaves it with an id of its own, hits her, and is gone
-    // the tick after the hit. In the hit's tick it is told the velocity along its way that takes
-    // it to her within the tick, as the official server told its bullets.
+    let spawned = t.registry.spawn_mobs(SessionId(1), firefly, 1, start);
+    let mob = spawned.unwrap().mobs[0].entity;
+    let instance = t.registry.instance(t.hub).unwrap();
+    let (her, feet) = {
+        let player = instance.player(SessionId(1)).unwrap();
+        (player.entity, player.position.to_array())
+    };
+    let most = t.registry.player_health(SessionId(1)).unwrap().max;
+    let (ranged, shooter) = (firefly_attack(), firefly_shooter());
+    // Beside her it shoots twice; each bullet leaves it, hits her, is told its last velocity in
+    // the hit's tick and goes the tick after.
     let mut now = start;
-    let (mut shot, mut hit, mut gone) = (None, None, None);
-    let mut flying = None;
-    let mut stopped = None;
-    while now < start + Duration::from_secs(5) && gone.is_none() {
+    let (mut shots, mut bullets, mut hits) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut stops, mut gone) = (Vec::new(), Vec::new());
+    while now < start + Duration::from_secs(10) && gone.len() < 2 {
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
             match event {
-                WorldEvent::MobShot {
-                    mob: by,
-                    kind,
+                WorldEvent::MobAttack { mob: by, .. } if by == mob => shots.push(now),
+                WorldEvent::BulletFired {
                     bullet,
-                    position,
+                    owner,
+                    team,
+                    draw,
+                    prefab,
+                    origin,
                     velocity,
-                } if shot.is_none() => {
-                    assert_eq!((by, kind.as_str()), (mob, "firefly"));
+                    life,
+                    ..
+                } if owner == mob => {
+                    assert_eq!((team, &prefab), (MOB_TEAM, &shooter.bullets[0]));
+                    assert_eq!(life, Duration::from_secs_f32(shooter.life));
                     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    assert!((speed - firefly_attack().speed).abs() < 1e-3);
-                    shot = Some((bullet, now));
-                    flying = Some((position, velocity));
-                }
-                WorldEvent::BulletStopped { bullet, velocity } => {
-                    assert_eq!(Some(bullet), shot.map(|(bullet, _)| bullet));
-                    stopped = Some((velocity, now));
+                    assert!((speed - ranged.speed).abs() < 1e-3, "{speed}");
+                    bullets.push((bullet, draw, origin, velocity, now));
                 }
                 WorldEvent::PlayerHurt {
+                    victim,
                     attacker,
-                    kind: HitKind::Mob,
+                    kind,
+                    amount,
+                    critical,
                     ..
-                } if shot.is_some() && hit.is_none() => {
-                    assert_eq!(attacker, mob);
-                    hit = Some(now);
+                } if attacker == mob => {
+                    assert_eq!((victim, kind, critical), (her, HitKind::Mob, false));
+                    let share = tuning().combat.mob_hit_share;
+                    assert!(
+                        (amount / most - share).abs() < 1e-9,
+                        "not the swing's share"
+                    );
+                    hits.push(now);
                 }
-                WorldEvent::BulletGone { bullet, .. } => {
-                    assert_eq!(Some(bullet), shot.map(|(bullet, _)| bullet));
-                    gone = Some(now);
+                WorldEvent::BulletStopped { bullet, velocity } => {
+                    stops.push((bullet, velocity, now))
+                }
+                WorldEvent::AbilityEntityGone { entity, position } => {
+                    gone.push((entity, position, now));
                 }
                 _ => {}
             }
         }
     }
-    let (bullet, shot_at) = shot.expect("a shot within 5 s");
-    let hit_at = hit.expect("its hit");
-    // Within its range of 12 blocks at 45 blocks/s, give or take a tick.
-    let flight = Duration::from_secs_f32(firefly_attack().range / firefly_attack().speed) + TICK;
-    assert!(hit_at - shot_at <= flight, "{:?}", hit_at - shot_at);
-    assert_eq!(gone, Some(hit_at + TICK), "gone the tick after its hit");
-    let (last, told_at) = stopped.expect("its last velocity");
-    assert_eq!(told_at, hit_at, "told in its hit's tick");
-    let (from, velocity) = flying.unwrap();
-    // Along its way, no faster than it flew, and ending a tick later within reach of her middle.
-    let along = (0..3).map(|i| last[i] * velocity[i]).sum::<f32>();
-    let cross = [
-        last[1] * velocity[2] - last[2] * velocity[1],
-        last[2] * velocity[0] - last[0] * velocity[2],
-        last[0] * velocity[1] - last[1] * velocity[0],
-    ];
-    assert!(
-        along >= 0.0 && cross.iter().all(|axis| axis.abs() < 1e-2),
-        "{last:?}"
-    );
-    let flown = (hit_at - shot_at).as_secs_f32();
+    assert_eq!(gone.len(), 2, "two bullets gone within 10 s");
+    assert_eq!(shots[1] - shots[0], ranged.period, "its shots' period");
+    assert_ne!(bullets[0].1, bullets[1].1, "a number of each bullet's own");
     let tick = TICK.as_secs_f32();
-    let end: Vec<f32> = (0..3)
-        .map(|i| from[i] + velocity[i] * flown + last[i] * tick)
-        .collect();
-    let ai = tuning().ai;
-    let middle = [her.x, her.y + ai.aim_height, her.z];
-    let off = (0..3)
-        .map(|i| (end[i] - middle[i]).powi(2))
-        .sum::<f32>()
-        .sqrt();
-    assert!(off <= ai.bullet_reach + 1e-3, "{off} from her middle");
-    assert!(
-        bullet.0 > mob.0 + 1,
-        "after the mob's own and its ability's ids"
-    );
-}
-
-#[test]
-fn a_bullet_that_misses_flies_its_time_out() {
-    use trove_world::MobAttack;
-
-    let mut t = Harness::new();
-    let alice = t.account("Alice");
-    t.join(1, alice);
-    let start = Instant::now();
-    let firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
-    t.registry
-        .spawn_mobs(SessionId(1), firefly, 1, start)
-        .unwrap();
-    let here = t
-        .registry
-        .instance(t.hub)
-        .unwrap()
-        .player(SessionId(1))
-        .unwrap()
-        .position;
-    let mut now = start;
-    let mut shot = None;
-    let mut gone = None;
-    while now < start + Duration::from_secs(6) && gone.is_none() {
-        now += TICK;
-        for event in to(&t.registry.tick(now), 1) {
-            match event {
-                WorldEvent::MobShot { bullet, .. } if shot.is_none() => {
-                    shot = Some((bullet, now));
-                    // She steps far aside as it leaves: it flies on past her.
-                    step(&mut t, 1, [here.x, here.y, here.z + 6.0]);
-                }
-                WorldEvent::BulletGone { bullet, .. } if Some(bullet) == shot.map(|s| s.0) => {
-                    gone = Some(now);
-                }
-                WorldEvent::PlayerHurt { .. } => panic!("the bullet hit"),
-                // It stops nowhere: no last velocity, the client carries it on.
-                WorldEvent::BulletStopped { .. } => panic!("the bullet stopped"),
-                _ => {}
-            }
-        }
+    for k in 0..2 {
+        let (bullet, _, origin, velocity, fired) = bullets[k];
+        // At the first tick its wind-up after its shot.
+        let waited = fired - shots[k];
+        assert!(
+            waited >= ranged.wind_up && waited < ranged.wind_up + TICK,
+            "{waited:?}"
+        );
+        // Within its range at its speed, give or take a tick.
+        let reach = Duration::from_secs_f32(ranged.range / ranged.speed) + TICK;
+        assert!(hits[k] - fired <= reach, "{:?}", hits[k] - fired);
+        let (stopped, last, told) = stops[k];
+        assert_eq!(
+            (stopped, told),
+            (bullet, hits[k]),
+            "its stop in its hit's tick"
+        );
+        let (entity, rest, went) = gone[k];
+        assert_eq!(
+            (entity, went),
+            (bullet, told + TICK),
+            "gone the tick after its stop"
+        );
+        // It rests on her body, 0.001 off its surface.
+        let gap = Body::PLAYER.capsule.gap(feet, rest);
+        assert!(gap.abs() <= 0.001 + 1e-3, "{gap} off her body");
+        // Its last velocity: along its way, at what takes it from where it is to its rest in a
+        // tick, at most its speed.
+        let flown = (told - fired).as_secs_f32();
+        let way: Vec<f32> = velocity.iter().map(|v| v / ranged.speed).collect();
+        let left: f32 = (0..3)
+            .map(|i| (rest[i] - origin[i] - velocity[i] * flown) * way[i])
+            .sum();
+        let speed = (left / tick).clamp(0.0, ranged.speed);
+        let off = (0..3)
+            .map(|i| (last[i] - way[i] * speed).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(off < 1e-2, "{last:?}, not {speed} along its way");
     }
-    let (_, shot_at) = shot.expect("a shot");
-    let gone_at = gone.expect("gone");
-    let flown = gone_at - shot_at;
-    assert!(
-        flown >= firefly_attack().flight && flown <= firefly_attack().flight + TICK * 2,
-        "{flown:?}"
-    );
-}
-
-#[test]
-fn a_bullet_flies_on_after_its_mob_is_gone() {
-    use trove_world::MobAttack;
-
-    let mut t = Harness::new();
-    let alice = t.account("Alice");
-    t.join(1, alice);
-    let start = Instant::now();
-    // A firefly one blow kills.
-    let firefly = mob("firefly", 1.0).with_attack(MobAttack::Ranged(firefly_attack()));
-    t.registry
-        .spawn_mobs(SessionId(1), firefly, 1, start)
-        .unwrap();
-    let here = t
-        .registry
-        .instance(t.hub)
-        .unwrap()
-        .player(SessionId(1))
-        .unwrap()
-        .position;
-    let mut now = start;
-    let (mut shot, mut removed, mut gone) = (None, None, None);
-    while now < start + Duration::from_secs(6) && gone.is_none() {
-        now += TICK;
-        for event in to(&t.registry.tick(now), 1) {
-            match event {
-                WorldEvent::MobShot { bullet, .. } if shot.is_none() => {
-                    shot = Some(bullet);
-                    // She kills it as its bullet leaves, then steps aside: the bullet flies on.
-                    let outcome = t
-                        .registry
-                        .strike(SessionId(1), Strike::Ability, None, now, &everyone)
-                        .unwrap();
-                    assert_eq!(outcome.hits, 1, "the blow reaches it");
-                    step(&mut t, 1, [here.x, here.y, here.z + 6.0]);
-                }
-                WorldEvent::MobRemoved { .. } => removed = Some(now),
-                WorldEvent::BulletGone { bullet, .. } if Some(bullet) == shot => {
-                    gone = Some(now);
-                }
-                _ => {}
-            }
-        }
-    }
-    assert!(shot.is_some(), "a shot");
-    let removed = removed.expect("the dead mob went");
-    let gone = gone.expect("its bullet went");
-    assert!(removed < gone, "the bullet outlived its mob");
 }
 
 #[test]

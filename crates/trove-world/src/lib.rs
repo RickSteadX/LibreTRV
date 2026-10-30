@@ -96,11 +96,11 @@
 //! docs/abilities-plan.md step 3) checks, queues and starts the abilities the engine runs, which
 //! troved hands over in the client's order ([`Registry::ability_input`]): it spends the energy,
 //! starts the cooldowns, draws the predicted shots, fires the bullet of each shot it lets
-//! through, puts a self-cast's effects on its caster, and keeps a summon's release and the casts
-//! of the other self-casts for step 9 ([`abilities::UseOutcomes`]). The effects abilities put on
+//! through, summons at a summon's release, and puts a self-cast's effects on its caster or, for
+//! one with a finder, on the finder's targets. The effects abilities put on
 //! players, mobs and ability entities are their instance's ([`effects`]): held, refreshed,
 //! intercepted and ended at its tick, their mods on a player's stats or a mob's modifier sheet
-//! ([`mobs::sheet`]). So are its players' bullets and the entities abilities spawn, icicles,
+//! ([`mobs::sheet`]). So are its bullets and the entities abilities spawn, icicles,
 //! explosions and impact entities ([`ability_entities`]), which fly, hit and go at its tick, a
 //! projectile sweeping its way and hitting at its birth too, and the target finder of the
 //! abilities that pick their targets ([`ability_entities::finder`]). A world's PvP and
@@ -331,7 +331,6 @@ mod tests {
         assert_send::<abilities::Prediction>();
         assert_send::<abilities::Interaction>();
         assert_send::<abilities::AbilityInput>();
-        assert_send::<abilities::UseOutcomes>();
         assert_send::<effects::EffectStore>();
         assert_send::<mobs::sheet::MobSheet>();
     }

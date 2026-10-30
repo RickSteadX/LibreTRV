@@ -1,8 +1,8 @@
-//! An instance's ability entities: its players' bullets and what the abilities spawn, icicles,
+//! An instance's ability entities: its bullets and what the abilities spawn, icicles,
 //! explosions and impact entities, flown, swept, hit and removed at the tick. Only the authority
 //! spawns impact entities and lands hits (FACT), so the sim's entity stores (`entities.rs`) are
 //! troved's copy of what it holds, one per instance, with ids from the registry's counter
-//! ([`crate::EntityIds`]). The target finder of 0x1B0 is [`finder`].
+//! ([`crate::EntityIds`]). 0x1B0's target finder is [`finder`]; a 0x16E's release, `summon`.
 //!
 //! An entity is born from a prefab of [`trove_content::tables::Prefabs`], and its components say
 //! what it does. A 0xAE projectile flies under its gravity, swept in 1/30 s steps up to a tick
@@ -19,10 +19,10 @@
 //! × stat 27 for f1 seconds, its mask 0x40F and its pierce from f17 and f18, facing the shooter's
 //! yaw or, with 0xAE f14, its flight (FACT `FUN_14078e3e0`), from the client's origin unless that
 //! is far from the owner (`ORIGIN_REACH`). `FIRE_SPACING` caps a player at three bullets per 0.1 s
-//! of arrivals. A `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8).
-//! `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, its flags handing on the caster,
-//! the team and the stats (INFERRED); an item's cast is its player's (ours). Spawn chains stop at
-//! `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
+//! of arrivals. A `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8), a
+//! mob's its swing (`Sim::mob_shot`). `Instance::run_spawns` spawns a 0x11A's prefabs at its
+//! holder, its flags handing on the caster, the team and the stats (INFERRED); an item's cast is
+//! its player's (ours). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`), dealt by the caster or the
@@ -45,17 +45,18 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    DamageParameters, EffectDetail, INLINE_EFFECT_CLASSES, MeleeShape, Prefab, Projectile, UseKind,
-    prefab_key,
+    DamageInfo, DamageParameters, EffectDetail, INLINE_EFFECT_CLASSES, MeleeShape, Prefab,
+    Projectile, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
-use crate::combat::{HitForm, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
+use crate::combat::{HitForm, HitKind, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
 use crate::effects::{SERVER_ONLY, SpawnRequest, Via};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
-use crate::instance::{Hit, Rolls, Sim, Vitals};
+use crate::instance::{Dealer, Hit, HitPath, Rolls, Sim, Vitals};
+use crate::mobs::MobAttack;
 use crate::motion::Blocks;
 use crate::stats::STAT_COUNT;
 
@@ -64,6 +65,7 @@ use sweep::Body;
 
 mod contact;
 pub mod finder;
+mod summon;
 pub mod sweep;
 
 /// A projectile's step, in seconds: 1/30 s (FACT `FUN_140787340`, `FUN_140786340`: steps of 1/30
@@ -149,6 +151,8 @@ pub(crate) struct Flight {
     pub area: Option<MeleeShape>,
     /// What its hits do.
     pub hit: ShotHit,
+    /// A mob's bullet's hit, its mob's swing over the prefab's 0xAE f3; `None` for any other.
+    pub(crate) swing: Option<DamageInfo>,
     /// What it hit and the blocks it passed.
     pub(crate) touched: Touched,
     /// How many of its steps are swept.
@@ -171,6 +175,7 @@ impl Flight {
             pierce: spawn.pierce.unwrap_or(projectile.pierce),
             area: projectile.shape,
             hit: spawn.hit,
+            swing: spawn.swing,
             touched: Touched::default(),
             steps: 0,
         }
@@ -220,12 +225,14 @@ pub enum ShotHit {
     DamageOnly,
 }
 
-/// The stats an ability entity took from its caster at its birth (module docs).
+/// The stats an ability entity took from its caster at its birth (module docs): the whole sheet
+/// when its prefab holds no 0x0E, else its spawner's list (INFERRED, 3 of 3 OBSERVED forms).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InheritedStats {
     /// Every stat of the caster's then.
     pub values: Box<[f32; STAT_COUNT]>,
-    /// The stats its spawner names (0x11A f17, 0x146 f7), in its order; empty for none named.
+    /// The stats told in place: its spawner's (0x11A f17, 0x146 f7), in its order, when its prefab
+    /// holds a 0x0E; empty for the whole sheet.
     pub listed: Vec<i64>,
 }
 
@@ -292,7 +299,7 @@ pub struct BirthEffect {
     pub next_tick: Option<Instant>,
 }
 
-/// What a spawn of one ability entity sets (module docs): `Instance::spawn_entity`'s.
+/// What a spawn of one ability entity sets (module docs): `Sim::spawn_at`'s.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EntitySpawn {
     /// Its prefab.
@@ -323,6 +330,8 @@ pub(crate) struct EntitySpawn {
     pub(crate) pierce: Option<i64>,
     /// What its hits do.
     pub(crate) hit: ShotHit,
+    /// A mob's bullet's hit, its mob's swing ([`Sim::mob_shot`]); `None` for any other.
+    pub(crate) swing: Option<DamageInfo>,
 }
 
 impl EntitySpawn {
@@ -343,6 +352,7 @@ impl EntitySpawn {
             draw: None,
             pierce: None,
             hit: ShotHit::Full,
+            swing: None,
         }
     }
 }
@@ -454,6 +464,43 @@ impl Sim {
         )
     }
 
+    /// Shoots at `now` over `blocks` the bullet of the mob `mob`, leaving `from` at `velocity`
+    /// (module docs): a `DamageOnly` shot of its shooter's prefab on one id, for its life, mask
+    /// 0x40F, facing the mob's way unless 0xAE f14 says its flight (`shot_yaw`), with the mob's
+    /// whole sheet and swing; its [`WorldEvent::BulletFired`] to every player present, then what
+    /// its first sweep hits. It hits players alone, the first in its way (`Sim::fly`); nothing for
+    /// a mob that does not shoot.
+    pub(crate) fn mob_shot(
+        &mut self,
+        blocks: &Blocks,
+        (mob, from, velocity): (EntityId, [f32; 3], [f32; 3]),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(mind) = self.ents.brain.get(&mob) else {
+            return Vec::new();
+        };
+        let MobAttack::Ranged(ranged) = mind.ai.attack() else {
+            return Vec::new();
+        };
+        let faces_flight = self
+            .content
+            .prefabs
+            .get(&ranged.bullet)
+            .and_then(|prefab| prefab.projectile.as_ref())
+            .is_some_and(|projectile| projectile.faces_flight);
+        let spawn = EntitySpawn {
+            yaw: Some(shot_yaw(faces_flight, mind.ai.yaw(), velocity)),
+            velocity,
+            life: Some(ranged.life),
+            mask: Some(SHOT_MASK),
+            inherit: Some(Vec::new()),
+            hit: ShotHit::DamageOnly,
+            swing: Some(mind.swing),
+            ..EntitySpawn::new(&ranged.bullet, from, mob)
+        };
+        self.spawn_at(blocks, spawn, now, 0)
+    }
+
     /// Whether `owner`'s bullets of the Shots that arrived within [`FIRE_SPACING`] before
     /// `arrived` reach [`SHOTS_PER_SPACING`] (module docs).
     fn capped(&self, owner: EntityId, arrived: Instant) -> bool {
@@ -526,12 +573,7 @@ impl Sim {
         if !near {
             debug!(owner = %owner, "a shot's origin far from its owner; the owner's stands in");
         }
-        // Its shooter's yaw, or its flight's with 0xAE f14 (FACT `FUN_14078e3e0`).
-        let yaw = if projectile.faces_flight {
-            yaw_of(velocity)
-        } else {
-            player.rotation.yaw
-        };
+        let yaw = shot_yaw(projectile.faces_flight, player.rotation.yaw, velocity);
         Some(EntitySpawn {
             yaw: Some(yaw),
             velocity,
@@ -554,8 +596,8 @@ impl Sim {
         self.run_spawns_at(blocks, spawns, now, 0)
     }
 
-    /// Removes, each told gone, the bullets and ability entities `owner` cast: its leave
-    /// (module docs).
+    /// Removes, each told gone, the bullets and ability entities `owner` cast: its leave or a
+    /// mob's `!despawn` (module docs).
     pub(crate) fn drop_ability_entities_of(&mut self, owner: EntityId) -> Vec<Outgoing> {
         let theirs: Vec<EntityId> = self
             .ents
@@ -639,11 +681,15 @@ impl Sim {
             return Vec::new();
         };
         let elapsed = now.saturating_duration_since(spawned.born).as_secs_f32();
+        let swing = flight.swing.is_some();
+        // A mob's bullet hits players alone: once its mob is removed, `Sim::hostile` takes the
+        // chain for a player's.
+        let hits = |target: &Target| {
+            let player = ents.session.contains_key(&target.entity);
+            target.body.is_some() && if swing { player } else { target.hostile }
+        };
         let targets: Vec<Target> = if flight.hits_bodies() {
-            self.targets(caster, now)
-                .into_iter()
-                .filter(|target| target.hostile && target.body.is_some())
-                .collect()
+            self.targets(caster, now).into_iter().filter(hits).collect()
         } else {
             Vec::new()
         };
@@ -666,6 +712,13 @@ impl Sim {
             Flown::On | Flown::Expired => flight.at(elapsed.min(flight.life)),
         };
         let hit = flight.hit;
+        let last = match end {
+            Flown::Stopped(stop) if swing => Some(WorldEvent::BulletStopped {
+                bullet: id,
+                velocity: stop_velocity(&flight, elapsed, stop.rest),
+            }),
+            _ => None,
+        };
         // Written back before any spawn reads where it is.
         if let Some(stored) = self.ents.projectile.get_mut(&id) {
             *stored = flight;
@@ -685,6 +738,11 @@ impl Sim {
             }
             Flown::On | Flown::Fell(_) => None,
         };
+        // A mob's bullet is told its last velocity in the tick it stops (`Sim::mob_shot`).
+        if let Some(last) = last {
+            let told = self.ents.told.get(&id).map_or(&[][..], Vec::as_slice);
+            events.extend(self.to_told(told, &last));
+        }
         // A damage-only shot spawns no impact (module docs).
         if let Some(point) = impact_at.filter(|_| hit == ShotHit::Full) {
             events.extend(self.impact(&walk, yaw, point));
@@ -779,6 +837,21 @@ impl Sim {
             debug_assert!(false, "a dealer through an entity always answers");
             return Vec::new();
         };
+        // A mob's bullet hits as its mob's swing, on today's path, rolling nothing.
+        let swing = self
+            .ents
+            .projectile
+            .get(&entity)
+            .is_some_and(|flight| flight.swing.is_some());
+        let dealer = if swing {
+            Dealer {
+                kind: HitKind::Mob,
+                path: HitPath::Today,
+                ..dealer
+            }
+        } else {
+            dealer
+        };
         // A type-4 hit of a classless caster lands nothing at all, nor its f16 (module docs).
         let Some(dealt) = dealer.resolves(&hit.hit) else {
             debug!(caster = %caster, "an ability entity's type-4 hit without a class; nothing lands");
@@ -794,7 +867,8 @@ impl Sim {
         for target in targets {
             // A hit of damage type −1 is never applied; its f16 still goes on (module docs).
             if dealt.damage_type != NEVER_APPLIED {
-                let Some(landing) = self.land(target.entity, &blow, now, Rolls::Own) else {
+                let rolls = if swing { Rolls::Never } else { Rolls::Own };
+                let Some(landing) = self.land(target.entity, &blow, now, rolls) else {
                     continue;
                 };
                 events.extend(landing.events);
@@ -881,8 +955,10 @@ impl Sim {
             return Vec::new();
         }
         // What may carry its id + 1 as a source, a projectile's hits and a holder's birth effects,
-        // takes that id with its own, so that it names no entity (module docs).
-        let id = if prefab.projectile.is_some() || prefab.at_spawn.is_some() {
+        // takes that id with its own so that it names no entity (module docs); a mob's bullet
+        // never names it and takes one id (`Sim::mob_shot`).
+        let spare = prefab.projectile.is_some() || prefab.at_spawn.is_some();
+        let id = if spare && spawn.swing.is_none() {
             self.ids.next_with_spare()
         } else {
             self.ids.next()
@@ -890,9 +966,10 @@ impl Sim {
         let team = spawn.team.unwrap_or_else(|| self.ents.team(spawn.caster));
         let inherited = spawn.inherit.as_ref().and_then(|listed| {
             let stats = self.combat_stats(spawn.caster)?;
+            let whole = prefab.stats.is_none();
             Some(InheritedStats {
                 values: Box::new(std::array::from_fn(|stat| stats.stat(stat))),
-                listed: listed.clone(),
+                listed: if whole { Vec::new() } else { listed.clone() },
             })
         });
         let told: Vec<SessionId> = self.players.keys().copied().collect();
@@ -911,7 +988,8 @@ impl Sim {
             ShotHit::Full => self.birth_effects(id, spawn.caster, prefab, now),
             ShotHit::DamageOnly => (Vec::new(), Vec::new()),
         };
-        let event = match spawn.draw {
+        let draw = spawn.draw.or(spawn.swing.map(|_| bullet_number(id)));
+        let event = match draw {
             Some(draw) => WorldEvent::BulletFired {
                 bullet: id,
                 owner: spawn.caster,
@@ -1039,13 +1117,40 @@ impl Sim {
             entity: id,
             position: gone.at,
         };
-        gone.told
-            .iter()
+        self.to_told(&gone.told, &event)
+    }
+
+    /// `event` to the players of `told`, those told of an entity's birth, who are still present.
+    fn to_told(&self, told: &[SessionId], event: &WorldEvent) -> Vec<Outgoing> {
+        told.iter()
             .copied()
             .filter(|&session| self.players.contains_key(&session))
             .map(|to| Outgoing::new(to, event.clone()))
             .collect()
     }
+}
+
+/// A mob's bullet's field 7, a number of its own for the bullet `id`, below 2^63 as the official
+/// ones were (OBSERVED: one per bullet, docs/research/s8-mob-attacks.md section 8.2; ours the
+/// number). No client predicts a mob's bullet, so it re-keys nothing.
+fn bullet_number(id: EntityId) -> u64 {
+    id.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1
+}
+
+/// The velocity along `flight`'s way that takes it from where it is `elapsed` seconds after its
+/// birth to `rest` within a tick, at most its own (OBSERVED: a mob's bullet's in its hit's frame,
+/// docs/research/s8-mob-attacks.md section 8.2; ours the cap).
+fn stop_velocity(flight: &Flight, elapsed: f32, rest: [f32; 3]) -> [f32; 3] {
+    let here = flight.at(elapsed);
+    let square: f32 = flight.velocity.iter().map(|axis| axis * axis).sum();
+    if square <= f32::EPSILON {
+        return [0.0; 3];
+    }
+    let along: f32 = (0..3)
+        .map(|axis| flight.velocity[axis] * (rest[axis] - here[axis]))
+        .sum();
+    let share = (along / square / crate::mobs::TICK.as_secs_f32()).clamp(0.0, 1.0);
+    flight.velocity.map(|axis| axis * share)
 }
 
 /// The id after `id`, drawn with it and given to nothing (`EntityIds::next_with_spare`): the
@@ -1103,6 +1208,16 @@ fn first_touch(gap: impl Fn(f32) -> f32) -> Option<f32> {
 /// The yaw of `velocity` (0 faces +z, growing towards +x), as [`crate::mobs::yaw_to`]'s.
 fn yaw_of(velocity: [f32; 3]) -> f32 {
     velocity[0].atan2(velocity[2])
+}
+
+/// The yaw a shot's bullet leaving at `velocity` faces: its shooter's `facing`, or its flight's
+/// when it `faces_flight` (0xAE f14, FACT `FUN_14078e3e0`).
+fn shot_yaw(faces_flight: bool, facing: f32, velocity: [f32; 3]) -> f32 {
+    if faces_flight {
+        yaw_of(velocity)
+    } else {
+        facing
+    }
 }
 
 #[cfg(test)]

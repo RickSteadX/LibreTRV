@@ -2171,7 +2171,7 @@ impl Registry {
 
     /// troved's tick, every [`crate::mobs::TICK`]: in every loaded world, each mob thinks and its
     /// players are told what it does, the dead mobs whose time is up go away, the mobs' swings
-    /// land on players, the players' bullets and ability entities fly, hit and go
+    /// land on players, the bullets and ability entities fly, hit and go
     /// ([`crate::ability_entities`]), hurt players heal and worn blocks regrow, and last the
     /// players' interactions retry their queues, the shots they let through firing their
     /// bullets, and their cooldowns tick ([`crate::abilities`]; the table at the top of

@@ -26,7 +26,7 @@
 //! [`TACTIC_PERIOD`], and shoots on its way every [`Ranged::period`]. The client moves a creature
 //! along its facing (FACT), so a moving shooter faces its way and tells its pace, and it holds its
 //! course for `engage` after the chase begins so the client turns its model to the target. Its
-//! bullet is the instance's, checked a tick ahead, and its hit lands as a swing's.
+//! bullet is an ability entity of its shooter's prefab, its hit the mob's swing (`Sim::mob_shot`).
 //!
 //! An effect's mods go into the mob's modifier sheet ([`sheet`]). Their MovementSpeed scales its
 //! speed: a snare slows it, and a factor of 0 roots it where it stands, told once. A stun also
@@ -44,8 +44,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    Behaviour, BlockAttacks, DamageInfo, PROJECTILE_COMPONENT, Prefab, Prefabs, SHOOTER_COMPONENT,
-    Sequence,
+    Behaviour, BlockAttacks, DamageInfo, PROJECTILE_COMPONENT, Prefab, Prefabs, Projectile,
+    SHOOTER_COMPONENT, Sequence, Shooter, TRANSFORM_COMPONENT,
 };
 
 use crate::ability_entities::sweep::Body;
@@ -116,7 +116,7 @@ pub const TACTIC_PERIOD: Duration = Duration::from_secs(6);
 pub const CIRCLE_DECAY: f32 = 0.7;
 
 /// How a mob attacks.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MobAttack {
     /// It runs at its target and swings at it within its reach ([`MobSeed::reach`]; module docs).
     Melee,
@@ -125,7 +125,7 @@ pub enum MobAttack {
 }
 
 /// What a shooting mob's attack takes (module docs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ranged {
     /// It shoots at a target this near (3D), and chases one farther away, in blocks (FACT: the
     /// `shootattack` state's +0x180, `shooterBasic` field 1; the firefly's 12).
@@ -146,9 +146,13 @@ pub struct Ranged {
     /// The bullet's speed, in blocks per second: its ability's shooter's, 0xBA s1 f0 (FACT, the
     /// install: the firefly's 45; OBSERVED, each of its bullets in S1).
     pub speed: f32,
-    /// How long a bullet flies at most (FACT: the client removes a projectile its lifetime plus 1 s
-    /// after its spawn, and the firefly's bullets get a lifetime of 1 s).
-    pub flight: Duration,
+    /// The bullet's prefab: its ability's shooter's first, 0xBA s1 f8 (FACT, the install: the
+    /// firefly's `abilities/npc/firefly_shoot_bullet`).
+    pub bullet: Arc<str>,
+    /// How long a bullet flies at most, in seconds: its ability's shooter's life, 0xBA s1 f1 (FACT,
+    /// the install: the firefly's 1 s; the client removes it 1 s later as a fallback,
+    /// `FUN_140787340`).
+    pub life: f32,
     /// Its walking slow in a fight: round its target or away from it, it walks at
     /// its AI's chase speed times this (OBSERVED: the firefly's ×0.4, 2.72 blocks/s, where its
     /// activation's and a give-up's slow is ×0.3).
@@ -176,9 +180,31 @@ pub struct ShooterBasic {
     pub back_away: f32,
 }
 
-/// The firefly's bullet speed, 0xBA s1 f0 of `abilities/npc/firefly_shoot` (FACT, the install),
-/// for content of no install: tests and troved's placeholder, as [`ShooterBasic::FIREFLY`].
-pub const FIREFLY_SHOT_SPEED: f32 = 45.0;
+/// The firefly's shooter, 0xBA s1 of `abilities/npc/firefly_shoot` (FACT, the install: 45
+/// blocks/s, a life of 1 s, [`firefly_bullet`]), for content of no install: tests and troved's
+/// placeholder, as [`ShooterBasic::FIREFLY`].
+#[must_use]
+pub fn firefly_shooter() -> Shooter {
+    Shooter {
+        speed: 45.0,
+        life: 1.0,
+        bullets: vec![firefly_bullet().path],
+        ..Shooter::default()
+    }
+}
+
+/// The firefly's bullet, `abilities/npc/firefly_shoot_bullet` (FACT, the install: its 0xAE's
+/// mask 0x40F, group 0x40, life 10, pierce 0 and no area; gravity 0), as [`firefly_shooter`].
+#[must_use]
+pub fn firefly_bullet() -> Prefab {
+    Prefab {
+        path: "abilities/npc/firefly_shoot_bullet".to_owned(),
+        components: vec![TRANSFORM_COMPONENT, PROJECTILE_COMPONENT],
+        projectile: Some(Projectile::default()),
+        gravity: Some(0.0),
+        ..Prefab::default()
+    }
+}
 
 impl ShooterBasic {
     /// The firefly's (FACT, its prefab: 8, 12, 10.0 and 0.2), for content of no install.
@@ -202,23 +228,27 @@ impl ShooterBasic {
 }
 
 impl Ranged {
-    /// A mob that fires `shot` with its prefab's `shooterBasic` numbers, its bullet flying at
-    /// `speed`.
+    /// A mob that fires `shot` with its prefab's `shooterBasic` numbers, its ability's
+    /// `shooter`'s first bullet flying at its speed for its life; `None` unless it has a bullet,
+    /// the speed is finite and above 0 and the life a `Duration` above 0.
     #[must_use]
-    pub fn of(shot: &Shot, shooter: &ShooterBasic, speed: f32) -> Self {
-        Self {
-            range: shooter.range,
-            keep_away: shooter.keep_away,
-            back_away: shooter.back_away,
-            give_up: Duration::from_secs_f64(shooter.give_up.max(0.0)),
+    pub fn of(shot: &Shot, basic: &ShooterBasic, shooter: &Shooter) -> Option<Self> {
+        let life = Duration::try_from_secs_f32(shooter.life).ok()?;
+        let bullet = Arc::from(shooter.bullets.first()?.as_str());
+        (shooter.speed.is_finite() && shooter.speed > 0.0 && !life.is_zero()).then(|| Self {
+            range: basic.range,
+            keep_away: basic.keep_away,
+            back_away: basic.back_away,
+            give_up: Duration::from_secs_f64(basic.give_up.max(0.0)),
             period: Duration::from_millis(shot.period_ms),
             wind_up: Duration::from_millis(shot.wind_up_ms),
-            speed,
-            flight: Duration::from_millis(shot.lifetime_ms) + Duration::from_secs(1),
+            speed: shooter.speed,
+            bullet,
+            life: shooter.life,
             walk_slow: shot.walk_slow,
             cast: Duration::from_millis(shot.cast_ms),
             cast_slow: shot.cast_slow,
-        }
+        })
     }
 }
 
@@ -227,7 +257,7 @@ impl Ranged {
 pub(crate) fn firefly_attack() -> Ranged {
     let firefly = Data::builtin().named("firefly").unwrap();
     let shot = firefly.shot.as_ref().unwrap();
-    Ranged::of(shot, &ShooterBasic::FIREFLY, FIREFLY_SHOT_SPEED)
+    Ranged::of(shot, &ShooterBasic::FIREFLY, &firefly_shooter()).unwrap()
 }
 
 /// What kind of mob [`crate::Registry::spawn_mobs`] brings into being.
@@ -380,10 +410,11 @@ impl MobKind {
 
     /// The kind of `mob` born from `prefab`: its attack, from afar ([`Ranged::of`]) when the data
     /// gives it a shot, its prefab's behaviour is `shooterBasic` and its ability's shooter a speed,
-    /// else in melee; its box and gravity ([`MOB_BOUNDS`] and [`MOB_GRAVITY`] where the prefab has
-    /// no bounds or transform; a transform without f3 gives the schema's −10, as the client reads
-    /// it); its `meleeBasic` reach, the prefab itself and, for a prefab of more than one ability
-    /// sequence, a boss's moves ([`BossMove`]).
+    /// a life and a first bullet with a projectile, else in melee; its box and gravity
+    /// ([`MOB_BOUNDS`] and [`MOB_GRAVITY`] where the prefab has no bounds or transform; a transform
+    /// without f3 gives the schema's −10, as the client reads it); its `meleeBasic` reach, the
+    /// prefab itself and, for a prefab of more than one ability sequence, a boss's moves
+    /// ([`BossMove`]).
     #[must_use]
     pub fn of(
         mob: &crate::data::Mob,
@@ -401,21 +432,22 @@ impl MobKind {
         } else {
             Vec::new()
         };
-        let speed = prefabs
+        let shooter = prefabs
             .get(&mob.ability)
             .and_then(|ability| ability.shooter.as_ref())
-            .map(|shooter| shooter.speed)
-            .filter(|speed| speed.is_finite() && *speed > 0.0);
-        let attack = match (
+            .filter(|shooter| {
+                let bullet = shooter.bullets.first().and_then(|path| prefabs.get(path));
+                bullet.is_some_and(|bullet| bullet.projectile.is_some())
+            });
+        let ranged = match (
             mob.shot.as_ref(),
             behaviour.and_then(ShooterBasic::of),
-            speed,
+            shooter,
         ) {
-            (Some(shot), Some(shooter), Some(speed)) => {
-                MobAttack::Ranged(Ranged::of(shot, &shooter, speed))
-            }
-            _ => MobAttack::Melee,
+            (Some(shot), Some(basic), Some(shooter)) => Ranged::of(shot, &basic, shooter),
+            _ => None,
         };
+        let attack = ranged.map_or(MobAttack::Melee, MobAttack::Ranged);
         Self {
             attack,
             bounds: prefab.bounds.unwrap_or(MOB_BOUNDS),
@@ -573,7 +605,7 @@ impl MobSeed {
     pub fn with_kind(self, kind: &MobKind) -> Self {
         let mut seed = self
             .with_body(kind.bounds, kind.gravity)
-            .with_attack(kind.attack);
+            .with_attack(kind.attack.clone());
         seed.prefab = Some(Arc::clone(&kind.prefab));
         seed.reach = kind.reach;
         seed.moves = kind.moves.iter().take(MAX_BOSS_MOVES).copied().collect();
@@ -711,12 +743,8 @@ pub(crate) enum Act {
     /// A shooting mob's shot slows it (`Some` slow) or stops slowing it (`None`); `walking` says
     /// whether its walking slow is on beside it ([`Act::Pace`]).
     Cast { slow: Option<f32>, walking: bool },
-    /// A shooting mob's bullet leaves it from `from` at `velocity`, towards `target`.
-    Shoot {
-        target: EntityId,
-        from: [f32; 3],
-        velocity: [f32; 3],
-    },
+    /// A shooting mob's bullet leaves it from `from` at `velocity`.
+    Shoot { from: [f32; 3], velocity: [f32; 3] },
     /// Its swing lands on the player entity `target`, with `power` times its swing's damage (1
     /// but for a boss's moves).
     Hit { target: EntityId, power: f32 },
@@ -859,7 +887,7 @@ impl Brain {
             swing: None,
             engaged: now,
             place: None,
-            attack: seed.attack,
+            attack: seed.attack.clone(),
             tactic: Tactic::Stand,
             tactic_until: now,
             circle_weight: 1.0,
@@ -934,8 +962,8 @@ impl Brain {
     }
 
     /// How it attacks.
-    pub(crate) fn attack(&self) -> MobAttack {
-        self.attack
+    pub(crate) fn attack(&self) -> &MobAttack {
+        &self.attack
     }
 
     /// Its velocity (zero while it stands).
@@ -978,7 +1006,7 @@ impl Brain {
     /// its walking slow while it walks, and a shot's slow while one lasts; `None` for any other
     /// mob. What a player who comes later must be told.
     pub(crate) fn shown_slows(&self) -> Option<(Option<f32>, Option<f32>)> {
-        let MobAttack::Ranged(ranged) = self.attack else {
+        let MobAttack::Ranged(ranged) = &self.attack else {
             return None;
         };
         matches!(self.state, State::Chase { .. }).then(|| {
@@ -1308,7 +1336,7 @@ impl Brain {
             .iter()
             .find(|(entity, _)| *entity == target)
             .map(|(_, at)| *at);
-        let give_up = match self.attack {
+        let give_up = match &self.attack {
             MobAttack::Melee => self.ai.give_up,
             MobAttack::Ranged(ranged) => ranged.give_up,
         };
@@ -1340,8 +1368,9 @@ impl Brain {
             self.head_for(now, here, self.home, self.ai.walk_speed, acts);
             return;
         };
-        if let MobAttack::Ranged(ranged) = self.attack {
-            self.shoot(now, here, at, target, ranged, players, acts);
+        if let MobAttack::Ranged(ranged) = &self.attack {
+            let ranged = ranged.clone();
+            self.shoot(now, here, at, target, &ranged, players, acts);
             return;
         }
         if let Some((lands, on)) = self.swing
@@ -1410,7 +1439,7 @@ impl Brain {
         here: [f32; 3],
         at: [f32; 3],
         target: EntityId,
-        ranged: Ranged,
+        ranged: &Ranged,
         players: &[(EntityId, [f32; 3])],
         acts: &mut Vec<Act>,
     ) {
@@ -1425,11 +1454,7 @@ impl Brain {
                 let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt();
                 if length > f32::EPSILON {
                     let velocity = way.map(|axis| axis / length * ranged.speed);
-                    acts.push(Act::Shoot {
-                        target: on,
-                        from,
-                        velocity,
-                    });
+                    acts.push(Act::Shoot { from, velocity });
                 }
             }
         }
@@ -1529,7 +1554,7 @@ impl Brain {
 
     /// A shooting mob's pick of its tactic (FACT, `FUN_14061e570`; module docs), which holds
     /// [`TACTIC_PERIOD`].
-    fn pick_tactic(&mut self, now: Instant, away: f32, ranged: Ranged) {
+    fn pick_tactic(&mut self, now: Instant, away: f32, ranged: &Ranged) {
         self.tactic_until = now + TACTIC_PERIOD;
         if away < ranged.keep_away && self.unit() < ranged.back_away {
             self.tactic = Tactic::BackAway;

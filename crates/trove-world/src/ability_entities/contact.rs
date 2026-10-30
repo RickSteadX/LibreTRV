@@ -26,8 +26,8 @@
 //!
 //! Left out: heals (0xAE f17, the chloromancer's class step); bounce (f11 to f13, 0 in all 484
 //! ability prefabs); f19 (−1 in 483 of 484, and iceshards' 1 names a 0x0C f2 no shot spawn
-//! carries); the wear of a projectile no player's chain owns (the manager's actor 0, E10's
-//! firefly bullets).
+//! carries); the wear of a projectile no player's chain owns (the manager's actor 0, a mob's
+//! bullets).
 
 use std::time::Instant;
 
@@ -180,7 +180,7 @@ impl Sim {
             .bodies
             .extend(area.iter().map(|hit| hit.entity));
         let hits: Vec<Target> = std::iter::once(target).chain(area).collect();
-        let parameters = landed(walk.projectile, flight.hit);
+        let parameters = landed(walk.projectile, flight);
         let who = (walk.id, walk.caster, spare_of(walk.id));
         let events = self.hit_targets(walk.blocks, who, (&hits, &parameters), walk.now, walk.depth);
         if pierces && flight.touched.bodies.len() <= MAX_PIERCED {
@@ -272,11 +272,16 @@ fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Targe
         .collect()
 }
 
-/// The hit a contact lands of `projectile` for a shot of `hit` (module docs).
-fn landed(projectile: &Projectile, hit: ShotHit) -> DamageParameters {
-    match hit {
-        ShotHit::Full => projectile.hit.clone(),
+/// The hit a contact of `flight` lands of `projectile` (module docs), a mob's bullet's its swing.
+fn landed(projectile: &Projectile, flight: &Flight) -> DamageParameters {
+    let hit = flight.swing.unwrap_or(projectile.hit.hit);
+    match flight.hit {
+        ShotHit::Full => DamageParameters {
+            hit,
+            ..projectile.hit.clone()
+        },
         ShotHit::DamageOnly => DamageParameters {
+            hit,
             on_hit: String::new(),
             ..projectile.hit.clone()
         },

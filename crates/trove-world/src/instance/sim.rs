@@ -1,10 +1,11 @@
 //! What an instance's hit and effects cascade reads and writes (docs/ecs-plan.md step E5): its
 //! entity ids and dice, its content, the zone level and the spawn a hit reads, the PvP and deaths
-//! switches, and today's holdings, its players, mob bullets, effects, entity stores and the
+//! switches, and today's holdings, its players, effects, entity stores and the
 //! chests broken since the registry last dropped their loot ([`Sim::broken`]). A player is its
 //! entry in the player store, keyed by session, plus its entity's stores (`entities.rs`):
 //! [`Sim::add_player`] and [`Sim::take_player`] alone add and take one; [`Sim::player_of`] and
-//! [`Sim::health`] read both, and [`Sim::at`], [`Sim::yaw`] and [`Sim::combat_stats`] any kind.
+//! [`Sim::health`] read both, and [`Sim::at`], [`Sim::yaw`], [`Sim::scale_of`] and
+//! [`Sim::combat_stats`] any kind.
 //!
 //! The cascade's methods are [`Sim`]'s, in the modules they belong to: the hits' in `hits`, the
 //! effects' in [`crate::effects`], the ability entities' in [`crate::ability_entities`] and the
@@ -15,8 +16,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{Broken, Bullet, Health, Instance, Player, Vitals};
-use crate::ability_entities::EntitySpawn;
+use super::{Broken, Health, Instance, Player, Vitals};
+use crate::abilities::Release;
 use crate::combat::{CombatStats, Dice};
 use crate::content::WorldContent;
 use crate::effects::EffectStore;
@@ -49,13 +50,11 @@ pub(crate) struct Sim {
     pub(crate) deaths: bool,
     /// Its players, in session order: the player store (module docs).
     pub(crate) players: BTreeMap<SessionId, Player>,
-    /// The shooting mobs' bullets in flight (crate::mobs).
-    pub(super) bullets: Vec<Bullet>,
     /// The effects its players, mobs and ability entities hold ([`crate::effects`]).
     pub(crate) effects: EffectStore,
-    /// Its entities' component stores (`entities.rs`): its players' bullets and the ability
-    /// entities in it ([`crate::ability_entities`]), its mobs, the dead ones not yet gone among
-    /// them ([`crate::mobs`]), its players' entities and their allies ([`crate::allies`]).
+    /// Its entities' component stores (`entities.rs`): its bullets and the ability entities in
+    /// it ([`crate::ability_entities`]), its mobs, the dead ones not yet gone among them
+    /// ([`crate::mobs`]), its players' entities and their allies ([`crate::allies`]).
     pub(crate) ents: Entities,
     /// The damaged blocks, which the block tool and a projectile's block contacts wear
     /// ([`crate::wear`]).
@@ -85,7 +84,6 @@ impl Sim {
             pvp,
             deaths: true,
             players: BTreeMap::new(),
-            bullets: Vec::new(),
             effects: EffectStore::new(),
             ents: Entities::default(),
             wear: BlockWear::default(),
@@ -142,6 +140,16 @@ impl Sim {
         let place = self.ents.place.get(&id)?;
         let ally = self.ents.ally.get(&id);
         Some(ally.map_or(place.at, |follow| follow.at(place.at, now)))
+    }
+
+    /// The scale `id` is drawn at, 0x2E f4, which a summon hands on: a player's from tuning.yaml
+    /// ([`crate::data::Data::player_scale`]), 1 for any other (ours, until a mob summons).
+    pub(crate) fn scale_of(&self, id: EntityId) -> f32 {
+        if self.player_of(id).is_some() {
+            self.content.data.player_scale()
+        } else {
+            1.0
+        }
     }
 
     /// Which way `id` faces, when it does.
@@ -212,7 +220,7 @@ impl Sim {
 
 impl Instance {
     /// The sim, with the world's blocks borrowed beside it ([`Blocks::new`]).
-    pub(super) fn sim_and_blocks(&mut self) -> (&mut Sim, Blocks<'_>) {
+    pub(crate) fn sim_and_blocks(&mut self) -> (&mut Sim, Blocks<'_>) {
         let blocks = Blocks::new(
             &self.config.bounds,
             &*self.generator,
@@ -229,16 +237,10 @@ impl Instance {
         sim.fire(&blocks, fire, now)
     }
 
-    /// Spawns the one ability entity `spawn` sets at `now` (crate::ability_entities; step 9's
-    /// summon): what the players are told of its birth, of what its birth applied and spawned, and
-    /// of what its first sweep hits.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a summon's icicle, docs/abilities-plan.md step 9")
-    )]
-    pub(crate) fn spawn_entity(&mut self, spawn: EntitySpawn, now: Instant) -> Vec<Outgoing> {
+    /// [`Sim::summon`] over the world's blocks.
+    pub(crate) fn summon(&mut self, release: Release, now: Instant) -> Vec<Outgoing> {
         let (sim, blocks) = self.sim_and_blocks();
-        sim.spawn_at(&blocks, spawn, now, 0)
+        sim.summon(&blocks, release, now)
     }
 
     /// [`Sim::run_spawns`] over the world's blocks.

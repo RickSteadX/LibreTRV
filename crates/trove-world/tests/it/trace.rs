@@ -40,7 +40,7 @@ const SHIELD: &str = "abilities/trace/shield";
 
 /// The kinds a line shows in full: they hold only ids, places, times, made-up prefabs and health.
 const SHOWN: &str = "Joined PlayerSpawned PlayerDespawned PlayerMoved MobSpawned MobActivated \
-    MobMoved MobPosition MobVelocity MobShot BulletStopped BulletGone MobPace MobCast MobTurned \
+    MobMoved MobPosition MobVelocity BulletStopped MobPace MobCast MobTurned \
     MobState MobAttack MobHealed MobHealth MobHit MobRemoved PlayerHurt HealthRegenerated \
     PlayerDied Knockout RespawnAllowed PlayerRespawned PropSpawned PropHit PropRemoved \
     EffectAdded EffectRefreshed EffectRemoved NothingDealt MobAiFlags BulletFired \
@@ -450,7 +450,8 @@ fn compare(lines: &[String]) {
     panic!("the trace differs at line {n}\n  baseline: {a}\n  now:      {b}");
 }
 
-/// The fixture content, the made-up shooter and prefabs, and the chest's prefab (MaxHealth 3).
+/// The fixture content, the made-up shooter and prefabs, the firefly's bullet and the chest's
+/// prefab (MaxHealth 3).
 fn content() -> Arc<WorldContent> {
     let base = crate::common::content();
     let chest = Prefab {
@@ -460,7 +461,8 @@ fn content() -> Arc<WorldContent> {
     };
     let sphere = Some(MeleeShape::Sphere { radius: 0.25 });
     let bullet = projectile(BULLET, sphere, hit(100, BURN), 0.0);
-    // It falls at 24 blocks/s²; where it lands its impact is the blast, with two caster stats.
+    // It falls at 24 blocks/s²; where it lands its impact is the blast, which takes the caster's
+    // whole sheet (it holds no 0x0E) though the spawner names two stats.
     let mut icicle = projectile(ICICLE, None, hit(0, ""), -24.0);
     icicle.spawner = Some(Spawner {
         prefab: BLAST.into(),
@@ -518,6 +520,7 @@ fn content() -> Arc<WorldContent> {
         effect(BURN, 0x138, 2.0, EffectDetail::Damage(Box::new(dot))),
         effect(SHIELD, 0x106, 5.0, EffectDetail::Shield { stats, shield }),
         effect(DROP, 0x11A, f32::MIN, EffectDetail::Spawn(drop)),
+        trove_world::mobs::firefly_bullet(),
     ]);
     let shooter = Shooter {
         speed: 30.0,

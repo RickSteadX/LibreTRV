@@ -30,7 +30,7 @@
 //! Whether a dead mob keeps its body is UNKNOWN; troved's has none.
 //!
 //! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; the
-//! convex sweep of 0xAE f22 and f23 (the NPCs' bullets, E10); bounce (f11 to f13, 0 in every
+//! convex sweep of 0xAE f22 and f23 (off for the firefly's bullet); bounce (f11 to f13, 0 in every
 //! ability prefab); lag compensation (the owner's +0x230, unread, and troved measures no
 //! latency).
 

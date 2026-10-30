@@ -878,7 +878,7 @@ pub enum ActionArg {
         seconds: f32,
     },
     /// Use a class ability once: without PATH the bar's class ability, struck at once; with
-    /// PATH the inputs a real client sends for that ability of its bar.
+    /// PATH the inputs a real client sends for that ability of its bar, refused when locked.
     Ability {
         /// The ability's prefab path, as its bar names it (abilities/icemage/...).
         #[arg(value_name = "PATH", value_parser = quiet::<PrefabPath>())]

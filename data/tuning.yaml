@@ -37,7 +37,6 @@ ai:
   place_reached: 0.3          # a chaser this near its place there stops; ours
   muzzle_height: 0.669        # a bullet leaves this far above the shooter's feet; OBSERVED, s8-mob-attacks 3
   aim_height: 0.55            # and is aimed this far above the target's; ours: about a player's middle
-  bullet_reach: 0.8           # a bullet's path this near the target's middle hits it; ours
   engage_ms: 250              # a shooter holds its course this long into a chase; ours: the official 81
   birth_rise: 64.0            # most a birth is lifted out of the blocks; ours: Coliseum spots lay 53 under
   birth_drop: 16.0            # most a birth is set down onto the ground under it; ours
@@ -81,9 +80,11 @@ combat:
   regen_period_ms: 1054       # every this long; OBSERVED
   respawn_delay_ms: 3000      # a dead player may respawn this long after its death; ours
 
-# troved's base stats of a player without a base-stats file (the file wins), by stat index; the
-# stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at 1, the rest 0; FACT).
+# A player's scale, and troved's base stats of a player without a base-stats file (the file wins),
+# by stat index; the stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at
+# 1, the rest 0; FACT).
 player:
+  scale: 0.5                  # the client draws it at this size (0x2E field 4); OBSERVED: every player of the goldens but one (0.75)
   base_stats:
     0: 100.0                  # PhysicalDamage; ours, player-build.md section 3
     1: 100.0                  # SpellDamage; ours

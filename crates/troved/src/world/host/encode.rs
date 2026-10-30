@@ -24,7 +24,6 @@
 //! their messages are unknown until S7c (docs/flows.md section 8).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
@@ -297,9 +296,7 @@ impl WorldHost {
     /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]) | world, reliable | OBSERVED (section 4.1) |
     /// | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1); the states FACT and OBSERVED (`mob_locomotion`) |
     /// | `MobPosition` | the transform with position, velocity and facing ([`protocol::mob_position`]) | world, lossy | OBSERVED |
-    /// | `MobShot` | the bullet's form-A `WORLD_SPAWN_ENTITY` with the shooter in field 6 ([`protocol::bullet_spawn`]): its prefab and lifetime the data's shot (data/mobs.yaml, `trove_world::data::Shot`), the world's time from its clock ([`WorldHost::world_time`]), facing its way | world, reliable | OBSERVED form (every mob bullet of S1, s8-mob-attacks section 8.2) |
-    /// | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets) |
-    /// | `BulletGone` | `WORLD_ENTITY_POSITION` with the bullet's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (the bullet that hit, removed in the next frame, 5 of 5) |
+    /// | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick, at most its speed | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets); ours the cap |
     /// | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
     /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics INFERRED |
     /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's | world, reliable | OBSERVED (each of the firefly's shots in S1) |
@@ -338,9 +335,9 @@ impl WorldHost {
     /// | `EffectStatsChanged`, `MobSheetChanged` | `WORLD_ENTITY_UPDATE` with the 0x0E delta: a player's with the effect's entries in the effect form, its source in f4 ([`protocol::stats_update_sourced`]); a mob's sheet's ([`protocol::modifiers_update`]), the event's count | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6) |
     /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), in an update of its own, where the official server put it in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1); its own update ours |
     /// | `NothingDealt` | `OnDamageDealt (target, 0)` alone ([`protocol::nothing_dealt`]), to the attacker's own client | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.8) |
-    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1) |
-    /// | `AbilityEntitySpawned` | its form-A spawn, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model yet (step 9) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7) |
-    /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7) |
+    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds; a mob's with team 2 and a number of its own | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2) |
+    /// | `AbilityEntitySpawned` | its form-A spawn, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7) |
+    /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2) |
     pub(super) fn encode(
         &self,
         event: &WorldEvent,
@@ -527,37 +524,8 @@ impl WorldHost {
                 protocol::mob_position(mob.0, *position, *velocity, *yaw),
                 Via::World(Delivery::Lossy),
             ),
-            // A bullet carries the world's time; the data's roster names its prefab and lifetime.
-            WorldEvent::MobShot {
-                mob,
-                kind,
-                bullet,
-                position,
-                velocity,
-            } => data
-                .named(kind)
-                .and_then(|known| known.shot.as_ref())
-                .map_or_else(Vec::new, |shot| {
-                    let yaw = velocity[0].atan2(velocity[2]);
-                    one(
-                        protocol::bullet_spawn(
-                            bullet.0,
-                            mob.0,
-                            &shot.bullet,
-                            *position,
-                            *velocity,
-                            yaw,
-                            self.world_time(to),
-                            Duration::from_millis(shot.lifetime_ms),
-                        ),
-                        world,
-                    )
-                }),
             WorldEvent::BulletStopped { bullet, velocity } => {
                 one(protocol::set_velocity(bullet.0, *velocity), world)
-            }
-            WorldEvent::BulletGone { bullet, position } => {
-                one(protocol::object_despawn(bullet.0, *position), world)
             }
             WorldEvent::MobVelocity { mob, velocity } => {
                 one(protocol::set_velocity(mob.0, *velocity), world)
@@ -1449,9 +1417,10 @@ impl WorldHost {
     }
 
     /// The birth of the ability entity `view`, as `to` is told it, in one frame
-    /// ([`protocol::ability_entity_spawn`]): its stats inherited whole, or only those its spawner
-    /// lists, and the effects it holds from its birth. No model yet: the icicle's comes from its
-    /// caster's look (docs/abilities-plan.md step 9). `None`, logged, when it cannot be built.
+    /// ([`protocol::ability_entity_spawn`]): its stats inherited whole when its prefab holds no
+    /// 0x0E, else the listed ones, and the effects it holds from its birth. No model of its own:
+    /// the prefab's shows, and the icicle's override from its caster's look waits for step 10's
+    /// rig (docs/abilities-plan.md). `None`, logged, when it cannot be built.
     fn ability_entity_birth(
         &self,
         view: &AbilityEntityView,
@@ -1517,11 +1486,15 @@ impl WorldHost {
             start: at(effect.start),
             next_tick: effect.next_tick.map(at),
             transient: effect.transient,
-            caster: Some(protocol::Allegiance {
-                caster: effect.caster.0,
-                team: effect.team,
-                origin: effect.from.0,
-            }),
+            // Only with a non-zero caster, team or origin (FACT `FUN_1406c20d0`): a worn item's
+            // with 0x12A f1 false has none.
+            caster: (effect.caster.0 != 0 || effect.team != 0 || effect.from.0 != 0).then_some(
+                protocol::Allegiance {
+                    caster: effect.caster.0,
+                    team: effect.team,
+                    origin: effect.from.0,
+                },
+            ),
         }
     }
 }

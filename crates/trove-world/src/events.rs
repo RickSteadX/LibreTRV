@@ -23,9 +23,9 @@
 //! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob | every player present, the spawner included |
 //! | mobs activated ([`crate::Registry::activate_mobs`]) | [`WorldEvent::MobActivated`] per mob | the players told of their births who are still present |
 //! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`], a fighting shooter's [`WorldEvent::MobPace`] and [`WorldEvent::MobCast`], and [`WorldEvent::MobHealth`] where it moved, is not idle, has its slows on or is hurt | that player |
-//! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::MobRemoved`] per mob | every player present |
+//! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::AbilityEntityGone`] per entity they cast, then [`WorldEvent::MobRemoved`] per mob | the players told of the entity's birth who are still present; every player present |
 //! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit | every player present, the attacker included |
-//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) and the bullets ([`WorldEvent::MobShot`], [`WorldEvent::BulletGone`]) in mob order, [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing or bullet that lands, then [`WorldEvent::BulletStopped`] per bullet that stops | every player present |
+//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) in mob order, then per bullet they shoot [`WorldEvent::BulletFired`] and what its first sweep tells (the row "a shot fired"), [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
 //! | the tick: ability entities, after the mobs and before health and wear ([`crate::ability_entities`]) | the births of the spawns the damage over time's hits asked for, then each entity's part in id order, an entity born at this tick doing nothing until the next (the rows on ability entities below) | as below |
 //! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
 //! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
@@ -61,11 +61,11 @@
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
 //! | a stun's start and end on a mob ([`crate::effects`]); a later arrival's show of a stunned mob | [`WorldEvent::MobAiFlags`], beside the stun's [`WorldEvent::EffectAdded`] and [`WorldEvent::MobSheetChanged`] | every player present; the arrival |
 //! | an effect hit's landing ([`crate::effects`]): at the tick, after the effects' ends, a damage over time's ticks and end hits; at an apply, the start hits of the damage over time it adds; at the first of the two, a class switch's end hits; at both, the start hits of the effects their f16 adds | [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] in the effect form, or [`WorldEvent::NothingDealt`]; [`WorldEvent::ExperienceGained`] for a kill; the effects their f16 applies; at the tick the births of the spawns their f16 asks for come after the mobs' events ([`WorldEvent::AbilityEntitySpawned`], the row "the tick: ability entities"), at an apply as its caller makes them (the rows below) | as for a strike |
-//! | a player's shot fired ([`crate::ability_entities`]): each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits, block contacts and a fall below y −10, below) | every player present, the owner included |
+//! | a shot fired ([`crate::ability_entities`]): a player's, each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]); a mob's, at the tick (above) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits, block contacts and a fall below y −10, below) | every player present (a player's shot: the owner included) |
 //! | an ability entity's birth (a 0x11A's spawn: a self-cast's effects', a hit's effect's, a damage over time's hit's at the tick, a birth effect's; a projectile's impact; a summon) | [`WorldEvent::AbilityEntitySpawned`] with the effects it holds from its birth, then what its birth's other effects and spawns tell, then a projectile's first sweep | every player present |
-//! | a projectile's sweep (at its birth and at the tick) or an explosion's hit (the tick) | per target [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] (with [`WorldEvent::PlayerDied`], or [`WorldEvent::Knockout`] with deaths off) of [`crate::HitKind::Shot`], the projectile's and the area hit's form, or [`WorldEvent::NothingDealt`] (a chest's: [`WorldEvent::PropHit`]), nothing for a hit of damage type −1, and nothing at all, nor its effect, for a type-4 hit of a classless caster; then what its effect (f16) and that effect's spawns tell; then a kill's [`WorldEvent::ExperienceGained`]; then a projectile's impact's birth. A level up is restatted after the tick's or the input's events ([`crate::Registry::tick`], [`crate::Registry::ability_input`]: [`WorldEvent::StatsChanged`], [`WorldEvent::PowerRankChanged`]), then a broken chest's loot ([`WorldEvent::LootSpawned`]) | every player present; [`WorldEvent::NothingDealt`] as above; the restat as the rows on stats say |
+//! | a projectile's sweep (at its birth and at the tick) or an explosion's hit (the tick) | per target [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] (with [`WorldEvent::PlayerDied`], or [`WorldEvent::Knockout`] with deaths off) of [`crate::HitKind::Shot`] (a mob's bullet's, on players alone, of [`crate::HitKind::Mob`]), the projectile's and the area hit's form, or [`WorldEvent::NothingDealt`] (a chest's: [`WorldEvent::PropHit`]), nothing for a hit of damage type −1, and nothing at all, nor its effect, for a type-4 hit of a classless caster; then what its effect (f16) and that effect's spawns tell; then a kill's [`WorldEvent::ExperienceGained`]; then a mob's bullet's [`WorldEvent::BulletStopped`] where it stops, to the players told of its birth who are still present, or a projectile's impact's birth. A level up is restatted after the tick's or the input's events ([`crate::Registry::tick`], [`crate::Registry::ability_input`]: [`WorldEvent::StatsChanged`], [`WorldEvent::PowerRankChanged`]), then a broken chest's loot ([`WorldEvent::LootSpawned`]) | every player present; [`WorldEvent::NothingDealt`] as above; the restat as the rows on stats say |
 //! | a projectile's block contact (its sweep) with `DamageParameters` f31 above 0, the block tool's gates letting it ([`crate::ability_entities`]) | [`WorldEvent::BlockDamaged`]; [`WorldEvent::BlockWornOut`] when it wore the block out | every player present; the worn-out block to the hitter's player alone |
-//! | the tick: a bullet or an ability entity goes; a projectile's sweep: it falls below y −10; its caster's leave | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
+//! | the tick: a bullet or an ability entity goes; a projectile's sweep: it falls below y −10; its caster's leave or its mob's `!despawn` | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
 //! value, not from an event.
@@ -361,37 +361,14 @@ pub enum WorldEvent {
         /// Its velocity now, in blocks per second.
         velocity: [f32; 3],
     },
-    /// The shooting mob `mob`, of `kind`, shot the bullet `bullet`: a projectile entity of the
-    /// kind's bullet, from the registry's counter, leaving `position` at `velocity`
-    /// (crate::mobs).
-    MobShot {
-        /// The mob.
-        mob: EntityId,
-        /// The mob's kind ([`crate::MobSeed::kind`]): the host's name for it, which names the
-        /// bullet's prefab.
-        kind: String,
-        /// The bullet.
-        bullet: EntityId,
-        /// Where it leaves the mob.
-        position: [f32; 3],
-        /// Its velocity, in blocks per second.
-        velocity: [f32; 3],
-    },
-    /// A mob's bullet stops within the next tick, where it hits its target or meets a block: it
-    /// flies there at `velocity`, its way, and is gone at the next tick ([`WorldEvent::BulletGone`]).
+    /// A mob's bullet stops within the next tick, where it hits a player or meets a block: it
+    /// flies there at `velocity`, its way, and is gone at the next tick
+    /// ([`WorldEvent::AbilityEntityGone`]).
     BulletStopped {
         /// The bullet.
         bullet: EntityId,
-        /// The velocity that takes it to where it stops in a tick.
+        /// The velocity that takes it to where it stops in a tick, at most its speed.
         velocity: [f32; 3],
-    },
-    /// A mob's bullet is gone where it stopped: it hit its target, met a block or flew its time
-    /// out, or its mob was despawned.
-    BulletGone {
-        /// The bullet.
-        bullet: EntityId,
-        /// Where it stopped.
-        position: [f32; 3],
     },
     /// A shooting mob's pace changed: it runs at its target, its walking slow off, or it walks
     /// round its target or away from it, the slow on (crate::mobs).
@@ -887,19 +864,21 @@ pub enum WorldEvent {
         flags: i64,
     },
     // ----- docs/abilities-plan.md step 6: bullets and ability entities -----
-    /// A player's bullet was fired (`Instance::fire`, [`crate::ability_entities`]): a form-A
-    /// spawn of its prefab with the owner in field 6 and the draw in field 7, whose own client
-    /// re-keys its prediction of that id (FACT `FUN_1404ebb50`, docs/research/abilities-icemage.md
-    /// section 3.7), and 0x2E {f0 origin, f1 velocity, f6 rotation}, 0xAE {f1 the clock, f2 life},
-    /// 0x0C {f0 owner, f1 team}, 0x28 {f0 true} (OBSERVED 112 of 112, section 4.1).
+    /// A player's or a mob's bullet was fired (`Instance::fire`, `Sim::mob_shot`,
+    /// [`crate::ability_entities`]): a form-A spawn of its prefab with the owner in field 6 and the
+    /// draw in field 7, whose own client re-keys its prediction of that id (FACT `FUN_1404ebb50`,
+    /// docs/research/abilities-icemage.md section 3.7), and 0x2E {f0 origin, f1 velocity, f6
+    /// rotation}, 0xAE {f1 the clock, f2 life}, 0x0C {f0 owner, f1 team}, 0x28 {f0 true}
+    /// (OBSERVED 112 of 112, section 4.1; a mob's, docs/research/s8-mob-attacks.md section 8.2).
     BulletFired {
         /// The bullet, from the registry's counter.
         bullet: EntityId,
-        /// The player entity that fired it.
+        /// The player or mob entity that fired it.
         owner: EntityId,
         /// The owner's team, 0x0C f1.
         team: i64,
-        /// The draw of the owner's prediction generator its shot took, field 7.
+        /// The draw of the owner's prediction generator its shot took, field 7; a mob's bullet's
+        /// number of its own.
         draw: u64,
         /// Its prefab, short form, field 2.
         prefab: String,
@@ -907,7 +886,7 @@ pub enum WorldEvent {
         origin: [f32; 3],
         /// Its velocity in blocks per second, 0x2E f1.
         velocity: [f32; 3],
-        /// The way it flies, 0x2E f6's turn about y (0 faces +z, growing towards +x).
+        /// The way it faces, 0x2E f6's turn about y (0 faces +z, growing towards +x).
         yaw: f32,
         /// Its life, 0xAE f2: the shooter's f1.
         life: std::time::Duration,
@@ -919,7 +898,7 @@ pub enum WorldEvent {
     /// spawn without fields 6 and 7, then the scale and the collision mask its spawner set;
     /// [`crate::ability_entities::AbilityEntityView`]).
     AbilityEntitySpawned(crate::ability_entities::AbilityEntityView),
-    /// A player's bullet or an ability entity went, where it was: `WORLD_ENTITY_POSITION`
+    /// A bullet or an ability entity went, where it was: `WORLD_ENTITY_POSITION`
     /// (OBSERVED 220 of 220 removals, docs/research/abilities-icemage.md section 3.7).
     AbilityEntityGone {
         /// The bullet or the entity.

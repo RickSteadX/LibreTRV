@@ -20,7 +20,7 @@
 //! | 0xBA shooter (s1) | 0 speed, 1 life, 3 cost, 5 state, 8 bullets, 10 interruptible, 13 keep shooting, 17, 18, 19 cooldown, 24 bone, 28 the lockout's charges | [`Shooter`] |
 //! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
 //! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17, 19, 20, 23 charges | [`SelfCast`] |
-//! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped | [`ItemEffects`] |
+//! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, 1 whether its wearer casts them | [`ItemEffects`] |
 //! | any other | its number alone | [`UseKind::Other`] |
 //!
 //! Beside its use an ability may carry a prefab spawner 0x146 ([`super::Spawner`]), an entity
@@ -688,9 +688,9 @@ impl AbilityUse {
             Some(SHOOTER_USE) => UseKind::Shooter(Shooter::read(&section(SHOOTER_USE, 1))),
             Some(SUMMON_USE) => UseKind::Summon(Summon::read(&section(SUMMON_USE, 1))),
             Some(SELF_CAST_USE) => UseKind::SelfCast(SelfCast::read(&section(SELF_CAST_USE, 1))),
-            Some(ITEM_EFFECTS_USE) => UseKind::ItemEffects(ItemEffects {
-                effects: paths(&section(ITEM_EFFECTS_USE, 0), 0),
-            }),
+            Some(ITEM_EFFECTS_USE) => {
+                UseKind::ItemEffects(ItemEffects::read(&section(ITEM_EFFECTS_USE, 0)))
+            }
             Some(other) => UseKind::Other(other),
             None => UseKind::None,
         };
@@ -1016,6 +1016,18 @@ impl SelfCast {
 pub struct ItemEffects {
     /// Field 0: the effects its wearer holds while it is equipped.
     pub effects: Vec<String>,
+    /// Field 1 (default false, the schema): whether the wearer casts them; without it they have no
+    /// caster and no source (FACT `FUN_1406cf620`).
+    pub casts: bool,
+}
+
+impl ItemEffects {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            effects: paths(object, 0),
+            casts: boolean(object, 1, false),
+        }
+    }
 }
 
 /// One entry of 0x382 f0, an `UpgradableModData` (FACT, the schema).
@@ -1376,6 +1388,7 @@ mod tests {
             passive.kind,
             UseKind::ItemEffects(ItemEffects {
                 effects: vec!["abilities/zq/aura".into()],
+                casts: false,
             })
         );
         assert_eq!(passive.reaches(), ["abilities/zq/aura"]);

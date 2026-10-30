@@ -19,16 +19,16 @@
 //! the owner's death clear the queue, each begin cancelled to its owner, since one left there would
 //! start with no end to come.
 //!
-//! The engine begins what it can run all of, a 0x16E summon with f13 1, a 0x10E self-cast or a 0xBA
-//! shooter, and a [`ShotHit::DamageOnly`] 0xBA whatever its chain. A shooter fires every Shot of
-//! its counter, after its End too (ours: troved runs no animation, so it owes no shots), each
-//! Shot's number in its hold choosing its bullet; the bullets' rate cap bounds a client's shots.
+//! The engine begins what it can run all of ([`engine_begins`]), and a [`ShotHit::DamageOnly`] 0xBA
+//! whatever its chain. A shooter fires every Shot of its counter, after its End too (ours: troved
+//! runs no animation, so it owes no shots), each Shot's number in its hold choosing its bullet; the
+//! bullets' rate cap bounds a client's shots.
 //!
 //! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
 //! the caster, and one copy per prefab is refreshed whatever item cast it ([`crate::effects`]). A
-//! self-cast with a finder or with f9 true, and a summon's release, are [`UseOutcome`]s for step 9;
-//! until then each tick drops them.
+//! summon's release summons at the hand-off (`Sim::summon`), and a finder's cast puts its effects
+//! on the finder's targets there, as an applier with source −1 (`Instance::cast`).
 //!
 //! What runs outside the player's part is handed off once the player is released
 //! (`Instance::hand_off`), in the order the inputs and the queue made it. The stun and CanApply
@@ -50,7 +50,7 @@ use trove_content::tables::{
 
 use crate::ability_entities::ShotHit;
 use crate::cooldowns::SwitchItem;
-use crate::effects::{SpawnRequest, Via};
+use crate::effects::{Outcome, SpawnRequest, Via};
 use crate::energy::{EnergyRule, Spend};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Player};
@@ -70,8 +70,13 @@ pub(crate) const QUEUE_DEADLINE: Duration = Duration::from_millis(200);
 
 /// The source, section 0 f1, a 0x10E with f20 false stores on its effects: 0, its caster (0x0C
 /// f0) being the item (FACT `FUN_1407428b0` → `FUN_1406c20d0 (target, effect, item, 0, 0, 0)`,
-/// note section 4.3).
+/// note section 4.3); the item as caster is ours for the self path, whose exe caster is −1
+/// (docs/backlog.md).
 pub(crate) const ITEM_CAST_SOURCE: i64 = 0;
+
+/// The source, section 0 f1, a 0x10E's finder cast with f20 true stores on its effects: −1, its
+/// caster (0x0C f0) the caster (FACT `FUN_1407428b0` → `FUN_1406c22a0`, note section 4.3).
+pub(crate) const FINDER_CAST_SOURCE: i64 = -1;
 
 /// A begin is refused at once when the queue already holds more than this many entries, so the
 /// 10th begin is accepted and the 11th refused (FACT, `FUN_1408cd070`, note section 3.2). Queued
@@ -401,7 +406,7 @@ struct Begin {
 }
 
 /// A shooter's shot the interaction let through, whose bullet the hand-off fires at once
-/// (`Instance::fire`; module docs). It never reaches [`UseOutcomes`].
+/// (`Instance::fire`; module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fire {
     /// The owner's entity.
@@ -426,62 +431,34 @@ pub(crate) struct Fire {
     pub(crate) hit: ShotHit,
 }
 
-/// What step 9 runs, recorded by the interactions and kept in the instance's list
-/// ([`UseOutcomes`]; module docs).
+/// A summon's release at its end, which the hand-off summons at once (`Sim::summon`; module
+/// docs).
 #[derive(Clone, Debug, PartialEq)]
-pub enum UseOutcome {
-    /// A summon's release at its end (step 9 summons).
-    Summon {
-        /// The owner's entity.
-        owner: EntityId,
-        /// The item's entity id.
-        item: u64,
-        /// Its ability's path.
-        path: String,
-        /// Its latest aim, `None` when no `SetDirection` came.
-        aim: Option<Aim>,
-    },
-    /// The begin of a self-cast whose effects the begin does not put on the caster (module docs):
-    /// one with a finder, whose targets are the finder's ([`crate::ability_entities::finder`]) and
-    /// whose cast is step 9's, or one with f9 true.
+pub(crate) struct Release {
+    /// The caster's entity.
+    pub(crate) owner: EntityId,
+    /// Its ability's path.
+    pub(crate) path: String,
+    /// Its latest aim, `None` when no `SetDirection` came.
+    pub(crate) aim: Option<Aim>,
+}
+
+/// What the player's part hands off once the player is released, in the order it recorded them
+/// (`Instance::hand_off`; module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Handed {
+    /// A shot let through: its bullet fires.
+    Fire(Fire),
+    /// A summon's release: it summons.
+    Release(Release),
+    /// The begin of a self-cast with a finder, whose effects go on the finder's targets
+    /// (`Instance::cast`).
     Cast {
         /// The caster's entity.
         owner: EntityId,
-        /// The item's entity id.
-        item: u64,
         /// Its ability's path.
         path: String,
-        /// The effects of its f2 to apply now: all of them when f9 is false, none when it is true
-        /// (when those apply is UNKNOWN, note section 4.3).
-        effects: Vec<String>,
-        /// Its f9: the effects apply later.
-        deferred: bool,
-        /// Whether it has a finder (0x1B0): the effects go on the finder's targets, not on the
-        /// caster.
-        finder: bool,
     },
-}
-
-/// The use outcomes an instance's interactions recorded for step 9, a summon's release and a
-/// cast, oldest first (module docs).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct UseOutcomes(Vec<UseOutcome>);
-
-impl UseOutcomes {
-    /// The outcomes, oldest first.
-    #[must_use]
-    pub fn as_slice(&self) -> &[UseOutcome] {
-        &self.0
-    }
-
-    /// Takes every outcome, oldest first: what step 9 runs in its part of the tick.
-    pub(crate) fn drain(&mut self) -> Vec<UseOutcome> {
-        std::mem::take(&mut self.0)
-    }
-
-    fn extend(&mut self, outcomes: impl IntoIterator<Item = UseOutcome>) {
-        self.0.extend(outcomes);
-    }
 }
 
 /// A self-cast's effects, to put on its caster once the player is released (module docs).
@@ -516,9 +493,8 @@ struct Scene<'a> {
     asked: &'a Asked,
     now: Instant,
     events: Vec<Outgoing>,
-    /// The shots let through, whose bullets fire once the owner is released.
-    fires: Vec<Fire>,
-    outcomes: Vec<UseOutcome>,
+    /// What is handed off once the owner is released, in record order.
+    handed: Vec<Handed>,
     /// The self-casts started whose effects go on their caster once the owner is released.
     applies: Vec<SelfApply>,
 }
@@ -538,8 +514,7 @@ impl<'a> Scene<'a> {
             asked,
             now,
             events: Vec::new(),
-            fires: Vec::new(),
-            outcomes: Vec::new(),
+            handed: Vec::new(),
             applies: Vec::new(),
         }
     }
@@ -579,10 +554,15 @@ impl<'a> Scene<'a> {
     }
 }
 
-/// Whether the engine begins `ability`: a use it runs an interaction for (module docs).
-fn engine_begins(ability: &AbilityUse) -> bool {
+/// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
+/// shooter, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and,
+/// with a finder, f20 true. Not a self-cast with f9 true, since when its effects apply is UNKNOWN
+/// (note section 4.3), nor one with a finder and f20 false, whose refresh key is unread
+/// (`FUN_1406c0560` → `FUN_1406bd950`).
+pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
-        UseKind::Shooter(_) | UseKind::SelfCast(_) => true,
+        UseKind::Shooter(_) => true,
+        UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
         UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
         UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
     }
@@ -809,21 +789,12 @@ impl Player {
                 let strings = (cast.cooldown_vfx.as_str(), cast.cooldown_sound.as_str());
                 let duration = cast.cooldown_with(&ability.modifiers);
                 self.start_cooldown(scene, path, duration, strings, charges(cast.charges));
-                // Its effects on the caster once the player is released, or an outcome for the
-                // finder's targets or for later (module docs).
-                let finder = ability.finder.is_some();
-                if finder || cast.deferred {
-                    scene.outcomes.push(UseOutcome::Cast {
+                // Its effects on the caster once the player is released, or a cast for the
+                // finder's targets (module docs).
+                if ability.finder.is_some() {
+                    scene.handed.push(Handed::Cast {
                         owner: self.entity,
-                        item: begin.item,
                         path: path.to_owned(),
-                        effects: if cast.deferred {
-                            Vec::new()
-                        } else {
-                            cast.effects.clone()
-                        },
-                        deferred: cast.deferred,
-                        finder,
                     });
                 } else if !cast.effects.is_empty() {
                     scene.applies.push(SelfApply {
@@ -935,12 +906,10 @@ impl Player {
         });
         // A summon the engine runs releases at its end (RELEASE_ON_END).
         if let Some(aim) = aim {
-            scene.outcomes.push(UseOutcome::Summon {
-                owner: self.entity,
-                item,
-                path,
-                aim,
-            });
+            let owner = self.entity;
+            scene
+                .handed
+                .push(Handed::Release(Release { owner, path, aim }));
             self.set_cast(scene, item, Vec::new());
         }
     }
@@ -976,7 +945,7 @@ impl Player {
                 let cost = *cost as f32;
                 let (path, hit) = (running.path.clone(), *hit);
                 if self.spend(scene, cost, EnergyRule::AboveZero) {
-                    scene.fires.push(Fire {
+                    scene.handed.push(Handed::Fire(Fire {
                         owner: self.entity,
                         path,
                         draw,
@@ -985,7 +954,7 @@ impl Player {
                         arrived,
                         shot,
                         hit,
-                    });
+                    }));
                 } else {
                     debug!(session = %scene.owner, "a shot the owner's energy cannot pay; not fired");
                 }
@@ -1220,6 +1189,31 @@ impl Instance {
         events
     }
 
+    /// The cast of `owner`'s self-cast at `path`, one with a finder, at `now` (module docs): on
+    /// each entity its finder picks about `owner`, in the finder's order, each of its f2 effects in
+    /// order, through the effect store's apply as an applier with the source
+    /// [`FINDER_CAST_SOURCE`] (FACT `FUN_1407428b0`): what they tell whom, in order. Its f20 is
+    /// true, the only finder cast the engine begins ([`engine_begins`]).
+    fn cast(&mut self, owner: EntityId, path: &str, now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let ability = content.abilities.get(path);
+        let Some((UseKind::SelfCast(cast), Some(finder))) =
+            ability.map(|ability| (&ability.kind, &ability.finder))
+        else {
+            return Vec::new();
+        };
+        let targets = crate::ability_entities::finder::find(self, owner, finder, now);
+        let mut events = Vec::new();
+        for &target in &targets {
+            for effect in &cast.effects {
+                let who = (target, owner, Some(FINDER_CAST_SOURCE));
+                events.extend(self.apply_effect(who, effect, Via::Applier, now));
+            }
+        }
+        trace!(%owner, "a finder's cast applied to its targets");
+        events
+    }
+
     /// Keeps, of the items `session`'s player's interaction records, those an effect the player
     /// holds comes from ([`crate::effects::from_item`]; module docs): the record is
     /// never larger than the effects held, whatever item ids the client sends.
@@ -1248,27 +1242,26 @@ impl Instance {
         }
     }
 
-    /// Hands off what one player's part recorded at `now` (module docs):
-    /// each shot it let through fires its bullet at once, in the order it recorded them
-    /// ([`Instance::fire`], which may fire none), and its summons' releases and casts are kept in
-    /// the list for step 9 ([`Instance::use_outcomes`]). What the bullets tell, in order.
-    fn hand_off(
-        &mut self,
-        fires: Vec<Fire>,
-        outcomes: Vec<UseOutcome>,
-        now: Instant,
-    ) -> Vec<Outgoing> {
-        self.use_outcomes().extend(outcomes);
+    /// Hands off what one player's part recorded at `now`, in the order it recorded it (module
+    /// docs): each shot it let through fires its bullet ([`Instance::fire`], which may fire none),
+    /// each release summons ([`Instance::summon`]), and each cast puts its effects on its finder's
+    /// targets ([`Instance::cast`]). What they tell, in order.
+    fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        for fire in fires {
-            events.extend(self.fire(fire, now));
+        for handed in handed {
+            match handed {
+                Handed::Fire(fire) => events.extend(self.fire(fire, now)),
+                Handed::Release(release) => events.extend(self.summon(release, now)),
+                Handed::Cast { owner, path } => events.extend(self.cast(owner, &path, now)),
+            }
         }
         events
     }
 
     /// `input` of `session`'s player at `now` (module docs): what it makes for whom, the player's
-    /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet),
-    /// then a self-cast's effects' on its caster and their spawns'. Nothing for a player not here.
+    /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet, a
+    /// release's summons, a cast's effects), then a self-cast's effects' on its caster and their
+    /// spawns'. Nothing for a player not here.
     pub(crate) fn ability_input(
         &mut self,
         session: SessionId,
@@ -1292,30 +1285,22 @@ impl Instance {
         player.ability_input(&mut scene, input);
         let Scene {
             mut events,
-            fires,
-            outcomes,
+            handed,
             applies,
             ..
         } = scene;
-        events.extend(self.hand_off(fires, outcomes, now));
+        events.extend(self.hand_off(handed, now));
         events.extend(self.apply_casts(session, applies, now));
         events
     }
 
-    /// The interactions' part of the tick at `now`, player by player in session order: the
-    /// summons and casts no later step ran dropped, then each player's death, queue and cooldowns,
-    /// what its queue run recorded handed off after it ([`Instance::hand_off`]: a queued shot's
-    /// bullet), then its self-casts' effects (module docs). A player's queue stops after each
+    /// The interactions' part of the tick at `now`, player by player in session order: each
+    /// player's death, queue and cooldowns, what its queue run recorded handed off after it
+    /// ([`Instance::hand_off`]: a queued shot's bullet, a queued end's summons, a queued cast's
+    /// effects), then its self-casts' effects (module docs). A player's queue stops after each
     /// self-cast whose effects go on its caster, and goes on once they are on, its check asked
     /// again (module docs).
     pub(crate) fn tick_abilities(&mut self, now: Instant) -> Vec<Outgoing> {
-        let dropped = self.use_outcomes().drain();
-        if !dropped.is_empty() {
-            trace!(
-                count = dropped.len(),
-                "summons and casts no step runs yet; dropped"
-            );
-        }
         let content = Arc::clone(self.content());
         let sessions: Vec<SessionId> = self.sessions().collect();
         let mut events = Vec::new();
@@ -1330,13 +1315,12 @@ impl Instance {
                 let stopped = player.tick_interaction(&mut scene);
                 let Scene {
                     events: made,
-                    fires,
-                    outcomes,
+                    handed,
                     applies,
                     ..
                 } = scene;
                 events.extend(made);
-                events.extend(self.hand_off(fires, outcomes, now));
+                events.extend(self.hand_off(handed, now));
                 events.extend(self.apply_casts(session, applies, now));
                 if !stopped {
                     break;
@@ -1394,7 +1378,7 @@ impl Instance {
         mut worn: Vec<(u64, String)>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        // Only a 0x12A's item is kept, so its leave cannot end a self-cast's effects.
+        // Only a 0x12A's item is kept.
         let content = self.content();
         worn.retain(|(_, path)| {
             let kind = content.abilities.get(path).map(|ability| &ability.kind);
@@ -1403,50 +1387,88 @@ impl Instance {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
-        let holder = player.entity;
-        // The ids' eight bytes as they are, as the apply stores the item as the source.
-        let left: Vec<i64> = player
-            .worn
-            .iter()
-            .filter(|item| !worn.contains(item))
-            .map(|&(item, _)| item as i64)
-            .collect();
-        let new: Vec<(u64, String)> = worn
-            .iter()
-            .filter(|item| !player.worn.contains(item))
-            .cloned()
-            .collect();
-        player.worn = worn;
-        let mut events = self.end_item_effects(holder, &left);
-        events.extend(self.put_on_worn(holder, &new, now));
+        let mut was = std::mem::take(&mut player.worn);
+        let mut new = Vec::new();
+        for (item, path) in worn {
+            let same = |on: &Worn| on.item == item && on.path == path;
+            // A repeat of the list is worn once.
+            if player.worn.iter().any(same) {
+                continue;
+            }
+            match was.iter().position(same) {
+                Some(at) => player.worn.push(was.remove(at)),
+                None => {
+                    new.push((item, path.clone()));
+                    player.worn.push(Worn {
+                        item,
+                        path,
+                        effects: Vec::new(),
+                    });
+                }
+            }
+        }
+        // What is left was taken off, and the effects each put on end (FACT `FUN_1406cf860`).
+        let left = was.into_iter().flat_map(|off| off.effects).collect();
+        let mut events = self.sim.end_effects(left, true);
+        let is_new = |on: &Worn| {
+            new.iter()
+                .any(|(item, path)| *item == on.item && *path == on.path)
+        };
+        events.extend(self.put_on_worn(session, is_new, now));
         events
     }
 
-    /// Puts on `holder`, a player of the instance, the effects of its worn `items` at `now`: each
-    /// effect of an item's 0x12A f0 through `Instance::apply_effect` as an applier, so in map f1
-    /// (OBSERVED), the item its source and the player its caster (INFERRED), its spawns made. An
-    /// item of another use puts nothing on.
+    /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
+    /// `FUN_1406cfa10`): what an item put on before ends, then each effect of its 0x12A f0 goes on
+    /// (`Sim::apply_worn`), its spawns made, and the item keeps the ids it added. An item of
+    /// another use puts nothing on.
     pub(crate) fn put_on_worn(
         &mut self,
-        holder: EntityId,
-        items: &[(u64, String)],
+        session: SessionId,
+        put: impl Fn(&Worn) -> bool,
         now: Instant,
     ) -> Vec<Outgoing> {
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        // Out of the player while their effects go on.
+        let (holder, mut worn) = (player.entity, std::mem::take(&mut player.worn));
         let content = Arc::clone(self.content());
         let mut events = Vec::new();
-        for (item, path) in items {
-            let Some(UseKind::ItemEffects(worn)) =
-                content.abilities.get(path).map(|ability| &ability.kind)
+        for on in worn.iter_mut().filter(|on| put(on)) {
+            events.extend(self.sim.end_effects(std::mem::take(&mut on.effects), true));
+            let Some(UseKind::ItemEffects(uses)) =
+                content.abilities.get(&on.path).map(|ability| &ability.kind)
             else {
                 continue;
             };
-            for effect in &worn.effects {
-                let who = (holder, holder, Some(*item as i64));
-                events.extend(self.apply_effect(who, effect, Via::Applier, now));
+            for effect in &uses.effects {
+                let applied = self
+                    .sim
+                    .apply_worn(holder, on.item, uses.casts, effect, now);
+                let added = applied.steps.iter().filter_map(|step| match step.outcome {
+                    Outcome::Added(id) => Some(id),
+                    _ => None,
+                });
+                on.effects.extend(added);
+                events.extend(applied.events);
+                events.extend(self.run_spawns(applied.spawns, now));
             }
+        }
+        if let Some(player) = self.player_mut(session) {
+            player.worn = worn;
         }
         events
     }
+}
+
+/// An item a player wears ([`Registry::wear`]): its id, the path of its 0x12A ability, and the
+/// effects it put on, which its take-off ends (FACT `FUN_1406cf620`, `FUN_1406cf860`).
+#[derive(Clone, Debug)]
+pub(crate) struct Worn {
+    pub(crate) item: u64,
+    pub(crate) path: String,
+    pub(crate) effects: Vec<EntityId>,
 }
 
 impl Registry {
@@ -1536,7 +1558,7 @@ impl Registry {
 
     /// What `session`'s player wears from now on, `worn`: each item's id and the path of its
     /// 0x12A ability, as troved reads them off its bar (docs/abilities-plan.md step 8); an entry of
-    /// another use is not kept. The effects of the items that left the list end with their
+    /// another use is not kept. The effects the items that left the list put on end with their
     /// removals, and the new items' go on at `now` (a dead player's at its respawn;
     /// `Instance::put_on_worn`); a respawn puts them all on again. What that tells every player
     /// of its world; nothing for a player in no world.

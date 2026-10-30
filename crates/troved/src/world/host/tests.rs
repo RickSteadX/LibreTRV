@@ -4471,8 +4471,7 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
     let firefly = mob("firefly");
-    let data = trove_world::data::Data::builtin();
-    let firefly_shot = data.mob(firefly).shot.as_ref().unwrap();
+    let shooter = mobs::firefly_shooter();
     let mob = f.host.spawn_objects(alice, firefly, 1).unwrap().entities[0].0;
     drain(&mut to_alice);
     drain(&mut to_bob);
@@ -4507,7 +4506,7 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
         for (reader, to_her) in [(&mut to_alice, true), (&mut to_bob, false)] {
             for message in drain(reader) {
                 if let Some(shown) = reading::parse_object_spawn(&message)
-                    && shown.asset_path.as_deref() == Some(firefly_shot.bullet.as_str())
+                    && shown.asset_path.as_deref() == Some(shooter.bullets[0].as_str())
                 {
                     assert!(bullet.is_none_or(|known| known == shown.entity));
                     bullet = Some(shown.entity);
@@ -4519,7 +4518,7 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
                     && Some(entity) == bullet
                 {
                     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    assert!(speed <= mobs::FIREFLY_SHOT_SPEED + 1e-3);
+                    assert!(speed <= shooter.speed + 1e-3);
                     stopped += 1;
                 }
                 if bullet.is_some() && reading::parse_object_despawn(&message) == bullet {
@@ -5759,6 +5758,240 @@ fn the_inbox_drains_in_order_after_a_dropped_post_and_a_begin_off_the_bar_is_can
         "the cancel of the first, then the second's start"
     );
     assert!(f.host.inbox(SessionId(1)).unwrap().take().is_empty());
+}
+
+/// The bar of [`ice_mage_fixture`]'s made-up class keyed `icemage`, each item's unlock level,
+/// path and slot type: a shot, a summon, self-casts unlocked at levels 3 and 5, and a passive.
+const ICE_MAGE_BAR: [(u64, &str, usize); 5] = [
+    (1, "abilities/zqmage/shot", 17),
+    (1, "abilities/zqmage/crash", 1),
+    (3, "abilities/zqmage/chill", 2),
+    (5, "abilities/zqmage/ward", 3),
+    (1, "abilities/zqmage/passive", 15),
+];
+
+/// [`ice_mage_fixture`]'s host, Alice's and Bob's outboxes, Alice's bar (the locked items too) and
+/// what each join sent its own player directly.
+type IceMageFixture = (
+    Fixture,
+    OutboxReader,
+    OutboxReader,
+    Vec<(String, u64)>,
+    [Vec<RawMessage>; 2],
+);
+
+/// A host whose new players are the starter class `icemage` of [`ICE_MAGE_BAR`] at level 1, with
+/// Alice (session 1, entity 41) and Bob (session 2) in the hub. Its summon costs 15 with a 0.6 s
+/// cooldown, its self-casts are [`engine_cast`]'s, its passive wears a bare effect, and its shot
+/// has no use. The knight's bar holds the summon and the passive too, so that only the class gates
+/// keep them off it.
+fn ice_mage_fixture() -> IceMageFixture {
+    use crate::world::content::PlayerBuilder;
+    use crate::world::content::testing::{built, entry};
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, BARE_EFFECT_COMPONENT, Effect, EffectBase, EffectDetail,
+        ITEM_EFFECTS_USE, ItemEffects, Prefab, Prefabs, SUMMON_USE, Summon, UseKind, prefab_key,
+    };
+    let [_, crash, chill, ward, passive] = ICE_MAGE_BAR.map(|(_, path, _)| path);
+    let mut mage = built::knight();
+    mage.abilities = ICE_MAGE_BAR
+        .iter()
+        .map(|&(level, path, slot)| (level, built::item(path, Some(slot))))
+        .collect();
+    let mut knight = built::knight();
+    knight.abilities = [(1, crash, 1), (1, passive, 15)]
+        .map(|(level, path, slot)| (level, built::item(path, Some(slot))))
+        .into();
+    let classes = [(0, knight), (6, mage)].into();
+    let players =
+        PlayerBuilder::from_parts(classes, vec![], vec![], BaseStats::of(Data::builtin()));
+    let summon = AbilityUse {
+        path: prefab_key(crash),
+        components: vec![SUMMON_USE],
+        kind: UseKind::Summon(Summon {
+            count: 1,
+            range: 5.0,
+            width: 0.0,
+            cost: 15.0,
+            cooldown: 0.6,
+            cast_modifiers: Vec::new(),
+            release: 1,
+            end_state: "idle".into(),
+            height: 4.5,
+            aim_marker: String::new(),
+            use_target: true,
+            scale: true,
+            charges: 1,
+        }),
+        ..AbilityUse::default()
+    };
+    let effect = prefab_key(&format!("{passive}_effect"));
+    let worn = AbilityUse {
+        path: prefab_key(passive),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![effect.clone()],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        factor: 1.0,
+    };
+    let bare = Prefab {
+        path: effect,
+        components: vec![BARE_EFFECT_COMPONENT],
+        effect: Some(Effect {
+            component: BARE_EFFECT_COMPONENT,
+            base,
+            detail: EffectDetail::Bare,
+        }),
+        ..Prefab::default()
+    };
+    let mut content = (*tables::placeholder()).clone();
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([bare]));
+    let uses = [summon, engine_cast(chill), engine_cast(ward), worn];
+    content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+    let hub = Arc::new(entry::hub(players));
+    let mut f = Fixture::start_with_content(None, hub, Some(6), FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, joined) = f.join(1, alice, 41);
+    let (mut to_bob, seen) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let bar = f.host.ability_bar(SessionId(1)).unwrap();
+    (f, to_alice, to_bob, bar, [joined, seen])
+}
+
+/// Each add to an effect map by its id, with its prefab, the components over it and the fields
+/// of the effect's section 0.
+type Added = Vec<(u64, String, Vec<u64>, Vec<u64>)>;
+
+/// The deltas of component `kind` in the updates of `entity` among `messages`, in order.
+fn deltas(messages: &[RawMessage], entity: u64, kind: u64) -> Vec<Vec<u8>> {
+    let of = |message: &&RawMessage| {
+        wire::WorldEntityUpdate::from_raw(message)
+            .is_ok_and(|update| update.entity_or_container_id as u64 == entity)
+    };
+    let components = messages.iter().filter(of).flat_map(update_components);
+    let bodies = components.filter(|(wire, _)| *wire == kind);
+    bodies.map(|(_, body)| body).collect()
+}
+
+/// The changes of `messages` to `holder`'s effect map f1: its adds ([`Added`]) and the ids it
+/// removes.
+fn f1_changes(messages: &[RawMessage], holder: u64) -> (Added, Vec<u64>) {
+    use trove_entity::{Change, ComponentView, Val};
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
+    for body in deltas(messages, holder, 0x102) {
+        let Some(patch) = ComponentView::parse_delta(0x102, &body)
+            .unwrap()
+            .patch(0, 1)
+        else {
+            continue;
+        };
+        removed.extend(patch.removed);
+        for (id, change) in patch.entries {
+            let Change::Replace(Val::Obj(entry)) = change else {
+                panic!("not an add: {change:?}");
+            };
+            let Some(Val::Prefab {
+                path, overrides, ..
+            }) = entry.get(0, 0)
+            else {
+                panic!("not a prefab reference");
+            };
+            let (kind, body) = &overrides[0];
+            let section = ComponentView::parse_delta(*kind, body).unwrap().fields(0);
+            let wires = overrides.iter().map(|(wire, _)| *wire).collect();
+            added.push((id, path.clone(), wires, section));
+        }
+    }
+    (added, removed)
+}
+
+/// The cooldowns `messages` start on `own`'s 0x112 (op 1), each by path with its duration.
+fn cooldowns_started(messages: &[RawMessage], own: u64) -> Vec<(String, f64)> {
+    use trove_entity::{Change, ComponentView, Val};
+    let patch = |body: Vec<u8>| {
+        ComponentView::parse_delta(0x112, &body)
+            .unwrap()
+            .named_patch(0, 2)
+    };
+    let entries = deltas(messages, own, 0x112).into_iter().filter_map(patch);
+    let started = entries.flat_map(|patch| patch.entries);
+    let started = started.filter_map(|(path, change)| match change {
+        Change::Replace(Val::Obj(entry)) => match entry.get(0, 2) {
+            Some(Val::F64(duration)) => Some((path, *duration)),
+            other => panic!("not a duration: {other:?}"),
+        },
+        _ => None,
+    });
+    started.collect()
+}
+
+/// An ice mage's gates (docs/abilities-plan.md step 9): a begin of an item the player's level has
+/// not unlocked is troved's refusal, as one off the bar is (the client begins none), and an
+/// unlocked one starts; the passive goes on at the join in the exe's bare form, and a switch that
+/// changes the class, alone, completes and starts the cooldowns and moves the passive.
+#[test]
+fn an_ice_mages_locked_begin_is_cancelled_and_its_switches_move_its_cooldowns_and_passive() {
+    let (mut f, mut to_alice, mut to_bob, bar, [joined, seen]) = ice_mage_fixture();
+    // At the joins, her passive's add in her f1, to both, bare: no source in its section 0, no
+    // 0x0C.
+    use trove_content::tables::{BARE_EFFECT_COMPONENT, prefab_key};
+    let passive = prefab_key("abilities/zqmage/passive_effect");
+    let form = vec![BARE_EFFECT_COMPONENT, trove_entity::wires::TAGS];
+    let bare = |added: &Added| -> u64 {
+        let [(id, path, wires, section)] = &added[..] else {
+            panic!("{added:?}");
+        };
+        assert_eq!((path, wires, section), (&passive, &form, &vec![0, 5]));
+        *id
+    };
+    let worn = bare(&f1_changes(&joined, 41).0);
+    assert_eq!(bare(&f1_changes(&seen, 41).0), worn);
+    let t0 = Instant::now();
+    // At level 1 the self-cast unlocked at level 3 is locked: its begin is cancelled, to Alice
+    // alone, with nothing spent.
+    let (chill, item) = bar[2].clone();
+    push(&f, begin(item, 1, &chill), t0);
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    assert_eq!(drain(&mut to_alice), [protocol::cancel_interaction(41, 1)]);
+    assert!(drain(&mut to_bob).is_empty());
+    // The summon, unlocked at level 1, starts: 15 of her 100 energy spent, its begin shown.
+    let (crash, item) = bar[1].clone();
+    push(&f, begin(item, 2, &crash), t0);
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    assert!(drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 85)));
+    assert!(drain(&mut to_bob).contains(&protocol::begin_interaction(41, item as i64)));
+    // She buys the knight, a class not listed: the summon's pending cooldown completes with
+    // empty strings, the passive goes for both, and no cooldown starts.
+    let crash = prefab_key(&crash);
+    let bought = f.host.purchase_class(&mut f.store, SessionId(1), "knight");
+    assert!(bought.unwrap().is_some_and(|switch| switch.changed));
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let complete = protocol::cooldown_complete(41, bytes::Bytes::from(crash.clone()), "", "");
+    assert!(told.contains(&complete));
+    assert_eq!(cooldowns_started(&told, 41), []);
+    assert_eq!(f1_changes(&told, 41), (vec![], vec![worn]));
+    assert_eq!(f1_changes(&seen, 41), (vec![], vec![worn]));
+    // Back to the ice mage: the summon's switch cooldown alone, at 4 s (the self-casts are
+    // locked), and the passive again.
+    f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(cooldowns_started(&told, 41), [(crash, 4.0)]);
+    let again = bare(&f1_changes(&told, 41).0);
+    assert_eq!(bare(&f1_changes(&seen, 41).0), again);
+    // The same class again tells nothing: no cooldown, no effect, no completion.
+    let same = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    assert!(!same.changed);
+    assert!(drain(&mut to_alice).is_empty() && drain(&mut to_bob).is_empty());
 }
 
 /// A shooter of `abilities/zq/wearing_bullet` at 30 blocks a second for 1 s, free.

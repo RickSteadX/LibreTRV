@@ -14,8 +14,8 @@
 //! prefab from the same caster is refreshed. Otherwise the effect is added, in map f0 for a hit's
 //! f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with
 //! f20 false, refreshes a copy with the source 0 whatever item cast it (ours), so a client's item
-//! ids cannot stack copies. [`Application`] says what became of each prefab the apply reached, and
-//! `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
+//! ids cannot stack copies; a worn item's refreshes none (FACT). [`Application`] says what became
+//! of each prefab the apply reached, and `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
 //!
 //! A holder's tags are its own prefab's plus those of the effects it holds (INFERRED: a stun's
 //! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
@@ -79,6 +79,11 @@ pub const PLAYER_TEAM: i64 = 1;
 /// a mob affix's `damage_shield`, section 4.4; FACT, the install: in 39 of the roster's 41
 /// prefabs).
 pub const MOB_TEAM: i64 = 2;
+
+/// The caster of an effect cast by no one, a worn item's with 0x12A f1 false (FACT
+/// `FUN_1406cf620`): its team is 0 ([`crate::entities::Entities::team`]), and the counter never
+/// gives this id ([`crate::provisional::FIRST_ENTITY_ID`]).
+pub(crate) const NO_CASTER: EntityId = EntityId(0);
 
 /// How deep one apply goes through intercepts and 0x5C lists before it stops (ours: an apply of
 /// the ice mage's goes one deep at most, to an intercept's prefab or a 0x5C's list).
@@ -443,14 +448,25 @@ pub(crate) fn can_apply(
 }
 
 /// Who an apply is for: its holder, its caster and its source, which every step it reaches keeps,
-/// and whether it is an item's own cast ([`Sim::apply_item_cast`]).
+/// and which held copy of the prefab it refreshes.
 #[derive(Clone, Copy, Debug)]
 struct Ask {
     holder: EntityId,
     caster: EntityId,
     source: Option<i64>,
-    /// A copy held with the same source is refreshed whatever its caster (module docs).
-    item_cast: bool,
+    refresh: Refresh,
+}
+
+/// Which held copy of the same prefab an apply refreshes (module docs).
+#[derive(Clone, Copy, Debug)]
+enum Refresh {
+    /// One from the same caster: every apply but the two below.
+    Caster,
+    /// One from the same caster or with the same source: an item's own cast
+    /// ([`Sim::apply_item_cast`]).
+    Source,
+    /// None, so each worn item holds its own copy ([`Sim::apply_worn`]).
+    Never,
 }
 
 impl Sim {
@@ -466,13 +482,18 @@ impl Sim {
         via: Via,
         now: Instant,
     ) -> Application {
-        let mut application = Application::default();
         let ask = Ask {
             holder,
             caster,
             source,
-            item_cast: false,
+            refresh: Refresh::Caster,
         };
+        self.apply_asked(ask, prefab, via, now)
+    }
+
+    /// [`Sim::apply`] of what `ask` names.
+    fn apply_asked(&mut self, ask: Ask, prefab: &str, via: Via, now: Instant) -> Application {
+        let mut application = Application::default();
         self.apply_step(ask, prefab, via, now, 0, &mut application);
         // Step 5: the start hits of the damage over time it added land at once, with what they
         // lead to: their events, and the spawns their f16 asks for.
@@ -556,7 +577,11 @@ impl Sim {
             .on(ask.holder)
             .find(|other| {
                 other.prefab == key
-                    && (other.caster == ask.caster || (ask.item_cast && other.source == ask.source))
+                    && match ask.refresh {
+                        Refresh::Caster => other.caster == ask.caster,
+                        Refresh::Source => other.caster == ask.caster || other.source == ask.source,
+                        Refresh::Never => false,
+                    }
             })
             .map(|other| other.id);
         if let Some(id) = held_copy {
@@ -838,8 +863,8 @@ impl Sim {
         }
     }
 
-    /// Ends each of `ids`, told or not.
-    fn end_effects(&mut self, ids: Vec<EntityId>, told: bool) -> Vec<Outgoing> {
+    /// Ends each of `ids` still held, told or not.
+    pub(crate) fn end_effects(&mut self, ids: Vec<EntityId>, told: bool) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for id in ids {
             self.end_effect(id, told, &mut events);
@@ -916,7 +941,7 @@ impl Sim {
 
     /// Ends, with their removals, the effects `holder` holds that come from one of `items`
     /// ([`from_item`]): a class switch's, for the items of the bar it leaves (module docs;
-    /// `Instance::leave_class` calls it), and a worn item taken off (`Instance::wear`).
+    /// `Instance::leave_class` calls it).
     pub(crate) fn end_item_effects(&mut self, holder: EntityId, items: &[i64]) -> Vec<Outgoing> {
         let held: Vec<EntityId> = self
             .effects
@@ -947,8 +972,7 @@ impl EffectStore {
 /// 0x10E's self path ties it (FACT `FUN_1407428b0`, the note's section 4.3): its source is the
 /// item, as with f20 true, or the item is its caster with the source 0
 /// ([`crate::abilities::ITEM_CAST_SOURCE`]), as with f20 false. A class switch ends these for
-/// the items of the bar it leaves (module docs; the plan's rule, ours), and a worn item taken off
-/// (`Instance::wear`).
+/// the items of the bar it leaves (module docs; the plan's rule, ours).
 pub(crate) fn from_item(effect: &Effect, item: i64) -> bool {
     effect.source == Some(item)
         || (effect.source == Some(crate::abilities::ITEM_CAST_SOURCE)
@@ -968,19 +992,40 @@ impl Sim {
         prefab: &str,
         now: Instant,
     ) -> Application {
-        let mut application = Application::default();
         let ask = Ask {
             holder,
             caster: item,
             source: Some(crate::abilities::ITEM_CAST_SOURCE),
-            item_cast: true,
+            refresh: Refresh::Source,
         };
-        self.apply_step(ask, prefab, Via::Applier, now, 0, &mut application);
-        // As in `apply`: the start hits of the damage over time it added land at once.
-        let landed = self.land_effect_hits(now);
-        application.events.extend(landed.events);
-        application.spawns.extend(landed.spawns);
-        application
+        self.apply_asked(ask, prefab, Via::Applier, now)
+    }
+
+    /// Applies `prefab` to `holder` as the 0x12A of its worn item `item` puts it on (FACT
+    /// `FUN_1406cf620`): as an applier at `now`, as [`Sim::apply`] does, except that no held copy
+    /// is refreshed. With f1 false, `casts`, it has no caster ([`NO_CASTER`]) and no source; with
+    /// f1 true the wearer casts it with the item as its source (ours; the exe's source is UNKNOWN).
+    pub(crate) fn apply_worn(
+        &mut self,
+        holder: EntityId,
+        item: u64,
+        casts: bool,
+        prefab: &str,
+        now: Instant,
+    ) -> Application {
+        // The id's eight bytes as they are.
+        let (caster, source) = if casts {
+            (holder, Some(item as i64))
+        } else {
+            (NO_CASTER, None)
+        };
+        let ask = Ask {
+            holder,
+            caster,
+            source,
+            refresh: Refresh::Never,
+        };
+        self.apply_asked(ask, prefab, Via::Applier, now)
     }
 }
 

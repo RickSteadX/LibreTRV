@@ -25,11 +25,9 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use trove_content::Install;
-use trove_content::tables::{
-    Behaviour, ClassInfo, PlacementMaterial, Prefab, Prefabs, Shooter, prefab_key,
-};
+use trove_content::tables::{Behaviour, ClassInfo, PlacementMaterial, Prefab, Prefabs, prefab_key};
 use trove_world::data::Data;
-use trove_world::mobs::{CREATURE_KIND, FIREFLY_SHOT_SPEED};
+use trove_world::mobs::{CREATURE_KIND, firefly_bullet, firefly_shooter};
 use trove_world::{
     BlockCatalog, BlockKey, ClassCatalog, MobKind, ObjectCatalog, ShooterBasic, WorldContent,
     WorldError,
@@ -172,8 +170,9 @@ pub fn placeholder() -> Arc<WorldContent> {
 
 /// The placeholder's prefabs, stand-ins for what the install's hold (FACT, theirs): a creature
 /// for each mob of `data`'s roster, a shooting one with the firefly's `shooterBasic` and its
-/// ability with the firefly's bullet speed, so that each has its kind as on the install; the
-/// dungeon chest of MaxHealth 3; and the community chest of 16 slots, its FlatInventory.
+/// ability with the firefly's shooter, and that shooter's bullet, so that each has its kind as on
+/// the install; the dungeon chest of MaxHealth 3; and the community chest of 16 slots, its
+/// FlatInventory.
 fn stand_ins(data: &Data) -> Prefabs {
     let firefly = ShooterBasic::FIREFLY;
     let shooter = Behaviour {
@@ -193,10 +192,7 @@ fn stand_ins(data: &Data) -> Prefabs {
         };
         let ability = shoots.then(|| Prefab {
             path: prefab_key(&mob.ability),
-            shooter: Some(Shooter {
-                speed: FIREFLY_SHOT_SPEED,
-                ..Shooter::default()
-            }),
+            shooter: Some(firefly_shooter()),
             ..Prefab::default()
         });
         std::iter::once(body).chain(ability)
@@ -214,7 +210,7 @@ fn stand_ins(data: &Data) -> Prefabs {
             ..Prefab::default()
         },
     ];
-    Prefabs::from_prefabs(mobs.chain(chests))
+    Prefabs::from_prefabs(mobs.chain(chests).chain([firefly_bullet()]))
 }
 
 /// Reads the palette, the class table and the class abilities' tables from the install at

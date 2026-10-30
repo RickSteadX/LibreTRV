@@ -1,15 +1,16 @@
 //! The interaction's rules (module docs) on made-up abilities built through trove-content's
-//! structs: two summons (one released at its end, one not), a shooter and its bullet, which meets
-//! nothing, self-casts of every kind the module tells apart (with and without effects, a unique
-//! effect, f20 false, a finder, f9 true, a spawn, a haste of the bullets), a worn charm (0x12A) and
-//! one use the engine does not run, with the effects they reach and a stun. Every number is made
-//! up; the ticks come every 40 ms from a tick at 0, as troved's.
+//! structs: two summons (one released at its end, its icicle gone at the next tick, one not), a
+//! shooter and its bullet, which meets nothing, self-casts of every kind the module tells apart
+//! (with and without effects, a unique effect, f20 false, a finder with f20 true and false, f9
+//! true, a spawn, a haste of the bullets), a worn charm (0x12A) and one use the engine does not
+//! run, with the effects they reach and a stun. Every number is made up; the ticks come every 40 ms
+//! from a tick at 0, as troved's.
 
 use trove_content::tables::{
     BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters, Effect as Component,
     EffectBase, EffectDetail, FINDER_COMPONENT, Finder, ITEM_EFFECTS_USE, ItemEffects, MeleeShape,
-    NamedModifier, Prefab, Prefabs, Projectile, SelfCast, Shooter, SpawnPrefabs, StatEffect, Stun,
-    Summon, prefab_key,
+    NamedModifier, Prefab, Prefabs, Projectile, SelfCast, Shooter, SpawnPrefabs, Spawner,
+    StatEffect, Stun, Summon, prefab_key,
 };
 use trove_store::{AccountId, Actor, Store, WorldId};
 
@@ -23,6 +24,7 @@ use crate::{
 };
 
 const CRASH: &str = "abilities/test/crash";
+const CRASH_ICICLE: &str = "abilities/test/crash_icicle";
 const SHARDS: &str = "abilities/test/shards";
 const SHARDS_BULLET: &str = "abilities/test/shards_bullet";
 const WARD: &str = "abilities/test/ward";
@@ -34,6 +36,7 @@ const GUARD: &str = "abilities/test/guard";
 const GUARD_EFFECT: &str = "abilities/test/guard_effect";
 const BRAND: &str = "abilities/test/brand";
 const CHILL: &str = "abilities/test/chill";
+const CHILL_BRAND: &str = "abilities/test/chill_brand";
 const LATER: &str = "abilities/test/later";
 const BURST: &str = "abilities/test/burst";
 const BURST_BRAND: &str = "abilities/test/burst_brand";
@@ -60,6 +63,8 @@ const BURST_BRAND_ITEM: u64 = 9_012;
 const HASTE_ITEM: u64 = 9_013;
 const VOLLEY_ITEM: u64 = 9_014;
 const CHARM_ITEM: u64 = 9_015;
+const CHILL_BRAND_ITEM: u64 = 9_016;
+const SECOND_CHARM_ITEM: u64 = 9_017;
 
 const VOLLEY: &str = "abilities/test/volley";
 /// The volley's bullets, in turn; the second faces its flight (0xAE f14).
@@ -89,11 +94,11 @@ fn slow() -> Modifier {
     }
 }
 
-/// A summon costing 12 with a cooldown of 0.62 s and its cast slow.
+/// A summon costing 12 with a cooldown of 0.62 s and its cast slow, releasing [`CRASH_ICICLE`].
 fn crash() -> AbilityUse {
     AbilityUse {
         path: prefab_key(CRASH),
-        components: vec![SUMMON_USE],
+        components: vec![SUMMON_USE, 0x146],
         kind: UseKind::Summon(Summon {
             count: 1,
             range: 4.0,
@@ -108,6 +113,10 @@ fn crash() -> AbilityUse {
             use_target: true,
             scale: true,
             charges: 1,
+        }),
+        spawner: Some(Spawner {
+            prefab: prefab_key(CRASH_ICICLE),
+            ..Spawner::default()
         }),
         ..AbilityUse::default()
     }
@@ -292,6 +301,17 @@ fn shards_bullet() -> Prefab {
     }
 }
 
+/// [`CRASH_ICICLE`]: a falling projectile of no shape that lives 10 ms, so that it is gone at the
+/// tick after its release.
+fn crash_icicle() -> Prefab {
+    let mut icicle = volley_bullet(CRASH_ICICLE, false);
+    icicle.gravity = Some(-24.0);
+    if let Some(projectile) = &mut icicle.projectile {
+        projectile.life = 0.01;
+    }
+    icicle
+}
+
 /// The effects the abilities reach, and a stun of 0.5 s that none does.
 fn effects() -> Prefabs {
     let spawn = SpawnPrefabs {
@@ -310,6 +330,7 @@ fn effects() -> Prefabs {
         .map(|(k, path)| volley_bullet(path, k == 1));
     Prefabs::from_prefabs(volley.chain([
         shards_bullet(),
+        crash_icicle(),
         effect(
             WARD_EFFECT,
             BARE_EFFECT_COMPONENT,
@@ -398,6 +419,10 @@ fn content() -> (AbilityUses, Prefabs) {
         }),
         ..self_cast(CHILL, 0, 0.0, vec![prefab_key(WARD_EFFECT)])
     };
+    let chill_brand = AbilityUse {
+        path: prefab_key(CHILL_BRAND),
+        ..with_cast(chill.clone(), |cast| cast.field_20 = false)
+    };
     let later = with_cast(
         self_cast(LATER, 0, 0.0, vec![prefab_key(WARD_EFFECT)]),
         |cast| {
@@ -410,6 +435,7 @@ fn content() -> (AbilityUses, Prefabs) {
         components: vec![ITEM_EFFECTS_USE],
         kind: UseKind::ItemEffects(ItemEffects {
             effects: vec![prefab_key(CHARM_EFFECT)],
+            casts: false,
         }),
         ..AbilityUse::default()
     };
@@ -425,6 +451,7 @@ fn content() -> (AbilityUses, Prefabs) {
         guard(),
         brand,
         chill,
+        chill_brand,
         later,
         self_cast(BURST, 0, 0.0, vec![prefab_key(BURST_SPAWNER)]),
         self_cast(HASTE, 0, 0.0, vec![prefab_key(HASTE_EFFECT)]),
@@ -473,6 +500,10 @@ impl Rig {
             "its f13 is the interaction's rule"
         );
         assert!(!abilities.engine_ready(ROLL));
+        assert!(
+            abilities.engine_ready(CHILL_BRAND),
+            "its f20 is the interaction's rule"
+        );
         for cast in [GUARD, BRAND, CHILL, LATER, BURST, BURST_BRAND, HASTE] {
             assert!(abilities.engine_ready(cast), "{cast}");
         }
@@ -603,12 +634,6 @@ impl Rig {
         self.fired.clone()
     }
 
-    fn outcomes(&mut self) -> Vec<UseOutcome> {
-        let hub = self.hub;
-        let instance = self.registry.instance_mut(hub).unwrap();
-        instance.use_outcomes().as_slice().to_vec()
-    }
-
     /// `prefab` put on the owner at `millis` by the owner as an applier, from `source`: its id.
     fn put_on_owner(&mut self, millis: u64, prefab: &str, source: Option<i64>) -> EntityId {
         let now = self.at(millis);
@@ -694,6 +719,12 @@ const AIM: Aim = Aim {
 
 fn is_stats(event: &WorldEvent) -> bool {
     matches!(event, WorldEvent::StatsChanged { player, .. } if *player == OWNER_ENTITY)
+}
+
+/// Whether `event` is the birth of the owner's summon's icicle: its release.
+fn is_icicle(event: &WorldEvent) -> bool {
+    matches!(event, WorldEvent::AbilityEntitySpawned(view)
+        if view.caster == OWNER_ENTITY && view.prefab == prefab_key(CRASH_ICICLE))
 }
 
 /// Uses the summon once at 10 ms and ends it at 20 ms, then ticks to `until` ms: its cooldown
@@ -827,9 +858,8 @@ fn a_begin_spelled_otherwise_is_held_by_its_abilitys_cooldown() {
     assert_eq!(cooled, CRASH);
     let running = rig.interaction().live().map(|r| r.path.clone());
     assert_eq!(running.as_deref(), Some(CRASH));
-    rig.end(15, 1, spelled);
-    let released = rig.outcomes();
-    assert!(matches!(&released[..], [UseOutcome::Summon { path, .. }] if path == CRASH));
+    let released = rig.end(15, 1, spelled);
+    assert!(to(&released, VIEWER).into_iter().any(is_icicle));
     // 20 ms later, spelled another way: queued behind the cooldown, nothing spent.
     assert!(
         rig.begin(30, CRASH_ITEM, 2, "abilities/test/crash.binfab")
@@ -884,7 +914,7 @@ fn a_retried_begin_cancels_the_live_interaction_with_its_old_counter_to_every_vi
 }
 
 #[test]
-fn an_other_interrupts_a_live_summon_without_a_summon_outcome() {
+fn an_other_interrupts_a_live_summon_without_its_release() {
     let mut rig = Rig::new(100.0);
     let began = rig.begin(10, CRASH_ITEM, 1, CRASH);
     assert!(to(&began, VIEWER).into_iter().any(is_stats), "the slow");
@@ -912,13 +942,8 @@ fn an_other_interrupts_a_live_summon_without_a_summon_outcome() {
     }
     assert_eq!(rig.interaction().current(), 2);
     assert!(rig.interaction().running().is_none());
-    // Its end comes with a stale counter now: no summon, no end to the others.
+    // Its end comes with a stale counter now: no icicle, no end to the others.
     assert!(rig.end(30, 1, CRASH).is_empty());
-    assert!(
-        !rig.outcomes()
-            .iter()
-            .any(|outcome| matches!(outcome, UseOutcome::Summon { .. }))
-    );
     let sheet = &rig.player().stats;
     assert!(
         sheet
@@ -944,11 +969,11 @@ fn an_other_clears_the_queue_with_a_cancel_to_the_owner_for_each_queued_begin() 
     assert_eq!(rig.interaction().queued_len(), 0);
     assert_eq!(rig.interaction().current(), 3);
     assert!(rig.interaction().running().is_none());
-    // None of them runs later.
+    // None of them runs later, and nothing is released.
     for (millis, events) in rig.ticks(520, 720) {
-        assert!(!events.iter().any(|o| is_start(&o.event)), "{millis}");
+        let ran = |o: &Outgoing| is_start(&o.event) || is_icicle(&o.event);
+        assert!(!events.iter().any(ran), "{millis}");
     }
-    assert!(rig.outcomes().is_empty());
 }
 
 #[test]
@@ -1018,7 +1043,6 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
     assert!(rig.interaction().running().is_none());
     assert_eq!(rig.interaction().queued_len(), 0);
     assert!(rig.end(50, 1, CRASH).is_empty());
-    assert!(rig.outcomes().is_empty());
     // Dead, nothing begins: the begin is queued, and cleared at the next tick with its cancel.
     assert!(rig.begin(60, SHARDS_ITEM, 3, SHARDS).is_empty());
     assert!(rig.interaction().running().is_none());
@@ -1036,14 +1060,12 @@ fn shots_with_a_stale_counter_are_dropped_and_still_draw() {
     rig.begin(10, SHARDS_ITEM, 1, SHARDS);
     let shot = rig.shot(20, 1);
     let first = client.next_u64();
-    // The shot is handed off at once: its bullet to the owner and the viewer, carrying its draw,
-    // and the list keeps nothing of it.
+    // The shot is handed off at once: its bullet to the owner and the viewer, carrying its draw.
     assert_eq!(shot.len(), 2, "{shot:?}");
     assert!(shot.iter().all(|out| matches!(
         out.event,
         WorldEvent::BulletFired { owner, draw, .. } if owner == OWNER_ENTITY && draw == first
     )));
-    assert!(rig.outcomes().is_empty());
     rig.input(30, AbilityInput::Other { counter: 2 });
     // To an empty queue with a stale counter: queued, then dropped at the next tick, its draw
     // taken as the client took one for it.
@@ -1052,12 +1074,10 @@ fn shots_with_a_stale_counter_are_dropped_and_still_draw() {
     assert_eq!(rig.interaction().queued_len(), 1);
     rig.tick(40);
     assert_eq!(rig.interaction().queued_len(), 0);
-    assert!(rig.outcomes().is_empty());
     // An RPC without a counter goes nowhere either, and draws too.
     rig.shot(45, 0);
     client.next_u64();
     assert_eq!(rig.interaction().queued_len(), 0);
-    assert!(rig.outcomes().is_empty());
     // The client's fourth shot, of a new loop past the bullets' rate cap, fires with the
     // client's fourth draw.
     rig.begin(150, SHARDS_ITEM, 3, SHARDS);
@@ -1142,20 +1162,19 @@ fn an_end_behind_its_queued_begin_waits_with_it_and_runs_after_it() {
     let ended = WorldEvent::InteractionEnded {
         player: OWNER_ENTITY,
     };
-    assert_eq!(viewer.len(), 4, "{viewer:?}");
+    assert_eq!(viewer.len(), 5, "{viewer:?}");
     assert_eq!(viewer[0], &started());
     assert!(is_stats(viewer[1]), "the slow on");
     assert_eq!(viewer[2], &ended);
     assert!(is_stats(viewer[3]), "the slow off");
-    assert_eq!(
-        rig.outcomes(),
-        vec![UseOutcome::Summon {
-            owner: OWNER_ENTITY,
-            item: CRASH_ITEM,
-            path: CRASH.into(),
-            aim: Some(AIM),
-        }]
-    );
+    let WorldEvent::AbilityEntitySpawned(icicle) = viewer[4] else {
+        panic!("{viewer:?}");
+    };
+    assert_eq!(icicle.prefab, prefab_key(CRASH_ICICLE), "its release");
+    // The queued aim reached it: the icicle stands off the owner's feet, which no aim leaves.
+    let feet = rig.player().position.to_array();
+    let out = (icicle.position[0] - feet[0]).hypot(icicle.position[2] - feet[2]);
+    assert!(out >= 1.0 - 1e-3, "{icicle:?}");
     assert_eq!(rig.interaction().queued_len(), 0);
 }
 
@@ -1175,7 +1194,6 @@ fn an_end_with_a_stale_counter_at_the_head_is_dropped_at_once() {
         vec![Outgoing::new(OWNER, cancelled(2, CancelTo::Owner))]
     );
     assert_eq!(rig.interaction().queued_len(), 0);
-    assert!(rig.outcomes().is_empty());
 }
 
 #[test]
@@ -1275,8 +1293,7 @@ fn a_self_casts_cost_and_cooldown_pass_through_its_named_modifiers() {
         event,
         WorldEvent::EnergySet { .. } | WorldEvent::CooldownStarted { .. }
     )));
-    // No finder and f9 false: its effect is on the caster, no outcome left for a later step.
-    assert!(rig.outcomes().is_empty());
+    // No finder and f9 false: its effect is on the caster.
     assert_eq!(rig.held(), [prefab_key(WARD_EFFECT)]);
     // A charge left: a second ward begins at once, and refreshes the first's effect.
     let again = rig.begin(20, WARD_ITEM, 2, WARD);
@@ -1460,24 +1477,26 @@ fn a_class_switch_completes_whats_pending_and_starts_the_bar_at_four_seconds_or_
 #[test]
 fn worn_item_effects_come_back_at_the_respawn() {
     let mut rig = Rig::new(100.0);
-    // What `events` tell `session` of the owner's effects, in order: each add, the charm's in map
-    // f1 with the item as its source, by its id and `true`; each removal by its id and `false`.
+    // What `events` tell `session` of the owner's effects, in order: each add, a charm's in map f1
+    // with no source and no caster (team 0), by its id and `true`; each removal by its id and
+    // `false`.
     let changes = |events: &[Outgoing], session: SessionId| -> Vec<(EntityId, bool)> {
-        let charm = (prefab_key(CHARM_EFFECT), Some(CHARM_ITEM as i64));
         to(events, session)
             .into_iter()
             .filter_map(|event| match event {
                 WorldEvent::EffectAdded {
                     holder: OWNER_ENTITY,
-                    caster: OWNER_ENTITY,
+                    caster: crate::effects::NO_CASTER,
+                    team: 0,
+                    from: crate::effects::NO_CASTER,
+                    source: None,
                     map: EffectMap::F1,
                     transient: true,
                     effect,
                     prefab,
-                    source,
                     ..
                 } => {
-                    assert_eq!((prefab.clone(), *source), charm);
+                    assert_eq!(*prefab, prefab_key(CHARM_EFFECT));
                     Some((*effect, true))
                 }
                 WorldEvent::EffectRemoved {
@@ -1492,16 +1511,20 @@ fn worn_item_effects_come_back_at_the_respawn() {
             })
             .collect()
     };
-    // Worn, the charm's effect goes on; the ward, a self-cast, puts nothing on.
-    let worn = vec![(CHARM_ITEM, CHARM.to_owned()), (WARD_ITEM, WARD.to_owned())];
+    // Worn, each charm puts on its own copy of the effect; the ward, a self-cast, puts nothing on.
+    let worn = vec![
+        (CHARM_ITEM, CHARM.to_owned()),
+        (SECOND_CHARM_ITEM, CHARM.to_owned()),
+        (WARD_ITEM, WARD.to_owned()),
+    ];
     let events = rig.registry.wear(OWNER, worn.clone(), rig.at(10));
     let added = changes(&events, OWNER);
-    let [(on, true)] = added[..] else {
+    let [(on, true), (second, true)] = added[..] else {
         panic!("{events:?}")
     };
-    assert_eq!(changes(&events, VIEWER), [(on, true)]);
+    assert_eq!(changes(&events, VIEWER), added);
     assert!(rig.registry.wear(OWNER, worn, rig.at(20)).is_empty());
-    // The viewer's lethal hit in a PvP hub; the death's tick removes it.
+    // The viewer's lethal hit in a PvP hub; the death's tick removes them.
     let admin = Actor::Admin { uid: 1000, pid: 1 };
     rig.registry
         .set_pvp(&mut rig.store, admin, rig.hub, true, None)
@@ -1516,9 +1539,13 @@ fn worn_item_effects_come_back_at_the_respawn() {
         .unwrap();
     let died = rig.tick(40);
     for session in [OWNER, VIEWER] {
-        assert_eq!(changes(&died, session), [(on, false)], "{session}");
+        assert_eq!(
+            changes(&died, session),
+            [(on, false), (second, false)],
+            "{session}"
+        );
     }
-    // The respawn, once allowed, puts it on again after the respawn's own event.
+    // The respawn, once allowed, puts them on again after the respawn's own event.
     rig.tick(3_040);
     let back = rig.registry.respawn(OWNER, rig.at(3_050)).unwrap();
     assert!(matches!(
@@ -1526,12 +1553,15 @@ fn worn_item_effects_come_back_at_the_respawn() {
         WorldEvent::PlayerRespawned { .. }
     ));
     let added = changes(&back, OWNER);
-    let [(again, true)] = added[..] else {
+    let [(again, true), (_, true)] = added[..] else {
         panic!("{back:?}")
     };
-    assert_eq!(changes(&back, VIEWER), [(again, true)]);
-    // Another list takes it off.
-    let other = vec![(WARD_ITEM, WARD.to_owned())];
+    assert_eq!(changes(&back, VIEWER), added);
+    // A list without the first charm ends the copy it put on, by its id; the second's stays.
+    let other = vec![
+        (SECOND_CHARM_ITEM, CHARM.to_owned()),
+        (WARD_ITEM, WARD.to_owned()),
+    ];
     let events = rig.registry.wear(OWNER, other, rig.at(3_060));
     for session in [OWNER, VIEWER] {
         assert_eq!(changes(&events, session), [(again, false)], "{session}");
@@ -1773,7 +1803,6 @@ fn a_self_cast_puts_its_effect_and_mods_on_the_caster_in_its_begins_events() {
             .iter()
             .all(|key| sheet.source_of(*key) == Some(Source::Effect(id)))
     );
-    assert!(rig.outcomes().is_empty());
 }
 
 #[test]
@@ -1925,39 +1954,27 @@ fn a_self_casts_effect_is_one_copy_on_the_player_however_many_item_ids_the_clien
 }
 
 #[test]
-fn a_self_cast_with_a_finder_or_with_f9_true_keeps_its_cast_outcome_and_puts_nothing_on() {
+fn an_f9_true_self_cast_or_a_finder_self_cast_with_f20_false_is_not_begun() {
     let mut rig = Rig::new(100.0);
-    let chill = rig.begin(10, CHILL_ITEM, 1, CHILL);
-    let later = rig.begin(20, LATER_ITEM, 2, LATER);
-    for events in [&chill, &later] {
-        assert!(
-            !events
-                .iter()
-                .any(|o| matches!(o.event, WorldEvent::EffectAdded { .. }))
-        );
+    // Each is an Other (module docs): nothing started, nothing told.
+    for (counter, item, path) in [(1, LATER_ITEM, LATER), (2, CHILL_BRAND_ITEM, CHILL_BRAND)] {
+        let events = rig.begin(10, item, counter, path);
+        assert!(events.is_empty(), "{path}: {events:?}");
     }
     assert!(rig.held().is_empty());
-    assert_eq!(
-        rig.outcomes(),
-        [
-            UseOutcome::Cast {
-                owner: OWNER_ENTITY,
-                item: CHILL_ITEM,
-                path: CHILL.into(),
-                effects: vec![prefab_key(WARD_EFFECT)],
-                deferred: false,
-                finder: true,
-            },
-            UseOutcome::Cast {
-                owner: OWNER_ENTITY,
-                item: LATER_ITEM,
-                path: LATER.into(),
-                effects: Vec::new(),
-                deferred: true,
-                finder: false,
-            },
-        ]
+}
+
+#[test]
+fn a_finders_cast_puts_nothing_on_its_caster() {
+    let mut rig = Rig::new(100.0);
+    let events = rig.begin(10, CHILL_ITEM, 1, CHILL);
+    assert_eq!(starts(&events, VIEWER), [CHILL_ITEM]);
+    assert!(
+        !events
+            .iter()
+            .any(|o| matches!(o.event, WorldEvent::EffectAdded { .. }))
     );
+    assert!(rig.held().is_empty());
 }
 
 #[test]
@@ -1968,7 +1985,7 @@ fn a_self_casts_spawn_on_its_caster_is_made_with_its_begin() {
         let mut rig = Rig::new(100.0);
         let begun = rig.begin(10, item, 1, path);
         // Its spawner's prefab at the owner, the owner its parent, to both players, after the
-        // start; no outcome kept.
+        // start.
         let spawned: Vec<(SessionId, &crate::ability_entities::AbilityEntityView)> = begun
             .iter()
             .filter_map(|out| match &out.event {
@@ -1990,7 +2007,6 @@ fn a_self_casts_spawn_on_its_caster_is_made_with_its_begin() {
             );
         }
         assert_eq!(starts(&begun, VIEWER), [item]);
-        assert!(rig.outcomes().is_empty());
         // The 0x11A is instant: nothing is held.
         assert!(rig.held().is_empty());
     }

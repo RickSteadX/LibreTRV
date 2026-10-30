@@ -18,9 +18,9 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names | `EndInteraction ()`, but for an engine-run counter |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -30,8 +30,8 @@
 //! Class abilities (docs/abilities-plan.md step 8): one trove-world's engine runs goes to the inbox
 //! with its ends, shots and aims in the client's order; the world host checks its item against the
 //! bar and tells everyone what the engine does. Every other ability keeps today's swings and
-//! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. No class is listed until
-//! step 9 ([`ENGINE_CLASSES`]), so [`EngineAbilities`] holds only basic shots, run damage only.
+//! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
+//! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]).
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -50,7 +50,7 @@ use tracing::{debug, trace};
 use trove_codec::RawMessage;
 use trove_content::tables::{AbilityUse, AbilityUses, Prefabs, UseKind, prefab_key, slot_type};
 use trove_store::WorldKind;
-use trove_world::abilities::AbilityInput;
+use trove_world::abilities::{AbilityInput, engine_begins};
 use trove_world::ability_entities::ShotHit;
 use trove_world::{ObjectCatalog, SessionId};
 
@@ -181,21 +181,16 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 
 // ----- the abilities trove-world's engine runs ---------------------------------------------------
 
-/// The classes whose abilities go to trove-world's engine, by class file stem: none until step 9
-/// lists the ice mage, since until then the engine drops Ice Crash's release and The Big Chill's
-/// cast (docs/abilities-plan.md, "Rules for every step" and step 9). Every class not listed keeps
-/// today's path, but for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 0] = [];
-
-/// The f13 of a summon the engine begins: 1, it summons on release (FACT `FUN_14079ed30`;
-/// trove-world's own copy is crate-private, docs/abilities-plan.md step 3).
-const RELEASE_ON_END: i64 = 1;
+/// The classes whose abilities go to trove-world's engine, by class file stem: the ice mage since
+/// step 9, the one class whose whole kit the engine runs (docs/abilities-plan.md, "Rules for every
+/// step" and step 9). Every class not listed keeps today's path, but for a basic shot
+/// [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 1] = ["icemage"];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
 /// shots hit, the begins trove-world takes as its own rather than as an `Other`:
 /// - [`ShotHit::Full`]: those of the listed classes the engine can run in full
-///   (`AbilityUses::engine_ready`) and begins (a shooter, a self-cast, a summon released at its
-///   end);
+///   (`AbilityUses::engine_ready`) and begins ([`engine_begins`]);
 /// - [`ShotHit::DamageOnly`]: every other class's basic shot ([`damage_only`]; the owner,
 ///   docs/abilities-plan.md step 8). Full wins on an overlap.
 #[derive(Debug, Clone, Default)]
@@ -208,7 +203,9 @@ impl EngineAbilities {
         let mut runs: BTreeMap<String, ShotHit> = classes
             .iter()
             .flat_map(|stem| abilities.class_abilities(stem))
-            .filter(|path| engine_begins(abilities, path))
+            .filter(|path| {
+                abilities.engine_ready(path) && abilities.get(path).is_some_and(engine_begins)
+            })
             .map(|path| (prefab_key(path), ShotHit::Full))
             .collect();
         for shot in damage_only(abilities, prefabs, classes) {
@@ -285,18 +282,6 @@ fn unfollowed(bar: &[&AbilityUse]) -> bool {
     bar.iter()
         .flat_map(|ability| &ability.components)
         .any(|kind| UNFOLLOWED_DRAWS.contains(kind))
-}
-
-/// Whether the engine runs all of the ability at `path` and begins it.
-fn engine_begins(abilities: &AbilityUses, path: &str) -> bool {
-    abilities.engine_ready(path)
-        && abilities
-            .get(path)
-            .is_some_and(|ability| match &ability.kind {
-                UseKind::Shooter(_) | UseKind::SelfCast(_) => true,
-                UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
-                UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
-            })
 }
 
 // ----- the world clock ---------------------------------------------------------------------------
@@ -2790,14 +2775,14 @@ mod tests {
         assert_eq!(answer.inputs, [begun]);
     }
 
-    /// Install-gated, counts only. With the ice mage listed, as step 9 lists it, every `Full`
-    /// ability is the ice mage's alone (docs/abilities-plan.md, "Rules for every step"), and every
-    /// `DamageOnly` one another class's basic shot: on its own bar at slot type 17 and a 0xBA, so
-    /// no melee class's basic attack, and not the shadow hunter's arrow, whose hit deals nothing,
-    /// nor a shot of a bar with an [`UNFOLLOWED_DRAWS`] component (the chloromancer's, the
-    /// gunslinger's). Each 0xBE on such a bar draws for its `SetProjectileOrigin`
-    /// ([`DRAWING_COMPONENTS`]): its charge map holds key 0. With none listed (step 8), the ice
-    /// mage's basic shot is damage only.
+    /// Install-gated, counts only. With [`ENGINE_CLASSES`], every `Full` ability is the ice mage's
+    /// alone (docs/abilities-plan.md, "Rules for every step"): its five begun abilities; its worn
+    /// list is the passive alone. Every `DamageOnly` one is another class's basic shot: on its own
+    /// bar at slot type 17 and a 0xBA, so no melee class's basic attack, and not the shadow
+    /// hunter's arrow, whose hit deals nothing, nor a shot of a bar with an [`UNFOLLOWED_DRAWS`]
+    /// component (the chloromancer's, the gunslinger's); none on 103-457. Each 0xBE on such a bar
+    /// draws for its `SetProjectileOrigin` ([`DRAWING_COMPONENTS`]): its charge map holds key 0.
+    /// With none listed (step 8), the ice mage's basic shot is damage only.
     #[test]
     fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -2812,7 +2797,7 @@ mod tests {
         let install = trove_content::Install::open(root).expect("the install opens");
         let (abilities, prefabs) =
             AbilityUses::load(&install, Vec::new()).expect("the abilities load");
-        let listed = ["icemage"];
+        let listed = ENGINE_CLASSES;
         let engine = EngineAbilities::of(&abilities, &prefabs, &listed);
         let paths = |of_listed: bool| -> BTreeSet<String> {
             abilities
@@ -2829,9 +2814,21 @@ mod tests {
             .filter(|(_, hit)| **hit == ShotHit::Full)
             .map(|(path, _)| path)
             .collect();
-        assert!(!full.is_empty(), "the ice mage has engine-run abilities");
         let alone = |path: &&String| icemage.contains(*path) && !others.contains(*path);
         assert!(full.iter().all(alone));
+        let kit = "basic_attack freezeblast iceshards iceward icicledrop".split(' ');
+        let kit: Vec<String> = kit
+            .map(|name| format!("abilities/icemage/{name}"))
+            .collect();
+        assert_eq!(full, kit.iter().collect::<Vec<_>>());
+        // The worn list's rule (`WorldHost::worn`) over the ice mage's own bar: Coldhearted alone.
+        let worn: Vec<&str> = own_bar(&abilities, "icemage")
+            .into_iter()
+            .filter(|ability| matches!(ability.kind, UseKind::ItemEffects(_)))
+            .filter(|ability| abilities.engine_ready(&ability.path))
+            .map(|ability| ability.path.as_str())
+            .collect();
+        assert_eq!(worn, ["abilities/icemage/passive_icewalking"]);
         // The keys of a 0xBE's charge map, s1.f0.
         let charge_keys = |path: &str| -> Vec<u64> {
             use trove_content::binfab::{self, Value};
@@ -2867,6 +2864,7 @@ mod tests {
         assert!(held.iter().all(|class| !taken.contains_key(class)));
         let damage_only_count = engine.0.len() - full.len();
         assert_eq!(taken.values().sum::<usize>(), damage_only_count);
+        assert_eq!(damage_only_count, 0, "{taken:?}");
         for shot in [
             "abilities/chloromancer/basic_attack",
             "abilities/gunslinger/revamp/basic_shoot",

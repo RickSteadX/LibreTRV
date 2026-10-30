@@ -1523,74 +1523,11 @@ fn experience_and_level_ups_go_on_the_class_progression() {
     );
 }
 
-/// The firefly's shot, as the data holds it.
-fn firefly_shot() -> &'static trove_world::data::Shot {
-    let firefly = trove_world::data::Data::builtin().named("firefly").unwrap();
-    firefly.shot.as_ref().unwrap()
-}
-
-#[test]
-fn a_mobs_bullet_spawns_in_the_official_form() {
-    let spawn = round_trip(&bullet_spawn(
-        70_010,
-        70_000,
-        &firefly_shot().bullet,
-        [66.5, 85.7, -3.5],
-        [27.0, -0.9, 36.0],
-        0.6,
-        302.25,
-        Duration::from_millis(firefly_shot().lifetime_ms),
-    ));
-    assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
-    // Fields 0 to 7: its id, the overrides, the prefab, the cell, the shooter and a number.
-    let numbers: Vec<u32> = spawn.fields.iter().map(|field| field.num).collect();
-    assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(spawn.field(0).unwrap().wire, 3);
-    assert_eq!(
-        &spawn.field(2).unwrap().value.as_bytes().unwrap()[..],
-        b"abilities/npc/firefly_shoot_bullet"
-    );
-    assert!(matches!(
-        spawn.field(6).unwrap().value,
-        RawValue::Varint(70_000)
-    ));
-    assert!(matches!(spawn.field(7).unwrap().value, RawValue::Varint(n) if n < 1 << 63));
-    // The overrides: the transform, the projectile, the team and the predicted spawn, in the
-    // official order.
-    let run = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
-    let overrides = UpdateView::parse(&run).unwrap();
-    let wires: Vec<u64> = overrides.wires().collect();
-    assert_eq!(wires, [0x2e, 0xae, 0x0c, 0x28]);
-    let component = |wire| overrides.component(wire).unwrap();
-    let transform = component(0x2e);
-    assert_eq!(transform.fields(0), [0, 1, 6]);
-    assert_eq!(
-        transform.field(1),
-        Some(Val::Floats(vec![27.0, -0.9, 36.0]))
-    );
-    let projectile = component(0xae);
-    assert_eq!(
-        (projectile.field(1), projectile.field(2)),
-        (Some(Val::F32(302.25)), Some(Val::F32(1.0)))
-    );
-    let team = component(0x0c);
-    assert_eq!(
-        (team.field(0), team.field(1)),
-        (Some(Val::I64(70_000)), Some(Val::I64(MOB_TEAM)))
-    );
-    assert_eq!(component(0x28).field(0), Some(Val::Bool(true)));
-    // Two bullets get numbers of their own.
-    let other = bullet_spawn(
-        70_011,
-        70_000,
-        "b",
-        [0.0; 3],
-        [1.0; 3],
-        0.0,
-        0.0,
-        Duration::ZERO,
-    );
-    assert_ne!(other.field(7).unwrap().value, spawn.field(7).unwrap().value);
+/// The firefly's bullet and its life, as its shooter holds them.
+fn firefly_shot() -> (String, Duration) {
+    let shooter = trove_world::mobs::firefly_shooter();
+    let life = Duration::from_secs_f32(shooter.life);
+    (shooter.bullets[0].clone(), life)
 }
 
 #[test]
@@ -2199,8 +2136,8 @@ fn the_zone_state_is_the_official_form() {
     assert_eq!(&bytes[at + 4..at + 4 + expected.len()], expected.as_slice());
 }
 
-/// The mob bullet of [`a_mobs_bullet_spawns_in_the_official_form`] as `bullet_spawn` wrote it
-/// before docs/abilities-plan.md step 7 generalised it to players' bullets: the whole message.
+/// A mob's bullet as troved's own mob form wrote it before docs/abilities-plan.md step 7
+/// generalised it to players' bullets: the whole message.
 const MOB_BULLET: &str = "9c 00 00 00 70 a1 31 0c 03 fa a2 04 0e 59 2e 2f 0c 34 00 00 85 42 66 66 ab \
     42 00 00 60 c0 1c 34 00 00 d8 41 66 66 66 bf 00 00 10 42 6c 44 00 00 00 00 6d 4e 97 3e 00 00 \
     00 00 ef 90 74 3f 1e ae 01 0b 14 00 20 97 43 24 00 00 80 3f 1e 0c 13 06 70 11 01 00 00 00 00 \
@@ -2210,16 +2147,20 @@ const MOB_BULLET: &str = "9c 00 00 00 70 a1 31 0c 03 fa a2 04 0e 59 2e 2f 0c 34 
 
 #[test]
 fn a_mobs_bullet_keeps_its_bytes() {
-    let spawn = bullet_spawn(
-        70_010,
-        70_000,
-        &firefly_shot().bullet,
-        [66.5, 85.7, -3.5],
-        [27.0, -0.9, 36.0],
-        0.6,
-        302.25,
-        Duration::from_millis(firefly_shot().lifetime_ms),
-    );
+    let (bullet, life) = firefly_shot();
+    // Bullet 70,010's number of its own (trove-world's).
+    let spawn = bullet_spawn_of(&BulletSpawn {
+        bullet: 70_010,
+        owner: 70_000,
+        team: MOB_TEAM,
+        draw: 5_160_959_776_123_306_881,
+        path: &bullet,
+        origin: [66.5, 85.7, -3.5],
+        velocity: [27.0, -0.9, 36.0],
+        yaw: 0.6,
+        world_time: 302.25,
+        lifetime: life,
+    });
     let expected: String = MOB_BULLET.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(hex(&spawn.encode().unwrap()), expected);
 }

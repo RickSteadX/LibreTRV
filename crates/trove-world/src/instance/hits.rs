@@ -88,7 +88,7 @@ pub(crate) struct Dealer {
     pub(crate) session: Option<SessionId>,
     /// Its stats.
     pub(crate) stats: CombatStats,
-    /// Where it stands, its feet; `None` where that is not known (a bullet whose mob is gone).
+    /// Where it stands, its feet; `None` where that is not known.
     pub(crate) at: Option<[f32; 3]>,
     /// What hit, in the events.
     pub(crate) kind: HitKind,

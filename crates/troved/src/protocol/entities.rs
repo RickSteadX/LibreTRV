@@ -412,7 +412,7 @@ pub struct BulletSpawn<'a> {
     pub team: i64,
     /// Field 7: the id the owner's client gave its own prediction of the bullet, for a player's
     /// the next draw of the generator both sides keep (FACT `FUN_140767240`, `FUN_1404ebb50`;
-    /// docs/research/abilities-icemage.md section 3.7).
+    /// docs/research/abilities-icemage.md section 3.7); for a mob's a number of its own.
     pub draw: u64,
     /// The bullet's prefab path, field 2.
     pub path: &'a str,
@@ -445,11 +445,6 @@ pub struct BulletSpawn<'a> {
 /// (`crates/trove-tools/tests/private_abilities.rs`).
 #[must_use]
 pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
-    bullet_with(spawn, RawField::int(7, spawn.draw as i64))
-}
-
-/// [`bullet_spawn_of`] with field 7 as `draw` gives it.
-fn bullet_with(spawn: &BulletSpawn<'_>, draw: RawField) -> RawMessage {
     let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
     transform
         .set(0, Val::Floats(spawn.origin.to_vec()))
@@ -483,44 +478,11 @@ fn bullet_with(spawn: &BulletSpawn<'_>, draw: RawField) -> RawMessage {
     ];
     fields.extend(cell_fields(3, spawn.origin));
     fields.push(RawField::new(6, RawValue::Varint(spawn.owner)));
-    fields.push(draw);
+    fields.push(RawField::int(7, spawn.draw as i64));
     RawMessage {
         type_id: wire::WorldSpawnEntity::TYPE_ID,
         fields,
     }
-}
-
-/// A mob's bullet `bullet` of the prefab `path`, shot by `shooter` from `position` at `velocity`
-/// facing `yaw`: [`bullet_spawn_of`] with the team [`MOB_TEAM`] and in field 7 a number of the
-/// bullet's own, a wire-3 varint below `i64::MAX` as the official ones were (OBSERVED: a different
-/// one per bullet, docs/research/s8-mob-attacks.md section 8.2). No client predicts a mob's
-/// bullet, so the number re-keys nothing.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn bullet_spawn(
-    bullet: u64,
-    shooter: u64,
-    path: &str,
-    position: [f32; 3],
-    velocity: [f32; 3],
-    yaw: f32,
-    world_time: f64,
-    lifetime: Duration,
-) -> RawMessage {
-    let prediction = bullet.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1;
-    let spawn = BulletSpawn {
-        bullet,
-        owner: shooter,
-        team: MOB_TEAM,
-        draw: prediction,
-        path,
-        origin: position,
-        velocity,
-        yaw,
-        world_time,
-        lifetime,
-    };
-    bullet_with(&spawn, RawField::new(7, RawValue::Varint(prediction)))
 }
 
 /// Where a placed object on the block cell `cell` stands: the centre of the cell's floor, as the

@@ -47,7 +47,7 @@ use crate::ability_entities::{Blast, Flight};
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::dungeon_runs::RunProp;
-use crate::effects::PLAYER_TEAM;
+use crate::effects::{NO_CASTER, PLAYER_TEAM};
 use crate::events::{EntityId, SessionId};
 use crate::instance::Vitals;
 use crate::mobs::Mind;
@@ -159,8 +159,12 @@ impl Entities {
         })
     }
 
-    /// The team caster `id` shows, 0x0C f1: the store's, else 1 (an ability entity, one gone).
+    /// The team caster `id` shows, 0x0C f1: 0 for no caster ([`NO_CASTER`]), the store's, else 1
+    /// (an ability entity, one gone).
     pub(crate) fn team(&self, id: EntityId) -> i64 {
+        if id == NO_CASTER {
+            return 0;
+        }
         self.team.get(&id).copied().unwrap_or(PLAYER_TEAM)
     }
 

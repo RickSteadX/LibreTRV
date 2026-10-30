@@ -1031,6 +1031,12 @@ impl HubEntry {
         self.players.bar_at(class, level, ids)
     }
 
+    /// [`HubEntry::ability_bar_at`] without its locked items ([`PlayerBuilder::usable_bar_at`]).
+    #[must_use]
+    pub fn usable_bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
+        self.players.usable_bar_at(class, level, ids)
+    }
+
     /// The items a switch to class `class` at `level` starts the cooldowns of
     /// ([`PlayerBuilder::switch_slots`]).
     #[must_use]

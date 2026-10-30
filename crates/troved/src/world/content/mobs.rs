@@ -1092,7 +1092,7 @@ mod tests {
     #[test]
     fn the_install_holds_a_prefab_for_every_mob() {
         use trove_content::tables::Behaviour;
-        use trove_world::mobs::{FIREFLY_SHOT_SPEED, MOB_BOUNDS, MOB_GRAVITY};
+        use trove_world::mobs::{MOB_BOUNDS, MOB_GRAVITY, firefly_bullet, firefly_shooter};
         use trove_world::{MobAttack, Ranged, ShooterBasic};
         let Some(install) = install() else { return };
         let (catalog, content) = catalog(&install);
@@ -1121,15 +1121,30 @@ mod tests {
             // constructor's 2 in every prefab that has one), the firefly's from afar.
             let kind = &content.mob_kinds[&id];
             let attack = mob.shot.as_ref().map_or(MobAttack::Melee, |shot| {
-                MobAttack::Ranged(Ranged::of(shot, &ShooterBasic::FIREFLY, FIREFLY_SHOT_SPEED))
+                let ranged = Ranged::of(shot, &ShooterBasic::FIREFLY, &firefly_shooter());
+                MobAttack::Ranged(ranged.unwrap())
             });
             let body = (MOB_BOUNDS, MOB_GRAVITY, Behaviour::DEFAULT.reach, attack);
             assert_eq!(
-                (kind.bounds, kind.gravity, kind.reach, kind.attack),
+                (kind.bounds, kind.gravity, kind.reach, kind.attack.clone()),
                 body,
                 "{}",
                 mob.name
             );
+            // The stand-ins' bullet, the install's: its path, its 0xAE's numbers and its gravity
+            // (not its hit, which the stand-in leaves at the schema's default).
+            if mob.shot.is_some() {
+                let ability = content.prefabs.get(&mob.ability).unwrap();
+                let shooter = ability.shooter.as_ref().unwrap();
+                assert_eq!(shooter.bullets, firefly_shooter().bullets);
+                let pinned = |bullet: &Prefab| {
+                    let p = bullet.projectile.as_ref().unwrap();
+                    let numbers = (p.mask, p.group, p.life, p.pierce, p.faces_flight);
+                    (numbers, p.shape.is_none(), bullet.gravity)
+                };
+                let bullet = content.prefabs.get(&shooter.bullets[0]).unwrap();
+                assert_eq!(pinned(bullet), pinned(&firefly_bullet()));
+            }
             assert!(
                 !catalog.prefab(id).unwrap().sequences.is_empty(),
                 "{}",

@@ -277,7 +277,8 @@ pub(crate) struct Join {
     /// `puppet.add` name); `None` for a client.
     pub(crate) shown_name: Option<String>,
     /// Its world's clock (a client's instance's); `None` for a puppet. The host keeps the first it
-    /// gets of each world for the spawns that carry the world's time ([`WorldHost::world_time`]).
+    /// gets of each world for the spawns that carry the world's time
+    /// ([`WorldHost::world_time_at`]).
     pub(crate) clock: Option<Arc<WorldClock>>,
 }
 
@@ -1824,11 +1825,9 @@ impl WorldHost {
         Some(walker)
     }
 
-    /// The ability bar of `session`'s player as the others' entity of it names it: each
-    /// ability's prefab path and the entity id it has ([`HubEntry::ability_bar`]), so that a
-    /// puppet shows its uses to the others as a client's are relayed (`BeginInteraction` with
-    /// that id, [`crate::world::actions`]). `None` when it is in no world or its class has no wire
-    /// number.
+    /// The ability bar of `session`'s player as the others' entity of it names it, the locked
+    /// items too ([`HubEntry::ability_bar`]): troved's tests.
+    #[cfg(test)]
     pub(crate) fn ability_bar(&self, session: SessionId) -> Option<Vec<(String, u64)>> {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
@@ -1840,8 +1839,24 @@ impl WorldHost {
         )
     }
 
+    /// The items of `session`'s player's bar its level has unlocked, each ability's prefab path
+    /// and the entity id it has ([`HubEntry::usable_bar_at`]): what it may begin and wear, and
+    /// what a puppet uses and shows to the others as a client's are relayed (`BeginInteraction`
+    /// with that id, [`crate::world::actions`]). `None` when it is in no world or its class has
+    /// no wire number.
+    pub(crate) fn usable_bar(&self, session: SessionId) -> Option<Vec<(String, u64)>> {
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let class = self.classes.wire(view.class)?;
+        let level = self.level(session);
+        Some(
+            self.entry
+                .usable_bar_at(class, level, &self.own_ids(view.entity)),
+        )
+    }
+
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
-    /// ([`WorldHost::ability_bar`]) whose use is a 0x12A the engine can run, each by its id and
+    /// ([`WorldHost::usable_bar`]) whose use is a 0x12A the engine can run, each by its id and
     /// path, for a class in [`actions::ENGINE_CLASSES`]; none otherwise (docs/abilities-plan.md
     /// step 8).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
@@ -1862,7 +1877,7 @@ impl WorldHost {
                     .get(path)
                     .is_some_and(|ability| matches!(ability.kind, UseKind::ItemEffects(_)))
         };
-        self.ability_bar(session)
+        self.usable_bar(session)
             .unwrap_or_default()
             .into_iter()
             .filter(|(path, _)| wears(path))
@@ -1870,14 +1885,9 @@ impl WorldHost {
             .collect()
     }
 
-    /// The world clock's seconds now in `session`'s player's world, as its clients' clocks read
-    /// it ([`Join::clock`]); 0 for a world no client joined, which no client is shown anything of.
-    pub(crate) fn world_time(&self, session: SessionId) -> f64 {
-        self.world_time_at(session, Instant::now())
-    }
-
-    /// The world clock's seconds at `at` in `session`'s player's world, as [`WorldHost::world_time`]
-    /// reads them now: an effect's start, a bullet's spawn.
+    /// The world clock's seconds at `at` in `session`'s player's world, as its clients' clocks
+    /// read them ([`Join::clock`]): an effect's start, a bullet's spawn; 0 for a world no client
+    /// joined, which no client is shown anything of.
     pub(crate) fn world_time_at(&self, session: SessionId, at: Instant) -> f64 {
         self.registry
             .world_of(session)
@@ -2224,7 +2234,7 @@ impl WorldHost {
 
     /// The ability inputs waiting in `session`'s player's inbox, handed to trove-world in their
     /// order ([`Registry::ability_input`], `crate::world::inbox`), each at its arrival: a begin
-    /// only when its item is that ability on the player's bar, else `CancelInteractionRPC
+    /// only when its item is that ability, unlocked, on its bar, else `CancelInteractionRPC
     /// (counter)` to the player alone, troved's own refusal (docs/abilities-plan.md, "troved never
     /// refuses what the client allows on its own"). Their events go out as the tick's
     /// ([`WorldHost::route_engine`]).
@@ -2242,7 +2252,7 @@ impl WorldHost {
             } = &input
                 && !self.on_bar(session, *item, path)
             {
-                trace!(session = %session, "a begin of an item not on the bar; cancelled");
+                trace!(session = %session, "a begin of an item not unlocked on the bar; cancelled");
                 let cancel = protocol::cancel_interaction(entity.0, *counter);
                 self.deliver_frame(session, vec![cancel], Delivery::Reliable);
                 continue;
@@ -2275,10 +2285,11 @@ impl WorldHost {
         }
     }
 
-    /// Whether `item` is the ability `path` on `session`'s player's bar ([`WorldHost::ability_bar`]).
+    /// Whether `item` is the ability `path`, unlocked, on `session`'s player's bar
+    /// ([`WorldHost::usable_bar`]).
     fn on_bar(&self, session: SessionId, item: u64, path: &str) -> bool {
         let path = prefab_key(path);
-        self.ability_bar(session).is_some_and(|bar| {
+        self.usable_bar(session).is_some_and(|bar| {
             bar.iter()
                 .any(|(held, id)| *id == item && prefab_key(held) == path)
         })

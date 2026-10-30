@@ -20,7 +20,7 @@ use crate::effects::dot::DotPart;
 use crate::effects::{Application, EffectMap, EffectStore, Outcome, SpawnRequest, Via};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
-use crate::mobs::{MobAttack, MobSeed, firefly_attack};
+use crate::mobs::{MobAttack, MobSeed, firefly_attack, firefly_bullet};
 use crate::progress::Progress;
 use crate::registry::Registry;
 use crate::stats::{MAX_HEALTH, op};
@@ -213,7 +213,8 @@ const PHYSICAL: f32 = 100.0;
 const SPELL: f32 = 200.0;
 const PLAYER_HEALTH: f64 = 10_000.0;
 
-/// A hub with the effects `prefabs`, its one class preferring `preferred` (f18).
+/// A hub with the effects `prefabs` and the firefly's bullet, its one class preferring
+/// `preferred` (f18).
 struct Rig {
     store: Store,
     registry: Registry,
@@ -261,7 +262,9 @@ impl Rig {
         )]);
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
-                .with_prefabs(Prefabs::from_prefabs(prefabs))
+                .with_prefabs(Prefabs::from_prefabs(
+                    prefabs.into_iter().chain([firefly_bullet()]),
+                ))
                 .with_class_gear(gear),
         );
         let mut factory = FlatWorlds::new(&content.blocks).unwrap();
@@ -466,7 +469,9 @@ fn swings(events: &[(u64, Outgoing)], mob: EntityId) -> usize {
 fn shots(events: &[(u64, Outgoing)], mob: EntityId) -> usize {
     timed(events, 1)
         .into_iter()
-        .filter(|(_, event)| matches!(event, WorldEvent::MobShot { mob: who, .. } if *who == mob))
+        .filter(
+            |(_, event)| matches!(event, WorldEvent::BulletFired { owner, .. } if *owner == mob),
+        )
         .count()
 }
 
