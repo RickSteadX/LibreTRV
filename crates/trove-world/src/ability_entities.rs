@@ -207,22 +207,16 @@ pub(crate) struct Touched {
     pub(crate) blocks: BTreeSet<BlockPos>,
 }
 
-/// What a shot's hits do (module docs).
+/// What a shot's hits do (module docs), as troved marks its begin
+/// ([`crate::abilities::AbilityInput::Begin`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ShotHit {
+pub enum ShotHit {
     /// All its prefab says: the damage, its f16 and that effect's spawns, its impact.
     #[default]
     Full,
     /// Its damage and its block wear alone, no f16 (`contact::landed`), no impact (`Sim::fly`)
     /// and no birth effects (`Sim::spawn_at`): every class's basic shot until its class step (the
-    /// owner, docs/abilities-plan.md step 8; nothing routes one before then).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "every class's basic shots, docs/abilities-plan.md step 8"
-        )
-    )]
+    /// owner, docs/abilities-plan.md step 8).
     DamageOnly,
 }
 

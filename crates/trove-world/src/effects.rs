@@ -916,7 +916,7 @@ impl Sim {
 
     /// Ends, with their removals, the effects `holder` holds that come from one of `items`
     /// ([`from_item`]): a class switch's, for the items of the bar it leaves (module docs;
-    /// `Instance::leave_class` calls it).
+    /// `Instance::leave_class` calls it), and a worn item taken off (`Instance::wear`).
     pub(crate) fn end_item_effects(&mut self, holder: EntityId, items: &[i64]) -> Vec<Outgoing> {
         let held: Vec<EntityId> = self
             .effects
@@ -947,7 +947,8 @@ impl EffectStore {
 /// 0x10E's self path ties it (FACT `FUN_1407428b0`, the note's section 4.3): its source is the
 /// item, as with f20 true, or the item is its caster with the source 0
 /// ([`crate::abilities::ITEM_CAST_SOURCE`]), as with f20 false. A class switch ends these for
-/// the items of the bar it leaves (module docs; the plan's rule, ours).
+/// the items of the bar it leaves (module docs; the plan's rule, ours), and a worn item taken off
+/// (`Instance::wear`).
 pub(crate) fn from_item(effect: &Effect, item: i64) -> bool {
     effect.source == Some(item)
         || (effect.source == Some(crate::abilities::ITEM_CAST_SOURCE)

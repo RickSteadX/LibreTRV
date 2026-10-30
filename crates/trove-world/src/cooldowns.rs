@@ -54,10 +54,10 @@
 //!
 //! A switch away completes what is pending (OBSERVED: iceward's came 0.124 s after the next
 //! `SetClass`; by what code is UNKNOWN). They come after the switch has cleared every entry's
-//! strings, so they carry empty strings too (INFERRED; [`Cooldowns::switch_away`]). The host calls
-//! [`Cooldowns::switch_away`] for the class left and then [`Cooldowns::start_switch`] for the
-//! class entered, in the same pass (ours), so that the first never completes what the second
-//! starts.
+//! strings, so they carry empty strings too (INFERRED; [`Cooldowns::switch_away`]).
+//! [`crate::Registry::switch_cooldowns`] calls [`Cooldowns::switch_away`] for the class left and
+//! then [`Cooldowns::start_switch`] for the class entered, in the same pass (ours), so that the
+//! first never completes what the second starts.
 //!
 //! Completions come in path order (ours).
 
@@ -301,8 +301,8 @@ impl Cooldowns {
 
     /// A switch away from the class (module docs): the switch's clear first, so every entry then
     /// completes with empty strings and is erased, in path order (OBSERVED that what is pending
-    /// completes; the empty strings INFERRED from the clear). The host calls it before
-    /// [`Cooldowns::start_switch`] of the class entered.
+    /// completes; the empty strings INFERRED from the clear). [`crate::Registry::switch_cooldowns`]
+    /// calls it before [`Cooldowns::start_switch`] of the class entered.
     pub fn switch_away(&mut self) -> Vec<Completion> {
         self.clear_strings();
         std::mem::take(&mut self.entries)

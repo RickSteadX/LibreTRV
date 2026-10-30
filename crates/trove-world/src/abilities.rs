@@ -4,7 +4,7 @@
 //! the engine runs. A player's energy and cooldowns are [`crate::energy`] and [`crate::cooldowns`].
 //!
 //! troved hands over the client's events as [`AbilityInput`]s in arrival order
-//! ([`crate::Registry::ability_input`]). A begin the engine cannot run in full is an
+//! ([`crate::Registry::ability_input`]). A begin the engine does not run (below) is an
 //! [`AbilityInput::Other`]: it interrupts the running ability and takes the counter, and is never
 //! queued nor refused, since troved serves it on today's path. Begins are keyed by their ability's
 //! path ([`trove_content::tables::prefab_key`]). Each Shot draws the owner's next [`Prediction`]
@@ -19,10 +19,10 @@
 //! the owner's death clear the queue, each begin cancelled to its owner, since one left there would
 //! start with no end to come.
 //!
-//! The engine begins a 0x16E summon with f13 1, a 0x10E self-cast and a 0xBA shooter. A shooter
-//! fires every Shot of its counter, after its End too (ours: troved runs no animation, so it owes
-//! no shots), each Shot's number in its hold choosing its bullet; the bullets' rate cap bounds
-//! what a client can make it fire.
+//! The engine begins what it can run all of, a 0x16E summon with f13 1, a 0x10E self-cast or a 0xBA
+//! shooter, and a [`ShotHit::DamageOnly`] 0xBA whatever its chain. A shooter fires every Shot of
+//! its counter, after its End too (ours: troved runs no animation, so it owes no shots), each
+//! Shot's number in its hold choosing its bullet; the bullets' rate cap bounds a client's shots.
 //!
 //! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
@@ -36,9 +36,8 @@
 //! class switch drops the interaction and its cast modifiers, and a class switch ends the effects
 //! of its self-casts' items ([`Interaction::items`]).
 //!
-//! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7.
-//!
-//! No counter, path, position, energy or stat value goes to a log.
+//! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
+//! path, position, energy or stat value goes to a log.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -50,6 +49,7 @@ use trove_content::tables::{
 };
 
 use crate::ability_entities::ShotHit;
+use crate::cooldowns::SwitchItem;
 use crate::effects::{SpawnRequest, Via};
 use crate::energy::{EnergyRule, Spend};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
@@ -106,6 +106,9 @@ pub enum AbilityInput {
         /// The item's prefab path, as the client names it; trove-world keys it by its ability's
         /// path (module docs).
         path: String,
+        /// What its bullets' hits do, as troved chose: a `DamageOnly` begin of a 0xBA runs whatever
+        /// its chain, and of any other use is an Other.
+        hit: ShotHit,
     },
     /// `EndOrQueueInteraction`.
     End {
@@ -201,6 +204,8 @@ pub enum RunningKind {
         cost: i64,
         /// The Shots of its counter it ran so far, fired or not.
         shots: u32,
+        /// What its bullets' hits do, from its begin.
+        hit: ShotHit,
     },
     /// A 0x16E's cast.
     Summon {
@@ -253,6 +258,8 @@ pub enum Queued {
         counter: i64,
         /// Its ability's path.
         path: String,
+        /// What its bullets' hits do.
+        hit: ShotHit,
         /// When it is dropped if it has not started.
         deadline: Instant,
     },
@@ -351,6 +358,7 @@ impl Interaction {
             item: begin.item,
             counter: begin.counter,
             path: begin.path,
+            hit: begin.hit,
             deadline: now + QUEUE_DEADLINE,
         });
     }
@@ -389,6 +397,7 @@ struct Begin {
     item: u64,
     counter: i64,
     path: String,
+    hit: ShotHit,
 }
 
 /// A shooter's shot the interaction let through, whose bullet the hand-off fires at once
@@ -600,10 +609,15 @@ impl Player {
                 item,
                 counter,
                 path,
+                hit,
             } => {
                 let abilities = scene.abilities;
-                let engine = abilities.get(&path).filter(|ability| {
-                    abilities.engine_ready(&ability.path) && engine_begins(ability)
+                let engine = abilities.get(&path).filter(|ability| match hit {
+                    ShotHit::Full => {
+                        abilities.engine_ready(&ability.path) && engine_begins(ability)
+                    }
+                    // Its bullets alone fly, so its chain is not read (module docs).
+                    ShotHit::DamageOnly => matches!(ability.kind, UseKind::Shooter(_)),
                 });
                 match engine {
                     Some(ability) => {
@@ -614,6 +628,7 @@ impl Player {
                                 item,
                                 counter,
                                 path,
+                                hit,
                             },
                         );
                     }
@@ -776,6 +791,7 @@ impl Player {
                 RunningKind::ShotLoop {
                     cost: shooter.cost,
                     shots: 0,
+                    hit: begin.hit,
                 }
             }
             UseKind::Summon(summon) => {
@@ -952,13 +968,13 @@ impl Player {
                     draw,
                     arrived,
                 },
-                RunningKind::ShotLoop { cost, shots },
+                RunningKind::ShotLoop { cost, shots, hit },
             ) => {
                 let shot = *shots;
                 *shots = shots.saturating_add(1);
                 #[allow(clippy::cast_precision_loss)]
                 let cost = *cost as f32;
-                let path = running.path.clone();
+                let (path, hit) = (running.path.clone(), *hit);
                 if self.spend(scene, cost, EnergyRule::AboveZero) {
                     scene.fires.push(Fire {
                         owner: self.entity,
@@ -968,7 +984,7 @@ impl Player {
                         direction,
                         arrived,
                         shot,
-                        hit: ShotHit::Full,
+                        hit,
                     });
                 } else {
                     debug!(session = %scene.owner, "a shot the owner's energy cannot pay; not fired");
@@ -1015,6 +1031,7 @@ impl Player {
                     item,
                     counter,
                     path,
+                    hit,
                     deadline,
                 } => {
                     if let Some(old) = self.cancel_live(scene) {
@@ -1025,6 +1042,7 @@ impl Player {
                         item,
                         counter,
                         path,
+                        hit,
                     };
                     if self.try_start(scene, &begin) {
                         self.interaction_mut().queue.pop_front();
@@ -1368,6 +1386,67 @@ impl Instance {
         events.extend(self.end_item_effects(holder, &items));
         events
     }
+
+    /// [`Registry::wear`] for `session`'s player, a player of the instance.
+    pub(crate) fn wear(
+        &mut self,
+        session: SessionId,
+        mut worn: Vec<(u64, String)>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        // Only a 0x12A's item is kept, so its leave cannot end a self-cast's effects.
+        let content = self.content();
+        worn.retain(|(_, path)| {
+            let kind = content.abilities.get(path).map(|ability| &ability.kind);
+            matches!(kind, Some(UseKind::ItemEffects(_)))
+        });
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let holder = player.entity;
+        // The ids' eight bytes as they are, as the apply stores the item as the source.
+        let left: Vec<i64> = player
+            .worn
+            .iter()
+            .filter(|item| !worn.contains(item))
+            .map(|&(item, _)| item as i64)
+            .collect();
+        let new: Vec<(u64, String)> = worn
+            .iter()
+            .filter(|item| !player.worn.contains(item))
+            .cloned()
+            .collect();
+        player.worn = worn;
+        let mut events = self.end_item_effects(holder, &left);
+        events.extend(self.put_on_worn(holder, &new, now));
+        events
+    }
+
+    /// Puts on `holder`, a player of the instance, the effects of its worn `items` at `now`: each
+    /// effect of an item's 0x12A f0 through `Instance::apply_effect` as an applier, so in map f1
+    /// (OBSERVED), the item its source and the player its caster (INFERRED), its spawns made. An
+    /// item of another use puts nothing on.
+    pub(crate) fn put_on_worn(
+        &mut self,
+        holder: EntityId,
+        items: &[(u64, String)],
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let mut events = Vec::new();
+        for (item, path) in items {
+            let Some(UseKind::ItemEffects(worn)) =
+                content.abilities.get(path).map(|ability| &ability.kind)
+            else {
+                continue;
+            };
+            for effect in &worn.effects {
+                let who = (holder, holder, Some(*item as i64));
+                events.extend(self.apply_effect(who, effect, Via::Applier, now));
+            }
+        }
+        events
+    }
 }
 
 impl Registry {
@@ -1413,6 +1492,76 @@ impl Registry {
         self.located_mut(session)
             .map(|instance| instance.leave_class(session))
             .unwrap_or_default()
+    }
+
+    /// The cooldowns of a class switch of `session`'s player ([`crate::cooldowns`], "The class
+    /// switch"): what was pending completes, then each of `slots`, the new class's slot items in
+    /// order, starts at its own cooldown or 4 s with one charge ([`SwitchItem`]); a path with no
+    /// use, or none in the table, is skipped. Told to the owner alone. troved calls it after a
+    /// switch that changed the class.
+    pub fn switch_cooldowns(&mut self, session: SessionId, slots: &[String]) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let items: Vec<SwitchItem<'_>> = slots
+            .iter()
+            .filter_map(|path| content.abilities.get(path))
+            .filter_map(|ability| {
+                Some(SwitchItem {
+                    path: &ability.path,
+                    cooldown: own_cooldown(ability)?,
+                    no_reduction: NO_REDUCTION,
+                })
+            })
+            .collect();
+        let entity = player.entity;
+        let mut events = Vec::new();
+        for completion in player.cooldowns_mut().switch_away() {
+            let event = WorldEvent::CooldownCompleted {
+                player: entity,
+                completion,
+            };
+            events.push(Outgoing::new(session, event));
+        }
+        for started in player.cooldowns_mut().start_switch(&items) {
+            let event = WorldEvent::CooldownStarted {
+                player: entity,
+                started,
+            };
+            events.push(Outgoing::new(session, event));
+        }
+        events
+    }
+
+    /// What `session`'s player wears from now on, `worn`: each item's id and the path of its
+    /// 0x12A ability, as troved reads them off its bar (docs/abilities-plan.md step 8); an entry of
+    /// another use is not kept. The effects of the items that left the list end with their
+    /// removals, and the new items' go on at `now` (a dead player's at its respawn;
+    /// `Instance::put_on_worn`); a respawn puts them all on again. What that tells every player
+    /// of its world; nothing for a player in no world.
+    pub fn wear(
+        &mut self,
+        session: SessionId,
+        worn: Vec<(u64, String)>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.wear(session, worn, now))
+            .unwrap_or_default()
+    }
+}
+
+/// An ability's own cooldown as a class switch starts it: a 0xBA's f19, a 0x16E's f10, a 0x10E's
+/// f3 through its `cooldown`; 0, so 4 s, for another use, whose own is not read (ours); none
+/// without a use, which the switch skips (FACT, `FUN_1406479d0`).
+fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
+    match &ability.kind {
+        UseKind::Shooter(shooter) => Some(shooter.cooldown),
+        UseKind::Summon(summon) => Some(summon.cooldown),
+        UseKind::SelfCast(cast) => Some(cast.cooldown_with(&ability.modifiers)),
+        UseKind::ItemEffects(_) | UseKind::Other(_) => Some(0.0),
+        UseKind::None => None,
     }
 }
 

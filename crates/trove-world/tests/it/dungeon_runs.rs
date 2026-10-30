@@ -452,7 +452,9 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
 #[test]
 fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
     use trove_content::tables::DamageInfo;
-    use trove_world::{HitKind, abilities::AbilityInput, combat::SHOT_RADIUS};
+    use trove_world::{
+        HitKind, abilities::AbilityInput, ability_entities::ShotHit, combat::SHOT_RADIUS,
+    };
     let mut t = harness_with(Store::open_in_memory().unwrap(), content_for_shots());
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.tier_world(&mut t.store, adept).unwrap();
@@ -554,6 +556,7 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
         item: 77,
         counter: 1,
         path: SHOOTER.into(),
+        hit: ShotHit::Full,
     };
     let fired = AbilityInput::Shot {
         counter: 1,

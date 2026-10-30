@@ -1031,6 +1031,13 @@ impl HubEntry {
         self.players.bar_at(class, level, ids)
     }
 
+    /// The items a switch to class `class` at `level` starts the cooldowns of
+    /// ([`PlayerBuilder::switch_slots`]).
+    #[must_use]
+    pub fn switch_slots(&self, class: i64, level: u64) -> Vec<String> {
+        self.players.switch_slots(class, level)
+    }
+
     /// How many fresh entity ids each entry's own entity needs besides the player's: the
     /// abilities and chosen collectables its ability bar embeds ([`PlayerBuilder::max_embedded`]).
     /// troved hands them out from its entity counter ([`EntryContext::embedded_ids`]); the items

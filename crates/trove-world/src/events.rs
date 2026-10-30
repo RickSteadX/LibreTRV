@@ -31,7 +31,7 @@
 //! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
 //! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose tuning.yaml's `combat.respawn_delay_ms` ran out | that player |
 //! | the tick, last: the players' interactions ([`crate::abilities`]), player by player | the queue's and the cooldowns' events, as the rows on ability input below say | as below |
-//! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`] | every player present, the respawned one included |
+//! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`], then its worn items' effects ([`crate::Registry::wear`], the rows on effects) | every player present, the respawned one included |
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
 //! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`] and [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
 //! | a protection switch's re-send ([`crate::Registry::resend_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
@@ -54,8 +54,9 @@
 //! | an ability input or the tick's queue: a spend, a cooldown's start | [`WorldEvent::EnergySet`], [`WorldEvent::CooldownStarted`] | the owner |
 //! | an ability input or the tick's queue: a summon's cast modifiers added or removed | [`WorldEvent::StatsChanged`] | every player present, that player included |
 //! | the tick: cooldowns, after the queue | [`WorldEvent::CooldownCompleted`] per completion | the owner |
+//! | a class switch's cooldowns ([`crate::Registry::switch_cooldowns`]) | [`WorldEvent::CooldownCompleted`] per pending one, then [`WorldEvent::CooldownStarted`] per slot | the owner |
 //! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it) |
-//! | an effect's end: its expiry or its holder's death at the tick, a class switch's | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
+//! | an effect's end: its expiry or its holder's death at the tick, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
 //! | a player who comes later ([`crate::effects`], the join and [`crate::Registry::show_mobs`]) | per effect a player present holds, [`WorldEvent::EffectAdded`] then its mods' [`WorldEvent::EffectStatsChanged`], after the players present and the cornerstones; per live mob, after its activation, [`WorldEvent::EffectAdded`] per effect, then one [`WorldEvent::MobSheetChanged`] with every effect entry | that player |
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
 //! | a stun's start and end on a mob ([`crate::effects`]); a later arrival's show of a stunned mob | [`WorldEvent::MobAiFlags`], beside the stun's [`WorldEvent::EffectAdded`] and [`WorldEvent::MobSheetChanged`] | every player present; the arrival |

@@ -253,6 +253,9 @@ pub(crate) struct Player {
     interaction: Interaction,
     /// Its ally's entity ([`crate::allies`]): none at its join, a transfer's too.
     pub(crate) ally: Option<EntityId>,
+    /// The items it wears, each one's id and the path of its 0x12A ability, whose effects it holds
+    /// while it lives ([`crate::Registry::wear`]): none at its join, a transfer's too.
+    pub(crate) worn: Vec<(u64, String)>,
 }
 
 impl Player {
@@ -1066,6 +1069,7 @@ impl Instance {
             prediction: Prediction::new(entity.0),
             interaction: Interaction::default(),
             ally: None,
+            worn: Vec::new(),
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -2747,7 +2751,8 @@ impl Instance {
             self.loot
                 .due(now, &present, &self.content.data.tuning().loot),
         );
-        events.extend(self.sim.follow_allies(now));
+        let (sim, blocks) = self.sim_and_blocks();
+        events.extend(sim.follow_allies(&blocks, now));
         // docs/abilities-plan.md step 3: after the hits, so that a death ends its interaction.
         events.extend(self.tick_abilities(now));
         events
@@ -2776,9 +2781,14 @@ impl Instance {
     }
 
     /// The respawn of `session`'s dead player (crate::combat): it lives again at the world's spawn
-    /// with its most health, and every player present is told. Refused while it lives or before
-    /// its respawn is allowed.
-    pub(crate) fn respawn(&mut self, session: SessionId) -> Result<Vec<Outgoing>, RespawnRefusal> {
+    /// with its most health, and every player present is told; then the effects of the items it
+    /// wears go on again at `now` (`Instance::put_on_worn`), since its death ended them. Refused
+    /// while it lives or before its respawn is allowed.
+    pub(crate) fn respawn(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, RespawnRefusal> {
         let spawn = self.spawn();
         let sim = &mut self.sim;
         let player = sim
@@ -2805,12 +2815,15 @@ impl Instance {
             spawn,
         };
         debug!(player = %player.entity, "a dead player respawned at the spawn");
-        Ok(self
+        let (holder, worn) = (player.entity, player.worn.clone());
+        let mut events: Vec<Outgoing> = self
             .sim
             .players
             .keys()
             .map(|&to| Outgoing::new(to, event.clone()))
-            .collect())
+            .collect();
+        events.extend(self.put_on_worn(holder, &worn, now));
+        Ok(events)
     }
 }
 

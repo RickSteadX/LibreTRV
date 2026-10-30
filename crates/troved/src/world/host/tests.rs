@@ -916,11 +916,12 @@ fn players_see_each_others_built_entity() {
     assert_eq!(own.get(1, 2), Some(Val::Str("Alice".into())));
     assert_eq!(own.get(1, 3), Some(Val::I64(alice.0)));
     // All of it is what the hub entry builds of Alice as the host sees her, with the ids her
-    // own entity got and the items she holds.
+    // own entity got, the items she holds and her stats sheet.
     let held = f.host.registry().inventory(SessionId(1)).unwrap().clone();
     let profile = PlayerProfile::new("Alice", 0, f.spawn)
         .with_health(Some(1000.0))
-        .with_inventory(held);
+        .with_inventory(held)
+        .with_stats(f.host.registry().stats(SessionId(1)).cloned());
     let ids = OwnIds {
         entity: 41,
         embedded: (1..=content.embedded_entities() as u64)
@@ -3372,8 +3373,11 @@ fn damaged_blocks_regrow_unless_they_go() {
 
 /// The block damage and the block changes on `session`'s map-data connection.
 fn wear_and_changes(f: &mut Fixture, session: u64) -> (Vec<Damage>, Vec<[i32; 3]>) {
-    let map = f.maps.get_mut(&session).unwrap();
-    let messages = drain(map);
+    wear_and_changes_in(&drain(f.maps.get_mut(&session).unwrap()))
+}
+
+/// The block damage and the block changes in map-data `messages`.
+fn wear_and_changes_in(messages: &[RawMessage]) -> (Vec<Damage>, Vec<[i32; 3]>) {
     let damage = messages
         .iter()
         .filter_map(|message| wire::MapdataBlockDamage::from_raw(message).ok())
@@ -5602,13 +5606,23 @@ fn engine_cast(path: &str) -> trove_content::tables::AbilityUse {
 /// fixture, their outboxes and the ability's item id and path.
 fn engine_fixture() -> (Fixture, OutboxReader, OutboxReader, u64, String) {
     use trove_content::tables::{AbilityUses, Prefabs};
+    engine_fixture_with(|path, content| {
+        content.abilities =
+            AbilityUses::from_uses([engine_cast(path)]).with_readiness(&Prefabs::default());
+    })
+}
+
+/// [`engine_fixture`] over the placeholder content as `adapt` makes it, given the path of that
+/// first ability, which it makes engine-ready.
+fn engine_fixture_with(
+    adapt: impl FnOnce(&str, &mut trove_world::WorldContent),
+) -> (Fixture, OutboxReader, OutboxReader, u64, String) {
     let mut probe = Fixture::new();
     let alice = probe.account("Alice");
     probe.join(1, alice, 41);
     let (path, item) = probe.host.ability_bar(SessionId(1)).unwrap()[0].clone();
     let mut content = (*tables::placeholder()).clone();
-    content.abilities =
-        AbilityUses::from_uses([engine_cast(&path)]).with_readiness(&Prefabs::default());
+    adapt(&path, &mut content);
     assert!(content.abilities.engine_ready(&path));
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
@@ -5630,6 +5644,7 @@ fn begin(item: u64, counter: i64, path: &str) -> trove_world::abilities::Ability
         item,
         counter,
         path: path.to_owned(),
+        hit: trove_world::ability_entities::ShotHit::Full,
     }
 }
 
@@ -5744,4 +5759,114 @@ fn the_inbox_drains_in_order_after_a_dropped_post_and_a_begin_off_the_bar_is_can
         "the cancel of the first, then the second's start"
     );
     assert!(f.host.inbox(SessionId(1)).unwrap().take().is_empty());
+}
+
+/// A shooter of `abilities/zq/wearing_bullet` at 30 blocks a second for 1 s, free.
+fn engine_shooter(path: &str) -> trove_content::tables::AbilityUse {
+    use trove_content::tables::{AbilityUse, Shooter, UseKind, prefab_key};
+    AbilityUse {
+        path: prefab_key(path),
+        components: vec![0xBA],
+        kind: UseKind::Shooter(Shooter {
+            speed: 30.0,
+            life: 1.0,
+            bullets: vec![prefab_key("abilities/zq/wearing_bullet")],
+            ..Shooter::default()
+        }),
+        ..AbilityUse::default()
+    }
+}
+
+/// [`engine_shooter`]'s bullet: a ray whose hit does 80 of power 200 to a block, nothing to a
+/// body.
+fn wearing_bullet() -> trove_content::tables::Prefab {
+    use trove_content::tables::{DamageInfo, DamageParameters, Prefab, Projectile, prefab_key};
+    let hit = DamageInfo {
+        power: Some(200),
+        block_damage: 80,
+        ..DamageInfo::DEFAULT
+    };
+    Prefab {
+        path: prefab_key("abilities/zq/wearing_bullet"),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(Projectile {
+            life: 9.0,
+            hit: DamageParameters {
+                hit,
+                on_hit: String::new(),
+                second_effect: String::new(),
+            },
+            mask: 0x40F,
+            ..Projectile::default()
+        }),
+        gravity: Some(0.0),
+        ..Prefab::default()
+    }
+}
+
+/// A bullet of the engine that wears a block out takes it away as an attack's strike does
+/// (`WorldHost::route_engine`): both see the block's last hit, its change and its drop.
+#[test]
+fn an_engine_bullet_that_wears_a_block_out_takes_it_away() {
+    use trove_content::tables::{AbilityUses, ItemCatalog, ItemDef, Prefabs};
+    let (mut f, mut to_alice, mut to_bob, item, path) = engine_fixture_with(|path, content| {
+        let prefabs = content.prefabs.iter().cloned().chain([wearing_bullet()]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        content.abilities =
+            AbilityUses::from_uses([engine_shooter(path)]).with_readiness(&content.prefabs);
+        // The colour block's own item, which breaking it gives.
+        content.items = ItemCatalog::from_items(vec![ItemDef::new(PLAZA_ITEM)]);
+    });
+    // Alice places a colour block (50 to wear) on the flat ground beside her.
+    f.step(1, [40.0, 0.0, 0.0]);
+    let block = [105, 85, 64];
+    let t0 = Instant::now();
+    f.host.build(&mut f.store, SessionId(1), place(block), t0);
+    for session in [1, 2] {
+        assert_eq!(wear_and_changes(&mut f, session).1, [block]);
+    }
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // She shoots it from beside it: its bullet's hit of 80 wears it out at once.
+    push(&f, begin(item, 1, &path), t0);
+    let shot = trove_world::abilities::AbilityInput::Shot {
+        counter: 1,
+        origin: [103.5, 85.5, 64.5],
+        direction: [1.0, 0.0, 0.0],
+    };
+    push(&f, shot, t0 + Duration::from_millis(10));
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    for tick in 1..=5 {
+        f.host
+            .think(&mut f.store, t0 + Duration::from_millis(40 * tick));
+    }
+    for session in [1, 2] {
+        let messages = drain(f.maps.get_mut(&session).unwrap());
+        assert_eq!(
+            wear_and_changes_in(&messages),
+            (vec![(block, 50, Some(200), Some(41))], vec![block]),
+            "session {session}"
+        );
+        // The last hit comes before the change (docs/flows.md).
+        let hit = messages
+            .iter()
+            .position(|m| wire::MapdataBlockDamage::from_raw(m).is_ok());
+        let change = messages
+            .iter()
+            .position(|m| reading::parse_block_change(m).is_some());
+        assert!(hit < change, "session {session}");
+    }
+    // Its drop, the cube of its block item, which every player sees.
+    let drops = |messages: Vec<RawMessage>| {
+        messages
+            .iter()
+            .filter_map(|message| wire::WorldSpawnEntity::from_raw(message).ok())
+            .filter(|spawn| {
+                let item = PLAZA_ITEM.as_bytes();
+                spawn.entity.windows(item.len()).any(|bytes| bytes == item)
+            })
+            .count()
+    };
+    assert_eq!(drops(drain(&mut to_alice)), 1);
+    assert_eq!(drops(drain(&mut to_bob)), 1);
 }

@@ -18,9 +18,9 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]): nothing, the begin goes to the inbox; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names | `EndInteraction ()`, but for an engine-run counter |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -30,8 +30,8 @@
 //! Class abilities (docs/abilities-plan.md step 8): one trove-world's engine runs goes to the inbox
 //! with its ends, shots and aims in the client's order; the world host checks its item against the
 //! bar and tells everyone what the engine does. Every other ability keeps today's swings and
-//! strikes ([`Swings`], [`AbilityStrike`]), which the world host resolves as [`Strike`]s. No class
-//! is listed until step 9 ([`ENGINE_CLASSES`]).
+//! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. No class is listed until
+//! step 9 ([`ENGINE_CLASSES`]), so [`EngineAbilities`] holds only basic shots, run damage only.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -39,7 +39,7 @@
 //! has at most [`RELAYS_IN_FLIGHT`] relays and drains waiting on the store thread and drops the
 //! rest, counting the relays, as it does movement ([`super::host::TICKS_IN_FLIGHT`]).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,9 +48,10 @@ use bytes::Bytes;
 use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
-use trove_content::tables::{AbilityUses, UseKind, prefab_key};
+use trove_content::tables::{AbilityUse, AbilityUses, Prefabs, UseKind, prefab_key, slot_type};
 use trove_store::WorldKind;
 use trove_world::abilities::AbilityInput;
+use trove_world::ability_entities::ShotHit;
 use trove_world::{ObjectCatalog, SessionId};
 
 use super::Instance;
@@ -131,6 +132,23 @@ const MAX_RPC_NAMES: usize = 64;
 pub(crate) const SHOT_WINDOW: Duration = Duration::from_secs(15);
 pub(crate) const SHOTS_PER_SECOND: u32 = 12;
 
+/// The components whose `SetProjectileOrigin` follows a draw from the client's shot generator, by
+/// the index the RPC's int carries (a wire id is twice its index, OBSERVED 116 of 116): the 0xBA's
+/// (FACT, docs/research/abilities-icemage.md section 3.7), the 0xBE's, one draw when its charge
+/// map holds the key it begins at, 0 (FACT `FUN_1406422e0`, `FUN_140642460`; the install-gated
+/// route check asserts it of every 0xBE on a damage-only bar), and the 0x222's (FACT
+/// `FUN_14065aa60`, `FUN_140659d10`).
+const DRAWING_COMPONENTS: [i64; 3] = [93, 95, 273];
+
+/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x2FC
+/// draws once per bullet of a `SetProjectileOrigin` (FACT `FUN_140697cf0`); the 0x198's and the
+/// 0x27C's draws are unread; the 0x72's and the 0x2F8's throws (`FUN_1407a9b70`) and the 0xC8
+/// (`FUN_14061f7b0`) spawn through the combat input's drawing slot +0x100 (FACT), on no RPC troved
+/// draws for. A class whose own bar holds one keeps today's strike for its basic shot
+/// ([`EngineAbilities`]), since a draw troved misses makes the client drop its next bullet spawn
+/// (FACT `FUN_1404ebb50`).
+const UNFOLLOWED_DRAWS: [u64; 6] = [0x2FC, 0x198, 0x27C, 0x72, 0x2F8, 0xC8];
+
 /// Path prefixes of the conveyance items, whose use `SetClientMounted` serves (OBSERVED: mounts,
 /// magriders and wings, s7-net-events sections 7.1 and 8).
 const CONVEYANCE_PATHS: [&[u8]; 3] = [
@@ -165,46 +183,108 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 
 /// The classes whose abilities go to trove-world's engine, by class file stem: none until step 9
 /// lists the ice mage, since until then the engine drops Ice Crash's release and The Big Chill's
-/// cast and its bullets hit no chest (docs/abilities-plan.md, "Rules for every step" and step 9).
-/// Every class not listed keeps today's path.
+/// cast (docs/abilities-plan.md, "Rules for every step" and step 9). Every class not listed keeps
+/// today's path, but for a basic shot [`EngineAbilities`] takes.
 pub(crate) const ENGINE_CLASSES: [&str; 0] = [];
 
 /// The f13 of a summon the engine begins: 1, it summons on release (FACT `FUN_14079ed30`;
 /// trove-world's own copy is crate-private, docs/abilities-plan.md step 3).
 const RELEASE_ON_END: i64 = 1;
 
-/// The abilities whose interactions trove-world's engine runs, by [`prefab_key`]: those of the
-/// listed classes the engine can run in full (`AbilityUses::engine_ready`) and begins (a shooter,
-/// a self-cast, a summon released at its end), the begins trove-world takes as its own rather
-/// than as an `Other`.
+/// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
+/// shots hit, the begins trove-world takes as its own rather than as an `Other`:
+/// - [`ShotHit::Full`]: those of the listed classes the engine can run in full
+///   (`AbilityUses::engine_ready`) and begins (a shooter, a self-cast, a summon released at its
+///   end);
+/// - [`ShotHit::DamageOnly`]: every other class's basic shot ([`damage_only`]; the owner,
+///   docs/abilities-plan.md step 8). Full wins on an overlap.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EngineAbilities(BTreeSet<String>);
+pub(crate) struct EngineAbilities(BTreeMap<String, ShotHit>);
 
 impl EngineAbilities {
-    /// The engine-run abilities of `classes` (the game connection's are [`ENGINE_CLASSES`]) in
-    /// `abilities`.
-    pub(crate) fn of(abilities: &AbilityUses, classes: &[&str]) -> Self {
+    /// The engine-run abilities of `abilities`, with `prefabs` what they reach, when `classes`
+    /// are listed (the game connection's are [`ENGINE_CLASSES`]).
+    pub(crate) fn of(abilities: &AbilityUses, prefabs: &Prefabs, classes: &[&str]) -> Self {
+        let mut runs: BTreeMap<String, ShotHit> = classes
+            .iter()
+            .flat_map(|stem| abilities.class_abilities(stem))
+            .filter(|path| engine_begins(abilities, path))
+            .map(|path| (prefab_key(path), ShotHit::Full))
+            .collect();
+        for shot in damage_only(abilities, prefabs, classes) {
+            runs.entry(shot.path.clone()).or_insert(ShotHit::DamageOnly);
+        }
+        Self(runs)
+    }
+
+    /// These abilities with their modes, for tests.
+    #[cfg(test)]
+    pub(crate) fn from_paths<'a>(paths: impl IntoIterator<Item = (&'a str, ShotHit)>) -> Self {
         Self(
-            classes
-                .iter()
-                .flat_map(|stem| abilities.class_abilities(stem))
-                .filter(|path| engine_begins(abilities, path))
-                .map(prefab_key)
+            paths
+                .into_iter()
+                .map(|(path, hit)| (prefab_key(path), hit))
                 .collect(),
         )
     }
 
-    /// These abilities, for tests.
-    #[cfg(test)]
-    pub(crate) fn from_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
-        Self(paths.into_iter().map(prefab_key).collect())
+    /// How the ability at `path`, as a begin names it, runs on the engine; `None` when it does
+    /// not.
+    fn runs(&self, path: &[u8]) -> Option<ShotHit> {
+        let path = std::str::from_utf8(path)
+            .ok()
+            .filter(|path| path.len() <= MAX_PATH)?;
+        self.0.get(&prefab_key(path)).copied()
     }
+}
 
-    /// Whether the ability at `path`, as a begin names it, runs on the engine.
-    fn runs(&self, path: &[u8]) -> bool {
-        path.len() <= MAX_PATH
-            && std::str::from_utf8(path).is_ok_and(|path| self.0.contains(&prefab_key(path)))
+/// The basic shots the engine runs damage only: of each class not in `listed`, the abilities of
+/// its own bar ([`own_bar`]) at slot type 17 (FACT, `BasicAbility`) that are shooters whose every
+/// bullet is a projectile whose own hit deals damage, unless that bar holds one of
+/// [`UNFOLLOWED_DRAWS`] (ours, from the data: the shadow hunter's arrow deals nothing without its
+/// f16, and a picker's basic attack is a 0x144).
+fn damage_only<'a>(
+    abilities: &'a AbilityUses,
+    prefabs: &Prefabs,
+    listed: &[&str],
+) -> Vec<&'a AbilityUse> {
+    let damaging = |bullet: &String| {
+        prefabs
+            .get(bullet)
+            .and_then(|prefab| prefab.projectile.as_ref())
+            .is_some_and(|projectile| projectile.hit.hit.deals_damage())
+    };
+    let basic_shot = |ability: &&AbilityUse| {
+        ability.slot_type == Some(slot_type::BASIC_ABILITY)
+            && matches!(&ability.kind, UseKind::Shooter(shooter)
+                if !shooter.bullets.is_empty() && shooter.bullets.iter().all(damaging))
+    };
+    let mut shots = Vec::new();
+    for class in abilities.classes().filter(|class| !listed.contains(class)) {
+        let bar = own_bar(abilities, class);
+        if !unfollowed(&bar) {
+            shots.extend(bar.into_iter().filter(basic_shot));
+        }
     }
+    shots
+}
+
+/// The class `stem`'s own bar: its abilities a class prefab names (`AbilityUses::bar`), in order,
+/// without what swaps add.
+fn own_bar<'a>(abilities: &'a AbilityUses, stem: &str) -> Vec<&'a AbilityUse> {
+    let named: BTreeSet<&str> = abilities.bar().collect();
+    abilities
+        .class_abilities(stem)
+        .filter(|path| named.contains(path))
+        .filter_map(|path| abilities.get(path))
+        .collect()
+}
+
+/// Whether `bar` holds a component of [`UNFOLLOWED_DRAWS`].
+fn unfollowed(bar: &[&AbilityUse]) -> bool {
+    bar.iter()
+        .flat_map(|ability| &ability.components)
+        .any(|kind| UNFOLLOWED_DRAWS.contains(kind))
 }
 
 /// Whether the engine runs all of the ability at `path` and begins it.
@@ -388,6 +468,9 @@ pub(super) struct Answer {
     pub(super) swing_begin: Option<(i64, Bytes)>,
     /// Ability inputs for the player's inbox, in order ([`Actions::post_inputs`]).
     pub(super) inputs: Vec<AbilityInput>,
+    /// Shots for the inbox that only draw, put before `inputs` with no drain of their own: the
+    /// next drain or the tick takes them.
+    pub(super) draws: Vec<AbilityInput>,
 }
 
 impl Answer {
@@ -416,6 +499,7 @@ impl Answer {
         self.interactive = other.interactive.or(self.interactive);
         self.swing_begin = other.swing_begin.or(self.swing_begin.take());
         self.inputs.extend(other.inputs);
+        self.draws.extend(other.draws);
     }
 
     fn for_inbox(input: AbilityInput) -> Self {
@@ -1067,8 +1151,8 @@ impl Actions {
         let (subject, counter) = (subject.as_i64()?, counter.as_i64()?);
         let path = path.as_text()?;
         let entity = context.entity;
-        if context.engine.runs(path) {
-            return Some(self.engine_begin(subject, counter, path));
+        if let Some(hit) = context.engine.runs(path) {
+            return Some(self.engine_begin(subject, counter, path, hit));
         }
         let mut answer = Answer::for_others(
             vec![protocol::begin_interaction(entity, subject)],
@@ -1152,16 +1236,18 @@ impl Actions {
         Some(answer)
     }
 
-    /// The begin of an ability the engine runs, of the item `item`: to the inbox, with no swing,
-    /// strike or relay of its own (module docs). Its interaction holds [`Held::Engine`], whose
-    /// block RPCs are the block tool's, as a class ability's are.
-    fn engine_begin(&mut self, item: i64, counter: i64, path: &[u8]) -> Answer {
+    /// The begin of an ability the engine runs, of the item `item`, its shots hitting as `hit`
+    /// says: to the inbox, with no swing, strike or relay of its own (module docs). Its
+    /// interaction holds [`Held::Engine`], whose block RPCs are the block tool's, as a class
+    /// ability's are.
+    fn engine_begin(&mut self, item: i64, counter: i64, path: &[u8], hit: ShotHit) -> Answer {
         self.hold(counter, Held::Engine { item });
         Answer::for_inbox(AbilityInput::Begin {
             // The id's eight bytes as they are.
             item: item as u64,
             counter,
             path: String::from_utf8_lossy(path).into_owned(),
+            hit,
         })
     }
 
@@ -1230,10 +1316,12 @@ impl Actions {
     /// [`SHOTS_PER_SECOND`]; the swings or strike of its interaction are dropped, since the shot
     /// is how that ability hits. A `SetProjectileOrigin` or a `SetDirection (vec3f direction,
     /// vec3f target)` of an ability the engine runs ([`Actions::engine_item`]) goes to the inbox
-    /// instead, as a shot or an aim, and never strikes. Every other RPC gets nothing, its name
-    /// logged once.
+    /// instead, as a shot or an aim, and never strikes. Any other `SetProjectileOrigin` on one of
+    /// [`DRAWING_COMPONENTS`] also goes to the inbox as a shot, past the cap and outside an ability
+    /// too, for the draw the client made ([`Answer::draws`]). Every other RPC gets nothing, its
+    /// name logged once.
     fn item_rpc(&mut self, context: &Context<'_>, params: &[Param]) -> Answer {
-        let [item, rpc, _, counter, payload, ..] = params else {
+        let [item, rpc, component, counter, payload, ..] = params else {
             return Answer::default();
         };
         let (Some(rpc), Some(payload)) = (rpc.as_text(), payload.as_text()) else {
@@ -1265,7 +1353,20 @@ impl Actions {
             return input.map_or_else(Answer::default, Answer::for_inbox);
         }
         if shot {
-            if let Some((origin, direction)) = two_vectors(payload)
+            let vectors = two_vectors(payload);
+            let drawing = component
+                .as_i64()
+                .is_some_and(|c| DRAWING_COMPONENTS.contains(&c));
+            // The client drew for it, past the cap and outside an ability too.
+            let draws = match (drawing, vectors, counter.as_i64()) {
+                (true, Some((origin, direction)), Some(counter)) => vec![AbilityInput::Shot {
+                    counter,
+                    origin,
+                    direction,
+                }],
+                _ => Vec::new(),
+            };
+            if let Some((origin, direction)) = vectors
                 && self.take_shot(context.now)
             {
                 if let Some(counter) = counter.as_i64() {
@@ -1289,10 +1390,14 @@ impl Actions {
                         ability,
                         timed: None,
                     }],
+                    draws,
                     ..Answer::default()
                 };
             }
-            return Answer::default();
+            return Answer {
+                draws,
+                ..Answer::default()
+            };
         }
         if let Some(served) = self.build_rpc(rpc, counter.as_i64(), payload) {
             return served;
@@ -1585,9 +1690,9 @@ impl Actions {
     }
 
     /// Carries out `answer`, to an event of `session`'s player arrived at `at`: asks the world
-    /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the inputs in its
-    /// `inbox` and posts the relays, strikes, builds, respawn, world interaction and weapon's hide
-    /// mask. The player's own frames come back, for its client.
+    /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the draws and inputs
+    /// in its `inbox` and posts the relays, strikes, builds, respawn, world interaction and
+    /// weapon's hide mask. The player's own frames come back, for its client.
     pub(super) async fn carry_out(
         &mut self,
         shared: &Shared,
@@ -1607,6 +1712,7 @@ impl Actions {
             interactive,
             swing_begin,
             inputs,
+            draws,
         } = answer;
         if let Some((counter, path)) = swing_begin {
             // The world host knows the ability's swings and the player's attack speed
@@ -1621,6 +1727,12 @@ impl Actions {
             self.set_plan(counter, plan);
         }
         if let Some(inbox) = inbox {
+            // A draw takes no slot of the bound, which the strikes need.
+            for draw in draws {
+                if !inbox.push(draw, at.into_std()) {
+                    trace!("the ability inbox is full; a draw dropped");
+                }
+            }
             self.post_inputs(shared, session, inbox, inputs, at);
         }
         self.post(shared, session, others, facing);
@@ -2175,7 +2287,7 @@ mod tests {
                     STATION_ITEM.to_owned(),
                     format!("{STATION_ITEM}_interactive"),
                 )]),
-                engine: EngineAbilities::from_paths([ENGINE_ABILITY]),
+                engine: EngineAbilities::from_paths([(ENGINE_ABILITY, ShotHit::Full)]),
             }
         }
 
@@ -2621,6 +2733,7 @@ mod tests {
                 item: 4_242,
                 counter: 17,
                 path: path.clone(),
+                hit: ShotHit::Full,
             }]
         );
         assert_eq!(f.actions.next_due(), None, "no swing waits");
@@ -2662,14 +2775,31 @@ mod tests {
         let answer = f.on(net_event::RESYNC_RNG, &[Param::Int64(-2)]).unwrap();
         let seed = u64::MAX - 1;
         assert_eq!(answer.inputs, [AbilityInput::Resync { seed }]);
+        // A basic shot routed damage only goes there with its mode, and holds no swings.
+        let shot = "abilities/test/basic_shot";
+        f.engine = EngineAbilities::from_paths([(shot, ShotHit::DamageOnly)]);
+        let begin = [Param::Int64(4_244), Param::Int64(18), text(shot)];
+        let answer = f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &begin).unwrap();
+        assert!(answer.others.is_empty() && answer.swing_begin.is_none());
+        let begun = AbilityInput::Begin {
+            item: 4_244,
+            counter: 18,
+            path: shot.to_owned(),
+            hit: ShotHit::DamageOnly,
+        };
+        assert_eq!(answer.inputs, [begun]);
     }
 
-    /// Install-gated, counts only: no ability the engine would run is another class's too, so
-    /// only the listed classes' abilities change route (docs/abilities-plan.md, "Rules for every
-    /// step"). [`ENGINE_CLASSES`] is empty until step 9: the ice mage, which step 9 lists, stands
-    /// in for it.
+    /// Install-gated, counts only. With the ice mage listed, as step 9 lists it, every `Full`
+    /// ability is the ice mage's alone (docs/abilities-plan.md, "Rules for every step"), and every
+    /// `DamageOnly` one another class's basic shot: on its own bar at slot type 17 and a 0xBA, so
+    /// no melee class's basic attack, and not the shadow hunter's arrow, whose hit deals nothing,
+    /// nor a shot of a bar with an [`UNFOLLOWED_DRAWS`] component (the chloromancer's, the
+    /// gunslinger's). Each 0xBE on such a bar draws for its `SetProjectileOrigin`
+    /// ([`DRAWING_COMPONENTS`]): its charge map holds key 0. With none listed (step 8), the ice
+    /// mage's basic shot is damage only.
     #[test]
-    fn only_the_engine_classes_abilities_go_to_the_engine() {
+    fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
             eprintln!("TROVE_INSTALL is not set: skipped");
             return;
@@ -2680,24 +2810,77 @@ mod tests {
             return;
         }
         let install = trove_content::Install::open(root).expect("the install opens");
-        let (abilities, _) = AbilityUses::load(&install, Vec::new()).expect("the abilities load");
+        let (abilities, prefabs) =
+            AbilityUses::load(&install, Vec::new()).expect("the abilities load");
         let listed = ["icemage"];
-        let engine = EngineAbilities::of(&abilities, &listed);
-        let others: BTreeSet<String> = abilities
-            .classes()
-            .filter(|class| !listed.contains(class))
-            .flat_map(|class| abilities.class_abilities(class))
-            .map(prefab_key)
+        let engine = EngineAbilities::of(&abilities, &prefabs, &listed);
+        let paths = |of_listed: bool| -> BTreeSet<String> {
+            abilities
+                .classes()
+                .filter(|class| listed.contains(class) == of_listed)
+                .flat_map(|class| abilities.class_abilities(class))
+                .map(prefab_key)
+                .collect()
+        };
+        let (icemage, others) = (paths(true), paths(false));
+        let full: Vec<&String> = engine
+            .0
+            .iter()
+            .filter(|(_, hit)| **hit == ShotHit::Full)
+            .map(|(path, _)| path)
             .collect();
-        assert!(
-            !engine.0.is_empty(),
-            "the ice mage has engine-run abilities"
-        );
-        assert!(engine.0.is_disjoint(&others));
+        assert!(!full.is_empty(), "the ice mage has engine-run abilities");
+        let alone = |path: &&String| icemage.contains(*path) && !others.contains(*path);
+        assert!(full.iter().all(alone));
+        // The keys of a 0xBE's charge map, s1.f0.
+        let charge_keys = |path: &str| -> Vec<u64> {
+            use trove_content::binfab::{self, Value};
+            let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+            let entity = binfab::parse_entity(&data).unwrap();
+            let doc = entity.component(0xBE).map(binfab::parse_sections);
+            match doc.as_ref().and_then(|doc| doc.sections.get(1)?.get(0)) {
+                Some(Value::Map { entries, .. } | Value::IntMap { entries, .. }) => {
+                    entries.iter().map(|(key, _)| *key).collect()
+                }
+                _ => Vec::new(),
+            }
+        };
+        let (mut taken, mut held) = (BTreeMap::new(), Vec::new());
+        for class in abilities.classes().filter(|class| !listed.contains(class)) {
+            let bar = own_bar(&abilities, class);
+            if unfollowed(&bar) {
+                held.push(class);
+            }
+            for shot in bar.iter().filter(|a| engine.0.contains_key(&a.path)) {
+                let shooter = matches!(shot.kind, UseKind::Shooter(_));
+                let basic = shot.slot_type == Some(slot_type::BASIC_ABILITY);
+                assert!(basic && shooter, "{}", shot.path);
+                *taken.entry(class).or_insert(0) += 1;
+            }
+            for charged in bar.iter().filter(|a| a.components.contains(&0xBE)) {
+                let keys = charge_keys(&charged.path);
+                eprintln!("{}: charge keys {keys:?}", charged.path);
+                let drawn = keys.contains(&0) || !taken.contains_key(class);
+                assert!(drawn, "{}", charged.path);
+            }
+        }
+        assert!(held.iter().all(|class| !taken.contains_key(class)));
+        let damage_only_count = engine.0.len() - full.len();
+        assert_eq!(taken.values().sum::<usize>(), damage_only_count);
+        for shot in [
+            "abilities/chloromancer/basic_attack",
+            "abilities/gunslinger/revamp/basic_shoot",
+            "abilities/shadowhunter/revamp/basic_attack",
+        ] {
+            assert_eq!(engine.0.get(shot), None, "{shot}");
+        }
+        let step_8 = EngineAbilities::of(&abilities, &prefabs, &[]);
+        let ice = step_8.0.get("abilities/icemage/basic_attack");
+        assert_eq!(ice, Some(&ShotHit::DamageOnly));
         eprintln!(
-            "engine-run: {} of the ice mage's abilities, none of the other classes' {}",
-            engine.0.len(),
-            others.len()
+            "full: {} of the ice mage's; damage only: {taken:?}; held out by their bars' \
+             unfollowed draws: {held:?}",
+            full.len()
         );
     }
 
@@ -3227,11 +3410,18 @@ mod tests {
         payload.push(0x00);
         let mut f = Fixture::new();
         let name = net_event::RECEIVE_ITEM_RPC_FROM_CLIENT;
-        // Without a class ability begun, a shot is nothing.
+        // Each one on component 93 is a draw for the inbox, with no drain of its own.
+        let drawn = [AbilityInput::Shot {
+            counter: 17,
+            origin: [1.0, 86.5, 2.0],
+            direction: [0.0, 0.0, 1.0],
+        }];
+        // Without a class ability begun, a shot strikes nothing.
         let answer = f
             .on(name, &rpc("SetProjectileOrigin", payload.clone()))
             .unwrap();
-        assert!(answer.strikes.is_empty());
+        assert!(answer.strikes.is_empty() && answer.inputs.is_empty());
+        assert_eq!(answer.draws, drawn);
         // Within one (counter 17), it is the ability's hit, and the ability's swings are dropped.
         let begin = [
             Param::Int64(4242),
@@ -3256,27 +3446,36 @@ mod tests {
             }]
         );
         assert!(answer.own.is_empty() && answer.others.is_empty());
+        assert_eq!(answer.draws, drawn);
         assert_eq!(
             f.actions.next_due(),
             None,
             "no swings for a shooting attack"
         );
-        // At most SHOTS_PER_SECOND in a second.
+        // At most SHOTS_PER_SECOND strike in a second, and each draws.
         let shots = (0..SHOTS_PER_SECOND * 2)
             .filter(|_| {
-                !f.on(name, &rpc("SetProjectileOrigin", payload.clone()))
-                    .unwrap()
-                    .strikes
-                    .is_empty()
+                let answer = f
+                    .on(name, &rpc("SetProjectileOrigin", payload.clone()))
+                    .unwrap();
+                assert_eq!(answer.draws, drawn);
+                !answer.strikes.is_empty()
             })
             .count();
         assert_eq!(shots, SHOTS_PER_SECOND as usize - 1);
+        // So does one on the 0xBE's or the 0x222's component; one on the 0x2FC's does not.
+        let mut other = rpc("SetProjectileOrigin", payload.clone());
+        for (component, draws) in [(95, &drawn[..]), (273, &drawn[..]), (382, &[])] {
+            other[2] = Param::Int(component);
+            assert_eq!(f.on(name, &other).unwrap().draws, draws, "{component}");
+        }
         for (rpc_name, payload) in [
             ("VerifySlot", vec![0x00, 0x00, 0x00]),
             ("SetProjectileOrigin", vec![0x07]),
         ] {
             let answer = f.on(name, &rpc(rpc_name, payload)).unwrap();
             assert!(answer.strikes.is_empty() && answer.own.is_empty());
+            assert!(answer.draws.is_empty());
         }
         // Parameters in another layout get nothing either.
         let answer = f.on(name, &[Param::Int(1)]).unwrap();

@@ -1000,7 +1000,8 @@ impl WorldHost {
     /// they are shown ([`Join::shown_name`], else the one trove-world gave it), where it stands
     /// and faces, its current health, trove-world's ([`Registry::player_health`]), its classes'
     /// progress, the collectables it chose and what it holds ([`Registry::inventory`], of which
-    /// the others' view keeps the slots of the containers they are shown). Of the classes it owns
+    /// the others' view keeps the slots of the containers they are shown) and its stats sheet
+    /// ([`Registry::stats`], as its own entity's; OBSERVED, S1). Of the classes it owns
     /// the profile names the active one: the host does not read them here, and only their owner
     /// gets them.
     pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
@@ -1036,6 +1037,11 @@ impl WorldHost {
                     .unwrap_or_default(),
             )
             .with_inventory(inventory)
+            .with_stats(
+                session
+                    .and_then(|session| self.registry.stats(session))
+                    .cloned(),
+            )
             .with_unbound(
                 session
                     .and_then(|session| self.registry.unbound_gear(session))

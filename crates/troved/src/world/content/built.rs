@@ -298,6 +298,13 @@ pub const GENERIC_ABILITIES: [&str; 6] = [
 /// The slot types of [`GENERIC_ABILITIES`], in their order (OBSERVED on the official bar), which
 /// [`PlayerBuilder::synthetic`] gives them; [`PlayerBuilder::load`] reads each from its prefab.
 const GENERIC_SLOT_TYPES: [usize; 6] = [20, 40, 10, 16, 21, 25];
+/// The slot types whose items a class switch starts, the exe's "slots 1, 2 and 3" (INFERRED: as
+/// slot types they fit the OBSERVED icicledrop, freezeblast and iceward of 3 of 3 switches).
+const SWITCH_SLOT_TYPES: [i64; 3] = [
+    slot_type::PRIMARY_ABILITY,
+    slot_type::ABILITY1,
+    slot_type::ABILITY2,
+];
 /// The string every made-up name of [`PlayerBuilder::synthetic`] carries (skeletons, animation
 /// sets, skins, abilities, weapons, blocks), so that a test can look for it where a class body
 /// must not go, such as the logs.
@@ -1367,6 +1374,28 @@ impl PlayerBuilder {
             .bar
             .into_iter()
             .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
+            .collect()
+    }
+
+    /// The items a switch to class `class` at `level` starts the cooldowns of
+    /// ([`trove_world::Registry::switch_cooldowns`]): for each of slot types 1, 2 and 3 in order
+    /// (`SWITCH_SLOT_TYPES`), the class's first ability of that slot type, as the bindings take
+    /// it, unless the level has not unlocked it (FACT: a locked item is skipped, `FUN_1406479d0`).
+    #[must_use]
+    pub fn switch_slots(&self, class: i64, level: u64) -> Vec<String> {
+        let Some(body) = self.classes.get(&class) else {
+            return Vec::new();
+        };
+        SWITCH_SLOT_TYPES
+            .iter()
+            .filter_map(|&t| {
+                let t = usize::try_from(t).ok()?;
+                let (unlocked, item) = body
+                    .abilities
+                    .iter()
+                    .find(|(_, item)| item.slot_type == Some(t))?;
+                (*unlocked <= level).then(|| item.path.clone())
+            })
             .collect()
     }
 

@@ -449,7 +449,11 @@ impl Puppets {
             .map_err(|_| PuppetError::Gone)?
             .map_err(PuppetError::Refused)?;
         let (world, direct, position, max_health, bar, ability_inbox) = joined;
-        let engine = EngineAbilities::of(&shared.world_content.abilities, &actions::ENGINE_CLASSES);
+        let engine = EngineAbilities::of(
+            &shared.world_content.abilities,
+            &shared.world_content.prefabs,
+            &actions::ENGINE_CLASSES,
+        );
         let view = Arc::new(Mutex::new(View::new(position, max_health)));
         let now = Instant::now();
         {
@@ -2048,6 +2052,7 @@ mod tests {
     #[test]
     fn an_ability_by_path_is_routed_as_a_clients_inputs_on_one_counter() {
         use trove_world::abilities::AbilityInput;
+        use trove_world::ability_entities::ShotHit;
         const SHARDS: &str = "abilities/test/engine_shards";
         const CRASH: &str = "abilities/test/engine_crash";
         const BASIC: &str = "abilities/test/basic_attack";
@@ -2056,7 +2061,7 @@ mod tests {
             (CRASH.to_owned(), 4_243),
             (BASIC.to_owned(), 4_244),
         ];
-        let engine = EngineAbilities::from_paths([SHARDS, CRASH]);
+        let engine = EngineAbilities::from_paths([(SHARDS, ShotHit::Full), (CRASH, ShotHit::Full)]);
         let mut routing = Routing::new(41, engine, None);
         let objects = ObjectCatalog::default();
         let now = Instant::now();
@@ -2075,6 +2080,7 @@ mod tests {
                     item: 4_242,
                     counter: 1,
                     path: path.clone(),
+                    hit: ShotHit::Full,
                 },
                 AbilityInput::Shot {
                     counter: 1,
@@ -2093,6 +2099,7 @@ mod tests {
                     item: 4_243,
                     counter: 2,
                     path: path.clone(),
+                    hit: ShotHit::Full,
                 },
                 AbilityInput::Aim {
                     counter: 2,

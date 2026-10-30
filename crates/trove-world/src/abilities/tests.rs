@@ -1,14 +1,15 @@
 //! The interaction's rules (module docs) on made-up abilities built through trove-content's
 //! structs: two summons (one released at its end, one not), a shooter and its bullet, which meets
 //! nothing, self-casts of every kind the module tells apart (with and without effects, a unique
-//! effect, f20 false, a finder, f9 true, a spawn, a haste of the bullets) and one use the engine
-//! does not run, with the effects they reach and a stun. Every number is made up; the ticks come
-//! every 40 ms from a tick at 0, as troved's.
+//! effect, f20 false, a finder, f9 true, a spawn, a haste of the bullets), a worn charm (0x12A) and
+//! one use the engine does not run, with the effects they reach and a stun. Every number is made
+//! up; the ticks come every 40 ms from a tick at 0, as troved's.
 
 use trove_content::tables::{
     BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters, Effect as Component,
-    EffectBase, EffectDetail, FINDER_COMPONENT, Finder, MeleeShape, NamedModifier, Prefab, Prefabs,
-    Projectile, SelfCast, Shooter, SpawnPrefabs, StatEffect, Stun, Summon, prefab_key,
+    EffectBase, EffectDetail, FINDER_COMPONENT, Finder, ITEM_EFFECTS_USE, ItemEffects, MeleeShape,
+    NamedModifier, Prefab, Prefabs, Projectile, SelfCast, Shooter, SpawnPrefabs, StatEffect, Stun,
+    Summon, prefab_key,
 };
 use trove_store::{AccountId, Actor, Store, WorldId};
 
@@ -41,6 +42,8 @@ const BURST_BLAST: &str = "abilities/test/burst_blast";
 const DAZE: &str = "abilities/test/daze";
 const HASTE: &str = "abilities/test/haste";
 const HASTE_EFFECT: &str = "abilities/test/haste_effect";
+const CHARM: &str = "abilities/test/charm";
+const CHARM_EFFECT: &str = "abilities/test/charm_effect";
 
 const CRASH_ITEM: u64 = 9_001;
 const SHARDS_ITEM: u64 = 9_002;
@@ -56,6 +59,7 @@ const BURST_ITEM: u64 = 9_011;
 const BURST_BRAND_ITEM: u64 = 9_012;
 const HASTE_ITEM: u64 = 9_013;
 const VOLLEY_ITEM: u64 = 9_014;
+const CHARM_ITEM: u64 = 9_015;
 
 const VOLLEY: &str = "abilities/test/volley";
 /// The volley's bullets, in turn; the second faces its flight (0xAE f14).
@@ -348,6 +352,13 @@ fn effects() -> Prefabs {
             }),
         ),
         effect(
+            CHARM_EFFECT,
+            BARE_EFFECT_COMPONENT,
+            f32::MIN,
+            false,
+            EffectDetail::Bare,
+        ),
+        effect(
             DAZE,
             0x1E4,
             0.5,
@@ -393,6 +404,15 @@ fn content() -> (AbilityUses, Prefabs) {
             cast.deferred = true;
         },
     );
+    // A worn charm whose 0x12A puts on a bare effect that never ends.
+    let charm = AbilityUse {
+        path: prefab_key(CHARM),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(CHARM_EFFECT)],
+        }),
+        ..AbilityUse::default()
+    };
     let uses = AbilityUses::from_uses([
         crash(),
         hold(),
@@ -401,6 +421,7 @@ fn content() -> (AbilityUses, Prefabs) {
         ward(),
         self_cast(STILL, 0, 0.0, Vec::new()),
         roll,
+        charm,
         guard(),
         brand,
         chill,
@@ -521,6 +542,7 @@ impl Rig {
             item,
             counter,
             path: path.into(),
+            hit: ShotHit::Full,
         };
         self.input(millis, input)
     }
@@ -1395,6 +1417,125 @@ fn a_class_switch_ends_the_effects_of_the_items_it_began_with_their_removals() {
     }
     assert_eq!(rig.held(), [prefab_key(GUARD_EFFECT)]);
     assert_eq!(rig.interaction().items().count(), 0);
+}
+
+#[test]
+fn a_class_switch_completes_whats_pending_and_starts_the_bar_at_four_seconds_or_more() {
+    let mut rig = Rig::new(100.0);
+    rig.begin(10, GUARD_ITEM, 1, GUARD);
+    switch_to_mage(&mut rig);
+    // The ward's 20 s halved by its `cooldown`, a path the table lacks, and the summon's 0.62 s.
+    let slots = [WARD, "abilities/test/missing", CRASH].map(String::from);
+    let events = rig.registry.switch_cooldowns(OWNER, &slots);
+    assert!(events.iter().all(|outgoing| outgoing.to == OWNER));
+    let started = |path: &str, seconds: f64| WorldEvent::CooldownStarted {
+        player: OWNER_ENTITY,
+        started: crate::cooldowns::Started {
+            path: path.into(),
+            cooldown: crate::cooldowns::Cooldown {
+                duration: seconds,
+                remaining: seconds,
+                charges: 0,
+                maximum: 1,
+                vfx: String::new(),
+                sound: String::new(),
+                no_reduction: false,
+            },
+        },
+    };
+    let completed = WorldEvent::CooldownCompleted {
+        player: OWNER_ENTITY,
+        completion: crate::cooldowns::Completion {
+            path: GUARD.into(),
+            vfx: String::new(),
+            sound: String::new(),
+        },
+    };
+    // The guard's pending cooldown completes with empty strings, then each slot in order starts
+    // with one charge at its own cooldown or 4 s.
+    let got: Vec<WorldEvent> = events.into_iter().map(|outgoing| outgoing.event).collect();
+    assert_eq!(got, [completed, started(WARD, 10.0), started(CRASH, 4.0)]);
+}
+
+#[test]
+fn worn_item_effects_come_back_at_the_respawn() {
+    let mut rig = Rig::new(100.0);
+    // What `events` tell `session` of the owner's effects, in order: each add, the charm's in map
+    // f1 with the item as its source, by its id and `true`; each removal by its id and `false`.
+    let changes = |events: &[Outgoing], session: SessionId| -> Vec<(EntityId, bool)> {
+        let charm = (prefab_key(CHARM_EFFECT), Some(CHARM_ITEM as i64));
+        to(events, session)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::EffectAdded {
+                    holder: OWNER_ENTITY,
+                    caster: OWNER_ENTITY,
+                    map: EffectMap::F1,
+                    transient: true,
+                    effect,
+                    prefab,
+                    source,
+                    ..
+                } => {
+                    assert_eq!((prefab.clone(), *source), charm);
+                    Some((*effect, true))
+                }
+                WorldEvent::EffectRemoved {
+                    holder: OWNER_ENTITY,
+                    effect,
+                    map: EffectMap::F1,
+                } => Some((*effect, false)),
+                WorldEvent::EffectAdded { .. } | WorldEvent::EffectRemoved { .. } => {
+                    panic!("{event:?}")
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // Worn, the charm's effect goes on; the ward, a self-cast, puts nothing on.
+    let worn = vec![(CHARM_ITEM, CHARM.to_owned()), (WARD_ITEM, WARD.to_owned())];
+    let events = rig.registry.wear(OWNER, worn.clone(), rig.at(10));
+    let added = changes(&events, OWNER);
+    let [(on, true)] = added[..] else {
+        panic!("{events:?}")
+    };
+    assert_eq!(changes(&events, VIEWER), [(on, true)]);
+    assert!(rig.registry.wear(OWNER, worn, rig.at(20)).is_empty());
+    // The viewer's lethal hit in a PvP hub; the death's tick removes it.
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    rig.registry
+        .set_pvp(&mut rig.store, admin, rig.hub, true, None)
+        .unwrap();
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let now = rig.at(30);
+    rig.registry
+        .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
+        .unwrap();
+    let died = rig.tick(40);
+    for session in [OWNER, VIEWER] {
+        assert_eq!(changes(&died, session), [(on, false)], "{session}");
+    }
+    // The respawn, once allowed, puts it on again after the respawn's own event.
+    rig.tick(3_040);
+    let back = rig.registry.respawn(OWNER, rig.at(3_050)).unwrap();
+    assert!(matches!(
+        to(&back, OWNER)[0],
+        WorldEvent::PlayerRespawned { .. }
+    ));
+    let added = changes(&back, OWNER);
+    let [(again, true)] = added[..] else {
+        panic!("{back:?}")
+    };
+    assert_eq!(changes(&back, VIEWER), [(again, true)]);
+    // Another list takes it off.
+    let other = vec![(WARD_ITEM, WARD.to_owned())];
+    let events = rig.registry.wear(OWNER, other, rig.at(3_060));
+    for session in [OWNER, VIEWER] {
+        assert_eq!(changes(&events, session), [(again, false)], "{session}");
+    }
 }
 
 #[test]

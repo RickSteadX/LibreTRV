@@ -16,6 +16,7 @@ use trove_content::blueprint::{Blueprint, Colour, Voxel};
 use trove_content::tables::*;
 use trove_store::{Store, WorldKind};
 use trove_world::abilities::AbilityInput;
+use trove_world::ability_entities::ShotHit;
 use trove_world::combat::{CRITICAL_HIT_CHANCE, DOUBLE_HIT_CHANCE};
 use trove_world::dungeon_runs::{Prop, stand};
 use trove_world::dungeons::{Kits, MemoryPieces, Spot, own_lair};
@@ -311,7 +312,7 @@ impl Run {
 
     /// `session`'s respawn at `ms`; a refusal shows no line, so that the run goes on to differ.
     fn respawn(&mut self, ms: u64, session: u64) {
-        let back = self.registry.respawn(SessionId(session));
+        let back = self.registry.respawn(SessionId(session), self.at(ms));
         self.note(ms, back.unwrap_or_default());
     }
 
@@ -331,6 +332,7 @@ impl Run {
             item: 77,
             counter,
             path,
+            hit: ShotHit::Full,
         };
         let direction = [1.0, 0.0, 0.0];
         let shot = AbilityInput::Shot {

@@ -307,12 +307,15 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         .unwrap();
     assert_eq!((his.hits, his.events.len()), (0, 0));
     assert_eq!(
-        t.registry.respawn(SessionId(2)),
+        t.registry.respawn(SessionId(2), now),
         Err(RespawnRefusal::TooSoon)
     );
-    assert_eq!(t.registry.respawn(SessionId(1)), Err(RespawnRefusal::Alive));
     assert_eq!(
-        t.registry.respawn(SessionId(9)),
+        t.registry.respawn(SessionId(1), now),
+        Err(RespawnRefusal::Alive)
+    );
+    assert_eq!(
+        t.registry.respawn(SessionId(9), now),
         Err(RespawnRefusal::NotInWorld)
     );
     // The respawn delay after his death the tick tells him alone that he may respawn, once.
@@ -344,7 +347,10 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
             .any(|o| matches!(o.event, WorldEvent::RespawnAllowed { .. }))
     );
     // He respawns at the spawn, whole, and every player is told.
-    let back = t.registry.respawn(SessionId(2)).unwrap();
+    let back = t
+        .registry
+        .respawn(SessionId(2), died_at + delay + TICK)
+        .unwrap();
     assert_eq!(recipients(&back).into_iter().collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!(
         to(&back, 1),
@@ -357,7 +363,10 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     assert!(!t.registry.is_dead(SessionId(2)));
     let health = t.registry.player_health(SessionId(2)).unwrap();
     assert_eq!((health.now, health.regen_at), (1000.0, None));
-    assert_eq!(t.registry.respawn(SessionId(2)), Err(RespawnRefusal::Alive));
+    assert_eq!(
+        t.registry.respawn(SessionId(2), died_at + delay + TICK),
+        Err(RespawnRefusal::Alive)
+    );
 
     // Switched off, hits stop.
     t.registry
@@ -537,7 +546,7 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
     }
     assert!(allowed);
     assert_eq!(gave_up.len(), mobs.len(), "{gave_up:?}");
-    let back = t.registry.respawn(SessionId(1)).unwrap();
+    let back = t.registry.respawn(SessionId(1), now).unwrap();
     assert!(matches!(
         to(&back, 1)[..],
         [WorldEvent::PlayerRespawned { health: 1000.0, .. }]
@@ -704,7 +713,9 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
         [(SessionId(2), WorldEvent::RespawnAllowed { entity })]
     );
     // He respawns there whole.
-    t.registry.respawn(SessionId(2)).unwrap();
+    t.registry
+        .respawn(SessionId(2), died + combat.respawn_delay)
+        .unwrap();
     assert_eq!(
         t.registry.player_health(SessionId(2)),
         Some(Health::full(max))

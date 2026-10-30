@@ -301,7 +301,11 @@ async fn in_game(
     let fell_behind = inbox.fell_behind().clone();
     let mut outbox = Some(outbox);
     let mut entry = Entry {
-        engine: EngineAbilities::of(&shared.world_content.abilities, &actions::ENGINE_CLASSES),
+        engine: EngineAbilities::of(
+            &shared.world_content.abilities,
+            &shared.world_content.prefabs,
+            &actions::ENGINE_CLASSES,
+        ),
         ..Entry::default()
     };
     loop {

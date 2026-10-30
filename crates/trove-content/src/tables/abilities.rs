@@ -642,6 +642,9 @@ pub struct AbilityUse {
     pub path: String,
     /// Its components, in file order.
     pub components: Vec<u64>,
+    /// 0x82 f0: the bar slot type it equips to ([`super::slot_type`]; 17 a class's basic
+    /// attack), `None` without one.
+    pub slot_type: Option<i64>,
     /// Its use.
     pub kind: UseKind,
     /// 0x146: what it spawns (the summon's icicle).
@@ -712,6 +715,7 @@ impl AbilityUse {
             .collect();
         Some(Self {
             path: prefab_key(path),
+            slot_type: whole(&section(0x82, 0), 0),
             kind,
             spawner: doc(super::SPAWNER_COMPONENT)
                 .map(|doc| Spawner::read(doc.sections.first().unwrap_or(&Object::default()))),
@@ -1150,6 +1154,7 @@ mod tests {
         let shot = read(vec![shooter("abilities/zq/Bullet")]);
         assert_eq!(shot.path, "abilities/zq/use");
         assert_eq!(shot.components, [0x62, 0x68, 0x82, SHOOTER_USE]);
+        assert_eq!(shot.slot_type, Some(1));
         assert_eq!(
             shot.kind,
             UseKind::Shooter(Shooter {

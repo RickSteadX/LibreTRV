@@ -233,6 +233,8 @@ pub struct Allies {
     pub catch_up: f32,
     pub beside: [f32; 2],
     pub turn: f32,
+    pub ground_drop: f32,
+    pub grounded_within: f32,
 }
 
 /// Loot cubes and the community chests (tuning.yaml's `loot`).

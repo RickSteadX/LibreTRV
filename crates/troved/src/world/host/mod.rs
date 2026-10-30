@@ -127,7 +127,7 @@ use std::time::Instant;
 
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::prefab_key;
+use trove_content::tables::{UseKind, prefab_key};
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
 };
@@ -148,7 +148,7 @@ use trove_world::{
 };
 
 use crate::protocol;
-use crate::world::actions::{PlannedSwing, SwingHit, SwingPlan, WorldClock};
+use crate::world::actions::{self, PlannedSwing, SwingHit, SwingPlan, WorldClock};
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
@@ -1020,9 +1020,9 @@ impl WorldHost {
     // ----- players ---------------------------------------------------------------------------
 
     /// Puts a player into its world. Returns the messages for the newcomer (the players already
-    /// there, with their classes, then the placed objects in the columns it holds and the world's
-    /// spawned mobs), which its connection sends after `WORLD_LOCAL_PLAYER_LOADED`; the others are
-    /// told through their outboxes.
+    /// there, with their classes, its worn items' effects ([`WorldHost::worn`]), then the placed
+    /// objects in the columns it holds and the world's spawned mobs), which its connection sends
+    /// after `WORLD_LOCAL_PLAYER_LOADED`; the others are told through their outboxes.
     ///
     /// A previous session of the same account still in a world is taken out first: troved's
     /// session registry keeps one session per account, so that one was replaced and its
@@ -1118,6 +1118,9 @@ impl WorldHost {
         // came since (while the player was entering), trove-world queued its columns to go again.
         self.send_resent(join.session);
         let mut direct = self.route(events, Some(join.session));
+        let worn = self.worn(join.session);
+        let effects = self.registry.wear(join.session, worn, now);
+        direct.extend(self.route(effects, Some(join.session)));
         direct.extend(self.velocities_for(join.session, join.world));
         // The placed objects in the columns it holds, after the players present.
         match self.registry.show_objects(join.session) {
@@ -1837,6 +1840,36 @@ impl WorldHost {
         )
     }
 
+    /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
+    /// ([`WorldHost::ability_bar`]) whose use is a 0x12A the engine can run, each by its id and
+    /// path, for a class in [`actions::ENGINE_CLASSES`]; none otherwise (docs/abilities-plan.md
+    /// step 8).
+    fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
+        let content = self.registry.content();
+        let engine_class = self
+            .registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world)?.player(session))
+            .and_then(|view| content.classes.get(view.class))
+            .is_some_and(|class| actions::ENGINE_CLASSES.contains(&class.key.as_str()));
+        if !engine_class {
+            return Vec::new();
+        }
+        let abilities = &content.abilities;
+        let wears = |path: &str| {
+            abilities.engine_ready(path)
+                && abilities
+                    .get(path)
+                    .is_some_and(|ability| matches!(ability.kind, UseKind::ItemEffects(_)))
+        };
+        self.ability_bar(session)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(path, _)| wears(path))
+            .map(|(path, id)| (id, path))
+            .collect()
+    }
+
     /// The world clock's seconds now in `session`'s player's world, as its clients' clocks read
     /// it ([`Join::clock`]); 0 for a world no client joined, which no client is shown anything of.
     pub(crate) fn world_time(&self, session: SessionId) -> f64 {
@@ -2052,7 +2085,9 @@ impl WorldHost {
     /// destroys the item a new one replaces, and the real client crashed on a freed listener
     /// after a switch that renewed every item (docs/research/client-crashes.md section 6). The
     /// others get the same changes as their view of them, the switcher its own in
-    /// [`ClassSwitch::own`].
+    /// [`ClassSwitch::own`]. When the class changed, the owner also gets the switch's cooldowns
+    /// ([`Registry::switch_cooldowns`]), and every player the change of its worn items' effects
+    /// ([`Registry::wear`]) with the new bar's ids.
     fn switch_to(
         &mut self,
         store: &mut Store,
@@ -2128,6 +2163,21 @@ impl WorldHost {
             .get(class)
             .map(|entry| entry.key.clone())
             .unwrap_or_default();
+        // docs/abilities-plan.md step 8: what was pending completes at every switch that changed
+        // the class, an engine class's slots start (`actions::ENGINE_CLASSES`), and the worn
+        // items' effects follow the new bar.
+        if changed {
+            let slots = if actions::ENGINE_CLASSES.contains(&key.as_str()) {
+                self.entry.switch_slots(wire, self.level(session))
+            } else {
+                Vec::new()
+            };
+            let cooldowns = self.registry.switch_cooldowns(session, &slots);
+            self.route(cooldowns, None);
+            let worn = self.worn(session);
+            let effects = self.registry.wear(session, worn, Instant::now());
+            self.route(effects, None);
+        }
         Ok(ClassSwitch {
             class,
             wire,
@@ -2160,7 +2210,8 @@ impl WorldHost {
     /// players, runs the abilities, effects and bullets of the engine, which never become
     /// [`Strike`]s, and regrows worn blocks. Its events go out as the encode table says
     /// ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a lost stop
-    /// would leave it walking on in that client), the positions on the way may be.
+    /// would leave it walking on in that client), the positions on the way may be. A block a
+    /// bullet wore out goes after them ([`WorldHost::route_engine`]).
     pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
         let mut sessions: Vec<SessionId> = self.members.keys().copied().collect();
         sessions.sort_unstable();
@@ -2168,14 +2219,15 @@ impl WorldHost {
             self.drain_inbox(store, session);
         }
         let events = self.registry.tick(now);
-        self.route_with_progress(store, events);
+        self.route_engine(store, events, now);
     }
 
     /// The ability inputs waiting in `session`'s player's inbox, handed to trove-world in their
     /// order ([`Registry::ability_input`], `crate::world::inbox`), each at its arrival: a begin
     /// only when its item is that ability on the player's bar, else `CancelInteractionRPC
     /// (counter)` to the player alone, troved's own refusal (docs/abilities-plan.md, "troved never
-    /// refuses what the client allows on its own").
+    /// refuses what the client allows on its own"). Their events go out as the tick's
+    /// ([`WorldHost::route_engine`]).
     pub(crate) fn drain_inbox(&mut self, store: &mut Store, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
             return;
@@ -2186,6 +2238,7 @@ impl WorldHost {
                 item,
                 counter,
                 path,
+                ..
             } = &input
                 && !self.on_bar(session, *item, path)
             {
@@ -2195,7 +2248,30 @@ impl WorldHost {
                 continue;
             }
             let events = self.registry.ability_input(session, input, at);
-            self.route_with_progress(store, events);
+            self.route_engine(store, events, at);
+        }
+    }
+
+    /// Routes the engine's `events` ([`WorldHost::route_with_progress`]), then takes away each
+    /// block its bullets wore out ([`WorldEvent::BlockWornOut`]) as an attack's
+    /// ([`WorldHost::take_worn`]): once per block of a world, for a hitter still in one.
+    fn route_engine(&mut self, store: &mut Store, events: Vec<Outgoing>, now: Instant) {
+        let (worn, events): (Vec<Outgoing>, Vec<Outgoing>) = events
+            .into_iter()
+            .partition(|outgoing| matches!(outgoing.event, WorldEvent::BlockWornOut { .. }));
+        self.route_with_progress(store, events);
+        let mut taken = HashSet::new();
+        for Outgoing { to, event } in worn {
+            let WorldEvent::BlockWornOut { pos, tool } = event else {
+                continue;
+            };
+            let Some(world) = self.registry.world_of(to) else {
+                continue;
+            };
+            // A second take of the air would only send the hitter its cell again.
+            if taken.insert((world, pos)) {
+                self.take_worn(world, to, pos.to_array(), tool, now);
+            }
         }
     }
 
@@ -2896,7 +2972,7 @@ impl WorldHost {
     /// trove-world brings it back at the spawn and every player who sees it is told; a request of
     /// a living player, or before the respawn is allowed, changes nothing (trove_world::combat).
     pub(crate) fn respawn(&mut self, session: SessionId) {
-        match self.registry.respawn(session) {
+        match self.registry.respawn(session, Instant::now()) {
             Ok(events) => {
                 self.route(events, None);
             }
@@ -3259,9 +3335,9 @@ impl WorldHost {
         }
     }
 
-    /// A block an attack or a mount wore out goes (module docs): trove-world's edit to air with
-    /// what the block gives ([`Registry::break_block`]); every player learns of the change through
-    /// its events, and the hitter gets the cell as the world now holds it.
+    /// A block an attack, a mount or a bullet wore out goes (module docs): trove-world's edit to
+    /// air with what the block gives ([`Registry::break_block`]); every player learns of the
+    /// change through its events, and the hitter gets the cell as the world now holds it.
     fn take_worn(
         &mut self,
         world: WorldId,
@@ -3277,7 +3353,7 @@ impl WorldHost {
             session = %session,
             power = tool.power,
             gone = taken.as_ref().is_ok_and(|applied| applied.change.is_some()),
-            "a block worn out by an attack or a mount"
+            "a block worn out by an attack, a mount or a bullet"
         );
         self.edited(world, session, pos, taken);
     }

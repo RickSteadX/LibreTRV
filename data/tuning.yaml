@@ -109,6 +109,8 @@ allies:
   catch_up: 24.0              # one farther than this is put back beside it; OBSERVED p50 24
   beside: [1.0, 0.0]          # where it is put, off its player on the ground plane, inside start_after; ours
   turn: 0.35                  # a smaller turn keeps its heading, in radians; ours
+  ground_drop: 64.0           # how far below an ally its ground is looked for; ours
+  grounded_within: 1.5        # a player this near the ground under it stands on it, so its ally may be put beside it; ours
 
 # Loot cubes and the community chests (trove_world::loot, trove_world::chests).
 loot:

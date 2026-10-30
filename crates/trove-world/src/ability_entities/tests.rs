@@ -15,7 +15,8 @@ use trove_content::tables::{
     AbilityUse, AbilityUses, AtSpawn, BlockPalette, ClassGear, ClassInfo, DamageInfo,
     DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
     Finder, InlineEffect, MeleeShape, PaletteEntry, Prefab, Prefabs, Projectile, SELF_CAST_USE,
-    SelfCast, Shield, Shooter, SpawnPrefabs, Spawner, StatEffect, UseKind, prefab_key,
+    SWAP_COMPONENT, SelfCast, Shield, Shooter, SpawnPrefabs, Spawner, StatEffect, UseKind,
+    prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -1437,6 +1438,7 @@ fn a_shot_through_the_registry_fires_its_running_shooters_bullet_which_hits_its_
         item: 77,
         counter: 1,
         path: SHOOTER.into(),
+        hit: ShotHit::Full,
     };
     assert!(rig.input(1, 0, begin).is_empty(), "no other player");
     let shot = AbilityInput::Shot {
@@ -1752,6 +1754,7 @@ fn burst(rig: &mut Rig, session: u64, ms: u64) -> Vec<Outgoing> {
         item: BURST_ITEM,
         counter: 1,
         path: BURST.into(),
+        hit: ShotHit::Full,
     };
     rig.input(session, ms, begin)
 }
@@ -1981,6 +1984,7 @@ fn a_bullets_kill_at_its_birth_through_the_registry_restats_its_shooter_after_th
         item: 77,
         counter: 1,
         path: SHOOTER.into(),
+        hit: ShotHit::Full,
     };
     rig.input(1, 0, begin);
     // At 60 blocks/s the bullet meets the mob 0.0375 s on, in its birth sweep: the Shot's input
@@ -2361,6 +2365,68 @@ fn a_damage_only_bullet_deals_its_damage_and_puts_on_no_effect_and_spawns_no_imp
         .map(|view| view.prefab.as_str())
         .collect();
     assert_eq!(impacts, [prefab_key(IMPACT)]);
+}
+
+#[test]
+fn a_damage_only_begin_flies_its_bullets_without_their_effect() {
+    // Its bullet's f16, reached through its hit as the install lists it (0xAE f3), is of a kind
+    // the engine does not run, so the shooter is not engine-ready.
+    let mut chilling = bullet(0.25, CHILL);
+    chilling.spawner = icicle().spawner;
+    chilling.hits = vec![(0xAE, 3, hit(100, CHILL))];
+    let mut chill = bare(CHILL, 2.0);
+    chill.components.push(SWAP_COMPONENT);
+    let uses = vec![shooter(30.0, 1.0), item_burst(CHILL)];
+    let mut rig = Rig::new(uses, vec![chilling, chill, impact(1.0, None)]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let mob = rig.mob(1);
+    // As Full it is an Other, and so is a DamageOnly self-cast; as DamageOnly it starts.
+    let begins = [
+        (77, SHOOTER, ShotHit::Full, false),
+        (BURST_ITEM, BURST, ShotHit::DamageOnly, false),
+        (77, SHOOTER, ShotHit::DamageOnly, true),
+    ];
+    for (counter, (item, path, hit, starts)) in (1..).zip(begins) {
+        let begin = AbilityInput::Begin {
+            item,
+            counter,
+            path: path.into(),
+            hit,
+        };
+        let started = to(&rig.input(1, 0, begin), 2)
+            .into_iter()
+            .any(|event| matches!(event, WorldEvent::InteractionStarted { .. }));
+        assert_eq!(started, starts, "begin {counter}");
+    }
+    let shot = AbilityInput::Shot {
+        counter: 3,
+        origin: [0.5, 33.2, 0.5],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let mut events = rig.input(1, 10, shot);
+    events.extend(rig.tick(40));
+    // Its bullet takes the first draw and hits the mob as a shot: no effect added, no impact born.
+    let draw = Prediction::new(alice.0).next_u64();
+    let told = told_of(&events, 1, |event| {
+        matches!(
+            event,
+            WorldEvent::BulletFired { .. }
+                | WorldEvent::MobHit { .. }
+                | WorldEvent::EffectAdded { .. }
+                | WorldEvent::AbilityEntitySpawned(_)
+        )
+    });
+    assert!(
+        matches!(
+            told[..],
+            [
+                WorldEvent::BulletFired { draw: d, .. },
+                WorldEvent::MobHit { mob: m, kind: HitKind::Shot, form: HitForm::Direct, .. },
+            ] if *d == draw && *m == mob
+        ),
+        "{told:?}"
+    );
 }
 
 #[test]

@@ -14,9 +14,11 @@
 //! set by their modifiers, their [`Pace`]: their player's speed while it moved, a mob's walk while
 //! it stood, none at a stop. At each tick ([`crate::Registry::tick`]) an ally farther than
 //! `start_after` from its player (data/tuning.yaml's `allies`) sets off towards it at that pace on
-//! the ground plane at its player's height, turns when its player moved off its line, re-paces when
-//! its player's speed changed by more than `speed_step`, stops within `keep_near`, and one farther
-//! than `catch_up` (a teleport, a fast mount) is put back beside it at once; each is a
+//! the ground under it (`ground`), turns when its player moved off its line, re-paces when its
+//! player's speed changed by more than `speed_step`, stops within `keep_near`, and is put back
+//! beside its player at once when that player stands on the ground (within `grounded_within`) and
+//! is farther than `catch_up` (a teleport, a fast mount) or above or below it out of a step's
+//! reach; a player in the air is followed on the ground (the owner, 2026-10-30). Each is a
 //! [`WorldEvent::AllyMoved`] to every player present. Allies never fight or get hit: they follow
 //! and give their stats (the owner, 2026-10-30).
 //!
@@ -34,6 +36,7 @@ use crate::data::Data;
 use crate::entities::{Birth, Place};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Sim;
+use crate::motion::{STEP_UP, Terrain};
 
 /// How fast an ally's clients let it go from a [`WorldEvent::AllyMoved`] on (module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,6 +128,19 @@ fn beside(at: [f32; 3], by: [f32; 2]) -> [f32; 3] {
     [at[0] + by[0], at[1], at[2] + by[1]]
 }
 
+/// The height of the ground at `at`: the top of the highest block with room above it, from a
+/// step above `at` down to `drop` below it; `None` for none, inside a wall or over a void, where
+/// an ally keeps its height (ours: allies have no body, and pass walls as before).
+fn ground(at: [f32; 3], drop: f32, terrain: &impl Terrain) -> Option<f32> {
+    let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
+    let high = (at[1] + STEP_UP).floor() as i32 - 1;
+    let low = (at[1] - drop).floor() as i32;
+    (low..=high)
+        .rev()
+        .find(|&y| terrain.solid([x, y, z]) && !terrain.solid([x, y + 1, z]))
+        .map(|y| (y + 1) as f32)
+}
+
 impl Sim {
     /// `session`'s ally becomes `ally` (`None`: none), its id drawn by the caller, at `now`: the
     /// old one's [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`] beside
@@ -182,9 +198,9 @@ impl Sim {
         Some(WorldEvent::AllyGone { ally: id, position })
     }
 
-    /// Each ally follows its player at `now` (module docs), in its player's session order; what
-    /// changed goes to every player present.
-    pub(crate) fn follow_allies(&mut self, now: Instant) -> Vec<Outgoing> {
+    /// Each ally follows its player at `now` over `terrain` (module docs), in its player's session
+    /// order; what changed goes to every player present.
+    pub(crate) fn follow_allies(&mut self, terrain: &impl Terrain, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().allies;
         let walk = walk_speed(&self.content.data);
         let mut changed = Vec::new();
@@ -204,9 +220,15 @@ impl Sim {
             if !away.is_finite() {
                 continue;
             }
+            let floor = ground(here, tuning.ground_drop, terrain).unwrap_or(here[1]);
+            let landed = ground(target, tuning.grounded_within, terrain)
+                .is_some_and(|top| target[1] - top <= tuning.grounded_within);
+            let out_of_reach = away <= tuning.start_after && (floor - target[1]).abs() > STEP_UP;
             // The next leg, if any: where it begins (None: where it is now), its velocity and pace.
-            let leg = if away > tuning.catch_up {
-                Some((Some(beside(target, tuning.beside)), [0.0; 3], Pace::Stand))
+            let leg = if landed && (away > tuning.catch_up || out_of_reach) {
+                let [x, y, z] = beside(target, tuning.beside);
+                let y = ground([x, y, z], tuning.ground_drop, terrain).unwrap_or(y);
+                Some((Some([x, y, z]), [0.0; 3], Pace::Stand))
             } else if away > tuning.start_after || (follow.moving() && away > tuning.keep_near) {
                 let going = player.velocity[0].hypot(player.velocity[2]);
                 let (pace, speed) = if going > tuning.speed_step {
@@ -218,16 +240,18 @@ impl Sim {
                 let heading = velocity[0].atan2(velocity[2]);
                 let yaw = place.yaw.unwrap_or_default();
                 let turned = (heading - yaw + PI).rem_euclid(TAU) - PI;
-                let off_height = (here[1] - target[1]).abs() > 0.5;
+                let off_height = (here[1] - floor).abs() > 0.5;
                 let repaced = match (follow.pace, pace) {
                     (Pace::Match(old), Pace::Match(new)) => (old - new).abs() > tuning.speed_step,
                     (old, new) => old != new,
                 };
-                let from = [here[0], target[1], here[2]];
+                let from = [here[0], floor, here[2]];
                 (!follow.moving() || turned.abs() > tuning.turn || off_height || repaced)
                     .then_some((Some(from), velocity, pace))
             } else {
-                follow.moving().then_some((None, [0.0; 3], Pace::Stand))
+                // It stops, or a standing one whose ground went is set down on the one under it.
+                let settle = follow.moving() || (here[1] - floor).abs() > 0.5;
+                settle.then_some((Some([here[0], floor, here[2]]), [0.0; 3], Pace::Stand))
             };
             if let Some((from, velocity, pace)) = leg {
                 let was = std::mem::replace(&mut follow.pace, pace);

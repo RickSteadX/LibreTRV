@@ -1684,7 +1684,8 @@ impl Registry {
     /// stored first (`profile_meta.active_class_id`, keeping the row's other fields), then the
     /// others are told; if the store fails nothing changes. The switch drops the player's
     /// interaction and ends, with their removals, the effects that come from an item of a
-    /// self-cast the engine began on it ([`crate::abilities`]).
+    /// self-cast the engine began on it ([`crate::abilities`]). The caller then calls
+    /// [`Registry::switch_cooldowns`] and [`Registry::wear`].
     pub fn switch_class(
         &mut self,
         store: &mut Store,
@@ -2099,14 +2100,19 @@ impl Registry {
     }
 
     /// The respawn of `session`'s dead player ([`crate::combat`]): back at its world's spawn with
-    /// its most health, [`crate::WorldEvent::PlayerRespawned`] to every player there. Refused while
-    /// it lives, before its respawn is allowed, or when it is in no world.
-    pub fn respawn(&mut self, session: SessionId) -> Result<Vec<Outgoing>, RespawnRefusal> {
+    /// its most health, [`crate::WorldEvent::PlayerRespawned`] to every player there, then its worn
+    /// items' effects on again at `now` ([`Registry::wear`]). Refused while it lives, before its
+    /// respawn is allowed, or when it is in no world.
+    pub fn respawn(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+    ) -> Result<Vec<Outgoing>, RespawnRefusal> {
         let world = self.world_of(session).ok_or(RespawnRefusal::NotInWorld)?;
         self.instances
             .get_mut(&world)
             .ok_or(RespawnRefusal::NotInWorld)?
-            .respawn(session)
+            .respawn(session, now)
     }
 
     /// `session`'s player's progress in its classes ([`crate::progress`]): every class it has any
@@ -3368,7 +3374,7 @@ mod tests {
         let player = registry.player_mut(SessionId(1)).unwrap();
         assert_eq!(player.energy(at(8)).integer(), 14);
         // The respawn leaves it so, and it regenerates from the next tick on.
-        registry.respawn(SessionId(1)).unwrap();
+        registry.respawn(SessionId(1), at(8)).unwrap();
         registry.tick(at(9));
         registry.tick(at(11));
         let player = registry.player_mut(SessionId(1)).unwrap();
