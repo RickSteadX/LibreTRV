@@ -1,6 +1,6 @@
-# Where the mobs live: each biome's open-ground mobs, its dungeons' boss and mobs, and the
-# dungeons' props (docs/ecs-plan.md, "Data files"). Names are mobs.yaml's. Each value's source is
-# the comment beside it: OBSERVED, FACT or ours. Order matters: the spawner draws by index.
+# Where the mobs live: each biome's open-ground mobs, its dungeons' boss and mobs, and the dungeons'
+# props. Names are mobs.yaml's. Each value's source is the comment beside it: OBSERVED, FACT or
+# ours. Order matters: the spawner draws by index.
 biomes:
   sea:
     open_ground: []                                  # ours

@@ -1379,8 +1379,10 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
     };
     // The icicle's own hit, of type -1, does nothing; it lands as the explosion.
     let mut icicle = flying(ICE_ICICLE, hit(-1, ""), -24.0);
+    // Each spawner hands on the caster's stat 1, as the install's do among theirs.
     let spawner = |path| Spawner {
         prefab: prefab_key(path),
+        stats: vec![1],
         ..Spawner::default()
     };
     icicle.spawner = Some(spawner(ICE_BLAST));
@@ -1549,11 +1551,12 @@ async fn sent<T>(tap: &Tap, what: &str, found: impl Fn(&[RawMessage]) -> Option<
 
 /// The real `ENGINE_CLASSES` runs a client's ice mage against a mob `mob.spawn` brings beside it
 /// (docs/abilities-plan.md step 9), through trove-client's interactions: the shot's bullet the
-/// client predicted, its hit and snare; Ice Crash's energy, icicle, explosion and hit; the ward's
-/// own effect and mods; and a begin of a wrong item cancelled.
+/// client predicted, its hit and snare; Ice Crash's energy, icicle (its stats told whole),
+/// explosion and hit; the ward's own effect and mods; and a begin of a wrong item cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ice_mage_snares_a_spawned_mob_drops_an_icicle_on_it_and_wards_itself() {
     use NetParam::Vec3f;
+    use troved::trove_world::stats::client_base_stats;
     use troved::world::net_event::{SET_DIRECTION, SET_PROJECTILE_ORIGIN};
     let (entry, world) = ice_mage();
     let harness = Harness::start_with(Options {
@@ -1635,7 +1638,7 @@ async fn an_ice_mage_snares_a_spawned_mob_drops_an_icicle_on_it_and_wards_itself
     let aim = [Vec3f([1.0, 0.0, 0.0]), Vec3f([x, y, z])];
     let (crash, rpc) = (item(ICE_CRASH), (SET_DIRECTION, 183, &aim[..]));
     use_item(&mut session, crash, 2, Some(rpc)).await;
-    let (_, icicle) = sent(&tap, "the icicle", |messages| spawned(messages, ICE_ICICLE)).await;
+    let (born, icicle) = sent(&tap, "the icicle", |messages| spawned(messages, ICE_ICICLE)).await;
     let [icicle_x, _, icicle_z] = icicle.position.unwrap();
     assert_eq!((icicle_x, icicle_z), (x, z));
     let messages = tap.messages(Leg::World, Dir::ToClient);
@@ -1648,6 +1651,16 @@ async fn an_ice_mage_snares_a_spawned_mob_drops_an_icicle_on_it_and_wards_itself
         .iter()
         .find_map(|m| in_update(m, icicle.entity, raised));
     assert_eq!(raised, Some((Val::F32(0.5), Val::Int(1))));
+    // Its 0x0E f0 told whole: the client's base array but at its spawner's stat 1, hers.
+    let Some(Val::List(hers)) = entity.component(0x0E).and_then(|stats| stats.get(0, 0)) else {
+        panic!("no stats");
+    };
+    let mut whole = client_base_stats().map(Val::F32).to_vec();
+    whole[1] = hers[1].clone();
+    let spawn = wire::WorldSpawnEntity::from_raw(&messages[born]).unwrap();
+    let overrides = UpdateView::parse_lenient(&spawn.entity).unwrap();
+    let stats = overrides.component(0x0E).and_then(|stats| stats.get(0, 0));
+    assert_eq!(stats, Some(Val::List(whole)));
     sent(&tap, "the explosion and its hit", |messages| {
         let (blast, _) = spawned(messages, ICE_BLAST)?;
         (hits(&messages[blast..]) == 1).then_some(())

@@ -19,10 +19,10 @@
 //!
 //! Each entity is born there with the collision mask [`TERRAIN_MASK`] whatever its prefab says
 //! (FACT), its caster's team, with f19 its caster's scale (`Sim::scale_of`), the stats its 0x146
-//! f7 lists ([`super::InheritedStats`]), and facing yaw 0 (ours: the exe passes a zeroed
-//! rotation, INFERRED), with no parent and no velocity. Not built: the model from the caster's
-//! costume (step 10's rig), and the copy of the owner's collision group, for which the ice mage's
-//! icicle has no 0x0A.
+//! f7 lists ([`super::InheritedStats`]), and facing its caster's yaw (INFERRED from the icicle:
+//! of 33 official ones none faced 0 and 24 were within 5° of the caster's latest SetInput yaw),
+//! with no parent and no velocity. Not built: the model from the caster's costume (step 10's rig),
+//! and the copy of the owner's collision group, for which the ice mage's icicle has no 0x0A.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -104,7 +104,7 @@ impl Sim {
             }
             climb(&mut point, summon.height, blocks);
             let spawn = EntitySpawn {
-                yaw: Some(0.0),
+                yaw: Some(facing),
                 scale,
                 mask: Some(TERRAIN_MASK),
                 inherit: inherit.clone(),

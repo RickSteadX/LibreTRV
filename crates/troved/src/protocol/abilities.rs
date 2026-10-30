@@ -588,7 +588,8 @@ pub struct Model<'a> {
 /// The stats an ability entity takes from its caster (0x11A's inheritance; note section 2.1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InheritedStats<'a> {
-    /// Every base stat, 0x0E f0 whole (OBSERVED: the explosions and the icicle, 47 values).
+    /// Every base stat, 0x0E f0 whole (OBSERVED: the explosions and the icicle, 47 values, the
+    /// client's base array but at the listed stats).
     All(&'a [f32; STAT_COUNT]),
     /// The stats named, by stat index, each set in place in the 47 (OBSERVED: the impact entity,
     /// 3 of 47).

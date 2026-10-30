@@ -21,7 +21,7 @@
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot, locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables, each built by the client from its prefab with the item component's field 22 at 1 | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables, each built by the client from its prefab with the item component's field 22 at 1 | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
 //! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots |
@@ -1220,6 +1220,7 @@ impl PlayerBuilder {
             profile.active_class,
             profile.level(),
             self.chosen(Some(profile)),
+            &profile.swaps,
             &ids,
         );
         let face_hide = self.look(profile).as_ref().map_or(0, Look::face_hide);
@@ -1230,16 +1231,18 @@ impl PlayerBuilder {
     /// role from `ids` ([`PlayerBuilder::max_embedded`]): every one of the class's abilities at
     /// its own bar slot, locked when the level has not unlocked it, as the official bar held them
     /// (OBSERVED: the level-1 trial of 2026-10-26 held all eleven, the six above its level
-    /// locked); then, at slots no class changes (after as many as the largest class has), the
-    /// generic abilities and the `chosen` collectables ([`PlayerBuilder::chosen`]). An item keeps
-    /// its slot and its id for as long as the player holds it, across class switches and level
-    /// ups too: the official switch left the generic abilities where they were (OBSERVED, every
-    /// switch of the goldens).
+    /// locked), or in its place, with its role and its lock, the item `swaps` gives it (FACT, the
+    /// exe's swap keeps the lock, `FUN_1407a0390`); then, at slots no class changes (after as many
+    /// as the largest class has), the generic abilities and the `chosen` collectables
+    /// ([`PlayerBuilder::chosen`]). An item keeps its slot and its id for as long as the player
+    /// holds it, across class switches and level ups too: the official switch left the generic
+    /// abilities where they were (OBSERVED, every switch of the goldens).
     fn layout<'a>(
         &'a self,
         class: i64,
         level: u64,
         chosen: Vec<Option<&'a Equippable>>,
+        swaps: &'a BTreeMap<String, Equippable>,
         ids: &OwnIds,
     ) -> Layout<'a> {
         let body = self.classes.get(&class);
@@ -1252,10 +1255,10 @@ impl PlayerBuilder {
             .filter(|(_, (unlocked, _))| *unlocked > level)
             .map(|(i, _)| i)
             .collect();
-        let class_abilities = abilities
-            .iter()
-            .enumerate()
-            .map(|(i, (_, item))| (i, item, id_at(ids, i)));
+        let class_abilities = abilities.iter().enumerate().map(|(i, (_, item))| {
+            let swapped = swaps.get(&tables::prefab_key(&item.path));
+            (i, swapped.unwrap_or(item), id_at(ids, i))
+        });
         let generic = self
             .generic
             .iter()
@@ -1276,9 +1279,10 @@ impl PlayerBuilder {
     /// The id roles ([`PlayerBuilder::max_embedded`]) whose item differs between the player of
     /// `before` and of `after`, or is locked in one and not in the other: after a class switch,
     /// those of the class abilities the classes do not share at the same slot; after a level up,
-    /// those of the abilities it unlocks. Each needs a fresh id, since the client takes it as a
-    /// new item; every other role keeps its id, and the client its entity (the generic abilities
-    /// and the collectables, which troved's players choose for every class at once).
+    /// those of the abilities it unlocks; after a gem's swap, those it swaps. Each needs a fresh
+    /// id, since the client takes it as a new item; every other role keeps its id, and the client
+    /// its entity (the generic abilities and the collectables, which troved's players choose for
+    /// every class at once).
     #[must_use]
     pub fn renewed_roles(&self, before: &PlayerProfile, after: &PlayerProfile) -> Vec<usize> {
         // With each role's index as its id, the layout gives every item's role.
@@ -1291,6 +1295,7 @@ impl PlayerBuilder {
                 profile.active_class,
                 profile.level(),
                 self.chosen(Some(profile)),
+                &profile.swaps,
                 &roles,
             );
             layout
@@ -1353,31 +1358,38 @@ impl PlayerBuilder {
         self.ability_roles() + self.generic.len() + self.collection_roles()
     }
 
-    /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order:
-    /// each ability's prefab path below `prefabs/` and the entity id its own entity, and so the
-    /// others' entity of it, gives the ability. A player shows its use of one to the others by
-    /// that id (`BeginInteraction`, s7-net-events section 7.4).
+    /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order,
+    /// without gem swaps ([`PlayerBuilder::usable_bar_at`] has them): each ability's prefab path
+    /// below `prefabs/` and the entity id its own entity, and so the others' entity of it, gives
+    /// the ability. A player shows its use of one to the others by that id (`BeginInteraction`,
+    /// s7-net-events section 7.4).
     #[must_use]
     pub fn bar(&self, class: i64, ids: &OwnIds) -> Vec<(String, u64)> {
         self.bar_at(class, START_LEVEL.unsigned_abs(), ids)
     }
 
     /// [`PlayerBuilder::bar`] of a player at `level`: every class ability at its slot, the locked
-    /// ones too.
+    /// ones too, without gem swaps ([`PlayerBuilder::usable_bar_at`] has them).
     #[must_use]
     pub fn bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
-        self.layout(class, level, self.chosen(None), ids)
+        self.layout(class, level, self.chosen(None), &BTreeMap::new(), ids)
             .bar
             .into_iter()
             .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
             .collect()
     }
 
-    /// [`PlayerBuilder::bar_at`] without the items `level` has not unlocked: what the player can
-    /// begin and wear.
+    /// [`PlayerBuilder::bar_at`] with `swaps` in place ([`PlayerProfile::swaps`]), without the
+    /// items `level` has not unlocked: what the player can begin and wear.
     #[must_use]
-    pub fn usable_bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
-        let Layout { bar, locked } = self.layout(class, level, self.chosen(None), ids);
+    pub fn usable_bar_at(
+        &self,
+        class: i64,
+        level: u64,
+        swaps: &BTreeMap<String, Equippable>,
+        ids: &OwnIds,
+    ) -> Vec<(String, u64)> {
+        let Layout { bar, locked } = self.layout(class, level, self.chosen(None), swaps, ids);
         bar.into_iter()
             .filter(|(slot, _, _)| !locked.contains(slot))
             .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
@@ -1502,6 +1514,7 @@ impl PlayerBuilder {
             profile.active_class,
             profile.level(),
             self.chosen(Some(profile)),
+            &profile.swaps,
             ids,
         );
         let mut by_class: BTreeMap<u64, Body> = self
@@ -1645,6 +1658,7 @@ impl PlayerBuilder {
             profile.active_class,
             profile.level(),
             self.chosen(Some(profile)),
+            &profile.swaps,
             ids,
         );
         Ok(self
@@ -1675,8 +1689,8 @@ impl PlayerBuilder {
 
     /// What changes of the player's entity when the player of `before`, whose own entity got
     /// `before_ids`, becomes the player of `after` with `after_ids`: a level up, a newly chosen
-    /// collectable or a class switch (module docs). Each item that stays keeps its slot and its
-    /// id, and only what differs goes:
+    /// collectable, a gem's swap or a class switch (module docs). Each item that stays keeps its
+    /// slot and its id, and only what differs goes:
     ///
     /// - 0x194: a delta of the bar slots whose item or id changed, each slot whole (an item with
     ///   its id, or empty), as the official answer to `Equip` patched one element and the
@@ -1707,9 +1721,16 @@ impl PlayerBuilder {
             before.active_class,
             before.level(),
             self.chosen(Some(before)),
+            &before.swaps,
             before_ids,
         );
-        let new = self.layout(class, after.level(), self.chosen(Some(after)), after_ids);
+        let new = self.layout(
+            class,
+            after.level(),
+            self.chosen(Some(after)),
+            &after.swaps,
+            after_ids,
+        );
         let mut changes = Changes::default();
         let progress = class_progress(after)?.encode();
         if class_progress(before)?.encode() != progress {
@@ -4125,7 +4146,13 @@ mod tests {
             for level in 2..=30u32 {
                 let held = |level: u32| {
                     players
-                        .layout(class, u64::from(level), players.chosen(None), &ids)
+                        .layout(
+                            class,
+                            u64::from(level),
+                            players.chosen(None),
+                            &BTreeMap::new(),
+                            &ids,
+                        )
                         .bar
                         .into_iter()
                         .map(|(slot, item, id)| (slot, item.path.clone(), id))
@@ -4290,6 +4317,82 @@ mod tests {
         assert_eq!(was.len(), now.len());
         let differ = was.iter().zip(&now).filter(|(a, b)| a != b).count();
         assert_eq!(differ, 1);
+    }
+
+    #[test]
+    fn a_swap_takes_its_from_s_slot_under_a_fresh_id_and_gives_it_back() {
+        use trove_entity::Change;
+
+        // The synthetic knight's basic attack (slot type 17) and passive (15), each swapped for a
+        // made-up item of its slot type.
+        let players = PlayerBuilder::synthetic();
+        let ability = |n: &str| format!("abilities/{SYNTHETIC_MARK}/knight/{n}");
+        let swap = |from: &str, to: &str, t| {
+            let to = Equippable {
+                path: ability(to),
+                slot_type: Some(t),
+            };
+            (ability(from), to)
+        };
+        let swaps = BTreeMap::from([swap("basic", "shards", 17), swap("passive", "chill", 15)]);
+        let plain = PlayerProfile::new("Zq", 0, [0.0; 3]);
+        let swapped = plain.clone().with_swaps(swaps.clone());
+        let ids = OwnIds {
+            entity: 5,
+            embedded: (300..300 + players.max_embedded() as u64).collect(),
+        };
+        // The bar's delta holds the two slots under fresh ids, and the bindings of their slot
+        // types go again, unchanged; the others get the same.
+        let renew = |from: &PlayerProfile, to: &PlayerProfile, ids: &OwnIds, fresh: [u64; 2]| {
+            assert_eq!(players.renewed_roles(from, to), [0, 1]);
+            let mut renewed = ids.clone();
+            renewed.embedded[..2].copy_from_slice(&fresh);
+            let changes = players.changes(from, ids, to, &renewed).unwrap();
+            assert_eq!(wires(&changes.own), [0x194, 0x84]);
+            assert_eq!(changes.others, changes.own);
+            let slots: Vec<(u64, String, i64)> = patched(&changes.own, 0x194)
+                .into_iter()
+                .map(|(slot, change)| match change {
+                    Change::Update(held_slot) => {
+                        let (path, id) = held(&held_slot).unwrap();
+                        (slot, path, id)
+                    }
+                    other => panic!("slot {slot}: {other:?}"),
+                })
+                .collect();
+            let bindings = [
+                (15, Change::Update(Val::Int(BAR_BASE + 1))),
+                (17, Change::Update(Val::Int(BAR_BASE))),
+            ];
+            assert_eq!(patched(&changes.own, 0x84), bindings);
+            (slots, renewed)
+        };
+        let (slots, fresh) = renew(&plain, &swapped, &ids, [900, 901]);
+        assert_eq!(
+            slots,
+            [(0, ability("shards"), 900), (1, ability("chill"), 901)]
+        );
+        let usable = players.usable_bar_at(0, swapped.level(), &swaps, &fresh);
+        assert_eq!(
+            usable[..2],
+            [(ability("shards"), 900), (ability("chill"), 901)]
+        );
+        assert!(
+            usable
+                .iter()
+                .all(|(path, _)| *path != ability("basic") && *path != ability("passive"))
+        );
+        // Without the swaps, the abilities come back under two more fresh ids.
+        let (slots, back) = renew(&swapped, &plain, &fresh, [902, 903]);
+        assert_eq!(
+            slots,
+            [(0, ability("basic"), 902), (1, ability("passive"), 903)]
+        );
+        let usable = players.usable_bar_at(0, plain.level(), &BTreeMap::new(), &back);
+        assert_eq!(
+            usable[..2],
+            [(ability("basic"), 902), (ability("passive"), 903)]
+        );
     }
 
     #[test]

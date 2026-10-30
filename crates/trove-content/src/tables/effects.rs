@@ -1,9 +1,8 @@
-//! The one prefab reader ([`Prefab::read`]) and the table it fills ([`Prefabs`],
-//! docs/ecs-plan.md step E4): every ability prefab, NPC ones too, what they reach, and the
-//! prefabs the world names (the roster's mobs, the dungeon props, the community chest, the
-//! allies). Field numbers and the defaults of fields a prefab leaves out are the component
-//! schema's (protocol/components/p1-103-457.yaml); the effects' facts are
-//! docs/research/abilities-icemage.md's ("the note"), sections 2.1, 3.6 to 3.8 and 4.
+//! The one prefab reader ([`Prefab::read`]) and the table it fills ([`Prefabs`]): every ability
+//! prefab, NPC ones too, what they reach, and the prefabs the world names (the roster's mobs, the
+//! dungeon props, the community chest, the allies). Field numbers and the defaults of fields a
+//! prefab leaves out are the component schema's (protocol/components/p1-103-457.yaml); the effects'
+//! facts are docs/research/abilities-icemage.md's ("the note"), sections 2.1, 3.6 to 3.8 and 4.
 //!
 //! FACT, the schema: 96 component classes begin with the same 26-field section, the effect base
 //! ([`EFFECT_COMPONENTS`]); a prefab holding one is an effect, and the kind's own fields are its
@@ -72,7 +71,7 @@ pub const SPAWN_PREFABS_COMPONENT: u64 = 0x11A;
 pub const BARE_EFFECT_COMPONENT: u64 = 0x1D2;
 /// The ability swap (index 321; FACT, the install: the class gems' effects, the note's section 2).
 pub const SWAP_COMPONENT: u64 = 0x282;
-/// The slot swap (index 151; FACT, the install: it rebinds slot types, [`EffectDetail::SlotSwap`]).
+/// The slot swap (index 151; FACT, the install: it names slot types, [`EffectDetail::SlotSwap`]).
 pub const SLOT_SWAP_COMPONENT: u64 = 0x12E;
 /// The transform; field 3 is its gravity (INFERRED: −24 on the ice mage's icicle, 0 on its
 /// bullets, the default −10 elsewhere; the note's section 4.2).
@@ -758,12 +757,13 @@ pub enum EffectDetail {
     Bare,
     /// 0x282: the abilities it swaps.
     Swap(Vec<Swap>),
-    /// 0x12E: a swap of slot types' bindings, which names no prefab and so adds no ability. FACT,
+    /// 0x12E: a swap of slot types, which names no prefab and so adds no ability. FACT,
     /// the install: f8 and f9 are slot types; the four 0x12E the class abilities reach (the
     /// dracolyte's `dragonman_effect_flamethrower`, the neon ninja's `mark_for_death_effect_swap`
     /// and `shadow_flip_effect_swap`, the tombraiser's `ghost_form_effect_swap`) write f8 19
-    /// (AbilitySwap2) or 23 (AbilitySwap3) and f9 17 (BasicAbility). INFERRED: while it holds,
-    /// slot type f9 is bound to the item of slot type f8 (plan step 11).
+    /// (AbilitySwap2) or 23 (AbilitySwap3) and f9 17 (BasicAbility). FACT, the exe
+    /// (`FUN_1407a1300`): it rebinds no binding but sets the f9 item's 0x144 picker to f8, its old
+    /// value kept in f10 (plan step 11).
     SlotSwap {
         /// s1 field 8 (an enum).
         field_8: i64,

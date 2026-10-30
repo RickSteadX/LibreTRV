@@ -1,5 +1,5 @@
-//! docs/ecs-plan.md's tests 4 and 5 on made-up prefabs: a despawn leaves nothing behind, and
-//! presence decides inside the birth's list.
+//! The stores on made-up prefabs: a despawn leaves nothing behind, and presence decides inside
+//! the birth's list.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -153,6 +153,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     let stats = InheritedStats {
         values: Box::new([0.0; STAT_COUNT]),
         listed: Vec::new(),
+        whole: true,
     };
     ability(&mut ents, &every, Some(stats));
     // No birth gives a blast beside a projectile, where it stopped is what `flights` adds, and

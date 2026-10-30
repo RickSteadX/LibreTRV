@@ -194,6 +194,48 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
 }
 
 #[test]
+fn a_strike_hits_and_removes_its_mobs_in_id_order_told_in_session_order() {
+    let mut t = Harness::new();
+    let (bob, alice) = (t.account("Bob"), t.account("Alice"));
+    // Bob joins first, as session 3: the session order is not the join order.
+    t.join(3, bob);
+    t.join(1, alice);
+    let now = Instant::now();
+    let spawned = t
+        .registry
+        .spawn_mobs(SessionId(1), mob("fae", HEALTH), 3, now)
+        .unwrap();
+    let mobs: Vec<EntityId> = spawned.mobs.iter().map(|view| view.entity).collect();
+    assert!(mobs.is_sorted());
+    // One blow kills the three within her ability's reach, so they go in one tick.
+    let blow = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let struck = t
+        .registry
+        .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
+        .unwrap();
+    let gone = t.registry.tick(now + tuning().combat.remove_after_death);
+    let mut told = Vec::new();
+    for events in [&spawned.events, &struck.events, &gone] {
+        told.extend(events.iter().filter_map(|out| match out.event {
+            WorldEvent::MobSpawned(ref view) => Some((out.to.0, "born", view.entity)),
+            WorldEvent::MobHit { mob, .. } => Some((out.to.0, "hit", mob)),
+            WorldEvent::MobRemoved { mob, .. } => Some((out.to.0, "gone", mob)),
+            _ => None,
+        }));
+    }
+    // Their births, hits and removals each in id order, each to session 1, then to session 3.
+    let each = |what| {
+        mobs.iter()
+            .flat_map(move |&mob| [(1, what, mob), (3, what, mob)])
+    };
+    let wanted: Vec<_> = ["born", "hit", "gone"].into_iter().flat_map(each).collect();
+    assert_eq!(told, wanted);
+}
+
+#[test]
 fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     let combat = tuning().combat;
     let mut t = Harness::new();
@@ -789,9 +831,17 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
+    let mut firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
+    // All but sure of a double (or critical) hit, were its bullet's hit to roll dice.
+    let base = trove_world::mobs::base_stats();
+    let sure = |stat| match stat {
+        CRITICAL_HIT_CHANCE | DOUBLE_HIT_CHANCE => 999.0,
+        _ => base.stat(stat),
+    };
+    firefly.stats = trove_world::combat::CombatStats::from_values(std::array::from_fn(sure));
     let spawned = t.registry.spawn_mobs(SessionId(1), firefly, 1, start);
-    let mob = spawned.unwrap().mobs[0].entity;
+    let view = spawned.unwrap().mobs[0].clone();
+    let (mob, mut faces) = (view.entity, view.yaw);
     let instance = t.registry.instance(t.hub).unwrap();
     let (her, feet) = {
         let player = instance.player(SessionId(1)).unwrap();
@@ -809,6 +859,12 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
         for event in to(&t.registry.tick(now), 1) {
             match event {
                 WorldEvent::MobAttack { mob: by, .. } if by == mob => shots.push(now),
+                WorldEvent::MobMoved { mob: by, yaw, .. }
+                | WorldEvent::MobTurned { mob: by, yaw }
+                    if by == mob =>
+                {
+                    faces = yaw;
+                }
                 WorldEvent::BulletFired {
                     bullet,
                     owner,
@@ -817,10 +873,12 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
                     prefab,
                     origin,
                     velocity,
+                    yaw,
                     life,
                     ..
                 } if owner == mob => {
                     assert_eq!((team, &prefab), (MOB_TEAM, &shooter.bullets[0]));
+                    assert_eq!(yaw, faces, "it faces the way its mob was last told to");
                     assert_eq!(life, Duration::from_secs_f32(shooter.life));
                     let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
                     assert!((speed - ranged.speed).abs() < 1e-3, "{speed}");
@@ -853,8 +911,12 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
         }
     }
     assert_eq!(gone.len(), 2, "two bullets gone within 10 s");
+    assert_eq!(hits.len(), 2, "one hit a bullet: it rolls no dice");
     assert_eq!(shots[1] - shots[0], ranged.period, "its shots' period");
     assert_ne!(bullets[0].1, bullets[1].1, "a number of each bullet's own");
+    // One id a shot, the next after the firefly's own.
+    let ids = [bullets[0].0, bullets[1].0];
+    assert_eq!(ids, [view.ability.0 + 1, view.ability.0 + 2].map(EntityId));
     let tick = TICK.as_secs_f32();
     for k in 0..2 {
         let (bullet, _, origin, velocity, fired) = bullets[k];
@@ -864,9 +926,8 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
             waited >= ranged.wind_up && waited < ranged.wind_up + TICK,
             "{waited:?}"
         );
-        // Within its range at its speed, give or take a tick.
-        let reach = Duration::from_secs_f32(ranged.range / ranged.speed) + TICK;
-        assert!(hits[k] - fired <= reach, "{:?}", hits[k] - fired);
+        // She stands within its sweep at its birth: hit in its shot's tick.
+        assert_eq!(hits[k], fired, "its hit in its shot's tick");
         let (stopped, last, told) = stops[k];
         assert_eq!(
             (stopped, told),

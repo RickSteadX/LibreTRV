@@ -34,7 +34,9 @@
 //! (`Instance::hand_off`), in the order the inputs and the queue made it. The stun and CanApply
 //! read the whole instance, so they are asked before the player is borrowed. A world change or a
 //! class switch drops the interaction and its cast modifiers, and a class switch ends the effects
-//! of its self-casts' items ([`Interaction::items`]).
+//! of its self-casts' items ([`Interaction::items`]). An item a gem's swap takes off the bar
+//! cancels its live ability, sending nothing, and its queued begins to the owner
+//! ([`Registry::cancel_gone`]).
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
@@ -884,6 +886,35 @@ impl Player {
         Some(running.counter)
     }
 
+    /// What of the interaction names an item not in `kept` goes (module docs): the live ability
+    /// through [`Player::cancel_live`], sending nothing, as the clients cancel theirs at the
+    /// item's removal (FACT `FUN_140766b40`), and each queued begin of such an item cancelled to
+    /// the owner, as [`Player::clear_queue`] does (ours), the queued RPCs and ends of their
+    /// counters going with them.
+    fn cancel_gone(&mut self, scene: &mut Scene<'_>, kept: &[u64]) {
+        let live = self.interaction().live().map(|running| running.item);
+        let cancelled = live
+            .filter(|item| !kept.contains(item))
+            .and_then(|_| self.cancel_live(scene));
+        if cancelled.is_some() {
+            trace!(session = %scene.owner, "the live ability's item left the bar; cancelled");
+        }
+        let mut gone = Vec::new();
+        self.interaction_mut().queue.retain(|queued| match queued {
+            Queued::Begin { item, counter, .. } if !kept.contains(item) => {
+                gone.push(*counter);
+                false
+            }
+            Queued::Begin { .. } => true,
+            Queued::End { counter } | Queued::Rpc { counter, .. } => {
+                cancelled != Some(*counter) && !gone.contains(counter)
+            }
+        });
+        for counter in gone {
+            scene.cancel(self.entity, counter, CancelTo::Owner);
+        }
+    }
+
     /// The end of the live ability of `counter` (module docs); nothing when none is.
     fn end_now(&mut self, scene: &mut Scene<'_>, counter: i64) {
         let Some(running) = self
@@ -1351,6 +1382,24 @@ impl Instance {
             .collect()
     }
 
+    /// [`Registry::cancel_gone`] for `session`'s player, a player of the instance.
+    pub(crate) fn cancel_gone(
+        &mut self,
+        session: SessionId,
+        kept: &[u64],
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let sessions: Vec<SessionId> = self.sessions().collect();
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let asked = Asked::default();
+        let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+        player.cancel_gone(&mut scene, kept);
+        scene.events
+    }
+
     /// A class switch of `session`'s player (module docs): its interaction dropped
     /// ([`Instance::drop_interaction`]), then the effects that come from an item of a self-cast the
     /// engine began on it since its class was set ended, with their removals
@@ -1504,6 +1553,17 @@ impl Registry {
     pub(crate) fn drop_interaction(&mut self, session: SessionId) -> Vec<Outgoing> {
         self.located_mut(session)
             .map(|instance| instance.drop_interaction(session))
+            .unwrap_or_default()
+    }
+
+    /// After an item left `session`'s player's bar, `kept` the ids of the items it may still
+    /// begin (troved's, at a gem's swap; docs/abilities-plan.md step 11): its live ability cancelled
+    /// when its item is not kept, sending no cancel, and each queued begin of an item not kept
+    /// cancelled to the owner ([`CancelTo::Owner`]). What that tells whom at `now`; nothing for a
+    /// player in no world.
+    pub fn cancel_gone(&mut self, session: SessionId, kept: &[u64], now: Instant) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.cancel_gone(session, kept, now))
             .unwrap_or_default()
     }
 

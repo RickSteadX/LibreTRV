@@ -66,7 +66,7 @@
 //! Nothing of the file is logged by value: [`HubEntrySummary`] and `Debug` describe the entry by
 //! counts.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -81,7 +81,9 @@ use super::captured::{
     Captured, CapturedEntryContent, Ids, MAP_DATA, OWN_ENTITY_FIELD, PLAYER_LOADED, Subst,
     WORLD_DATA, encode_base64,
 };
-use super::{Changes, EntryContext, MasteryShown, OwnIds, PlayerBuilder, PlayerProfile, wire};
+use super::{
+    Changes, EntryContext, Equippable, MasteryShown, OwnIds, PlayerBuilder, PlayerProfile, wire,
+};
 
 /// The hub's services an adventure world's entry leaves out (OBSERVED: S1's adventure world and
 /// the three of the capture of 2026-10-26 held every service of the hub but these,
@@ -1018,23 +1020,31 @@ impl HubEntry {
     }
 
     /// The ability bar of a player in class `class` at the start level whose own entity got
-    /// `ids` ([`HubEntry::ability_bar_at`]).
+    /// `ids`, without gem swaps ([`HubEntry::ability_bar_at`]).
     #[must_use]
     pub fn ability_bar(&self, class: i64, ids: &OwnIds) -> Vec<(String, u64)> {
         self.ability_bar_at(class, START_LEVEL_U64, ids)
     }
 
-    /// The ability bar of a player in class `class` at `level` whose own entity got `ids`: each
-    /// ability's prefab path and the id its entity gives it ([`PlayerBuilder::bar`]).
+    /// The ability bar of a player in class `class` at `level` whose own entity got `ids`, without
+    /// gem swaps ([`HubEntry::usable_bar_at`] has them): each ability's prefab path and the id its
+    /// entity gives it ([`PlayerBuilder::bar`]).
     #[must_use]
     pub fn ability_bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
         self.players.bar_at(class, level, ids)
     }
 
-    /// [`HubEntry::ability_bar_at`] without its locked items ([`PlayerBuilder::usable_bar_at`]).
+    /// [`HubEntry::ability_bar_at`] with `swaps` in place, without its locked items
+    /// ([`PlayerBuilder::usable_bar_at`]).
     #[must_use]
-    pub fn usable_bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
-        self.players.usable_bar_at(class, level, ids)
+    pub fn usable_bar_at(
+        &self,
+        class: i64,
+        level: u64,
+        swaps: &BTreeMap<String, Equippable>,
+        ids: &OwnIds,
+    ) -> Vec<(String, u64)> {
+        self.players.usable_bar_at(class, level, swaps, ids)
     }
 
     /// The items a switch to class `class` at `level` starts the cooldowns of

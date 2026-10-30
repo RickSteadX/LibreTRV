@@ -87,9 +87,9 @@ pub const RUN_USES: [u64; 4] = [SHOOTER_USE, SUMMON_USE, SELF_CAST_USE, ITEM_EFF
 /// the ability entities 0xAE, 0xB2, 0x142, 0x140, 0x146 and the transform 0x2E's gravity (step
 /// 6). Read but not listed: the named modifiers 0x382, which no class ability of the 103-455 and
 /// 103-459 installs has (the census), so one that has them waits until a step applies them; and
-/// the swaps 0x282 and 0x12E, read for the class gem's swap at socket time (step 11), which no
-/// step runs when an effect applies one in combat (the chloromancer's `spawn_random_seedlings`,
-/// the gunslinger's `always_charge`).
+/// the swaps 0x282 and 0x12E, which no step runs when an effect applies one in combat (the
+/// chloromancer's `spawn_random_seedlings`, the gunslinger's `always_charge`), 0x282 read for the
+/// class gem's swap (step 11, `Registry::swaps`).
 pub const RUN: [u64; 19] = [
     SHOOTER_USE,
     SUMMON_USE,

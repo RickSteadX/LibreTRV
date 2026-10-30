@@ -66,6 +66,9 @@ pub struct PlayerProfile {
     /// (docs/research/protocol-map/player-build.md section 1: 400 or more is staff); 0 leaves
     /// both as the entry has them, a player's (OBSERVED: 100).
     pub privilege: i64,
+    /// The class abilities its socketed gems swap, by prefab key, each to the item that takes its
+    /// bar slot (`super::PlayerBuilder::layout`, docs/abilities-plan.md step 11).
+    pub swaps: BTreeMap<String, super::Equippable>,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -109,7 +112,15 @@ impl PlayerProfile {
             loot_all_rarity: 0,
             unowned: BTreeSet::new(),
             privilege: 0,
+            swaps: BTreeMap::new(),
         }
+    }
+
+    /// This profile with `swaps` (see [`PlayerProfile::swaps`]).
+    #[must_use]
+    pub fn with_swaps(mut self, swaps: BTreeMap<String, super::Equippable>) -> Self {
+        self.swaps = swaps;
+        self
     }
 
     /// This profile without the collectables `unowned` (see [`PlayerProfile::unowned`]).
@@ -261,6 +272,7 @@ impl fmt::Debug for PlayerProfile {
                 &self.secondary.values().map(Vec::len).sum::<usize>(),
             )
             .field("mastery", &self.mastery.as_ref().map(|_| "given"))
+            .field("swaps", &self.swaps.len())
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",

@@ -1,11 +1,10 @@
-//! What an instance's hit and effects cascade reads and writes (docs/ecs-plan.md step E5): its
-//! entity ids and dice, its content, the zone level and the spawn a hit reads, the PvP and deaths
-//! switches, and today's holdings, its players, effects, entity stores and the
-//! chests broken since the registry last dropped their loot ([`Sim::broken`]). A player is its
-//! entry in the player store, keyed by session, plus its entity's stores (`entities.rs`):
-//! [`Sim::add_player`] and [`Sim::take_player`] alone add and take one; [`Sim::player_of`] and
-//! [`Sim::health`] read both, and [`Sim::at`], [`Sim::yaw`], [`Sim::scale_of`] and
-//! [`Sim::combat_stats`] any kind.
+//! What an instance's hit and effects cascade reads and writes: its entity ids and dice, its
+//! content, the zone level and the spawn a hit reads, the PvP and deaths switches, and today's
+//! holdings, its players, effects, entity stores and the chests broken since the registry last
+//! dropped their loot ([`Sim::broken`]). A player is its entry in the player store, keyed by
+//! session, plus its entity's stores (`entities.rs`): [`Sim::add_player`] and [`Sim::take_player`]
+//! alone add and take one; [`Sim::player_of`] and [`Sim::health`] read both, and [`Sim::at`],
+//! [`Sim::yaw`], [`Sim::scale_of`] and [`Sim::combat_stats`] any kind.
 //!
 //! The cascade's methods are [`Sim`]'s, in the modules they belong to: the hits' in `hits`, the
 //! effects' in [`crate::effects`], the ability entities' in [`crate::ability_entities`] and the

@@ -1,6 +1,6 @@
-//! The game data that is ours or seen on the wire, read from the repository's `data/` files
-//! (docs/ecs-plan.md, "Data files"): mobs.yaml (who), biomes.yaml (where) and tuning.yaml (how
-//! strong and how quick). Each value's source is the comment beside it there, not here.
+//! The game data that is ours or seen on the wire, read from the repository's `data/` files:
+//! mobs.yaml (who), biomes.yaml (where) and tuning.yaml (how strong and how quick). Each value's
+//! source is the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,

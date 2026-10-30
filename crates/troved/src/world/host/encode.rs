@@ -967,11 +967,11 @@ impl WorldHost {
     /// The player `view` as the others see it, in the class `class` (a wire number): the name
     /// they are shown ([`Join::shown_name`], else the one trove-world gave it), where it stands
     /// and faces, its current health, trove-world's ([`Registry::player_health`]), its classes'
-    /// progress, the collectables it chose and what it holds ([`Registry::inventory`], of which
-    /// the others' view keeps the slots of the containers they are shown) and its stats sheet
-    /// ([`Registry::stats`], as its own entity's; OBSERVED, S1). Of the classes it owns
-    /// the profile names the active one: the host does not read them here, and only their owner
-    /// gets them.
+    /// progress, the collectables it chose, what it holds ([`Registry::inventory`], of which the
+    /// others' view keeps the slots of the containers they are shown), its stats sheet
+    /// ([`Registry::stats`], as its own entity's; OBSERVED, S1) and its gems' swaps
+    /// ([`WorldHost::swap_ins`]). Of the classes it owns the profile names the active one: the
+    /// host does not read them here, and only their owner gets them.
     pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let session = self.session_of_entity(view.entity);
@@ -989,6 +989,9 @@ impl WorldHost {
         let at = view.position;
         let progress = session
             .map(|session| self.wire_progress(session))
+            .unwrap_or_default();
+        let swaps = session
+            .map(|session| self.swap_ins(session))
             .unwrap_or_default();
         PlayerProfile::new(name, class, [at.x, at.y, at.z])
             .facing(view.rotation.yaw)
@@ -1031,6 +1034,7 @@ impl WorldHost {
                     .unwrap_or_default(),
             )
             .with_mastery(member.and_then(|member| self.shown_mastery(member.mastery)))
+            .with_swaps(swaps)
     }
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the
@@ -1417,7 +1421,7 @@ impl WorldHost {
     }
 
     /// The birth of the ability entity `view`, as `to` is told it, in one frame
-    /// ([`protocol::ability_entity_spawn`]): its stats inherited whole when its prefab holds no
+    /// ([`protocol::ability_entity_spawn`]): its stats as their sheet when its prefab holds no
     /// 0x0E, else the listed ones, and the effects it holds from its birth. No model of its own:
     /// the prefab's shows, and the icicle's override from its caster's look waits for step 10's
     /// rig (docs/abilities-plan.md). `None`, logged, when it cannot be built.
@@ -1436,12 +1440,11 @@ impl WorldHost {
                 })
             })
             .collect();
-        let stats = view.stats.as_ref().map(|stats| {
-            if stats.listed.is_empty() {
-                protocol::InheritedStats::All(&stats.values)
-            } else {
-                protocol::InheritedStats::Some(&listed)
-            }
+        let whole = view.stats.as_ref().filter(|stats| stats.whole);
+        let sheet = whole.map(|stats| stats.sheet());
+        let stats = view.stats.as_ref().map(|_| match &sheet {
+            Some(sheet) => protocol::InheritedStats::All(sheet),
+            None => protocol::InheritedStats::Some(&listed),
         });
         let effects: Vec<protocol::EffectAdd<'_>> = view
             .effects

@@ -5786,6 +5786,14 @@ type IceMageFixture = (
 /// has no use. The knight's bar holds the summon and the passive too, so that only the class gates
 /// keep them off it.
 fn ice_mage_fixture() -> IceMageFixture {
+    ice_mage_fixture_with(|_, _| {})
+}
+
+/// [`ice_mage_fixture`] with its uses and its content as `adapt` makes them, before their
+/// readiness is assessed.
+fn ice_mage_fixture_with(
+    adapt: impl FnOnce(&mut Vec<trove_content::tables::AbilityUse>, &mut trove_world::WorldContent),
+) -> IceMageFixture {
     use crate::world::content::PlayerBuilder;
     use crate::world::content::testing::{built, entry};
     use trove_content::tables::{
@@ -5855,7 +5863,8 @@ fn ice_mage_fixture() -> IceMageFixture {
     };
     let mut content = (*tables::placeholder()).clone();
     content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([bare]));
-    let uses = [summon, engine_cast(chill), engine_cast(ward), worn];
+    let mut uses = vec![summon, engine_cast(chill), engine_cast(ward), worn];
+    adapt(&mut uses, &mut content);
     content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
     let hub = Arc::new(entry::hub(players));
     let mut f = Fixture::start_with_content(None, hub, Some(6), FIRST_ID, Arc::new(content));
@@ -5992,6 +6001,218 @@ fn an_ice_mages_locked_begin_is_cancelled_and_its_switches_move_its_cooldowns_an
     let same = f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
     assert!(!same.changed);
     assert!(drain(&mut to_alice).is_empty() && drain(&mut to_bob).is_empty());
+}
+
+/// A made-up class gem's swap (docs/abilities-plan.md step 11, in place): its 0x282 swaps the
+/// ice mage's shot for `shards` and its passive for `passive_hl`, both shooters firing
+/// [`engine_shooter`]'s bullet and both passives wearing the same effect. Its socket and its
+/// removal each change the bar in one update to Alice and Bob, move the passive's effect once and
+/// cancel the live ability whose item left the bar; troved then begins the bar's items alone.
+#[test]
+fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
+    use trove_content::tables::{
+        AbilityUse, Effect, EffectBase, EffectDetail, Gem, GemSlot, GemSlots, ITEM_EFFECTS_USE,
+        ItemCatalog, ItemDef, ItemEffects, Prefab, Prefabs, SWAP_COMPONENT, Swap, UseKind,
+        prefab_key,
+    };
+    use trove_world::abilities::AbilityInput;
+    const GEM: &str = "item/gem/zq_swap_gem";
+    const AUGMENT: &str = "abilities/gems/zqmage_swap";
+    let [shot, .., passive] = ICE_MAGE_BAR.map(|(_, path, _)| path);
+    let (shards, passive_hl) = ("abilities/zqmage/shards", "abilities/zqmage/passive_hl");
+    let fixture = ice_mage_fixture_with(|uses, content| {
+        uses.push(engine_shooter(shot));
+        uses.push(AbilityUse {
+            slot_type: Some(17),
+            ..engine_shooter(shards)
+        });
+        uses.push(AbilityUse {
+            path: prefab_key(passive_hl),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![prefab_key(&format!("{passive}_effect"))],
+                casts: false,
+            }),
+            slot_type: Some(15),
+            ..AbilityUse::default()
+        });
+        let pairs = [(shot, shards), (passive, passive_hl)].map(|(from, to)| Swap {
+            from: prefab_key(from),
+            to: prefab_key(to),
+        });
+        let base = EffectBase {
+            world_check: true,
+            duration: -1.0,
+            player_factor: 1.0,
+            unique: false,
+            immunity: Vec::new(),
+            factor: 1.0,
+        };
+        let swap = Prefab {
+            path: prefab_key(AUGMENT),
+            components: vec![SWAP_COMPONENT],
+            effect: Some(Effect {
+                component: SWAP_COMPONENT,
+                base,
+                detail: EffectDetail::Swap(pairs.to_vec()),
+            }),
+            ..Prefab::default()
+        };
+        let prefabs = content
+            .prefabs
+            .iter()
+            .cloned()
+            .chain([wearing_bullet(), swap]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        let gem = Gem {
+            tier: 3,
+            colours: Vec::new(),
+            class: -1,
+            level: -1,
+            pool: Vec::new(),
+            augments: vec![AUGMENT.into()],
+        };
+        content.items = ItemCatalog::from_items(vec![ItemDef {
+            category: "Items".into(),
+            gem: Some(gem),
+            ..ItemDef::new(GEM)
+        }]);
+        let slot = GemSlot {
+            min_tier: 0,
+            max_tier: 99,
+            unlock_level: 1,
+            needs_unlock: false,
+            colour: -1,
+        };
+        content.gem_slots = GemSlots {
+            groups: vec![vec![slot]],
+        };
+    });
+    let (mut f, mut to_alice, mut to_bob, bar, [joined, _]) = fixture;
+    let [(worn, ..)] = f1_changes(&joined, 41).0[..] else {
+        panic!("not one passive effect at the join");
+    };
+    // The bullets every player is shown.
+    let fired = |messages: &[RawMessage]| {
+        let spawns = messages
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        spawns.count()
+    };
+    let shoot = |counter| AbilityInput::Shot {
+        counter,
+        origin: [0.0; 3],
+        direction: [0.0, 1.0, 0.0],
+    };
+    let t0 = Instant::now();
+    let ms = |n| t0 + Duration::from_millis(n);
+    let inputs = |f: &mut Fixture, inputs: Vec<(AbilityInput, u64)>| {
+        for (input, at) in inputs {
+            push(f, input, ms(at));
+        }
+        f.host.drain_inbox(&mut f.store, SessionId(1));
+    };
+    // Alice's basic attack is live and fires.
+    let (basic, basic_id) = bar[0].clone();
+    inputs(
+        &mut f,
+        vec![(begin(basic_id, 1, &basic), 0), (shoot(1), 10)],
+    );
+    drain(&mut to_alice);
+    assert_eq!(fired(&drain(&mut to_bob)), 1);
+    // She sockets the gem from her bag.
+    let alice = f.host.members[&SessionId(1)].account;
+    let stack = trove_world::ItemStack::new(GEM, 1);
+    f.host
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "inventory.grant",
+            alice,
+            &[stack],
+            "test",
+        )
+        .unwrap();
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    let (kind, at, _) = inventory
+        .items()
+        .find(|(.., held)| held.item.prefab == GEM)
+        .unwrap();
+    let socket = GemRequest::Socket {
+        index: 0,
+        slot: at as i64,
+        container: i64::from(kind.index()),
+    };
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    f.host
+        .gem_request(&mut f.store, SessionId(1), socket)
+        .unwrap();
+    // Each gets the bar and its bindings in one update, then the passive's effect moved.
+    let swapped = |told: &[RawMessage], seen: &[RawMessage], worn: u64| -> u64 {
+        for messages in [told, seen] {
+            let bars: Vec<Vec<u64>> = messages
+                .iter()
+                .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+                .map(|m| update_components(m).into_iter().map(|(w, _)| w).collect())
+                .filter(|wires: &Vec<u64>| wires.contains(&0x194))
+                .collect();
+            assert_eq!(bars, [vec![0x194, 0x84]]);
+        }
+        let (added, removed) = f1_changes(told, 41);
+        assert_eq!(f1_changes(seen, 41), (added.clone(), removed.clone()));
+        assert_eq!(removed, [worn]);
+        let [(moved, ..)] = added[..] else {
+            panic!("not one add: {added:?}");
+        };
+        moved
+    };
+    let worn = swapped(&drain(&mut to_alice), &drain(&mut to_bob), worn);
+    // The live basic attack's next shot fires nothing; `shards` begins and fires, and the
+    // basic attack's begin is troved's to cancel.
+    let usable = f.host.usable_bar(SessionId(1)).unwrap();
+    let held = |path: &str| usable.iter().find(|(p, _)| p == path).map(|(_, id)| *id);
+    assert_eq!(held(&basic), None);
+    let shards_id = held(shards).unwrap();
+    inputs(&mut f, vec![(shoot(1), 200)]);
+    assert_eq!(fired(&drain(&mut to_bob)), 0);
+    let shards_begin = begin(shards_id, 2, shards);
+    let basic_begin = begin(basic_id, 3, &basic);
+    inputs(
+        &mut f,
+        vec![(shards_begin, 300), (shoot(2), 310), (basic_begin, 320)],
+    );
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert!(seen.contains(&protocol::begin_interaction(41, shards_id as i64)));
+    assert_eq!(fired(&seen), 1);
+    assert!(told.contains(&protocol::cancel_interaction(41, 3)));
+    // She takes the gem out while `shards` is live: the reverse, and its next shot fires nothing.
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    let (_, _, gem) = inventory
+        .items()
+        .find(|(kind, ..)| *kind == ContainerKind::Gems)
+        .unwrap();
+    let remove = GemRequest::Remove {
+        index: 0,
+        gem: gem.item.id.0 as i64,
+        keep: true,
+        target: at as i64,
+    };
+    f.host
+        .gem_request(&mut f.store, SessionId(1), remove)
+        .unwrap();
+    swapped(&drain(&mut to_alice), &drain(&mut to_bob), worn);
+    let (_, basic_id) = f.host.usable_bar(SessionId(1)).unwrap()[0].clone();
+    let shards_begin = begin(shards_id, 4, shards);
+    let basic_begin = begin(basic_id, 5, &basic);
+    inputs(
+        &mut f,
+        vec![(shoot(2), 500), (shards_begin, 510), (basic_begin, 520)],
+    );
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(fired(&seen), 0);
+    assert!(told.contains(&protocol::cancel_interaction(41, 4)));
+    assert!(seen.contains(&protocol::begin_interaction(41, basic_id as i64)));
 }
 
 /// A shooter of `abilities/zq/wearing_bullet` at 30 blocks a second for 1 s, free.

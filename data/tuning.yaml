@@ -1,6 +1,6 @@
-# How strong and how quick things are (docs/ecs-plan.md, "Data files"). The comment beside a value
-# says what it does where its key does not, then its source: OBSERVED (the captures), INFERRED, STUB
-# (the PS4 server stub), FACT or ours. Durations are in milliseconds, distances in blocks.
+# How strong and how quick things are. The comment beside a value says what it does where its key
+# does not, then its source: OBSERVED (the captures), INFERRED, STUB (the PS4 server stub), FACT or
+# ours. Durations are in milliseconds, distances in blocks.
 
 # A tier's mob: health x (1 + level)^2 x its rank's, swing x (1 + level / swing_step) x its rank's.
 tiers:

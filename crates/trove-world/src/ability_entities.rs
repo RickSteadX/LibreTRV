@@ -58,7 +58,7 @@ use crate::geom::BlockPos;
 use crate::instance::{Dealer, Hit, HitPath, Rolls, Sim, Vitals};
 use crate::mobs::MobAttack;
 use crate::motion::Blocks;
-use crate::stats::STAT_COUNT;
+use crate::stats::{STAT_COUNT, client_base_stats};
 
 use contact::{Flown, Walk};
 use sweep::Body;
@@ -225,15 +225,34 @@ pub enum ShotHit {
     DamageOnly,
 }
 
-/// The stats an ability entity took from its caster at its birth (module docs): the whole sheet
-/// when its prefab holds no 0x0E, else its spawner's list (INFERRED, 3 of 3 OBSERVED forms).
+/// The stats an ability entity took from its caster at its birth (module docs): its spawner's
+/// list, told in place when its prefab holds a 0x0E, else told whole as [`Self::sheet`]
+/// (OBSERVED: the impact entity's 3, and the icicles' and explosions' 47, 93 of 93).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InheritedStats {
-    /// Every stat of the caster's then.
+    /// Every stat of the caster's then, which deals its hits once the caster is gone (ours).
     pub values: Box<[f32; STAT_COUNT]>,
-    /// The stats told in place: its spawner's (0x11A f17, 0x146 f7), in its order, when its prefab
-    /// holds a 0x0E; empty for the whole sheet.
+    /// The stats it took: its spawner's (0x11A f17, 0x146 f7), in its order.
     pub listed: Vec<i64>,
+    /// Whether its prefab holds no 0x0E, so that its 47 are told whole.
+    pub whole: bool,
+}
+
+impl InheritedStats {
+    /// Its 47 told whole: the client's base array with the listed stats the caster's (OBSERVED:
+    /// the official icicles and explosions differ from it at ids 1, 7 and 22 alone; the ice
+    /// mage's impact prefab holds that array).
+    #[must_use]
+    pub fn sheet(&self) -> [f32; STAT_COUNT] {
+        let base = client_base_stats();
+        std::array::from_fn(|stat| {
+            if i64::try_from(stat).is_ok_and(|id| self.listed.contains(&id)) {
+                self.values[stat]
+            } else {
+                base[stat]
+            }
+        })
+    }
 }
 
 /// An ability entity's birth as the players are told it
@@ -420,10 +439,10 @@ impl Sim {
         mobs.chain(players).chain(props).collect()
     }
 
-    /// Whether what the chain rooted at `root` casts hurts `target` (docs/ecs-plan.md decision 3,
-    /// the owner's): by side, never by team, since every player is team 1. A dungeon prop is hurt
-    /// by a player's chain alone, a mob by no mob, a player by a player's chain only in a PvP
-    /// world; any other pair is hostile.
+    /// Whether what the chain rooted at `root` casts hurts `target` (the owner's rule, 2026-10-29):
+    /// by side, never by team, since every player is team 1. A dungeon prop is hurt by a player's
+    /// chain alone, a mob by no mob, a player by a player's chain only in a PvP world; any other
+    /// pair is hostile.
     fn hostile(&self, root: EntityId, target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
             return self.ents.session.contains_key(&root);
@@ -966,10 +985,10 @@ impl Sim {
         let team = spawn.team.unwrap_or_else(|| self.ents.team(spawn.caster));
         let inherited = spawn.inherit.as_ref().and_then(|listed| {
             let stats = self.combat_stats(spawn.caster)?;
-            let whole = prefab.stats.is_none();
             Some(InheritedStats {
                 values: Box::new(std::array::from_fn(|stat| stats.stat(stat))),
-                listed: if whole { Vec::new() } else { listed.clone() },
+                listed: listed.clone(),
+                whole: prefab.stats.is_none(),
             })
         });
         let told: Vec<SessionId> = self.players.keys().copied().collect();

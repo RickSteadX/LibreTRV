@@ -29,6 +29,5 @@ mod stamps;
 mod stats;
 mod streaming;
 mod switches;
-mod trace;
 mod transfer;
 mod worlds;

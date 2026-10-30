@@ -1110,13 +1110,16 @@ async fn equip(
 const GEMS_COMPONENT: u32 = 363;
 
 /// A gem socketed or removed through the world host ([`super::host::WorldHost::gem_request`]),
-/// which answers the player and the others; a refusal changes nothing and is logged.
+/// which answers the player and the others no sooner than [`super::EQUIP_ANSWER_DELAY`] after the
+/// request, as its bar and bindings may change; a refusal changes nothing and is logged.
 async fn gem_request(player: &Player<'_>, request: host::GemRequest) {
     let session = player.session;
+    // Not before the frame of the client's tooltip is over (`EQUIP_ANSWER_DELAY`).
+    tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
     match player
         .shared
         .store
-        .call_world(move |_, world| world.gem_request(session, request))
+        .call_world(move |store, world| world.gem_request(store, session, request))
         .await
     {
         Ok(Ok(())) => {}

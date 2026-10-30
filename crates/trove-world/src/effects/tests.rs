@@ -438,8 +438,8 @@ fn an_immunity_tag_among_the_holders_effects_refuses_an_effect() {
     );
 }
 
-/// Plan test 3 (docs/ecs-plan.md): a mob of a kind whose prefab carries a tag refuses an effect
-/// immune to it, through its kind ([`crate::mobs::MobKind::of`]); a mob of no prefab takes it.
+/// A mob of a kind whose prefab carries a tag refuses an effect immune to it, through its kind
+/// ([`crate::mobs::MobKind::of`]); a mob of no prefab takes it.
 #[test]
 fn a_mob_whose_prefab_tag_makes_it_immune_refuses_that_effect() {
     use trove_content::tables::BlockAttacks;

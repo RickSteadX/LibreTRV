@@ -650,7 +650,7 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
 
 /// The gem window's socket (`Equip` on 0x2D6, field 4 = 363): the granted gem leaves the bag for
 /// the active class's first gem slot, and one own update carries the bag, the gem inventory
-/// (0x2D8) and the gems' stats (0x0E).
+/// (0x2D8) and the gems' stats (0x0E), no sooner than `EQUIP_ANSWER_DELAY` after the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gem_socketed_from_the_bag_reaches_the_gem_inventory_and_the_stats() {
     let mut harness = Harness::start_with(Options {
@@ -688,11 +688,14 @@ async fn a_gem_socketed_from_the_bag_reaches_the_gem_inventory_and_the_stats() {
         Some(363),
         vec![NetParam::Int(0), NetParam::Int(slot), NetParam::Int(203)],
     );
+    let asked = std::time::Instant::now();
     session.send_net_event(&socket).await.unwrap();
     wait_for_record(&tap, "the socket's update", |_| {
         !updates_of(&tap, own, 0x2d8).is_empty()
     })
     .await;
+    // Not in the frame of the client's item tooltip (docs/research/client-crashes.md section 8).
+    assert!(asked.elapsed() >= troved::world::EQUIP_ANSWER_DELAY);
     // The class's entry patched in place: its first slot alone, of twelve.
     let body = updates_of(&tap, own, 0x2d8).pop().unwrap();
     let gems = trove_entity::ComponentView::parse_delta(0x2d8, &body).unwrap();

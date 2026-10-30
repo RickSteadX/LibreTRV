@@ -15,9 +15,10 @@
 //!   owner's decision 5 ([`crate::Registry::unsocket_gem`]).
 //!
 //! The gem stats are [`crate::stats::Source::Gems`]: each socketed gem's 0x82 field 1 and one power
-//! rank modifier of the sum of their gem power ranks ([`gem_power_rank`]).
+//! rank modifier of the sum of their gem power ranks ([`gem_power_rank`]); their augments' ability
+//! swaps are [`crate::Registry::swaps`].
 
-use trove_content::tables::{Gem, GemSlot, GemTier, PowerRankTable};
+use trove_content::tables::{EffectDetail, Gem, GemSlot, GemTier, PowerRankTable, Swap};
 
 use crate::WorldContent;
 use crate::events::{Outgoing, SessionId, WorldEvent};
@@ -310,6 +311,28 @@ impl Registry {
         let quick = self.quick_slots_of(session, &update);
         self.note_inventory(account, &update, quick);
         Ok(self.gem_outcome(session, update))
+    }
+
+    /// The ability swaps of the gems socketed in `session`'s player's active class's slots: each
+    /// gem's augments' 0x282 pairs ([`EffectDetail::Swap`]), in slot order, which troved puts on
+    /// the bar (docs/abilities-plan.md step 11); none for a player in no world.
+    #[must_use]
+    pub fn swaps(&self, session: SessionId) -> Vec<Swap> {
+        let Some(player) = self.player(session) else {
+            return Vec::new();
+        };
+        let content = self.content();
+        let effect = |augment: &String| content.prefabs.get(augment)?.effect.as_ref();
+        socketed(&player.inventory, self.class_block(player.class))
+            .flat_map(|(_, item)| augments(item, content))
+            .filter_map(effect)
+            .filter_map(|effect| match &effect.detail {
+                EffectDetail::Swap(pairs) => Some(pairs),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// What a change of `session`'s player's gems, `update`, tells the players present: one

@@ -1,8 +1,8 @@
-//! An instance's entities as component stores (docs/ecs-plan.md, "Target shape"): one
-//! [`Entities`] on the sim, each store a map keyed by the client's entity id, so that it iterates
-//! in id order whatever the data says. A store exists only for a component that a prefab gives or
-//! that a system reads across kinds. The ability entities, the mobs, the dungeon props, the allies
-//! and the players' shared components live here (the rest of a player is the sim's player store).
+//! An instance's entities as component stores: one [`Entities`] on the sim, each store a map
+//! keyed by the client's entity id, so that it iterates in id order whatever the data says. A
+//! store exists only for a component that a prefab gives or that a system reads across kinds. The
+//! ability entities, the mobs, the dungeon props, the allies and the players' shared components
+//! live here (the rest of a player is the sim's player store).
 //!
 //! The stores, with their wire ids:
 //! - `spawned`: its prefab and its birth, for the mobs and ability entities born from a prefab;

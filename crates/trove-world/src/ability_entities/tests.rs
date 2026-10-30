@@ -1068,23 +1068,39 @@ fn ice_crash_summons_over_its_clamped_point_and_its_chain_lands_in_order() {
             "{place:?}, not {at:?}"
         );
     }
-    // One cast's chain, beside the caster's ally.
+    // One cast's chain, beside the caster's ally, her stat 1 a made-up 40 (the base array's 0).
     let mut rig = crash_rig();
-    let alice = rig.join(1);
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[1] = 40.0;
+        seed
+    });
     let npc = Some("collections/pet/test_npc".to_owned());
     let (ally, _) = rig.registry.set_ally(SessionId(1), npc, rig.t0).unwrap();
     let ally = ally.unwrap();
+    // The caster turned to a made-up yaw, which its icicle faces.
+    let (spot, turned) = (Position::new(0.5, GROUND, 0.5), Rotation::new(1.25, 0.0));
+    rig.registry
+        .move_player(SessionId(1), spot, turned, [0.0; 3])
+        .unwrap();
     let mut told = ice_crash(&mut rig, 0, aim([3.5, 32.5, 0.5]));
     let icicle = born(&told)[0].clone();
     let scale = Data::builtin().player_scale();
     let (prefab, mask) = (prefab_key(ICICLE), Some(TERRAIN_MASK));
     assert_eq!(
         (&icicle.prefab, icicle.caster, icicle.parent, icicle.yaw),
-        (&prefab, alice, None, Some(0.0))
+        (&prefab, alice, None, Some(1.25))
     );
     assert_eq!((icicle.mask, icicle.scale), (mask, Some(scale)));
-    // Its prefab holds no 0x0E: its caster's whole sheet.
-    assert_eq!(icicle.stats.map(|stats| stats.listed), Some(vec![]));
+    // Its prefab holds no 0x0E: told whole, the client's base array but at its spawner's two
+    // stats, which are the caster's (not at the caster's stat 27, say).
+    let stats = icicle.stats.unwrap();
+    let (sheet, base) = (stats.sheet(), client_base_stats());
+    assert_eq!((stats.listed, stats.whole), (vec![1, 7], true));
+    assert_eq!([sheet[1], sheet[7]], [stats.values[1], stats.values[7]]);
+    assert!(
+        (0..STAT_COUNT).all(|stat| matches!(stat, 1 | 7) || sheet[stat] == base[stat]),
+        "{sheet:?}"
+    );
     // Three mobs about the target, born late enough to sleep through the fall of about 0.65 s.
     for ms in (40..=480).step_by(40) {
         told.extend(rig.tick(ms));
@@ -1295,10 +1311,10 @@ fn an_entitys_birth_effects_are_held_while_it_lives_and_dropped_silently_at_its_
         ),
         (prefab_key(BLAST).as_str(), Some(id), alice, place)
     );
-    // Its prefab holds no 0x0E: it takes its caster's whole sheet.
+    // Its prefab holds no 0x0E: it takes its spawner's one stat.
     assert_eq!(
         explosion.stats.as_ref().map(|stats| stats.listed.clone()),
-        Some(vec![])
+        Some(vec![1])
     );
     let held: Vec<String> = rig
         .view()

@@ -361,12 +361,15 @@ fn a_later_arrival_is_shown_the_effects_of_the_players_present_with_their_mods()
     let warded = rig.apply(bob, alice, Some(WARD_ITEM), WARD, Via::Applier, 200);
     let told = to(&warded, 1);
     assert_eq!(told.len(), 2, "{told:?}");
+    let hers = rig.apply(alice, bob, Some(WARD_ITEM), WARD, Via::Applier, 300);
+    let hers = to(&hers, 1);
     let joined = rig.join(3);
     // To the newcomer alone; the others are told only of its spawn.
     assert!(joined.iter().all(|outgoing| outgoing.to == SessionId(3)
         || matches!(outgoing.event, WorldEvent::PlayerSpawned(_))));
     let joined = to(&joined, 3);
-    // After the players present: Bob's ward as it was added, then its mods in the effect form.
+    // After the players present, in session order (Alice's ward came later): each ward as it was
+    // added, then its mods in the effect form.
     let spawned = joined
         .iter()
         .rposition(|event| matches!(event, WorldEvent::PlayerSpawned(_)))
@@ -381,7 +384,7 @@ fn a_later_arrival_is_shown_the_effects_of_the_players_present_with_their_mods()
             )
         })
         .collect();
-    assert_eq!(effects, [told[0], told[1]]);
+    assert_eq!(effects, [hers[0], hers[1], told[0], told[1]]);
     let first = joined
         .iter()
         .position(|event| matches!(event, WorldEvent::EffectAdded { .. }))
@@ -392,12 +395,12 @@ fn a_later_arrival_is_shown_the_effects_of_the_players_present_with_their_mods()
         source,
         change,
         ..
-    } = effects[1]
+    } = effects[3]
     else {
         panic!("{effects:?}");
     };
     assert_eq!(*player, bob);
-    let WorldEvent::EffectAdded { effect, .. } = effects[0] else {
+    let WorldEvent::EffectAdded { effect, .. } = effects[2] else {
         panic!("{effects:?}");
     };
     assert_eq!(source, effect, "the ward's mods have the effect as source");

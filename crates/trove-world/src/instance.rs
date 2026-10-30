@@ -65,7 +65,7 @@ use crate::wear::BlockTool;
 // docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
 mod hits;
 pub(crate) use hits::{Broken, Dealer, Hit, HitPath, Landed, Rolls, Vitals, preferred_type};
-// docs/ecs-plan.md step E5: what the cascade reads and writes, apart from the world's blocks.
+// What the cascade reads and writes, apart from the world's blocks.
 mod sim;
 pub(crate) use sim::Sim;
 

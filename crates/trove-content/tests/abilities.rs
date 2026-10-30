@@ -399,6 +399,10 @@ fn the_ice_mage_explosions_and_their_spawners_hold_the_notes_numbers() {
         };
         assert_eq!(spawn.prefabs, [format!("abilities/icemage/{boom}")]);
         assert_eq!(spawn.stats, [45, 46, 1, 7, 22]);
+        assert!(
+            icemage(effects, boom).stats.is_none(),
+            "{boom} holds no 0x0E"
+        );
         assert_eq!(spawn.place, "Basic");
     }
     // One hit within 3.2, at most 100 targets, power 200 and 10 a block.
@@ -435,8 +439,13 @@ fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
         .and_then(|ability| ability.spawner.as_ref())
         .unwrap();
     assert_eq!((summoned.spawn_type, summoned.rank), (1, -1));
-    // The icicle: no hit, gravity −24, no hit shape, the ice chunk; its impact the spawner.
+    assert_eq!(summoned.stats, [45, 46, 1, 7, 22]);
+    // The icicle: no hit, gravity −24, no hit shape, the ice chunk, no 0x0E; its impact the
+    // spawner, handing on the same five.
     let icicle = icemage(effects, "icicledrop_effect_icicle");
+    assert!(icicle.stats.is_none());
+    let handed = icicle.spawner.as_ref().map(|s| s.stats.as_slice());
+    assert_eq!(handed, Some(&[45, 46, 1, 7, 22][..]));
     let projectile = icicle.projectile.as_ref().unwrap();
     assert_eq!(projectile.hit.hit.damage_type, -1);
     assert!(!projectile.hit.hit.deals_damage());
@@ -453,6 +462,10 @@ fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
     // spawner.
     let impact = icemage(effects, "icicledrop_effect_spawner");
     assert_eq!(impact.lifetime, Some(1.0));
+    // Its 0x0E is the client's base array: stats 11, 12, 24, 45 and 46 at 1, the rest 0.
+    let ones = [11, 12, 24, 45, 46];
+    let base = (0..47).map(|stat| if ones.contains(&stat) { 1.0 } else { 0.0 });
+    assert_eq!(impact.stats, Some(base.collect()));
     let at_spawn = impact.at_spawn.as_ref().unwrap();
     assert_eq!(at_spawn.inline.len(), 1);
     assert_eq!(at_spawn.inline[0].class, "spawneffectseffect");

@@ -1252,9 +1252,9 @@ mod tests {
         Some((class, near, reach, give_up, float(3, default.back_away)))
     }
 
-    /// Plan test 2 (docs/ecs-plan.md): the one prefab reader reads the roster's prefabs and the
-    /// dungeon chest as the component schema does, and a prefab that leaves the fields out reads
-    /// the schema's defaults. Counts only.
+    /// The one prefab reader reads the roster's prefabs and the dungeon chest as the component
+    /// schema does, and a prefab that leaves the fields out reads the schema's defaults. Counts
+    /// only.
     #[test]
     fn the_prefab_reader_reads_the_roster_and_the_chest_as_the_schema_does() {
         let schema = trove_entity::Schema::get();

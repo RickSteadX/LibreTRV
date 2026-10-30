@@ -152,7 +152,7 @@ use crate::world::actions::{self, PlannedSwing, SwingHit, SwingPlan, WorldClock}
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
-use crate::world::content::{HubEntry, Look, MobCatalog, OwnIds, PlayerProfile};
+use crate::world::content::{Equippable, HubEntry, Look, MobCatalog, OwnIds, PlayerProfile};
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
@@ -1155,8 +1155,9 @@ impl WorldHost {
     /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
     /// the name trove-world gave it (the account's display name, from the accounts table), its
     /// class (stored in `profile_meta`, or the starter) and position, the classes its account
-    /// owns, as wire numbers, its classes' progress, the collectables it chose and what it holds
-    /// (`Registry::inventory`). `None` when it is in no world or its class has no wire number.
+    /// owns, as wire numbers, its classes' progress, the collectables it chose, what it holds
+    /// (`Registry::inventory`) and its gems' swaps ([`WorldHost::swap_ins`]). `None` when it is in
+    /// no world or its class has no wire number.
     pub(crate) fn player_profile(
         &self,
         store: &mut Store,
@@ -1246,7 +1247,8 @@ impl WorldHost {
                     self.members
                         .get(&session)
                         .map_or(0, |member| member.privilege),
-                ),
+                )
+                .with_swaps(self.swap_ins(session)),
         )
     }
 
@@ -1488,17 +1490,20 @@ impl WorldHost {
 
     /// A request of `session`'s player's gem window (`trove_world::sockets`): the gem socketed or
     /// removed as trove-world decides it, and every player of its world told in place
-    /// (`WorldEvent::EquipmentChanged`: the slots, 0x0E). A refusal changes nothing and gets no
-    /// answer, as the client changed nothing itself.
+    /// (`WorldEvent::EquipmentChanged`: the slots, 0x0E), then the bar the gems' swaps make
+    /// ([`WorldHost::follow_gems`]). A refusal changes nothing and gets no answer, as the client
+    /// changed nothing itself.
     ///
     /// # Errors
     ///
     /// [`trove_world::sockets::SocketRefusal`], why nothing changed.
     pub(crate) fn gem_request(
         &mut self,
+        store: &mut Store,
         session: SessionId,
         request: GemRequest,
     ) -> Result<(), trove_world::sockets::SocketRefusal> {
+        let before = self.before_gems(store, session);
         let events = match request {
             GemRequest::Socket {
                 index,
@@ -1515,7 +1520,49 @@ impl WorldHost {
                 .unsocket_gem(session, index, gem, keep, target)?,
         };
         self.route(events, None);
+        if let Some(before) = before {
+            self.follow_gems(store, session, before);
+        }
         Ok(())
+    }
+
+    /// `session`'s player's profile and its own entity's ids, before a change of its gems
+    /// ([`WorldHost::follow_gems`]).
+    fn before_gems(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+    ) -> Option<(PlayerProfile, OwnIds)> {
+        let entity = self.members.get(&session)?.entity;
+        Some((self.player_profile(store, session)?, self.own_ids(entity)))
+    }
+
+    /// After a change of `session`'s player's gems from `before` (docs/abilities-plan.md step 11,
+    /// in place): each item a swap, or its removal, puts on the bar gets a fresh id
+    /// ([`HubEntry::renewed_roles`]), a live ability whose item left the bar is cancelled, sending
+    /// nothing, as the clients cancel theirs at the removal ([`Registry::cancel_gone`]), the bar
+    /// and its bindings change in place for the player and the others
+    /// ([`WorldHost::send_changes`]), and the worn items' effects follow ([`Registry::wear`]).
+    fn follow_gems(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (before, before_ids): (PlayerProfile, OwnIds),
+    ) {
+        let Some(after) = self.player_profile(store, session) else {
+            return;
+        };
+        self.renew(session, self.entry.renewed_roles(&before, &after));
+        let now = Instant::now();
+        if let Some(bar) = self.usable_bar(session) {
+            let kept: Vec<u64> = bar.into_iter().map(|(_, id)| id).collect();
+            let cancelled = self.registry.cancel_gone(session, &kept, now);
+            self.route(cancelled, None);
+        }
+        self.send_changes(session, &before, &before_ids, &after);
+        let worn = self.worn(session);
+        let effects = self.registry.wear(session, worn, now);
+        self.route(effects, None);
     }
 
     /// A puppet's equip of the first piece of `prefab` it holds outside its class inventory
@@ -1826,7 +1873,7 @@ impl WorldHost {
     }
 
     /// The ability bar of `session`'s player as the others' entity of it names it, the locked
-    /// items too ([`HubEntry::ability_bar`]): troved's tests.
+    /// items too but no gem swaps ([`HubEntry::ability_bar`]): troved's tests.
     #[cfg(test)]
     pub(crate) fn ability_bar(&self, session: SessionId) -> Option<Vec<(String, u64)>> {
         let world = self.registry.world_of(session)?;
@@ -1849,10 +1896,44 @@ impl WorldHost {
         let view = self.registry.instance(world)?.player(session)?;
         let class = self.classes.wire(view.class)?;
         let level = self.level(session);
+        let swaps = self.swap_ins(session);
         Some(
             self.entry
-                .usable_bar_at(class, level, &self.own_ids(view.entity)),
+                .usable_bar_at(class, level, &swaps, &self.own_ids(view.entity)),
         )
+    }
+
+    /// Whether `session`'s player's active class is one the engine runs
+    /// ([`actions::ENGINE_CLASSES`]).
+    fn engine_class(&self, session: SessionId) -> bool {
+        self.registry
+            .world_of(session)
+            .and_then(|world| self.registry.instance(world)?.player(session))
+            .and_then(|view| self.registry.content().classes.get(view.class))
+            .is_some_and(|class| actions::ENGINE_CLASSES.contains(&class.key.as_str()))
+    }
+
+    /// The class abilities the gems socketed for `session`'s player's active class swap
+    /// ([`Registry::swaps`]), each by its prefab key to the item that takes its bar slot, with that
+    /// item's slot type ([`PlayerProfile::swaps`]): for a class in [`actions::ENGINE_CLASSES`]
+    /// alone, every other keeping its bar (docs/abilities-plan.md step 11).
+    fn swap_ins(&self, session: SessionId) -> BTreeMap<String, Equippable> {
+        if !self.engine_class(session) {
+            return BTreeMap::new();
+        }
+        let abilities = &self.registry.content().abilities;
+        self.registry
+            .swaps(session)
+            .into_iter()
+            .filter_map(|swap| {
+                let ability = abilities.get(&swap.to)?;
+                let to = Equippable {
+                    slot_type: ability.slot_type.and_then(|t| usize::try_from(t).ok()),
+                    path: swap.to,
+                };
+                Some((swap.from, to))
+            })
+            .collect()
     }
 
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
@@ -1860,17 +1941,10 @@ impl WorldHost {
     /// path, for a class in [`actions::ENGINE_CLASSES`]; none otherwise (docs/abilities-plan.md
     /// step 8).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
-        let content = self.registry.content();
-        let engine_class = self
-            .registry
-            .world_of(session)
-            .and_then(|world| self.registry.instance(world)?.player(session))
-            .and_then(|view| content.classes.get(view.class))
-            .is_some_and(|class| actions::ENGINE_CLASSES.contains(&class.key.as_str()));
-        if !engine_class {
+        if !self.engine_class(session) {
             return Vec::new();
         }
-        let abilities = &content.abilities;
+        let abilities = &self.registry.content().abilities;
         let wears = |path: &str| {
             abilities.engine_ready(path)
                 && abilities
@@ -2581,28 +2655,43 @@ impl WorldHost {
         let after = self
             .player_profile(store, session)
             .ok_or(EquipRefusal::NotInWorld)?;
-        if let Some(changes) =
-            self.entry
-                .changes(&before, &before_ids, &after, &self.own_ids(entity))
-        {
-            if !changes.own.is_empty() {
-                self.deliver_frame(
-                    session,
-                    vec![class_switch_update(entity.0, changes.own)],
-                    Delivery::Reliable,
-                );
-            }
-            if !changes.others.is_empty() {
-                let update = class_switch_update(entity.0, changes.others);
-                for other in self.world_mates(session) {
-                    self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
-                }
-            }
-        }
+        self.send_changes(session, &before, &before_ids, &after);
         self.regrant(store, session);
         self.sync_ally(store, session);
         debug!(account = %account, kind, "a collectable chosen");
         Ok(())
+    }
+
+    /// What changed of `session`'s player's entity from the player of `before`, whose own entity
+    /// had `before_ids`, to that of `after` with the ids it has now ([`HubEntry::changes`]): one
+    /// update to its own client and one to each of the others of its world, in the order of a
+    /// class switch's ([`class_switch_update`]).
+    fn send_changes(
+        &mut self,
+        session: SessionId,
+        before: &PlayerProfile,
+        before_ids: &OwnIds,
+        after: &PlayerProfile,
+    ) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        let Some(changes) = self
+            .entry
+            .changes(before, before_ids, after, &self.own_ids(entity))
+        else {
+            return;
+        };
+        if !changes.own.is_empty() {
+            let update = class_switch_update(entity.0, changes.own);
+            self.deliver_frame(session, vec![update], Delivery::Reliable);
+        }
+        if !changes.others.is_empty() {
+            let update = class_switch_update(entity.0, changes.others);
+            for other in self.world_mates(session) {
+                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
+            }
+        }
     }
 
     /// The other players of `session`'s player's world who are shown it ([`WorldHost::shown_to`]),

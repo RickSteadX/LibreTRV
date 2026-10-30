@@ -859,7 +859,8 @@ impl WorldHost {
 
     /// Takes `count` of the item in slot `at` of `kind` from `account`'s player, its whole stack
     /// without `count` (`inventory.remove`; [`Registry::take_items`]), told and stored as
-    /// [`WorldHost::grant_items`] does, and audited the same way.
+    /// [`WorldHost::grant_items`] does, and audited the same way; a gem's bar follows as at the gem
+    /// window's removal ([`WorldHost::follow_gems`]).
     pub(crate) fn take_items(
         &mut self,
         store: &mut Store,
@@ -879,10 +880,19 @@ impl WorldHost {
                 .and_then(|container| container.get(at))
                 .map_or(0, |slot| slot.count),
         };
+        let gems = if kind == ContainerKind::Gems {
+            self.session_of_account(account)
+        } else {
+            None
+        };
+        let before = gems.and_then(|session| Some((session, self.before_gems(store, session)?)));
         let change = self
             .registry
             .take_items(store, account, kind, at, count, &starter)?;
         self.route(change.events.clone(), None);
+        if let Some((session, before)) = before {
+            self.follow_gems(store, session, before);
+        }
         let note = format!("{count} from slot {at} of container {}", kind.index());
         audit_items(store, actor, "inventory.remove", account, &note);
         Ok(change)

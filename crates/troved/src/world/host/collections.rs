@@ -21,7 +21,7 @@ use trove_store::{AccountId, Actor, AuditRecord, Store, StoreError};
 use trove_world::stats::Granted;
 use trove_world::{Outgoing, SessionId, WorldError};
 
-use super::{COLLECTIONS_KEY, Delivery, WorldHost, class_switch_update};
+use super::{COLLECTIONS_KEY, WorldHost};
 use crate::world::content::{HubEntry, PlayerProfile};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps the collectables an admin took
@@ -258,21 +258,7 @@ impl WorldHost {
         let Some(after) = self.player_profile(store, session) else {
             return;
         };
-        if let Some(changes) = self.entry.changes(&before, &ids, &after, &ids) {
-            if !changes.own.is_empty() {
-                self.deliver_frame(
-                    session,
-                    vec![class_switch_update(entity.0, changes.own)],
-                    Delivery::Reliable,
-                );
-            }
-            if !changes.others.is_empty() {
-                let update = class_switch_update(entity.0, changes.others);
-                for other in self.world_mates(session) {
-                    self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
-                }
-            }
-        }
+        self.send_changes(session, &before, &ids, &after);
         self.regrant(store, session);
         self.sync_ally(store, session);
     }
