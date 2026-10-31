@@ -133,6 +133,13 @@ async fn expect_block_damage(conn: &mut Client) -> ([i32; 3], i32, Option<u32>, 
     )
 }
 
+/// The next message on `player`'s world connection: an update of its own entity (its build bag).
+async fn expect_own_update(player: &mut Player) {
+    let update = player.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+    let entity = update.field(0).and_then(|field| field.value.as_int());
+    assert_eq!(entity, Some(i128::from(player.entity)));
+}
+
 /// Moves `player` to `at` and waits until `watcher` saw it, so the world has it there.
 async fn move_to(player: &mut Player, watcher: &mut Player, at: [f32; 3], time: f64) {
     player
@@ -168,7 +175,7 @@ async fn blocks_placed_and_broken_reach_both_players_and_the_plaza_puts_them_bac
     move_to(&mut a, &mut b, OUTSIDE, 1.0).await;
 
     // A block from the inventory: the begin is shown, never cancelled; SetPlacement places it,
-    // and both map-data connections get the change.
+    // both map-data connections get the change, and one leaves the builder's build bag.
     a.world.send(&begin(a.entity, 1, BLOCK_ITEM)).await;
     expect_begun(&mut b, a.entity).await;
     let placed = [105, 85, 64];
@@ -179,6 +186,7 @@ async fn blocks_placed_and_broken_reach_both_players_and_the_plaza_puts_them_bac
             [(placed, BLOCK_CELL)]
         );
     }
+    expect_own_update(&mut a).await;
 
     // The block tool wears it down and takes it away: the colour block holds 50 (FACT,
     // docs/research/protocol-map/mining.md section 2.1), less than one hit of the tool (100 at

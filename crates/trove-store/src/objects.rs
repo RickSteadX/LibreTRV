@@ -3,7 +3,8 @@
 //!
 //! One row per object: the prefab path it is spawned from (owned by troved; the store only checks
 //! its length and that it holds no control character), the block cell it stands on, its turn about
-//! the vertical axis in quarter turns, and the account that placed it, `None` when the server did.
+//! the vertical axis in quarter turns, the account that placed it, `None` when the server did, and
+//! the item a player placed it from, which its owner gets back.
 //! A cell of a world holds at most one object ([`StoreError::ObjectCellTaken`]); whether the cell
 //! is free of blocks, inside a protected area or a cornerstone is enforced by trove-world before
 //! it writes.
@@ -42,6 +43,8 @@ pub struct NewObject {
     pub rotation: u8,
     /// The account that placed it; `None` for the server.
     pub owner: Option<AccountId>,
+    /// The item it was placed from; `None` when the server placed it.
+    pub item: Option<String>,
 }
 
 /// A placed object, as stored.
@@ -59,11 +62,14 @@ pub struct PlacedObject {
     pub rotation: u8,
     /// The account that placed it; `None` for the server.
     pub owner: Option<AccountId>,
+    /// The item it was placed from; `None` when the server placed it, and for objects placed
+    /// before schema version 10.
+    pub item: Option<String>,
     /// When it was placed.
     pub created_at: OffsetDateTime,
 }
 
-const OBJECT_COLUMNS: &str = "id, world_id, path, x, y, z, rotation, owner_id, created_at";
+const OBJECT_COLUMNS: &str = "id, world_id, path, x, y, z, rotation, owner_id, created_at, item";
 
 fn object_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlacedObject> {
     Ok(PlacedObject {
@@ -74,16 +80,17 @@ fn object_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlacedObject> {
         rotation: row.get(6)?,
         owner: row.get(7)?,
         created_at: row.get::<_, Ts>(8)?.0,
+        item: row.get(9)?,
     })
 }
 
 fn check(object: &NewObject) -> Result<()> {
-    if object.path.is_empty()
-        || object.path.len() > MAX_OBJECT_PATH
-        || object.path.chars().any(char::is_control)
-    {
+    let invalid = |path: &str| {
+        path.is_empty() || path.len() > MAX_OBJECT_PATH || path.chars().any(char::is_control)
+    };
+    if invalid(&object.path) || object.item.as_deref().is_some_and(invalid) {
         return Err(StoreError::InvalidInput(format!(
-            "an object's path must be 1 to {MAX_OBJECT_PATH} bytes without control characters"
+            "an object's path and item must be 1 to {MAX_OBJECT_PATH} bytes without control characters"
         )));
     }
     if object.rotation >= OBJECT_ROTATIONS {
@@ -109,8 +116,8 @@ fn insert(conn: &Connection, world: WorldId, object: &NewObject) -> Result<Place
     let [x, y, z] = object.pos;
     conn.query_row(
         &format!(
-            "INSERT INTO placed_objects (world_id, path, x, y, z, rotation, owner_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO placed_objects (world_id, path, x, y, z, rotation, owner_id, created_at, item)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              RETURNING {OBJECT_COLUMNS}"
         ),
         params![
@@ -121,7 +128,8 @@ fn insert(conn: &Connection, world: WorldId, object: &NewObject) -> Result<Place
             z,
             object.rotation,
             object.owner,
-            Ts(ts::now())
+            Ts(ts::now()),
+            object.item
         ],
         object_from_row,
     )
@@ -156,7 +164,7 @@ impl PlacedObjects<'_> {
     ///
     /// [`StoreError::ObjectCellTaken`] when an object stands on the cell,
     /// [`StoreError::WorldNotFound`], [`StoreError::AccountNotFound`] for an unknown owner,
-    /// [`StoreError::InvalidInput`] for a path or rotation out of range.
+    /// [`StoreError::InvalidInput`] for a path, item or rotation out of range.
     pub fn place(&mut self, world: WorldId, object: &NewObject) -> Result<PlacedObject> {
         insert(&self.store.conn, world, object)
     }

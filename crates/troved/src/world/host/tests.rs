@@ -395,18 +395,15 @@ fn map_frames_reach_only_the_players_map_data_connection() {
     f.host
         .send_map(SessionId(2), vec![change.clone()], Delivery::Reliable);
     assert!(drain(&mut to_bob).is_empty());
-    // A frame that must not be missed and does not fit closes the map-data connection; a
-    // lossy one is dropped.
+    // A client that stops reading: what does not fit waits; once what waits passes the byte
+    // limit, the lossy frames are dropped, and then the map-data connection closes.
     let big = protocol::map_column(0, 0, bytes::Bytes::from(vec![0; 64 * 1024]), None, false);
     let fits = MAP_OUTBOX_BYTES / big.encoded_len();
-    for _ in 0..fits {
-        f.host
-            .send_map(SessionId(1), vec![big.clone()], Delivery::Lossy);
+    for delivery in [Delivery::Lossy, Delivery::Reliable] {
+        for _ in 0..fits {
+            f.host.send_map(SessionId(1), vec![big.clone()], delivery);
+        }
     }
-    assert!(!map.fell_behind().is_cancelled());
-    // What is left is less than one more such frame.
-    f.host
-        .send_map(SessionId(1), vec![big.clone()], Delivery::Lossy);
     assert!(
         !map.fell_behind().is_cancelled(),
         "lossy frames are dropped"
@@ -1165,7 +1162,11 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         None,
     );
     assert_eq!(gone[0].0, [protocol::object_despawn(70_000, at)]);
-    let items = vec![("$prefabs_item_crafting_ore_zq_item_name".to_owned(), 2)];
+    let items = vec![(
+        "$prefabs_item_crafting_ore_zq_item_name".to_owned(),
+        2,
+        false,
+    )];
     let noticed = f.host.encode(
         &WorldEvent::LootNoticed {
             items: items.clone(),
@@ -1454,44 +1455,109 @@ fn the_outbox_is_bounded_in_bytes_as_well() {
 }
 
 #[test]
-fn an_arrival_a_departure_or_a_class_change_that_does_not_fit_makes_the_player_fall_behind() {
-    // Alice reads nothing; Bob's movement fills her outbox. Dropped movement alone does not
-    // close her connection.
+fn an_arrival_a_departure_or_a_class_change_past_half_an_outbox_waits_and_cuts_nothing_off() {
+    // Alice reads nothing; Bob's movement fills half her outbox, then waits.
     let fill = |f: &mut Fixture, mover: u64| {
         for step in 0..OUTBOX_MESSAGES + 8 {
             let x = (step % 32) as f32;
             f.step(mover, [x, 0.0, 0.5]);
         }
     };
+    // Once she reads again, the next tick sends her what waited.
+    let read_on = |f: &mut Fixture, to_alice: &mut OutboxReader| {
+        assert!(!to_alice.fell_behind().is_cancelled());
+        drain(to_alice);
+        f.host.think(&mut f.store, Instant::now());
+        drain(to_alice)
+    };
 
-    // A newcomer's arrival that does not fit: Alice must not miss it.
+    // A newcomer's arrival waits: Alice must not miss it.
     let mut f = Fixture::new();
     let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
-    let (to_alice, _) = f.join(1, alice, 41);
+    let (mut to_alice, _) = f.join(1, alice, 41);
     let (_to_bob, _) = f.join(2, bob, 42);
     fill(&mut f, 2);
-    assert!(!to_alice.fell_behind().is_cancelled(), "movement is lossy");
     let (_to_carol, _) = f.join(3, carol, 43);
-    assert!(to_alice.fell_behind().is_cancelled(), "an arrival");
+    let told = read_on(&mut f, &mut to_alice);
+    let full = wire::WorldPlayerFullData::TYPE_ID;
+    assert!(told.iter().any(|m| m.type_id == full), "an arrival");
 
-    // A departure that does not fit: the same.
+    // A departure waits: the same.
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
-    let (to_alice, _) = f.join(1, alice, 41);
+    let (mut to_alice, _) = f.join(1, alice, 41);
     let (_to_bob, _) = f.join(2, bob, 42);
     fill(&mut f, 2);
-    assert!(!to_alice.fell_behind().is_cancelled(), "movement is lossy");
     f.host.leave(&mut f.store, SessionId(2));
-    assert!(to_alice.fell_behind().is_cancelled(), "a departure");
+    let told = read_on(&mut f, &mut to_alice);
+    assert!(told.contains(&protocol::player_removed(42)), "a departure");
 
-    // A class change that does not fit: the same.
+    // A class change waits: the same.
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
-    let (to_alice, _) = f.join(1, alice, 41);
+    let (mut to_alice, _) = f.join(1, alice, 41);
     let (_to_bob, _) = f.join(2, bob, 42);
     fill(&mut f, 2);
     f.host.switch_class(&mut f.store, SessionId(2), 7).unwrap();
-    assert!(to_alice.fell_behind().is_cancelled(), "a class change");
+    let told = read_on(&mut f, &mut to_alice);
+    let switched = told.iter().filter_map(reading::parse_class_update);
+    assert_eq!(switched.collect::<Vec<_>>(), [(42, 7)], "a class change");
+}
+
+/// Past half of an outbox, what follows waits, and once the client read it arrives joined and in
+/// order, a newer move of an entity replacing the one that waited, but no lossy message that is
+/// not a move (a cancel).
+#[test]
+fn past_half_an_outbox_what_follows_arrives_joined_with_the_latest_move() {
+    let (outbox, mut reader) = outbox();
+    let mut lane = Lane::new(outbox);
+    let step = |x: f32| {
+        (
+            protocol::transform_update(42, [x; 3], None, None),
+            Delivery::Lossy,
+        )
+    };
+    for x in 0..=OUTBOX_MESSAGES / 2 {
+        assert_eq!(lane.send(vec![step(x as f32)]), Pushed::Queued);
+    }
+    let (gone, left) = (protocol::player_removed(43), protocol::player_removed(44));
+    let [first, second] = [1, 2].map(|counter| protocol::cancel_interaction(42, counter));
+    let lossy = |message: &RawMessage| (message.clone(), Delivery::Lossy);
+    let reliable = |message: &RawMessage| (message.clone(), Delivery::Reliable);
+    lane.send(vec![step(1.0), reliable(&gone), lossy(&first)]);
+    lane.send(vec![step(2.0), reliable(&left), lossy(&second)]);
+    assert_eq!(drain_frames(&mut reader).len(), OUTBOX_MESSAGES / 2 + 1);
+    lane.flush();
+    let joined = vec![gone, first, step(2.0).0, left, second];
+    assert_eq!(drain_frames(&mut reader), [joined]);
+}
+
+/// A lane joins messages in frames up to [`build::MAP_FRAME_BYTES`], in order, one larger than
+/// that alone.
+#[test]
+fn changes_share_frames_up_to_the_budget_in_order() {
+    let cell = Cell {
+        kind: 21,
+        data: 0x00FF_0000,
+        light: 0,
+    };
+    // Ten half-full chunks of 2,048 cells each: one change apiece, about 18 KB each.
+    let cells = (0..10).flat_map(|chunk| {
+        (0..2048).map(move |i| ([chunk * 16 + i % 16, i / 256, i / 16 % 16], cell))
+    });
+    let changes = build::block_changes(cells);
+    assert_eq!(changes.len(), 10);
+    let budget = build::MAP_FRAME_BYTES;
+    let sizes = changes.iter().map(RawMessage::encoded_len);
+    assert!(sizes.into_iter().all(|size| size > 4096 && size < budget));
+    let (outbox, mut reader) = map_outbox();
+    let mut lane = Lane::new(outbox);
+    let reliable = changes.iter().map(|m| (m.clone(), Delivery::Reliable));
+    assert_eq!(lane.send(reliable.collect()), Pushed::Queued);
+    let framed = drain_frames(&mut reader);
+    assert!(framed.len() > 1 && framed.len() < 10, "{}", framed.len());
+    assert!(framed.iter().all(|frame| frame_len(frame) <= budget));
+    assert_eq!(framed.concat(), changes, "nothing lost or reordered");
 }
 
 #[test]
@@ -2968,10 +3034,14 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
         now += mobs::TICK;
         f.host.think(&mut f.store, now);
         for frame in drain_frames(&mut to_alice) {
-            let at = names(&frame);
-            if let Some((41, health)) = frame.first().and_then(set_health) {
+            // A hit's four events, in the tick's frame.
+            let hit: Vec<_> = frame
+                .into_iter()
+                .skip_while(|m| set_health(m).is_none())
+                .collect();
+            if let Some((41, health)) = hit.first().and_then(set_health) {
                 assert_eq!(
-                    at,
+                    names(&hit[..4]),
                     [
                         "SetHealthLocal",
                         "DamageReceived",
@@ -3297,7 +3367,7 @@ fn tool_damage() -> i32 {
 #[test]
 fn damaged_blocks_regrow_unless_they_go() {
     // The synthetic entry and the flat column beyond it: stone under grass at 40. The stone's
-    // variant, 0x01_0203, is above 10: 1,200 to wear (mining.md section 2.1).
+    // variant, 0x01_0203, is past the table's last, 17: 600 to wear (mining.md section 2.1).
     let mut f = Fixture::with_entry(&columns::tests::sample_entry(), None);
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     f.join(1, alice, 41);
@@ -3438,11 +3508,11 @@ fn blocks_wear_against_their_kinds_maximum_and_go_at_it() {
     );
     assert_eq!(wear_and_changes(&mut f, 1), (vec![], vec![grass]));
     assert_eq!(wear_and_changes(&mut f, 2), (vec![], vec![]));
-    // Stone of 1,200: a hit of the tool's damage, then the client's confirm, which goes with
-    // the rest as one last hit before the change.
+    // Stone of 600: a hit of the tool's damage, then the client's confirm, which goes with the
+    // rest as one last hit before the change.
     let stone = [104, 39, 64];
     damage(&mut f, vec![stone]);
-    let rest = 1_200 - tool_damage();
+    let rest = 600 - tool_damage();
     for session in [1, 2] {
         assert_eq!(
             wear_and_changes(&mut f, session).0,
@@ -3788,6 +3858,118 @@ fn placed_objects_reach_every_player_and_their_owner_breaks_them() {
     // The cell is free again.
     f.host.build(&mut f.store, SessionId(1), place(cell), now);
     assert_eq!(changed(&mut f, 2).len(), 1);
+}
+
+/// Placing takes the held item from the build bag, and with none left the placement is refused;
+/// an object its owner breaks comes back, its cube troved's (docs/research/drops.md).
+#[test]
+fn placing_takes_from_the_build_bag_and_an_owners_object_comes_back() {
+    use trove_content::tables::{
+        ItemCatalog, ItemDef, PlaceableItem, PlaceableItems, PlacementMaterial,
+    };
+    use trove_world::ItemStack;
+    use trove_world::block_kinds::Primal;
+
+    // Primal Blue and the workbench as the install names them, the colour made up.
+    const WORKBENCH: &str = "placeable/crafting/workbench";
+    let blue = Primal::Blue.item();
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let primal = PlaceableItem {
+        path: blue.into(),
+        material: PlacementMaterial {
+            block_type: 24,
+            flags: 0,
+            value: 0x1638,
+        },
+        places: None,
+    };
+    let items = PlaceableItems {
+        items: vec![primal],
+    };
+    content.blocks = std::mem::take(&mut content.blocks)
+        .with_items(&items)
+        .unwrap();
+    let spawn = format!("{WORKBENCH}_interactive");
+    content.objects = trove_world::ObjectCatalog::from_pairs([(WORKBENCH.to_owned(), spawn)]);
+    let def = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    content.items = ItemCatalog::from_items(vec![def(blue, "Blocks"), def(WORKBENCH, "Building")]);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(1, [40.0, 0.0, 0.0]);
+    let one_each = [ItemStack::new(blue, 1), ItemStack::new(WORKBENCH, 1)];
+    f.host
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "inventory.grant",
+            alice,
+            &one_each,
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let now = Instant::now();
+    let held = |f: &Fixture, item| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        inventory.count_of(item)
+    };
+    let block = |pos| BuildRequest::Place {
+        pos,
+        item: bytes::Bytes::from_static(blue.as_bytes()),
+    };
+
+    // Placing the primal takes it from the build bag in one delta; with none left the next is
+    // refused, the editor alone getting the cell back as air.
+    f.host
+        .build(&mut f.store, SessionId(1), block([105, 85, 64]), now);
+    assert_eq!(deltas(&drain(&mut to_alice), 41, 0x192).len(), 1);
+    assert_eq!(held(&f, blue), 0);
+    assert_eq!(changed(&mut f, 2).len(), 1);
+    f.host
+        .build(&mut f.store, SessionId(1), block([106, 85, 64]), now);
+    let cells = changed(&mut f, 1);
+    assert_eq!(cells.len(), 2);
+    assert_eq!((cells[1].0, cells[1].1.kind), ([106, 85, 64], 0));
+    assert!(changed(&mut f, 2).is_empty());
+    assert!(deltas(&drain(&mut to_alice), 41, 0x192).is_empty());
+
+    // The workbench: placing takes it, and broken by its owner it is back in the bag, its cube
+    // flying to her for both to see.
+    let cell = [105, 85, 66];
+    f.host.build(
+        &mut f.store,
+        SessionId(1),
+        place_object(WORKBENCH, cell, 0),
+        now,
+    );
+    assert_eq!(held(&f, WORKBENCH), 0);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    f.host.build(
+        &mut f.store,
+        SessionId(1),
+        BuildRequest::Destroy { pos: cell },
+        now,
+    );
+    assert_eq!(held(&f, WORKBENCH), 1);
+    let cubes = |messages: &[RawMessage]| {
+        let item = WORKBENCH.as_bytes();
+        messages
+            .iter()
+            .filter_map(|message| wire::WorldSpawnEntity::from_raw(message).ok())
+            .filter(|spawn| spawn.entity.windows(item.len()).any(|bytes| bytes == item))
+            .count()
+    };
+    let (seen_by_alice, seen_by_bob) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(deltas(&seen_by_alice, 41, 0x192).len(), 1);
+    assert_eq!((cubes(&seen_by_alice), cubes(&seen_by_bob)), (1, 1));
 }
 
 #[test]
@@ -6259,7 +6441,8 @@ fn wearing_bullet() -> trove_content::tables::Prefab {
 }
 
 /// A bullet of the engine that wears a block out takes it away as an attack's strike does
-/// (`WorldHost::route_engine`): both see the block's last hit, its change and its drop.
+/// (`WorldHost::route_engine`): both see the block's last hit and its change, and the block's
+/// item goes into the shooter's build bag with no cube.
 #[test]
 fn an_engine_bullet_that_wears_a_block_out_takes_it_away() {
     use trove_content::tables::{AbilityUses, ItemCatalog, ItemDef, Prefabs};
@@ -6269,7 +6452,11 @@ fn an_engine_bullet_that_wears_a_block_out_takes_it_away() {
         content.abilities =
             AbilityUses::from_uses([engine_shooter(path)]).with_readiness(&content.prefabs);
         // The colour block's own item, which breaking it gives.
-        content.items = ItemCatalog::from_items(vec![ItemDef::new(PLAZA_ITEM)]);
+        let block = ItemDef {
+            category: "Blocks".into(),
+            ..ItemDef::new(PLAZA_ITEM)
+        };
+        content.items = ItemCatalog::from_items(vec![block]);
     });
     // Alice places a colour block (50 to wear) on the flat ground beside her.
     f.step(1, [40.0, 0.0, 0.0]);
@@ -6310,8 +6497,8 @@ fn an_engine_bullet_that_wears_a_block_out_takes_it_away() {
             .position(|m| reading::parse_block_change(m).is_some());
         assert!(hit < change, "session {session}");
     }
-    // Its drop, the cube of its block item, which every player sees.
-    let drops = |messages: Vec<RawMessage>| {
+    // Its item reaches Alice's build bag in one delta; nobody sees a cube of troved's.
+    let cubes = |messages: &[RawMessage]| {
         messages
             .iter()
             .filter_map(|message| wire::WorldSpawnEntity::from_raw(message).ok())
@@ -6321,8 +6508,52 @@ fn an_engine_bullet_that_wears_a_block_out_takes_it_away() {
             })
             .count()
     };
-    assert_eq!(drops(drain(&mut to_alice)), 1);
-    assert_eq!(drops(drain(&mut to_bob)), 1);
+    let (alice, bob) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!((cubes(&alice), cubes(&bob)), (0, 0));
+    assert_eq!(deltas(&alice, 41, 0x192).len(), 1);
+    // The one she placed from her starter stack is back.
+    let held = f.host.registry.inventory(SessionId(1)).unwrap();
+    let starter = u64::from(crate::world::content::STARTER_BLOCK_COUNT);
+    assert_eq!(held.count_of(PLAZA_ITEM), starter);
+}
+
+/// A blast that wears out 1,331 blocks in one tick, as `item/testbomb` broke some 1,300 in the hub
+/// (2026-10-31): its hitter gets every cell in frames of at most [`FRAME_MESSAGES`], and both its
+/// connections stay open.
+#[test]
+fn a_blast_of_a_thousand_blocks_reaches_its_hitter_whole() {
+    use super::outbox::FRAME_MESSAGES;
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.step(1, [40.0, 0.0, 0.0]);
+    drain(&mut to_alice);
+    drain(f.maps.get_mut(&1).unwrap());
+    let tool = BlockTool {
+        power: 300,
+        damage: 1000,
+    };
+    let cube: Vec<[i32; 3]> = (98..109)
+        .flat_map(|x| (74..85).flat_map(move |y| (59..70).map(move |z| [x, y, z])))
+        .collect();
+    let worn = cube.iter().map(|&pos| Outgoing {
+        to: SessionId(1),
+        event: WorldEvent::BlockWornOut {
+            pos: build::block_pos(pos),
+            tool,
+        },
+    });
+    f.host
+        .route_engine(&mut f.store, worn.collect(), Instant::now());
+    let map = f.maps.get_mut(&1).unwrap();
+    let frames = drain_frames(map);
+    assert!(!map.fell_behind().is_cancelled() && !to_alice.fell_behind().is_cancelled());
+    assert!(frames.iter().all(|frame| frame.len() <= FRAME_MESSAGES));
+    let shown: HashSet<[i32; 3]> = frames
+        .iter()
+        .flat_map(|frame| wear_and_changes_in(frame).1)
+        .collect();
+    assert!(cube.iter().all(|cell| shown.contains(cell)));
 }
 
 /// A made-up thrower of [`wearing_bullet`] at 12 blocks a second under gravity −10, consumed,
@@ -6353,7 +6584,8 @@ fn zq_thrower(path: &str, predicted: bool) -> trove_content::tables::AbilityUse 
 /// unpredicted thrower's begin is cancelled and draws nothing; a class's throw keeps its class's
 /// route and draws once; a throw that names a container without the bomb draws once and takes and
 /// fires nothing; the bomb's begin, throw and end draw once, take one of its 2, and fly the aim
-/// lifted 21.8° at f1 under f2, and its blast breaks the block it lands on.
+/// lifted 21.8° at f1 under f2, and its blast breaks the block it lands on. Each player gets the
+/// blast's hits, then its changes, in one map frame, and the regrowth in one more.
 #[test]
 fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
     use crate::world::actions::{Actions, Context, ENGINE_CLASSES, EngineAbilities, WorldClock};
@@ -6422,6 +6654,7 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
     let (block, t0) = ([105, 85, 64], Instant::now());
     f.host.build(&mut f.store, SessionId(1), place(block), t0);
     wear_and_changes(&mut f, 1);
+    wear_and_changes(&mut f, 2);
     drain(&mut to_alice);
     drain(&mut to_bob);
     let content = Arc::clone(f.host.registry.content());
@@ -6543,5 +6776,35 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
     let held = f.host.registry.inventory(SessionId(1)).unwrap();
     assert_eq!(held.count_of(BOMB), 1);
     assert!(!deltas(&told, 41, 0x196).is_empty());
-    assert!(wear_and_changes(&mut f, 2).1.contains(&block));
+    // Each player gets the blast's hits, then its changes, in one map frame ...
+    let one_frame = |f: &mut Fixture, session: u64| {
+        let frames = drain_frames(f.maps.get_mut(&session).unwrap());
+        let [frame] = &frames[..] else {
+            panic!("session {session}: {} map frames", frames.len());
+        };
+        let (damage, changes) = wear_and_changes_in(frame);
+        let hits = frame
+            .iter()
+            .take_while(|m| reading::parse_block_change(m).is_none());
+        assert_eq!(
+            hits.count(),
+            damage.len(),
+            "session {session}: the hits first"
+        );
+        (damage, changes)
+    };
+    for session in [1, 2] {
+        let (damage, changes) = one_frame(&mut f, session);
+        assert!(
+            damage.len() > 1 && changes.contains(&block),
+            "session {session}"
+        );
+    }
+    // ... and the regrowth of the cells it cracked in one more.
+    let regrown = t0 + Duration::from_millis(400) + tuning().wear.regrow_after;
+    f.host.think(&mut f.store, regrown);
+    for session in [1, 2] {
+        let (damage, changes) = one_frame(&mut f, session);
+        assert!(damage.len() > 1 && damage.iter().all(|d| d.1 < 0) && changes.is_empty());
+    }
 }

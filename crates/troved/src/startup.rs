@@ -55,7 +55,6 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use trove_codec::FoundOffsets;
 use trove_content::dungeon::{KitLimits, load_kits};
-use trove_content::tables::BlockAttacks;
 use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
@@ -523,8 +522,8 @@ fn base_stats_source(config: &Config) -> String {
 }
 
 /// Step 5: the hub entry of the file `shared` as troved serves it ([`HubEntry`]), with the
-/// players troved builds from the install's class and skin files and the world content's
-/// `attacks`, a new player owning `world.starter_class` only. Nothing of a captured profile
+/// players troved builds from the install's class and skin files and the world `content`'s
+/// attacks and player scale, a new player owning `world.starter_class` only. Nothing of a captured profile
 /// reaches a player, so no listen address is refused.
 ///
 /// # Errors
@@ -537,7 +536,7 @@ fn base_stats_source(config: &Config) -> String {
 pub fn load_hub_entry(
     config: &Config,
     shared: &CapturedEntryContent,
-    attacks: &BlockAttacks,
+    content: &WorldContent,
 ) -> Result<Arc<HubEntry>, StartupError> {
     if !shared.is_shared() {
         return Err(StartupError::HubEntry(HubEntryError::NotShared));
@@ -567,7 +566,7 @@ pub fn load_hub_entry(
         None => BaseStats::of(Data::builtin()),
     };
     let players = PlayerBuilder::load(&install, base).map_err(|error| unreadable(&error))?;
-    let players = players.with_attacks(attacks.clone());
+    let players = players.with_world(content);
     HubEntry::new(shared, Arc::new(players), Some(starter))
         .map(Arc::new)
         .map_err(StartupError::HubEntry)
@@ -828,7 +827,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     for warning in entry_content_mode_warnings(path) {
         warn!("{warning}");
     }
-    let hub_entry = match load_hub_entry(config, &entry_content, &content.attacks) {
+    let hub_entry = match load_hub_entry(config, &entry_content, &content) {
         Ok(hub_entry) => {
             info!(
                 classes = CLASS_NUMBERS.len(),
@@ -1209,12 +1208,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     // Only when the entry file loaded: a file that did not load is reported above. On the
     // placeholder content this says that the builder needs the install.
     if let Some(captured) = &loaded_entry {
-        let attacks = content.as_ref().map(|content| &content.attacks);
-        match load_hub_entry(
-            &config,
-            captured,
-            attacks.unwrap_or(&BlockAttacks::default()),
-        ) {
+        let placeholder = tables::placeholder();
+        match load_hub_entry(&config, captured, content.as_ref().unwrap_or(&placeholder)) {
             Ok(hub_entry) => {
                 let _ = writeln!(
                     report,

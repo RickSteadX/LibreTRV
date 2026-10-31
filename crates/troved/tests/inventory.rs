@@ -3,8 +3,8 @@
 //! personal chest, sorts the build bag, which merges two stacks, and sets a quick slot of build
 //! mode. A tap reads each answer, an update of the own entity with the changed slots alone, and
 //! logging in again finds everything as it was left. The players are the synthetic builder's,
-//! whose new player holds a stack of each block of its Primal set; their item catalog is made up
-//! here. Every value is made up.
+//! whose new player holds a stack of each block of its Primal set and of each placeable of the
+//! placeholder content; their item catalog is made up here. Every value is made up.
 
 mod support;
 
@@ -224,13 +224,12 @@ async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_aga
     let tap = Tap::start(&harness, untouched()).await;
     let mut session = login_with(tap.as_addr(), client_config(GLYPH)).await;
     let entity = i64::try_from(session.own_entity_id().unwrap()).unwrap();
-    // A new player's seven stacks of the Primal set, in the build bag's first slots.
+    // A new player's 14 stacks, the Primal set's 7 and the placeholder's 7 placeables, in the
+    // build bag's first slots.
     let blocks = session.own_container(BUILD_WIRE).unwrap().to_vec();
     assert_eq!(blocks.len(), 55);
-    assert_eq!(
-        blocks.iter().map(|slot| slot.count).collect::<Vec<_>>()[..8],
-        [STACK, STACK, STACK, STACK, STACK, STACK, STACK, 0]
-    );
+    let counts: Vec<i64> = blocks.iter().map(|slot| slot.count).collect();
+    assert_eq!(counts[..15], [[STACK; 14].as_slice(), &[0]].concat());
     let name = |at: usize| blocks[at].item.clone().unwrap().0;
     let (first, second) = (name(0), name(1));
     let swap = |from, to, count| {
@@ -257,19 +256,19 @@ async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_aga
     );
     let patch = answered(&mut session, &tap, trash, BUILD_WIRE, 1).await;
     assert_eq!(patch, [(1, kept(70))]);
-    // Forty of the first into slot 10: a new entity there.
-    let patch = answered(&mut session, &tap, swap(0, 10, 40), BUILD_WIRE, 2).await;
+    // Forty of the first into slot 20: a new entity there.
+    let patch = answered(&mut session, &tap, swap(0, 20, 40), BUILD_WIRE, 2).await;
     assert_eq!(patch.len(), 2);
     assert_eq!(patch[0], (0, kept(60)));
     assert!(matches!(
         &patch[1],
-        (10, Change::Update(Val::Obj(slot)))
+        (20, Change::Update(Val::Obj(slot)))
             if matches!(slot.get(0, 0), Some(Val::Prefab { path, .. }) if *path == first)
                 && slot.get(0, 1) == Some(&Val::Int(40))
     ));
     // Merged back.
-    let patch = answered(&mut session, &tap, swap(10, 0, 40), BUILD_WIRE, 3).await;
-    assert_eq!(patch, [(0, kept(STACK)), (10, emptied.clone())]);
+    let patch = answered(&mut session, &tap, swap(20, 0, 40), BUILD_WIRE, 3).await;
+    assert_eq!(patch, [(0, kept(STACK)), (20, emptied.clone())]);
     // The two stacks swap.
     let patch = answered(&mut session, &tap, swap(0, 1, STACK), BUILD_WIRE, 4).await;
     assert_eq!(patch.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0, 1]);
@@ -289,9 +288,9 @@ async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_aga
     let patch = answered(&mut session, &tap, give, CHEST_WIRE, 1).await;
     assert_eq!(patch.len(), 1);
     assert_eq!(patch[0].0, 0);
-    // Twenty of the second to slot 9, then a sort: the two stacks merge into the first, and the
+    // Twenty of the second to slot 19, then a sort: the two stacks merge into the first, and the
     // stacks behind the chest's close up.
-    answered(&mut session, &tap, swap(0, 9, 20), BUILD_WIRE, 6).await;
+    answered(&mut session, &tap, swap(0, 19, 20), BUILD_WIRE, 6).await;
     let sort = event(
         "ReorderAndCleanUp",
         Some(BUILD),
@@ -304,10 +303,10 @@ async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_aga
     let patch = answered(&mut session, &tap, sort, BUILD_WIRE, 7).await;
     assert_eq!(
         patch.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
-        [0, 1, 2, 3, 4, 5, 6, 9]
+        (0..14).chain([19]).collect::<Vec<_>>()
     );
     assert_eq!(patch[0], (0, kept(70)));
-    assert_eq!(patch[6..], [(6, emptied.clone()), (9, emptied.clone())]);
+    assert_eq!(patch[13..], [(13, emptied.clone()), (19, emptied.clone())]);
     // Build mode's first quick slot names the build bag's slot 0.
     let quick = event(
         "SetQuickSlot",
@@ -330,8 +329,8 @@ async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_aga
     harness.wait_for_sessions(0).await;
     assert_eq!(updates_of(&tap, own, BUILD_WIRE).len(), before);
 
-    // Logging in again: the second's 70 and the rest of the set in the build bag, the first's 100
-    // in the chest, the quick slot.
+    // Logging in again: the second's 70 and the other stacks in the build bag, the first's 100 in
+    // the chest, the quick slot.
     let tap = Tap::start(&harness, untouched()).await;
     let again = login_with(tap.as_addr(), client_config(GLYPH)).await;
     let held = |wire| -> Vec<(String, i64)> {
@@ -343,7 +342,7 @@ async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_aga
             .collect()
     };
     let mut build = vec![(second, 70)];
-    build.extend((2..7).map(|at| (name(at), STACK)));
+    build.extend((2..14).map(|at| (name(at), STACK)));
     assert_eq!(held(BUILD_WIRE), build);
     assert_eq!(again.own_container(BUILD_WIRE).unwrap()[0].count, 70);
     assert_eq!(held(CHEST_WIRE), [(first, STACK)]);

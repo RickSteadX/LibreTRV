@@ -1,24 +1,23 @@
 //! Attacks and mounts on blocks (`trove_world::attack`, `Registry::attack_blocks`): a basic
 //! attack breaks the plants it reaches and not the stone, a shot wears the first block on its
-//! line, a mount tramples plants, and a broken block's own block item reaches the breaker's build
-//! bag. The columns are the made-up ones of `columns.rs` (stone up to height 20, every column
-//! owned by entity 1, Alice), with a grass tuft and a dirt block of their own.
+//! line, a mount tramples plants, and a broken block's primal reaches the breaker's build bag
+//! with no cube. The columns are the made-up ones of `columns.rs` (stone up to height 20, every
+//! column owned by entity 1, Alice), with a grass tuft and a dirt block of their own.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::kiwi::Cell;
-use trove_content::tables::{
-    ItemCatalog, ItemDef, PlaceableItem, PlaceableItems, PlacementMaterial,
-};
+use trove_content::tables::{ItemCatalog, ItemDef};
 
 use trove_store::{Store, WorldKind};
 use trove_world::attack::{AttackReach, TRAMPLE};
+use trove_world::block_kinds::Primal;
 use trove_world::inventory::ContainerKind;
 use trove_world::wear::BlockTool;
 use trove_world::{
-    Block, BlockCatalog, BlockPos, EntityId, Position, Rotation, SessionId, WorldContent,
-    WorldEvent, WorldFactory, WorldSpec,
+    Block, BlockPos, EntityId, Position, Rotation, SessionId, WorldContent, WorldEvent,
+    WorldFactory, WorldSpec,
 };
 
 use crate::columns::terrain_with;
@@ -37,10 +36,11 @@ const SHOT: BlockTool = BlockTool {
 
 /// A grass tuft (kind 8, 1 to wear) on the ground of the column (32, 32), before Alice.
 const TUFT: BlockPos = BlockPos::new(36, 21, 37);
-/// A dirt block (kind 1, 150 to wear) in the ground under the tuft's neighbour.
+/// A highlands dirt block (kind 1, variant 0, 150 to wear) in the ground under the tuft's
+/// neighbour.
 const DIRT: BlockPos = BlockPos::new(40, 20, 36);
-/// The dirt block's item.
-const DIRT_ITEM: &str = "placeable/block/terrain/dirt_01";
+/// The dirt block's primal (mining.md section 2.1).
+const DIRT_ITEM: &str = "placeable/block/primal/orange";
 
 fn harness() -> Harness {
     let tuft = Cell {
@@ -50,25 +50,12 @@ fn harness() -> Harness {
     };
     let dirt = Cell {
         kind: 1,
-        data: 1,
+        data: 0,
         light: 0,
     };
     let terrain = terrain_with(&[([4, 21, 5], tuft), ([8, 20, 4], dirt)]);
     let base = content();
-    let blocks = BlockCatalog::from_palette(&palette())
-        .unwrap()
-        .with_items(&PlaceableItems {
-            items: vec![PlaceableItem {
-                path: DIRT_ITEM.into(),
-                material: PlacementMaterial {
-                    block_type: 1,
-                    flags: 0,
-                    value: 1,
-                },
-                places: None,
-            }],
-        })
-        .unwrap();
+    let blocks = base.blocks.clone();
     let items = ItemCatalog::from_items(vec![ItemDef {
         category: "Blocks".into(),
         stackable: true,
@@ -198,7 +185,7 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
         .break_block(SessionId(1), DIRT, SHOT, now)
         .unwrap();
     assert_eq!(gone.change.map(|change| change.block), Some(Block::Air));
-    // Its block item reached the build bag, as a cube that flies to Alice.
+    // Its primal reached the build bag, with no cube: Alice's client draws its own.
     let inventory = t.registry.inventory(SessionId(1)).unwrap();
     assert_eq!(inventory.count_of(DIRT_ITEM), 1);
     let build = inventory.container(ContainerKind::Build).unwrap();
@@ -209,9 +196,9 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
             .flatten()
             .any(|slot| slot.item.prefab == DIRT_ITEM)
     );
-    assert!(to(&gone.events, 1).iter().any(|event| matches!(
+    assert!(to(&gone.events, 1).iter().all(|event| !matches!(
         event,
-        WorldEvent::LootCollected(cube) if cube.prefab == DIRT_ITEM && cube.count == 1
+        WorldEvent::LootCollected(_) | WorldEvent::LootSpawned(_)
     )));
     // A stone hit by a shot regrows when no more come; a shot from afar hits nothing.
     let far = t
@@ -244,31 +231,51 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
     }));
 }
 
-/// With the install's blocks and items, the generated terrain's dirt, grass and stone give
-/// block items the build bag takes.
+/// With the install's blocks and items: highlands dirt, grass and stone give their primals, which
+/// the build bag takes; voxels of hue 80° and 20° give green and red by the primals' own colours;
+/// every palette entry, as the client holds its cell, gives itself, so the palette holds them all
+/// (the binfab reader loses the last entry of some other tables).
 #[test]
-fn the_installs_terrain_blocks_give_block_items() {
+fn the_installs_terrain_gives_primals_and_its_palette_blocks_themselves() {
     let Some(root) = install_root() else {
         return;
     };
     let install = trove_content::Install::open(&root).unwrap();
     let content = WorldContent::from_install(&install, "en").unwrap();
-    for kind in [1_u16, 2, 3] {
+    let item = |kind, data| {
         let cell = Cell {
             kind,
-            data: 0,
+            data,
             light: 0,
         };
-        let items = trove_world::drops::of_cell(cell, &content.blocks, &content.items);
-        assert_eq!(items.len(), 1, "kind {kind}");
-        let def = content
-            .items
-            .get(&items[0].prefab)
-            .unwrap_or_else(|| panic!("kind {kind}: {} is no item", items[0].prefab));
-        assert!(
-            ["Blocks", "Building"].contains(&def.category.as_str()),
-            "kind {kind}: {}",
-            def.category
+        trove_world::drops::block_item(cell, &content.blocks)
+    };
+    let cells = [(1, 0), (2, 0), (3, 0), (21, 0xAA_FF00), (21, 0xFF_5500)];
+    let drawn = [
+        Primal::Orange,
+        Primal::Green,
+        Primal::Grey,
+        Primal::Green,
+        Primal::Red,
+    ];
+    for ((kind, data), primal) in cells.into_iter().zip(drawn) {
+        assert_eq!(item(kind, data), Some(primal.item()), "{kind}/{data:#x}");
+        let def = content.items.get(primal.item()).unwrap();
+        assert_eq!(def.category, "Blocks", "{}", primal.item());
+    }
+    let palette = trove_content::tables::load_block_palette(&install).unwrap();
+    assert_eq!(palette.len(), 329);
+    for entry in &palette.entries {
+        let material = (entry.block_type, entry.flags, entry.value);
+        let (Some(kind), Some(flags), Some(value)) = material else {
+            panic!("{}", entry.path);
+        };
+        let data = (flags as u32) << 24 | value as u32 & 0x00FF_FFFF;
+        assert_eq!(
+            item(kind as u16, data),
+            Some(entry.path.as_str()),
+            "{}",
+            entry.path
         );
     }
 }

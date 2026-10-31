@@ -180,7 +180,7 @@ pub const COLUMNS_PER_FRAME: usize = 16;
 
 /// How map streaming paces the columns past a player's entry (the world host's `send_streamed`):
 /// none for `hold` after the player joins, then at most `batch` columns once every `period`, each
-/// still in a frame of its own.
+/// still in a frame of its own unless the map-data outbox is past half.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamPacing {
     /// How long after the join no column streams.

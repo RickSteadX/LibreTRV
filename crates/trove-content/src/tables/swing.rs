@@ -360,13 +360,13 @@ fn melee_bone_and_state(prefab: &[u8]) -> Option<(String, String)> {
 }
 
 /// A class's skeleton and animation set.
-struct Rig {
-    skeleton: Skeleton,
-    sources: Vec<granny::gsf::Source>,
+pub(super) struct Rig {
+    pub(super) skeleton: Skeleton,
+    pub(super) sources: Vec<granny::gsf::Source>,
     set: GrannyFile,
 }
 
-fn class_rig(install: &Install, skeleton: &str, set: &str) -> Result<Rig, String> {
+pub(super) fn class_rig(install: &Install, skeleton: &str, set: &str) -> Result<Rig, String> {
     let read = |name: &str| -> Result<GrannyFile, String> {
         let data = install
             .read(&format!("models/{name}"))

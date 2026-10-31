@@ -242,7 +242,7 @@ fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
         })
         .collect();
     assert_eq!(gone.len(), 4);
-    let noticed: Vec<(SessionId, Vec<(String, u32)>)> = t
+    let noticed: Vec<(SessionId, Vec<_>)> = t
         .registry
         .tick(now + Duration::from_secs(1))
         .into_iter()
@@ -253,7 +253,7 @@ fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
         .collect();
     assert_eq!(
         noticed,
-        [(SessionId(1), vec![("zq_potion_name".to_owned(), 5)])]
+        [(SessionId(1), vec![("zq_potion_name".to_owned(), 5, false)])]
     );
     // Told once.
     assert!(
@@ -418,7 +418,7 @@ fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
             .iter()
             .any(|out| matches!(out.event, WorldEvent::LootGone { cube, .. } if cube == ring.cube))
     );
-    let noticed: Vec<Vec<(String, u32)>> = t
+    let noticed: Vec<Vec<(String, u32, bool)>> = t
         .registry
         .tick(now + Duration::from_secs(2))
         .into_iter()
@@ -430,8 +430,8 @@ fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
     assert_eq!(
         noticed,
         [vec![
-            ("zq_potion_name".to_owned(), 2),
-            ("zq_ring_name".to_owned(), 1)
+            ("zq_potion_name".to_owned(), 2, false),
+            ("zq_ring_name".to_owned(), 1, false)
         ]]
     );
 }
@@ -1316,13 +1316,13 @@ fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
     // Holding it, the chest stays; emptied, its owner takes it away.
     assert!(
         t.registry
-            .remove_object(&mut t.store, SessionId(1), cell)
+            .remove_object(&mut t.store, SessionId(1), cell, now)
             .is_err()
     );
     t.registry
         .chest_move(&mut t.store, SessionId(1), chest, withdraw(1), now)
         .unwrap();
     t.registry
-        .remove_object(&mut t.store, SessionId(1), cell)
+        .remove_object(&mut t.store, SessionId(1), cell, now)
         .unwrap();
 }

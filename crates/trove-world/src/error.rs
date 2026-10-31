@@ -43,6 +43,9 @@ pub enum RejectReason {
     /// The world holds [`crate::MAX_WORLD_OBJECTS`] objects already.
     #[error("the world holds the most objects it may")]
     TooManyObjects,
+    /// The player's build bag holds none of the item that places it.
+    #[error("the build bag holds none of the item")]
+    NotHeld,
 }
 
 /// A refused block edit or object placement or removal. It carries the block the position really

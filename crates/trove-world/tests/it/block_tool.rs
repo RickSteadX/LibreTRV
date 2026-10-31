@@ -12,18 +12,21 @@ use std::time::Instant;
 use trove_content::kiwi::Cell;
 use trove_content::tables::{
     AbilityUse, AbilityUses, DamageInfo, DamageParameters, Effect, EffectBase, EffectDetail,
-    Explosion, ItemCatalog, ItemDef, MeleeShape, Prefab, Prefabs, SELF_CAST_USE, SelfCast,
-    SpawnPrefabs, UseKind, prefab_key,
+    Explosion, ItemCatalog, ItemDef, MeleeShape, PlaceableItem, PlaceableItems, PlacementMaterial,
+    Prefab, Prefabs, SELF_CAST_USE, SelfCast, SpawnPrefabs, UseKind, prefab_key,
 };
 
 use trove_store::{Aabb, Store, WorldKind};
 use trove_world::abilities::AbilityInput;
 use trove_world::ability_entities::ShotHit;
+use trove_world::block_kinds::Primal;
+use trove_world::inventory::Container;
 use trove_world::mobs::TICK;
 use trove_world::wear::BlockTool;
 use trove_world::{
-    Block, BlockChange, BlockPos, EntityId, MobAttack, Outgoing, Position, Ranged, Rotation,
-    SessionId, ToolHits, WorldError, WorldEvent, WorldFactory, WorldSpec,
+    Block, BlockCatalog, BlockChange, BlockKey, BlockPos, ContainerKind, EntityId, Inventory,
+    MobAttack, NO_ITEM_CELL_BIT, Outgoing, PlayerSeed, Position, Ranged, Rotation, SessionId,
+    ToolHits, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec,
 };
 
 use crate::columns::{terrain, terrain_with};
@@ -230,6 +233,42 @@ fn a_block_one_hit_takes_breaks_once_with_the_wear_table_full() {
     };
     let changed = WorldEvent::BlocksChanged(vec![air]);
     assert_eq!(gone.events, [Outgoing::new(SessionId(2), changed)]);
+}
+
+#[test]
+fn terrain_wears_out_at_its_variant_s_maximum() {
+    // Tundra stone (3/6) and dragon grass, dirt and stone (2/5, 1/4, 3/4) fall in gaps of the
+    // client's terrain tables, 100 to wear; giantlands stone (3/17) takes 600 (mining.md section
+    // 2.1). They stand at local (6 to 10, 20, 6) of each made-up column.
+    let cells = [(3, 6), (2, 5), (1, 4), (3, 4), (3, 17)].map(|(kind, data)| Cell {
+        kind,
+        data,
+        light: 0,
+    });
+    let extra: Vec<_> = (6..)
+        .zip(cells)
+        .map(|(x, cell)| ([x, 20, 6], cell))
+        .collect();
+    let mut t = harness_of(terrain_with(&extra), content());
+    let (alice, _) = alice_and_bob(&mut t);
+    let now = Instant::now();
+    let at = |i| BlockPos::new(38 + i, 20, 38);
+    // One hit of the tool's 100 does 100 to each gap and wears it out.
+    let gaps = [at(0), at(1), at(2), at(3)];
+    let hits = t
+        .registry
+        .hit_blocks(SessionId(1), &gaps, TOOL, now)
+        .unwrap();
+    assert_eq!(hits.events, damaged(&gaps.map(|pos| (pos, 100)), alice));
+    assert_eq!(hits.worn_out, gaps);
+    // The giantlands stone goes at the sixth.
+    for hit in 1..=6 {
+        let hits = t
+            .registry
+            .hit_blocks(SessionId(1), &[at(4)], TOOL, now)
+            .unwrap();
+        assert_eq!(hits.worn_out.is_empty(), hit < 6, "hit {hit}");
+    }
 }
 
 /// A hub of the made-up columns with dirt at heights 19 and 20 but for their plaza cells and a
@@ -671,5 +710,160 @@ fn an_ore_wears_out_at_its_model_s_maximum_and_a_basic_attack_does_not_touch_it(
             })
             .collect::<Vec<_>>(),
         [(35, alice)]
+    );
+}
+
+/// A palette colour block.
+const BLUE_ITEM: &str = "placeable/block/color/blue_01";
+
+/// The content of [`a_broken_block_gives_the_client_s_item_into_the_build_bag_with_no_cube`]: a
+/// palette of [`BLUE_ITEM`], the primal blocks in the install's colours (OBSERVED, their item
+/// prefabs' materials), and their items and the common ore's, each named by its path.
+fn drop_content() -> Arc<WorldContent> {
+    let colour = |value| PlacementMaterial {
+        block_type: 24,
+        flags: 0,
+        value,
+    };
+    let own = [
+        0x9B_2727, 0xFF_9419, 0xF3_D302, 0x00_8000, 0x2F_48B8, 0x4A_307E, 0x88_8888,
+    ];
+    let primals = Primal::ALL
+        .iter()
+        .zip(own)
+        .map(|(primal, value)| PlaceableItem {
+            path: primal.item().into(),
+            material: colour(value),
+            places: None,
+        });
+    let blocks = BlockCatalog::from_keys([BlockKey::with_material(BLUE_ITEM, colour(0x1638))])
+        .unwrap()
+        .with_items(&PlaceableItems {
+            items: primals.collect(),
+        })
+        .unwrap();
+    let blocks_bag = Primal::ALL.iter().map(|primal| (primal.item(), "Blocks"));
+    let all = blocks_bag.chain([(BLUE_ITEM, "Blocks"), (ORE_ITEM, "Crafting")]);
+    let items = all.map(|(path, category)| ItemDef {
+        category: category.into(),
+        stackable: true,
+        name_key: path.into(),
+        ..ItemDef::new(path)
+    });
+    let classes = content().classes.clone();
+    Arc::new(
+        WorldContent::new(blocks, classes).with_items(ItemCatalog::from_items(items.collect())),
+    )
+}
+
+#[test]
+fn a_broken_block_gives_the_client_s_item_into_the_build_bag_with_no_cube() {
+    // At local (6 to 13, 20, 6) of each made-up column: highlands grass, glass and a dungeon wall
+    // with the no-item bit, a sprout, voxels of hue 80° and 20° (an RGB match would give yellow
+    // and orange), a common ore and a voxel of Primal Blue's hue; twelve grass at local (2 to 13,
+    // 20, 10).
+    let cell = |kind, data| Cell {
+        kind,
+        data,
+        light: 0,
+    };
+    let cells = [
+        cell(2, 0),
+        cell(18, NO_ITEM_CELL_BIT),
+        cell(62, 0),
+        cell(23, NO_ITEM_CELL_BIT | 0x5C_5C5A),
+        cell(21, 0xAA_FF00),
+        cell(21, 0xFF_5500),
+        cell(27, 0),
+        cell(21, 0x2F_48B8),
+    ];
+    let mut extra: Vec<_> = (6..).zip(cells).map(|(x, c)| ([x, 20, 6], c)).collect();
+    extra.extend((2..14).map(|x| ([x, 20, 10], cell(2, 0))));
+    let mut t = harness_of(terrain_with(&extra), drop_content());
+    // Alice, entity 1 and so the columns' owner, with a build bag of three slots.
+    let alice = t.account("Alice");
+    let bag = Inventory::new().with(Container::new(ContainerKind::Build, 3));
+    let seed = PlayerSeed::new(alice).with_inventory(bag);
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), seed)
+        .unwrap();
+    let now = Instant::now();
+    let at = |x| BlockPos::new(38 + x, 20, 38);
+    let held = |t: &Harness, item: &str| t.registry.inventory(SessionId(1)).unwrap().count_of(item);
+    // What a break told Alice: inventory changes and cubes.
+    let told = |events: &[Outgoing]| {
+        let told = to(events, 1);
+        let changes = told
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::InventoryChanged { .. }))
+            .count();
+        let cubes = told.iter().filter_map(|event| match event {
+            WorldEvent::LootCollected(cube) | WorldEvent::LootSpawned(cube) => {
+                Some(cube.prefab.clone())
+            }
+            _ => None,
+        });
+        (changes, cubes.collect::<Vec<_>>())
+    };
+    let take = |t: &mut Harness, pos| {
+        let gone = t
+            .registry
+            .break_block(SessionId(1), pos, TOOL, now)
+            .unwrap();
+        assert!(gone.change.is_some(), "{pos:?}");
+        told(&gone.events)
+    };
+    let green = Primal::Green.item();
+    // The grass gives Primal Green, by its variant; a colour block Alice placed gives itself.
+    assert_eq!(take(&mut t, at(0)), (1, vec![]));
+    assert_eq!(held(&t, green), 1);
+    let placed = BlockPos::new(44, 21, 44);
+    let blue = Block::Palette(t.registry.content().blocks.item_block(BLUE_ITEM).unwrap());
+    t.registry.edit_block(SessionId(1), placed, blue).unwrap();
+    assert_eq!(take(&mut t, placed), (1, vec![]));
+    assert_eq!(held(&t, BLUE_ITEM), 1);
+    // The bit, the sprout and the dungeon wall give nothing.
+    for x in 1..=3 {
+        assert_eq!(take(&mut t, at(x)), (0, vec![]), "{x}");
+    }
+    // The voxels by their hue in Lab.
+    assert_eq!(take(&mut t, at(4)), (1, vec![]));
+    assert_eq!(take(&mut t, at(5)), (1, vec![]));
+    assert_eq!((held(&t, green), held(&t, Primal::Red.item())), (2, 1));
+    // The ore still falls as its cube.
+    assert_eq!(take(&mut t, at(6)), (1, vec![ORE_ITEM.to_owned()]));
+    // Twelve grass broken together change the build bag once.
+    let row: Vec<_> = (34..46).map(|x| (BlockPos::new(x, 20, 42), TOOL)).collect();
+    let broken = t.registry.break_blocks(SessionId(1), &row, now).unwrap();
+    assert!(
+        broken
+            .taken
+            .iter()
+            .all(|taken| taken.as_ref().is_ok_and(|a| a.change.is_some()))
+    );
+    assert_eq!(told(&broken.events), (1, vec![]));
+    assert_eq!(held(&t, green), 14);
+    // The bag is full: Primal Blue finds no room and is lost, with no cube.
+    assert_eq!(take(&mut t, at(7)), (0, vec![]));
+    assert_eq!(held(&t, Primal::Blue.item()), 0);
+    // One notice, the blocks flagged for the build bag, the ore not.
+    let noticed: Vec<_> = t
+        .registry
+        .tick(now + tuning().loot.notice_after)
+        .into_iter()
+        .filter_map(|out| match out.event {
+            WorldEvent::LootNoticed { items } if out.to == SessionId(1) => Some(items),
+            _ => None,
+        })
+        .collect();
+    let entry = |item: &str, count, block| (item.to_owned(), count, block);
+    assert_eq!(
+        noticed,
+        [vec![
+            entry(green, 14, true),
+            entry(BLUE_ITEM, 1, true),
+            entry(Primal::Red.item(), 1, true),
+            entry(ORE_ITEM, 1, false),
+        ]]
     );
 }

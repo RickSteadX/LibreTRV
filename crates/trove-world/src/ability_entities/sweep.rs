@@ -272,6 +272,20 @@ fn block_contacts(step: &Step, blocks: &Blocks) -> Vec<Contact> {
         .collect()
 }
 
+/// Where the segment from `from` to `to` first enters a block bullets meet, and the normal of the
+/// face it enters by (zero when `from`'s own cell is one): a throw's wall pull-back (FACT
+/// `FUN_1409004b0`, the same walk).
+pub(crate) fn first_block(
+    from: [f32; 3],
+    to: [f32; 3],
+    blocks: &Blocks,
+) -> Option<([f32; 3], [f32; 3])> {
+    let (_, along, normal) = cells(from, to)
+        .into_iter()
+        .find(|(cell, ..)| blocks.bullet_block(*cell).is_some())?;
+    Some((lerp(from, to, along), normal))
+}
+
 /// The cells the segment from `from` to `to` crosses, in order, each with the share of the way
 /// at which it enters and the normal of the face it enters by, none for one entered at 0: the
 /// start cell first (an Amanatides–Woo walk, at most [`MAX_CELLS`]).

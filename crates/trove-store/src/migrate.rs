@@ -35,6 +35,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(7, "0007_chest_items.sql"),
     migration!(8, "0008_world_dungeons.sql"),
     migration!(9, "0009_dead_residents.sql"),
+    migration!(10, "0010_object_items.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.

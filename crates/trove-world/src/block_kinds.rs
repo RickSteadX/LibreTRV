@@ -9,11 +9,20 @@
 //! damage reaches the maximum (mining.md sections 1.3 and 2.2), so a server that wears blocks down
 //! must tally against the same maxima.
 //!
-//! The terrain types index a table per variant with the cell's material value (wire data bits 0 to
-//! 23), clamped to its last entry; of the kinds below only stone and hard stone change with the
-//! variant. A world tier from a world service scales the terrain types' health (`FUN_140925a30`);
-//! troved's hub sends no such service, so its tier is 0 and nothing scales (INFERRED, mining.md
-//! section 2.1).
+//! The terrain types (dirt, grass, stone, sand, canopy, glowing grass, hard dirt, hard stone) keep
+//! a table by variant, the cell's material value (wire data bits 0 to 23), of a maximum health and
+//! a primal block each (FACT, filled by `FUN_1405875d0`, read by `FUN_140587550` and
+//! `0x140587580`; the same in 103-459): a variant past the table's end takes its last entry, and
+//! one the table skips takes 100 and grey (`FUN_140587640`). So dragon grass, dirt and stone (2/5,
+//! 1/4, 3/4) and tundra stone (3/6) break at 100, and dino and giantlands stone (3/15, 3/17) at
+//! 600. On the rig on 2026-10-31 the 103-457 client broke each at that maximum but dragon stone,
+//! which it did not reach (OBSERVED). A world tier from a world service scales the terrain types'
+//! health (`FUN_140925a30`); troved's hub sends no such service, so its tier is 0 and nothing
+//! scales (INFERRED, mining.md section 2.1).
+//!
+//! When a block breaks, the client's drop (`FUN_140584cd0`) gives the item the palette names for
+//! its cell, else the primal block of its type ([`primal`]); the kinds of [`NO_ITEM`] give none
+//! (FACT, `FUN_1405AE1F0` and the types' item slot +0x128).
 //!
 //! The resource block, kind 27 (the ores, [`RESOURCE_KIND`]), has slots of its own that read the
 //! cell's value, its ore model: [`resource_hardness`] and [`resource_max_health`] (FACT, read on
@@ -31,17 +40,18 @@
 //! Which kinds stop a player is FACT for all of them ([`collides`]): the registering function sets
 //! every type's flags, and the client's collision reads only those.
 
-/// One row of the table: the kinds, their hardness, their maximum health.
+/// One row of the table: the kinds, their hardness, their maximum health (a terrain type's slot
+/// reads its table by variant instead, [`terrain`]).
 type Row = (&'static [u16], u32, u32);
 
 /// The client's block types by kind (FACT, mining.md section 2.1; every one of the 119
 /// registrations of `FUN_14056eca0` read on 2026-10-27, with the type names the exe gives).
 const KINDS: [Row; 44] = [
-    // Dirt, every variant.
+    // Dirt.
     (&[1], 200, 150),
     // Grass.
     (&[2], 200, 50),
-    // Stone; variants 11 to 14 take [`STONE_HARD_VARIANTS`].
+    // Stone.
     (&[3], 200, 600),
     // Prefab.
     (&[4], 200, 50),
@@ -71,7 +81,7 @@ const KINDS: [Row; 44] = [
     (&[30], 200, 50),
     // Hard dirt.
     (&[50], 500, 350),
-    // Hard stone; variants 11 to 14 as stone's.
+    // Hard stone.
     (&[51], 500, 600),
     // Prefab decoration.
     (&[59], 200, 50),
@@ -162,13 +172,114 @@ pub const PLANT_HARDNESS: u32 = 100;
 /// client sends nothing of it: ours, from the capture's trampled kinds 8 and 34, OBSERVED).
 pub const PLANTS: [u16; 6] = [8, 9, 34, 62, 63, 106];
 
-/// The maximum health of stone and hard stone from variant 11 on: variants 11 to 14 hold 1,200
-/// (FACT), and a higher variant is clamped to the table's last entry (FACT), which holds 1,200 if
-/// the table ends at 14 as the note reads (INFERRED).
-pub const STONE_HARD_VARIANTS: u32 = 1_200;
+/// The primal blocks, in the client's order (FACT, the item paths at `0x1410FC460`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Primal {
+    /// Primal Red.
+    Red,
+    /// Primal Orange.
+    Orange,
+    /// Primal Yellow.
+    Yellow,
+    /// Primal Green.
+    Green,
+    /// Primal Blue.
+    Blue,
+    /// Primal Purple.
+    Purple,
+    /// Primal Grey.
+    Grey,
+}
 
-/// The first variant of stone and hard stone with [`STONE_HARD_VARIANTS`].
-const FIRST_HARD_VARIANT: u32 = 11;
+impl Primal {
+    /// The primal blocks in the client's order.
+    pub const ALL: [Primal; 7] = [
+        Primal::Red,
+        Primal::Orange,
+        Primal::Yellow,
+        Primal::Green,
+        Primal::Blue,
+        Primal::Purple,
+        Primal::Grey,
+    ];
+
+    /// The primal block's item (FACT, the same table).
+    #[must_use]
+    pub fn item(self) -> &'static str {
+        match self {
+            Primal::Red => "placeable/block/primal/red",
+            Primal::Orange => "placeable/block/primal/orange",
+            Primal::Yellow => "placeable/block/primal/yellow",
+            Primal::Green => "placeable/block/primal/green",
+            Primal::Blue => "placeable/block/primal/blue",
+            Primal::Purple => "placeable/block/primal/purple",
+            Primal::Grey => "placeable/block/primal/grey",
+        }
+    }
+}
+
+/// The kinds whose blocks give no item when they break (FACT): the sprout (62), which the client's
+/// drop stops at its first gate (the list at `0x1413513D8`), and the plants (63, 64) and kinds 76,
+/// 78, 175 and 179, whose type's item slot names none (`0x140288BC0`).
+pub const NO_ITEM: [u16; 7] = [62, 63, 64, 76, 78, 175, 179];
+
+/// The entry of a terrain type's table for `variant`, its maximum health and primal block, when
+/// `kind` is a terrain type's (FACT, module docs; a kind the client does not register is stone).
+fn terrain(kind: u16, variant: u32) -> Option<(u32, Primal)> {
+    use Primal::{Blue, Green, Grey, Orange, Purple, Red, Yellow};
+    const GAP: (u32, Primal) = (100, Grey);
+    let registered = kind == RESOURCE_KIND || row(kind).0.contains(&kind);
+    let kind = if registered { kind } else { FALLBACK_KIND };
+    let dirt = |max| match variant {
+        4 => GAP,
+        0 | 3 | 5 | 6 | 8 => (max, Orange),
+        1 | 9 => (max, Yellow),
+        7 | 17 => (max, Blue),
+        11 | 12 | 14 | 16 | 18 => (max, Red),
+        13 => (max, Purple),
+        15 => (max, Green),
+        _ => (max, Grey),
+    };
+    Some(match (kind, variant) {
+        (1, _) => dirt(150),
+        (50, _) => dirt(350),
+        (2, 5 | 11) => GAP,
+        (2, 1) => (50, Purple),
+        (2, 3 | 6 | 7 | 13) => (50, Red),
+        (2, 8) => (50, Grey),
+        (2, 10) => (50, Yellow),
+        (2, _) => (50, Green),
+        (3 | 51, 4 | 6) => GAP,
+        (3 | 51, 12) => (1_200, Yellow),
+        (3 | 51, 11..=14) => (1_200, Grey),
+        (3 | 51, 1) => (600, Yellow),
+        (3 | 51, _) => (600, Grey),
+        (20, 0) => (40, Red),
+        (20, 1) => (40, Yellow),
+        (20, _) => (40, Grey),
+        (30, _) => (50, Green),
+        (104, _) => (50, Grey),
+        _ => return None,
+    })
+}
+
+/// The primal block a broken block of `kind` and material value `variant` gives when the palette
+/// names no item for its cell, `None` for none (FACT, type slot +0x120: the index `FUN_14056eca0`
+/// stores at +0x130, a terrain type's entry for the variant). The colour kinds (21, 23, 24, 36 and
+/// dirt of value 19) take theirs by colour first (`FUN_1405AD570`).
+#[must_use]
+pub fn primal(kind: u16, variant: u32) -> Option<Primal> {
+    if let Some((_, primal)) = terrain(kind, variant) {
+        return Some(primal);
+    }
+    match kind {
+        22 | 67 | 73 | 86 => Some(Primal::Red),
+        83 => Some(Primal::Green),
+        18 | 19 | 54 | 56 | 68 | 70 | 74 | 102 | 103 | 171 | 179 => Some(Primal::Blue),
+        6 | 16 | 35 | 36 | 53 | 80 | 95 | 100 | 101 => Some(Primal::Grey),
+        _ => None,
+    }
+}
 
 /// The resource block's kind: the ores (FACT, `$Block_Resource_name`, registered with kind 27
 /// in `FUN_14056eca0`).
@@ -230,8 +341,8 @@ const SPIKES_KIND: u16 = 150;
 const KIND_151: u16 = 151;
 
 /// The maximum health of a block of `kind` whose material value (a cell's wire data bits 0 to 23)
-/// is `variant`: the damage at which the client breaks it (FACT, module docs). Only stone (3),
-/// hard stone (51) and the resource block (27) depend on the variant.
+/// is `variant`: the damage at which the client breaks it (FACT, module docs). The terrain types,
+/// the resource block (27) and kind 151 read it by the variant.
 #[must_use]
 pub fn max_health(kind: u16, variant: u32) -> u32 {
     if kind == RESOURCE_KIND {
@@ -241,13 +352,7 @@ pub fn max_health(kind: u16, variant: u32) -> u32 {
     if kind == KIND_151 {
         return if (2..=3).contains(&variant) { 200 } else { 100 };
     }
-    let (kinds, _, max) = row(kind);
-    let stony = kinds.contains(&3) || kinds.contains(&51);
-    if stony && variant >= FIRST_HARD_VARIANT {
-        STONE_HARD_VARIANTS
-    } else {
-        *max
-    }
+    terrain(kind, variant).map_or(row(kind).2, |(max, _)| max)
 }
 
 /// The kinds whose blocks stop a moving player: the client's collision sweep takes a cell only when
@@ -338,7 +443,11 @@ mod tests {
                 "hard stone variant {variant}"
             );
         }
-        assert_eq!(max_health(3, 0x01_0203), 1_200, "clamped to the last entry");
+        assert_eq!(
+            max_health(3, 0x01_0203),
+            600,
+            "clamped to the last entry, 17"
+        );
         assert_eq!((hardness(51, 0), max_health(51, 2)), (500, 600));
         assert_eq!((hardness(4, 0), max_health(4, 0)), (200, 50));
         assert_eq!((hardness(7, 0), max_health(7, 0)), (200, 175));
@@ -395,6 +504,42 @@ mod tests {
             }
         }
         assert_eq!(variant(0x6012_3456), 0x12_3456);
+    }
+
+    #[test]
+    fn each_biome_s_terrain_gives_the_primal_the_client_drew() {
+        use Primal::{Blue, Green, Grey, Orange, Purple, Red, Yellow};
+        // As the 103-457 client drew them on the rig on 2026-10-31 (OBSERVED; dragon stone FACT
+        // alone): grass, dirt and stone by biome.
+        let biomes = [
+            ([0, 0, 0], [Green, Orange, Grey]),    // highlands
+            ([2, 2, 2], [Green, Grey, Grey]),      // peaceful
+            ([1, 1, 1], [Purple, Yellow, Yellow]), // undead
+            ([4, 3, 3], [Green, Orange, Grey]),    // fae
+            ([6, 5, 5], [Red, Orange, Grey]),      // frontier
+            ([7, 6, 7], [Red, Orange, Grey]),      // candy
+            ([5, 4, 4], [Grey, Grey, Grey]),       // dragon
+            ([12, 10, 15], [Green, Grey, Grey]),   // dino
+        ];
+        for (values, drawn) in biomes {
+            let [grass, dirt, stone] = values;
+            let got = [primal(2, grass), primal(1, dirt), primal(3, stone)];
+            assert_eq!(got, drawn.map(Some), "{values:?}");
+        }
+        let others = [
+            (100, 0, Some(Grey)),  // tundra snow
+            (102, 0, Some(Blue)),  // permafrost
+            (3, 6, Some(Grey)),    // tundra stone
+            (3, 17, Some(Grey)),   // giantlands stone
+            (20, 1, Some(Yellow)), // pirate sand
+            (35, 0, Some(Grey)),   // the cave floor
+            (27, 0, None),         // common ore
+            (8, 0, None),          // a grass tuft
+        ];
+        for (kind, value, drawn) in others {
+            assert_eq!(primal(kind, value), drawn, "{kind}/{value}");
+        }
+        assert_eq!(Primal::Green.item(), "placeable/block/primal/green");
     }
 
     #[test]

@@ -151,6 +151,13 @@ async fn watched_gone(session: &mut trove_client::Session) -> u64 {
     }
 }
 
+/// The next message on `player`'s world connection: an update of its own entity (its build bag).
+async fn expect_own_update(player: &mut Player) {
+    let update = player.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+    let entity = update.field(0).and_then(|field| field.value.as_int());
+    assert_eq!(entity, Some(i128::from(player.entity)));
+}
+
 /// Moves `player` to `at` and waits for the confirmation, so the world has it there.
 async fn move_to(player: &mut Player, at: [f32; 3], time: f64) {
     player
@@ -174,12 +181,14 @@ async fn a_placed_object_reaches_both_players_outlives_a_restart_and_breaks() {
     expect_arrival(&mut a.world).await;
     move_to(&mut a, OUTSIDE, 1.0).await;
 
-    // A station from the inventory: never cancelled; SetPlacement places it, and its spawn
-    // reaches the placer and the watcher alike, turned by the fourth parameter.
+    // A station from the inventory: never cancelled; SetPlacement places it, its spawn reaches
+    // the placer and the watcher alike, turned by the fourth parameter, and one leaves the
+    // placer's build bag.
     a.world.send(&begin(a.entity, 1, STATION_ITEM)).await;
     a.world.send(&place(a.entity, 1, [105, 85, 64])).await;
     let (station, path, at) = expect_object(&mut a.world).await;
     assert_eq!((path.as_str(), at), (STATION, STANDS));
+    expect_own_update(&mut a).await;
     assert_eq!(
         watched_spawn(&mut watcher).await,
         (station, STATION.to_owned(), STANDS)
@@ -238,6 +247,7 @@ async fn a_placed_object_reaches_both_players_outlives_a_restart_and_breaks() {
     a.world.send(&place(a.entity, 3, [104, 85, 66])).await;
     let (plant, path, _) = expect_object(&mut a.world).await;
     assert_eq!(path, PLANT_ITEM);
+    expect_own_update(&mut a).await;
     a.as_conn.send(&chat_line("!pickup")).await;
     assert_eq!(
         expect_system_line(&mut a.as_conn).await,

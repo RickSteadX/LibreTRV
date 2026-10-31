@@ -24,9 +24,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use trove_content::dungeon::{
-    COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, PieceCells, PieceShape, load_piece_cells,
+    COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, PieceCell, PieceCells, PieceShape,
+    load_piece_cells,
 };
 
+use crate::columns::{HARD_PLAZA_KIND, SOLID_LIGHT, marked_cell};
 use crate::error::WorldError;
 use crate::worldgen::mix;
 use crate::worlds::Biome;
@@ -826,14 +828,10 @@ impl PlacedDungeon {
                 if !(0..256).contains(&y) {
                     continue;
                 }
-                columns.entry((x, z)).or_default().insert(
-                    y,
-                    Some(trove_content::kiwi::Cell {
-                        kind: cell.kind,
-                        data: cell.data,
-                        light: crate::columns::SOLID_LIGHT,
-                    }),
-                );
+                columns
+                    .entry((x, z))
+                    .or_default()
+                    .insert(y, Some(world_cell(cell)));
             }
         }
         Ok(DungeonCells {
@@ -850,6 +848,22 @@ impl PlacedDungeon {
                 .collect(),
         })
     }
+}
+
+/// The cell a piece's voxel writes in the world: a colour voxel (21, 24) as a structure, kind 23,
+/// so that only a blast breaks it, and the no-item bit on the kinds the official worlds mark
+/// ([`marked_cell`]). OBSERVED: the official dungeons hold kind-23 cells, all with the bit, and no
+/// kind 24, where the kits hold types 21 and 24 and no 23 (docs/research/drops.md section 1).
+fn world_cell(cell: &PieceCell) -> trove_content::kiwi::Cell {
+    let kind = match cell.kind {
+        21 | 24 => HARD_PLAZA_KIND,
+        kind => kind,
+    };
+    marked_cell(trove_content::kiwi::Cell {
+        kind,
+        data: cell.data,
+        light: SOLID_LIGHT,
+    })
 }
 
 /// A block column of a dungeon's cells, rising: `Some` a block, `None` a carve's air.

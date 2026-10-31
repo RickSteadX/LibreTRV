@@ -83,6 +83,12 @@ unsafe_code = "forbid"
 dbg_macro = "warn"
 todo = "warn"
 
+# Full debug info made each dev build folder 30 to 145 GB (2026-10-31); line tables keep file:line in panics and
+# backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies (aes, flate2, bundled SQLite) are hot paths in tests and replays; optimise them in dev builds.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false

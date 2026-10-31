@@ -13,7 +13,7 @@ use trove_store::AccountId;
 
 use crate::block::{Block, BlockCatalog};
 use crate::block_kinds;
-use crate::columns::{ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin, open_cell};
+use crate::columns::{ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin};
 use crate::cornerstone::PlacedCornerstone;
 use crate::edits::EditLayer;
 use crate::events::EntityId;
@@ -224,9 +224,9 @@ impl<'a> Blocks<'a> {
             && let Some(cell) = self
                 .generator
                 .columns()
-                .and_then(|terrain| terrain.cell_at(pos))
+                .and_then(|terrain| terrain.shown_cell(pos, open))
         {
-            return Some(if open { open_cell(cell) } else { cell });
+            return Some(cell);
         }
         block_cell(self.catalog, self.block_at(pos))
     }

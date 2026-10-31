@@ -74,6 +74,36 @@ const CHUNK_CELLS: usize = kiwi::CHUNK_CELLS;
 /// hub's plaza holds it (INFERRED: a per-cell protection).
 pub const PROTECTED_CELL_BIT: u32 = 0x4000_0000;
 
+/// Wire bit 29 of a cell's data word: the cell gives no item when it breaks. The client's drop
+/// stops at it and throws no cube (FACT, `FUN_140584cd0`, stored bit 0; world.md section 2.1 for
+/// the bit order), and the official server gives nothing (OBSERVED, docs/research/drops.md).
+pub const NO_ITEM_CELL_BIT: u32 = 0x2000_0000;
+
+/// The kinds whose every cell in the official worlds carries [`NO_ITEM_CELL_BIT`] (OBSERVED,
+/// docs/research/drops.md section 1): prefabs (4), signs (7), 10, 11, glass (18), structures and
+/// the plaza (23), 29, hard dirt and stone (50, 51), tiled, glowing and glowing glass (54 to 56),
+/// the prefab decoration (59), 76, gold (79), 82, 92, the LED (94), 105, the monorail (121), the
+/// traps (150 to 156, 158), 174 and the matchmaker (177). Dirt, grass, stone, sand, the trees'
+/// kind 21, ore and plants are none of them.
+pub const MARKED_KINDS: [u16; 30] = [
+    4, 7, 10, 11, 18, 23, 29, 50, 51, 54, 55, 56, 59, 76, 79, 82, 92, 94, 105, 121, 150, 151, 152,
+    153, 154, 155, 156, 158, 174, 177,
+];
+
+/// A generated cell as the official worlds hold one of its kind: with [`NO_ITEM_CELL_BIT`] when
+/// its kind is one of [`MARKED_KINDS`], as it is otherwise.
+#[must_use]
+pub fn marked_cell(cell: Cell) -> Cell {
+    if MARKED_KINDS.contains(&cell.kind) {
+        Cell {
+            data: cell.data | NO_ITEM_CELL_BIT,
+            ..cell
+        }
+    } else {
+        cell
+    }
+}
+
 /// The block kind of the hub's plaza: hardness 500, above the block tool's power of 300 (FACT,
 /// mining.md section 2.1).
 pub const HARD_PLAZA_KIND: u16 = 23;
@@ -1850,6 +1880,15 @@ impl ColumnTerrain {
         self.inner.cell_at(pos)
     }
 
+    /// The cell the client holds at `pos` in the open variant when `open`, as
+    /// [`ColumnTerrain::encode_column`] sends it: [`ColumnTerrain::cell_at`], opened
+    /// ([`open_cell`]) in a column the model holds; generated ground is the same in both.
+    pub fn shown_cell(&self, pos: BlockPos, open: bool) -> Option<Cell> {
+        let cell = self.inner.cell_at(pos)?;
+        let opens = open && self.inner.generated_at(pos.x, pos.z).is_none();
+        Some(if opens { open_cell(cell) } else { cell })
+    }
+
     /// The map column at `origin` as the client is sent it: its cells opened when `open` and the
     /// cells of `baked` (column index and cell, sorted by index: the world's edits there) over
     /// them ([`ColumnData::to_kiwi`]), with its owner, field 4, and field 5 as captured, or in the
@@ -1858,8 +1897,8 @@ impl ColumnTerrain {
     /// either way. The blob is kept, one per origin, variant and whether `baked` holds a cell,
     /// while `baked` stays the same; the flat column's is one for every origin. A column of
     /// generated ground is made only when its blob is not kept, and has one blob for both
-    /// variants: opening changes none of its cells (it holds no wire bit 30 and no kind 23,
-    /// [`crate::worldgen::MATERIAL_BITS`]), and baked cells take no variant.
+    /// variants: the switch opens the official columns, not troved's ground, whose dungeon walls
+    /// stay kind 23 (ours, [`ColumnTerrain::shown_cell`]), and baked cells take no variant.
     ///
     /// # Errors
     ///
@@ -3089,7 +3128,7 @@ mod tests {
         assert!(
             terrain
                 .profile_id()
-                .contains(" beyond=adventure/7 tier=3 seed=77 recipe=3 decor="),
+                .contains(" beyond=adventure/8 tier=3 seed=77 recipe=3 decor="),
             "{}",
             terrain.profile_id()
         );

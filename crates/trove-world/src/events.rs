@@ -664,8 +664,8 @@ pub enum WorldEvent {
     /// What the player collected lately, for its "+n" notice: each item's name key and how many,
     /// at most tuning.yaml's `loot.notice_items`.
     LootNoticed {
-        /// Name key and count, in the order they came.
-        items: Vec<(String, u32)>,
+        /// Name key, count and whether it went to the build bag, in the order they came.
+        items: Vec<(String, u32, bool)>,
     },
     /// A player's active class's gear changed ([`crate::gear`]): an equip, an unequip, or a change
     /// of its class inventory's slots of the class. To the player, every slot that changed; to

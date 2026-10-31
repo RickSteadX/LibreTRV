@@ -171,7 +171,7 @@ pub(super) async fn serve(
             }
             () = shared.shutdown.cancelled() => break,
             () = cancelled(fell_behind.as_ref()) => {
-                info!("the client fell too far behind on map data; closing its map-data connection");
+                info!("the client stopped reading map data; closing its map-data connection");
                 break;
             }
             frame = next_frame(&mut inbox) => match frame {

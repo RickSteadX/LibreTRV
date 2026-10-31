@@ -97,7 +97,7 @@ fn adventure_ground_is_deterministic() {
     // Bare ground: the digest of no decoration, FNV-1a's start.
     assert_eq!(
         a.profile(),
-        "adventure/7 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
+        "adventure/8 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
     );
     assert_ne!(a.profile(), ground(4, 77).profile());
 }
@@ -1285,7 +1285,7 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
             0,
             "the boss stands in the room's air"
         );
-        assert_eq!(g.cell(at[0], at[1] - 1, at[2]).kind, 21, "on its floor");
+        assert_eq!(g.cell(at[0], at[1] - 1, at[2]).kind, 23, "on its floor");
         assert_eq!(g.cell(at[0], at[1] - 2, at[2]), CAVE_AIR, "over the carve");
     }
     // The same ground places the same dungeons; a ground without kits has none, and its
@@ -1306,4 +1306,81 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
     let _ = hex;
     let ([x0, z0], _) = dungeon.extent();
     assert_eq!(bare.height(x0 - 40, z0 - 40), g.height(x0 - 40, z0 - 40));
+}
+
+/// Trees of a made-up blueprint under every name the biomes grow: a trunk of kind 21, five
+/// voxels high, under a glass voxel.
+fn glass_topped_trees() -> Arc<Decorations> {
+    use trove_content::blueprint::{Colour, Voxel};
+    let voxel = |y, block_type| Voxel {
+        pos: [0, y, 0],
+        block_type,
+        colour: Colour {
+            r: 0x50,
+            g: 0x30,
+            b: 0x10,
+        },
+        flags: 0,
+    };
+    let blueprint = trove_content::Blueprint {
+        version: 5,
+        origin: Some([0, 0, 0]),
+        bounds: None,
+        voxels: (0..5).map(|y| voxel(y, 21)).chain([voxel(5, 18)]).collect(),
+        entities: Vec::new(),
+    };
+    let names = Biome::ALL
+        .iter()
+        .flat_map(|biome| biome.growth().kinds.iter().map(|&(name, _)| name));
+    Arc::new(Decorations::new(
+        names.map(|name| Decoration::from_blueprint(name, &blueprint)),
+    ))
+}
+
+#[test]
+fn a_dungeon_wall_reaches_the_client_with_the_no_item_bit_and_a_leaf_does_not() {
+    use crate::block::{BlockCatalog, BlockKey};
+    use crate::columns::{ColumnSet, ColumnTerrain, NO_ITEM_CELL_BIT};
+    use crate::geom::BlockPos;
+    use trove_content::kiwi::{self, KiwiColumn};
+    let g = ground(3, 77)
+        .with_decorations(glass_topped_trees())
+        .with_dungeons(made_up_kits());
+    let catalog = BlockCatalog::from_keys([BlockKey::path("placeable/block/color/b")]).unwrap();
+    let set = ColumnSet::adventure(g.clone(), []).unwrap();
+    let terrain = ColumnTerrain::from_set(set, &catalog, g.spawn_column()).unwrap();
+    // The cell the client is sent at a position, the same with the protection switch on and off,
+    // and the world's own cell there each time.
+    let sent = |[x, y, z]: [i32; 3]| {
+        let origin = column_origin(x, z);
+        let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+        let [protected, open] = [false, true].map(|open| {
+            let blob = terrain.encode_column(origin, open, &[]).unwrap().column;
+            let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
+            let cell = column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
+            let pos = BlockPos::new(x, y, z);
+            assert_eq!(terrain.shown_cell(pos, open), Some(cell), "{pos:?}");
+            cell
+        });
+        assert_eq!(protected, open);
+        protected
+    };
+    let marked = |cell: Cell| cell.data & NO_ITEM_CELL_BIT != 0;
+    // A dungeon's wall: a structure, kind 23, with the bit and the kit's colour.
+    let (_, dungeon) = &g.mapped_dungeons()[0];
+    let ([x0, z0], _) = dungeon.extent();
+    let wall = sent([x0, dungeon.floor() + 2, z0]);
+    assert_eq!((wall.kind, wall.data & 0x00FF_FFFF), (23, 0x70_8090));
+    assert!(marked(wall));
+    // A tree's kind-21 trunk is clear, its glass marked.
+    let [x, y, z] = g
+        .decorations_in([-1_200, -1_200], [1_200, 1_200])
+        .into_iter()
+        .map(|placed| placed.origin)
+        .find(|&[x, _, z]| g.dungeons_covering(x, z, 0).is_empty())
+        .expect("a tree");
+    let leaf = sent([x, y + 1, z]);
+    assert_eq!((leaf.kind, marked(leaf)), (21, false));
+    let glass = sent([x, y + 5, z]);
+    assert_eq!((glass.kind, marked(glass)), (18, true));
 }

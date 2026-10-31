@@ -215,6 +215,9 @@ pub(crate) struct Player {
     /// Its velocity, as its last move gave it ([`crate::Registry::move_player`]): its ally
     /// matches its speed ([`crate::allies`]).
     pub(crate) velocity: [f32; 3],
+    /// When its last move arrived, when the host said ([`crate::Registry::move_player_at`]): a
+    /// throw carries its feet on from there (`crate::ability_entities`).
+    pub(crate) moved_at: Option<Instant>,
     /// When its health next comes back ([`Health::regen_at`]); its vitals are its entity's.
     pub(crate) regen_at: Option<Instant>,
     /// Whether it receives map columns ([`crate::PlayerSeed::columns`]).
@@ -785,10 +788,9 @@ impl Instance {
     }
 
     /// The cell the client is shown at `pos`. Where the world shows its generated terrain and the
-    /// terrain is made of map columns, that is the columns' own cell ([`ColumnTerrain::cell_at`]),
-    /// opened when `open` (the open variant of the protection switch,
-    /// [`crate::columns::open_cell`]); elsewhere the cell of the block the world holds there
-    /// ([`block_cell`]), air outside the world's bounds.
+    /// terrain is made of map columns, that is the columns' own cell in the open variant of the
+    /// protection switch when `open` ([`ColumnTerrain::shown_cell`]); elsewhere the cell of the
+    /// block the world holds there ([`block_cell`]), air outside the world's bounds.
     /// `None` for a block without a material. A column the world sends ([`Instance::column`])
     /// holds the same cells.
     pub fn cell_at(&self, pos: BlockPos, open: bool) -> Option<Cell> {
@@ -876,7 +878,7 @@ impl Instance {
     }
 
     /// Whether the open variant of the map columns is in force: the protection switch is off.
-    fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         !self.world.protection
     }
 
@@ -1045,6 +1047,7 @@ impl Instance {
             position: self.generator.spawn(),
             rotation: Rotation::default(),
             velocity: [0.0; 3],
+            moved_at: None,
             regen_at: arrival.health.regen_at,
             columns: arrival.columns,
             death: arrival.death,
@@ -1160,6 +1163,7 @@ impl Instance {
         position: Position,
         rotation: Rotation,
         velocity: [f32; 3],
+        moved_at: Option<Instant>,
     ) -> Result<Vec<Outgoing>, WorldError> {
         let world = self.world.id;
         let valid = position.is_finite()
@@ -1180,6 +1184,7 @@ impl Instance {
         } else {
             [0.0; 3]
         };
+        mover.moved_at = moved_at;
         let entity = mover.entity;
         let account = mover.account;
         let moved = WorldEvent::PlayerMoved {
@@ -1510,7 +1515,7 @@ impl Instance {
         Ok(object.id)
     }
 
-    /// The refusal of an object operation at `pos`, with the block there.
+    /// The refusal of an object operation or a placement at `pos`, with the block there.
     pub(crate) fn object_rejection(&self, pos: BlockPos, reason: RejectReason) -> WorldError {
         WorldError::EditRejected(EditRejection {
             pos,
@@ -2792,6 +2797,9 @@ impl Instance {
         player.regen_at = None;
         *vitals = Vitals::full(vitals.max);
         player.position = spawn;
+        // It stands at the spawn: a throw there carries nothing of its last run.
+        player.velocity = [0.0; 3];
+        player.moved_at = None;
         let event = WorldEvent::PlayerRespawned {
             entity: player.entity,
             health: vitals.max,

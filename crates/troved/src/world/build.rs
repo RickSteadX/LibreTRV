@@ -28,8 +28,9 @@
 //! docs/research/s9-map-columns.md section 14). Until capture D5 shows
 //! the official pick-up request, the block tool picks an object up: `DamageBlocks` on its cell
 //! wears it like a block and takes it at tuning.yaml's `wear.object_max_health`,
-//! `ConfirmBlockDestruction` at once, for its owner or an admin only. No inventory delta follows
-//! either way (D5).
+//! `ConfirmBlockDestruction` at once, for its owner or an admin only. A placement takes the held
+//! item from the build bag, block or object, and is refused when the bag holds none; the owner's
+//! pick-up gives it back (docs/research/drops.md).
 //!
 //! # Blocks as map cells
 //!
@@ -132,11 +133,12 @@ pub(crate) fn hit_damage(stat14: f32) -> u32 {
 }
 
 /// Most stored edits sent to a player when it enters a world (nearest first): one full blueprint
-/// stamp ([`super::stamp::MAX_STAMP_VOXELS`]); ours. They share frames ([`frames`]), about 0.6 MB
-/// for the most, under a third of the map-data outbox ([`super::host::MAP_OUTBOX_BYTES`]).
+/// stamp ([`super::stamp::MAX_STAMP_VOXELS`]); ours. They share frames ([`MAP_FRAME_BYTES`]),
+/// about 0.6 MB for the most, under a third of the map-data outbox
+/// ([`super::host::MAP_OUTBOX_BYTES`]).
 pub(crate) const MAX_ENTRY_EDITS: usize = super::stamp::MAX_STAMP_VOXELS;
 
-/// Most bytes of block changes that share one map-data frame ([`frames`]); ours. The official
+/// Most bytes of the messages that share one frame (`super::host::Lane`); ours. The official
 /// server batched its map data except the columns (OBSERVED, docs/research/s1-capture-results.md
 /// section 5; docs/research/wire-decode-connection-world.md section 9).
 pub(crate) const MAP_FRAME_BYTES: usize = 64 * 1024;
@@ -284,27 +286,6 @@ pub(crate) fn block_changes(cells: impl IntoIterator<Item = ([i32; 3], Cell)>) -
         .collect()
 }
 
-/// `messages` in order, in frames of at most [`MAP_FRAME_BYTES`] encoded bytes each (a larger
-/// message alone in its own).
-pub(crate) fn frames(messages: Vec<RawMessage>) -> Vec<Vec<RawMessage>> {
-    let mut frames: Vec<Vec<RawMessage>> = Vec::new();
-    let mut bytes = 0;
-    for message in messages {
-        let len = message.encoded_len();
-        match frames.last_mut() {
-            Some(frame) if bytes + len <= MAP_FRAME_BYTES => {
-                frame.push(message);
-                bytes += len;
-            }
-            _ => {
-                frames.push(vec![message]);
-                bytes = len;
-            }
-        }
-    }
-    frames
-}
-
 /// Whether the centre of the block at `pos` lies within [`BUILD_REACH`] of `at`.
 pub(crate) fn within_reach(at: [f32; 3], pos: [i32; 3]) -> bool {
     within(at, pos, BUILD_REACH)
@@ -423,38 +404,6 @@ mod tests {
                 .data_high,
             Some(vec![1, 1])
         );
-    }
-
-    #[test]
-    fn changes_share_frames_up_to_the_budget_in_order() {
-        let cell = Cell {
-            kind: 21,
-            data: 0x00FF_0000,
-            light: 0,
-        };
-        // Ten half-full chunks of 2,048 cells each: one change apiece, about 18 KB each.
-        let cells = (0..10).flat_map(|chunk| {
-            (0..2048).map(move |i| ([chunk * 16 + i % 16, i / 256, i / 16 % 16], cell))
-        });
-        let changes = block_changes(cells);
-        assert_eq!(changes.len(), 10);
-        let sizes: Vec<usize> = changes.iter().map(RawMessage::encoded_len).collect();
-        assert!(
-            sizes
-                .iter()
-                .all(|&size| size > 4096 && size < MAP_FRAME_BYTES)
-        );
-        let order: Vec<RawMessage> = changes.clone();
-        let framed = frames(changes);
-        assert!(framed.len() > 1 && framed.len() < 10, "{}", framed.len());
-        for frame in &framed {
-            let bytes: usize = frame.iter().map(RawMessage::encoded_len).sum();
-            assert!(bytes <= MAP_FRAME_BYTES);
-        }
-        assert_eq!(framed.concat(), order, "nothing lost or reordered");
-        // One message alone fills one frame, whatever its size; none gives none.
-        assert_eq!(frames(order[..1].to_vec()).len(), 1);
-        assert!(frames(Vec::new()).is_empty());
     }
 
     #[test]

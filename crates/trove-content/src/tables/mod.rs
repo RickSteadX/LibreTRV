@@ -24,6 +24,7 @@ mod melee;
 mod palette;
 mod power_rank;
 mod swing;
+mod throw_points;
 
 pub use abilities::{
     AbilityUse, AbilityUses, FINDER_CLASSES, IGNORED, INLINE_EFFECT_CLASSES, ITEM_COMPONENTS,
@@ -76,3 +77,6 @@ pub use palette::{
 };
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
 pub use swing::{MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle, SwingPath, SwingSample, Swings};
+pub use throw_points::{
+    DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,
+};

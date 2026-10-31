@@ -127,18 +127,20 @@ pub fn loot_cube_collected(cube: u64, collector: u64, flight: f32) -> RawMessage
 }
 
 /// `OnQueuedText {0: own, 1: (string text), 4: 84}`: the client's "+n" notice of `items`, each
-/// an item's name key and how many. The text is an object whose field 0 is a vector of entries
-/// `{0: 0, 1: name key, 2: count, 3: 0.0, 4: 0, 5: "", 6: 0}` (OBSERVED, every notice of the
-/// first adventure world of 2026-10-26: field 1 the item's name key, which the item prefab's
-/// 0x62 field 1 holds, FACT; field 2 the count, summed over the item's cubes of the notice).
+/// an item's name key, how many and whether it went to the build bag. The text is an object whose
+/// field 0 is a vector of entries `{0: 1 for the build bag, else 0, 1: name key, 2: count, 3: 0.0,
+/// 4: 0, 5: "", 6: 0}` (OBSERVED, every notice of the first adventure world of 2026-10-26: field 1
+/// the item's name key, which the item prefab's 0x62 field 1 holds, FACT; field 2 the count,
+/// summed over the item's cubes of the notice; field 0 1 for each primal block credited in four
+/// goldens, docs/research/drops.md).
 #[must_use]
-pub fn queued_text(own: u64, items: &[(String, u32)]) -> RawMessage {
+pub fn queued_text(own: u64, items: &[(String, u32, bool)]) -> RawMessage {
     let entries = items
         .iter()
-        .map(|(name_key, count)| {
+        .map(|(name_key, count, block)| {
             Value::Object(Object {
                 fields: vec![
-                    field(0, int(0)),
+                    field(0, int(i64::from(*block))),
                     field(1, Value::Bytes(name_key.as_bytes())),
                     field(2, int(i64::from(*count))),
                     field(3, Value::Fixed32(0.0f32.to_bits())),
@@ -275,8 +277,8 @@ mod tests {
         let notice = queued_text(
             41,
             &[
-                ("$prefabs_item_zq_one_item_name".to_owned(), 1),
-                ("$prefabs_item_zq_two_item_name".to_owned(), 4),
+                ("$prefabs_item_zq_one_item_name".to_owned(), 1, false),
+                ("$prefabs_placeable_zq_two_item_name".to_owned(), 4, true),
             ],
         );
         let event =
@@ -294,7 +296,7 @@ mod tests {
         let Some(Value::Vector { items, .. }) = doc.sections[0].get(0) else {
             panic!("a vector");
         };
-        let entries: Vec<(String, u64)> = items
+        let entries: Vec<(u64, String, u64)> = items
             .iter()
             .map(|item| {
                 let Value::Object(entry) = item else {
@@ -302,10 +304,13 @@ mod tests {
                 };
                 let numbers: Vec<u64> = entry.fields.iter().map(|f| f.number).collect();
                 assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6]);
-                let Some(Value::Varint(count)) = entry.get(2) else {
-                    panic!("a count");
+                let (Some(Value::Varint(block)), Some(Value::Varint(count))) =
+                    (entry.get(0), entry.get(2))
+                else {
+                    panic!("a flag and a count");
                 };
                 (
+                    block / 2,
                     entry.get(1).and_then(Value::as_str).unwrap().to_owned(),
                     count / 2,
                 )
@@ -314,8 +319,8 @@ mod tests {
         assert_eq!(
             entries,
             [
-                ("$prefabs_item_zq_one_item_name".to_owned(), 1),
-                ("$prefabs_item_zq_two_item_name".to_owned(), 4)
+                (0, "$prefabs_item_zq_one_item_name".to_owned(), 1),
+                (1, "$prefabs_placeable_zq_two_item_name".to_owned(), 4)
             ]
         );
     }

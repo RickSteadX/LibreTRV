@@ -70,7 +70,9 @@
 //! connection sends before the player joins, holds none of the world's stored edits, so a player
 //! entering gets them after it, nearest first, at most [`build::MAX_ENTRY_EDITS`]; a column the
 //! host sends later carries the edits inside it ([`trove_world::Instance::column`]). Block changes
-//! share map-data frames up to [`build::MAP_FRAME_BYTES`] ([`build::frames`]).
+//! share map-data frames up to [`build::MAP_FRAME_BYTES`], joined by the player's lane ([`Lane`]),
+//! and so do the hits and changes of one engine pass, a regrowth tick's among them
+//! ([`WorldHost::route_engine`]).
 //!
 //! # Placed objects
 //!
@@ -88,9 +90,9 @@
 //! that drew the item's block there when it placed it (the client's building tool writes the cell
 //! itself). Until capture D5 shows the official pick-up, the block tool picks an object up on its
 //! cell, for its owner or an admin (`admin.chat_accounts`; audited as the server naming the
-//! account), and an admin's `!pickup` takes the nearest within reach ([`WorldHost::pickup`]). The
-//! inventory is neither debited on a placement nor credited on a pick-up: the delta's form is
-//! unknown (D5).
+//! account), and an admin's `!pickup` takes the nearest within reach ([`WorldHost::pickup`]). A
+//! placement takes the item from the build bag and the owner's pick-up gives it back, as a cube
+//! of troved's (docs/research/drops.md); an admin's removal gives nothing.
 //!
 //! # Mobs alive, and combat
 //!
@@ -172,7 +174,8 @@ use encode::Via;
 pub(crate) use encode::class_switch_update;
 pub(crate) use mapdata::MapStream;
 pub(crate) use outbox::{
-    Delivery, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Pushed, map_outbox, outbox,
+    Delivery, Lane, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Pushed, map_outbox,
+    outbox,
 };
 pub(crate) use progress::{
     MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal, STAFF_PRIVILEGE,
@@ -206,6 +209,8 @@ pub(crate) struct Tick {
     position: Position,
     /// The client's velocity, if plausible ([`MAX_SPEED`]).
     velocity: Option<[f32; 3]>,
+    /// When its `MovementUpdate` arrived.
+    arrived: Instant,
     _slot: TickSlot,
 }
 
@@ -234,6 +239,7 @@ impl TickGate {
             session,
             position: Position::new(x, y, z),
             velocity: plausible_velocity(update.velocity),
+            arrived: Instant::now(),
             _slot: TickSlot(Arc::clone(&self.0)),
         })
     }
@@ -494,8 +500,9 @@ const ATTACK_SPEED: usize = 15;
 struct Member {
     account: AccountId,
     entity: EntityId,
-    outbox: Outbox,
-    /// Movement messages and action relays dropped because this player's outbox was full.
+    /// Its world connection's outbox.
+    world: Lane,
+    /// How often its lossy messages were dropped because its client stopped reading.
     dropped: u64,
     seat: Seat,
     /// The yaw its last movement update carried (`f32` bits), so a turn goes out once.
@@ -508,7 +515,7 @@ struct Member {
     /// velocities told since ([`MAX_DRIFT`]).
     carried: Option<([f32; 3], Instant)>,
     /// Its map-data connection's outbox, `None` for a puppet.
-    map: Option<Outbox>,
+    map: Option<Lane>,
     /// When it joined: map streaming holds its columns for a while after ([`StreamPacing`]).
     joined: Instant,
     /// When map streaming last sent it columns ([`StreamPacing::period`]).
@@ -559,6 +566,36 @@ struct Member {
     told: encode::Told,
 }
 
+/// The connections a [`Member`]'s lanes feed, as its logs name them ([`Member::note`]).
+const WORLD: &str = "world";
+const MAP_DATA: &str = "map-data";
+
+impl Member {
+    /// Counts and logs what a send to its `connection`'s lane did ([`Lane::send`]).
+    fn note(&mut self, connection: &'static str, pushed: Pushed) {
+        match pushed {
+            Pushed::Queued => {}
+            Pushed::Dropped => {
+                self.dropped += 1;
+                if self.dropped.is_power_of_two() {
+                    debug!(
+                        account = %self.account,
+                        connection,
+                        dropped = self.dropped,
+                        "the client reads too slowly; lossy messages waiting for it dropped"
+                    );
+                }
+            }
+            Pushed::FellBehind => info!(
+                account = %self.account,
+                connection,
+                "the client stopped reading (what waits for it is full); that connection closes"
+            ),
+            Pushed::Gone => trace!(account = %self.account, connection, "outbox closed"),
+        }
+    }
+}
+
 /// A kill's experience for its killer's own client, as trove-world's `ExperienceGained` gives it
 /// ([`WorldHost::route_with_progress`]).
 struct Gain {
@@ -607,6 +644,18 @@ pub(crate) struct WorldHost {
     /// How map streaming paces the columns past a player's entry ([`StreamPacing::OFFICIAL`];
     /// troved's tests stream at once).
     stream_pacing: StreamPacing,
+    /// The messages of the engine pass under way, by player, which go out at its end
+    /// ([`WorldHost::route_engine`]); `None` outside one.
+    pass: Option<BTreeMap<SessionId, Pass>>,
+}
+
+/// One player's messages of an engine pass: its world events, its block hits and regrowth, which
+/// go lossy, and its block changes, which go reliably.
+#[derive(Default)]
+struct Pass {
+    world: Vec<(RawMessage, Delivery)>,
+    damage: Vec<RawMessage>,
+    changes: Vec<RawMessage>,
 }
 
 /// Which equip request a player sent ([`WorldHost::equip_request`]).
@@ -912,6 +961,7 @@ impl WorldHost {
             admins: HashSet::new(),
             transform_period: TRANSFORM_PERIOD,
             stream_pacing: StreamPacing::OFFICIAL,
+            pass: None,
         };
         for world in tier_worlds {
             host.warm_adventure(world);
@@ -1085,14 +1135,14 @@ impl WorldHost {
             Member {
                 account: join.account,
                 entity: join.entity,
-                outbox: join.outbox,
+                world: Lane::new(join.outbox),
                 dropped: 0,
                 seat: join.seat,
                 told_yaw: None,
                 told_velocity: None,
                 transform_at: None,
                 carried: None,
-                map: join.map,
+                map: join.map.map(Lane::new),
                 joined: Instant::now(),
                 streamed_at: None,
                 embedded: join.embedded,
@@ -1644,7 +1694,7 @@ impl WorldHost {
                 account = %member.account,
                 dropped = member.dropped,
                 "movement updates or action relays for this player were dropped because its \
-                 outbox was full"
+                 client stopped reading"
             );
         }
     }
@@ -1655,6 +1705,7 @@ impl WorldHost {
             session,
             position,
             velocity,
+            arrived,
             _slot,
         } = tick;
         let Some(mover) = self.members.get(&session).map(|member| member.entity) else {
@@ -1663,11 +1714,12 @@ impl WorldHost {
         // MovementUpdate carries no facing (s1-gameplay-messages section 3.1): the one
         // `SetInput` gave ([`WorldHost::face`]).
         let rotation = self.current_rotation(session).unwrap_or_default();
-        let events = match self.registry.move_player(
+        let events = match self.registry.move_player_at(
             session,
             position,
             rotation,
             velocity.unwrap_or_default(),
+            arrived,
         ) {
             Ok(events) => events,
             Err(error) => {
@@ -2295,8 +2347,11 @@ impl WorldHost {
     /// [`Strike`]s, and regrows worn blocks. Its events go out as the encode table says
     /// ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a lost stop
     /// would leave it walking on in that client), the positions on the way may be. A block a
-    /// bullet or a blast wore out goes after them ([`WorldHost::route_engine`]).
+    /// bullet or a blast wore out goes after them ([`WorldHost::route_engine`]). Last, what waits
+    /// for each player's outboxes goes as they drain ([`Lane::flush`]).
     pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
+        // A pass a panic left open goes out now, late rather than lost (`WorldHost::end_pass`).
+        self.end_pass();
         let mut sessions: Vec<SessionId> = self.members.keys().copied().collect();
         sessions.sort_unstable();
         for session in sessions {
@@ -2304,6 +2359,14 @@ impl WorldHost {
         }
         let events = self.registry.tick(now);
         self.route_engine(store, events, now);
+        for member in self.members.values_mut() {
+            let pushed = member.world.flush();
+            member.note(WORLD, pushed);
+            if let Some(map) = &mut member.map {
+                let pushed = map.flush();
+                member.note(MAP_DATA, pushed);
+            }
+        }
     }
 
     /// The ability inputs waiting in `session`'s player's inbox, handed to trove-world in their
@@ -2413,8 +2476,12 @@ impl WorldHost {
     /// Routes the engine's `events` ([`WorldHost::route_with_progress`]), then takes away each
     /// block its bullets and blasts wore out ([`WorldEvent::BlockWornOut`]) as an attack's
     /// ([`WorldHost::take_worn`]): once per block of a world, for a hitter still in one, each
-    /// hitter's blocks together.
+    /// hitter's blocks together. Each player's world events of the pass go in one world frame,
+    /// and its map messages in one map-data frame ([`WorldHost::end_pass`]).
     fn route_engine(&mut self, store: &mut Store, events: Vec<Outgoing>, now: Instant) {
+        // Passes never nest: one still open is one a panic left, which goes out now.
+        self.end_pass();
+        self.pass = Some(BTreeMap::new());
         let (worn, events): (Vec<Outgoing>, Vec<Outgoing>) = events
             .into_iter()
             .partition(|outgoing| matches!(outgoing.event, WorldEvent::BlockWornOut { .. }));
@@ -2435,6 +2502,26 @@ impl WorldHost {
         }
         for ((world, session), worn) in by_hitter {
             self.take_worn(world, session, &worn, now);
+        }
+        self.end_pass();
+    }
+
+    /// Closes the engine pass under way ([`WorldHost::route_engine`]): each player's world events
+    /// go out in order, and its map messages with the hits and regrowth first, then the block
+    /// changes, reliable when it holds a change, as the official server sent a blast's (OBSERVED:
+    /// docs/research/strikes.md section 4), each joined in frames by its lane ([`Lane::send`]);
+    /// nothing outside a pass. The store's actor catches a panic inside one, so a pass may be left
+    /// open until the next pass or tick closes it.
+    fn end_pass(&mut self) {
+        for (session, pass) in self.pass.take().unwrap_or_default() {
+            if !pass.world.is_empty() {
+                self.deliver(session, pass.world);
+            }
+            if !pass.damage.is_empty() || !pass.changes.is_empty() {
+                let damage = pass.damage.into_iter().map(|m| (m, Delivery::Lossy));
+                let changes = pass.changes.into_iter().map(|m| (m, Delivery::Reliable));
+                self.push_map(session, damage.chain(changes).collect());
+            }
         }
     }
 
@@ -3200,7 +3287,7 @@ impl WorldHost {
                     .is_some_and(|instance| instance.block_at(build::block_pos(pos)).is_air());
                 match block {
                     Some(block) if free && build::within_reach(at, pos) => {
-                        self.place_block(world, session, pos, block);
+                        self.place_block(world, session, pos, block, &item);
                     }
                     _ => {
                         debug!(
@@ -3223,7 +3310,7 @@ impl WorldHost {
                     debug!(session = %session, "block removal out of reach; the editor gets it back");
                     self.show_cells(&[session], world, &[pos]);
                 } else if self.object_at(world, pos).is_some() {
-                    self.break_object(store, world, session, pos);
+                    self.break_object(store, world, session, pos, now);
                 } else {
                     self.take_block(world, session, pos, now);
                 }
@@ -3275,7 +3362,7 @@ impl WorldHost {
             Ok(hits) => {
                 self.route(hits.events, None);
                 for pos in hits.worn_out {
-                    self.break_object(store, world, session, pos.to_array());
+                    self.break_object(store, world, session, pos.to_array(), now);
                 }
             }
             Err(error) => debug!(session = %session, %error, "the block tool's hits not taken"),
@@ -3288,7 +3375,7 @@ impl WorldHost {
     /// [`BaseStats::of`]): a swing the blocks before the player, a class ability those
     /// around it, a shot the first block on its line. Every player of the world is shown the
     /// hits, and what they wear out goes as the block tool takes a block away
-    /// ([`WorldHost::take_block`]), its block item to the player. An ability troved knows no
+    /// ([`WorldHost::take_block`]), its item to the player's bag. An ability troved knows no
     /// attack of, or one that does nothing to blocks, hits none.
     pub(crate) fn attack_blocks(
         &mut self,
@@ -3504,8 +3591,9 @@ impl WorldHost {
                     "an attack's hits on blocks"
                 );
                 self.route(hits.events, None);
-                for pos in hits.worn_out {
-                    self.take_worn(world, session, &[(pos, tool)], now);
+                let worn: Vec<_> = hits.worn_out.into_iter().map(|pos| (pos, tool)).collect();
+                if !worn.is_empty() {
+                    self.take_worn(world, session, &worn, now);
                 }
             }
             Err(error) => {
@@ -3515,9 +3603,10 @@ impl WorldHost {
     }
 
     /// The blocks `worn` that an attack, a mount, a bullet or a blast wore out, each with its
-    /// tool, go (module docs): each trove-world's edit to air with what the block gives
-    /// ([`Registry::break_block`]); every player learns of the changes through their events, and
-    /// the hitter gets the cells as the world now holds them, in one show.
+    /// tool, go (module docs): trove-world's edits to air, then what they give, the build bag's
+    /// items in one change ([`Registry::break_blocks`]); every player learns of the changes
+    /// through their events, and the hitter gets the cells as the world now holds them, in one
+    /// show.
     fn take_worn(
         &mut self,
         world: WorldId,
@@ -3525,15 +3614,20 @@ impl WorldHost {
         worn: &[(BlockPos, BlockTool)],
         now: Instant,
     ) {
-        for &(pos, tool) in worn {
-            let taken = self.registry.break_block(session, pos, tool, now);
-            debug!(
-                session = %session,
-                power = tool.power,
-                gone = taken.as_ref().is_ok_and(|applied| applied.change.is_some()),
-                "a block worn out by an attack, a mount, a bullet or a blast"
-            );
-            self.edit_done(session, taken);
+        match self.registry.break_blocks(session, worn, now) {
+            Ok(broken) => {
+                for (taken, (_, tool)) in broken.taken.into_iter().zip(worn) {
+                    debug!(
+                        session = %session,
+                        power = tool.power,
+                        gone = taken.as_ref().is_ok_and(|applied| applied.change.is_some()),
+                        "a block worn out by an attack, a mount, a bullet or a blast"
+                    );
+                    self.edit_done(session, taken);
+                }
+                self.route(broken.events, None);
+            }
+            Err(error) => debug!(session = %session, %error, "worn-out blocks not taken"),
         }
         let cells: Vec<[i32; 3]> = worn.iter().map(|(pos, _)| pos.to_array()).collect();
         self.show_cells(&[session], world, &cells);
@@ -3547,9 +3641,9 @@ impl WorldHost {
     }
 
     /// A held item's object placed on `pos` ([`BuildRequest::PlaceObject`]): spawned from the prefab
-    /// the item names, through trove-world's guard; every player of the world is shown it (route).
-    /// A refused one gives the placer the cell back, as a refused block does. The inventory is not
-    /// debited (module docs).
+    /// the item names, through trove-world's guard, one of the item taken from the build bag
+    /// ([`Registry::place_held_object`]); every player of the world is shown it (route). A refused
+    /// one gives the placer the cell back, as a refused block does.
     #[allow(clippy::too_many_arguments)]
     fn place_object(
         &mut self,
@@ -3561,14 +3655,10 @@ impl WorldHost {
         item: &[u8],
         orientation: i64,
     ) {
-        let spawn = std::str::from_utf8(item).ok().and_then(|item| {
-            self.registry
-                .content()
-                .objects
-                .item(item)
-                .map(|object| object.spawn.clone())
-        });
-        let Some(spawn) = spawn else {
+        let object = std::str::from_utf8(item)
+            .ok()
+            .and_then(|item| self.registry.content().objects.item(item).cloned());
+        let Some(object) = object else {
             debug!(session = %session, "the held item places no object; the placer gets the cell back");
             self.show_cells(&[session], world, &[pos]);
             return;
@@ -3579,10 +3669,13 @@ impl WorldHost {
             return;
         }
         let rotation = build::quarter_turns(orientation);
-        match self
-            .registry
-            .place_object(store, session, &spawn, build::block_pos(pos), rotation)
-        {
+        match self.registry.place_held_object(
+            store,
+            session,
+            &object,
+            build::block_pos(pos),
+            rotation,
+        ) {
             Ok(placement) => {
                 self.registry.forget_wear(world, build::block_pos(pos));
                 debug!(session = %session, object = %placement.object.id, "object placed");
@@ -3602,15 +3695,17 @@ impl WorldHost {
         }
     }
 
-    /// The block tool broke the placed object on `pos` (module docs): its owner takes it away
-    /// (not audited); an admin takes anyone's, audited as the server naming the account. Anyone
-    /// else's break leaves it. No inventory delta follows (D5).
+    /// The block tool broke the placed object on `pos` at `now` (module docs): its owner takes it
+    /// away (not audited) and gets its item back ([`Registry::remove_object`]); an admin takes
+    /// anyone's, audited as the server naming the account, for nothing. Anyone else's break
+    /// leaves it.
     fn break_object(
         &mut self,
         store: &mut Store,
         world: WorldId,
         session: SessionId,
         pos: [i32; 3],
+        now: Instant,
     ) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -3622,7 +3717,7 @@ impl WorldHost {
         if object.owner == Some(account) {
             match self
                 .registry
-                .remove_object(store, session, build::block_pos(pos))
+                .remove_object(store, session, build::block_pos(pos), now)
             {
                 Ok(removal) => {
                     debug!(session = %session, object = %object.id, "object picked up by its owner");
@@ -3655,14 +3750,27 @@ impl WorldHost {
         }
     }
 
-    /// A block placed by a build request: trove-world's edit ([`Registry::edit_block`]), which ends
-    /// any wear of the cell when it changes it; the others learn of a change through its events
+    /// A block placed by a build request from the held item at `item`: trove-world's edit, which
+    /// takes one from the build bag ([`Registry::place_held_block`]) and ends any wear of the cell
+    /// when it changes it; the others learn of a change through its events
     /// ([`WorldHost::route`]), and the editor gets the cell as the world now holds it
     /// ([`WorldHost::edited`]).
-    fn place_block(&mut self, world: WorldId, session: SessionId, pos: [i32; 3], block: BlockId) {
-        let placed =
-            self.registry
-                .edit_block(session, build::block_pos(pos), Block::Palette(block));
+    fn place_block(
+        &mut self,
+        world: WorldId,
+        session: SessionId,
+        pos: [i32; 3],
+        block: BlockId,
+        item: &[u8],
+    ) {
+        // `block` came from this path, so it is UTF-8.
+        let item = String::from_utf8_lossy(item);
+        let placed = self.registry.place_held_block(
+            session,
+            build::block_pos(pos),
+            Block::Palette(block),
+            &item,
+        );
         if placed
             .as_ref()
             .is_ok_and(|applied| applied.change.is_some())
@@ -3881,60 +3989,51 @@ impl WorldHost {
         self.player_health
     }
 
+    /// Queues `frame` for `to`'s world connection; in an engine pass, holds its messages for the
+    /// pass's frame ([`WorldHost::route_engine`]).
     fn deliver_frame(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
+        let messages = frame.into_iter().map(|message| (message, delivery));
+        match &mut self.pass {
+            Some(pass) => pass.entry(to).or_default().world.extend(messages),
+            None => self.deliver(to, messages.collect()),
+        }
+    }
+
+    /// Hands `messages` to `to`'s world outbox now ([`Lane::send`]).
+    fn deliver(&mut self, to: SessionId, messages: Vec<(RawMessage, Delivery)>) {
         let Some(member) = self.members.get_mut(&to) else {
             trace!(session = %to, "event for a player no longer in a world");
             return;
         };
-        match member.outbox.push_frame(frame, delivery) {
-            Pushed::Queued => {}
-            Pushed::Dropped => {
-                member.dropped += 1;
-                if member.dropped.is_power_of_two() {
-                    debug!(
-                        account = %member.account,
-                        dropped = member.dropped,
-                        "outbox full; movement update or action relay dropped"
-                    );
-                }
-            }
-            Pushed::FellBehind => info!(
-                account = %member.account,
-                "the client fell too far behind (its outbox is full); its world connection closes"
-            ),
-            Pushed::Gone => trace!(session = %to, "outbox closed"),
+        let pushed = member.world.send(messages);
+        member.note(WORLD, pushed);
+    }
+
+    /// Queues `frame` for the map-data connection of `to`'s player, after the entry's map data;
+    /// in an engine pass, holds its messages for the pass's frame ([`WorldHost::route_engine`]).
+    /// Puppets have none, and a frame for them is dropped.
+    pub(crate) fn send_map(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
+        let Some(pass) = &mut self.pass else {
+            return self.push_map(to, frame.into_iter().map(|m| (m, delivery)).collect());
+        };
+        let held = pass.entry(to).or_default();
+        match delivery {
+            Delivery::Lossy => held.damage.extend(frame),
+            Delivery::Reliable => held.changes.extend(frame),
         }
     }
 
-    /// Queues `frame` for the map-data connection of `to`'s player, after the entry's map data.
-    /// Puppets have none, and a frame for them is dropped.
-    pub(crate) fn send_map(&mut self, to: SessionId, frame: Vec<RawMessage>, delivery: Delivery) {
+    /// Hands `messages` to `to`'s map-data outbox now ([`WorldHost::send_map`]).
+    fn push_map(&mut self, to: SessionId, messages: Vec<(RawMessage, Delivery)>) {
         let Some(member) = self.members.get_mut(&to) else {
             trace!(session = %to, "map data for a player no longer in a world");
             return;
         };
-        let Some(map) = &member.map else {
+        let Some(map) = &mut member.map else {
             return;
         };
-        match map.push_frame(frame, delivery) {
-            Pushed::Queued => {}
-            Pushed::Dropped => {
-                member.dropped += 1;
-                if member.dropped.is_power_of_two() {
-                    debug!(
-                        account = %member.account,
-                        dropped = member.dropped,
-                        "map-data outbox full; a map message dropped"
-                    );
-                }
-            }
-            Pushed::FellBehind => info!(
-                account = %member.account,
-                "the client fell too far behind on map data (its outbox is full); its map-data \
-                 connection closes"
-            ),
-            Pushed::Gone => trace!(session = %to, "map-data outbox closed"),
-        }
+        let pushed = map.send(messages);
+        member.note(MAP_DATA, pushed);
     }
 
     fn current_rotation(&self, session: SessionId) -> Option<Rotation> {

@@ -403,22 +403,19 @@ impl BlockCatalog {
         })
     }
 
-    /// The block a map cell of `kind` whose data word is `data` stands for: the entry whose
-    /// material has that block type and the same value (wire data bits 0 to 23, the inverse of
-    /// `crate::columns::material_cell`), else the first entry of that block type (ours: a
-    /// terrain variant no item has gives its type's first block). `None` for a type without
-    /// entries (air, plants, ores and other kinds no block item places).
+    /// The palette entry whose material is `block_type`, `flags` and `value` (its low 24 bits),
+    /// exactly: the client's mapping table, which holds the palette and none of the block items
+    /// beyond it (FACT, `FUN_1405AF770`; `crate::drops::block_item` tries its keys).
     #[must_use]
-    pub fn cell_block(&self, kind: u16, data: u32) -> Option<BlockId> {
-        let shades = self.by_type.get(&i64::from(kind))?;
-        let value = i64::from(data & 0x00FF_FFFF);
-        shades
+    pub fn palette_block(&self, block_type: i64, flags: i64, value: i64) -> Option<BlockId> {
+        self.by_type
+            .get(&block_type)?
             .iter()
             .find(|shade| {
-                self.material(shade.id)
-                    .is_some_and(|material| material.value & 0x00FF_FFFF == value)
+                (shade.id.0 as usize) < self.palette_len
+                    && shade.flags == flags
+                    && shade.rgb == rgb_of(value)
             })
-            .or_else(|| shades.iter().min_by_key(|shade| shade.id))
             .map(|shade| shade.id)
     }
 

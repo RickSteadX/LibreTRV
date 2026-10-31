@@ -16,7 +16,7 @@ use trove_content::tables::{
     DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
     FINDER_COMPONENT, Finder, InlineEffect, MeleeShape, PaletteEntry, Prefab, Prefabs, Projectile,
     SELF_CAST_USE, SUMMON_USE, SWAP_COMPONENT, SelfCast, Shield, Shooter, SpawnPrefabs, Spawner,
-    StatEffect, Summon, THROWER_USE, Thrower, UseKind, prefab_key,
+    StatEffect, Summon, THROWER_USE, ThrowPoint, Thrower, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -305,6 +305,26 @@ impl Rig {
     /// [`Rig::new`] with its one class's gear table preferring the damage type `preferred` (f18;
     /// none for no table at all).
     fn preferring(uses: Vec<AbilityUse>, prefabs: Vec<Prefab>, preferred: Option<i64>) -> Self {
+        let gear = preferred.map(|preferred| {
+            (
+                "knight".to_owned(),
+                ClassGear {
+                    preferred_damage_type: Some(preferred),
+                    ..ClassGear::default()
+                },
+            )
+        });
+        Self::with_content(uses, prefabs, |content| {
+            content.with_class_gear(gear.into_iter().collect::<BTreeMap<_, _>>())
+        })
+    }
+
+    /// [`Rig::new`] with its content, its one class the knight, changed by `change`.
+    fn with_content(
+        uses: Vec<AbilityUse>,
+        prefabs: Vec<Prefab>,
+        change: impl FnOnce(WorldContent) -> WorldContent,
+    ) -> Self {
         let mut store = Store::open_in_memory().unwrap();
         // The integration tests' palette: stone (index 3) is what bodies collide with.
         let paths = [
@@ -344,21 +364,11 @@ impl Rig {
             is_variant: false,
         };
         let effects = Prefabs::from_prefabs(prefabs);
-        let gear = preferred.map(|preferred| {
-            (
-                "knight".to_owned(),
-                ClassGear {
-                    preferred_damage_type: Some(preferred),
-                    ..ClassGear::default()
-                },
-            )
-        });
-        let content = Arc::new(
+        let content = Arc::new(change(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
                 .with_abilities(AbilityUses::from_uses(uses).with_readiness(&effects))
-                .with_prefabs(effects)
-                .with_class_gear(gear.into_iter().collect::<BTreeMap<_, _>>()),
-        );
+                .with_prefabs(effects),
+        ));
         let mut factory = FlatWorlds::new(&content.blocks).unwrap();
         factory.hub.terrain.centre = [0, 0];
         factory.hub.terrain.surface_y = crate::provisional::FLAT_SURFACE_Y;
@@ -2833,21 +2843,21 @@ fn a_projectile_over_the_void_falls_below_minus_10_and_goes_without_its_impact()
 
 // ----- throws (strike step B2) -----
 
-#[test]
-fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_explosion_wears_the_ground()
- {
-    const THROWER: &str = "item/test/Bomb";
-    const BOMB: &str = "abilities/test/bomb_projectile";
-    const BOMB_BLAST: &str = "abilities/test/bomb_explosion";
-    // A thrower of f1 10 and f2 −20. Its projectile falls at 0 of its own and spawns a blast of
-    // power 500 and 300 a block in a sphere of 2 where it lands.
+const THROWER: &str = "item/test/Bomb";
+const BOMB: &str = "abilities/test/bomb_projectile";
+const BOMB_BLAST: &str = "abilities/test/bomb_explosion";
+
+/// A rig of a thrower of f1 `speed` and f2 `gravity`, its class's throw points `points` (none
+/// for the default): its projectile falls at 0 of its own and spawns a blast of power 500 and 300
+/// a block in a sphere of 2 where it lands.
+fn bomb_rig(speed: f32, gravity: f32, points: Option<ThrowPoint>) -> Rig {
     let thrower = AbilityUse {
         path: prefab_key(THROWER),
         components: vec![THROWER_USE],
         kind: UseKind::Thrower(Thrower {
             bullet: prefab_key(BOMB),
-            speed: 10.0,
-            gravity: -20.0,
+            speed,
+            gravity,
             consumes: true,
             cost: 0.0,
             predicted: true,
@@ -2870,9 +2880,18 @@ fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_exp
         explosion.hit.hit.power = Some(500);
         explosion.hit.hit.block_damage = 300;
     }
-    let mut rig = Rig::new(vec![thrower], vec![bomb, boom]);
+    Rig::with_content(vec![thrower], vec![bomb, boom], |mut content| {
+        content.throw_points = points.into_iter().map(|at| ("knight".into(), at)).collect();
+        content
+    })
+}
+
+#[test]
+fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_explosion_wears_the_ground()
+ {
+    let mut rig = bomb_rig(10.0, -20.0, None);
     let alice = rig.join(1);
-    // Aimed 36.87° down along +x; a throw leaves the stand-in, not the origin sent, near as it is.
+    // Aimed 36.87° down along +x; a throw leaves the class's bone, not the origin sent.
     let aim = [4.0, -3.0, 0.0];
     let mut events = rig.outside(0, |instance, now| {
         instance.fire(shot(alice, THROWER, 7, ([1.0, 33.5, 0.5], aim), now), now)
@@ -2892,11 +2911,12 @@ fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_exp
         panic!("{told:?}");
     };
     let velocity = *velocity;
-    // From her feet's stand-in at f1, its pitch the aim's + atan 0.4 and its yaw the aim's.
+    // From the default bone 0.5 up and 0.75 ahead at f1, its pitch the aim's + atan 0.4 and its
+    // yaw the aim's.
     let pitch = |way: [f32; 3]| way[1].atan2(way[0].hypot(way[2])).to_degrees();
     assert_eq!(
         (*owner, prefab.as_str(), *origin),
-        (alice, prefab_key(BOMB).as_str(), [0.5, 33.0, 0.5])
+        (alice, prefab_key(BOMB).as_str(), [1.25, GROUND + 0.5, 0.5])
     );
     assert!(
         near(distance([0.0; 3], velocity), 10.0) && velocity[2] == 0.0,
@@ -2906,8 +2926,8 @@ fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_exp
         near(pitch(velocity) - pitch(aim), 21.801_41),
         "{velocity:?}"
     );
-    // f2's −20 brings it onto the ground's top 0.2019 s on, at x 2.450; its prefab's 0 would take
-    // it on to x 4.21. It explodes there, and at the next tick the blast wears the cell below.
+    // f2's −20 brings it onto the ground's top 0.1203 s on, at x 2.411; its prefab's 0 would take
+    // it on to x 3.11. It explodes there, and at the next tick the blast wears the cell below.
     for ms in (40..=280).step_by(40) {
         events.extend(rig.tick(ms));
     }
@@ -2920,7 +2940,7 @@ fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_exp
         panic!("{events:?}");
     };
     assert!(
-        near(at[0], 2.449_82) && near(at[1], GROUND) && at[2] == 0.5,
+        near(at[0], 2.411_24) && near(at[1], GROUND) && at[2] == 0.5,
         "{at:?}"
     );
     let below = BlockPos::new(2, 31, 0);
@@ -2929,4 +2949,85 @@ fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_exp
             if *pos == below && *hitter == alice)
     });
     assert!(worn, "{events:?}");
+}
+
+#[test]
+fn a_throw_leaves_the_class_bone_turned_to_the_aim_at_the_players_scale_out_of_a_wall() {
+    // A bomb's f1 36 and f2 −46; the default bone (0, 1.0, 1.5) at the player's 0.5.
+    let mut rig = bomb_rig(36.0, -46.0, None);
+    rig.join(1);
+    // The player moves to `feet` at `velocity` at `moved` ms and throws along `aim` at `thrown`.
+    let throw = |rig: &mut Rig, (feet, velocity): ([f32; 3], [f32; 3]), aim, (moved, thrown)| {
+        let ([x, y, z], session, facing) = (feet, SessionId(1), Rotation::default());
+        let (spot, at, registry) = (Position::new(x, y, z), rig.at(moved), &mut rig.registry);
+        let moved = registry.move_player_at(session, spot, facing, velocity, at);
+        moved.unwrap();
+        let owner = rig.registry.player(session).unwrap().entity;
+        let fire = |instance: &mut Instance, now| {
+            instance.fire(shot(owner, THROWER, thrown, ([0.0; 3], aim), now), now)
+        };
+        let events = rig.outside(thrown, fire);
+        let origin = match to(&events, 1)[..] {
+            [WorldEvent::BulletFired { origin, .. }, ..] => *origin,
+            ref told => panic!("{told:?}"),
+        };
+        (origin, events)
+    };
+    // A 3-block pillar 3.5 blocks ahead, aimed 18.2° up at its top block: the bomb meets that
+    // block's face, where from the feet + 1.0 it passed over (the owner's playtest, 2026-10-31).
+    rig.wall(&[[4, 32, 0], [4, 33, 0], [4, 34, 0]]);
+    let still = [0.0; 3];
+    let pillar = ([0.5, GROUND, 0.5], still);
+    let (origin, mut events) = throw(&mut rig, pillar, [1.0, 0.328, 0.0], (0, 100));
+    assert_eq!(origin, [1.25, GROUND + 0.5, 0.5]);
+    for ms in (140..=500).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    let blasts: Vec<[f32; 3]> = born(&events)
+        .iter()
+        .filter(|view| view.prefab == prefab_key(BOMB_BLAST))
+        .map(|view| view.position)
+        .collect();
+    let [at] = blasts[..] else {
+        panic!("{events:?}");
+    };
+    assert!((3.9..=4.0).contains(&at[0]), "{at:?}");
+    assert!((GROUND + 2.0..GROUND + 3.0).contains(&at[1]), "{at:?}");
+    // The rig's throws 1 and 4 (2026-10-31), from the client's own feet: standing in the open,
+    // and standing 0.35 from a stone face at x 36, which pulls the origin back as far as the
+    // bone went in. Then a made-up walk at 4 blocks a second, its feet carried on 0.1 s.
+    rig.wall(&[[36, 86, -9]]);
+    let heading = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [sin, -0.2, cos]
+    };
+    let walking = ([0.5, 85.001, 0.5], [4.0, 0.0, 0.0]);
+    #[rustfmt::skip]
+    let cases = [
+        ((1000, 1100), ([0.5, 85.001, 0.5], still), -32.40, [0.0981, 85.501, 1.1332]),
+        ((1500, 1600), ([35.6535, 86.0007, -8.2908], still), 104.04, [35.6428, 86.5007, -8.3775]),
+        ((2000, 2100), walking, 0.0, [0.9, 85.501, 1.25]),
+    ];
+    for (times, moved, degrees, expected) in cases {
+        let (origin, _) = throw(&mut rig, moved, heading(degrees), times);
+        assert!(distance(origin, expected) < 2e-4, "{origin:?} {expected:?}");
+    }
+    // The lancer's bone: its release pose standing, as the rig's throw 8 (ψ 42.48°) left; its
+    // rest pose walking, carried 0.1 s on, and 0.1 s back for a move that came after the throw.
+    let lancer = ThrowPoint {
+        rest: [0.0, 1.0, 1.5],
+        release: [-0.456, 1.921, -0.664],
+    };
+    let mut rig = bomb_rig(36.0, -46.0, Some(lancer));
+    rig.join(1);
+    #[rustfmt::skip]
+    let cases = [
+        ((1000, 1100), ([0.5, 85.001, 0.5], still), [0.1076, 85.9615, 0.4091]),
+        ((1500, 1600), walking, [1.4065, 85.501, 1.0531]),
+        ((2100, 2000), walking, [0.6065, 85.501, 1.0531]),
+    ];
+    for (times, moved, expected) in cases {
+        let (origin, _) = throw(&mut rig, moved, heading(42.48), times);
+        assert!(distance(origin, expected) < 2e-4, "{origin:?} {expected:?}");
+    }
 }

@@ -19,9 +19,10 @@
 //! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
 //! × stat 27 for f1 seconds, its mask 0x40F and its pierce from f17 and f18, facing the shooter's
 //! yaw or, with 0xAE f14, its flight (FACT `FUN_14078e3e0`), from the client's origin unless that
-//! is far from the owner (`ORIGIN_REACH`). A throw's (0x72) is f0 from the owner's stand-in at f1
-//! along the aim lifted by `THROW_LIFT`, under f2's gravity, with its projectile's own life, mask
-//! and pierce (FACT `FUN_1407a9b70`, `FUN_1407aa350`; f24 and f25 not read). `FIRE_SPACING` caps a
+//! is far from the owner (`ORIGIN_REACH`). A throw's (0x72) is f0 from the class's throw bone as
+//! its client throws it (`Sim::throw_origin`) at f1 along the aim lifted by `THROW_LIFT`, under
+//! f2's gravity, with its projectile's own life, mask and pierce (FACT `FUN_1407a9b70`,
+//! `FUN_1407aa350`; f24 and f25 not read). `FIRE_SPACING` caps a
 //! player at three bullets per 0.1 s of arrivals. A `ShotHit::DamageOnly` shot deals its damage
 //! alone (abilities plan step 8), a mob's its swing (`Sim::mob_shot`). `Instance::run_spawns`
 //! spawns a 0x11A's prefabs at its holder, its flags handing on the caster, the team and the stats
@@ -59,7 +60,7 @@ use crate::effects::{SERVER_ONLY, SpawnRequest, Via};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
-use crate::instance::{Dealer, Hit, HitPath, Rolls, Sim, Vitals};
+use crate::instance::{Dealer, Hit, HitPath, Player, Rolls, Sim, Vitals};
 use crate::mobs::MobAttack;
 use crate::motion::Blocks;
 use crate::stats::{STAT_COUNT, client_base_stats};
@@ -95,8 +96,8 @@ pub(crate) const SHOT_MASK: i64 = 0x40F;
 /// √10 (FACT `FUN_14078e3e0`, on the authority only; the note's sections 1.1 and 4.1).
 pub(crate) const ORIGIN_REACH: f32 = 3.162_278;
 
-/// How far above its owner's feet troved stands in for the bone a shot leaves from, in blocks
-/// (ours: troved keeps no bones; a hand's height).
+/// How far above its owner's feet troved stands in for the bone a shooter's shot leaves from, in
+/// blocks, which the shot's origin must lie near ([`ORIGIN_REACH`]) (ours: a hand's height).
 pub(crate) const BONE_HEIGHT: f32 = 1.0;
 
 /// How much farther than [`ORIGIN_REACH`] from the stand-in a shot's origin may lie before it is
@@ -111,6 +112,14 @@ pub(crate) const PROJECTILE_SPEED: usize = 27;
 /// How far a throw lifts its aim along the up of the aim's own frame: atan 0.4, 21.8° (FACT
 /// `FUN_1407aa350`, the float at `0x14135c22c`; docs/research/strikes.md section 6).
 pub(crate) const THROW_LIFT: f32 = 0.4;
+
+/// Below this horizontal speed, in blocks per second, a thrower stands and throws from its
+/// class's release pose, else from the rest pose (ours; OBSERVED the poses at 0 and about 4).
+pub(crate) const THROW_STILL_SPEED: f32 = 0.5;
+
+/// The longest a throw carries its thrower's feet from its last move, forward or back (ours; the
+/// moves come every 0.205 s, median, OBSERVED).
+pub(crate) const THROW_CARRY: Duration = Duration::from_millis(250);
 
 /// The collision mask's bit of the world's blocks (FACT `FUN_1408bd140`, `FUN_14090e690`: a
 /// projectile walks the blocks with bit 0 and meets bodies with its other bits; mask 1, which the
@@ -493,7 +502,7 @@ impl Sim {
     /// what its first sweep hits; nothing when it does not fire. The interactions' hand-off calls
     /// it for each shot ([`crate::abilities`]).
     pub(crate) fn fire(&mut self, blocks: &Blocks, fire: Fire, now: Instant) -> Vec<Outgoing> {
-        let Some(shot) = self.aim_shot(&fire) else {
+        let Some(shot) = self.aim_shot(blocks, &fire) else {
             return Vec::new();
         };
         // `aim_shot` refused a shot of no player here.
@@ -565,9 +574,9 @@ impl Sim {
         })
     }
 
-    /// The spawn of the bullet of `fire`, a shooter's or a thrower's, `None` when it fires none
-    /// (module docs).
-    fn aim_shot(&self, fire: &Fire) -> Option<EntitySpawn> {
+    /// The spawn of the bullet of `fire`, a shooter's or a thrower's, over `blocks`; `None` when
+    /// it fires none (module docs).
+    fn aim_shot(&self, blocks: &Blocks, fire: &Fire) -> Option<EntitySpawn> {
         let Fire {
             owner,
             path,
@@ -622,7 +631,7 @@ impl Sim {
                 bullet: Some(throw.bullet.as_str()),
                 speed: throw.speed,
                 way: lifted(direction, THROW_LIFT),
-                origin: bone,
+                origin: self.throw_origin(blocks, player, direction, *arrived),
                 gravity: Some(throw.gravity),
                 life: None,
                 mask: None,
@@ -660,6 +669,68 @@ impl Sim {
             hit: *hit,
             ..EntitySpawn::new(&prefab.path, launch.origin, owner)
         })
+    }
+
+    /// Where `player`'s throw along `aim`, arrived at `arrived`, leaves over `blocks`, as its client
+    /// throws it (FACT `FUN_140765830`, `FUN_1409004b0`; OBSERVED on the rig, 2026-10-31,
+    /// docs/research/strikes.md section 6): its class's throw bone, the release pose's while it
+    /// stands ([`THROW_STILL_SPEED`]), at its scale, turned to the aim's heading (the player's yaw
+    /// for an aim straight up or down), from its feet carried along its velocity from its last
+    /// move to the throw, at most [`THROW_CARRY`] either way and not through a block (ours); then
+    /// pulled back out of the first block between its body's axis and the bone by as far as it
+    /// went in. On foot; a mounted throw is unverified.
+    fn throw_origin(
+        &self,
+        blocks: &Blocks,
+        player: &Player,
+        aim: [f32; 3],
+        arrived: Instant,
+    ) -> [f32; 3] {
+        let [vx, _, vz] = player.velocity;
+        let classes = &self.content.classes;
+        let class = classes.get(player.class).map_or("", |class| &class.key);
+        let point = self.content.throw_points.get(class);
+        let bone = if vx.hypot(vz) < THROW_STILL_SPEED {
+            point.release
+        } else {
+            point.rest
+        };
+        // The heading's sine and cosine, atan2(x, z) as the yaw (ψ 0 along +z).
+        let flat = aim[0].hypot(aim[2]);
+        let (sin, cos) = if flat > 1e-6 {
+            (aim[0] / flat, aim[2] / flat)
+        } else {
+            player.rotation.yaw.sin_cos()
+        };
+        let scale = self.scale_of(player.entity);
+        // The bone turned to the heading and scaled: its offset along x and z.
+        let dx = scale * (bone[0] * cos + bone[2] * sin);
+        let dz = scale * (bone[2] * cos - bone[0] * sin);
+        let axis = |feet: [f32; 3]| [feet[0], feet[1] + scale * bone[1], feet[2]];
+        let feet = player.position.to_array();
+        // Signed: a move the host applied before the throw may have arrived after it.
+        let carry = player.moved_at.map_or(0.0, |moved| {
+            let limit = THROW_CARRY.as_secs_f32();
+            let since = match arrived.checked_duration_since(moved) {
+                Some(after) => after.as_secs_f32(),
+                None => -moved.duration_since(arrived).as_secs_f32(),
+            };
+            since.clamp(-limit, limit)
+        });
+        let carried = [feet[0] + vx * carry, feet[1], feet[2] + vz * carry];
+        let feet = match sweep::first_block(axis(feet), axis(carried), blocks) {
+            Some(_) => feet,
+            None => carried,
+        };
+        let from = axis(feet);
+        let bone = [from[0] + dx, from[1], from[2] + dz];
+        match sweep::first_block(from, bone, blocks) {
+            Some((entry, normal)) => {
+                let back = distance(from, entry);
+                [0, 1, 2].map(|k| entry[k] + back * normal[k])
+            }
+            None => bone,
+        }
     }
 
     /// Runs the spawns of 0x11A effects an apply or a landing asked for at `now` over `blocks`

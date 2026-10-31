@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{Map, Value};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use trove_content::tables::{DamageInfo, Modifier};
 use trove_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ItemRow, NewObject, NewWorld, ObjectId,
@@ -37,7 +37,7 @@ use crate::columns::COLUMN_EDGE;
 use crate::combat::{Dice, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 use crate::content::WorldContent;
 use crate::cornerstone;
-use crate::error::{CornerstoneRejection, WorldError};
+use crate::error::{CornerstoneRejection, RejectReason, WorldError};
 use crate::events::{BlockChange, EntityId, EntityIds, Outgoing, SessionId};
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::guard::Protection;
@@ -46,9 +46,9 @@ use crate::instance::{
     StampedCell,
 };
 use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KEY};
-use crate::loot::ItemStack;
+use crate::loot::{ItemStack, LootDrop};
 use crate::mobs::{MobSeed, MobView};
-use crate::objects::{ObjectSpec, ObjectView};
+use crate::objects::{ObjectItem, ObjectSpec, ObjectView};
 use crate::progress::Progress;
 use crate::provisional;
 use crate::stats::{POWER_RANK, Restat, STAT_COUNT};
@@ -424,6 +424,16 @@ pub struct SaveSummary {
     pub chunks_written: usize,
     /// Slots of the player's inventory written ([`Registry::flush_due`]).
     pub items_written: usize,
+}
+
+/// What [`Registry::break_blocks`] did.
+#[derive(Debug)]
+pub struct BlocksBroken {
+    /// Each block's take, in the batch's order, as [`Registry::edit_block`] answers an edit.
+    pub taken: Vec<Result<EditApplied, WorldError>>,
+    /// What the blocks that went gave, after every take's events: an ore's cube each, and the
+    /// others' items in one inventory change.
+    pub events: Vec<Outgoing>,
 }
 
 /// The result of a leave. The player is gone whatever `saved` says.
@@ -1651,7 +1661,21 @@ impl Registry {
         velocity: [f32; 3],
     ) -> Result<Vec<Outgoing>, WorldError> {
         self.located_mut(session)?
-            .move_player(session, position, rotation, velocity)
+            .move_player(session, position, rotation, velocity, None)
+    }
+
+    /// [`Registry::move_player`] by a move that arrived at `arrived`: a throw that arrives after
+    /// it leaves from the player carried on along `velocity` (`crate::ability_entities`).
+    pub fn move_player_at(
+        &mut self,
+        session: SessionId,
+        position: Position,
+        rotation: Rotation,
+        velocity: [f32; 3],
+        arrived: Instant,
+    ) -> Result<Vec<Outgoing>, WorldError> {
+        self.located_mut(session)?
+            .move_player(session, position, rotation, velocity, Some(arrived))
     }
 
     /// A player turned on the spot: [`Registry::move_player`] at the player's current position, for
@@ -1663,11 +1687,11 @@ impl Registry {
         rotation: Rotation,
     ) -> Result<Vec<Outgoing>, WorldError> {
         let instance = self.located_mut(session)?;
-        let (position, velocity) = instance
+        let (position, velocity, moved_at) = instance
             .player_state(session)
-            .map(|player| (player.position, player.velocity))
+            .map(|player| (player.position, player.velocity, player.moved_at))
             .ok_or(WorldError::UnknownSession(session))?;
-        instance.move_player(session, position, rotation, velocity)
+        instance.move_player(session, position, rotation, velocity, moved_at)
     }
 
     /// The client of `session`'s player has loaded its world ([`PlayerSeed::loading`]): mobs may
@@ -1759,6 +1783,65 @@ impl Registry {
         self.located_mut(session)?.edit(session, pos, block)
     }
 
+    /// A player places `block`, which its held item `item` places, at `pos` (troved:
+    /// `SetPlacement`): an edit as [`Registry::edit_block`] makes it, and when the cell changes
+    /// one `item` leaves the player's build bag (OBSERVED, docs/research/drops.md). Refused
+    /// ([`RejectReason::NotHeld`]) when the bag holds none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::edit_block`].
+    pub fn place_held_block(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        block: Block,
+        item: &str,
+    ) -> Result<EditApplied, WorldError> {
+        let at = self.held_slot(session, pos, item)?;
+        let mut applied = self.edit_block(session, pos, block)?;
+        if applied.change.is_some() {
+            let spent = self.spend(session, at);
+            applied.events.extend(spent);
+        }
+        Ok(applied)
+    }
+
+    /// The build bag slot of `session`'s player that a placement at `pos` takes `item` from: the
+    /// first that holds it (ours), else the placement's refusal ([`RejectReason::NotHeld`]).
+    fn held_slot(
+        &self,
+        session: SessionId,
+        pos: BlockPos,
+        item: &str,
+    ) -> Result<usize, WorldError> {
+        let (_, instance) = self.located(session)?;
+        let bag = instance
+            .player_state(session)
+            .and_then(|player| player.inventory.container(ContainerKind::Build));
+        bag.and_then(|bag| {
+            bag.slots().iter().position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|slot| slot.item.prefab.eq_ignore_ascii_case(item))
+            })
+        })
+        .ok_or_else(|| instance.object_rejection(pos, RejectReason::NotHeld))
+    }
+
+    /// Takes one of the item in build bag slot `at` from `session`'s player, as a placement does:
+    /// noted for the flush and told as any change of its items.
+    fn spend(&mut self, session: SessionId, at: usize) -> Vec<Outgoing> {
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let account = player.account;
+        let Ok(update) = player.inventory.take(ContainerKind::Build, at, 1) else {
+            return Vec::new();
+        };
+        self.note_inventory(account, &update, None);
+        self.gear_outcome(session, update, &[])
+    }
+
     // ----- placed objects -----
 
     /// A player places an object spawned from `path` on the block cell `cell`, turned by
@@ -1775,6 +1858,43 @@ impl Registry {
         path: &str,
         cell: BlockPos,
         rotation: u8,
+    ) -> Result<ObjectPlacement, WorldError> {
+        self.put_object(store, session, path, cell, rotation, None)
+    }
+
+    /// A player places the object its held item `object` places (troved: `SetPlacement`), as
+    /// [`Registry::place_object`] does, and one of the item leaves its build bag (OBSERVED,
+    /// docs/research/drops.md). The object keeps the item, which its owner gets back
+    /// ([`Registry::remove_object`]). Refused ([`RejectReason::NotHeld`]) when the bag holds none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::place_object`].
+    pub fn place_held_object(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        object: &ObjectItem,
+        cell: BlockPos,
+        rotation: u8,
+    ) -> Result<ObjectPlacement, WorldError> {
+        let at = self.held_slot(session, cell, &object.item)?;
+        let item = Some(object.item.as_str());
+        let mut placement = self.put_object(store, session, &object.spawn, cell, rotation, item)?;
+        let spent = self.spend(session, at);
+        placement.events.extend(spent);
+        Ok(placement)
+    }
+
+    /// [`Registry::place_object`], the object keeping `item`, the one it was placed from.
+    fn put_object(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        path: &str,
+        cell: BlockPos,
+        rotation: u8,
+        item: Option<&str>,
     ) -> Result<ObjectPlacement, WorldError> {
         let (world, account) = self.account_in(session)?;
         let instance = self
@@ -1796,6 +1916,7 @@ impl Registry {
                 pos: cell.to_array(),
                 rotation,
                 owner: Some(account),
+                item: item.map(str::to_owned),
             },
         )?;
         let (object, events) = instance.add_object(ObjectView::from(stored));
@@ -1805,13 +1926,16 @@ impl Registry {
     /// A player takes its own object at `cell` away. Refused ([`WorldError::EditRejected`]) when
     /// none stands there, when it is not the player's, or where the guard refuses the player an
     /// edit (outside the bounds, protected, another's cornerstone). Removed from the store at once
-    /// (not audited) and from every player's view. Admins take any object with
-    /// [`Registry::admin_remove_objects`].
+    /// (not audited) and from every player's view. The item it was placed from comes back at
+    /// `now` as its cube ([`Registry::drop_loot`]): an object is an entity, so the client draws no
+    /// cube of its own (ours). Admins take any object with [`Registry::admin_remove_objects`],
+    /// which gives nothing.
     pub fn remove_object(
         &mut self,
         store: &mut Store,
         session: SessionId,
         cell: BlockPos,
+        now: Instant,
     ) -> Result<ObjectRemoval, WorldError> {
         let (world, account) = self.account_in(session)?;
         let instance = self
@@ -1826,15 +1950,26 @@ impl Registry {
         if let Some(error) = failed {
             return Err(error);
         }
-        store.objects().remove(id)?;
+        let removed = store.objects().remove(id)?;
         self.chests.forget(id);
         let instance = self
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownSession(session))?;
-        let (object, events) = instance
+        let (object, mut events) = instance
             .take_object(id)
             .ok_or(WorldError::UnknownSession(session))?;
+        if let Some(item) = removed.item {
+            let drop = LootDrop {
+                owner: session,
+                at: Position::centre_of(cell),
+                items: vec![ItemStack::new(item, 1)],
+            };
+            match self.drop_loot(world, drop, now) {
+                Ok(outcome) => events.extend(outcome.events),
+                Err(error) => warn!(%session, %error, "a picked-up object's item failed"),
+            }
+        }
         Ok(ObjectRemoval { object, events })
     }
 
@@ -2316,11 +2451,8 @@ impl Registry {
     /// out): an edit to air, refused as any edit is ([`Registry::edit_block`]). When the block
     /// goes, the rest of its health goes to every player of the world as one last hit before the
     /// change ([`crate::WorldEvent::BlockDamaged`], where the client's gates let the tool hit the
-    /// block and something was left), and its wear ends without a regrowth. What the block gives
-    /// ([`crate::drops::of_cell`]: an ore's or a soul's item, else the block's own block item,
-    /// ours where the official server gave nothing) drops for the player at `now` at the block's
-    /// centre, as a cube that flies to it ([`Registry::drop_loot`]), its events after the
-    /// change's; a drop that fails is logged and the block still goes.
+    /// block and something was left), and its wear ends without a regrowth. What it gives follows,
+    /// as for a batch of one ([`Registry::break_blocks`]).
     ///
     /// # Errors
     ///
@@ -2332,25 +2464,77 @@ impl Registry {
         tool: BlockTool,
         now: Instant,
     ) -> Result<EditApplied, WorldError> {
-        let (world, instance) = self.located(session)?;
-        let cell = instance.cell_at(pos, false);
-        let mut applied = self.located_mut(session)?.break_block(session, pos, tool)?;
-        let (blocks, catalog) = (&self.content.blocks, &self.content.items);
-        let items = cell
-            .map(|cell| crate::drops::of_cell(cell, blocks, catalog))
-            .unwrap_or_default();
-        if applied.change.is_some() && !items.is_empty() {
-            let drop = crate::loot::LootDrop {
-                owner: session,
-                at: Position::centre_of(pos),
-                items,
+        let mut broken = self.break_blocks(session, &[(pos, tool)], now)?;
+        let mut applied = broken.taken.remove(0)?;
+        applied.events.append(&mut broken.events);
+        Ok(applied)
+    }
+
+    /// The blocks `worn`, each with the tool that took it, go for the player of `session` at
+    /// `now`, each as [`Registry::break_block`] takes one (troved: what an attack, a mount, a
+    /// bullet or a blast wore out). What those that went give follows their changes
+    /// ([`crate::drops`]): an ore's item as its cube at the block's centre
+    /// ([`Registry::drop_loot`]), and every other block's item, the one the client's own cube
+    /// shows, into the player's inventory in one credit with no cube ([`Registry::credit_loot`]),
+    /// so a blast changes the build bag once. A drop that fails is logged, and the blocks still go.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn break_blocks(
+        &mut self,
+        session: SessionId,
+        worn: &[(BlockPos, BlockTool)],
+        now: Instant,
+    ) -> Result<BlocksBroken, WorldError> {
+        let world = self
+            .world_of(session)
+            .ok_or(WorldError::UnknownSession(session))?;
+        let mut taken = Vec::with_capacity(worn.len());
+        let (mut ores, mut credit) = (Vec::new(), Vec::new());
+        for &(pos, tool) in worn {
+            let (cell, applied) = {
+                let instance = self.located_mut(session)?;
+                let cell = instance.cell_at(pos, instance.is_open());
+                (cell, instance.break_block(session, pos, tool))
             };
+            if let (
+                Some(cell),
+                Ok(EditApplied {
+                    change: Some(_), ..
+                }),
+            ) = (cell, &applied)
+            {
+                let items = crate::drops::of_ore(cell, &self.content.items);
+                if !items.is_empty() {
+                    let at = Position::centre_of(pos);
+                    ores.push(crate::loot::LootDrop {
+                        owner: session,
+                        at,
+                        items,
+                    });
+                }
+                if let Some(item) = crate::drops::block_item(cell, &self.content.blocks) {
+                    debug!(%session, ?pos, item, "a broken block gives its item");
+                    credit.push(ItemStack::new(item, 1));
+                }
+            }
+            taken.push(applied);
+        }
+        let mut events = Vec::new();
+        for drop in ores {
             match self.drop_loot(world, drop, now) {
-                Ok(outcome) => applied.events.extend(outcome.events),
-                Err(error) => warn!(%session, %error, "a broken block's drop failed"),
+                Ok(outcome) => events.extend(outcome.events),
+                Err(error) => warn!(%session, %error, "a broken ore's drop failed"),
             }
         }
-        Ok(applied)
+        if !credit.is_empty() {
+            match self.credit_loot(world, session, credit, now) {
+                Ok(outcome) => events.extend(outcome.events),
+                Err(error) => warn!(%session, %error, "a broken block's item failed"),
+            }
+        }
+        Ok(BlocksBroken { taken, events })
     }
 
     // ----- cornerstones -----
@@ -3005,6 +3189,7 @@ impl Registry {
                     pos: spec.cell.to_array(),
                     rotation: spec.rotation,
                     owner,
+                    item: None,
                 });
             }
         }

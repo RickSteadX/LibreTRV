@@ -9,7 +9,7 @@ use trove_content::Install;
 
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, ClassGear, GemSlots, GemTiers, ItemCatalog, LanguageTable,
-    MasteryTable, PowerRankTable, Prefabs,
+    MasteryTable, PowerRankTable, Prefabs, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -66,6 +66,9 @@ pub struct WorldContent {
     /// What the abilities' attacks do ([`BlockAttacks::of`]), which a boss's moves are weighed
     /// by; empty unless read.
     pub attacks: BlockAttacks,
+    /// Where each class's throws leave its model ([`ThrowPoints`]); empty unless read, when every
+    /// class throws from the default.
+    pub throw_points: ThrowPoints,
     /// The mobs, biomes and tiers of the data files ([`crate::data`]): the built-in ones.
     pub data: Arc<crate::data::Data>,
 }
@@ -93,6 +96,7 @@ impl WorldContent {
             abilities: AbilityUses::default(),
             prefabs: Prefabs::default(),
             attacks: BlockAttacks::default(),
+            throw_points: ThrowPoints::default(),
             data: Arc::clone(crate::data::Data::builtin()),
         }
     }
@@ -219,7 +223,8 @@ impl WorldContent {
     /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]), the class abilities' uses with the
     /// one table of prefabs (`prefabs/class/*.binfab`, `prefabs/abilities/**` and the world's
     /// mobs and props, [`AbilityUses::load`]), and from that table the attacks and the mobs'
-    /// kinds, from the user's install. Only archive files are read, through trove-content.
+    /// kinds, and the classes' throw points ([`ThrowPoints::load`]), from the user's install. Only
+    /// archive files are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -252,6 +257,7 @@ impl WorldContent {
             AbilityUses::load(install, &catalog, world_prefabs(&data, &catalog))?;
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let mob_kinds = crate::mobs::MobKind::all(&data, &prefabs, &attacks);
+        let throw_points = ThrowPoints::load(install)?;
         tracing::info!(
             palette = blocks.palette_len(),
             blocks = blocks.len(),
@@ -284,6 +290,7 @@ impl WorldContent {
             abilities,
             prefabs,
             attacks,
+            throw_points,
             data,
         };
         let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());

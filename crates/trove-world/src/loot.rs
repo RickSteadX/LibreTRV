@@ -21,12 +21,16 @@
 //!
 //! A cube goes when its flight is over ([`WorldEvent::LootGone`]), and the owner gets a "+n"
 //! notice of what it gained ([`WorldEvent::LootNoticed`]).
+//!
+//! A broken block's item comes with no cube ([`Registry::credit_loot`]): it goes into the
+//! breaker's inventory with its notice, the client having drawn its own cube, and a stack without
+//! room is lost (FACT, docs/research/drops.md).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tracing::warn;
+use tracing::{info, warn};
 use trove_content::tables::{ItemCatalog, ItemDef};
 use trove_store::WorldId;
 
@@ -34,7 +38,7 @@ use crate::data::Loot;
 use crate::error::WorldError;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
-use crate::inventory::{InventoryRefusal, InventoryUpdate, ItemData};
+use crate::inventory::{ContainerKind, InventoryRefusal, InventoryUpdate, ItemData};
 use crate::registry::Registry;
 
 /// Items of one kind that are not yet anyone's: what a drop, a grant or a chest gives. It becomes
@@ -138,14 +142,16 @@ struct Waiting {
     until: Instant,
 }
 
+/// An item in a notice: its name key, how many and whether it went to the build bag.
+type Noticed = (String, u32, bool);
+
 /// The cubes in flight and the notices due of one world (crate::instance's tick sends them).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LootClock {
     /// Each cube in flight: when it goes, and where it is.
     flying: Vec<(Instant, EntityId, Position)>,
-    /// Per player: when its first unnoticed item came, and the items by name key with counts, in
-    /// the order they came.
-    unnoticed: BTreeMap<SessionId, (Instant, Vec<(String, u32)>)>,
+    /// Per player: when its first unnoticed item came, and the items, in the order they came.
+    unnoticed: BTreeMap<SessionId, (Instant, Vec<Noticed>)>,
     /// The cubes waiting for their owners, oldest first.
     waiting: Vec<Waiting>,
 }
@@ -156,18 +162,19 @@ impl LootClock {
         self.flying.push((until, cube, at));
     }
 
-    /// `count` of the item named `name_key` reached `session`'s player at `now`, for its notice.
+    /// `count` of the item whose notice entry is `entry` ([`notice_entry`]) reached `session`'s
+    /// player at `now`, for its notice.
     pub(crate) fn notice(
         &mut self,
         session: SessionId,
-        name_key: String,
+        (name_key, block): (String, bool),
         count: u32,
         now: Instant,
     ) {
         let (_, items) = self.unnoticed.entry(session).or_insert((now, Vec::new()));
-        match items.iter_mut().find(|(key, _)| *key == name_key) {
-            Some((_, held)) => *held = held.saturating_add(count),
-            None => items.push((name_key, count)),
+        match items.iter_mut().find(|(key, ..)| *key == name_key) {
+            Some((_, held, _)) => *held = held.saturating_add(count),
+            None => items.push((name_key, count, block)),
         }
     }
 
@@ -363,11 +370,18 @@ fn flight(standing: Position, at: Position) -> f32 {
     (standing.distance_squared(at).sqrt() as f32) / CUBE_FLIGHT_SPEED
 }
 
-/// The name key of the item `prefab` for its notice: its prefab's 0x62 field 1, else the path.
-fn name_key(items: &ItemCatalog, prefab: &str) -> String {
-    items
-        .get(prefab)
-        .map_or_else(|| prefab.to_owned(), |item| item.name_key.clone())
+/// The entry of the item `prefab` in its notice: its name key (its prefab's 0x62 field 1, else the
+/// path) and whether it goes to the build bag, which the entry's field 0 flags (OBSERVED: 1 for a
+/// block credit, 0 for an item from a cube, in four goldens; INFERRED for any other build-bag
+/// item, a placed object coming back among them).
+fn notice_entry(items: &ItemCatalog, prefab: &str) -> (String, bool) {
+    items.get(prefab).map_or_else(
+        || (prefab.to_owned(), false),
+        |item| {
+            let bag = ContainerKind::for_category(&item.category);
+            (item.name_key.clone(), bag == ContainerKind::Build)
+        },
+    )
 }
 
 /// Which waiting cubes a `Loot` names ([`Registry::loot`]).
@@ -411,6 +425,37 @@ impl Registry {
         drop: LootDrop,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
+        self.give_loot(world, drop.owner, drop.items, Some(drop.at), now)
+    }
+
+    /// Gives `items` to the player of `owner` in `world` at `now` as [`Registry::drop_loot`]
+    /// does, with no cube (module docs): a broken block's item, whose cube the client draws. Each
+    /// stack goes into the inventory in turn, all of it or nothing, and joins the owner's notice;
+    /// one without room is lost and logged, reported in [`LootOutcome::left`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::drop_loot`].
+    pub fn credit_loot(
+        &mut self,
+        world: WorldId,
+        owner: SessionId,
+        items: Vec<ItemStack>,
+        now: Instant,
+    ) -> Result<LootOutcome, WorldError> {
+        self.give_loot(world, owner, items, None, now)
+    }
+
+    /// [`Registry::drop_loot`] of `items` for the player of `session`, their cubes falling `at`, or
+    /// with no cube at all ([`Registry::credit_loot`]).
+    fn give_loot(
+        &mut self,
+        world: WorldId,
+        session: SessionId,
+        items: Vec<ItemStack>,
+        at: Option<Position>,
+        now: Instant,
+    ) -> Result<LootOutcome, WorldError> {
         let mut outcome = LootOutcome::empty();
         let (account, update) = {
             let instance = self
@@ -419,21 +464,40 @@ impl Registry {
             let content = Arc::clone(instance.content());
             let ids = instance.ids().clone();
             let player = instance
-                .player_mut(drop.owner)
-                .ok_or(WorldError::UnknownSession(drop.owner))?;
+                .player_mut(session)
+                .ok_or(WorldError::UnknownSession(session))?;
             let (account, owner, standing) = (player.account, player.entity, player.position);
             let mut update = InventoryUpdate::default();
             let mut waiting = Vec::new();
-            for stack in drop.items {
+            for stack in items {
                 let Some(def) = content.items.get(&stack.prefab) else {
                     warn!(
                         world = %world,
-                        session = %drop.owner,
+                        session = %session,
                         prefab = %stack.prefab,
                         count = stack.count,
                         "loot of an item the catalog lacks is lost"
                     );
                     outcome.left.push((stack, InventoryRefusal::UnknownItem));
+                    continue;
+                };
+                let Some(at) = at else {
+                    match player.inventory.add(&stack, &content.items, &ids) {
+                        Ok(change) => {
+                            update.merge(change);
+                            outcome.given.push(stack);
+                        }
+                        Err(refusal) => {
+                            info!(
+                                world = %world,
+                                session = %session,
+                                prefab = %stack.prefab,
+                                ?refusal,
+                                "an item credited without a cube finds no room and is lost"
+                            );
+                            outcome.left.push((stack, refusal));
+                        }
+                    }
                     continue;
                 };
                 let cube = ids.next();
@@ -445,7 +509,7 @@ impl Registry {
                     count: stack.count,
                     data: stack.data.clone(),
                     collects_itself: false,
-                    at: drop.at,
+                    at,
                     toss: toss(cube),
                     flight: 0.0,
                 };
@@ -454,7 +518,7 @@ impl Registry {
                         Ok(change) => {
                             update.merge(change);
                             made.collects_itself = true;
-                            made.flight = flight(standing, drop.at);
+                            made.flight = flight(standing, at);
                             outcome.cubes.push(made);
                             outcome.given.push(stack);
                             continue;
@@ -464,12 +528,20 @@ impl Registry {
                 }
                 waiting.push((made, stack));
             }
+            if at.is_none() {
+                for stack in &outcome.given {
+                    let entry = notice_entry(&content.items, &stack.prefab);
+                    instance
+                        .loot_clock()
+                        .notice(session, entry, stack.count, now);
+                }
+            }
             for cube in &outcome.cubes {
                 let until = now + Duration::from_secs_f32(cube.flight);
                 instance.loot_clock().fly(cube.cube, cube.at, until);
                 instance.loot_clock().notice(
-                    drop.owner,
-                    name_key(&content.items, &cube.prefab),
+                    session,
+                    notice_entry(&content.items, &cube.prefab),
                     cube.count,
                     now,
                 );
@@ -482,7 +554,7 @@ impl Registry {
                 outcome.waiting.push(cube.clone());
                 let pushed_out = instance.loot_clock().wait(
                     cube,
-                    drop.owner,
+                    session,
                     stack,
                     now + content.data.tuning().loot.lifetime,
                 );
@@ -496,7 +568,7 @@ impl Registry {
         self.note_inventory(account, &update, None);
         outcome
             .events
-            .extend(self.gear_outcome(drop.owner, update, &[]));
+            .extend(self.gear_outcome(session, update, &[]));
         Ok(outcome)
     }
 
@@ -576,7 +648,7 @@ impl Registry {
                 instance.loot_clock().fly(cube.cube, cube.at, until);
                 instance.loot_clock().notice(
                     session,
-                    name_key(&content.items, &cube.prefab),
+                    notice_entry(&content.items, &cube.prefab),
                     cube.count,
                     now,
                 );

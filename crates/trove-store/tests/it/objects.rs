@@ -13,6 +13,7 @@ fn object(path: &str, pos: [i32; 3], rotation: u8, owner: Option<AccountId>) -> 
         pos,
         rotation,
         owner,
+        item: None,
     }
 }
 
@@ -226,7 +227,7 @@ fn objects_survive_a_reopen() {
             .unwrap();
     }
     let mut store = trove_store::Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 9);
+    assert_eq!(store.schema_version().unwrap(), 10);
     assert_eq!(store.objects().list(hub).unwrap(), [placed]);
 }
 

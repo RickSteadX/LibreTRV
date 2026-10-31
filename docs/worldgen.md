@@ -455,7 +455,9 @@ OBSERVED with the env-gated `private_growth_of_the_official_worlds` in `crates/t
 ### What troved grows
 
 - **The cells**: a blueprint voxel of type 18, 21, 54, 55 or 56 writes a cell of that kind, data `0xRRGGBB`, light 0
-  (`voxel_cell`). Anchors, markers, water and lava stay out.
+  (`voxel_cell`), glass and glow with wire bit 29, which gives no item, as every official one has it
+  ([research/drops.md](research/drops.md) section 1); a broken kind-21 voxel gives the primal of its colour.
+  Anchors, markers, water and lava stay out.
 - **What grows where** (`Biome::growth`): the highlands, peaceful hills, candy biomes and frontier grow the
   blueprints the official worlds do, weighted by their counts, at their densities; the cursed vale the install's
   undead trees, weighted as around the hub of Shadows Eve; the fae forest, permafrost, dragonfire peaks, radiant
@@ -657,15 +659,15 @@ biome, a depth counted from the column's highest ground cell:
   step W7b sloped a funnel 6 blocks deep over the tunnel at sparse places; on the rig the player walked down its
   rim and fell 30 blocks into the hall under it, so the mouth became a passage down to the cave's floor. On the
   rig (2026-10-26) the real client's player walked into a mouth and down its passage, 6 blocks down over 6 along.
-- **The drop**: breaking an ore gives its breaker one of the item of its model's name (`drops::of_cell`, called
-  by `Registry::break_block` once the block goes, through gear's `Registry::drop_loot`). That the model names the
+- **The drop**: breaking an ore gives its breaker one of the item of its model's name (`drops::of_ore`, called
+  by `Registry::break_blocks` once the block goes, through gear's `Registry::drop_loot`). That the model names the
   item is INFERRED, and the count is ours until a capture shows a mined ore (worlds-plan.md section 4, step 7):
-  one a block. The models without an item give nothing, the souls' among them (values 4 and 7, whose items are
-  `crafting/goldensoul` and `crafting/darksoul`) until the drop table names them.
+  one a block. The souls (values 4 and 7) give `crafting/goldensoul` and `crafting/darksoul`, and the other
+  models without an item give nothing.
 - A cave's cells are air for the instance as for the client (`AdventureGround::solid`); under an opening a
   column's top is its shaft's bottom, over surface ore its top cell (`AdventureGround::top_solid`).
 
-The ground's version is 7 (`adventure/7`).
+The ground's version is 8 (`adventure/8`).
 
 ### What stays ours
 
@@ -698,7 +700,7 @@ worlds' openings; souls in 1.2 to 3 % of the clusters of three worlds above Novi
 a second in 30 to 65 % of them, each next to the last, of the biome's soul, taking their cell whatever the draw;
 the tier's and biome's ore values and the models' table; a cell read alone as its column holds it, down to the
 floor, through caves and ore; the spawn's ground uncarved; the column model's cave air, ore block and opening.
-trove-world, the registry: an ore broken goes to its breaker's inventory as its item, stone gives nothing.
+trove-world, the registry: an ore broken goes to its breaker's inventory as its item, stone gives Primal Grey.
 trove-tools: the private measurement and its synthetic twin, centred on a cave's mouth, which finds the ore the
 columns hold, on the ground and in the caves' walls too, dark covered air at a few per cent and open caves.
 
@@ -717,7 +719,9 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   world's height holds none.
 - Within its pieces' footprints the ground lies flat at its floor, the cell under the root's plug: higher ground
   is cut down to it and lower ground raised. No cave opens there, and no plant, decoration or surface ore grows
-  within 3 blocks of the pieces. The pieces' cells take their places over the ground; a carve's cell is air.
+  within 3 blocks of the pieces. The pieces' cells take their places over the ground; a carve's cell is air. A
+  colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire bit 29, as in the official
+  dungeons, so only a blast breaks a wall and it gives nothing ([research/drops.md](research/drops.md) section 1).
 - The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex.
 
 With the owner's kits, 170 of the 173 kits that read assemble, and the Novice, Adept and Master worlds of the
@@ -728,5 +732,6 @@ ground they were made on. A world without kits keeps its ground and its profile 
 Tests: the assembler's rules (`crates/trove-world/src/dungeons/tests.rs`); a ground with made-up lairs: a flat
 floor in their footprints, the column agreeing with a cell read alone, the boss's spot in the room's air over a
 carve, nothing growing on it, the same dungeons each time, and a ground without kits unchanged
-(`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); troved's own lairs from the install
-standing in a world.
+(`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); a wall and a tree's cells as the client is
+sent them (`a_dungeon_wall_reaches_the_client_with_the_no_item_bit_and_a_leaf_does_not`); troved's own lairs from
+the install standing in a world.

@@ -14,7 +14,8 @@
 //! trove-world what is due ([`Registry::columns_due`]): the columns within the streaming circle of
 //! the player's column that it does not hold, nearest first, at most
 //! [`columns::COLUMNS_PER_FRAME`] per tick, each `WORLD_MAP_DATA` in a frame of its own on the
-//! player's map-data outbox (as the entry's columns go), as messages it must not miss, and the
+//! player's map-data outbox (as the entry's columns go) unless it is past half ([`Lane`]), as
+//! messages it must not miss, and the
 //! placed objects in them after them on its world outbox. The host keeps the flow control: while
 //! the map-data outbox holds more than [`MAP_STREAM_LOW_WATER_BYTES`] or has fewer than
 //! [`MAP_STREAM_LOW_WATER_FRAMES`] frames free it gives trove-world no budget, so a tick sends no
@@ -319,19 +320,15 @@ impl WorldHost {
     }
 
     /// The block changes that show `positions` of `world` as the world holds them
-    /// ([`WorldHost::cells_at`]), one per chunk, in frames of up to [`build::MAP_FRAME_BYTES`]
-    /// ([`build::frames`]), as the official server batched its map data, so that a stamp's
-    /// hundreds of chunks take few of the outbox's frames.
-    pub(super) fn cell_frames(
-        &self,
-        world: WorldId,
-        positions: &[[i32; 3]],
-    ) -> Vec<Vec<RawMessage>> {
-        build::frames(build::block_changes(self.cells_at(world, positions)))
+    /// ([`WorldHost::cells_at`]), one per chunk; a player's lane joins them in frames of up to
+    /// [`build::MAP_FRAME_BYTES`] ([`Lane::send`]), as the official server batched its map data,
+    /// so that a stamp's hundreds of chunks take few of the outbox's frames.
+    pub(super) fn cell_changes(&self, world: WorldId, positions: &[[i32; 3]]) -> Vec<RawMessage> {
+        build::block_changes(self.cells_at(world, positions))
     }
 
     /// Sends the players of `sessions` the block changes that show `positions` of `world` as the
-    /// world holds them ([`WorldHost::cell_frames`]), on their map-data connections, as messages
+    /// world holds them ([`WorldHost::cell_changes`]), on their map-data connections, as messages
     /// they must not miss.
     pub(super) fn show_cells(
         &mut self,
@@ -339,11 +336,12 @@ impl WorldHost {
         world: WorldId,
         positions: &[[i32; 3]],
     ) {
-        let frames = self.cell_frames(world, positions);
+        let changes = self.cell_changes(world, positions);
+        if changes.is_empty() {
+            return;
+        }
         for &session in sessions {
-            for frame in &frames {
-                self.send_map(session, frame.clone(), Delivery::Reliable);
-            }
+            self.send_map(session, changes.clone(), Delivery::Reliable);
         }
     }
 }

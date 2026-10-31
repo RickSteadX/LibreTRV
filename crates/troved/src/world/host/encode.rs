@@ -3,7 +3,7 @@
 //!
 //! [`WorldHost::encode`] is the one place that turns trove-world's events into frames: for an
 //! event and a player it names, the frames in order, each with its delivery, the connection it
-//! takes and whether a full outbox drops it (lossy) or closes the connection (reliable,
+//! takes and whether a client that stopped reading may lose it (lossy) or not (reliable,
 //! [`Delivery`]), and [`WorldHost::route`] delivers them. Its docs hold the table, row by row. A
 //! player who enters gets the frames of its join for its world connection in its entry, after
 //! `WORLD_LOCAL_PLAYER_LOADED`: the players present, then the placed objects in the columns it
@@ -326,7 +326,7 @@ impl WorldHost {
     /// | `LootSpawned` | the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 with its own section's field 7 false and its item's own values ([`protocol::loot_cube_spawn`]) and its toss `SetVelocity` | world, reliable | OBSERVED forms (S1's 57 cubes that did not collect themselves; gear-inventory.md section 5.2) |
     /// | `LootPickedUp` | the cube's collection by its looter, as for `LootCollected` ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED (S1: 1.75 to 11.75 s after the spawn, once the player looted) |
     /// | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
-    /// | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys and counts ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
+    /// | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys, counts and build-bag flags ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
     /// | `InteractionStarted`, `InteractionEnded` | `BeginInteraction (item)`, `EndInteraction ()` on the player ([`protocol::begin_interaction`], [`protocol::end_interaction`]), to the others | world, reliable | FACT mode 2 (docs/research/abilities-icemage.md section 3.2) |
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
@@ -361,10 +361,10 @@ impl WorldHost {
         let cells = |positions: &[[i32; 3]]| -> Vec<(Vec<RawMessage>, Via)> {
             self.registry
                 .world_of(to)
-                .map(|world| self.cell_frames(world, positions))
-                .unwrap_or_default()
+                .map(|world| self.cell_changes(world, positions))
+                .filter(|changes| !changes.is_empty())
+                .map(|changes| (changes, map))
                 .into_iter()
-                .map(|frame| (frame, map))
                 .collect()
         };
         match event {

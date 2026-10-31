@@ -335,7 +335,7 @@ async fn in_game(
             }
             () = shared.shutdown.cancelled() => break,
             () = fell_behind.cancelled() => {
-                info!("the client fell too far behind on world events; closing its world connection");
+                info!("the client stopped reading world events; closing its world connection");
                 break;
             }
             () = sleep_until_opt(idle) => {

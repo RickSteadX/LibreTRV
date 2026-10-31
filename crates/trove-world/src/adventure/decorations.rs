@@ -28,7 +28,7 @@ use trove_content::Install;
 use trove_content::blueprint::{self, Blueprint, Voxel};
 use trove_content::kiwi::Cell;
 
-use crate::columns::{FNV_START, SOLID_LIGHT, fnv};
+use crate::columns::{FNV_START, SOLID_LIGHT, fnv, marked_cell};
 use crate::error::WorldError;
 use crate::worlds::Biome;
 
@@ -39,19 +39,20 @@ use crate::worlds::Biome;
 pub const KEPT_TYPES: [u16; 5] = [18, 21, 54, 55, 56];
 
 /// The cell a voxel writes: its type as the kind and its colour as `0xRRGGBB`, red the high byte
-/// (OBSERVED: the official trees' cells match the blueprints' colours so, module docs), light 0;
-/// `None` for a type outside [`KEPT_TYPES`].
+/// (OBSERVED: the official trees' cells match the blueprints' colours so, module docs), light 0,
+/// glass and glow with the no-item bit as every official one has it ([`marked_cell`]); `None` for
+/// a type outside [`KEPT_TYPES`].
 #[must_use]
 pub fn voxel_cell(voxel: &Voxel) -> Option<Cell> {
     if !KEPT_TYPES.contains(&voxel.block_type) {
         return None;
     }
     let colour = voxel.colour;
-    Some(Cell {
+    Some(marked_cell(Cell {
         kind: voxel.block_type,
         data: u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b),
         light: SOLID_LIGHT,
-    })
+    }))
 }
 
 /// A decoration: a blueprint's cells by offset from its origin, the cell its origin stands in.

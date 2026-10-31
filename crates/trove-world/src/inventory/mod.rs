@@ -774,7 +774,7 @@ impl Inventory {
     }
 
     /// Takes `count` of the item in slot `at` of `kind` away for good, the Deleted list keeping
-    /// nothing: an admin's removal (the client has no such request).
+    /// nothing: an admin's removal (the client has no such request), or what a placement takes.
     ///
     /// # Errors
     ///

@@ -78,6 +78,7 @@ use super::look::{self, GearLooks, Look, Part};
 use super::{MasteryShown, OwnIds, PlayerProfile};
 use crate::protocol;
 use crate::world::classes::CLASS_NUMBERS;
+use crate::world::tables::{PLACEHOLDER_BLOCKS, PLACEHOLDER_OBJECTS};
 
 /// The components of an own player, in the official server's order, each with its section count
 /// on the wire (OBSERVED, the s1b own entity; types and counts only). 0x00 is the entity's own
@@ -506,6 +507,9 @@ pub struct PlayerBuilder {
     /// The swings of each melee ability whose shape hangs on a bone and whose swing the
     /// install's animations give ([`tables::Swings`]), by prefab path.
     swings: BTreeMap<String, SwingSet>,
+    /// The players' scale, 0x2E field 4: the world content's, which its throws are worked out at
+    /// ([`PlayerBuilder::with_world`]).
+    scale: f32,
 }
 
 /// The swings of one melee ability ([`PlayerBuilder::swing_set`]): its variants, in
@@ -819,6 +823,7 @@ impl PlayerBuilder {
             costumes,
             attacks: tables::BlockAttacks::default(),
             swings,
+            scale: trove_world::data::Data::builtin().player_scale(),
         })
     }
 
@@ -841,6 +846,7 @@ impl PlayerBuilder {
             costumes: Costumes::default(),
             attacks: tables::BlockAttacks::default(),
             swings: BTreeMap::new(),
+            scale: trove_world::data::Data::builtin().player_scale(),
         }
     }
 
@@ -850,6 +856,16 @@ impl PlayerBuilder {
     pub fn with_attacks(mut self, attacks: tables::BlockAttacks) -> Self {
         self.attacks = attacks;
         self
+    }
+
+    /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]) and
+    /// player scale, so that a player is drawn at the scale its throws are worked out at.
+    #[must_use]
+    pub fn with_world(self, content: &trove_world::WorldContent) -> Self {
+        Self {
+            scale: content.data.player_scale(),
+            ..self.with_attacks(content.attacks.clone())
+        }
     }
 
     /// What the class abilities' attacks do to blocks, by prefab path.
@@ -913,7 +929,9 @@ impl PlayerBuilder {
     /// body named after its stem (a skeleton and an animation set, a level-1 skin of two parts,
     /// the basic ability at slot type 17, a passive and a starter weapon), the generic abilities
     /// at the slot types the official bar gives them, a made-up block of each colour of the Primal
-    /// set ([`STARTER_BLOCKS_DIR`]) and troved's base stats. Every made-up name carries [`SYNTHETIC_MARK`].
+    /// set ([`STARTER_BLOCKS_DIR`]), the placeholder content's blocks and object items, so that its
+    /// players can place them ([`crate::world::tables`]), and troved's base stats. Every made-up
+    /// name carries [`SYNTHETIC_MARK`].
     /// Its players keep the client's rules in every class
     /// ([`trove_entity::rules::check_own_player`]): the basic ability is bound at slot type 17
     /// and the jump at 40, both on filled bar slots.
@@ -931,10 +949,16 @@ impl PlayerBuilder {
                 slot_type: Some(slot_type),
             })
             .collect();
+        let placeholder = PLACEHOLDER_BLOCKS
+            .iter()
+            .chain(PLACEHOLDER_OBJECTS.iter().map(|(item, _)| item))
+            .map(|path| (*path).to_owned());
         let blocks = SYNTHETIC_PRIMAL
             .iter()
-            .map(|colour| Equippable {
-                path: format!("placeable/block/{SYNTHETIC_MARK}/primal_{colour}"),
+            .map(|colour| format!("placeable/block/{SYNTHETIC_MARK}/primal_{colour}"))
+            .chain(placeholder)
+            .map(|path| Equippable {
+                path,
                 slot_type: Some(PLACEABLE_SLOT_TYPE),
             })
             .collect();
@@ -1586,7 +1610,7 @@ impl PlayerBuilder {
                     )?);
                 }
                 0x2e => {
-                    entity.push(&transform(profile.position, profile.facing)?);
+                    entity.push(&transform(profile.position, profile.facing, self.scale)?);
                 }
                 0x2a => {
                     let mut body = Body::new(0x2a)?;
@@ -2093,8 +2117,7 @@ fn ends(sections: usize) -> Vec<u8> {
 }
 
 /// The transform: position, gravity, scale and facing.
-fn transform(position: [f32; 3], yaw: f32) -> Result<Body, BuildError> {
-    let scale = trove_world::data::Data::builtin().player_scale();
+fn transform(position: [f32; 3], yaw: f32, scale: f32) -> Result<Body, BuildError> {
     let mut body = Body::new(0x2e)?;
     body.set(0, Val::Floats(position.to_vec()))?
         .set(3, Val::F32(PLAYER_GRAVITY))?
@@ -2947,7 +2970,7 @@ mod tests {
             assert_eq!(blocks.len(), 55, "{stem}");
             assert_eq!(
                 blocks.iter().filter(|slot| held(slot).is_some()).count(),
-                SYNTHETIC_PRIMAL.len(),
+                SYNTHETIC_PRIMAL.len() + PLACEHOLDER_BLOCKS.len() + PLACEHOLDER_OBJECTS.len(),
                 "{stem}"
             );
             // The others' entity reads whole, and a switch to the class builds.
@@ -3111,12 +3134,14 @@ mod tests {
                 ),
             ]
         );
-        // The synthetic builder: all 18 classes' weapons and the Primal set, each placed.
+        // The synthetic builder: all 18 classes' weapons, the Primal set and the placeholder's
+        // placeables, each placed.
         let players = PlayerBuilder::synthetic();
         let held = starters(&players);
+        let placeables = PLACEHOLDER_BLOCKS.len() + PLACEHOLDER_OBJECTS.len();
         assert_eq!(
             held.items().count(),
-            CLASS_NUMBERS.len() + SYNTHETIC_PRIMAL.len()
+            CLASS_NUMBERS.len() + SYNTHETIC_PRIMAL.len() + placeables
         );
         for (number, stem) in CLASS_NUMBERS {
             let at = usize::try_from(number * 6 + 3).unwrap();

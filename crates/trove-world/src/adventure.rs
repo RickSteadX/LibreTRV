@@ -105,15 +105,16 @@ use underground::{
     SURFACE_ORE_STEP, narrowing, unit,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/7`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/8`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes.
 /// Version 2 adds the decorations, version 3 the plants, version 4 the caves and the ore, version
 /// 5 narrows the caves' mouths, version 6 gathers the caves into regions under a roof, opens them
 /// through sloping passages and adds the ore on the ground, in the cave walls and in veins of
 /// fire; version 7 raises hills, ridges, cliffs and dells, opens the caves where hillsides meet
 /// them in place of the passages, keeps decorations off cliffs' edges and mixes souls into the
-/// ore.
-pub const ADVENTURE_VERSION: u32 = 7;
+/// ore; version 8 gives the decorations' glass and glow and the dungeons' cells the no-item bit,
+/// and the dungeons' colour cells kind 23 ([`crate::columns::marked_cell`]).
+pub const ADVENTURE_VERSION: u32 = 8;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;

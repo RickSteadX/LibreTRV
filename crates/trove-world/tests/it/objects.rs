@@ -1,6 +1,8 @@
 //! Placed objects (docs/showcase.md W7): the guard and the cell's occupancy, every player told,
 //! removal by the owner or an admin, the admin's audit rows, a restart and an admin reset.
 
+use std::time::Instant;
+
 use trove_store::{Store, WorldId};
 use trove_world::{
     BlockPos, CornerstoneGeometry, EntityId, ObjectId, ObjectSpec, ObjectView, RejectReason,
@@ -150,21 +152,21 @@ fn the_owner_takes_its_object_away_and_an_admin_any() {
     assert_eq!(
         reason(
             t.registry
-                .remove_object(&mut t.store, SessionId(2), mine.cell)
+                .remove_object(&mut t.store, SessionId(2), mine.cell, Instant::now())
         ),
         RejectReason::NotOwner
     );
     assert_eq!(
         reason(
             t.registry
-                .remove_object(&mut t.store, SessionId(1), spot(50, 50))
+                .remove_object(&mut t.store, SessionId(1), spot(50, 50), Instant::now())
         ),
         RejectReason::NoObject
     );
     let audited = audit_actions(&mut t.store).len();
     let removed = t
         .registry
-        .remove_object(&mut t.store, SessionId(1), mine.cell)
+        .remove_object(&mut t.store, SessionId(1), mine.cell, Instant::now())
         .unwrap();
     assert_eq!(removed.object, mine);
     assert!(mine.entity.is_some(), "shown when placed");
@@ -343,7 +345,7 @@ fn an_object_is_shown_with_one_entity_id_of_the_registrys_counter() {
     // Its removal carries the id it was shown with, and the id goes with it.
     let removed = t
         .registry
-        .remove_object(&mut t.store, SessionId(1), first.cell)
+        .remove_object(&mut t.store, SessionId(1), first.cell, Instant::now())
         .unwrap();
     assert_eq!(
         to(&removed.events, 1),

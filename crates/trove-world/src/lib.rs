@@ -267,8 +267,9 @@ pub use class::{ClassCatalog, ClassEntry, ClassId};
 pub use columns::{
     AIR_CELL, BaseColumn, Beyond, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ColumnOverride,
     ColumnSet, ColumnTerrain, ENCODED_COLUMNS_BYTES, EncodedColumn, FlatSummary, HARD_PLAZA_KIND,
-    KiwiShell, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, SKY_LIGHT, SOLID_LIGHT, ShellTemplate,
-    block_cell, column_index, column_origin, material_cell, open_cell,
+    KiwiShell, MARKED_KINDS, NO_ITEM_CELL_BIT, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, SKY_LIGHT,
+    SOLID_LIGHT, ShellTemplate, block_cell, column_index, column_origin, marked_cell,
+    material_cell, open_cell,
 };
 pub use combat::{HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::WorldContent;
@@ -296,11 +297,11 @@ pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use progress::Progress;
 pub use registry::{
-    CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds, FlushReport,
-    MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement, ObjectRemoval, ObjectsPlaced,
-    ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry, RegistryOptions, ResetOutcome,
-    SaveSummary, StampOutcome, ToolHits, TransferDecision, TransferOutcome, UnstampOutcome,
-    WorldFactory, WorldSpec, WorldTarget,
+    BlocksBroken, CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds,
+    FlushReport, MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement, ObjectRemoval,
+    ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry, RegistryOptions,
+    ResetOutcome, SaveSummary, StampOutcome, ToolHits, TransferDecision, TransferOutcome,
+    UnstampOutcome, WorldFactory, WorldSpec, WorldTarget,
 };
 pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};
